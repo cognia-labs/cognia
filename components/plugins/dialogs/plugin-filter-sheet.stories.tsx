@@ -33,7 +33,7 @@ export const WithActiveFilters: Story = {
       filters: {
         ...usePluginsStore.getState().filters,
         query: "web",
-        capability: "tools",
+        capabilities: ["tools"],
       },
     })
     return () => resetStore(usePluginsStore)

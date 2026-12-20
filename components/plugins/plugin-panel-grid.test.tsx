@@ -12,6 +12,8 @@ jest.mock("next-intl", () => ({
 
 const mockRows: PluginRow[] = []
 
+jest.mock("@/hooks/plugins/use-cogsets", () => ({ usePluginCogsetMembership: () => null }))
+
 jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: () => mockRows,
 }))
@@ -83,7 +85,7 @@ describe("PluginPanelGrid", () => {
       })
     }
     usePluginsStore.setState({
-      filters: { ...DEFAULT_PLUGIN_FILTERS, capability: "themes" },
+      filters: { ...DEFAULT_PLUGIN_FILTERS, capabilities: ["themes"] },
     })
     render(<PluginPanelGrid />)
     expect(screen.getByText("Beta")).toBeInTheDocument()

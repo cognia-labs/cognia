@@ -18,10 +18,16 @@ jest.mock("@/lib/plugin/registries/webview-registry", () => ({
   getWebviewSnapshot: () => webviews,
 }))
 
-import { getPluginNetworkAllowlist, updatePluginNetworkAllowlist } from "./plugin-network-allowlist"
+import {
+  getPluginNetworkAllowlist,
+  postureChangesFixedNetworkSurface,
+  updatePluginNetworkAllowlist,
+} from "./plugin-network-allowlist"
 import { isPluginSettingsError } from "./plugin-settings-error"
+import { __setPluginSecurityPostureForTesting } from "@/lib/plugin/security/security-posture"
 import {
   __resetPluginUserOverridesForTesting,
+  __setPluginUserOverridesForTesting,
   effectivePluginNetworkAccess,
 } from "./plugin-user-overrides"
 
@@ -36,6 +42,10 @@ beforeEach(() => {
   rows.set("p", { manifest: { id: "p", networkAccess }, enabled: true })
 })
 
+afterEach(() => {
+  __setPluginSecurityPostureForTesting(null)
+})
+
 describe("getPluginNetworkAllowlist", () => {
   it("refuses an unknown plugin", async () => {
     const error = await getPluginNetworkAllowlist("missing").catch((caught: unknown) => caught)
@@ -48,6 +58,7 @@ describe("getPluginNetworkAllowlist", () => {
       added: [],
       removed: [],
       effective: ["api.a.com", "cdn.b.com"],
+      withheldByPosture: [],
     })
   })
 
@@ -58,6 +69,24 @@ describe("getPluginNetworkAllowlist", () => {
       added: ["x.com"],
       removed: ["cdn.b.com"],
       effective: ["api.a.com", "x.com"],
+      withheldByPosture: [],
+    })
+  })
+
+  it("reports the wildcard the strict posture withholds, and keeps added names effective", async () => {
+    rows.set("w", {
+      manifest: { id: "w", networkAccess: { allowedDomains: ["*"] } },
+      enabled: true,
+      userOverrides: { network: { added: ["named.com"], removed: [] } },
+    })
+    await expect(getPluginNetworkAllowlist("w")).resolves.toMatchObject({
+      effective: ["*", "named.com"],
+      withheldByPosture: [],
+    })
+    __setPluginSecurityPostureForTesting("strict")
+    await expect(getPluginNetworkAllowlist("w")).resolves.toMatchObject({
+      effective: ["named.com"],
+      withheldByPosture: ["*"],
     })
   })
 })
@@ -73,6 +102,7 @@ describe("updatePluginNetworkAllowlist", () => {
       added: ["new.c.com"],
       removed: ["cdn.b.com"],
       effective: ["api.a.com", "new.c.com"],
+      withheldByPosture: [],
       reloadRequired: false,
     })
     expect(effectivePluginNetworkAccess("p", networkAccess)?.allowedDomains).toEqual([
@@ -143,5 +173,33 @@ describe("updatePluginNetworkAllowlist", () => {
     await expect(
       updatePluginNetworkAllowlist("w", { added: ["only.com"], removed: ["*"] })
     ).resolves.toMatchObject({ effective: ["only.com"] })
+  })
+})
+
+describe("postureChangesFixedNetworkSurface", () => {
+  const wildcard = { id: "w", networkAccess: { allowedDomains: ["*"] } } as never
+
+  it("is true for a wildcard allowlist fixed at load by a webview or a Node scope", () => {
+    expect(postureChangesFixedNetworkSurface("w", wildcard)).toBe(false)
+    webviews.push({ pluginId: "w" })
+    expect(postureChangesFixedNetworkSurface("w", wildcard)).toBe(true)
+    webviews.length = 0
+    nodeTarget = true
+    expect(postureChangesFixedNetworkSurface("w", wildcard)).toBe(true)
+  })
+
+  it("is false when the posture changes nothing the surface reads", () => {
+    nodeTarget = true
+    expect(postureChangesFixedNetworkSurface("p", { id: "p", networkAccess } as never)).toBe(false)
+    expect(
+      postureChangesFixedNetworkSurface("r", {
+        id: "r",
+        networkAccess: { rules: [{ domain: "*", methods: ["GET"], paths: ["*"] }] },
+      } as never)
+    ).toBe(false)
+    __setPluginUserOverridesForTesting("w", { network: { added: [], removed: ["*"] } })
+    expect(postureChangesFixedNetworkSurface("w", wildcard)).toBe(false)
+    __setPluginUserOverridesForTesting("p", { network: { added: ["*"], removed: [] } })
+    expect(postureChangesFixedNetworkSurface("p", { id: "p", networkAccess } as never)).toBe(true)
   })
 })

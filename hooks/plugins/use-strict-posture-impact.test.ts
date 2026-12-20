@@ -29,7 +29,10 @@ describe("useStrictPostureImpact", () => {
       enabled: true,
       capabilities: [],
       path: "/plugins/impact",
-      manifest: { permissions: ["clipboard:read", "network:fetch"] },
+      manifest: {
+        permissions: ["clipboard:read", "network:fetch"],
+        networkAccess: { allowedDomains: ["*", "api.example.com"] },
+      },
     } as never)
 
     const { result } = renderHook(() => useStrictPostureImpact())
@@ -41,7 +44,8 @@ describe("useStrictPostureImpact", () => {
     ])
     expect(result.current.impact?.network).toContainEqual({
       pluginId: "impact-plugin",
-      reason: "no-allowed-domains",
+      reason: "wildcard-egress",
+      keptDomains: ["api.example.com"],
     })
 
     await act(() =>
@@ -52,5 +56,18 @@ describe("useStrictPostureImpact", () => {
       })
     )
     await waitFor(() => expect(mine()).toEqual([]))
+
+    // The person's allowlist edits are read from the row: taking the
+    // wildcard away leaves nothing for Strict to stop.
+    await act(() =>
+      getDb().plugins.update("impact-plugin", {
+        userOverrides: { network: { added: [], removed: ["*"] } },
+      } as never)
+    )
+    await waitFor(() =>
+      expect(
+        result.current.impact?.network.some((entry) => entry.pluginId === "impact-plugin")
+      ).toBe(false)
+    )
   })
 })

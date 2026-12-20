@@ -1,14 +1,16 @@
 "use client"
 
-// Configure sub-tab — embeds the configSchema-driven form inline so the user
-// doesn't have to open a dialog to tweak settings. `PluginConfigFormContent`
-// renders with plain `<header>` / `<div>` chrome so the form blends into the
-// surrounding pane.
+// Configure sub-tab — the plugin's settings inline in the pane, so the user
+// doesn't have to open a dialog to tweak them.
 //
-// `onClose` is a no-op here (there is no dialog to close). The form owns
-// its own Save (persists via `setPluginConfig`, toasts the outcome) and
-// Cancel (resets to the saved values; disabled until something changed), and
-// the live-query in the body reflects the new persisted state.
+// A Python-hosted plugin gets its host's controls first (dependencies, the
+// interpreter, restart). Below them `PluginConfigFormContent` edits the
+// configSchema in the global or the workspace scope, as a form or as JSON,
+// with the credentials card, the connection test and the sticky save bar
+// (ADR-0271 §7); it saves through `savePluginConfig`.
+//
+// `onClose` is a no-op here (there is no dialog to close); the live queries
+// behind the form reflect each save.
 
 import { usePluginRow } from "@/hooks/plugins"
 import { PluginConfigFormContent } from "./plugin-config-form"
@@ -23,7 +25,7 @@ export function PluginDetailConfigure({ pluginId }: { pluginId: string }) {
     : []
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       {hasPythonHost && (
         <PluginPythonHostSettings pluginId={pluginId} pythonDependencies={pythonDependencies} />
       )}

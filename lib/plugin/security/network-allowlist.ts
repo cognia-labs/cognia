@@ -13,7 +13,8 @@
  *   - a plugin with no `allowedDomains` declaration is DENIED (fail-closed)
  *     under every posture — a `network:fetch` grant alone no longer implies
  *     unrestricted egress; `["*"]` is the explicit opt-in
- *   - `["*"]` allows any host
+ *   - `["*"]` allows any host, under the `balanced` posture only: under
+ *     `strict` a `*` entry admits nothing (`applySecurityPostureToNetworkAccess`)
  *   - `["none"]`, `[]`, or only-blank entries deny all
  *   - otherwise the host must equal, or be a subdomain of, an entry
  */
@@ -50,6 +51,7 @@ export interface NetworkAccessRule {
 export type EgressReason =
   | "no-declaration"
   | "strict-no-declaration"
+  | "strict-wildcard"
   | "wildcard"
   | "host-match"
   | "host-denied"
@@ -316,7 +318,8 @@ export interface NetworkAllowlistOverrides {
  *   - a plugin that declared nothing gets exactly the added domains;
  *   - removing every domain leaves an empty list, which denies all egress.
  *
- * The security posture is applied to the result by the gates as before.
+ * The security posture is applied to the result afterwards, once, by
+ * `effectivePluginNetworkAccess` (`applySecurityPostureToNetworkAccess`).
  * Returns `networkAccess` itself when there are no edits.
  */
 export function applyNetworkAllowlistOverrides(
@@ -349,6 +352,84 @@ export function applyNetworkAllowlistOverrides(
   }
 }
 
+// =============================================================================
+// The security posture
+// =============================================================================
+
+function isWildcardEntry(entry: string): boolean {
+  return entry.trim() === "*"
+}
+
+/** A named entry: not the wildcard, not blank, not `none`. */
+function isNamedEntry(entry: string): boolean {
+  const trimmed = entry.trim()
+  return trimmed !== "" && trimmed !== "*" && trimmed.toLowerCase() !== "none"
+}
+
+/**
+ * Whether the allowlist lets the plugin reach any host: a `*` entry that no
+ * named entry on the other side narrows. That is `allowedDomains` holding `*`
+ * with no rules, or with a `*` rule; or a `*` rule with no `allowedDomains`,
+ * or with an `allowedDomains` that holds `*`. A `*` clamped by named entries
+ * (`allowedDomains: ["*"]` over rules naming `api.a.com`, or a `*` rule under
+ * `allowedDomains: ["a.com"]`) reaches only those names and is not wildcard
+ * egress. Pure.
+ */
+export function hasWildcardEgress(networkAccess: NetworkAllowlist | undefined): boolean {
+  const domains = networkAccess?.allowedDomains
+  const rules = networkAccess?.rules
+  const wildcardDomain = domains?.some(isWildcardEntry) ?? false
+  const wildcardRule = rules?.some((rule) => isWildcardEntry(rule.domain)) ?? false
+  if (domains === undefined) return wildcardRule
+  if (!wildcardDomain) return false
+  return rules === undefined || wildcardRule
+}
+
+/**
+ * The allowlist the security posture leaves. `balanced` changes nothing.
+ * Under `strict` a `*` entry admits nothing on its own; named entries keep
+ * what they admit:
+ *
+ *   - `*` in `allowedDomains` is replaced by the domains the named rules
+ *     reach (none when the manifest declares no rules), so a `*` that only
+ *     clamped named rules keeps exactly their reach;
+ *   - a `*` rule becomes one rule per named `allowedDomains` entry, with the
+ *     rule's methods, paths, protocols and ports (none without such
+ *     entries), so a `*` rule clamped to named domains keeps that reach.
+ *
+ * A plugin that declares nothing stays undeclared (refused under both
+ * postures), and the domains a person added in the allowlist editor are
+ * named entries, so they are still admitted. Every gate reads the result:
+ * `ctx.network`, the native egress allowlist, the webview CSP, a Node
+ * plugin's scope and promoted host tools. Idempotent; returns
+ * `networkAccess` itself when nothing changes.
+ */
+export function applySecurityPostureToNetworkAccess<T extends NetworkAllowlist>(
+  networkAccess: T | undefined,
+  posture: PluginSecurityPosture
+): T | undefined {
+  if (posture !== "strict" || !networkAccess) return networkAccess
+  const domains = networkAccess.allowedDomains
+  const rules = networkAccess.rules
+  const wildcardDomain = domains?.some(isWildcardEntry) ?? false
+  const wildcardRule = rules?.some((rule) => isWildcardEntry(rule.domain)) ?? false
+  if (!wildcardDomain && !wildcardRule) return networkAccess
+
+  const namedDomains = (domains ?? []).filter(isNamedEntry)
+  const namedRules = (rules ?? []).filter((rule) => !isWildcardEntry(rule.domain))
+  const nextRules = rules?.flatMap((rule) =>
+    isWildcardEntry(rule.domain) ? namedDomains.map((domain) => ({ ...rule, domain })) : [rule]
+  )
+  const nextDomains = wildcardDomain
+    ? [...new Set([...namedDomains, ...namedRules.map((rule) => rule.domain).filter(isNamedEntry)])]
+    : domains
+  return {
+    ...networkAccess,
+    ...(nextDomains !== undefined ? { allowedDomains: nextDomains } : {}),
+    ...(nextRules !== undefined ? { rules: nextRules } : {}),
+  }
+}
+
 /** The domain list an allowlist admits, normalized (what the settings UI shows as effective). */
 export function effectiveNetworkDomains(networkAccess: NetworkAllowlist | undefined): string[] {
   return declaredNetworkDomains(networkAccess)
@@ -366,6 +447,11 @@ export function hostFromUrl(url: string): string | null {
 /**
  * Decide whether `url` is a permitted egress target for a plugin whose manifest
  * declared `networkAccess`. Pure — returns a decision, never throws.
+ *
+ * The posture is applied here too (`applySecurityPostureToNetworkAccess`,
+ * idempotent), so a caller holding a raw declaration gets the same answer as
+ * one holding the effective allowlist. A host only a `*` entry would have
+ * admitted is refused under `strict` with `strict-wildcard`.
  */
 export function evaluateEgress(
   url: string,
@@ -376,8 +462,8 @@ export function evaluateEgress(
   if (!target.allowed) return { allowed: false, reason: target.reason }
   const host = target.host!
 
-  const domains = networkAccess?.allowedDomains ?? networkAccess?.rules?.map((rule) => rule.domain)
-  if (!domains) {
+  const declared = networkAccess?.allowedDomains ?? networkAccess?.rules?.map((rule) => rule.domain)
+  if (!declared) {
     // No declaration: deny under every posture (fail-closed) — matches the
     // Rust host gate and the webview CSP. `["*"]` is the explicit opt-in to
     // unrestricted egress.
@@ -386,12 +472,14 @@ export function evaluateEgress(
       : { allowed: false, reason: "no-declaration" }
   }
 
-  if (domains.some((entry) => entry.trim() === "*")) {
+  const effective = applySecurityPostureToNetworkAccess(networkAccess, posture)
+  const domains = effective?.allowedDomains ?? effective?.rules?.map((rule) => rule.domain) ?? []
+  if (domains.some(isWildcardEntry)) {
     return { allowed: true, reason: "wildcard" }
   }
-
-  return matchHost(host, domains)
-    ? { allowed: true, reason: "host-match" }
+  if (matchHost(host, domains)) return { allowed: true, reason: "host-match" }
+  return effective !== networkAccess && declared.some(isWildcardEntry)
+    ? { allowed: false, reason: "strict-wildcard" }
     : { allowed: false, reason: "host-denied" }
 }
 
@@ -413,7 +501,9 @@ export function evaluateNetworkRequest(
   const domainDecision = evaluateEgress(url, networkAccess, posture)
   if (!domainDecision.allowed) return domainDecision
 
-  const rules = networkAccess?.rules
+  // The rules the posture leaves: under strict a `*` rule only keeps the
+  // named domains it was clamped to.
+  const rules = applySecurityPostureToNetworkAccess(networkAccess, posture)?.rules
   if (rules === undefined) return domainDecision
 
   let parsed: URL

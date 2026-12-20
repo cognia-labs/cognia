@@ -21,6 +21,7 @@ import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import "fake-indexeddb/auto"
 import type { Transaction } from "dexie"
+import { __setPluginSecurityPostureForTesting } from "@/lib/plugin/security/security-posture"
 import { PLUGIN_ENABLE_FAILED_EVENT, PLUGIN_ERROR_EVENT } from "@/lib/plugin/error-bus"
 
 jest.mock("@/lib/db/characters", () => ({
@@ -1043,6 +1044,47 @@ describe("PluginManager", () => {
           domains: ["api.test"],
           rules: [],
         })
+      })
+
+      it("re-pushes the ledger and the posture's allowlist to running plugins when the posture changes", async () => {
+        mockInvoke.mockResolvedValue(undefined)
+        mockCanUseTauriInvoke.mockReturnValue(true)
+        mockGuard.getTier.mockReturnValue("silent")
+        const manifest = {
+          ...createManifest("net-plugin"),
+          permissions: ["clipboard:read"] as PluginManifest["permissions"],
+          networkAccess: { allowedDomains: ["*", "api.test"], reasoning: "r" },
+        }
+        mockGetState.mockReturnValue({
+          plugins: {
+            "net-plugin": { manifest, status: "enabled" },
+            "off-plugin": { manifest: createManifest("off-plugin"), status: "disabled" },
+          },
+        })
+        const manager = new PluginManager({ pluginDirectory: "/plugins" })
+        try {
+          __setPluginSecurityPostureForTesting("strict")
+          await (
+            manager as unknown as { applySecurityPostureToRunningPlugins(): Promise<void> }
+          ).applySecurityPostureToRunningPlugins()
+          expect(mockInvoke).toHaveBeenCalledWith("plugin_set_network_allowlist", {
+            pluginId: "net-plugin",
+            domains: ["api.test"],
+            rules: [],
+          })
+          expect(mockTransportCall).toHaveBeenCalledWith(
+            "plugin_permission_grant",
+            expect.objectContaining({ pluginId: "net-plugin", permission: "clipboard:read" })
+          )
+          expect(mockInvoke).not.toHaveBeenCalledWith(
+            "plugin_set_network_allowlist",
+            expect.objectContaining({ pluginId: "off-plugin" })
+          )
+          // Webviews and Node scopes fixed their lists at load: none here.
+          expect(manager.listPostureReloadCandidates()).toEqual([])
+        } finally {
+          __setPluginSecurityPostureForTesting(null)
+        }
       })
     })
 

@@ -1,5 +1,6 @@
 import {
   applyNetworkAllowlistOverrides,
+  applySecurityPostureToNetworkAccess,
   assertEgressAllowed,
   assertNetworkRequestAllowed,
   declaredNetworkDomains,
@@ -7,6 +8,7 @@ import {
   evaluateEgress,
   evaluateNetworkRequest,
   hasNetworkAccessWidened,
+  hasWildcardEgress,
   hostFromUrl,
   matchHost,
   normalizeAllowlistDomain,
@@ -210,6 +212,159 @@ describe("evaluateEgress", () => {
     expect(evaluateEgress("https://x.com", { allowedDomains: [] }).allowed).toBe(false)
     expect(evaluateEgress("https://x.com", { allowedDomains: [] }, "balanced").allowed).toBe(false)
     expect(evaluateEgress("https://x.com", { allowedDomains: ["none"] }).allowed).toBe(false)
+  })
+
+  describe("strict posture", () => {
+    it("refuses a host only the wildcard admitted", () => {
+      expect(evaluateEgress("https://random.io", { allowedDomains: ["*"] }, "strict")).toEqual({
+        allowed: false,
+        reason: "strict-wildcard",
+      })
+      expect(
+        evaluateEgress(
+          "https://random.io",
+          { rules: [{ domain: "*", methods: ["GET"], paths: ["*"] }] },
+          "strict"
+        )
+      ).toEqual({ allowed: false, reason: "strict-wildcard" })
+    })
+
+    it("still admits the named domains beside the wildcard", () => {
+      const access = { allowedDomains: ["*", "api.a.com"] }
+      expect(evaluateEgress("https://x.api.a.com/v1", access, "strict")).toEqual({
+        allowed: true,
+        reason: "host-match",
+      })
+      expect(evaluateEgress("https://b.com/", access, "strict").reason).toBe("strict-wildcard")
+    })
+
+    it("leaves a named allowlist alone", () => {
+      expect(
+        evaluateEgress("https://api.github.com/", { allowedDomains: ["github.com"] }, "strict")
+      ).toEqual({ allowed: true, reason: "host-match" })
+      expect(
+        evaluateEgress("https://evil.com/", { allowedDomains: ["github.com"] }, "strict")
+      ).toEqual({ allowed: false, reason: "host-denied" })
+    })
+  })
+})
+
+describe("hasWildcardEgress", () => {
+  it("is true for a wildcard no named entry narrows", () => {
+    expect(hasWildcardEgress({ allowedDomains: ["*"] })).toBe(true)
+    expect(hasWildcardEgress({ allowedDomains: [" * ", "a.com"] })).toBe(true)
+    expect(hasWildcardEgress({ rules: [{ domain: "*", methods: ["GET"], paths: ["*"] }] })).toBe(
+      true
+    )
+    expect(
+      hasWildcardEgress({
+        allowedDomains: ["*"],
+        rules: [{ domain: "*", methods: ["GET"], paths: ["*"] }],
+      })
+    ).toBe(true)
+  })
+
+  it("is false for named entries, no declaration and a wildcard clamped to names", () => {
+    expect(hasWildcardEgress(undefined)).toBe(false)
+    expect(hasWildcardEgress({})).toBe(false)
+    expect(hasWildcardEgress({ allowedDomains: ["a.com"] })).toBe(false)
+    expect(
+      hasWildcardEgress({
+        allowedDomains: ["*"],
+        rules: [{ domain: "api.a.com", methods: ["GET"], paths: ["*"] }],
+      })
+    ).toBe(false)
+    expect(
+      hasWildcardEgress({
+        allowedDomains: ["a.com"],
+        rules: [{ domain: "*", methods: ["GET"], paths: ["*"] }],
+      })
+    ).toBe(false)
+  })
+})
+
+describe("applySecurityPostureToNetworkAccess", () => {
+  it("changes nothing under balanced or without a wildcard", () => {
+    const wildcard: NetworkAllowlist = { allowedDomains: ["*"] }
+    const named: NetworkAllowlist = { allowedDomains: ["a.com"] }
+    expect(applySecurityPostureToNetworkAccess(wildcard, "balanced")).toBe(wildcard)
+    expect(applySecurityPostureToNetworkAccess(named, "strict")).toBe(named)
+    expect(applySecurityPostureToNetworkAccess(undefined, "strict")).toBeUndefined()
+  })
+
+  it("drops the wildcard and keeps the named domains under strict", () => {
+    expect(
+      applySecurityPostureToNetworkAccess(
+        { allowedDomains: ["*", "a.com", "none"], reasoning: "r" },
+        "strict"
+      )
+    ).toEqual({ allowedDomains: ["a.com"], reasoning: "r" })
+    const onlyWildcard = applySecurityPostureToNetworkAccess({ allowedDomains: ["*"] }, "strict")
+    expect(onlyWildcard).toEqual({ allowedDomains: [] })
+    expect(evaluateEgress("https://a.com/", onlyWildcard, "balanced").allowed).toBe(false)
+  })
+
+  it("keeps the reach of a wildcard that only clamped named rules", () => {
+    const rules = [{ domain: "api.a.com", methods: ["GET" as const], paths: ["/v1/*"] }]
+    expect(applySecurityPostureToNetworkAccess({ allowedDomains: ["*"], rules }, "strict")).toEqual(
+      { allowedDomains: ["api.a.com"], rules }
+    )
+  })
+
+  it("narrows a wildcard rule to the named domains it was clamped to", () => {
+    const access: NetworkAllowlist = {
+      allowedDomains: ["a.com", "b.com"],
+      rules: [{ domain: "*", methods: ["GET"], paths: ["/x/*"], ports: [8443] }],
+    }
+    const strict = applySecurityPostureToNetworkAccess(access, "strict")
+    expect(strict).toEqual({
+      allowedDomains: ["a.com", "b.com"],
+      rules: [
+        { domain: "a.com", methods: ["GET"], paths: ["/x/*"], ports: [8443] },
+        { domain: "b.com", methods: ["GET"], paths: ["/x/*"], ports: [8443] },
+      ],
+    })
+    expect(hasNetworkAccessWidened(access, strict)).toBe(false)
+  })
+
+  it("removes a wildcard rule nothing named clamps, so its methods cannot widen a named rule", () => {
+    const access: NetworkAllowlist = {
+      rules: [
+        { domain: "*", methods: ["POST"], paths: ["*"] },
+        { domain: "b.com", methods: ["GET"], paths: ["/read/*"] },
+      ],
+    }
+    const strict = applySecurityPostureToNetworkAccess(access, "strict")
+    expect(strict).toEqual({ rules: [{ domain: "b.com", methods: ["GET"], paths: ["/read/*"] }] })
+    expect(evaluateNetworkRequest("https://b.com/write", "POST", access, "balanced").allowed).toBe(
+      true
+    )
+    expect(evaluateNetworkRequest("https://b.com/write", "POST", access, "strict").allowed).toBe(
+      false
+    )
+    expect(evaluateNetworkRequest("https://b.com/read/1", "GET", access, "strict").allowed).toBe(
+      true
+    )
+  })
+
+  it("keeps the domains a person added to a wildcard declaration", () => {
+    const effective = applyNetworkAllowlistOverrides(
+      { allowedDomains: ["*"] },
+      { added: ["granted.com"], removed: [] }
+    )
+    const strict = applySecurityPostureToNetworkAccess(effective, "strict")
+    expect(strict?.allowedDomains).toEqual(["granted.com"])
+    expect(evaluateEgress("https://granted.com/", strict, "strict").allowed).toBe(true)
+    expect(evaluateEgress("https://other.com/", strict, "strict").allowed).toBe(false)
+  })
+
+  it("is idempotent", () => {
+    const access: NetworkAllowlist = {
+      allowedDomains: ["*", "a.com"],
+      rules: [{ domain: "*", methods: ["GET"], paths: ["*"] }],
+    }
+    const once = applySecurityPostureToNetworkAccess(access, "strict")
+    expect(applySecurityPostureToNetworkAccess(once, "strict")).toBe(once)
   })
 })
 

@@ -77,7 +77,7 @@ beforeEach(() => {
     librarySubFilter: "all",
     filters: {
       ...usePluginsStore.getState().filters,
-      status: "all",
+      statuses: [],
       hasUpdate: false,
       configurable: false,
     },
@@ -133,7 +133,7 @@ describe("useLibrarySubFilterSegments", () => {
 
   it("emits an empty active value for a custom sheet status so nothing is falsely lit", () => {
     usePluginsStore.setState({
-      filters: { ...usePluginsStore.getState().filters, status: "disabled" },
+      filters: { ...usePluginsStore.getState().filters, statuses: ["disabled"] },
     })
     const { result } = renderHook(() => useLibrarySubFilterSegments())
     expect(result.current.value).toBe("")
@@ -146,7 +146,7 @@ describe("useLibrarySubFilterSegments", () => {
 })
 
 describe("deriveActiveSubFilter (single source of truth)", () => {
-  const base = { configurable: false, hasUpdate: false, status: "all" }
+  const base = { configurable: false, hasUpdate: false, statuses: [] }
   it("maps configurable first", () => {
     expect(deriveActiveSubFilter({ ...base, configurable: true })).toBe("configurable")
   })
@@ -154,13 +154,13 @@ describe("deriveActiveSubFilter (single source of truth)", () => {
     expect(deriveActiveSubFilter({ ...base, hasUpdate: true })).toBe("updates")
   })
   it("maps status enabled / error", () => {
-    expect(deriveActiveSubFilter({ ...base, status: "enabled" })).toBe("enabled")
-    expect(deriveActiveSubFilter({ ...base, status: "error" })).toBe("errored")
+    expect(deriveActiveSubFilter({ ...base, statuses: ["enabled"] })).toBe("enabled")
+    expect(deriveActiveSubFilter({ ...base, statuses: ["error"] })).toBe("errored")
   })
   it("maps the all-clear filters to 'all'", () => {
     expect(deriveActiveSubFilter(base)).toBe("all")
   })
   it("returns '' for a custom status set via the filter sheet (no chip)", () => {
-    expect(deriveActiveSubFilter({ ...base, status: "disabled" })).toBe("")
+    expect(deriveActiveSubFilter({ ...base, statuses: ["disabled"] })).toBe("")
   })
 })

@@ -33,6 +33,7 @@ const RESET = {
   activeSection: "library" as const,
   librarySubFilter: "all" as const,
   governanceView: "permissions" as const,
+  devtoolsView: "session" as const,
   detailSubTab: "overview" as const,
   listViewMode: "list" as const,
   filters: DEFAULT_PLUGIN_FILTERS,
@@ -48,6 +49,7 @@ const RESET = {
   updateDialog: null,
   selectionMode: false,
   detailOverviewView: "info" as const,
+  detailDataRange: "7d" as const,
 }
 
 describe("usePluginsStore", () => {
@@ -55,11 +57,27 @@ describe("usePluginsStore", () => {
     usePluginsStore.setState(RESET)
   })
 
+  it("rehydrates the v1 layout preference and keeps filter state session-only", async () => {
+    const options = usePluginsStore.persist.getOptions()
+    expect(options.name).toBe("plugins-ui-prefs")
+    expect(options.version).toBe(1)
+    await options.storage?.setItem("plugins-ui-prefs", {
+      version: 1,
+      state: { listViewMode: "card" },
+    })
+    await usePluginsStore.persist.rehydrate()
+    expect(usePluginsStore.getState().listViewMode).toBe("card")
+    expect(usePluginsStore.getState().filters).toEqual(DEFAULT_PLUGIN_FILTERS)
+    usePluginsStore.getState().setFilters({ statuses: ["waiting", "error"] })
+    expect(options.partialize?.(usePluginsStore.getState())).toEqual({ listViewMode: "card" })
+  })
+
   it("starts with documented defaults", () => {
     const { result } = renderHook(() => usePluginsStore())
     expect(result.current.activeSection).toBe("library")
     expect(result.current.librarySubFilter).toBe("all")
     expect(result.current.governanceView).toBe("permissions")
+    expect(result.current.devtoolsView).toBe("session")
     expect(result.current.detailSubTab).toBe("overview")
     expect(result.current.listViewMode).toBe("list")
     expect(result.current.filters).toEqual(DEFAULT_PLUGIN_FILTERS)
@@ -94,6 +112,15 @@ describe("usePluginsStore", () => {
       }
     })
 
+    it("setDevtoolsView switches across the four workbench views", () => {
+      const { result } = renderHook(() => usePluginsStore())
+      const views = ["manifest", "managed-ide", "diagnostics", "session"] as const
+      for (const view of views) {
+        act(() => result.current.setDevtoolsView(view))
+        expect(result.current.devtoolsView).toBe(view)
+      }
+    })
+
     it("setDetailSubTab switches across the 5 sub-tab values", () => {
       const { result } = renderHook(() => usePluginsStore())
       const subs = ["capabilities", "configure", "permissions", "data", "overview"] as const
@@ -111,12 +138,12 @@ describe("usePluginsStore", () => {
       expect(result.current.listViewMode).toBe("list")
     })
 
-    it("setLibrarySubFilter='enabled' mutates filters.status to enabled and clears hasUpdate", () => {
+    it("setLibrarySubFilter='enabled' mutates filters.statuses to enabled and clears hasUpdate", () => {
       const { result } = renderHook(() => usePluginsStore())
       act(() => result.current.setFilters({ hasUpdate: true }))
       act(() => result.current.setLibrarySubFilter("enabled"))
       expect(result.current.librarySubFilter).toBe("enabled")
-      expect(result.current.filters.status).toBe("enabled")
+      expect(result.current.filters.statuses).toEqual(["enabled"])
       expect(result.current.filters.hasUpdate).toBe(false)
     })
 
@@ -124,25 +151,25 @@ describe("usePluginsStore", () => {
       const { result } = renderHook(() => usePluginsStore())
       act(() => result.current.setLibrarySubFilter("updates"))
       expect(result.current.filters.hasUpdate).toBe(true)
-      expect(result.current.filters.status).toBe("all")
+      expect(result.current.filters.statuses).toEqual([])
     })
 
-    it("setLibrarySubFilter='errored' mutates filters.status to the Dexie 'error' enum value", () => {
+    it("setLibrarySubFilter='errored' mutates filters.statuses to the Dexie 'error' enum value", () => {
       const { result } = renderHook(() => usePluginsStore())
       act(() => result.current.setLibrarySubFilter("errored"))
       // Sub-filter UX label is "errored"; the underlying row.status enum is
       // "error" — the store maps between them so the existing filter
       // pipeline matches actual Dexie rows.
-      expect(result.current.filters.status).toBe("error")
+      expect(result.current.filters.statuses).toEqual(["error"])
       expect(result.current.filters.configurable).toBe(false)
     })
 
     it("setLibrarySubFilter='configurable' turns the configurable predicate on", () => {
       const { result } = renderHook(() => usePluginsStore())
-      act(() => result.current.setFilters({ status: "enabled", hasUpdate: true }))
+      act(() => result.current.setFilters({ statuses: ["enabled"], hasUpdate: true }))
       act(() => result.current.setLibrarySubFilter("configurable"))
       expect(result.current.librarySubFilter).toBe("configurable")
-      expect(result.current.filters.status).toBe("all")
+      expect(result.current.filters.statuses).toEqual([])
       expect(result.current.filters.hasUpdate).toBe(false)
       expect(result.current.filters.configurable).toBe(true)
     })
@@ -151,7 +178,7 @@ describe("usePluginsStore", () => {
       const { result } = renderHook(() => usePluginsStore())
       act(() => result.current.setLibrarySubFilter("configurable"))
       act(() => result.current.setLibrarySubFilter("all"))
-      expect(result.current.filters.status).toBe("all")
+      expect(result.current.filters.statuses).toEqual([])
       expect(result.current.filters.hasUpdate).toBe(false)
       expect(result.current.filters.configurable).toBe(false)
     })
@@ -162,14 +189,14 @@ describe("usePluginsStore", () => {
         result.current.setFilters({
           query: "hello",
           sort: "rating",
-          signedOnly: true,
+          signatures: ["verified"],
         })
       )
       expect(result.current.filters).toEqual({
         ...DEFAULT_PLUGIN_FILTERS,
         query: "hello",
         sort: "rating",
-        signedOnly: true,
+        signatures: ["verified"],
       })
     })
 
@@ -178,8 +205,8 @@ describe("usePluginsStore", () => {
       act(() =>
         result.current.setFilters({
           query: "x",
-          capability: "tools",
-          status: "error",
+          capabilities: ["tools"],
+          statuses: ["error"],
           hasUpdate: true,
         })
       )
@@ -189,10 +216,10 @@ describe("usePluginsStore", () => {
 
     it("setQuery only mutates the query field", () => {
       const { result } = renderHook(() => usePluginsStore())
-      act(() => result.current.setFilters({ capability: "tools", sort: "usage" }))
+      act(() => result.current.setFilters({ capabilities: ["tools"], sort: "usage" }))
       act(() => result.current.setQuery("alpha"))
       expect(result.current.filters.query).toBe("alpha")
-      expect(result.current.filters.capability).toBe("tools")
+      expect(result.current.filters.capabilities).toEqual(["tools"])
       expect(result.current.filters.sort).toBe("usage")
     })
   })
@@ -404,6 +431,15 @@ describe("usePluginsStore", () => {
       act(() => result.current.openDetail("plugin_b"))
       expect(result.current.detailSubTab).toBe("permissions")
       expect(result.current.detailOverviewView).toBe("info")
+    })
+
+    it("keeps the Data tab's telemetry window across plugins", () => {
+      const { result } = renderHook(() => usePluginsStore())
+      expect(result.current.detailDataRange).toBe("7d")
+      act(() => result.current.openDetail("plugin_a"))
+      act(() => result.current.setDetailDataRange("24h"))
+      act(() => result.current.openDetail("plugin_b"))
+      expect(result.current.detailDataRange).toBe("24h")
     })
 
     it("openUpdateDialog scopes to one plugin or to all", () => {

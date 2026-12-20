@@ -47,47 +47,47 @@ describe("PluginActiveFilters", () => {
   })
 
   it("names a curated capability the way the category rail does", () => {
-    usePluginsStore.setState({ filters: { ...DEFAULT_PLUGIN_FILTERS, capability: "commands" } })
+    usePluginsStore.setState({ filters: { ...DEFAULT_PLUGIN_FILTERS, capabilities: ["commands"] } })
     render(<PluginActiveFilters />)
-    expect(screen.getByTestId("plugin-active-filter-capability").textContent).toContain(
+    expect(screen.getByTestId("plugin-active-filter-capabilities:commands").textContent).toContain(
       'chip.capability:{"value":"plugins.categorySidebar.capability.commands"}'
     )
   })
 
   it("keeps an uncurated capability id as is", () => {
     usePluginsStore.setState({
-      filters: { ...DEFAULT_PLUGIN_FILTERS, capability: "made-up-capability" },
+      filters: { ...DEFAULT_PLUGIN_FILTERS, capabilities: ["made-up-capability"] },
     })
     render(<PluginActiveFilters />)
-    expect(screen.getByTestId("plugin-active-filter-capability").textContent).toContain(
-      'chip.capability:{"value":"made-up-capability"}'
-    )
+    expect(
+      screen.getByTestId("plugin-active-filter-capabilities:made-up-capability").textContent
+    ).toContain('chip.capability:{"value":"made-up-capability"}')
   })
 
   it("renders capability, permission, source chips when set", () => {
     usePluginsStore.setState({
       filters: {
         ...DEFAULT_PLUGIN_FILTERS,
-        capability: "tools",
+        capabilities: ["tools"],
         permission: "clipboard:read",
-        source: "marketplace",
+        sources: ["marketplace"],
       },
     })
     render(<PluginActiveFilters />)
-    expect(screen.getByTestId("plugin-active-filter-capability")).toBeInTheDocument()
+    expect(screen.getByTestId("plugin-active-filter-capabilities:tools")).toBeInTheDocument()
     expect(screen.getByTestId("plugin-active-filter-permission")).toBeInTheDocument()
-    expect(screen.getByTestId("plugin-active-filter-source")).toBeInTheDocument()
+    expect(screen.getByTestId("plugin-active-filter-sources:marketplace")).toBeInTheDocument()
   })
 
   // Suppression follows the segment the toolbar LIGHTS (derived from
   // `filters`), never the stored `librarySubFilter`.
   it("hides only the dimension the lit segment shows", () => {
     usePluginsStore.setState({
-      filters: { ...DEFAULT_PLUGIN_FILTERS, status: "enabled" },
+      filters: { ...DEFAULT_PLUGIN_FILTERS, statuses: ["enabled"] },
       librarySubFilter: "enabled",
     })
     render(<PluginActiveFilters />)
-    expect(screen.queryByTestId("plugin-active-filter-status")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("plugin-active-filter-statuses:enabled")).not.toBeInTheDocument()
   })
 
   it("shows the status chip when another dimension lights the segment", () => {
@@ -96,27 +96,27 @@ describe("PluginActiveFilters", () => {
     usePluginsStore.setState({
       filters: {
         ...DEFAULT_PLUGIN_FILTERS,
-        status: "enabled",
+        statuses: ["enabled"],
         hasUpdate: true,
         configurable: true,
       },
       librarySubFilter: "enabled",
     })
     render(<PluginActiveFilters />)
-    expect(screen.getByTestId("plugin-active-filter-status")).toBeInTheDocument()
+    expect(screen.getByTestId("plugin-active-filter-statuses:enabled")).toBeInTheDocument()
     expect(screen.getByTestId("plugin-active-filter-hasUpdate")).toBeInTheDocument()
     expect(screen.queryByTestId("plugin-active-filter-configurable")).not.toBeInTheDocument()
   })
 
   it("shows a sheet-set status with no segment of its own, whatever librarySubFilter says", () => {
     usePluginsStore.setState({
-      filters: { ...DEFAULT_PLUGIN_FILTERS, status: "disabled" },
+      filters: { ...DEFAULT_PLUGIN_FILTERS, statuses: ["disabled"] },
       // Stale stored sub-filter: it used to hide this chip although no
       // segment was lit.
       librarySubFilter: "updates",
     })
     render(<PluginActiveFilters />)
-    expect(screen.getByTestId("plugin-active-filter-status").textContent).toContain(
+    expect(screen.getByTestId("plugin-active-filter-statuses:disabled").textContent).toContain(
       'chip.status:{"value":"plugins.card.status.disabled"}'
     )
   })
@@ -125,18 +125,18 @@ describe("PluginActiveFilters", () => {
     usePluginsStore.setState({
       filters: {
         ...DEFAULT_PLUGIN_FILTERS,
-        source: "builtin",
-        status: "error",
+        sources: ["builtin"],
+        statuses: ["error"],
         hasUpdate: true,
         sort: "updated",
         permission: "clipboard:read",
       },
     })
     render(<PluginActiveFilters />)
-    expect(screen.getByTestId("plugin-active-filter-source").textContent).toContain(
+    expect(screen.getByTestId("plugin-active-filter-sources:builtin").textContent).toContain(
       "plugins.source.builtin"
     )
-    expect(screen.getByTestId("plugin-active-filter-status").textContent).toContain(
+    expect(screen.getByTestId("plugin-active-filter-statuses:error").textContent).toContain(
       "plugins.card.status.error"
     )
     expect(screen.getByTestId("plugin-active-filter-sort").textContent).toContain(
@@ -151,13 +151,13 @@ describe("PluginActiveFilters", () => {
 
   it("keeps an unknown source or status as written", () => {
     usePluginsStore.setState({
-      filters: { ...DEFAULT_PLUGIN_FILTERS, source: "weird", status: "installed" },
+      filters: { ...DEFAULT_PLUGIN_FILTERS, sources: ["weird"], statuses: ["installed"] },
     })
     render(<PluginActiveFilters />)
-    expect(screen.getByTestId("plugin-active-filter-source").textContent).toContain(
+    expect(screen.getByTestId("plugin-active-filter-sources:weird").textContent).toContain(
       'chip.source:{"value":"weird"}'
     )
-    expect(screen.getByTestId("plugin-active-filter-status").textContent).toContain(
+    expect(screen.getByTestId("plugin-active-filter-statuses:installed").textContent).toContain(
       'chip.status:{"value":"installed"}'
     )
   })
@@ -171,14 +171,31 @@ describe("PluginActiveFilters", () => {
     expect(usePluginsStore.getState().filters.tag).toBeNull()
   })
 
-  it("shows a signedOnly chip when filters.signedOnly is true", () => {
+  it("removes a verified signature chip", () => {
     usePluginsStore.setState({
-      filters: { ...DEFAULT_PLUGIN_FILTERS, signedOnly: true },
+      filters: { ...DEFAULT_PLUGIN_FILTERS, signatures: ["verified"] },
     })
     render(<PluginActiveFilters />)
-    const chip = screen.getByTestId("plugin-active-filter-signedOnly")
+    const chip = screen.getByTestId("plugin-active-filter-signatures:verified")
     fireEvent.click(chip.querySelector("button")!)
-    expect(usePluginsStore.getState().filters.signedOnly).toBe(false)
+    expect(usePluginsStore.getState().filters.signatures).toEqual([])
+  })
+
+  it("removes just the selected value from a multi-select dimension", () => {
+    usePluginsStore.setState({
+      filters: {
+        ...DEFAULT_PLUGIN_FILTERS,
+        statuses: ["disabled", "error"],
+        capabilities: ["tools"],
+      },
+    })
+    render(<PluginActiveFilters />)
+    fireEvent.click(screen.getByRole("button", { name: /status.disabled/ }))
+    expect(usePluginsStore.getState().filters).toMatchObject({
+      statuses: ["error"],
+      capabilities: ["tools"],
+    })
+    expect(screen.queryByTestId("plugin-active-filter-statuses:disabled")).not.toBeInTheDocument()
   })
 
   it("shows a sort chip only when sort is not the default", () => {
@@ -191,7 +208,7 @@ describe("PluginActiveFilters", () => {
 
   it("does not show a sort chip for the default 'name' sort", () => {
     usePluginsStore.setState({
-      filters: { ...DEFAULT_PLUGIN_FILTERS, sort: "name", capability: "tools" },
+      filters: { ...DEFAULT_PLUGIN_FILTERS, sort: "name", capabilities: ["tools"] },
     })
     render(<PluginActiveFilters />)
     expect(screen.queryByTestId("plugin-active-filter-sort")).not.toBeInTheDocument()
@@ -202,16 +219,16 @@ describe("PluginActiveFilters", () => {
       filters: {
         ...DEFAULT_PLUGIN_FILTERS,
         query: "x",
-        capability: "tools",
-        signedOnly: true,
+        capabilities: ["tools"],
+        signatures: ["verified"],
       },
     })
     render(<PluginActiveFilters />)
     fireEvent.click(screen.getByText("clearAll"))
     const next = usePluginsStore.getState().filters
     expect(next.query).toBe("")
-    expect(next.capability).toBe("all")
-    expect(next.signedOnly).toBe(false)
+    expect(next.capabilities).toEqual([])
+    expect(next.signatures).toEqual([])
   })
 
   // `w-max` keeps the chip row one line inside the status bar's horizontal
@@ -219,7 +236,7 @@ describe("PluginActiveFilters", () => {
   // describes, the very shift it exists to prevent.
   it("keeps the chip row on a single line for the parent's scroller", () => {
     usePluginsStore.setState({
-      filters: { ...DEFAULT_PLUGIN_FILTERS, capability: "tools" },
+      filters: { ...DEFAULT_PLUGIN_FILTERS, capabilities: ["tools"] },
     })
     render(<PluginActiveFilters />)
     const group = screen.getByTestId("plugin-active-filters")
@@ -239,7 +256,7 @@ describe("useHasActivePluginFilters", () => {
 
   it("is true once a filter leaves its default", () => {
     usePluginsStore.setState({
-      filters: { ...DEFAULT_PLUGIN_FILTERS, capability: "tools" },
+      filters: { ...DEFAULT_PLUGIN_FILTERS, capabilities: ["tools"] },
     })
     const { result } = renderHook(() => useHasActivePluginFilters())
     expect(result.current).toBe(true)
@@ -253,7 +270,7 @@ describe("useHasActivePluginFilters", () => {
 
   it("is false when the only non-default filters are sub-filter-owned and suppressed", () => {
     usePluginsStore.setState({
-      filters: { ...DEFAULT_PLUGIN_FILTERS, status: "enabled" },
+      filters: { ...DEFAULT_PLUGIN_FILTERS, statuses: ["enabled"] },
       librarySubFilter: "enabled",
     })
     const { result } = renderHook(() => useHasActivePluginFilters())
@@ -263,15 +280,15 @@ describe("useHasActivePluginFilters", () => {
 
 describe("segmentOwnedDimensions", () => {
   it("maps each lit segment to the one dimension it shows", () => {
-    expect(segmentOwnedDimensions({ ...DEFAULT_PLUGIN_FILTERS, status: "error" })).toEqual({
+    expect(segmentOwnedDimensions({ ...DEFAULT_PLUGIN_FILTERS, statuses: ["error"] })).toEqual({
       status: true,
       hasUpdate: false,
       configurable: false,
     })
     expect(
-      segmentOwnedDimensions({ ...DEFAULT_PLUGIN_FILTERS, status: "error", hasUpdate: true })
+      segmentOwnedDimensions({ ...DEFAULT_PLUGIN_FILTERS, statuses: ["error"], hasUpdate: true })
     ).toEqual({ status: false, hasUpdate: true, configurable: false })
-    expect(segmentOwnedDimensions({ ...DEFAULT_PLUGIN_FILTERS, status: "disabled" })).toEqual({
+    expect(segmentOwnedDimensions({ ...DEFAULT_PLUGIN_FILTERS, statuses: ["disabled"] })).toEqual({
       status: false,
       hasUpdate: false,
       configurable: false,

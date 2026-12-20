@@ -1,4 +1,10 @@
-import { fetchMarketplaceCatalog, fetchAllSourceEntries } from "./github-marketplace"
+import {
+  catalogErrorCode,
+  fetchAllSourceEntries,
+  fetchMarketplaceCatalog,
+  fetchSourceResult,
+  MarketplaceCatalogError,
+} from "./github-marketplace"
 
 const fetchGithubFileMock = jest.fn()
 jest.mock("./github-source", () => ({
@@ -63,9 +69,12 @@ describe("fetchMarketplaceCatalog", () => {
     expect(catalog.repoUrl).toBe("https://github.com/acme/store/tree/next")
   })
 
-  it("throws when no catalog exists", async () => {
+  it("throws a coded error when no catalog exists", async () => {
     fetchGithubFileMock.mockResolvedValue(null)
-    await expect(fetchMarketplaceCatalog("acme/empty")).rejects.toThrow(/no marketplace.json/i)
+    const error = await fetchMarketplaceCatalog("acme/empty").catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(MarketplaceCatalogError)
+    expect((error as MarketplaceCatalogError).code).toBe("no-catalog")
+    expect((error as Error).message).toMatch(/no marketplace.json/i)
   })
 
   it("throws on invalid JSON", async () => {
@@ -73,9 +82,11 @@ describe("fetchMarketplaceCatalog", () => {
     await expect(fetchMarketplaceCatalog("acme/bad")).rejects.toThrow(/valid JSON/i)
   })
 
-  it("throws when plugins is missing", async () => {
+  it("throws when the catalog lists neither plugins nor cogpacks", async () => {
     fetchGithubFileMock.mockResolvedValue(JSON.stringify({ name: "x" }))
-    await expect(fetchMarketplaceCatalog("acme/x")).rejects.toThrow(/plugins/i)
+    await expect(fetchMarketplaceCatalog("acme/x")).rejects.toMatchObject({ code: "no-listing" })
+    fetchGithubFileMock.mockResolvedValue("null")
+    await expect(fetchMarketplaceCatalog("acme/x")).rejects.toMatchObject({ code: "no-listing" })
   })
 
   it("resolves presets against catalog plugin names, keeping missing ones", async () => {
@@ -150,6 +161,151 @@ describe("fetchMarketplaceCatalog", () => {
   })
 })
 
+// 32 bytes of 0x01, base64 — a well-formed Ed25519 public key.
+const KEY = Buffer.alloc(32, 1).toString("base64")
+const SHA = "a".repeat(64)
+
+describe("catalog cogpacks", () => {
+  beforeEach(() => fetchGithubFileMock.mockReset())
+
+  const withCatalog = (catalog: unknown) =>
+    fetchGithubFileMock.mockImplementation(async (_ref: unknown, path: string) =>
+      path === "marketplace.json" ? JSON.stringify(catalog) : null
+    )
+
+  it("shelves pinned cogpacks from the repository and from HTTPS", async () => {
+    withCatalog({
+      plugins: [],
+      cogpacks: [
+        {
+          name: "Starter",
+          description: " The basics ",
+          version: "1.2.0",
+          url: "./packs/starter.cogpack",
+          sha256: SHA.toUpperCase(),
+          publisherKey: KEY,
+        },
+        { name: "Remote", url: "https://example.com/r.cogpack", sha256: SHA, publisherKey: KEY },
+      ],
+    })
+    const catalog = await fetchMarketplaceCatalog("acme/store@v1")
+    expect(catalog.rejectedCogpacks).toEqual([])
+    expect(catalog.cogpacks).toEqual([
+      {
+        id: "acme/store:Starter",
+        name: "Starter",
+        description: "The basics",
+        version: "1.2.0",
+        location: {
+          kind: "repository",
+          path: "packs/starter.cogpack",
+          github: { owner: "acme", repo: "store", ref: "v1" },
+        },
+        // The pin is compared case-insensitively, so it is stored lower-case.
+        sha256: SHA,
+        publisherKey: KEY,
+        catalogId: "acme/store@v1",
+      },
+      {
+        id: "acme/store:Remote",
+        name: "Remote",
+        location: { kind: "https", url: "https://example.com/r.cogpack" },
+        sha256: SHA,
+        publisherKey: KEY,
+        catalogId: "acme/store@v1",
+      },
+    ])
+  })
+
+  it("accepts a catalog that lists only cogpacks", async () => {
+    withCatalog({ cogpacks: [{ name: "Only", url: "a.cogpack", sha256: SHA, publisherKey: KEY }] })
+    const catalog = await fetchMarketplaceCatalog("acme/store")
+    expect(catalog.entries).toEqual([])
+    expect(catalog.cogpacks.map((c) => c.name)).toEqual(["Only"])
+  })
+
+  it("reports every malformed pin instead of shelving it", async () => {
+    withCatalog({
+      plugins: [],
+      cogpacks: [
+        { url: "a.cogpack", sha256: SHA, publisherKey: KEY },
+        { name: "Http", url: "http://example.com/a.cogpack", sha256: SHA, publisherKey: KEY },
+        { name: "Creds", url: "https://u:p@example.com/a", sha256: SHA, publisherKey: KEY },
+        { name: "Escape", url: "../outside.cogpack", sha256: SHA, publisherKey: KEY },
+        { name: "Absolute", url: "/etc/a.cogpack", sha256: SHA, publisherKey: KEY },
+        { name: "Scheme", url: "file:///a.cogpack", sha256: SHA, publisherKey: KEY },
+        { name: "ShortSha", url: "a.cogpack", sha256: "abc", publisherKey: KEY },
+        { name: "BadKey", url: "a.cogpack", sha256: SHA, publisherKey: "not base64!" },
+        {
+          name: "ShortKey",
+          url: "a.cogpack",
+          sha256: SHA,
+          publisherKey: Buffer.alloc(16).toString("base64"),
+        },
+        { name: "Good", url: "a.cogpack", sha256: SHA, publisherKey: KEY },
+        { name: "Good", url: "b.cogpack", sha256: SHA, publisherKey: KEY },
+        7,
+      ],
+    })
+    const catalog = await fetchMarketplaceCatalog("acme/store")
+    expect(catalog.cogpacks.map((c) => c.name)).toEqual(["Good"])
+    expect(catalog.rejectedCogpacks).toEqual([
+      { index: 0, issue: "missing-name" },
+      { index: 1, name: "Http", issue: "invalid-url" },
+      { index: 2, name: "Creds", issue: "invalid-url" },
+      { index: 3, name: "Escape", issue: "invalid-url" },
+      { index: 4, name: "Absolute", issue: "invalid-url" },
+      { index: 5, name: "Scheme", issue: "invalid-url" },
+      { index: 6, name: "ShortSha", issue: "invalid-sha256" },
+      { index: 7, name: "BadKey", issue: "invalid-publisher-key" },
+      { index: 8, name: "ShortKey", issue: "invalid-publisher-key" },
+      { index: 10, name: "Good", issue: "duplicate-name" },
+      { index: 11, issue: "missing-name" },
+    ])
+  })
+
+  it("leaves the shelf empty when the catalog has no cogpacks array", async () => {
+    withCatalog({ plugins: [], cogpacks: "nope" })
+    const catalog = await fetchMarketplaceCatalog("acme/store")
+    expect(catalog.cogpacks).toEqual([])
+    expect(catalog.rejectedCogpacks).toEqual([])
+  })
+})
+
+describe("catalogErrorCode", () => {
+  it("recovers the code behind a stored message, and nothing else", () => {
+    expect(catalogErrorCode(new MarketplaceCatalogError("no-catalog").message)).toBe("no-catalog")
+    expect(catalogErrorCode(new MarketplaceCatalogError("invalid-json").message)).toBe(
+      "invalid-json"
+    )
+    expect(catalogErrorCode("GitHub API 500 for marketplace.json")).toBeNull()
+  })
+})
+
+describe("fetchSourceResult", () => {
+  beforeEach(() => fetchGithubFileMock.mockReset())
+
+  it("carries the failure code so the UI can word a missing catalog", async () => {
+    fetchGithubFileMock.mockResolvedValue(null)
+    await expect(fetchSourceResult("acme/none")).resolves.toEqual({
+      repoRef: "acme/none",
+      ok: false,
+      message: "no marketplace.json found in this repository",
+      code: "no-catalog",
+    })
+  })
+
+  it("has no code for a transport failure", async () => {
+    fetchGithubFileMock.mockRejectedValue(new Error("GitHub API 500 for marketplace.json"))
+    const result = await fetchSourceResult("acme/down")
+    expect(result).toEqual({
+      repoRef: "acme/down",
+      ok: false,
+      message: "GitHub API 500 for marketplace.json",
+    })
+  })
+})
+
 describe("fetchAllSourceEntries", () => {
   beforeEach(() => fetchGithubFileMock.mockReset())
 
@@ -158,8 +314,9 @@ describe("fetchAllSourceEntries", () => {
       if (ref.repo === "good" && path === "marketplace.json") return CATALOG
       return null // "bad" repo → no catalog → error
     })
-    const { entries, errors } = await fetchAllSourceEntries(["acme/good", "acme/bad"])
+    const { entries, errors, cogpacks } = await fetchAllSourceEntries(["acme/good", "acme/bad"])
     expect(entries).toHaveLength(2)
+    expect(cogpacks).toEqual([])
     expect(errors).toHaveLength(1)
     expect(errors[0].repoRef).toBe("acme/bad")
   })

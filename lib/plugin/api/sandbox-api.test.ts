@@ -1,3 +1,4 @@
+import { bindPersonalOperationOrigin } from "@/lib/execution/personal-operation"
 import { withPluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 jest.mock("@/lib/sandbox/microvm-bridge", () => ({
   getMicrovmExec: jest.fn(),
@@ -62,6 +63,55 @@ describe("createSandboxAPI", () => {
     ;(getMicrovmExec as jest.Mock).mockReturnValue({ execute: jest.fn() })
     dispose()
     expect(setMicrovmExec).not.toHaveBeenCalled()
+  })
+
+  it("records only a content-free first-output event for the active local tool", async () => {
+    const fixture = (await import("@/lib/db/test-fixture")).createDbTestFixture({ seeded: false })
+    await fixture.initialize()
+    const { startToolExecutionRun, LOCAL_PERSON_RUN } =
+      await import("@/lib/execution/acting-authority")
+    await startToolExecutionRun("tool-session", {
+      runId: "tool-run",
+      localAuthorization:
+        LOCAL_PERSON_RUN as import("@/lib/execution/acting-authority").LocalPersonRun,
+    })
+    const { runEventJournal } = await import("@/lib/db/execution-runs")
+    const append = jest.spyOn(runEventJournal, "append").mockResolvedValue(undefined as never)
+    const controller = new AbortController()
+    const origin = bindPersonalOperationOrigin(
+      { executionRunId: "tool-run", sessionId: "tool-session" },
+      { sessionId: "tool-session", toolUseId: "local-call", scope: "local" }
+    )
+    try {
+      const forged = jest.fn()
+      const options = { signal: controller.signal, onFirstOutput: forged }
+      await withPluginExecutionContext(PLUGIN_ID, origin, () =>
+        createSandboxAPI(PLUGIN_ID).execute("ref", {} as never, options)
+      )
+      const trusted = jest.mocked(sandboxSessionRuntime.executeSandbox).mock.calls[0]?.[2]
+      expect(trusted?.onFirstOutput).toEqual(expect.any(Function))
+      trusted?.onFirstOutput?.()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(forged).not.toHaveBeenCalled()
+      expect(append).toHaveBeenCalledWith(
+        "tool-run",
+        expect.objectContaining({
+          type: "step.progress",
+          payload: {
+            stepId: "tool:local-call",
+            safeSummary: true,
+            summary: "Sandbox output started",
+          },
+        })
+      )
+      controller.abort()
+      trusted?.onFirstOutput?.()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(append).toHaveBeenCalledTimes(1)
+    } finally {
+      append.mockRestore()
+      await fixture.dispose()
+    }
   })
 
   it("delegates runtime operations through the host singleton", async () => {

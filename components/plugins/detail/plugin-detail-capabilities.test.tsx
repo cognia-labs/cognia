@@ -46,7 +46,7 @@ jest.mock("./plugin-pi-packages-section", () => ({
   ),
 }))
 
-import { PluginDetailCapabilities } from "./plugin-detail-capabilities"
+import { PluginDetailCapabilities, declaredCapabilityBadges } from "./plugin-detail-capabilities"
 
 function makePlugin(overrides: Partial<PluginRow> = {}): PluginRow {
   return {
@@ -67,6 +67,17 @@ function makePlugin(overrides: Partial<PluginRow> = {}): PluginRow {
 }
 
 describe("PluginDetailCapabilities", () => {
+  it("shows one badge for repeated declarations, including catalog aliases", () => {
+    const badges = declaredCapabilityBadges(
+      ["tools", "tools"],
+      ["TOOLS", "legacyTools", "other", "OTHER"],
+      () => ({ label: "Tools", known: true }),
+      (key) => (key === "legacyTools" ? "Tools" : null)
+    )
+    expect(badges.capabilities.map(({ key }) => key)).toEqual(["tools"])
+    expect(badges.contributions.map(({ key }) => key)).toEqual(["other"])
+  })
+
   it("renders capability badges from the plugin row", () => {
     mockPlugin = makePlugin()
     render(<PluginDetailCapabilities pluginId="alpha" />)

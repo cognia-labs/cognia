@@ -13,7 +13,11 @@ import {
   listPluginPermissions,
 } from "@/lib/plugin/core/transport"
 import { recordSilentFailure } from "@/lib/plugin/contracts/diagnostics-store"
-import { recordRevocation, recordTierDecision } from "@/lib/plugin/security/permission-decisions"
+import {
+  loadPermissionDecisions,
+  recordRevocation,
+  recordTierDecision,
+} from "@/lib/plugin/security/permission-decisions"
 
 jest.mock("@/lib/plugin/core/transport", () => ({
   ...jest.requireActual("@/lib/plugin/core/transport"),
@@ -27,6 +31,7 @@ jest.mock("@/lib/plugin/contracts/diagnostics-store", () => ({
   recordSilentFailure: jest.fn(),
 }))
 jest.mock("@/lib/plugin/security/permission-decisions", () => ({
+  loadPermissionDecisions: jest.fn().mockResolvedValue({ revoked: new Set(), tiers: new Map() }),
   recordRevocation: jest.fn().mockResolvedValue(undefined),
   recordTierDecision: jest.fn().mockResolvedValue(undefined),
 }))
@@ -241,6 +246,111 @@ describe("usePluginPermissions", () => {
           (e) => e.pluginId === "bg-plugin" && e.context === "background-read"
         )
       ).toBe(true)
+    )
+  })
+
+  describe("setPolicy", () => {
+    beforeEach(() => {
+      jest.mocked(isPluginGatewayAvailable).mockReturnValue(true)
+    })
+
+    it.each([
+      ["ask", "confirm"],
+      ["silent", "silent"],
+    ] as const)(
+      "grants back a revoked permission at %s, updating the native ledger only once",
+      async (policy, tier) => {
+        const guard = getPermissionGuard()
+        guard.registerPlugin("policy", ["clipboard:read"])
+        guard.revoke("policy", "clipboard:read")
+        const { result } = renderHook(() => usePluginPermissions())
+        await act(() => result.current.setPolicy("policy", "clipboard:read", policy))
+        expect(loadPermissionDecisions).toHaveBeenCalledWith("policy")
+        expect(result.current.getGranted("policy")).toContain("clipboard:read")
+        expect(result.current.getTier("policy", "clipboard:read")).toBe(tier)
+        expect(guard.isRevoked("policy", "clipboard:read")).toBe(false)
+        expect(recordRevocation).toHaveBeenCalledWith("policy", ["clipboard:read"], false)
+        expect(recordTierDecision).toHaveBeenCalledWith("policy", "clipboard:read", tier)
+        expect(grantPluginPermission).toHaveBeenCalledTimes(policy === "silent" ? 1 : 0)
+        expect(revokePluginPermission).toHaveBeenCalledTimes(policy === "ask" ? 1 : 0)
+      }
+    )
+
+    it("waits for a blocked decision to reach the native ledger before resolving", async () => {
+      getPermissionGuard().registerPlugin("policy", ["clipboard:read"])
+      let accept!: () => void
+      const native = new Promise<void>((resolve) => {
+        accept = resolve
+      })
+      jest.mocked(revokePluginPermission).mockReturnValueOnce(native)
+      const { result } = renderHook(() => usePluginPermissions())
+      const settled = jest.fn()
+      const pending = result.current.setPolicy("policy", "clipboard:read", "blocked").then(settled)
+      await waitFor(() =>
+        expect(revokePluginPermission).toHaveBeenCalledWith("policy", "clipboard:read")
+      )
+      expect(settled).not.toHaveBeenCalled()
+      expect(result.current.getGranted("policy")).toContain("clipboard:read")
+      await act(async () => {
+        accept()
+        await pending
+      })
+      expect(settled).toHaveBeenCalledTimes(1)
+      expect(result.current.getGranted("policy")).toEqual([])
+      expect(recordRevocation).toHaveBeenCalledWith("policy", ["clipboard:read"], true)
+      expect(recordTierDecision).not.toHaveBeenCalled()
+    })
+
+    it.each(["silent", "ask", "blocked"] as const)(
+      "rejects a refused native %s change without altering the live or saved decision",
+      async (policy) => {
+        const guard = getPermissionGuard()
+        guard.registerPlugin("policy", ["clipboard:read"])
+        guard.setTier("policy", "clipboard:read", "forbid")
+        const write = policy === "silent" ? grantPluginPermission : revokePluginPermission
+        jest.mocked(write).mockRejectedValueOnce(new Error("native refused"))
+        const { result } = renderHook(() => usePluginPermissions())
+        await expect(result.current.setPolicy("policy", "clipboard:read", policy)).rejects.toThrow(
+          "native refused"
+        )
+        expect(result.current.getGranted("policy")).toContain("clipboard:read")
+        expect(result.current.getTier("policy", "clipboard:read")).toBe("forbid")
+        expect(recordSilentFailure).toHaveBeenCalledWith(
+          "policy",
+          expect.objectContaining({ site: "permission.uiHostMutation" }),
+          expect.any(Error)
+        )
+        expect(recordRevocation).not.toHaveBeenCalled()
+        expect(recordTierDecision).not.toHaveBeenCalled()
+      }
+    )
+
+    it("respects disabled runtime grants before any host write", async () => {
+      getPermissionGuard({ allowRuntimeGrants: false })
+      const { result } = renderHook(() => usePluginPermissions())
+      await expect(result.current.setPolicy("policy", "clipboard:read", "silent")).rejects.toThrow(
+        "Runtime permission grants are disabled"
+      )
+      expect(grantPluginPermission).not.toHaveBeenCalled()
+      expect(recordTierDecision).not.toHaveBeenCalled()
+    })
+
+    it.each(["confirm", "forbid"] as const)(
+      "restores a grant without raising its %s tier",
+      async (tier) => {
+        const guard = getPermissionGuard()
+        guard.registerPlugin("policy", ["clipboard:read"])
+        guard.setTier("policy", "clipboard:read", tier)
+        guard.revoke("policy", "clipboard:read")
+        const { result } = renderHook(() => usePluginPermissions())
+        await act(async () => {
+          result.current.grant("policy", "clipboard:read", { grantedBy: "user" })
+        })
+        expect(result.current.getTier("policy", "clipboard:read")).toBe(tier)
+        expect(result.current.getGranted("policy")).toContain("clipboard:read")
+        expect(grantPluginPermission).not.toHaveBeenCalled()
+        expect(revokePluginPermission).toHaveBeenCalledWith("policy", "clipboard:read")
+      }
     )
   })
 

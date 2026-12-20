@@ -32,6 +32,11 @@ jest.mock("./governance/plugin-governance-header", () => ({
     <div data-testid="controls-governance" data-layout={layout} />
   ),
 }))
+jest.mock("./devtools/plugin-devtools-header", () => ({
+  PluginDevtoolsHeader: ({ layout }: { layout?: string }) => (
+    <div data-testid="controls-devtools" data-layout={layout} />
+  ),
+}))
 jest.mock("./discover/plugin-discover-header", () => ({
   PluginDiscoverHeader: ({ layout }: { layout?: string }) => (
     <div data-testid="controls-discover" data-layout={layout} />
@@ -85,14 +90,19 @@ describe("PluginSectionControls", () => {
     expect(screen.getByTestId("controls-discover")).toHaveAttribute("data-layout", "stacked")
   })
 
-  it.each(["agent-packages", "devtools"] as const)(
-    "renders nothing for %s, which carries its own controls",
-    (section) => {
-      const { container } = render(<PluginSectionControls section={section} />)
-      expect(container).toBeEmptyDOMElement()
-      expect(pluginSectionHasControls(section)).toBe(false)
-    }
-  )
+  // The four Devtools views are picked here, not from a tab bar nested in
+  // the pane, so both shells reach every view from the same tier.
+  it("renders the devtools view picker and forwards the layout", () => {
+    render(<PluginSectionControls section="devtools" layout="stacked" />)
+    expect(screen.getByTestId("controls-devtools")).toHaveAttribute("data-layout", "stacked")
+    expect(pluginSectionHasControls("devtools")).toBe(true)
+  })
+
+  it("renders nothing for agent-packages, which carries its own controls", () => {
+    const { container } = render(<PluginSectionControls section="agent-packages" />)
+    expect(container).toBeEmptyDOMElement()
+    expect(pluginSectionHasControls("agent-packages")).toBe(false)
+  })
 })
 
 describe("useVisiblePluginSection", () => {

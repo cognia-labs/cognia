@@ -56,6 +56,7 @@ import { usePluginDiagnostics } from "@/hooks/plugins"
 import { useLocalizedPluginText } from "@/hooks/plugins/use-localized-plugin-text"
 import { usePluginEnableAction } from "@/hooks/plugins/use-plugin-enable-action"
 import { usePluginEnableGate } from "@/hooks/plugins/use-plugin-enable-gate"
+import { pluginRowSignature } from "@/hooks/plugins/use-plugins"
 import { usePluginsStore } from "@/stores/plugins"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import type { PluginRow } from "@/lib/db/plugin-types"
@@ -63,7 +64,7 @@ import { PluginCompatibilityBadge } from "../_shared/plugin-compatibility-badge"
 import { PluginRuntimeSupportSection } from "./plugin-runtime-support-section"
 import type { PluginManifest } from "@/types/plugin"
 import { PluginSourceBadge } from "../plugin-source-badge"
-import { PluginSignatureBadge, type SignatureState } from "../plugin-signature-badge"
+import { PluginSignatureBadge } from "../plugin-signature-badge"
 import { PluginActivationProgress } from "../plugin-activation-progress"
 import { PluginRuntimeWarnings, PluginStatusPill } from "../plugin-status-badge"
 import { PluginPythonEnvironmentBadge } from "../python/plugin-python-environment-badge"
@@ -110,13 +111,7 @@ export function PluginDetailHeader({ plugin, onClose, reserveCloseCorner }: Prop
   const [recoveryFailed, setRecoveryFailed] = useState(false)
   const switchId = useId()
 
-  const signatureState: SignatureState = (() => {
-    const sig = (plugin.manifest as { signature?: { verified?: boolean; failed?: boolean } })
-      ?.signature
-    if (sig?.verified) return "verified"
-    if (sig?.failed) return "failed"
-    return "unverified"
-  })()
+  const signatureState = pluginRowSignature(plugin)
   const isLoading =
     plugin.status === "loading" || plugin.status === "enabling" || plugin.status === "updating"
   const updateAvailable = !!(plugin.manifest as { updateAvailable?: boolean })?.updateAvailable

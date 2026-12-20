@@ -12,9 +12,10 @@
 //
 // The active segment is DERIVED from `filters` (the single source of truth)
 // rather than from a separate stored field, so it can never disagree with
-// the filter sheet's status / has-update controls. A custom status set in
-// the sheet (e.g. "disabled") matches no segment — nothing is falsely
-// highlighted, and because no active value is there to protect them,
+// the filter sheet's status / has-update controls. Statuses set in the
+// sheet that no segment names (e.g. "disabled", or two at once) match no
+// segment — nothing is falsely highlighted, and because no active value is
+// there to protect them,
 // `visibleSegments` then drops whichever segments sit at 0.
 
 import { useMemo } from "react"
@@ -28,14 +29,14 @@ import type { PluginSectionToolbarProps } from "../plugin-section-toolbar"
 export function deriveActiveSubFilter(filters: {
   configurable: boolean
   hasUpdate: boolean
-  status: string
+  statuses: readonly string[]
 }): string {
   if (filters.configurable) return "configurable"
   if (filters.hasUpdate) return "updates"
-  if (filters.status === "enabled") return "enabled"
-  if (filters.status === "error") return "errored"
-  if (filters.status === "all") return "all"
-  // Custom status from the filter sheet — no quick-filter segment represents it.
+  if (filters.statuses.length === 0) return "all"
+  if (filters.statuses.length === 1 && filters.statuses[0] === "enabled") return "enabled"
+  if (filters.statuses.length === 1 && filters.statuses[0] === "error") return "errored"
+  // Statuses chosen in the filter sheet that no quick-filter segment represents.
   return ""
 }
 

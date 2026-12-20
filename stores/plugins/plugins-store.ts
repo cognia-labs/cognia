@@ -19,13 +19,15 @@
 //     redirect in `hooks/plugins/use-plugins-url-sync.ts` — the store has no
 //     `activeTab` concept.
 //   * `librarySubFilter` records the last quick-filter segment picked; the
-//     setter writes `filters.status` / `filters.hasUpdate` /
+//     setter writes `filters.statuses` / `filters.hasUpdate` /
 //     `filters.configurable` so the one filter pipeline interprets it. The
-//     filter sheet can move status and has-update directly too, so the LIT
+//     filter sheet can move statuses and has-update directly too, so the LIT
 //     segment is derived from `filters` (`deriveActiveSubFilter`), never read
-//     from this field. The sheet also owns capability / permission / source /
-//     tag / signed-only; sort lives in the Library header.
+//     from this field. The sheet also owns the other dimensions (capabilities,
+//     sources, runtimes, signatures, permission risk, cogset membership, tag);
+//     sort lives in the Library header.
 //   * `governanceView` picks between the cross-plugin aggregate views.
+//   * `devtoolsView` picks between the four Devtools workbench views.
 //   * `detailSubTab` is the detail pane's active tab when a plugin is
 //     selected. `openConfigure(pluginId)` opens the detail pane on the
 //     Configure tab.
@@ -34,6 +36,7 @@
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
+import type { PluginTelemetryRange } from "@/lib/plugin/telemetry/query"
 
 // `agent-packages` is the Pi package manager (ADR-0119). It is a section of
 // /plugins rather than a page of its own because it answers the same question
@@ -44,6 +47,13 @@ export type PluginNavSection = "library" | "discover" | "agent-packages" | "gove
 export type PluginLibrarySubFilter = "all" | "enabled" | "updates" | "configurable" | "errored"
 
 export type PluginGovernanceView = "permissions" | "scheduled" | "analytics" | "audit" | "policy"
+
+/**
+ * The Devtools workbench views, picked from the header's second tier: the dev
+ * session with hot reload and the file watcher, manifest validation with
+ * scaffolding, Managed IDE Dev Mode, and the API / lifecycle diagnostics.
+ */
+export type PluginDevtoolsView = "session" | "manifest" | "managed-ide" | "diagnostics"
 
 /**
  * The expandable sections of the detail pane, and only those.
@@ -65,9 +75,10 @@ export type PluginListViewMode = "list" | "card"
 
 export type PluginSortMode = "name" | "updated" | "usage" | "rating"
 
-export type PluginCapabilityFilter = string | "all"
 export type PluginPermissionFilter = string | "all"
-export type PluginSourceFilter = string | "all"
+
+/** How several chosen capabilities combine: any of them (OR) or all of them (AND). */
+export type PluginCapabilityMode = "any" | "all"
 
 /**
  * Discover's two axes, which used to be one.
@@ -113,32 +124,53 @@ export function effectiveDiscoverOrigin(
 export function curationAnswerableBy(origin: PluginDiscoverOrigin): boolean {
   return origin === "all" || origin === "registry"
 }
-export type PluginStatusFilter = string | "all"
-
+/**
+ * The Library's filters. Every multi-select dimension is a list: an empty
+ * list does not narrow, and the values inside one list combine as OR (a row
+ * matches when it matches any of them). Dimensions combine as AND. The one
+ * exception is `capabilities`, whose values combine as `capabilityMode` says.
+ * The predicates live in `hooks/plugins/use-plugins.ts` (`pluginRowMatchesFilters`), the
+ * only place that narrows the list.
+ */
 export interface PluginFilters {
   query: string
-  capability: PluginCapabilityFilter
+  /** Declared capabilities; the category rail writes a single one. */
+  capabilities: string[]
+  capabilityMode: PluginCapabilityMode
+  /** One exact permission id the plugin must declare. */
   permission: PluginPermissionFilter
-  source: PluginSourceFilter
+  /** Install sources (`row.source`). */
+  sources: string[]
+  /** Runtime types (`row.type`: frontend, python, hybrid, wasm, …). */
+  runtimes: string[]
   /**
-   * "enabled" / "disabled" / "error" are the user-facing meanings resolved by
-   * `pluginRowMatchesStatus` (hooks/plugins/use-plugins.ts) — the persisted
-   * `enabled` flag and the lifecycle error, not the Dexie `row.status`
+   * "enabled" / "disabled" / "waiting" / "error" are the user-facing meanings
+   * resolved by `pluginRowMatchesStatus` (hooks/plugins/use-plugins.ts) — the
+   * persisted `enabled` flag and the lifecycle, not the Dexie `row.status`
    * column, which is written at discovery and never follows the runtime. Any
    * other value is compared against `row.status` verbatim.
    */
-  status: PluginStatusFilter
+  statuses: string[]
+  /** Publisher signature states: "verified" / "unverified" / "failed". */
+  signatures: string[]
+  /** Permission sensitivity: "sensitive" / "standard" / "none". */
+  permissionRisks: string[]
+  /**
+   * Membership of the running cogset: "member" / "always-on" / "outside".
+   * Resolved against the effective cogset and the always-on set.
+   */
+  cogsetScopes: string[]
   /** A manifest keyword (the detail overview's keyword chips write it). */
   tag: string | null
   sort: PluginSortMode
-  /** Show only plugins with verified publisher signatures. */
-  signedOnly: boolean
   /** Show only plugins that have a marketplace update available. */
   hasUpdate: boolean
+  /** Show only plugins that declare Dexie tables of their own. */
+  hasDataTables: boolean
   /**
    * "Configurable" library sub-filter — keep only plugins that expose
    * configuration (`pluginExposesConfig`: a `configSchema` with properties or
-   * a custom `configComponent`). Behaviour lives in `usePlugins.applyFilters`;
+   * a custom `configComponent`). Behaviour lives in `pluginRowMatchesFilters`;
    * the library sub-filter setter is the only writer.
    */
   configurable: boolean
@@ -173,10 +205,12 @@ export interface ConflictSummary {
 interface PluginsStoreState {
   /** Top-level nav section in the 3-pane shell. */
   activeSection: PluginNavSection
-  /** Library sub-filter — also mutates `filters.status` / `filters.hasUpdate`. */
+  /** Library sub-filter — also mutates `filters.statuses` / `filters.hasUpdate`. */
   librarySubFilter: PluginLibrarySubFilter
   /** Which cross-plugin aggregate view is active under Governance. */
   governanceView: PluginGovernanceView
+  /** Which Devtools workbench view is active. */
+  devtoolsView: PluginDevtoolsView
   /**
    * Active detail tab when a plugin is selected. Deliberately NOT reset when
    * the selection changes: stepping through plugins on the Permissions tab
@@ -185,6 +219,11 @@ interface PluginsStoreState {
   detailSubTab: PluginDetailSubTab
   /** Info vs raw manifest on the Overview tab. Reset on every new selection. */
   detailOverviewView: PluginDetailOverviewView
+  /**
+   * The Data tab's telemetry window. Kept across selections, like the tab, so
+   * stepping through plugins compares them over the same window.
+   */
+  detailDataRange: PluginTelemetryRange
   /** Compact list vs card grid — persisted to localStorage. */
   listViewMode: PluginListViewMode
   filters: PluginFilters
@@ -238,8 +277,10 @@ interface PluginsStoreState {
   setDiscoverOrigin: (origin: PluginDiscoverOrigin) => void
   setLibrarySubFilter: (sub: PluginLibrarySubFilter) => void
   setGovernanceView: (view: PluginGovernanceView) => void
+  setDevtoolsView: (view: PluginDevtoolsView) => void
   setDetailSubTab: (sub: PluginDetailSubTab) => void
   setDetailOverviewView: (view: PluginDetailOverviewView) => void
+  setDetailDataRange: (range: PluginTelemetryRange) => void
   /** Show the selected plugin's raw manifest (Overview tab, manifest face). */
   openDetailManifest: () => void
   setListViewMode: (mode: PluginListViewMode) => void
@@ -291,14 +332,19 @@ interface PluginsStoreState {
 
 export const DEFAULT_PLUGIN_FILTERS: PluginFilters = {
   query: "",
-  capability: "all",
+  capabilities: [],
+  capabilityMode: "any",
   permission: "all",
-  source: "all",
-  status: "all",
+  sources: [],
+  runtimes: [],
+  statuses: [],
+  signatures: [],
+  permissionRisks: [],
+  cogsetScopes: [],
   tag: null,
   sort: "name",
-  signedOnly: false,
   hasUpdate: false,
+  hasDataTables: false,
   configurable: false,
 }
 
@@ -313,19 +359,19 @@ function applyLibrarySubFilterToFilters(
 ): PluginFilters {
   switch (sub) {
     case "enabled":
-      return { ...base, status: "enabled", hasUpdate: false, configurable: false }
+      return { ...base, statuses: ["enabled"], hasUpdate: false, configurable: false }
     case "errored":
       // The Dexie `row.status` enum uses "error" — not "errored" — for the
       // failure state. The sub-filter name is a UX label, the filter value
       // maps to the underlying enum.
-      return { ...base, status: "error", hasUpdate: false, configurable: false }
+      return { ...base, statuses: ["error"], hasUpdate: false, configurable: false }
     case "updates":
-      return { ...base, status: "all", hasUpdate: true, configurable: false }
+      return { ...base, statuses: [], hasUpdate: true, configurable: false }
     case "configurable":
-      return { ...base, status: "all", hasUpdate: false, configurable: true }
+      return { ...base, statuses: [], hasUpdate: false, configurable: true }
     case "all":
     default:
-      return { ...base, status: "all", hasUpdate: false, configurable: false }
+      return { ...base, statuses: [], hasUpdate: false, configurable: false }
   }
 }
 
@@ -335,8 +381,10 @@ export const usePluginsStore = create<PluginsStoreState>()(
       activeSection: "library",
       librarySubFilter: "all",
       governanceView: "permissions",
+      devtoolsView: "session",
       detailSubTab: "overview",
       detailOverviewView: "info",
+      detailDataRange: "7d",
       listViewMode: "list",
       filters: DEFAULT_PLUGIN_FILTERS,
       selection: new Set<string>(),
@@ -360,8 +408,10 @@ export const usePluginsStore = create<PluginsStoreState>()(
           filters: applyLibrarySubFilterToFilters(sub, s.filters),
         })),
       setGovernanceView: (view) => set({ governanceView: view }),
+      setDevtoolsView: (view) => set({ devtoolsView: view }),
       setDetailSubTab: (sub) => set({ detailSubTab: sub }),
       setDetailOverviewView: (view) => set({ detailOverviewView: view }),
+      setDetailDataRange: (range) => set({ detailDataRange: range }),
       openDetailManifest: () => set({ detailSubTab: "overview", detailOverviewView: "manifest" }),
       setDiscoverCuration: (curation) => set({ discoverCuration: curation }),
       setDiscoverOrigin: (origin) =>

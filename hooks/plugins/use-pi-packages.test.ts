@@ -192,6 +192,19 @@ describe("usePiPackages", () => {
     )
   })
 
+  it("forwards a relocated PI_CODING_AGENT_DIR as agentDir into CLI mutations", async () => {
+    host.loadPiPackages.mockResolvedValue(snapshot({ userBaseDir: "/custom/pi-profile" }))
+    const { result } = renderHook(() => usePiPackages())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    await act(async () => {
+      await result.current.mutate({ kind: "install", spec: "npm:a", scope: "user" })
+    })
+    expect(host.runPiMutation).toHaveBeenCalledWith(
+      { kind: "install", spec: "npm:a", scope: "user" },
+      { cwd: null, cli: { available: true, version: "0.84.1" }, agentDir: "/custom/pi-profile" }
+    )
+  })
+
   it("reloads after a successful enable toggle", async () => {
     const { result } = renderHook(() => usePiPackages())
     await waitFor(() => expect(result.current.loading).toBe(false))

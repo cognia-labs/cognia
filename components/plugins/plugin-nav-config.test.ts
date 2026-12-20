@@ -3,6 +3,7 @@ import {
   PLUGIN_NAV_SECTIONS,
   PLUGIN_LIBRARY_SUBFILTERS,
   PLUGIN_GOVERNANCE_VIEWS,
+  PLUGIN_DEVTOOLS_VIEWS,
   isFootNavEntry,
   pluginNavItem,
   visiblePluginSections,
@@ -67,6 +68,15 @@ describe("plugin-nav-config", () => {
       "analytics",
       "audit",
       "policy",
+    ])
+  })
+
+  it("exposes the four devtools workbench views in header order", () => {
+    expect(PLUGIN_DEVTOOLS_VIEWS.map((v) => v.value)).toEqual([
+      "session",
+      "manifest",
+      "managed-ide",
+      "diagnostics",
     ])
   })
 })

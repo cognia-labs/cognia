@@ -30,6 +30,20 @@ const fetchMarketplaceCatalog = jest.fn()
 jest.mock("@/lib/plugin/package/github-marketplace", () => ({
   fetchAllSourceEntries: (...a: unknown[]) => fetchAllSourceEntries(...a),
   fetchMarketplaceCatalog: (...a: unknown[]) => fetchMarketplaceCatalog(...a),
+  // The real one wraps `fetchMarketplaceCatalog`; mirrored here over the mock
+  // so single-source refreshes read the same double.
+  fetchSourceResult: async (repoRef: string) => {
+    try {
+      return { repoRef, ok: true, catalog: await fetchMarketplaceCatalog(repoRef) }
+    } catch (err) {
+      return {
+        repoRef,
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+        ...((err as { code?: string }).code ? { code: (err as { code: string }).code } : {}),
+      }
+    }
+  },
 }))
 
 function entry(id: string): GithubMarketplaceEntry {
@@ -64,6 +78,8 @@ function catalogFor(
     repoUrl: `https://github.com/${repoRef}`,
     entries: entryIds.map(entry),
     presets,
+    cogpacks: [],
+    rejectedCogpacks: [],
   }
 }
 
@@ -232,6 +248,71 @@ describe("useGithubMarketplaceSources", () => {
       name: "Acme",
       pluginCount: 1,
       lastSyncedAt: expect.any(Number),
+    })
+  })
+
+  it("subscribe() persists a source without requiring a catalog yet", async () => {
+    const { result } = renderHook(() => useGithubMarketplaceSources())
+    await act(async () => {
+      await result.current.subscribe("cognia-labs/cognia-plugins")
+    })
+    expect(fetchMarketplaceCatalog).not.toHaveBeenCalled()
+    expect(addMarketplaceSource).toHaveBeenCalledWith({
+      id: "cognia-labs/cognia-plugins",
+      repoRef: "cognia-labs/cognia-plugins",
+      name: "cognia-labs/cognia-plugins",
+    })
+  })
+
+  it("collects catalog cogpacks and malformed pins per source", async () => {
+    liveRows = [{ id: "acme/store", repoRef: "acme/store", name: "Acme", addedAt: 1 }]
+    const catalog = {
+      ...catalogFor("acme/store", []),
+      cogpacks: [
+        {
+          id: "acme/store:Pack",
+          name: "Pack",
+          location: { kind: "https", url: "https://example.com/p.cogpack" },
+          sha256: "a".repeat(64),
+          publisherKey: "k",
+          catalogId: "acme/store",
+        },
+      ],
+      rejectedCogpacks: [{ index: 1, name: "Bad", issue: "invalid-sha256" }],
+    }
+    fetchAllSourceEntries.mockResolvedValue({
+      entries: [],
+      errors: [],
+      results: [{ repoRef: "acme/store", ok: true, catalog }],
+    })
+    const { result } = renderHook(() => useGithubMarketplaceSources())
+    await waitFor(() => expect(result.current.cogpacks).toHaveLength(1))
+    expect(result.current.cogpacks[0].name).toBe("Pack")
+    expect(result.current.rejectedCogpacks).toEqual([
+      { repoRef: "acme/store", rejected: [{ index: 1, name: "Bad", issue: "invalid-sha256" }] },
+    ])
+  })
+
+  it("keeps the failure code so the surface can word a missing catalog", async () => {
+    liveRows = [{ id: "acme/none", repoRef: "acme/none", name: "acme/none", addedAt: 1 }]
+    fetchAllSourceEntries.mockResolvedValue({
+      entries: [],
+      errors: [],
+      results: [
+        {
+          repoRef: "acme/none",
+          ok: false,
+          message: "no marketplace.json found in this repository",
+          code: "no-catalog",
+        },
+      ],
+    })
+    const { result } = renderHook(() => useGithubMarketplaceSources())
+    await waitFor(() => expect(result.current.errors).toHaveLength(1))
+    expect(result.current.errors[0]).toEqual({
+      repoRef: "acme/none",
+      message: "no marketplace.json found in this repository",
+      code: "no-catalog",
     })
   })
 

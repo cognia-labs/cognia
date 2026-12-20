@@ -11,43 +11,61 @@
 //   - field validation: pattern + patternMessage, minLength / maxLength,
 //                       min / max, format: email | url | uri
 //
-// Persists through `setPluginConfig` so the manager picks up the change
-// on next activation. Schema shapes the parser can't recognise still
-// degrade to a manifest preview (the existing fallback path).
+// The detail pane's Configure tab edits the plugin's settings in two scopes
+// (ADR-0271 §7): Global, the plugin's own saved config, and Workspace, the
+// config the cogset bound to the open workspace gives it. Both save through
+// `savePluginConfig(id, scope, …)`, which validates against the schema, keeps
+// credentials in the keychain where there is one, writes through to the
+// applied cogset and records the `$ENV:` references the person typed, so they
+// resolve. Form and JSON views edit one draft; each top-level field marks an
+// unsaved edit and a saved value that differs from the default (with a reset
+// that goes back to it); credentials have their own card with the connection
+// test; a sticky bar counts the unsaved changes and saves or discards them.
 //
 // `useConfigSchemaForm` + `ConfigSchemaFields` are exported so the
 // marketplace pre-install step renders a plugin's settings with THIS renderer
 // (nested objects, enums, secrets, validation) instead of a second, weaker
 // parser that only knew string / number / boolean.
 //
-// Save reports its outcome (a success toast, or a localized error toast with
-// the reason) and Cancel really cancels: it resets the form to the saved
-// values and is only enabled once something has changed. Before, Save failed
-// silently and Cancel was wired to a no-op.
-//
 // Nesting is drawn with a left rule and a small muted heading, never a boxed
 // panel: object groups, array items and oneOf blocks used to be bordered,
 // tinted boxes that nested three deep inside the detail pane's Configure tab.
 // Array items are split by hairlines and named by a localized index.
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
 import { useLocale, useTranslations } from "next-intl"
-import { useSecretReveal } from "@/hooks/use-secret-reveal"
+import { RotateCcwIcon } from "lucide-react"
+import { toast } from "sonner"
+
+import { useCogsets } from "@/hooks/plugins/use-cogsets"
 import { useLocalizedPluginText } from "@/hooks/plugins/use-localized-plugin-text"
+import { usePluginConfigScopes } from "@/hooks/plugins/use-plugin-config-scopes"
+import { usePluginRow } from "@/hooks/plugins/use-plugin-row"
+import { usePluginSettingsErrorText } from "@/hooks/plugins/use-plugin-settings-error-text"
 import {
   VARIANT_ID_FIELD,
   localizeConfigSchema,
   variantSourceId,
 } from "@/lib/plugin/i18n/config-schema-text"
-import { usePluginRow } from "@/hooks/plugins/use-plugin-row"
-import { toast } from "sonner"
 import { PluginSurface } from "@/components/plugins/plugin-surface"
 import {
   loadConfigComponent,
   type ConfigComponent,
 } from "@/lib/plugin/bridge/config-component-bridge"
-import type { PluginManifest } from "@/types/plugin/plugin"
-import { EyeIcon, EyeOffIcon } from "lucide-react"
+import {
+  isBoundWorkspaceScope,
+  savePluginConfig,
+  type PluginConfigScope,
+  type PluginConfigScopes,
+} from "@/lib/plugin/cogset/config-scopes"
+import {
+  PLUGIN_CONFIG_KEYCHAIN_REFERENCE,
+  getManifestConfigDefaultAt,
+  getPluginSecretStorage,
+  parsePluginConfigEnvReference,
+} from "@/lib/plugin/core/config-references"
+import { validatePluginConfig } from "@/lib/plugin/core/basic-validation"
+import type { PluginConfigSchema, PluginManifest } from "@/types/plugin/plugin"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -61,8 +79,20 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Surface } from "@/components/surface/surface"
-import { applyPluginConfig } from "@/lib/plugin/core/apply-plugin-config"
 import { PluginDetailGroup, PluginDetailNone } from "./plugin-detail-group"
+import { PluginConfigCredentials } from "./plugin-config-credentials"
+import {
+  ConfigEnvReferenceContext,
+  PluginConfigEnvReferenceStatus,
+  type ConfigEnvReferenceContextValue,
+} from "./plugin-config-env-reference"
+import { PluginConfigJsonEditor } from "./plugin-config-json-editor"
+import {
+  PluginConfigScopeBar,
+  PluginConfigScopeNotice,
+  type PluginConfigView,
+} from "./plugin-config-scope-bar"
+import { SecretInput } from "./plugin-config-secret-input"
 import type { PluginRow } from "@/lib/db/plugin-types"
 
 type FieldType =
@@ -301,6 +331,8 @@ const FORMAT_PATTERNS: Record<NonNullable<FieldValidator["format"]>, RegExp> = {
   uri: /^[a-z][a-z0-9+.-]*:[^\s]+$/i,
 }
 
+const ENV_REFERENCE_PREFIX = "$ENV:"
+
 /**
  * Translator for the `plugins.configForm` namespace. Validation messages are
  * user-facing, so they're produced through next-intl (`validation.*` keys)
@@ -310,6 +342,15 @@ const FORMAT_PATTERNS: Record<NonNullable<FieldValidator["format"]>, RegExp> = {
 type ConfigFormTranslate = (key: string, values?: Record<string, string | number>) => string
 
 function validateField(field: SchemaField, value: unknown, t: ConfigFormTranslate): string | null {
+  if (typeof value === "string") {
+    // A reference stands for a value kept elsewhere (an environment variable,
+    // the keychain); format checks describe the real value, so they do not
+    // apply to it. A half-typed reference is the one thing to flag.
+    if (value.startsWith(ENV_REFERENCE_PREFIX)) {
+      return parsePluginConfigEnvReference(value) === null ? t("validation.envName") : null
+    }
+    if (field.raw.secret === true && value === PLUGIN_CONFIG_KEYCHAIN_REFERENCE) return null
+  }
   const v = field.validators
   if (!v) return null
   if (field.type === "string" || field.type === "enum") {
@@ -392,6 +433,33 @@ function collectErrors(
   }
   return out
 }
+
+/**
+ * The checks the host itself runs on save (`validatePluginConfig`) that the
+ * field validators above do not cover: a required field left out, a value of
+ * the wrong type, a value outside an enum. Keyed by the same paths.
+ */
+function collectSchemaErrors(
+  rawSchema: unknown,
+  values: Record<string, unknown>,
+  t: ConfigFormTranslate
+): Record<string, string> {
+  const schema = rawSchema as PluginConfigSchema | undefined
+  if (!schema || typeof schema !== "object" || typeof schema.properties !== "object") return {}
+  const out: Record<string, string> = {}
+  for (const error of validatePluginConfig(values, schema).errors) {
+    if (out[error.field]) continue
+    if (error.code === "required") out[error.field] = t("validation.required")
+    else if (error.code === "invalid_type") out[error.field] = t("validation.invalidType")
+    else if (error.code === "enum") out[error.field] = t("validation.enum")
+  }
+  return out
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
 export interface ConfigSchemaFormState {
   schema: SchemaShape
   values: Record<string, unknown>
@@ -401,15 +469,62 @@ export interface ConfigSchemaFormState {
   hasErrors: boolean
   /** The values differ from the saved (or default) ones. */
   dirty: boolean
+  /** Top-level keys whose value differs from the saved (or default) one. */
+  dirtyKeys: string[]
   /** Back to the saved (or default) values. */
   reset: () => void
+  /** Replace the whole draft (the JSON view). */
+  replaceValues: (next: Record<string, unknown>) => void
+  /** Forget the edit of one top-level key; it follows the saved value again. */
+  discardField: (key: string) => void
+}
+
+interface DraftState {
+  /** `JSON.stringify(base)`: the saved values move by content, not identity. */
+  baseKey: string
+  base: Record<string, unknown>
+  values: Record<string, unknown>
+  /** Top-level keys the person edited. */
+  touched: ReadonlySet<string>
+}
+
+function withValue(
+  values: Record<string, unknown>,
+  key: string,
+  value: unknown
+): Record<string, unknown> {
+  const next = { ...values }
+  if (value === undefined) delete next[key]
+  else next[key] = value
+  return next
+}
+
+/**
+ * Move a draft onto new saved values: every key the person did not edit takes
+ * the new saved value (a save landed, a field was reset, another window
+ * changed the config); every edited key keeps the edit, and stops counting as
+ * edited once the saved value caught up with it.
+ */
+function rebaseDraft(
+  state: DraftState,
+  base: Record<string, unknown>,
+  baseKey: string
+): DraftState {
+  let values = { ...base }
+  const touched = new Set<string>()
+  for (const key of state.touched) {
+    values = withValue(values, key, state.values[key])
+    if (!sameValue(values[key], base[key])) touched.add(key)
+  }
+  return { baseKey, base, values, touched }
 }
 
 /**
  * Form state for a raw `configSchema`: parsing, default-seeding over the
  * persisted values, validation, and the dirty / reset pair Cancel needs.
- * `persisted` is the saved config; when it changes (a save landed) the
- * baseline moves with it, so a just-saved form is clean again.
+ * `persisted` is the saved config; when it changes (a save landed, a field
+ * was reset) the draft follows it for every field the person has not edited,
+ * so a just-saved form is clean again and an edit in progress is kept.
  */
 export function useConfigSchemaForm(
   rawSchema: unknown,
@@ -421,32 +536,83 @@ export function useConfigSchemaForm(
     () => seedValues(schema.fields, persisted ?? {}),
     [schema.fields, persisted]
   )
-  const [values, setValues] = useState<Record<string, unknown>>(baseline)
+  const baseKey = JSON.stringify(baseline)
+  const [state, setState] = useState<DraftState>(() => ({
+    baseKey,
+    base: baseline,
+    values: baseline,
+    touched: new Set(),
+  }))
+  let draft = state
+  if (state.baseKey !== baseKey) {
+    draft = rebaseDraft(state, baseline, baseKey)
+    setState(draft)
+  }
+  const { values, base } = draft
+
   const errors = useMemo(() => collectErrors(schema.fields, values, t), [schema.fields, values, t])
-  const dirty = useMemo(
-    () => JSON.stringify(values) !== JSON.stringify(baseline),
-    [values, baseline]
+  const dirtyKeys = useMemo(
+    () =>
+      [...new Set([...Object.keys(values), ...Object.keys(base)])].filter(
+        (key) => !sameValue(values[key], base[key])
+      ),
+    [values, base]
   )
   const setField = useCallback(
-    (key: string, value: unknown) => setValues((prev) => ({ ...prev, [key]: value })),
+    (key: string, value: unknown) =>
+      setState((previous) => ({
+        ...previous,
+        values: { ...previous.values, [key]: value },
+        touched: new Set(previous.touched).add(key),
+      })),
     []
   )
-  const reset = useCallback(() => setValues(baseline), [baseline])
+  const reset = useCallback(
+    () => setState((previous) => ({ ...previous, values: previous.base, touched: new Set() })),
+    []
+  )
+  const replaceValues = useCallback(
+    (next: Record<string, unknown>) =>
+      setState((previous) => ({
+        ...previous,
+        values: next,
+        touched: new Set(
+          [...new Set([...Object.keys(next), ...Object.keys(previous.base)])].filter(
+            (key) => !sameValue(next[key], previous.base[key])
+          )
+        ),
+      })),
+    []
+  )
+  const discardField = useCallback(
+    (key: string) =>
+      setState((previous) => {
+        const touched = new Set(previous.touched)
+        touched.delete(key)
+        return { ...previous, values: withValue(previous.values, key, previous.base[key]), touched }
+      }),
+    []
+  )
   return {
     schema,
     values,
     setField,
     errors,
     hasErrors: Object.keys(errors).length > 0,
-    dirty,
+    dirty: dirtyKeys.length > 0,
+    dirtyKeys,
     reset,
+    replaceValues,
+    discardField,
   }
 }
 
 /**
  * The field list for a parsed schema. `idPrefix` keeps input ids unique when
  * two forms can be on screen at once (the detail pane behind a pre-install
- * dialog, say).
+ * dialog, say). `omitKeys` leaves top-level fields to another surface (the
+ * settings form's credentials card); `renderFieldMeta` adds a top-level
+ * field's markers and actions to its label row.
  */
 export function ConfigSchemaFields({
   fields,
@@ -454,27 +620,34 @@ export function ConfigSchemaFields({
   errors,
   onChange,
   idPrefix = "plugin-config",
+  omitKeys,
+  renderFieldMeta,
 }: {
   fields: Record<string, SchemaField>
   values: Record<string, unknown>
   errors: Record<string, string>
   onChange: (key: string, value: unknown) => void
   idPrefix?: string
+  omitKeys?: readonly string[]
+  renderFieldMeta?: (key: string, field: SchemaField) => ReactNode
 }) {
   return (
     <div className="space-y-4">
-      {orderedFieldEntries(fields).map(([key, field]) => (
-        <FieldRow
-          key={key}
-          fieldKey={key}
-          fieldPath={key}
-          field={field}
-          value={values[key] ?? field.default ?? ""}
-          errors={errors}
-          idPrefix={idPrefix}
-          onChange={(v) => onChange(key, v)}
-        />
-      ))}
+      {orderedFieldEntries(fields)
+        .filter(([key]) => !omitKeys?.includes(key))
+        .map(([key, field]) => (
+          <FieldRow
+            key={key}
+            fieldKey={key}
+            fieldPath={key}
+            field={field}
+            value={values[key] ?? field.default ?? ""}
+            errors={errors}
+            idPrefix={idPrefix}
+            meta={renderFieldMeta?.(key, field)}
+            onChange={(v) => onChange(key, v)}
+          />
+        ))}
     </div>
   )
 }
@@ -553,11 +726,8 @@ function seedValues(
  * Form body for a plugin's `manifest.configSchema`.
  *
  * Rendered inline inside the right-pane detail's Configure section
- * (`components/plugins/detail/plugin-detail-configure.tsx`) — plain
- * `<header>` / `<div>` chrome so the form blends into the surrounding pane.
- * `onClose` is wired as a "save completed" callback (there is no host to
- * close). Handles schema parsing, validation, default-seeding,
- * setPluginConfig persistence, and the saving/error state machine.
+ * (`components/plugins/detail/plugin-detail-configure.tsx`). `onClose` is
+ * wired as a "save completed" callback (there is no host to close).
  */
 export function PluginConfigFormBody(props: {
   pluginId: string
@@ -588,7 +758,6 @@ function SchemaConfigBody({
 }) {
   const t = useTranslations("plugins.configForm")
   const tDetail = useTranslations("plugins.detail")
-  const { name: displayName } = useLocalizedPluginText(plugin)
   const locale = useLocale()
   // Plugin-authored labels resolve through the manifest's own locale bundle
   // (`titleKey`, `descriptionKey`, `enumItemLabelKeys`, …), falling back to
@@ -601,25 +770,7 @@ function SchemaConfigBody({
     () => localizeConfigSchema(rawConfigSchema, manifestI18n, locale),
     [rawConfigSchema, manifestI18n, locale]
   )
-  const form = useConfigSchemaForm(localizedSchema, plugin.config)
-  const { schema, values, errors, hasErrors, dirty, reset } = form
-  const [saving, setSaving] = useState(false)
-
-  const handleSave = async () => {
-    if (hasErrors) return
-    setSaving(true)
-    try {
-      await applyPluginConfig(pluginId, values)
-      toast.success(t("saved", { name: displayName }))
-      onClose()
-    } catch (error) {
-      toast.error(t("saveFailed", { name: displayName }), {
-        description: error instanceof Error ? error.message : String(error),
-      })
-    } finally {
-      setSaving(false)
-    }
-  }
+  const schema = useMemo(() => parseSchema(localizedSchema), [localizedSchema])
 
   if (schema.unknown || Object.keys(schema.fields).length === 0) {
     // A plugin with no parseable schema has nothing to edit. It used to get a
@@ -647,39 +798,394 @@ function SchemaConfigBody({
   }
 
   return (
-    <>
-      <FormHeader description={t("description")} />
+    <ScopedConfigEditor
+      pluginId={pluginId}
+      plugin={plugin}
+      localizedSchema={localizedSchema}
+      onClose={onClose}
+    />
+  )
+}
 
-      {/* No inner scroller: this form is inline in the detail pane, which is
-          already the scroller. A nested `max-h-[60vh]` box gave a phone two
-          scroll regions stacked inside one drawer. */}
-      <ConfigSchemaFields
-        fields={schema.fields}
-        values={values}
-        errors={errors}
-        onChange={form.setField}
-      />
+/** The secret fields of `scopes`' global config, for a workspace draft. */
+function pickSecrets(scopes: PluginConfigScopes): Record<string, unknown> {
+  const global = scopes.global.config
+  return Object.fromEntries(
+    scopes.secretFields.filter((key) => Object.hasOwn(global, key)).map((key) => [key, global[key]])
+  )
+}
 
-      <FormFooter>
+interface ToolbarState {
+  scopeLocked: boolean
+  formLocked: boolean
+  viewDisabled: boolean
+}
+
+/**
+ * The scope and view switches over one draft per scope. Loads both scopes,
+ * says what the chosen one means, and mounts a fresh draft per scope; a
+ * workspace scope that cannot be edited (no workspace, no cogset, not a
+ * member) gets the explanation and no form.
+ */
+function ScopedConfigEditor({
+  pluginId,
+  plugin,
+  localizedSchema,
+  onClose,
+}: {
+  pluginId: string
+  plugin: PluginRow
+  localizedSchema: unknown
+  onClose: () => void
+}) {
+  const t = useTranslations("plugins.configForm")
+  const errorText = usePluginSettingsErrorText()
+  const config = usePluginConfigScopes(pluginId)
+  const { cogsets } = useCogsets()
+  const [scope, setScope] = useState<PluginConfigScope>("global")
+  const [view, setView] = useState<PluginConfigView>("form")
+
+  if (config.loading) {
+    return (
+      <p
+        className="text-sm text-muted-foreground"
+        role="status"
+        data-testid="plugin-config-loading"
+      >
+        {t("loading")}
+      </p>
+    )
+  }
+  if (!config.scopes) {
+    return (
+      <div className="space-y-2" role="alert" data-testid="plugin-config-load-failed">
+        <p className="text-xs text-destructive">
+          {t("loadFailed")} {errorText(config.error)}
+        </p>
         <Button
+          type="button"
+          size="sm"
           variant="outline"
           className="pointer-coarse:h-10"
-          onClick={reset}
-          disabled={saving || !dirty}
-          data-testid="plugin-config-cancel"
+          onClick={() => void config.refresh()}
         >
-          {t("cancel")}
+          {t("retry")}
         </Button>
-        <Button
-          className="pointer-coarse:h-10"
-          onClick={handleSave}
-          disabled={saving || hasErrors}
-          data-testid="plugin-config-save"
-        >
-          {saving ? t("saving") : t("save")}
-        </Button>
-      </FormFooter>
+      </div>
+    )
+  }
+
+  const scopes = config.scopes
+  const workspace = scopes.workspace
+  const bound = isBoundWorkspaceScope(workspace) ? workspace : null
+  const writesThroughId = scopes.global.writesThroughTo
+  const writesThroughTo = writesThroughId
+    ? (cogsets.find((cogset) => cogset.id === writesThroughId)?.name ?? writesThroughId)
+    : null
+  const saved =
+    scope === "global"
+      ? scopes.global.config
+      : bound?.member
+        ? { ...bound.config, ...pickSecrets(scopes) }
+        : null
+
+  const toolbar = ({ scopeLocked, formLocked, viewDisabled }: ToolbarState) => (
+    <>
+      <PluginConfigScopeBar
+        scope={scope}
+        onScopeChange={setScope}
+        view={view}
+        onViewChange={setView}
+        workspace={workspace}
+        scopeLocked={scopeLocked}
+        formLocked={formLocked}
+        viewDisabled={viewDisabled}
+      />
+      <PluginConfigScopeNotice
+        scope={scope}
+        workspace={workspace}
+        writesThroughTo={writesThroughTo}
+      />
     </>
+  )
+
+  if (!saved) {
+    return (
+      <div className="space-y-3" data-testid="plugin-config-scoped">
+        {toolbar({ scopeLocked: false, formLocked: false, viewDisabled: true })}
+      </div>
+    )
+  }
+
+  return (
+    <ConfigDraftEditor
+      // A fresh draft per scope: an edit never leaks from one to the other.
+      key={scope}
+      pluginId={pluginId}
+      plugin={plugin}
+      localizedSchema={localizedSchema}
+      scope={scope}
+      saved={saved}
+      scopes={scopes}
+      readOnly={scope === "workspace" && bound?.editable === false}
+      writesThroughTo={writesThroughTo}
+      view={view}
+      config={config}
+      toolbar={toolbar}
+      onClose={onClose}
+    />
+  )
+}
+
+function ConfigDraftEditor({
+  pluginId,
+  plugin,
+  localizedSchema,
+  scope,
+  saved,
+  scopes,
+  readOnly,
+  writesThroughTo,
+  view,
+  config,
+  toolbar,
+  onClose,
+}: {
+  pluginId: string
+  plugin: PluginRow
+  localizedSchema: unknown
+  scope: PluginConfigScope
+  saved: Record<string, unknown>
+  scopes: PluginConfigScopes
+  readOnly: boolean
+  writesThroughTo: string | null
+  view: PluginConfigView
+  config: ReturnType<typeof usePluginConfigScopes>
+  toolbar: (state: ToolbarState) => ReactNode
+  onClose: () => void
+}) {
+  const t = useTranslations("plugins.configForm")
+  const errorText = usePluginSettingsErrorText()
+  const { name: displayName } = useLocalizedPluginText(plugin)
+  const manifest = plugin.manifest as unknown as PluginManifest
+  const form = useConfigSchemaForm(localizedSchema, saved)
+  const { schema, values } = form
+  const [jsonValid, setJsonValid] = useState(true)
+  // Bumped by Discard so a JSON text that does not parse is dropped too.
+  const [jsonRevision, setJsonRevision] = useState(0)
+  const [resettingKey, setResettingKey] = useState<string | null>(null)
+  const [approvingPath, setApprovingPath] = useState<string | null>(null)
+
+  const secretKeys = scopes.secretFields
+  const secretFields = orderedFieldEntries(schema.fields)
+    .filter(([key]) => secretKeys.includes(key))
+    .map(([key, field]) => ({ key, field }))
+  const schemaErrors = useMemo(
+    () => collectSchemaErrors(manifest.configSchema, values, t as ConfigFormTranslate),
+    [manifest.configSchema, values, t]
+  )
+  const errors = { ...schemaErrors, ...form.errors }
+  const hasErrors = Object.keys(errors).length > 0
+  const fieldTitle = (key: string) => {
+    const title = schema.fields[key]?.raw.title
+    return typeof title === "string" ? title : key
+  }
+
+  const handleSave = async () => {
+    if (hasErrors || !jsonValid || readOnly) return
+    try {
+      const next = await config.save(scope, values)
+      const recordedOn = scope === "global" && next.global.writesThroughTo ? writesThroughTo : null
+      toast.success(
+        t("saved", { name: displayName }),
+        recordedOn ? { description: t("savedWriteThrough", { name: recordedOn }) } : undefined
+      )
+      onClose()
+    } catch (error) {
+      toast.error(t("saveFailed", { name: displayName }), { description: errorText(error) })
+    }
+  }
+
+  const handleDiscard = () => {
+    form.reset()
+    setJsonRevision((revision) => revision + 1)
+  }
+
+  const handleReset = async (key: string) => {
+    setResettingKey(key)
+    try {
+      await config.resetField(scope, key)
+      form.discardField(key)
+      toast.success(t("fieldReset", { field: fieldTitle(key) }))
+    } catch (error) {
+      toast.error(t("fieldResetFailed", { field: fieldTitle(key) }), {
+        description: errorText(error),
+      })
+    } finally {
+      setResettingKey(null)
+    }
+  }
+
+  const envContext: ConfigEnvReferenceContextValue = {
+    pluginId,
+    saved,
+    approvingPath,
+    canApprove: !readOnly && scopes.environmentReferences,
+    approve: async (path) => {
+      // A credential lives in the global config whichever scope is on screen.
+      const target = path.length === 1 && secretKeys.includes(path[0]) ? "global" : scope
+      setApprovingPath(path.join("."))
+      try {
+        await config.approveEnvReference(target, path)
+        toast.success(t("env.approved"))
+      } catch (error) {
+        toast.error(t("env.approveFailed"), { description: errorText(error) })
+      } finally {
+        setApprovingPath(null)
+      }
+    },
+  }
+
+  const renderFieldMeta = (key: string) => {
+    const fallback = getManifestConfigDefaultAt(manifest, [key])
+    const modified = fallback.found
+      ? saved[key] !== undefined && !sameValue(saved[key], fallback.value)
+      : saved[key] !== undefined
+    const edited = form.dirtyKeys.includes(key)
+    if (!modified && !edited) return null
+    return (
+      <span className="flex items-center gap-1.5">
+        {edited ? <UnsavedMarker /> : null}
+        {modified ? (
+          <>
+            <span
+              className="rounded-sm bg-muted px-1 text-[10px] text-muted-foreground"
+              data-testid={`config-field-modified-${key}`}
+            >
+              {t("modified")}
+            </span>
+            {!readOnly ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-6 gap-1 px-1.5 text-[11px] pointer-coarse:h-10"
+                disabled={resettingKey !== null || config.saving}
+                onClick={() => void handleReset(key)}
+                aria-label={t("resetFieldAria", { field: fieldTitle(key) })}
+                data-testid={`config-field-reset-${key}`}
+              >
+                <RotateCcwIcon className="size-3" aria-hidden="true" />
+                {t("resetField")}
+              </Button>
+            ) : null}
+          </>
+        ) : null}
+      </span>
+    )
+  }
+
+  const issues = Object.entries(errors).map(([path, message]) => ({ path, message }))
+  const showBar = form.dirty || !jsonValid
+  const scopeLabel = scope === "global" ? t("scope.global") : t("scope.workspace")
+
+  return (
+    <ConfigEnvReferenceContext.Provider value={envContext}>
+      <div className="space-y-4" data-testid="plugin-config-scoped" data-scope={scope}>
+        <div className="space-y-2">
+          {toolbar({
+            scopeLocked: form.dirty || !jsonValid,
+            formLocked: !jsonValid,
+            viewDisabled: false,
+          })}
+        </div>
+
+        <PluginConfigCredentials
+          pluginId={pluginId}
+          fields={secretFields}
+          values={values}
+          saved={saved}
+          errors={errors}
+          dirtyKeys={form.dirtyKeys}
+          onChange={form.setField}
+          secretStorage={scopes.secretStorage}
+          environmentReferences={scopes.environmentReferences}
+          testDeclared={Boolean(manifest.configTest)}
+          readOnly={readOnly}
+          onReset={(key) => void handleReset(key)}
+          resettingKey={resettingKey}
+          idPrefix={`plugin-config-${scope}`}
+        />
+
+        {view === "json" ? (
+          <PluginConfigJsonEditor
+            key={jsonRevision}
+            values={values}
+            secretKeys={secretKeys}
+            schemaKeys={Object.keys(schema.fields)}
+            onChange={form.replaceValues}
+            issues={issues.filter((issue) => !secretKeys.includes(issue.path))}
+            onValidityChange={setJsonValid}
+            readOnly={readOnly}
+          />
+        ) : (
+          // A read-only scope (a cogset this device mirrors) shows its values
+          // with every control disabled at once.
+          <fieldset disabled={readOnly} className="min-w-0" data-testid="plugin-config-fields">
+            <ConfigSchemaFields
+              fields={schema.fields}
+              values={values}
+              errors={errors}
+              onChange={form.setField}
+              idPrefix={`plugin-config-${scope}`}
+              omitKeys={secretKeys}
+              renderFieldMeta={renderFieldMeta}
+            />
+          </fieldset>
+        )}
+
+        {showBar ? (
+          <FormFooter>
+            <span className="mr-auto flex min-w-0 items-center gap-1.5 text-xs">
+              <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-hidden="true" />
+              <span className="min-w-0 truncate" data-testid="plugin-config-dirty-count">
+                {t("unsavedCount", { count: form.dirtyKeys.length, scope: scopeLabel })}
+              </span>
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              className="pointer-coarse:h-10"
+              onClick={handleDiscard}
+              disabled={config.saving}
+              data-testid="plugin-config-cancel"
+            >
+              {t("discard")}
+            </Button>
+            <Button
+              size="sm"
+              className="pointer-coarse:h-10"
+              onClick={() => void handleSave()}
+              disabled={config.saving || hasErrors || !jsonValid || readOnly || !form.dirty}
+              data-testid="plugin-config-save"
+            >
+              {config.saving ? t("saving") : t("save")}
+            </Button>
+          </FormFooter>
+        ) : null}
+      </div>
+    </ConfigEnvReferenceContext.Provider>
+  )
+}
+
+/** The dot beside a field whose value is edited and not saved yet. */
+function UnsavedMarker() {
+  const t = useTranslations("plugins.configForm")
+  return (
+    <span className="inline-flex shrink-0 items-center" title={t("unsavedField")}>
+      <span className="size-1.5 rounded-full bg-warning" aria-hidden="true" />
+      <span className="sr-only">{t("unsavedField")}</span>
+    </span>
   )
 }
 
@@ -699,6 +1205,11 @@ type CustomLoadState =
  * records a `plugin.silent-failure` diagnostic and collapses to nothing,
  * never taking down the panel); `fallback` → the generic `SchemaConfigBody`
  * (load returned null: no component, or the import errored).
+ *
+ * The component edits the global config: it saves through
+ * `savePluginConfig(id, "global", …)` like the schema form, so its values are
+ * validated, its secrets go to the keychain and its `$ENV:` references are
+ * recorded as the person's.
  */
 function CustomConfigBody({
   pluginId,
@@ -710,6 +1221,7 @@ function CustomConfigBody({
   onClose: () => void
 }) {
   const t = useTranslations("plugins.configForm")
+  const errorText = usePluginSettingsErrorText()
   const { name: displayName } = useLocalizedPluginText(plugin)
   const [state, setState] = useState<CustomLoadState>({ status: "loading" })
 
@@ -738,18 +1250,16 @@ function CustomConfigBody({
   const handleSave = useCallback(
     async (next: Record<string, unknown>) => {
       try {
-        await applyPluginConfig(pluginId, next)
+        await savePluginConfig(pluginId, "global", next)
       } catch (error) {
-        toast.error(t("saveFailed", { name: displayName }), {
-          description: error instanceof Error ? error.message : String(error),
-        })
+        toast.error(t("saveFailed", { name: displayName }), { description: errorText(error) })
         // The plugin's own settings UI awaited this; let it see the failure.
         throw error
       }
       toast.success(t("saved", { name: displayName }))
       onClose()
     },
-    [pluginId, onClose, t, displayName]
+    [pluginId, onClose, t, displayName, errorText]
   )
 
   if (state.status === "fallback") {
@@ -799,15 +1309,15 @@ function FormHeader({ description }: HeaderProps) {
 }
 
 /**
- * Save / Cancel. Sticky to the bottom of the nearest scroller: inline in the
+ * The save bar. Sticky to the bottom of the nearest scroller: inline in the
  * detail pane that is the pane body, so the actions stay reachable at the end
  * of a long form. With no scrolling ancestor `sticky` behaves as static, so
  * the bar simply sits at the end of the form.
  */
-function FormFooter({ children }: { children: React.ReactNode }) {
+function FormFooter({ children }: { children: ReactNode }) {
   return (
     <div
-      className="sticky bottom-0 z-10 flex items-center justify-end gap-2 border-t bg-background/95 py-2 backdrop-blur supports-[backdrop-filter]:bg-background/80"
+      className="sticky bottom-0 z-10 -mx-1 flex min-w-0 flex-wrap items-center justify-end gap-2 border-t bg-background/95 px-1 py-2 backdrop-blur supports-[backdrop-filter]:bg-background/80"
       data-testid="plugin-config-actions"
     >
       {children}
@@ -823,6 +1333,7 @@ function FieldRow({
   errors,
   onChange,
   idPrefix = "plugin-config",
+  meta,
 }: {
   fieldKey: string
   fieldPath: string
@@ -831,6 +1342,8 @@ function FieldRow({
   errors: Record<string, string>
   onChange: (v: unknown) => void
   idPrefix?: string
+  /** Markers and actions on the label row (top-level fields of the settings form). */
+  meta?: ReactNode
 }) {
   const t = useTranslations("plugins.configForm")
   const id = `${idPrefix}-${fieldPath.replace(/[.[\]]/g, "_")}`
@@ -852,8 +1365,18 @@ function FieldRow({
     // (see `ObjectGroup` / `ObjectArray` / `OneOfGroup`) rather than in a box,
     // so three levels of nesting cost three small indents, not three frames.
     return (
-      <fieldset className="min-w-0" aria-describedby={descriptionId} data-field-group={field.type}>
-        <legend className="mb-1.5 text-xs font-semibold text-muted-foreground">{title}</legend>
+      <fieldset
+        className="min-w-0"
+        aria-labelledby={`${id}-title`}
+        aria-describedby={descriptionId}
+        data-field-group={field.type}
+      >
+        <legend className="mb-1.5 flex w-full min-w-0 items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+          <span id={`${id}-title`} className="min-w-0 truncate">
+            {title}
+          </span>
+          {meta ? <span className="ml-auto shrink-0">{meta}</span> : null}
+        </legend>
         <div className="space-y-1.5">
           {field.description && (
             <p id={descriptionId} className="text-xs text-muted-foreground">
@@ -861,27 +1384,35 @@ function FieldRow({
             </p>
           )}
           {deprecation && (
-            <p className="text-[10px] text-amber-600 dark:text-amber-400">
+            <p className="text-[10px] text-warning-ink">
               {t("deprecated")}: {deprecation}
             </p>
           )}
           {renderInput({ field, fieldPath, id, value, errors, onChange, t, a11y, idPrefix })}
+          {error && (
+            <p id={errorId} className="text-[10px] text-destructive">
+              {error}
+            </p>
+          )}
         </div>
       </fieldset>
     )
   }
   return (
     <div className="space-y-1.5">
-      <Label htmlFor={id} className="text-xs font-medium">
-        {title}
-      </Label>
+      <div className="flex min-w-0 items-center gap-1.5">
+        <Label htmlFor={id} className="min-w-0 truncate text-xs font-medium">
+          {title}
+        </Label>
+        {meta ? <span className="ml-auto shrink-0">{meta}</span> : null}
+      </div>
       {field.description && (
         <p id={descriptionId} className="text-xs text-muted-foreground">
           {field.description}
         </p>
       )}
       {deprecation && (
-        <p className="text-[10px] text-amber-600 dark:text-amber-400">
+        <p className="text-[10px] text-warning-ink">
           {t("deprecated")}: {deprecation}
         </p>
       )}
@@ -915,6 +1446,11 @@ interface RenderArgs {
   idPrefix: string
 }
 
+/** The config path of a field outside any array item, or null inside one. */
+function plainPath(fieldPath: string): string[] | null {
+  return fieldPath.includes("[") ? null : fieldPath.split(".")
+}
+
 function renderInput(args: RenderArgs) {
   const { field, fieldPath, id, value, errors, onChange, t, a11y, idPrefix } = args
   switch (field.type) {
@@ -923,27 +1459,41 @@ function renderInput(args: RenderArgs) {
       // (`validation.ts`: string-only, no `default`, top-level only) and the
       // form had no branch for it, so a field a plugin declared as a secret
       // rendered as an ordinary text box: typed in the clear, shoulder-
-      // surfable, and indistinguishable from a nickname.
+      // surfable, and indistinguishable from a nickname. The settings form
+      // edits secrets in its credentials card; this branch serves every other
+      // host of the field list (the pre-install step).
       if (field.raw.secret === true) {
         return (
-          <SecretInput
-            id={id}
-            value={typeof value === "string" ? value : ""}
-            onChange={onChange}
-            t={t}
-            a11y={a11y}
-          />
+          <div className="space-y-1">
+            <SecretInput
+              id={id}
+              value={typeof value === "string" ? value : ""}
+              onChange={onChange}
+              a11y={a11y}
+            />
+            <p className="text-xs text-muted-foreground">
+              {getPluginSecretStorage() === "keychain"
+                ? t("secretStorage.keychain")
+                : t("secretStorage.config")}
+            </p>
+          </div>
         )
       }
       const long = typeof field.raw.format === "string" && field.raw.format === "textarea"
       const Comp = long ? Textarea : Input
+      const path = plainPath(fieldPath)
       return (
-        <Comp
-          id={id}
-          value={typeof value === "string" ? value : ""}
-          onChange={(e) => onChange(e.target.value)}
-          {...a11y}
-        />
+        <>
+          <Comp
+            id={id}
+            value={typeof value === "string" ? value : ""}
+            onChange={(e) => onChange(e.target.value)}
+            {...a11y}
+          />
+          {/* Any string may hold `$ENV:NAME`; within the settings form the
+              line under it says whether it resolves. */}
+          {path ? <PluginConfigEnvReferenceStatus path={path} value={value} /> : null}
+        </>
       )
     }
     case "number":
@@ -1246,64 +1796,6 @@ function OneOfGroup({
           onChange={(v) => onChange({ ...value, __variant: variantKey, [childKey]: v })}
         />
       ))}
-    </div>
-  )
-}
-
-/**
- * A masked input for a `secret: true` config field.
- *
- * The note under it states where the value actually goes. The type's own
- * documentation promises `ctx.configuration.getSecret(path)` / `hasSecret()`,
- * and neither method exists on the configuration API, so a secret field is
- * saved with the rest of the plugin's config like any other string. Masking
- * the input without saying that would imply keyring-grade handling the host
- * does not do yet.
- */
-function SecretInput({
-  id,
-  value,
-  onChange,
-  t,
-  a11y,
-}: {
-  id: string
-  value: string
-  onChange: (next: string) => void
-  t: ConfigFormTranslate
-  a11y: FieldA11y
-}) {
-  const [revealed, setRevealed] = useState(false)
-  const reveal = useSecretReveal()
-  return (
-    <div className="space-y-1">
-      <div className="flex items-center gap-1.5">
-        <Input
-          id={id}
-          type={revealed ? "text" : "password"}
-          autoComplete="off"
-          spellCheck={false}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          data-testid={`config-secret-${id}`}
-          {...a11y}
-        />
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="size-8 shrink-0 pointer-coarse:size-9"
-          aria-label={revealed ? t("secretHide") : t("secretShow")}
-          onClick={() => {
-            if (revealed) setRevealed(false)
-            else void reveal(() => setRevealed(true))
-          }}
-          data-testid={`config-secret-toggle-${id}`}
-        >
-          {revealed ? <EyeOffIcon className="size-4" /> : <EyeIcon className="size-4" />}
-        </Button>
-      </div>
-      <p className="text-xs text-muted-foreground">{t("secretStorageNote")}</p>
     </div>
   )
 }

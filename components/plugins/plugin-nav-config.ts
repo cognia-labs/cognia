@@ -22,6 +22,7 @@ import {
   type LucideIcon,
 } from "lucide-react"
 import type {
+  PluginDevtoolsView,
   PluginGovernanceView,
   PluginLibrarySubFilter,
   PluginNavSection,
@@ -96,6 +97,23 @@ export const PLUGIN_GOVERNANCE_VIEWS: ReadonlyArray<PluginGovernanceSubItem> = [
   { value: "analytics", labelKey: "analytics" },
   { value: "audit", labelKey: "audit" },
   { value: "policy", labelKey: "policy" },
+]
+
+export interface PluginDevtoolsSubItem {
+  value: PluginDevtoolsView
+  /** i18n key under `plugins.sections.devtoolsSub.<key>`. */
+  labelKey: PluginDevtoolsView
+}
+
+/**
+ * The Devtools workbench views, in header order. Each is one job a plugin
+ * author comes for, so none nests a second tab bar inside it.
+ */
+export const PLUGIN_DEVTOOLS_VIEWS: ReadonlyArray<PluginDevtoolsSubItem> = [
+  { value: "session", labelKey: "session" },
+  { value: "manifest", labelKey: "manifest" },
+  { value: "managed-ide", labelKey: "managed-ide" },
+  { value: "diagnostics", labelKey: "diagnostics" },
 ]
 
 export interface PluginSectionVisibility {

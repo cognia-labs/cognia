@@ -26,21 +26,36 @@ import {
 import {
   fetchAllSourceEntries,
   fetchMarketplaceCatalog,
+  fetchSourceResult,
+  type CatalogCogpack,
   type GithubMarketplaceEntry,
   type MarketplaceCatalog,
+  type MarketplaceCatalogErrorCode,
   type MarketplacePreset,
+  type RejectedCatalogCogpack,
   type SourceFetchResult,
 } from "@/lib/plugin/package/github-marketplace"
 import { parseGithubPluginRef } from "@/lib/plugin/package/github-source"
 import type { PluginMarketplaceSourceRow } from "@/lib/db/plugin-types"
+
+/** One source's failed fetch. `code` is set when the catalog itself was the problem. */
+export interface GithubMarketplaceSourceError {
+  repoRef: string
+  message: string
+  code?: MarketplaceCatalogErrorCode
+}
 
 export interface UseGithubMarketplaceSources {
   sources: PluginMarketplaceSourceRow[]
   entries: GithubMarketplaceEntry[]
   /** Catalog-declared preset bundles, same per-source ordering as `entries`. */
   presets: MarketplacePreset[]
+  /** Catalog-listed cogpacks (ADR-0271 §10), same per-source ordering as `entries`. */
+  cogpacks: CatalogCogpack[]
+  /** Cogpack entries a catalog listed with malformed pins, keyed by source reference. */
+  rejectedCogpacks: Array<{ repoRef: string; rejected: RejectedCatalogCogpack[] }>
   loading: boolean
-  errors: Array<{ repoRef: string; message: string }>
+  errors: GithubMarketplaceSourceError[]
   /** Source ids whose catalog is being fetched right now. */
   syncingIds: ReadonlySet<string>
   /** Fetch a catalog **without** persisting anything — the preview step. */
@@ -49,6 +64,13 @@ export interface UseGithubMarketplaceSources {
   commitPreview: (repoRef: string, catalog: MarketplaceCatalog) => Promise<void>
   /** Validate + persist a new source in one step. Throws when it has no catalog. */
   add: (repoRef: string) => Promise<void>
+  /**
+   * Persist a source without requiring a catalog yet — the one-click path for
+   * a recommended repository. The first sync records whatever it finds, so a
+   * repository that has not published its catalog shows "no catalog found" on
+   * its row and starts listing once it does.
+   */
+  subscribe: (repoRef: string) => Promise<void>
   remove: (id: string) => Promise<void>
   /** Re-fetch all source catalogs. */
   refresh: () => Promise<void>
@@ -66,7 +88,13 @@ export function useGithubMarketplaceSources(): UseGithubMarketplaceSources {
   const sources = useLiveQuery(() => listMarketplaceSources(), [], [])
   const [entriesByRef, setEntriesByRef] = useState<Record<string, GithubMarketplaceEntry[]>>({})
   const [presetsByRef, setPresetsByRef] = useState<Record<string, MarketplacePreset[]>>({})
-  const [errorsByRef, setErrorsByRef] = useState<Record<string, string>>({})
+  const [cogpacksByRef, setCogpacksByRef] = useState<Record<string, CatalogCogpack[]>>({})
+  const [rejectedByRef, setRejectedByRef] = useState<Record<string, RejectedCatalogCogpack[]>>(
+    {}
+  )
+  const [errorsByRef, setErrorsByRef] = useState<
+    Record<string, { message: string; code?: MarketplaceCatalogErrorCode }>
+  >({})
   const [loading, setLoading] = useState(false)
   const [syncingIds, setSyncingIds] = useState<ReadonlySet<string>>(new Set())
   const [reloadKey, setReloadKey] = useState(0)
@@ -141,11 +169,21 @@ export function useGithubMarketplaceSources(): UseGithubMarketplaceSources {
       for (const r of results) next[r.repoRef] = r.ok ? r.catalog.presets : []
       return next
     })
+    setCogpacksByRef((prev) => {
+      const next = { ...prev }
+      for (const r of results) next[r.repoRef] = r.ok ? (r.catalog.cogpacks ?? []) : []
+      return next
+    })
+    setRejectedByRef((prev) => {
+      const next = { ...prev }
+      for (const r of results) next[r.repoRef] = r.ok ? (r.catalog.rejectedCogpacks ?? []) : []
+      return next
+    })
     setErrorsByRef((prev) => {
       const next = { ...prev }
       for (const r of results) {
         if (r.ok) delete next[r.repoRef]
-        else next[r.repoRef] = r.message
+        else next[r.repoRef] = { message: r.message, ...(r.code ? { code: r.code } : {}) }
       }
       return next
     })
@@ -191,12 +229,25 @@ export function useGithubMarketplaceSources(): UseGithubMarketplaceSources {
     () => (hasSources ? repoRefs.flatMap((ref) => presetsByRef[ref] ?? []) : []),
     [hasSources, repoRefs, presetsByRef]
   )
+  const cogpacks = useMemo(
+    () => (hasSources ? repoRefs.flatMap((ref) => cogpacksByRef[ref] ?? []) : []),
+    [hasSources, repoRefs, cogpacksByRef]
+  )
+  const rejectedCogpacks = useMemo(
+    () =>
+      hasSources
+        ? repoRefs
+            .filter((ref) => (rejectedByRef[ref]?.length ?? 0) > 0)
+            .map((ref) => ({ repoRef: ref, rejected: rejectedByRef[ref] }))
+        : [],
+    [hasSources, repoRefs, rejectedByRef]
+  )
   const errors = useMemo(
     () =>
       hasSources
         ? repoRefs
             .filter((ref) => errorsByRef[ref] !== undefined)
-            .map((ref) => ({ repoRef: ref, message: errorsByRef[ref] }))
+            .map((ref) => ({ repoRef: ref, ...errorsByRef[ref] }))
         : [],
     [hasSources, repoRefs, errorsByRef]
   )
@@ -206,6 +257,8 @@ export function useGithubMarketplaceSources(): UseGithubMarketplaceSources {
       sources: sources ?? [],
       entries,
       presets,
+      cogpacks,
+      rejectedCogpacks,
       loading,
       errors,
       syncingIds,
@@ -231,6 +284,13 @@ export function useGithubMarketplaceSources(): UseGithubMarketplaceSources {
           lastSyncedAt: Date.now(),
         })
       },
+      subscribe: async (repoRef: string) => {
+        const id = canonicalSourceId(repoRef)
+        // No catalog read here: the effect above fetches every new source and
+        // writes the outcome — a catalog, or the reason there is none — back
+        // to this row.
+        await addMarketplaceSource({ id, repoRef, name: id })
+      },
       remove: async (id: string) => {
         await removeMarketplaceSource(id)
       },
@@ -245,17 +305,7 @@ export function useGithubMarketplaceSources(): UseGithubMarketplaceSources {
         requestIdRef.current++
         setSyncingIds((prev) => new Set(prev).add(id))
         try {
-          let result: SourceFetchResult
-          try {
-            const catalog = await fetchMarketplaceCatalog(row.repoRef)
-            result = { repoRef: row.repoRef, ok: true, catalog }
-          } catch (err) {
-            result = {
-              repoRef: row.repoRef,
-              ok: false,
-              message: err instanceof Error ? err.message : String(err),
-            }
-          }
+          const result = await fetchSourceResult(row.repoRef)
           // Same unmount gate as the full load: a single-source refresh must not
           // write its result back after the dialog that started it is closed.
           if (!mountedRef.current) return
@@ -273,6 +323,6 @@ export function useGithubMarketplaceSources(): UseGithubMarketplaceSources {
       },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sources, entries, presets, loading, errors, syncingIds]
+    [sources, entries, presets, cogpacks, rejectedCogpacks, loading, errors, syncingIds]
   )
 }

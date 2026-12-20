@@ -2,10 +2,23 @@
  * @jest-environment jsdom
  */
 
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import type { PluginRow } from "@/lib/db/plugin-types"
 
+const mockMirrored = jest.fn(() => false)
+jest.mock("@/lib/plugin/core/mirrored-client", () => ({
+  isMirroredPluginClient: () => mockMirrored(),
+}))
+const mockTelemetry = jest.fn()
+jest.mock("@/hooks/plugins/use-plugin-telemetry", () => ({
+  usePluginTelemetry: (...args: unknown[]) => mockTelemetry(...args),
+}))
 jest.mock("next-intl", () => ({
+  useFormatter: () => ({
+    number: (value: number, opts?: Intl.NumberFormatOptions) =>
+      new Intl.NumberFormat("en", opts).format(value),
+    dateTime: String,
+  }),
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
     vars ? `${key}:${JSON.stringify(vars)}` : key,
 }))
@@ -86,6 +99,67 @@ const SECTIONS = [
 ]
 
 describe("PluginDetailData", () => {
+  beforeEach(() => {
+    mockMirrored.mockReturnValue(false)
+    mockTelemetry.mockClear()
+    mockTelemetry.mockReturnValue({ loading: true, summary: null })
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  it("shows the plugin call series, success rate and latency and switches the query window", async () => {
+    // Recharts measures its container before the first ResizeObserver event.
+    jest
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, 0, 420, 200))
+    mockPlugin = makeRow({})
+    mockTelemetry.mockReturnValue({
+      loading: false,
+      summary: {
+        series: [{ start: 0, calls: 4, failures: 1 }],
+        totals: {
+          calls: 4,
+          failures: 1,
+          successRate: 0.75,
+          previousCalls: 3,
+          p50: 12,
+          p90: 19,
+          p95: 27,
+          p99: 40,
+        },
+        byName: [{ channel: "tool", name: "send", share: 1, calls: 4, failures: 1, p50: 12 }],
+      },
+    })
+    render(<PluginDetailData pluginId="alpha" />)
+    expect(mockTelemetry).toHaveBeenLastCalledWith("alpha", "24h")
+    expect(screen.getByRole("img", { name: /75%/ })).toHaveAttribute("data-value", "0.75")
+    expect(screen.getByText("send")).toBeVisible()
+    expect(await screen.findByTestId("telemetry-calls-chart")).toBeInTheDocument()
+    expect(await screen.findByTestId("telemetry-latency-chart")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "range.week" }))
+    expect(mockTelemetry).toHaveBeenLastCalledWith("alpha", "7d")
+  })
+
+  it("keeps remote plugin calls distinct from local telemetry", () => {
+    mockPlugin = makeRow({})
+    mockMirrored.mockReturnValue(true)
+    render(<PluginDetailData pluginId="alpha" />)
+    expect(screen.getByText("mirroredNote")).toBeVisible()
+    expect(mockTelemetry).not.toHaveBeenCalled()
+  })
+
+  it("does not claim a success rate when no calls were recorded", () => {
+    mockPlugin = makeRow({})
+    mockTelemetry.mockReturnValue({
+      loading: false,
+      summary: { totals: { calls: 0, successRate: null }, series: [], byName: [] },
+    })
+    render(<PluginDetailData pluginId="alpha" />)
+    expect(screen.getByText("calls.empty")).toBeVisible()
+    expect(screen.queryByRole("img", { name: /successRingLabel/ })).toBeNull()
+  })
   it("composes six per-plugin surfaces, all visible, and threads pluginId through each", () => {
     mockPlugin = makeRow({ dependencies: { foo: "1.0.0" } })
     render(<PluginDetailData pluginId="alpha" />)

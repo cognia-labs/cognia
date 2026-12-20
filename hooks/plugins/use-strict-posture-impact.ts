@@ -2,11 +2,14 @@
 
 /**
  * What turning on the `strict` security posture would change — the
- * Governance view's preview: plugins that lose network access for lack of
- * declared domains, and declared permissions that would start asking.
+ * Governance view's preview: plugins whose wildcard egress (`*`) Strict
+ * stops, with the named domains they keep, and declared permissions that
+ * would start asking. Plugins that declare no domains are not listed: they
+ * have no network under either posture.
  *
- * A live query over the account's plugin rows and saved permission
- * decisions, so it follows installs, uninstalls and every decision.
+ * A live query over the account's plugin rows (manifests and the person's
+ * allowlist edits) and saved permission decisions, so it follows installs,
+ * uninstalls, allowlist edits and every decision.
  */
 
 import { useLiveQuery } from "dexie-react-hooks"

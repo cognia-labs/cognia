@@ -13,6 +13,7 @@ import dynamic from "next/dynamic"
 import { PerfBoundary } from "@/lib/perf/profiler-boundary"
 import type { PluginNavSection } from "@/stores/plugins"
 
+import { PluginDevtoolsHeader } from "./devtools/plugin-devtools-header"
 import { PluginDiscoverHeader } from "./discover/plugin-discover-header"
 import { PluginGovernanceHeader } from "./governance/plugin-governance-header"
 import { PluginLibraryHeader } from "./library/plugin-library-header"
@@ -68,15 +69,21 @@ export interface PluginSectionControlsProps {
 
 /**
  * The section's second-tier controls, or nothing when the section has none.
- * Devtools and Agent Packages carry their own controls inside their pane.
+ * Agent Packages carries its own controls inside its pane.
  */
 export function PluginSectionControls({ section, layout }: PluginSectionControlsProps) {
   if (section === "library") return <PluginLibraryHeader layout={layout} />
   if (section === "discover") return <PluginDiscoverHeader layout={layout} />
   if (section === "governance") return <PluginGovernanceHeader layout={layout} />
+  if (section === "devtools") return <PluginDevtoolsHeader layout={layout} />
   return null
 }
 
 export function pluginSectionHasControls(section: PluginNavSection): boolean {
-  return section === "library" || section === "discover" || section === "governance"
+  return (
+    section === "library" ||
+    section === "discover" ||
+    section === "governance" ||
+    section === "devtools"
+  )
 }

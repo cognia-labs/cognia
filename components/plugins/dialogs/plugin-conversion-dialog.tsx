@@ -20,6 +20,7 @@ import { PluginConversionReport } from "../_shared/plugin-conversion-report"
 import {
   getPluginConversionService,
   type InspectPluginConversionResult,
+  type InspectPluginConversionInput,
 } from "@/lib/plugin/convert/agent-service"
 import {
   PLUGIN_ECOSYSTEMS,
@@ -31,24 +32,30 @@ import { useProjectStore } from "@/stores/project/project-store"
 
 export interface PluginConversionDialogProps {
   open: boolean
+  initialSource?: Pick<InspectPluginConversionInput, "workspaceRoot" | "sourceDir">
   onOpenChange: (open: boolean) => void
 }
 
 /** Each opening owns its review plan; closing discards pending inspection results. */
 export function PluginConversionDialog(props: PluginConversionDialogProps) {
-  return props.open ? <ConversionSession onOpenChange={props.onOpenChange} /> : null
+  return props.open ? (
+    <ConversionSession onOpenChange={props.onOpenChange} initialSource={props.initialSource} />
+  ) : null
 }
 
-function ConversionSession({ onOpenChange }: Pick<PluginConversionDialogProps, "onOpenChange">) {
+function ConversionSession({
+  onOpenChange,
+  initialSource,
+}: Omit<PluginConversionDialogProps, "open">) {
   const t = useTranslations("plugins.conversionDialog")
   const tReport = useTranslations("plugins.conversionReport")
   const project = useProjectStore((state) =>
     state.projects.find((entry) => entry.id === state.activeProjectId)
   )
-  const [workspaceRoot, setWorkspaceRoot] = useState(() =>
-    project ? (primaryRootOf(project)?.path ?? "") : ""
+  const [workspaceRoot, setWorkspaceRoot] = useState(
+    () => initialSource?.workspaceRoot ?? (project ? (primaryRootOf(project)?.path ?? "") : "")
   )
-  const [sourceDir, setSourceDir] = useState("")
+  const [sourceDir, setSourceDir] = useState(initialSource?.sourceDir ?? "")
   const [target, setTarget] = useState<PluginDeliveryTarget>("cognia")
   const [surface, setSurface] = useState<PluginDeliverySurface>("cli")
   const [inspection, setInspection] = useState<InspectPluginConversionResult | null>(null)

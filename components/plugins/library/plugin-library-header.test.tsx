@@ -88,7 +88,7 @@ describe("PluginLibraryHeader", () => {
     usePluginsStore.setState({
       filters: {
         ...usePluginsStore.getState().filters,
-        status: "all",
+        statuses: [],
         hasUpdate: false,
         configurable: false,
       },
@@ -142,7 +142,7 @@ describe("PluginLibraryHeader", () => {
   // live in `plugin-library-status-bar.test.tsx`.
   it("keeps the toolbar a single row — no status line", () => {
     usePluginsStore.setState({
-      filters: { ...usePluginsStore.getState().filters, capability: "tools" },
+      filters: { ...usePluginsStore.getState().filters, capabilities: ["tools"] },
     })
     render(<PluginLibraryHeader />)
     expect(screen.queryByTestId("plugin-active-filters")).not.toBeInTheDocument()

@@ -101,9 +101,13 @@ import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 
 interface Props {
   pluginId: string
+  /** Groups the host lists elsewhere (the Capabilities tab lists tools with their switches). */
+  exclude?: readonly ContributionLabelKey[]
+  /** Said instead of "nothing registered" when only excluded groups have entries. */
+  excludedOnlyMessage?: string
 }
 
-type ContributionLabelKey =
+export type ContributionLabelKey =
   | "tools"
   | "modes"
   | "commands"
@@ -203,7 +207,7 @@ function useRegistryRevision(): number {
   return revision
 }
 
-export function PluginContributedTab({ pluginId }: Props) {
+export function PluginContributedTab({ pluginId, exclude = [], excludedOnlyMessage }: Props) {
   const t = useTranslations("plugins.detail.contributed")
   // Root translator: plugin `titleKey` / `labelKey` values are absolute keys
   // under `plugin.<id>.…`, merged into the bundle by the locale gate.
@@ -427,7 +431,7 @@ export function PluginContributedTab({ pluginId }: Props) {
     },
   ]
 
-  const populated = sections.filter((s) => s.items.length > 0)
+  const populated = sections.filter((s) => s.items.length > 0 && !exclude.includes(s.key))
 
   const run = (action: ContributionAction) => {
     switch (action.kind) {
@@ -451,7 +455,13 @@ export function PluginContributedTab({ pluginId }: Props) {
   }
 
   if (populated.length === 0) {
-    return <PluginDetailNone message={t("empty")} testId="plugin-contributed-empty" />
+    const elsewhere = sections.some((s) => s.items.length > 0 && exclude.includes(s.key))
+    return (
+      <PluginDetailNone
+        message={elsewhere && excludedOnlyMessage ? excludedOnlyMessage : t("empty")}
+        testId="plugin-contributed-empty"
+      />
+    )
   }
 
   return (

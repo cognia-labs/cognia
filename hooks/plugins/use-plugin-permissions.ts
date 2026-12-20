@@ -32,20 +32,28 @@ import {
   isPluginGatewayAvailable,
 } from "@/lib/plugin/core/transport"
 import { recordSilentFailure } from "@/lib/plugin/contracts/diagnostics-store"
-import { recordRevocation, recordTierDecision } from "@/lib/plugin/security/permission-decisions"
+import {
+  loadPermissionDecisions,
+  recordRevocation,
+  recordTierDecision,
+} from "@/lib/plugin/security/permission-decisions"
 
-function applyPermissionChange(
+async function applyPermissionChange(
   pluginId: string,
   writeHost: () => Promise<unknown>,
-  applyLocal: () => void
-): void {
-  if (!isPluginGatewayAvailable()) {
-    applyLocal()
-    return
+  applyLocal: () => void | Promise<void>,
+  failure: "report" | "reject" = "report"
+): Promise<void> {
+  if (isPluginGatewayAvailable()) {
+    try {
+      await writeHost()
+    } catch (error) {
+      reportNativeSyncFailure(pluginId, error)
+      if (failure === "reject") throw error
+      return
+    }
   }
-  void writeHost()
-    .then(applyLocal)
-    .catch((error) => reportNativeSyncFailure(pluginId, error))
+  await applyLocal()
 }
 
 /**
@@ -53,8 +61,8 @@ function applyPermissionChange(
  * decision for this session and is reported: until it is saved, the next
  * load would rebuild the manifest default.
  */
-function saveDecision(pluginId: string, save: () => Promise<void>): void {
-  void save().catch((error) =>
+function saveDecision(pluginId: string, save: () => Promise<void>): Promise<void> {
+  return save().catch((error) =>
     recordSilentFailure(
       pluginId,
       {
@@ -78,6 +86,12 @@ function reportNativeSyncFailure(pluginId: string, error: unknown): void {
     error
   )
 }
+
+/**
+ * What a person decides about one permission, in three states:
+ * run it silently, ask on each call, or block it (revoked).
+ */
+export type PluginPermissionPolicy = "silent" | "ask" | "blocked"
 
 export interface UsePluginPermissions {
   /** All declared groups (filesystem / network / clipboard / …). */
@@ -105,6 +119,18 @@ export interface UsePluginPermissions {
   getTier: (pluginId: string, permission: PluginPermission) => PluginPermissionTier
   /** Update the tier for one (plugin, permission). */
   setTier: (pluginId: string, permission: PluginPermission, tier: PluginPermissionTier) => void
+  /**
+   * Set one permission's policy in one step: `blocked` revokes it; `silent`
+   * and `ask` grant it back when it was revoked and set its tier. Saved as
+   * the person's decision, and the native ledger keeps the permission only
+   * when it runs silently. Rejects if runtime grants are disabled or the
+   * native host refuses the change.
+   */
+  setPolicy: (
+    pluginId: string,
+    permission: PluginPermission,
+    policy: PluginPermissionPolicy
+  ) => Promise<void>
   /** Every non-default tier row for a plugin. */
   getTiersForPlugin: (
     pluginId: string
@@ -142,42 +168,52 @@ export function usePluginPermissions(): UsePluginPermissions {
       }
     ) => {
       guard.assertGrantAllowed(options?.grantedBy)
-      applyPermissionChange(
+      void applyPermissionChange(
         pluginId,
         () =>
-          grantPluginPermission(
-            pluginId,
-            permission,
-            options?.grantedBy ?? "user",
-            options?.expiresIn ? new Date(Date.now() + options.expiresIn).toISOString() : undefined
-          ),
+          guard.getTier(pluginId, permission) !== "silent"
+            ? revokePluginPermission(pluginId, permission)
+            : grantPluginPermission(
+                pluginId,
+                permission,
+                options?.grantedBy ?? "user",
+                options?.expiresIn
+                  ? new Date(Date.now() + options.expiresIn).toISOString()
+                  : undefined
+              ),
         () => {
           guard.grant(pluginId, permission, options)
           bump()
-          saveDecision(pluginId, () => recordRevocation(pluginId, [permission], false))
+          return saveDecision(pluginId, () => recordRevocation(pluginId, [permission], false))
         }
       )
     },
     [guard, bump]
   )
-  const revoke = useCallback(
-    (pluginId: string, permission: PluginPermission) => {
+  const revokeOne = useCallback(
+    (pluginId: string, permission: PluginPermission, failure: "report" | "reject") =>
       applyPermissionChange(
         pluginId,
         () => revokePluginPermission(pluginId, permission),
         () => {
           guard.revoke(pluginId, permission)
           bump()
-          saveDecision(pluginId, () => recordRevocation(pluginId, [permission], true))
-        }
-      )
-    },
+          return saveDecision(pluginId, () => recordRevocation(pluginId, [permission], true))
+        },
+        failure
+      ),
     [guard, bump]
+  )
+  const revoke = useCallback(
+    (pluginId: string, permission: PluginPermission) => {
+      void revokeOne(pluginId, permission, "report")
+    },
+    [revokeOne]
   )
   const revokeAll = useCallback(
     (pluginId: string) => {
       const revoked = new Set<PluginPermission>(guard.getPluginPermissions(pluginId))
-      applyPermissionChange(
+      void applyPermissionChange(
         pluginId,
         async () => {
           for (const permission of await listPluginPermissions(pluginId)) {
@@ -190,7 +226,7 @@ export function usePluginPermissions(): UsePluginPermissions {
         () => {
           guard.revokeAll(pluginId)
           bump()
-          saveDecision(pluginId, () => recordRevocation(pluginId, [...revoked], true))
+          return saveDecision(pluginId, () => recordRevocation(pluginId, [...revoked], true))
         }
       )
     },
@@ -263,27 +299,58 @@ export function usePluginPermissions(): UsePluginPermissions {
     (pluginId: string, permission: PluginPermission) => guard.getTier(pluginId, permission),
     [guard]
   )
-  const setTier = useCallback(
-    (pluginId: string, permission: PluginPermission, tier: PluginPermissionTier) => {
-      guard.setTier(pluginId, permission, tier)
-      // bump() happens via subscribeTierChanges; explicit call avoids a
-      // one-render lag for the caller that just wrote.
-      bump()
-      saveDecision(pluginId, () => recordTierDecision(pluginId, permission, tier))
-      if (!isPluginGatewayAvailable()) return
-      // The native ledger holds a permission only at the silent tier: a gate
-      // there cannot ask, so "ask" and "forbid" withdraw it.
-      const holds =
-        tier === "silent" &&
+  // The tier selector never grants a missing permission. A policy choice can
+  // grant it back, but both paths must update the native ledger exactly once.
+  const changeTier = useCallback(
+    (
+      pluginId: string,
+      permission: PluginPermission,
+      tier: PluginPermissionTier,
+      source: "tier" | "policy"
+    ) => {
+      const held =
         !guard.isRevoked(pluginId, permission) &&
         guard.getPluginPermissions(pluginId).includes(permission)
-      void (
-        holds
-          ? grantPluginPermission(pluginId, permission, "user")
-          : revokePluginPermission(pluginId, permission)
-      ).catch((error) => reportNativeSyncFailure(pluginId, error))
+      const regrant = source === "policy" && !held
+      if (regrant) guard.assertGrantAllowed("user")
+      return applyPermissionChange(
+        pluginId,
+        () =>
+          tier === "silent" && (held || regrant)
+            ? grantPluginPermission(pluginId, permission, "user")
+            : revokePluginPermission(pluginId, permission),
+        () => {
+          if (regrant) guard.grant(pluginId, permission, { grantedBy: "user" })
+          guard.setTier(pluginId, permission, tier)
+          bump()
+          return saveDecision(pluginId, async () => {
+            if (regrant) await recordRevocation(pluginId, [permission], false)
+            await recordTierDecision(pluginId, permission, tier)
+          })
+        },
+        source === "policy" ? "reject" : "report"
+      )
     },
     [guard, bump]
+  )
+  const setTier = useCallback(
+    (pluginId: string, permission: PluginPermission, tier: PluginPermissionTier) => {
+      void changeTier(pluginId, permission, tier, "tier")
+    },
+    [changeTier]
+  )
+  const setPolicy = useCallback(
+    async (pluginId: string, permission: PluginPermission, policy: PluginPermissionPolicy) => {
+      // A plugin that has not loaded this session has no decisions in the
+      // guard yet; saving one on top of nothing would overwrite the others
+      // stored for this permission (a revocation, a chosen tier).
+      if (!guard.getDurableDecisions(pluginId)) await loadPermissionDecisions(pluginId)
+      if (policy === "blocked") {
+        return revokeOne(pluginId, permission, "reject")
+      }
+      return changeTier(pluginId, permission, policy === "silent" ? "silent" : "confirm", "policy")
+    },
+    [guard, changeTier, revokeOne]
   )
   const getTiersForPlugin = useCallback(
     (pluginId: string) => guard.getTiersForPlugin(pluginId),
@@ -305,6 +372,7 @@ export function usePluginPermissions(): UsePluginPermissions {
       isDangerous,
       getTier,
       setTier,
+      setPolicy,
       getTiersForPlugin,
     }),
     [
@@ -318,6 +386,7 @@ export function usePluginPermissions(): UsePluginPermissions {
       isDangerous,
       getTier,
       setTier,
+      setPolicy,
       getTiersForPlugin,
     ]
   )

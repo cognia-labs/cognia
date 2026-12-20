@@ -1,11 +1,12 @@
 /** @jest-environment jsdom */
 
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
 import type { UsePiPackagesResult } from "@/hooks/plugins/use-pi-packages"
+import { parseAgentExtensionInventory } from "@/lib/pi-packages/hosts/bridge"
 import { computePiContextBudget } from "@/lib/pi-packages/budget"
 import { detectPiOverlaps, piDiscouragedPackages } from "@/lib/pi-packages/conflicts"
 import type { PiPackagesSnapshot } from "@/lib/pi-packages/host"
@@ -51,6 +52,18 @@ jest.mock("@/lib/canvas/monaco-loader", () => ({ configureMonacoLoader: jest.fn(
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 const toastMock = jest.requireMock("sonner").toast as { success: jest.Mock; error: jest.Mock }
 
+jest.mock("@/hooks/plugins/use-workspace-root", () => ({ useWorkspaceRoot: () => "/repo" }))
+const mockCopy = jest.fn(async (_text: string) => undefined)
+jest.mock("@/lib/tauri/clipboard", () => ({ writeClipboardText: (text: string) => mockCopy(text) }))
+const mockInventory = jest.fn()
+jest.mock("@/lib/pi-packages/hosts/bridge", () => ({
+  ...jest.requireActual("@/lib/pi-packages/hosts/bridge"),
+  readAgentExtensionInventory: (root: string | null) => mockInventory(root),
+}))
+jest.mock("@/lib/ai/agent/external/config/installed-runtimes", () => ({
+  detectInstalledRuntimes: async () => [],
+}))
+
 let mockResult: UsePiPackagesResult
 
 interface Options {
@@ -65,7 +78,7 @@ interface Options {
   setEnabled?: jest.Mock
 }
 
-function setup(options: Options = {}): { mutate: jest.Mock; setEnabled: jest.Mock } {
+async function setup(options: Options = {}) {
   const user = options.user ?? []
   const project = options.project ?? []
   const resolved = resolvePiPackages(user, project)
@@ -104,23 +117,86 @@ function setup(options: Options = {}): { mutate: jest.Mock; setEnabled: jest.Moc
     setEnabled: setEnabled as unknown as UsePiPackagesResult["setEnabled"],
   }
 
-  render(
-    <NextIntlClientProvider locale="en" messages={messages}>
-      <TooltipProvider>
-        <AgentPackagesPane />
-      </TooltipProvider>
-    </NextIntlClientProvider>
-  )
+  await act(async () => {
+    render(
+      <NextIntlClientProvider locale="en" messages={messages}>
+        <TooltipProvider>
+          <AgentPackagesPane />
+        </TooltipProvider>
+      </NextIntlClientProvider>
+    )
+  })
   return { mutate, setEnabled }
 }
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockInventory.mockResolvedValue({ ok: false, reason: "desktop-required" })
   mockSearchParams = new URLSearchParams()
 })
 
 describe("AgentPackagesPane", () => {
-  afterEach(() => __resetContributedPiPackagesForTesting())
+  afterEach(async () => {
+    await act(async () => {
+      __resetContributedPiPackagesForTesting()
+    })
+  })
+
+  it("filters a read-only host without exposing Pi actions and reloads both inventories", async () => {
+    mockInventory.mockResolvedValue({
+      ok: true,
+      inventory: parseAgentExtensionInventory({
+        hosts: [
+          {
+            host: "claude-code",
+            status: "ok",
+            error: null,
+            manifestKind: "plugin.json",
+            configPaths: [],
+            warnings: [],
+            packages: [
+              {
+                id: "review",
+                name: "Review Kit",
+                scope: "user",
+                version: "1.0",
+                enabled: true,
+                path: "/plugins/review",
+                source: { kind: "local", spec: "/plugins/review", marketplace: null },
+                contextText: "",
+                contextChars: 0,
+                contributes: {
+                  commands: ["review"],
+                  hooks: [],
+                  tools: [],
+                  agents: [],
+                  skills: [],
+                  mcpServers: [],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    })
+    const { mutate } = await setup({ cliAvailable: false })
+    const grid = within(await screen.findByRole("group", { name: "Filter packages by host" }))
+    expect(mockInventory).toHaveBeenCalledWith("/repo")
+    await userEvent.click(grid.getByRole("button", { name: /Claude Code .*Read only/ }))
+    expect(screen.getByText("Review Kit")).toBeVisible()
+    expect(screen.queryByTestId("pi-cli-missing")).toBeNull()
+    expect(screen.getByRole("button", { name: "Convert plugin" })).toBeVisible()
+    await userEvent.click(screen.getByText("Install command"))
+    await userEvent.click(screen.getByRole("button", { name: "Copy command" }))
+    expect(mockCopy).toHaveBeenCalledWith(expect.stringMatching(/^claude plugin install .*review/))
+    await userEvent.click(grid.getByRole("button", { name: /Pi .*Managed by Cognia/ }))
+    expect(screen.queryByText("Review Kit")).toBeNull()
+    expect(screen.getByTestId("pi-cli-missing")).toBeVisible()
+    await userEvent.click(screen.getByRole("button", { name: "Reload" }))
+    await waitFor(() => expect(mockInventory).toHaveBeenCalledTimes(2))
+    expect(mockResult.reload).toHaveBeenCalledTimes(1)
+    expect(mutate).not.toHaveBeenCalled()
+  })
 
   it("lists Pi packages from enabled Cognia plugins in their own group", async () => {
     registerContributedPiPackage(
@@ -132,7 +208,7 @@ describe("AgentPackagesPane", () => {
       },
       { pluginId: "latex-workbench", installRoot: "/p/latex-workbench" }
     )
-    setup()
+    await setup()
     const group = screen.getByTestId("pi-contributed-group")
     expect(group).toHaveTextContent("From Cognia plugins")
     expect(
@@ -140,67 +216,67 @@ describe("AgentPackagesPane", () => {
     ).toHaveTextContent("LaTeX workbench")
   })
 
-  it("omits the plugin group when no plugin contributes a package", () => {
-    setup()
+  it("omits the plugin group when no plugin contributes a package", async () => {
+    await setup()
     expect(screen.queryByTestId("pi-contributed-group")).not.toBeInTheDocument()
   })
 
-  it("shows a loading line and no panels while reading", () => {
-    setup({ loading: true })
+  it("shows a loading line and no panels while reading", async () => {
+    await setup({ loading: true })
     expect(screen.getByText(/Reading Pi's settings/i)).toBeInTheDocument()
     expect(screen.queryByTestId("pi-context-budget")).not.toBeInTheDocument()
   })
 
-  it("renders the budget, overlap, installed and catalog panels once loaded", () => {
-    setup({ user: ["npm:pi-memory@0.4.2"] })
+  it("renders the budget, overlap, installed and catalog panels once loaded", async () => {
+    await setup({ user: ["npm:pi-memory@0.4.2"] })
     expect(screen.getByTestId("pi-context-budget")).toBeInTheDocument()
     expect(screen.getByTestId("pi-overlap-graph")).toBeInTheDocument()
     expect(screen.getByTestId("pi-installed-list")).toBeInTheDocument()
     expect(screen.getByTestId("pi-catalog-list")).toBeInTheDocument()
   })
 
-  it("shows the detected Pi version", () => {
-    setup()
+  it("shows the detected Pi version", async () => {
+    await setup()
     expect(screen.getByText(/Pi 0\.84\.1 on PATH/i)).toBeInTheDocument()
     expect(screen.queryByTestId("pi-cli-missing")).not.toBeInTheDocument()
   })
 
   /** The fallback works, so this is a notice about weaker behaviour, not an error. */
-  it("explains the degraded path when Pi's CLI is missing", () => {
-    setup({ cliAvailable: false })
+  it("explains the degraded path when Pi's CLI is missing", async () => {
+    await setup({ cliAvailable: false })
     expect(screen.getByTestId("pi-cli-missing")).toHaveTextContent(/does not download anything/i)
   })
 
-  it("tells the user Pi is not set up when the settings file is absent", () => {
-    setup({ piMissing: true })
+  it("tells the user Pi is not set up when the settings file is absent", async () => {
+    await setup({ piMissing: true })
     expect(screen.getByTestId("pi-missing")).toBeInTheDocument()
   })
 
-  it("surfaces parse warnings from either scope", () => {
-    setup({ warnings: ['Entry "npm:x" has fields Pi 0.84.1 does not define: enabled.'] })
+  it("surfaces parse warnings from either scope", async () => {
+    await setup({ warnings: ['Entry "npm:x" has fields Pi 0.84.1 does not define: enabled.'] })
     expect(screen.getByTestId("pi-warnings")).toHaveTextContent(/does not define: enabled/i)
   })
 
-  it("calls out installed packages the review discourages", () => {
-    setup({ user: ["npm:pi-finish-notification@1.0.4"] })
+  it("calls out installed packages the review discourages", async () => {
+    await setup({ user: ["npm:pi-finish-notification@1.0.4"] })
     expect(screen.getByTestId("pi-discouraged")).toHaveTextContent("pi-finish-notification")
   })
 
-  it("says project scope is unavailable with no workspace open", () => {
-    setup({ projectCwd: null })
+  it("says project scope is unavailable with no workspace open", async () => {
+    await setup({ projectCwd: null })
     expect(screen.getByText(/Open a workspace folder/i)).toBeInTheDocument()
   })
 
   /** Install must pass the gate; clicking a catalog row only opens the dialog. */
   it("opens the pre-install dialog instead of installing straight away", async () => {
-    const { mutate } = setup()
+    const { mutate } = await setup()
     await userEvent.click(screen.getByTestId("pi-catalog-install-pi-memory"))
     expect(screen.getByTestId("pi-install-dialog")).toBeInTheDocument()
     expect(mutate).not.toHaveBeenCalled()
   })
 
   it("installs at user scope after the dialog is confirmed", async () => {
-    const { mutate } = setup()
+    const { mutate } = await setup()
     await userEvent.click(screen.getByTestId("pi-catalog-install-pi-memory"))
     await userEvent.click(screen.getByTestId("pi-install-confirm"))
     await waitFor(() =>
@@ -214,7 +290,7 @@ describe("AgentPackagesPane", () => {
   })
 
   it("does not mutate when the dialog is cancelled", async () => {
-    const { mutate } = setup()
+    const { mutate } = await setup()
     await userEvent.click(screen.getByTestId("pi-catalog-install-pi-memory"))
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }))
     expect(mutate).not.toHaveBeenCalled()
@@ -227,7 +303,7 @@ describe("AgentPackagesPane", () => {
       plan: { strategy: "pi-cli" as const },
       error: "exited 1",
     }))
-    setup({ mutate })
+    await setup({ mutate })
     await userEvent.click(screen.getByTestId("pi-catalog-install-pi-memory"))
     await userEvent.click(screen.getByTestId("pi-install-confirm"))
     await waitFor(() => expect(toastMock.error).toHaveBeenCalled())
@@ -236,7 +312,7 @@ describe("AgentPackagesPane", () => {
 
   it("says a failed install gave no reason instead of ending on an empty colon", async () => {
     const mutate = jest.fn(async () => ({ ok: false, plan: { strategy: "pi-cli" as const } }))
-    setup({ mutate })
+    await setup({ mutate })
     await userEvent.click(screen.getByTestId("pi-catalog-install-pi-memory"))
     await userEvent.click(screen.getByTestId("pi-install-confirm"))
     await waitFor(() => expect(toastMock.error).toHaveBeenCalled())
@@ -246,7 +322,7 @@ describe("AgentPackagesPane", () => {
   })
 
   it("removes a package through the hook", async () => {
-    const { mutate } = setup({ user: ["npm:pi-memory@0.4.2"] })
+    const { mutate } = await setup({ user: ["npm:pi-memory@0.4.2"] })
     await userEvent.click(screen.getByRole("button", { name: /remove/i }))
     await waitFor(() =>
       expect(mutate).toHaveBeenCalledWith({
@@ -258,7 +334,7 @@ describe("AgentPackagesPane", () => {
   })
 
   it("toggles a package to inert through the hook", async () => {
-    const { setEnabled } = setup({ user: ["npm:pi-memory@0.4.2"] })
+    const { setEnabled } = await setup({ user: ["npm:pi-memory@0.4.2"] })
     await userEvent.click(screen.getByRole("switch"))
     await waitFor(() =>
       expect(setEnabled).toHaveBeenCalledWith("npm:pi-memory@0.4.2", "user", false)
@@ -277,7 +353,7 @@ describe("AgentPackagesPane", () => {
       order.push(`end:${request.spec}`)
       return { ok: true, plan: { strategy: "pi-cli" as const } }
     })
-    setup({ mutate })
+    await setup({ mutate })
     await userEvent.click(screen.getByTestId("pi-preset-apply-starter"))
     await waitFor(() => expect(mutate).toHaveBeenCalledTimes(2))
     for (let i = 0; i < order.length; i += 2) {
@@ -292,7 +368,7 @@ describe("AgentPackagesPane", () => {
       calls += 1
       return { ok: calls === 1, plan: { strategy: "pi-cli" as const }, error: "boom" }
     })
-    setup({ mutate })
+    await setup({ mutate })
     await userEvent.click(screen.getByTestId("pi-preset-apply-starter"))
     await waitFor(() => expect(toastMock.error).toHaveBeenCalled())
     expect(toastMock.success).not.toHaveBeenCalled()
@@ -306,15 +382,15 @@ describe("AgentPackagesPane", () => {
     mockSearchParams = new URLSearchParams(
       "section=agent-packages&piInstall=npm%3Api-memory%400.4.2"
     )
-    const { mutate } = setup()
+    const { mutate } = await setup()
     expect(screen.getByTestId("pi-install-dialog")).toBeInTheDocument()
     expect(screen.getByText("npm:pi-memory@0.4.2")).toBeInTheDocument()
     expect(mutate).not.toHaveBeenCalled()
   })
 
-  it("ignores a blank piInstall param", () => {
+  it("ignores a blank piInstall param", async () => {
     mockSearchParams = new URLSearchParams("piInstall=")
-    setup()
+    await setup()
     expect(screen.queryByTestId("pi-install-dialog")).not.toBeInTheDocument()
   })
 
@@ -323,7 +399,7 @@ describe("AgentPackagesPane", () => {
     mockSearchParams = new URLSearchParams(
       "section=agent-packages&piInstall=npm%3Api-memory%400.4.2"
     )
-    setup()
+    await setup()
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }))
     expect(screen.queryByTestId("pi-install-dialog")).not.toBeInTheDocument()
     expect(routerReplace).toHaveBeenCalledWith("/plugins?section=agent-packages", { scroll: false })
@@ -331,7 +407,7 @@ describe("AgentPackagesPane", () => {
 
   it("strips the param after a staged install is confirmed", async () => {
     mockSearchParams = new URLSearchParams("piInstall=npm%3Api-memory%400.4.2")
-    const { mutate } = setup()
+    const { mutate } = await setup()
     await userEvent.click(screen.getByTestId("pi-install-confirm"))
     await waitFor(() => expect(mutate).toHaveBeenCalled())
     expect(routerReplace).toHaveBeenCalledWith("/plugins", { scroll: false })
@@ -339,7 +415,7 @@ describe("AgentPackagesPane", () => {
   })
 
   it("opens the config editor for a package with reviewed defaults", async () => {
-    setup({ user: ["npm:@narumitw/pi-statusline@0.49.6"] })
+    await setup({ user: ["npm:@narumitw/pi-statusline@0.49.6"] })
     await userEvent.click(screen.getByRole("button", { name: /configure/i }))
     expect(screen.getByTestId("pi-config-editor")).toBeInTheDocument()
   })

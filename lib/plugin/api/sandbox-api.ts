@@ -1,3 +1,4 @@
+import { personalOperationToolIds } from "@/lib/execution/personal-operation"
 import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
 import {
   pluginExecutionContext,
@@ -59,7 +60,38 @@ export function createSandboxAPI(pluginId: string): PluginSandboxAPI {
       sandboxSessionRuntime.decorateComputerUseContext(ref, base),
     execute: (ref, payload, options) => {
       const caller = pluginExecutionContext(pluginId)
-      const trustedOptions = { ...options, executionRunId: caller?.executionRunId }
+      const executionRunId = caller?.executionRunId
+      const tools = caller?.sessionId
+        ? personalOperationToolIds(caller, caller.sessionId, "local")
+        : []
+      // Neither the target run nor the callback may be supplied by the plugin.
+      // Ambiguous, remote and cancelled calls publish no activity.
+      const signal = options?.signal
+      const onFirstOutput =
+        executionRunId && tools.length === 1
+          ? () => {
+              if (signal?.aborted) return
+              const ts = Date.now()
+              void import("@/lib/db/execution-runs")
+                .then(({ runEventJournal, semanticRunEvent }) => {
+                  if (signal?.aborted) return
+                  return runEventJournal.append(
+                    executionRunId,
+                    semanticRunEvent(
+                      "step.progress",
+                      {
+                        stepId: "tool:" + tools[0],
+                        safeSummary: true,
+                        summary: "Sandbox output started",
+                      },
+                      { ts }
+                    )
+                  )
+                })
+                .catch(() => undefined)
+            }
+          : undefined
+      const trustedOptions = { signal, executionRunId, onFirstOutput }
       return runPersonalEgressOperation(egressContext(), () =>
         options || caller
           ? sandboxSessionRuntime.executeSandbox(ref, payload, trustedOptions)

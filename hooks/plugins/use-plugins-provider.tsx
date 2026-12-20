@@ -10,6 +10,7 @@ import { useLiveQuery } from "dexie-react-hooks"
 import { useLocale } from "next-intl"
 import { listPlugins } from "@/lib/db/plugins"
 import { usePluginsStore } from "@/stores/plugins"
+import { usePluginCogsetMembership } from "./use-cogsets"
 import {
   PluginsViewContext,
   buildAggregations,
@@ -20,6 +21,7 @@ import {
 export function PluginsViewProvider({ children }: { children: ReactNode }) {
   const rows = useLiveQuery(() => listPlugins(), [])
   const filters = usePluginsStore((s) => s.filters)
+  const cogsetMembership = usePluginCogsetMembership()
   const locale = useLocale()
   // Keystrokes update the search input at normal priority; the O(n)
   // re-filter of every consumer happens at deferred priority while
@@ -31,9 +33,13 @@ export function PluginsViewProvider({ children }: { children: ReactNode }) {
     [aggregations.all, locale]
   )
   const filtered = useMemo(
-    () => filterAndSortPlugins(aggregations.all, deferredFilters, localized, locale),
-    [aggregations.all, deferredFilters, localized, locale]
+    () =>
+      filterAndSortPlugins(aggregations.all, deferredFilters, localized, locale, cogsetMembership),
+    [aggregations.all, deferredFilters, localized, locale, cogsetMembership]
   )
-  const view = useMemo(() => ({ ...aggregations, filtered }), [aggregations, filtered])
+  const view = useMemo(
+    () => ({ ...aggregations, filtered, cogsetMembership }),
+    [aggregations, filtered, cogsetMembership]
+  )
   return <PluginsViewContext.Provider value={view}>{children}</PluginsViewContext.Provider>
 }

@@ -23,8 +23,8 @@ export const SeveralActive: Story = {
       filters: {
         ...usePluginsStore.getState().filters,
         query: "web",
-        capability: "tools",
-        source: "marketplace",
+        capabilities: ["tools"],
+        sources: ["marketplace"],
         tag: "productivity",
       },
     })

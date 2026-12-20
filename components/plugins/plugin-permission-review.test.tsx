@@ -2,7 +2,10 @@
  * @jest-environment jsdom
  */
 
-import { render, screen, fireEvent, within } from "@testing-library/react"
+import { render, screen, fireEvent, within, waitFor } from "@testing-library/react"
+import { toast } from "sonner"
+import { isPluginGatewayAvailable, revokePluginPermission } from "@/lib/plugin/core/transport"
+import { putPermissionDecision } from "@/lib/db/plugin-permissions"
 import userEvent from "@testing-library/user-event"
 import type { PluginRow } from "@/lib/db/plugin-types"
 
@@ -30,6 +33,17 @@ jest.mock("next-intl", () => {
     useLocale: () => "en",
   }
 })
+
+jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
+jest.mock("@/lib/plugin/core/transport", () => ({
+  ...jest.requireActual("@/lib/plugin/core/transport"),
+  isPluginGatewayAvailable: jest.fn(() => false),
+  revokePluginPermission: jest.fn().mockResolvedValue(undefined),
+}))
+jest.mock("@/lib/db/plugin-permissions", () => ({
+  putPermissionDecision: jest.fn().mockResolvedValue(undefined),
+  listPermissionDecisions: jest.fn().mockResolvedValue([]),
+}))
 
 jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: () => mockPlugin,
@@ -68,6 +82,8 @@ const targetPlugin: PluginRow = {
 }
 
 beforeEach(() => {
+  jest.clearAllMocks()
+  jest.mocked(isPluginGatewayAvailable).mockReturnValue(false)
   mockPlugin = targetPlugin
   resetPermissionGuard()
   usePluginsStore.setState({ permissionReviewTarget: { pluginId: "p_review" } })
@@ -94,6 +110,62 @@ describe("PluginPermissionReview", () => {
     fireEvent.click(grantButtons[0])
     const guard = getPermissionGuard()
     expect(guard.getPluginPermissions("p_review").length).toBeGreaterThan(0)
+  })
+
+  it("keeps grant status separate from changing a permission tier", async () => {
+    const user = userEvent.setup()
+    const guard = getPermissionGuard()
+    render(<PluginPermissionReview />)
+    const row = within(screen.getByText("clipboard:read").closest("li")!)
+    await user.click(row.getByRole("combobox"))
+    await user.click(screen.getByRole("option", { name: "tierLabel.confirm" }))
+    expect(row.getByText("statusNotGranted")).toBeVisible()
+    expect(guard.getPluginPermissions("p_review")).toEqual([])
+    await user.click(row.getByRole("button", { name: "grant" }))
+    await user.click(row.getByRole("combobox"))
+    await user.click(screen.getByRole("option", { name: "tierLabel.forbid" }))
+    expect(guard.getTier("p_review", "clipboard:read")).toBe("forbid")
+    expect(guard.isRevoked("p_review", "clipboard:read")).toBe(false)
+    expect(row.getByText("statusGranted")).toBeVisible()
+  })
+
+  it("reports a refused tier change and keeps the previous grant and tier", async () => {
+    const user = userEvent.setup()
+    const guard = getPermissionGuard()
+    guard.registerPlugin("p_review", ["clipboard:read"])
+    jest.mocked(isPluginGatewayAvailable).mockReturnValue(true)
+    jest.mocked(revokePluginPermission).mockRejectedValueOnce(new Error("native refused"))
+    render(<PluginPermissionReview />)
+    const row = within(screen.getByText("clipboard:read").closest("li")!)
+    await user.click(row.getByRole("combobox"))
+    await user.click(screen.getByRole("option", { name: "tierLabel.confirm" }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("unknown"))
+    expect(guard.getTier("p_review", "clipboard:read")).toBe("silent")
+    expect(row.getByText("statusGranted")).toBeVisible()
+    expect(putPermissionDecision).not.toHaveBeenCalled()
+  })
+
+  it("changes a held tier, revokes and grants back without silently allowing the permission", async () => {
+    const user = userEvent.setup()
+    const guard = getPermissionGuard()
+    guard.registerPlugin("p_review", ["clipboard:read"])
+    render(<PluginPermissionReview />)
+    const row = within(screen.getByText("clipboard:read").closest("li")!)
+    await user.click(row.getByRole("combobox"))
+    await user.click(screen.getByRole("option", { name: "tierLabel.confirm" }))
+    expect(guard.getTier("p_review", "clipboard:read")).toBe("confirm")
+    await user.click(row.getByRole("button", { name: "revoke" }))
+    expect(guard.isRevoked("p_review", "clipboard:read")).toBe(true)
+    await user.click(row.getByRole("button", { name: "grant" }))
+    expect(guard.getTier("p_review", "clipboard:read")).toBe("confirm")
+    expect(putPermissionDecision).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        pluginId: "p_review",
+        permission: "clipboard:read",
+        decision: "ask",
+        revoked: false,
+      })
+    )
   })
 
   // Revoke-all drops every grant (the manifest-declared ones included) with no

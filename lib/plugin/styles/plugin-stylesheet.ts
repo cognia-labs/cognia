@@ -335,7 +335,7 @@ export async function loadPluginStyles({
   pluginRoot,
   stylesEntry,
   bundledCss,
-  readFile = readPluginFileViaTauri,
+  readFile = readPluginStylesFile,
 }: LoadPluginStylesOptions): Promise<boolean> {
   if (!stylesEntry) return false
   if (pluginRoot.startsWith("builtin://")) {
@@ -364,11 +364,31 @@ export async function loadPluginStyles({
   }
 }
 
-async function readPluginFileViaTauri(
+async function readPluginStylesFile(
   pluginId: string,
   pluginRoot: string,
   entry: string
 ): Promise<string> {
-  const { invoke } = await import("@tauri-apps/api/core")
-  return invoke<string>("plugin_read_entry", { pluginId, pluginPath: pluginRoot, entry })
+  const { isUnsafeRelativePath, readContainedPluginFile } =
+    await import("@/lib/plugin/bridge/plugin-file-path")
+  if (isUnsafeRelativePath(entry)) {
+    throw new Error(`unsafe plugin stylesheet path "${entry}"`)
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core")
+    if (typeof invoke === "function") {
+      return await invoke<string>("plugin_read_entry", {
+        pluginId,
+        pluginPath: pluginRoot,
+        entry,
+      })
+    }
+  } catch (tauriError) {
+    // Only fall back to the contained web/mobile reader when we are outside a
+    // live Tauri runtime — on desktop Tauri, a real ENOENT / containment error
+    // must propagate rather than attempting a renderer fetch.
+    const { isTauri } = await import("@/lib/platform/detect")
+    if (isTauri()) throw tauriError
+  }
+  return readContainedPluginFile(pluginId, pluginRoot, entry)
 }

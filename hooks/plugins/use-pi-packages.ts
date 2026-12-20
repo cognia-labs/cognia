@@ -26,8 +26,8 @@ import type { PiMutationRequest } from "@/lib/pi-packages/mutate"
 import { resolvePiPackages, type ResolvedPiPackage } from "@/lib/pi-packages/resolve"
 import { projectSettingsPath } from "@/lib/pi-packages/settings-io"
 import { isPiPackageAutoloaded, type PiPackageScope } from "@/lib/pi-packages/types"
-import { primaryRootOf } from "@/lib/workspace/roots"
-import { useProjectStore } from "@/stores/project/project-store"
+
+import { useWorkspaceRoot } from "./use-workspace-root"
 
 export interface UsePiPackagesResult {
   loading: boolean
@@ -43,6 +43,8 @@ export interface UsePiPackagesResult {
   warnings: string[]
   /** Absolute path a project-scope write would touch, for the confirm dialog. */
   projectPath: string | null
+  /** Non-default `$PI_CODING_AGENT_DIR` passed via `--agent-dir` when relocated. */
+  relocatedAgentDir?: string
   /**
    * Schedule a re-read. Returns as soon as the refetch is queued, not when it
    * lands — `loading` goes true immediately and false when the new snapshot
@@ -58,13 +60,7 @@ export interface UsePiPackagesResult {
 }
 
 export function usePiPackages(): UsePiPackagesResult {
-  const projects = useProjectStore((s) => s.projects)
-  const activeProjectId = useProjectStore((s) => s.activeProjectId)
-
-  const cwd = useMemo(() => {
-    const project = projects.find((p) => p.id === activeProjectId)
-    return project ? (primaryRootOf(project)?.path ?? null) : null
-  }, [projects, activeProjectId])
+  const cwd = useWorkspaceRoot()
 
   /**
    * One state cell holding the snapshot *and* what it was loaded for. `loading`
@@ -120,16 +116,26 @@ export function usePiPackages(): UsePiPackagesResult {
     [resolved]
   )
 
+  const relocatedAgentDir = useMemo(() => {
+    const userBaseDir = snapshot?.userBaseDir ?? null
+    if (!userBaseDir) return undefined
+    if (snapshot?.userAgentDirRelocated !== undefined) {
+      return snapshot.userAgentDirRelocated ? userBaseDir : undefined
+    }
+    return /[\\/]\.pi[\\/]agent[\\/]?$/.test(userBaseDir) ? undefined : userBaseDir
+  }, [snapshot])
+
   const mutate = useCallback(
     async (request: PiMutationRequest) => {
       const outcome = await runPiMutation(request, {
         cwd,
         cli: snapshot?.cli ?? { available: false },
+        ...(relocatedAgentDir ? { agentDir: relocatedAgentDir } : {}),
       })
       if (outcome.ok) await reload()
       return outcome
     },
-    [cwd, snapshot?.cli, reload]
+    [cwd, snapshot?.cli, relocatedAgentDir, reload]
   )
 
   const setEnabled = useCallback(
@@ -154,6 +160,7 @@ export function usePiPackages(): UsePiPackagesResult {
       [snapshot]
     ),
     projectPath: cwd ? projectSettingsPath(cwd) : null,
+    relocatedAgentDir,
     reload,
     mutate,
     setEnabled,

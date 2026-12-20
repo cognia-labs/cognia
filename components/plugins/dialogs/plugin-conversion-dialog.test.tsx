@@ -58,6 +58,20 @@ beforeEach(() => {
   apply.mockResolvedValue({ outputDir: "converted" })
 })
 
+it("seeds an inventory package for review and never runs inspection or writes on open", () => {
+  render(
+    <PluginConversionDialog
+      open
+      onOpenChange={jest.fn()}
+      initialSource={{ workspaceRoot: "/plugins", sourceDir: "review" }}
+    />
+  )
+  expect(screen.getByLabelText("workspaceRoot")).toHaveValue("/plugins")
+  expect(screen.getByLabelText("sourceDir")).toHaveValue("review")
+  expect(inspect).not.toHaveBeenCalled()
+  expect(apply).not.toHaveBeenCalled()
+})
+
 it("inspects, reviews files and writes a copy without installing", async () => {
   render(<PluginConversionDialog open onOpenChange={jest.fn()} />)
   expect(screen.getByLabelText("workspaceRoot")).toHaveValue("/workspace")

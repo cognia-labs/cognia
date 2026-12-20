@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import { render, screen, fireEvent, waitFor } from "@testing-library/react"
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
 import type React from "react"
 import type { PluginRow } from "@/lib/db/plugin-types"
 
@@ -39,6 +39,7 @@ jest.mock("@/lib/plugin/bridge/config-component-bridge", () => ({
 
 jest.mock("@/lib/plugin/core/manager", () => ({
   getPluginManager: () => ({
+    notifyPluginConfigChanged: jest.fn(),
     importPluginEntry: (...args: [string, string?]) => importPluginEntryMock(...args),
   }),
 }))
@@ -49,11 +50,20 @@ jest.mock("@/components/plugins/plugin-surface", () => ({
 
 jest.mock("next-intl", () => ({
   useLocale: () => "en",
-  useTranslations: () => (key: string) => key,
+  useTranslations: () => (key: string, values?: { message?: string }) => values?.message ?? key,
 }))
 
 jest.mock("sonner", () => ({
   toast: { success: jest.fn(), error: jest.fn() },
+}))
+
+// Keep the scoped settings read, validation, write and manager notification
+// real, with no applied cogset or stored overrides in this fixture.
+jest.mock("@/hooks/plugins/use-cogsets", () => ({ useCogsets: () => ({ cogsets: [] }) }))
+jest.mock("@/lib/db/plugin-cogsets", () => ({ getCogsetState: async () => ({}) }))
+jest.mock("@/lib/plugin/core/plugin-user-overrides", () => ({
+  ...jest.requireActual("@/lib/plugin/core/plugin-user-overrides"),
+  loadPluginUserOverrides: async () => ({}),
 }))
 
 // `usePluginRow` passes a loading sentinel as the live query's default; an
@@ -78,8 +88,10 @@ import {
   useConfigSchemaForm,
 } from "./plugin-config-form"
 
-function renderForm() {
-  return render(<PluginConfigFormContent pluginId="p_conf" onClose={() => undefined} />)
+async function renderForm() {
+  await act(async () => {
+    render(<PluginConfigFormContent pluginId="p_conf" onClose={() => undefined} />)
+  })
 }
 
 const schemaPlugin: PluginRow = {
@@ -135,16 +147,16 @@ beforeEach(() => {
 })
 
 describe("PluginConfigFormContent", () => {
-  it("renders one field per declared schema property", () => {
-    renderForm()
+  it("renders one field per declared schema property", async () => {
+    await renderForm()
     expect(screen.getByText("token")).toBeInTheDocument()
     expect(screen.getByText("maxItems")).toBeInTheDocument()
     expect(screen.getByText("privacyMode")).toBeInTheDocument()
     expect(screen.getByText("flavor")).toBeInTheDocument()
   })
 
-  it("hydrates fields from existing plugin.config when present", () => {
-    renderForm()
+  it("hydrates fields from existing plugin.config when present", async () => {
+    await renderForm()
     const tokenInput = screen.getByLabelText("token") as HTMLInputElement
     expect(tokenInput.value).toBe("abc")
     const maxItemsInput = screen.getByLabelText("maxItems") as HTMLInputElement
@@ -152,17 +164,18 @@ describe("PluginConfigFormContent", () => {
   })
 
   it("save calls setPluginConfig with current values", async () => {
-    renderForm()
+    await renderForm()
+    fireEvent.change(screen.getByLabelText("token"), { target: { value: "edited" } })
     fireEvent.click(screen.getByText("save"))
     await waitFor(() =>
       expect(setPluginConfigMock).toHaveBeenCalledWith(
         "p_conf",
-        expect.objectContaining({ token: "abc", maxItems: 25 })
+        expect.objectContaining({ token: "edited", maxItems: 25 })
       )
     )
   })
 
-  it("uses title as the label, sorts fields by order, and shows a deprecation note", () => {
+  it("uses title as the label, sorts fields by order, and shows a deprecation note", async () => {
     mockPlugin = {
       ...schemaPlugin,
       manifest: {
@@ -182,7 +195,7 @@ describe("PluginConfigFormContent", () => {
       },
       config: {},
     }
-    renderForm()
+    await renderForm()
     // title is used as the label instead of the raw key
     expect(screen.getByText("First Field")).toBeInTheDocument()
     expect(screen.getByText("Second Field")).toBeInTheDocument()
@@ -193,7 +206,7 @@ describe("PluginConfigFormContent", () => {
     expect(text.indexOf("First Field")).toBeLessThan(text.indexOf("Second Field"))
   })
 
-  it("resolves titleKey / descriptionKey / enumItemLabelKeys through the manifest's own locales", () => {
+  it("resolves titleKey / descriptionKey / enumItemLabelKeys through the manifest's own locales", async () => {
     mockPlugin = {
       ...schemaPlugin,
       manifest: {
@@ -225,7 +238,7 @@ describe("PluginConfigFormContent", () => {
       },
       config: {},
     }
-    renderForm()
+    await renderForm()
     expect(screen.getByText("Protection mode")).toBeInTheDocument()
     expect(screen.queryByText("raw mode title")).not.toBeInTheDocument()
     expect(screen.getByText("How protected content is gated.")).toBeInTheDocument()
@@ -233,7 +246,7 @@ describe("PluginConfigFormContent", () => {
     expect(screen.getAllByText("Strict").length).toBeGreaterThan(0)
   })
 
-  it("falls back to markdownDescription text when description is absent", () => {
+  it("falls back to markdownDescription text when description is absent", async () => {
     mockPlugin = {
       ...schemaPlugin,
       manifest: {
@@ -247,11 +260,11 @@ describe("PluginConfigFormContent", () => {
       },
       config: {},
     }
-    renderForm()
+    await renderForm()
     expect(screen.getByText("Your **API** token")).toBeInTheDocument()
   })
 
-  it("says there is nothing to configure when there is no schema and no config", () => {
+  it("says there is nothing to configure when there is no schema and no config", async () => {
     // The old fallback rendered a header, a read-only `{}` code block and a
     // Close button, which reads as a settings editor that refuses to work.
     mockPlugin = {
@@ -259,37 +272,37 @@ describe("PluginConfigFormContent", () => {
       manifest: { id: "p_conf" },
       config: undefined,
     }
-    renderForm()
+    await renderForm()
     expect(screen.getByTestId("plugin-config-none")).toBeInTheDocument()
     expect(screen.getByText("noConfigSchema")).toBeInTheDocument()
     expect(screen.queryByTestId("plugin-config-raw")).not.toBeInTheDocument()
     expect(screen.queryByText("{}")).not.toBeInTheDocument()
   })
 
-  it("treats an empty persisted config the same as none at all", () => {
+  it("treats an empty persisted config the same as none at all", async () => {
     mockPlugin = {
       ...schemaPlugin,
       manifest: { id: "p_conf" },
       config: {},
     }
-    renderForm()
+    await renderForm()
     expect(screen.getByTestId("plugin-config-none")).toBeInTheDocument()
   })
 
-  it("keeps the raw block only when there is persisted config to look at", () => {
+  it("keeps the raw block only when there is persisted config to look at", async () => {
     mockPlugin = {
       ...schemaPlugin,
       manifest: { id: "p_conf" },
       config: { token: "abc" },
     }
-    renderForm()
+    await renderForm()
     expect(screen.getByTestId("plugin-config-raw")).toBeInTheDocument()
     expect(screen.getByText("noSchema")).toBeInTheDocument()
     expect(screen.getByTestId("plugin-config-raw").textContent).toContain("token")
     expect(screen.queryByTestId("plugin-config-none")).not.toBeInTheDocument()
   })
 
-  it("uses the localized arrayPlaceholder for array-typed fields", () => {
+  it("uses the localized arrayPlaceholder for array-typed fields", async () => {
     mockPlugin = {
       ...schemaPlugin,
       manifest: {
@@ -303,12 +316,12 @@ describe("PluginConfigFormContent", () => {
       },
       config: {},
     }
-    renderForm()
+    await renderForm()
     const textarea = screen.getByLabelText("tags") as HTMLTextAreaElement
     expect(textarea.placeholder).toBe("arrayPlaceholder")
   })
 
-  it("falls back to the localized unsupportedField message for unknown schema shapes", () => {
+  it("falls back to the localized unsupportedField message for unknown schema shapes", async () => {
     mockPlugin = {
       ...schemaPlugin,
       manifest: {
@@ -322,11 +335,11 @@ describe("PluginConfigFormContent", () => {
       },
       config: {},
     }
-    renderForm()
+    await renderForm()
     expect(screen.getByText("unsupportedField")).toBeInTheDocument()
   })
 
-  it("renders nested object fields recursively", () => {
+  it("renders nested object fields recursively", async () => {
     mockPlugin = {
       ...schemaPlugin,
       manifest: {
@@ -347,14 +360,14 @@ describe("PluginConfigFormContent", () => {
       },
       config: { db: { host: "prod.db", port: 5433 } },
     }
-    renderForm()
+    await renderForm()
     expect(screen.getByText("host")).toBeInTheDocument()
     expect(screen.getByText("port")).toBeInTheDocument()
     expect(screen.getByDisplayValue("prod.db")).toBeInTheDocument()
     expect(screen.getByDisplayValue("5433")).toBeInTheDocument()
   })
 
-  it("renders an objectArray with Add/Remove controls", () => {
+  it("renders an objectArray with Add/Remove controls", async () => {
     mockPlugin = {
       ...schemaPlugin,
       manifest: {
@@ -383,7 +396,7 @@ describe("PluginConfigFormContent", () => {
         ],
       },
     }
-    renderForm()
+    await renderForm()
     expect(screen.getAllByText("url")).toHaveLength(2)
     expect(screen.getByDisplayValue("https://a")).toBeInTheDocument()
     expect(screen.getByDisplayValue("https://b")).toBeInTheDocument()
@@ -391,7 +404,7 @@ describe("PluginConfigFormContent", () => {
     expect(screen.getByText("arrayAdd")).toBeInTheDocument()
   })
 
-  it("disables Save while a validation error is present", () => {
+  it("disables Save while a validation error is present", async () => {
     mockPlugin = {
       ...schemaPlugin,
       manifest: {
@@ -405,12 +418,13 @@ describe("PluginConfigFormContent", () => {
       },
       config: { email: "not-an-email" },
     }
-    renderForm()
+    await renderForm()
+    fireEvent.change(screen.getByLabelText("email"), { target: { value: "invalid" } })
     const save = screen.getByText("save").closest("button") as HTMLButtonElement
     expect(save.disabled).toBe(true)
   })
 
-  it("renders validation errors via i18n keys, never hard-coded English", () => {
+  it("renders validation errors via i18n keys, never hard-coded English", async () => {
     // The next-intl mock returns the key verbatim, so a localized message
     // surfaces as its `validation.*` key. If any branch regressed to a
     // hard-coded English string, the rendered text would not match the key.
@@ -427,11 +441,11 @@ describe("PluginConfigFormContent", () => {
       },
       config: { port: 70000 },
     }
-    renderForm()
+    await renderForm()
     expect(screen.getByText("validation.max")).toBeInTheDocument()
   })
 
-  it("min/max bounds on a number reject out-of-range values", () => {
+  it("min/max bounds on a number reject out-of-range values", async () => {
     mockPlugin = {
       ...schemaPlugin,
       manifest: {
@@ -445,12 +459,13 @@ describe("PluginConfigFormContent", () => {
       },
       config: { port: 70000 },
     }
-    renderForm()
+    await renderForm()
+    fireEvent.change(screen.getByLabelText("port"), { target: { value: "70001" } })
     const save = screen.getByText("save").closest("button") as HTMLButtonElement
     expect(save.disabled).toBe(true)
   })
 
-  it("oneOf renders a variant selector + the chosen variant's fields", () => {
+  it("oneOf renders a variant selector + the chosen variant's fields", async () => {
     mockPlugin = {
       ...schemaPlugin,
       manifest: {
@@ -481,7 +496,7 @@ describe("PluginConfigFormContent", () => {
       },
       config: { auth: { __variant: "oauth", clientId: "abc", secret: "xyz" } },
     }
-    renderForm()
+    await renderForm()
     expect(screen.getByText("oneOfVariant")).toBeInTheDocument()
     expect(screen.getByText("clientId")).toBeInTheDocument()
     expect(screen.getByText("secret")).toBeInTheDocument()
@@ -526,16 +541,16 @@ describe("PluginConfigFormContent", () => {
       config: { auth: { __variant: saved, clientId: "cid" } },
     })
 
-    it("does not resolve a choice saved under a localized title", () => {
+    it("does not resolve a choice saved under a localized title", async () => {
       mockPlugin = localizedPlugin("OAuth 登录")
-      renderForm()
+      await renderForm()
       expect(screen.getByLabelText("oneOfVariant")).toHaveTextContent("API key")
       expect(screen.queryByDisplayValue("cid")).not.toBeInTheDocument()
     })
 
-    it("accepts the stable id as saved", () => {
+    it("accepts the stable id as saved", async () => {
       mockPlugin = localizedPlugin("auth.oauth")
-      renderForm()
+      await renderForm()
       expect(screen.getByDisplayValue("cid")).toBeInTheDocument()
     })
   })
@@ -545,7 +560,7 @@ describe("PluginConfigFormContent", () => {
     mockConfigComponentResult = ({ config }) => (
       <div data-testid="custom-config">custom:{String(config.greeting)}</div>
     )
-    renderForm()
+    await renderForm()
     expect(await screen.findByTestId("custom-config")).toHaveTextContent("custom:hi")
     expect(importPluginEntryMock).toHaveBeenCalledWith("resolved-entry", "p_conf")
   })
@@ -555,7 +570,7 @@ describe("PluginConfigFormContent", () => {
     mockConfigComponentResult = ({ onSave }) => (
       <button onClick={() => void onSave({ greeting: "bye" })}>save-custom</button>
     )
-    renderForm()
+    await renderForm()
     fireEvent.click(await screen.findByText("save-custom"))
     await waitFor(() =>
       expect(setPluginConfigMock).toHaveBeenCalledWith("p_conf", { greeting: "bye" })
@@ -575,7 +590,7 @@ describe("PluginConfigFormContent", () => {
       },
     }
     mockConfigComponentResult = null // bridge resolves null → fallback
-    renderForm()
+    await renderForm()
     expect(await screen.findByText("token")).toBeInTheDocument()
   })
 
@@ -603,13 +618,14 @@ describe("PluginConfigFormContent", () => {
       },
       config: { db: { host: "x" }, servers: [{ url: "a" }] },
     }
-    renderForm()
+    await renderForm()
+    fireEvent.change(screen.getByDisplayValue("x"), { target: { value: "new-host" } })
     fireEvent.click(screen.getByText("save"))
     await waitFor(() =>
       expect(setPluginConfigMock).toHaveBeenCalledWith(
         "p_conf",
         expect.objectContaining({
-          db: expect.objectContaining({ host: "x" }),
+          db: expect.objectContaining({ host: "new-host" }),
           servers: expect.arrayContaining([expect.objectContaining({ url: "a" })]),
         })
       )
@@ -634,51 +650,51 @@ describe("PluginConfigFormContent", () => {
       config: {},
     })
 
-    it("masks the value and offers a reveal toggle", () => {
+    it("masks the value and offers a reveal toggle", async () => {
       mockPlugin = secretPlugin()
-      renderForm()
-      const input = screen.getByTestId("config-secret-plugin-config-apiKey") as HTMLInputElement
+      await renderForm()
+      const input = screen.getByTestId(
+        "config-secret-plugin-config-global-apiKey"
+      ) as HTMLInputElement
       expect(input.type).toBe("password")
-      fireEvent.click(screen.getByTestId("config-secret-toggle-plugin-config-apiKey"))
+      fireEvent.click(screen.getByTestId("config-secret-toggle-plugin-config-global-apiKey"))
       expect(
-        (screen.getByTestId("config-secret-plugin-config-apiKey") as HTMLInputElement).type
+        (screen.getByTestId("config-secret-plugin-config-global-apiKey") as HTMLInputElement).type
       ).toBe("text")
     })
 
-    it("keeps a stored secret masked when the reveal gate refuses", () => {
+    it("keeps a stored secret masked when the reveal gate refuses", async () => {
       mockPlugin = { ...secretPlugin(), config: { apiKey: "synthetic-stored-secret" } }
       mockReveal.mockResolvedValue("blocked")
-      renderForm()
+      await renderForm()
       fireEvent.click(screen.getByRole("button", { name: "secretShow" }))
       expect(mockReveal).toHaveBeenCalledTimes(1)
-      expect(screen.getByTestId("config-secret-plugin-config-apiKey")).toHaveAttribute(
+      expect(screen.getByTestId("config-secret-plugin-config-global-apiKey")).toHaveAttribute(
         "type",
         "password"
       )
     })
 
-    it("hides a revealed secret without asking the gate again", () => {
+    it("hides a revealed secret without asking the gate again", async () => {
       mockPlugin = secretPlugin()
-      renderForm()
+      await renderForm()
       fireEvent.click(screen.getByRole("button", { name: "secretShow" }))
       fireEvent.click(screen.getByRole("button", { name: "secretHide" }))
       expect(mockReveal).toHaveBeenCalledTimes(1)
-      expect(screen.getByTestId("config-secret-plugin-config-apiKey")).toHaveAttribute(
+      expect(screen.getByTestId("config-secret-plugin-config-global-apiKey")).toHaveAttribute(
         "type",
         "password"
       )
     })
 
-    // Masking without saying where the value goes would imply keyring-grade
-    // handling the host does not do: `ctx.configuration.getSecret` does not
-    // exist, so a secret is saved with the rest of the config.
-    it("states where the value is stored", () => {
+    // This test runs outside Tauri, where credentials stay in the saved config.
+    it("states where the value is stored", async () => {
       mockPlugin = secretPlugin()
-      renderForm()
-      expect(screen.getByText("secretStorageNote")).toBeInTheDocument()
+      await renderForm()
+      expect(screen.getByText(/storageConfig/)).toBeInTheDocument()
     })
 
-    it("leaves an ordinary string field unmasked", () => {
+    it("leaves an ordinary string field unmasked", async () => {
       mockPlugin = {
         ...schemaPlugin,
         manifest: {
@@ -687,8 +703,8 @@ describe("PluginConfigFormContent", () => {
         },
         config: {},
       }
-      renderForm()
-      expect(screen.queryByTestId("config-secret-plugin-config-nickname")).toBeNull()
+      await renderForm()
+      expect(screen.queryByTestId("config-secret-plugin-config-global-nickname")).toBeNull()
     })
   })
 })
@@ -697,14 +713,16 @@ describe("PluginConfigFormContent", () => {
 // pane. These pin the feedback and the real cancel.
 describe("PluginConfigFormContent save / cancel", () => {
   it("confirms a save with a toast", async () => {
-    renderForm()
+    await renderForm()
+    fireEvent.change(screen.getByLabelText("token"), { target: { value: "edited" } })
     fireEvent.click(screen.getByTestId("plugin-config-save"))
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("saved"))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("saved", undefined))
   })
 
   it("reports a failed save and keeps the form usable", async () => {
     setPluginConfigMock.mockRejectedValueOnce(new Error("quota exceeded"))
-    renderForm()
+    await renderForm()
+    fireEvent.change(screen.getByLabelText("token"), { target: { value: "edited" } })
     fireEvent.click(screen.getByTestId("plugin-config-save"))
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(
@@ -715,24 +733,24 @@ describe("PluginConfigFormContent save / cancel", () => {
     expect(screen.getByTestId("plugin-config-save")).not.toBeDisabled()
   })
 
-  it("Cancel is disabled until something changes, then restores the saved values", () => {
-    renderForm()
-    const cancel = screen.getByTestId("plugin-config-cancel")
-    expect(cancel).toBeDisabled()
+  it("Discard appears only for edits and restores the saved values", async () => {
+    await renderForm()
+    expect(screen.queryByTestId("plugin-config-cancel")).toBeNull()
     const token = screen.getByLabelText("token") as HTMLInputElement
     fireEvent.change(token, { target: { value: "edited" } })
+    const cancel = screen.getByTestId("plugin-config-cancel")
     expect(cancel).not.toBeDisabled()
     fireEvent.click(cancel)
     expect((screen.getByLabelText("token") as HTMLInputElement).value).toBe("abc")
-    expect(cancel).toBeDisabled()
+    expect(screen.queryByTestId("plugin-config-cancel")).toBeNull()
   })
 
-  it("does not repeat the plugin name the detail header already shows", () => {
-    renderForm()
+  it("does not repeat the plugin name the detail header already shows", async () => {
+    await renderForm()
     expect(screen.queryByText("Config Plugin")).toBeNull()
   })
 
-  it("ties a validation error to its input", () => {
+  it("ties a validation error to its input", async () => {
     mockPlugin = {
       ...schemaPlugin,
       manifest: {
@@ -744,7 +762,7 @@ describe("PluginConfigFormContent save / cancel", () => {
       },
       config: { token: "ab" },
     }
-    renderForm()
+    await renderForm()
     const input = screen.getByLabelText("token")
     expect(input).toHaveAttribute("aria-invalid", "true")
     const describedBy = input.getAttribute("aria-describedby")?.split(" ") ?? []
@@ -790,16 +808,16 @@ describe("useConfigSchemaForm + ConfigSchemaFields", () => {
 // "Loading" and "gone" used to be the same `undefined`, so an uninstalled
 // plugin's form said "Loading…" forever.
 describe("PluginConfigFormContent loading / not found", () => {
-  it("shows the loading line while the plugin row has not been read yet", () => {
+  it("shows the loading line while the plugin row has not been read yet", async () => {
     mockLiveQueryPending = true
-    renderForm()
+    await renderForm()
     expect(screen.getByTestId("plugin-config-loading")).toHaveTextContent("loading")
     expect(screen.queryByTestId("plugin-config-not-found")).not.toBeInTheDocument()
   })
 
-  it("says the plugin is gone once the read finds no row", () => {
+  it("says the plugin is gone once the read finds no row", async () => {
     mockPlugin = undefined
-    renderForm()
+    await renderForm()
     expect(screen.getByTestId("plugin-config-not-found")).toHaveTextContent("notFound")
     expect(screen.queryByTestId("plugin-config-loading")).not.toBeInTheDocument()
   })
@@ -833,6 +851,7 @@ describe("PluginConfigFormContent nested layout", () => {
               },
             },
             auth: {
+              type: "object",
               oneOf: [
                 { type: "object", properties: { key: { type: "string", default: "" } } },
                 {
@@ -851,9 +870,9 @@ describe("PluginConfigFormContent nested layout", () => {
     }
   }
 
-  it("renders an object as a fieldset named by its legend, indented by a left rule", () => {
+  it("renders an object as a fieldset named by its legend, indented by a left rule", async () => {
     mockPlugin = nestedPlugin()
-    renderForm()
+    await renderForm()
     const group = screen.getByRole("group", { name: "Database" })
     expect(group.tagName).toBe("FIELDSET")
     expect(group).toHaveAccessibleDescription("Database settings")
@@ -863,9 +882,9 @@ describe("PluginConfigFormContent nested layout", () => {
     expect(body.className).not.toMatch(BOXED)
   })
 
-  it("splits array items with hairlines and names each by a localized index", () => {
+  it("splits array items with hairlines and names each by a localized index", async () => {
     mockPlugin = nestedPlugin()
-    renderForm()
+    await renderForm()
     const list = document.querySelector("[data-slot='config-object-array']") as HTMLElement
     expect(list.tagName).toBe("OL")
     expect(list.className).toContain("divide-y")
@@ -882,9 +901,9 @@ describe("PluginConfigFormContent nested layout", () => {
     )
   })
 
-  it("removes the item whose Remove was pressed", () => {
+  it("removes the item whose Remove was pressed", async () => {
     mockPlugin = nestedPlugin()
-    renderForm()
+    await renderForm()
     const items = screen.getAllByRole("group", { name: "arrayItem" })
     fireEvent.click(within(items[0]).getByRole("button", { name: "arrayRemoveAria" }))
     expect(screen.getAllByRole("group", { name: "arrayItem" })).toHaveLength(1)
@@ -895,7 +914,7 @@ describe("PluginConfigFormContent nested layout", () => {
   it("labels the oneOf variant select and names untitled variants through i18n", async () => {
     const user = userEvent.setup()
     mockPlugin = nestedPlugin()
-    renderForm()
+    await renderForm()
     const select = screen.getByLabelText("oneOfVariant")
     expect(select).toHaveAttribute("role", "combobox")
     expect(select.className).toContain("pointer-coarse:h-10")
@@ -915,7 +934,8 @@ describe("PluginConfigFormContent nested layout", () => {
 
   it("keeps saving the stable variant id, not the display name", async () => {
     mockPlugin = nestedPlugin()
-    renderForm()
+    await renderForm()
+    fireEvent.change(screen.getByDisplayValue("prod.db"), { target: { value: "dev.db" } })
     fireEvent.click(screen.getByTestId("plugin-config-save"))
     await waitFor(() =>
       expect(setPluginConfigMock).toHaveBeenCalledWith(
@@ -925,8 +945,9 @@ describe("PluginConfigFormContent nested layout", () => {
     )
   })
 
-  it("pins Save / Cancel to the bottom of the pane's scroller", () => {
-    renderForm()
+  it("pins Save / Cancel to the bottom of the pane's scroller", async () => {
+    await renderForm()
+    fireEvent.change(screen.getByLabelText("token"), { target: { value: "edited" } })
     const actions = screen.getByTestId("plugin-config-actions")
     expect(actions.className).toContain("sticky")
     expect(actions.className).toContain("bottom-0")

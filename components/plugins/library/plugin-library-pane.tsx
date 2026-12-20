@@ -17,7 +17,7 @@
 // exactly one entry point exists at every width.
 //
 // The facets and the library list both write to / read from the same store
-// filters (`filters.capability` + the status sub-filter), so the two axes
+// filters (`filters.capabilities` + the status sub-filter), so the two axes
 // compose as AND.
 
 import { PluginLibraryList } from "./plugin-library-list"

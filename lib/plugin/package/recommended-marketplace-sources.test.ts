@@ -2,10 +2,9 @@ import { parseGithubPluginRef } from "./github-source"
 import { RECOMMENDED_MARKETPLACE_SOURCES } from "./recommended-marketplace-sources"
 
 describe("RECOMMENDED_MARKETPLACE_SOURCES", () => {
-  // The list is empty today. This is the guard for the day it isn't: an entry
-  // whose `repoRef` doesn't parse would render a button that throws the moment
-  // it's clicked, and duplicate refs would produce two buttons that fight over
-  // the same canonical row.
+  // An entry whose `repoRef` doesn't parse would render a button that throws
+  // the moment it's clicked, and duplicate refs would produce two buttons that
+  // fight over the same canonical row.
   it("every entry parses as a GitHub reference", () => {
     for (const source of RECOMMENDED_MARKETPLACE_SOURCES) {
       expect(() => parseGithubPluginRef(source.repoRef)).not.toThrow()
@@ -17,10 +16,16 @@ describe("RECOMMENDED_MARKETPLACE_SOURCES", () => {
     expect(new Set(refs).size).toBe(refs.length)
   })
 
-  it("every entry carries a name and a description", () => {
+  it("every entry carries a name and a kind", () => {
     for (const source of RECOMMENDED_MARKETPLACE_SOURCES) {
       expect(source.name.trim()).not.toBe("")
-      expect(source.description.trim()).not.toBe("")
+      expect(source.kind).toBe("first-party")
     }
+  })
+
+  it("recommends the first-party cognia-plugins repository (ADR-0271 §10)", () => {
+    expect(RECOMMENDED_MARKETPLACE_SOURCES).toContainEqual(
+      expect.objectContaining({ repoRef: "cognia-labs/cognia-plugins", kind: "first-party" })
+    )
   })
 })

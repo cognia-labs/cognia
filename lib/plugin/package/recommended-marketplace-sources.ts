@@ -1,22 +1,27 @@
-// Curated marketplace repositories offered in the add-source empty state.
+// Curated marketplace repositories offered in the GitHub sources dialog.
 //
-// Ships EMPTY on purpose. The empty state's job is to stop being a dead end,
-// and a one-click button pointing at a repository that 404s is a worse dead
-// end than no button at all — so the list stays empty until repositories that
-// actually exist are published, and `PluginRecommendedSources` renders nothing
-// (the dialog falls back to its plain empty sentence) while it is.
+// The first-party repository `cognia-labs/cognia-plugins` is the recommended
+// source (ADR-0271 §10). Its `marketplace.json` ships with a cognia-plugins
+// release; until then a subscribed source shows "no catalog found" on its row
+// like any repository without one, and starts listing on the first sync after
+// the catalog is published.
 //
-// When populating: `name` and `description` are user-facing and are NOT
-// covered by `lint:i18n` (that gate reads .tsx, not .ts constants). Either
-// translate them at the point of use or keep them to untranslatable proper
-// nouns before adding an entry here.
+// `name` is a proper noun and stays untranslated. The description is worded
+// at the point of use from `kind`, so it is translated like every other
+// string (`lint:i18n` does not read constants in `.ts` files).
 
-/** A curated marketplace offered as a one-click first source. */
+/** Who maintains a recommended source. */
+export type RecommendedMarketplaceSourceKind = "first-party"
+
+/** A curated marketplace offered as a one-click source. */
 export interface RecommendedMarketplaceSource {
   /** `owner/repo[@ref]` — parsed with the same rules as the free-form input. */
   repoRef: string
+  /** Display name. A proper noun, not translated. */
   name: string
-  description: string
+  kind: RecommendedMarketplaceSourceKind
 }
 
-export const RECOMMENDED_MARKETPLACE_SOURCES: readonly RecommendedMarketplaceSource[] = []
+export const RECOMMENDED_MARKETPLACE_SOURCES: readonly RecommendedMarketplaceSource[] = [
+  { repoRef: "cognia-labs/cognia-plugins", name: "Cognia Plugins", kind: "first-party" },
+]

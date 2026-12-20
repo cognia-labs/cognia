@@ -49,7 +49,7 @@ describe("PluginLibraryStatusBar", () => {
   // scrolling horizontally, keeps the band a fixed height.
   it("lays out as a single scrolling line, never a wrapping stack", () => {
     usePluginsStore.setState({
-      filters: { ...DEFAULT_PLUGIN_FILTERS, capability: "tools" },
+      filters: { ...DEFAULT_PLUGIN_FILTERS, capabilities: ["tools"] },
     })
     render(<PluginLibraryStatusBar />)
     const bar = screen.getByTestId("plugin-library-status-bar")
@@ -59,12 +59,12 @@ describe("PluginLibraryStatusBar", () => {
 
   it("shows the active-filter chips inside the strip", () => {
     usePluginsStore.setState({
-      filters: { ...DEFAULT_PLUGIN_FILTERS, capability: "tools" },
+      filters: { ...DEFAULT_PLUGIN_FILTERS, capabilities: ["tools"] },
     })
     render(<PluginLibraryStatusBar />)
     const bar = screen.getByTestId("plugin-library-status-bar")
     expect(bar).not.toBeEmptyDOMElement()
-    expect(screen.getByTestId("plugin-active-filter-capability")).toBeInTheDocument()
+    expect(screen.getByTestId("plugin-active-filter-capabilities:tools")).toBeInTheDocument()
   })
 
   // A librarySubFilter narrows the list but its owned chips (status /
@@ -73,7 +73,7 @@ describe("PluginLibraryStatusBar", () => {
   // must mount for the count alone.
   it("mounts for the count alone when a sub-filter narrows the list", () => {
     usePluginsStore.setState({
-      filters: { ...DEFAULT_PLUGIN_FILTERS, status: "enabled" },
+      filters: { ...DEFAULT_PLUGIN_FILTERS, statuses: ["enabled"] },
       librarySubFilter: "enabled",
     })
     mockUsePlugins.mockReturnValue({

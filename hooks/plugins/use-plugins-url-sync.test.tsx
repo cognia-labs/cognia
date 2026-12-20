@@ -31,6 +31,7 @@ beforeEach(() => {
     activeSection: "discover",
     librarySubFilter: "all",
     governanceView: "permissions",
+    devtoolsView: "session",
     detailSubTab: "configure",
     detailPluginId: null,
   })
@@ -69,10 +70,11 @@ describe("usePluginsUrlSync", () => {
   })
 
   it("ignores invalid values", () => {
-    sync("section=nope&gov=nope&sub=nope&subtab=nope")
+    sync("section=nope&gov=nope&dev=nope&sub=nope&subtab=nope")
     const state = usePluginsStore.getState()
     expect(state.activeSection).toBe("discover")
     expect(state.governanceView).toBe("permissions")
+    expect(state.devtoolsView).toBe("session")
   })
 
   it("does not select a section the shell disallows", () => {
@@ -99,5 +101,19 @@ describe("usePluginsUrlSync", () => {
     ;(useDeveloperMode as jest.Mock).mockReturnValue(true)
     sync("section=devtools")
     expect(usePluginsStore.getState().activeSection).toBe("devtools")
+  })
+
+  it("opens the devtools view a link names", () => {
+    ;(useDeveloperMode as jest.Mock).mockReturnValue(true)
+    sync("section=devtools&dev=managed-ide")
+    const state = usePluginsStore.getState()
+    expect(state.activeSection).toBe("devtools")
+    expect(state.devtoolsView).toBe("managed-ide")
+    expect(replace).not.toHaveBeenCalled()
+  })
+
+  it("does not switch the devtools view when Developer Mode turns the link away", () => {
+    sync("section=devtools&dev=diagnostics")
+    expect(usePluginsStore.getState().devtoolsView).toBe("session")
   })
 })

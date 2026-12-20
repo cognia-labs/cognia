@@ -80,6 +80,15 @@ import { moduleBridge } from "@/lib/plugin/core/module-plugin-api"
 import { applyPluginFonts, revertPluginFonts } from "@/lib/plugin/bridge/font-bridge"
 import { applyPluginWallpapers, revertPluginWallpapers } from "@/lib/plugin/bridge/wallpaper-bridge"
 import {
+  applyPluginComposerDecorations,
+  revertPluginComposerDecorations,
+} from "@/lib/appearance/composer-decoration-registry"
+import {
+  applyPluginAmbientEffects,
+  revertPluginAmbientEffects,
+} from "@/lib/appearance/ambient-effect-registry"
+import { pluginImageMimeType } from "@/lib/plugin/core/plugin-asset-resolver"
+import {
   registerScheduledTasksForPlugin,
   unregisterScheduledTasksForPlugin,
 } from "@/lib/plugin/bridge/scheduled-task-bridge"
@@ -365,6 +374,62 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     },
     unregister: (pluginId) => {
       revertPluginWallpapers(pluginId)
+    },
+  },
+  "composer-decoration": {
+    key: "composer-decoration",
+    manifestField: "composerDecorations",
+    register: async (ctx) => {
+      const resolved = new Map<string, string>()
+      const resolveRel = async (candidate: string | undefined) => {
+        const trimmed = candidate?.trim()
+        if (!trimmed || trimmed.startsWith("data:") || resolved.has(trimmed)) return
+        resolved.set(
+          trimmed,
+          await ctx.resolveAsset(ctx.installRoot, trimmed, pluginImageMimeType(trimmed))
+        )
+      }
+      // Isolate asset-resolution failures per contribution so one missing file
+      // or unsupported extension never aborts valid sibling decorations.
+      for (const dec of ctx.manifest.composerDecorations ?? []) {
+        try {
+          await resolveRel(dec.corners?.topRight?.light)
+          await resolveRel(dec.corners?.topRight?.dark)
+          await resolveRel(dec.corners?.bottomLeft?.light)
+          await resolveRel(dec.corners?.bottomLeft?.dark)
+          await resolveRel(dec.topRimCap?.light)
+          await resolveRel(dec.topRimCap?.dark)
+        } catch {
+          // Recorded as rejected during `applyPluginComposerDecorations` below
+          // when the unresolved path is looked up.
+        }
+      }
+      applyPluginComposerDecorations({
+        pluginId: ctx.pluginId,
+        pluginRoot: ctx.installRoot,
+        decorations: ctx.manifest.composerDecorations ?? [],
+        resolveAsset: (_root, relPath) => {
+          const url = resolved.get(relPath)
+          if (!url) throw new Error(`composer decoration asset was not resolved: ${relPath}`)
+          return url
+        },
+      })
+    },
+    unregister: (pluginId) => {
+      revertPluginComposerDecorations(pluginId)
+    },
+  },
+  "ambient-effect": {
+    key: "ambient-effect",
+    manifestField: "ambientEffects",
+    register: async (ctx) => {
+      applyPluginAmbientEffects({
+        pluginId: ctx.pluginId,
+        effects: ctx.manifest.ambientEffects ?? [],
+      })
+    },
+    unregister: (pluginId) => {
+      revertPluginAmbientEffects(pluginId)
     },
   },
   "density-preset": {

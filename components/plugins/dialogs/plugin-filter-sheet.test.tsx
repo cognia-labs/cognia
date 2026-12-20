@@ -9,13 +9,17 @@ import type { PluginRow } from "@/lib/db/plugin-types"
 // Namespaced keys so a test can tell which vocabulary labelled an option.
 jest.mock("next-intl", () => ({
   useLocale: () => "en",
-  useTranslations: (ns?: string) => (key: string) =>
-    ns && ns !== "plugins.filterSheet" ? `${ns}.${key}` : key,
+  useTranslations: (ns?: string) => (key: string, vars?: { label?: string; count?: number }) =>
+    key === "optionAria"
+      ? `${vars?.label} (${vars?.count})`
+      : ns && ns !== "plugins.filterSheet"
+        ? `${ns}.${key}`
+        : key,
 }))
 
 let mockRows: PluginRow[] = []
 jest.mock("@/hooks/plugins", () => ({
-  usePlugins: () => ({ all: mockRows }),
+  usePlugins: () => ({ all: mockRows, filtered: mockRows, cogsetMembership: null }),
 }))
 
 import { collectPluginKeywords, PluginFilterSheet } from "./plugin-filter-sheet"
@@ -67,18 +71,29 @@ describe("PluginFilterSheet", () => {
   })
 
   it("renders fields for query / capability / permission / source / status", () => {
+    mockRows = [
+      { ...row("a"), capabilities: ["tools"], manifest: { permissions: ["clipboard:read"] } },
+    ]
     render(<PluginFilterSheet />)
     expect(screen.getByText("query")).toBeInTheDocument()
-    expect(screen.getByText("capability")).toBeInTheDocument()
+    expect(screen.getByText("capabilities")).toBeInTheDocument()
     expect(screen.getByText("permission")).toBeInTheDocument()
     expect(screen.getByText("source")).toBeInTheDocument()
     expect(screen.getByText("status")).toBeInTheDocument()
   })
 
-  it("renders each permission option once when permission groups overlap", () => {
+  it("renders each permission option once when permission groups overlap", async () => {
+    mockRows = [
+      {
+        ...row("a"),
+        manifest: { permissions: ["clipboard:read"], optionalPermissions: ["clipboard:read"] },
+      },
+    ]
     const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
     try {
       render(<PluginFilterSheet />)
+      await userEvent.setup().click(screen.getByRole("combobox", { name: "permission" }))
+      expect(within(screen.getByRole("listbox")).getAllByText("clipboard:read")).toHaveLength(1)
       expect(
         errorSpy.mock.calls.some((args) =>
           args.some((arg) => String(arg).includes("Encountered two children with the same key"))
@@ -94,10 +109,14 @@ describe("PluginFilterSheet", () => {
     expect(screen.queryByText("sort")).not.toBeInTheDocument()
   })
 
-  it("renders signedOnly + hasUpdate switches", () => {
+  it("combines verified signatures with available updates", () => {
     render(<PluginFilterSheet />)
-    expect(screen.getByText("signedOnly")).toBeInTheDocument()
-    expect(screen.getByText("hasUpdate")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: /plugins.signature.verified/ }))
+    fireEvent.click(screen.getByRole("switch", { name: "hasUpdate" }))
+    expect(usePluginsStore.getState().filters).toMatchObject({
+      signatures: ["verified"],
+      hasUpdate: true,
+    })
   })
 
   it("typing in the query input persists into the store", () => {
@@ -109,10 +128,10 @@ describe("PluginFilterSheet", () => {
 
   it("reset button restores default filters", () => {
     usePluginsStore.setState({
-      filters: { ...DEFAULT_PLUGIN_FILTERS, query: "x", signedOnly: true },
+      filters: { ...DEFAULT_PLUGIN_FILTERS, query: "x", signatures: ["verified"] },
     })
     render(<PluginFilterSheet />)
-    fireEvent.click(screen.getByText("reset"))
+    fireEvent.click(screen.getByText("resetCount"))
     expect(usePluginsStore.getState().filters).toEqual(DEFAULT_PLUGIN_FILTERS)
   })
 })
@@ -125,36 +144,57 @@ describe("PluginFilterSheet option labels", () => {
     return screen.getByRole("listbox")
   }
 
-  it("labels status options with the status pill's words and offers only user-meaningful ones", async () => {
+  it("labels all user-facing status options and allows more than one at once", () => {
+    mockRows = [row("a")]
     render(<PluginFilterSheet />)
-    const listbox = await openSelect("status")
-    const options = within(listbox)
-      .getAllByRole("option")
-      .map((o) => o.textContent)
-    expect(options).toEqual([
-      "any",
-      "plugins.card.status.enabled",
-      "plugins.card.status.disabled",
-      "plugins.card.status.error",
+    const options = within(screen.getByRole("region", { name: "status" })).getAllByRole("button")
+    expect(options.map((o) => o.getAttribute("aria-label"))).toEqual([
+      "plugins.card.status.enabled (1)",
+      "plugins.card.status.disabled (0)",
+      "plugins.card.status.waiting (0)",
+      "plugins.card.status.error (0)",
     ])
+    fireEvent.click(options[0])
+    fireEvent.click(options[1])
+    expect(usePluginsStore.getState().filters.statuses).toEqual(["enabled", "disabled"])
+    fireEvent.click(options[0])
+    expect(usePluginsStore.getState().filters.statuses).toEqual(["disabled"])
   })
 
-  it("keeps an unoffered status visible as the current value", () => {
-    usePluginsStore.setState({ filters: { ...DEFAULT_PLUGIN_FILTERS, status: "installed" } })
+  it("keeps an unoffered status visible and removable", () => {
+    usePluginsStore.setState({ filters: { ...DEFAULT_PLUGIN_FILTERS, statuses: ["installed"] } })
     render(<PluginFilterSheet />)
-    const field = screen.getByText("status").parentElement!
-    expect(within(field).getByRole("combobox").textContent).toContain("installed")
+    const option = screen.getByRole("button", { name: /installed/, pressed: true })
+    expect(option).toHaveTextContent("installed")
+    fireEvent.click(option)
+    expect(usePluginsStore.getState().filters.statuses).toEqual([])
   })
 
-  it("labels sources with the source badge's words", async () => {
+  it("labels sources with the source badge's words", () => {
     render(<PluginFilterSheet />)
-    const listbox = await openSelect("source")
-    expect(within(listbox).getByText("plugins.source.builtin")).toBeInTheDocument()
-    expect(within(listbox).getByText("plugins.source.dev")).toBeInTheDocument()
-    expect(within(listbox).queryByText("builtin")).not.toBeInTheDocument()
+    const sources = within(screen.getByRole("region", { name: "source" }))
+    expect(sources.getByText("plugins.source.builtin")).toBeInTheDocument()
+    expect(sources.getByText("plugins.source.dev")).toBeInTheDocument()
+    expect(sources.queryByText("builtin")).not.toBeInTheDocument()
+  })
+
+  it("activates and clears a preset without losing sort order", () => {
+    usePluginsStore.getState().setFilters({ sort: "usage", query: "input" })
+    render(<PluginFilterSheet />)
+    const option = screen.getByRole("button", { name: "preset.attention" })
+    fireEvent.click(option)
+    expect(usePluginsStore.getState().filters).toEqual({
+      ...DEFAULT_PLUGIN_FILTERS,
+      sort: "usage",
+      statuses: ["error", "waiting"],
+    })
+    expect(option).toHaveAttribute("aria-pressed", "true")
+    fireEvent.click(option)
+    expect(usePluginsStore.getState().filters).toEqual({ ...DEFAULT_PLUGIN_FILTERS, sort: "usage" })
   })
 
   it("describes permissions and keeps the id beside the description", async () => {
+    mockRows = [{ ...row("a"), manifest: { optionalPermissions: ["clipboard:read"] } }]
     render(<PluginFilterSheet />)
     const listbox = await openSelect("permission")
     const option = within(listbox)

@@ -16,6 +16,7 @@ jest.mock("@/lib/db/plugins", () => ({
 }))
 
 import type { PluginUserOverrides } from "@/lib/db/plugin-types"
+import { __setPluginSecurityPostureForTesting } from "@/lib/plugin/security/security-posture"
 
 import { isPluginSettingsError } from "./plugin-settings-error"
 import {
@@ -34,6 +35,10 @@ import {
 beforeEach(() => {
   rows.clear()
   __resetPluginUserOverridesForTesting()
+})
+
+afterEach(() => {
+  __setPluginSecurityPostureForTesting(null)
 })
 
 describe("normalizePluginUserOverrides", () => {
@@ -111,6 +116,17 @@ describe("the overrides cache", () => {
     expect(effectivePluginNetworkAccess("p", declared)).toEqual({
       allowedDomains: ["c.com", "b.com"],
     })
+  })
+
+  it("applies the strict posture after the edits: the wildcard goes, added names stay", async () => {
+    rows.set("p", { userOverrides: { network: { added: ["b.com"], removed: [] } } })
+    const declared = { allowedDomains: ["*"] }
+    await loadPluginUserOverrides("p")
+    expect(effectivePluginNetworkAccess("p", declared)).toEqual({ allowedDomains: ["*", "b.com"] })
+    __setPluginSecurityPostureForTesting("strict")
+    expect(effectivePluginNetworkAccess("p", declared)).toEqual({ allowedDomains: ["b.com"] })
+    expect(effectivePluginNetworkAccess("q", declared)).toEqual({ allowedDomains: [] })
+    expect(effectivePluginNetworkAccess("q", undefined)).toBeUndefined()
   })
 
   it("forgets a plugin and tells subscribers", async () => {

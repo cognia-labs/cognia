@@ -14,6 +14,7 @@
  *   ?section=library|discover|agent-packages|governance|devtools
  *   ?sub=all|enabled|updates|configurable|errored     (library sub-filter)
  *   ?gov=permissions|scheduled|analytics|audit|policy (governance view)
+ *   ?dev=session|manifest|managed-ide|diagnostics      (devtools view)
  *   ?subtab=overview|capabilities|configure|permissions|data (detail section)
  *   ?plugin=<id>   select the plugin and open its detail, then strip the param
  *                  (a one-shot command: leaving it would re-open the detail
@@ -33,6 +34,7 @@ import { useDeveloperMode } from "@/lib/plugin/devtools/developer-mode"
 import {
   usePluginsStore,
   type PluginDetailSubTab,
+  type PluginDevtoolsView,
   type PluginGovernanceView,
   type PluginLibrarySubFilter,
   type PluginNavSection,
@@ -77,6 +79,12 @@ const VALID_GOVERNANCE: ReadonlySet<string> = new Set<PluginGovernanceView>([
   "audit",
   "policy",
 ])
+const VALID_DEVTOOLS: ReadonlySet<string> = new Set<PluginDevtoolsView>([
+  "session",
+  "manifest",
+  "managed-ide",
+  "diagnostics",
+])
 const VALID_DETAIL_SUBTAB: ReadonlySet<string> = new Set<PluginDetailSubTab>([
   "overview",
   "capabilities",
@@ -116,6 +124,7 @@ export function usePluginsUrlSync(options: UsePluginsUrlSyncOptions = {}): void 
   const setActiveSection = usePluginsStore((s) => s.setActiveSection)
   const setLibrarySubFilter = usePluginsStore((s) => s.setLibrarySubFilter)
   const setGovernanceView = usePluginsStore((s) => s.setGovernanceView)
+  const setDevtoolsView = usePluginsStore((s) => s.setDevtoolsView)
   const setDetailSubTab = usePluginsStore((s) => s.setDetailSubTab)
   const openDetail = usePluginsStore((s) => s.openDetail)
 
@@ -123,6 +132,7 @@ export function usePluginsUrlSync(options: UsePluginsUrlSyncOptions = {}): void 
   const sectionParam = searchParams?.get("section") ?? null
   const subParam = searchParams?.get("sub") ?? null
   const govParam = searchParams?.get("gov") ?? null
+  const devParam = searchParams?.get("dev") ?? null
   const subtabParam = searchParams?.get("subtab") ?? null
   const pluginParam = searchParams?.get("plugin")?.trim() || null
 
@@ -184,6 +194,9 @@ export function usePluginsUrlSync(options: UsePluginsUrlSyncOptions = {}): void 
     if (govParam !== null && VALID_GOVERNANCE.has(govParam)) {
       setGovernanceView(govParam as PluginGovernanceView)
     }
+    if (devParam !== null && VALID_DEVTOOLS.has(devParam)) {
+      setDevtoolsView(devParam as PluginDevtoolsView)
+    }
     if (subtabParam !== null && VALID_DETAIL_SUBTAB.has(subtabParam)) {
       setDetailSubTab(subtabParam as PluginDetailSubTab)
     } else if (pluginParam) {
@@ -206,6 +219,7 @@ export function usePluginsUrlSync(options: UsePluginsUrlSyncOptions = {}): void 
     sectionParam,
     subParam,
     govParam,
+    devParam,
     subtabParam,
     pluginParam,
     developerMode,
@@ -216,6 +230,7 @@ export function usePluginsUrlSync(options: UsePluginsUrlSyncOptions = {}): void 
     setActiveSection,
     setDetailSubTab,
     setGovernanceView,
+    setDevtoolsView,
     setLibrarySubFilter,
     openDetail,
     tPage,

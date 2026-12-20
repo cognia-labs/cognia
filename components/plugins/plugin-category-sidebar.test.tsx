@@ -41,6 +41,8 @@ const mockRows: PluginRow[] = [
   },
 ]
 
+jest.mock("@/hooks/plugins/use-cogsets", () => ({ usePluginCogsetMembership: () => null }))
+
 jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: () => mockRows,
 }))
@@ -67,7 +69,7 @@ describe("PluginCategorySidebar", () => {
     render(<PluginCategorySidebar />)
     // Find "tools" entry and click it.
     fireEvent.click(screen.getByText("capability.tools"))
-    expect(usePluginsStore.getState().filters.capability).toBe("tools")
+    expect(usePluginsStore.getState().filters.capabilities).toEqual(["tools"])
   })
 
   // A facet that can only filter to an empty list is noise; the rail used to
@@ -79,12 +81,12 @@ describe("PluginCategorySidebar", () => {
   })
 
   it("keeps the ACTIVE facet listed even at zero, so it can be seen and cleared", () => {
-    usePluginsStore.setState({ filters: { ...DEFAULT_PLUGIN_FILTERS, capability: "python" } })
+    usePluginsStore.setState({ filters: { ...DEFAULT_PLUGIN_FILTERS, capabilities: ["python"] } })
     render(<PluginCategorySidebar />)
     const button = screen.getByText("capability.python").closest("button")!
     expect(button).toHaveAttribute("aria-pressed", "true")
     fireEvent.click(screen.getByText("all"))
-    expect(usePluginsStore.getState().filters.capability).toBe("all")
+    expect(usePluginsStore.getState().filters.capabilities).toEqual([])
   })
 
   it("names an uncurated capability instead of printing its id", () => {

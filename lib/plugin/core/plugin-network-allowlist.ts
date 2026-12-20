@@ -5,10 +5,12 @@
  * domains away (`removed`) and grant domains the manifest does not ask for
  * (`added`, an explicit grant). Both are kept in `userOverrides.network` on
  * the plugin row, and every gate enforces the same merged list
- * (`effectivePluginNetworkAccess` → `applyNetworkAllowlistOverrides`):
- * `ctx.network` and promoted host tools read it on every request, the Rust
- * egress allowlist of a running plugin is re-pushed by the manager as soon as
- * the edit lands, and the security posture applies on top as before.
+ * (`effectivePluginNetworkAccess` → `applyNetworkAllowlistOverrides`, then
+ * `applySecurityPostureToNetworkAccess`): `ctx.network` and promoted host
+ * tools read it on every request, and the Rust egress allowlist of a running
+ * plugin is re-pushed by the manager as soon as the edit lands or the posture
+ * changes. Under `strict` a `*` entry admits nothing; the view reports it in
+ * `withheldByPosture` so the editor can say why.
  *
  * Two surfaces fix their list when they start: a webview's CSP is written
  * into its document, and a Node-target plugin's permission scope is given to
@@ -21,17 +23,23 @@ import { getPlugin } from "@/lib/db/plugins"
 import { getWebviewSnapshot } from "@/lib/plugin/registries/webview-registry"
 import {
   applyNetworkAllowlistOverrides,
+  applySecurityPostureToNetworkAccess,
   declaredNetworkDomains,
   effectiveNetworkDomains,
   normalizeAllowlistDomain,
   type NetworkAllowlist,
 } from "@/lib/plugin/security/network-allowlist"
+import { getPluginSecurityPosture } from "@/lib/plugin/security/security-posture"
 import type { PluginManifest } from "@/types/plugin"
 
 import { isNodeTargetFrontend } from "./loader"
 import { isMirroredPluginClient } from "./mirrored-client"
 import { PluginSettingsError } from "./plugin-settings-error"
-import { loadPluginUserOverrides, writePluginUserOverrides } from "./plugin-user-overrides"
+import {
+  getCachedPluginUserOverrides,
+  loadPluginUserOverrides,
+  writePluginUserOverrides,
+} from "./plugin-user-overrides"
 
 export interface PluginNetworkAllowlistView {
   /** Domains the manifest declares, normalized. */
@@ -40,8 +48,13 @@ export interface PluginNetworkAllowlistView {
   added: string[]
   /** Declared domains the person took away. */
   removed: string[]
-  /** What the gates enforce: declared − removed + added. */
+  /** What the gates enforce: declared − removed + added, under the active posture. */
   effective: string[]
+  /**
+   * Entries the edits leave that the active posture admits nothing through:
+   * `*` under `strict`, empty under `balanced`.
+   */
+  withheldByPosture: string[]
 }
 
 export interface PluginNetworkAllowlistUpdate extends PluginNetworkAllowlistView {
@@ -67,13 +80,17 @@ function viewOf(
 ): PluginNetworkAllowlistView {
   const added = overrides?.added ?? []
   const removed = overrides?.removed ?? []
+  const edited = applyNetworkAllowlistOverrides(networkAccess, { added, removed })
+  const editedDomains = effectiveNetworkDomains(edited)
+  const effective = effectiveNetworkDomains(
+    applySecurityPostureToNetworkAccess(edited, getPluginSecurityPosture())
+  )
   return {
     declared: declaredNetworkDomains(networkAccess),
     added: [...added],
     removed: [...removed],
-    effective: effectiveNetworkDomains(
-      applyNetworkAllowlistOverrides(networkAccess, { added, removed })
-    ),
+    effective,
+    withheldByPosture: editedDomains.filter((domain) => !effective.includes(domain)),
   }
 }
 
@@ -145,11 +162,40 @@ export async function updatePluginNetworkAllowlist(
     },
   }))
 
-  const hasFixedSurface =
-    isNodeTargetFrontend(manifest) ||
-    getWebviewSnapshot().some((webview) => webview.pluginId === pluginId)
   return {
     ...viewOf(manifest.networkAccess, overrides.network),
-    reloadRequired: row.enabled && hasFixedSurface,
+    reloadRequired: row.enabled && hasFixedNetworkSurface(pluginId, manifest),
   }
+}
+
+/**
+ * Whether the plugin has a surface that fixed its allowlist at load: a Node
+ * process given its permission scope, or a registered webview whose CSP was
+ * written into its document.
+ */
+export function hasFixedNetworkSurface(pluginId: string, manifest: PluginManifest): boolean {
+  return (
+    isNodeTargetFrontend(manifest) ||
+    getWebviewSnapshot().some((webview) => webview.pluginId === pluginId)
+  )
+}
+
+/**
+ * Whether a posture change leaves this running plugin's fixed surfaces on a
+ * stale list, so it should be offered a reload: it has such a surface, and
+ * its `allowedDomains` with the person's edits hold a `*` entry, the one
+ * thing the posture changes (the webview CSP and the Node scope read
+ * `allowedDomains` only). Its native egress allowlist and `ctx.network`
+ * follow without a reload.
+ */
+export function postureChangesFixedNetworkSurface(
+  pluginId: string,
+  manifest: PluginManifest
+): boolean {
+  const edited = applyNetworkAllowlistOverrides(
+    manifest.networkAccess,
+    getCachedPluginUserOverrides(pluginId).network
+  )
+  const wildcard = edited?.allowedDomains?.some((domain) => domain.trim() === "*") ?? false
+  return wildcard && hasFixedNetworkSurface(pluginId, manifest)
 }

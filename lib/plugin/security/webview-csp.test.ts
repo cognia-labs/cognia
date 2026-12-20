@@ -1,3 +1,4 @@
+import { applySecurityPostureToNetworkAccess } from "./network-allowlist"
 import {
   acquireCogniaContextPanelApiSource,
   acquireCogniaEditorApiSource,
@@ -16,6 +17,19 @@ describe("buildWebviewCsp", () => {
 
   it("uses connect-src * when '*' is declared", () => {
     expect(buildWebviewCsp({ allowedDomains: ["*"] })).toContain("connect-src *")
+  })
+
+  it("keeps only the named origins of a wildcard declaration under the strict posture", () => {
+    const strict = (allowedDomains: string[]) =>
+      buildWebviewCsp({
+        allowedDomains: applySecurityPostureToNetworkAccess({ allowedDomains }, "strict")
+          ?.allowedDomains,
+      })
+    expect(strict(["*"])).toContain("connect-src 'none'")
+    const named = strict(["*", "api.example.com"])
+    expect(named).toContain("connect-src https://api.example.com wss://api.example.com")
+    expect(named).not.toContain("connect-src *")
+    expect(named).toContain("img-src data: blob: https://api.example.com")
   })
 
   it("clamps connect-src to declared https/wss origins", () => {

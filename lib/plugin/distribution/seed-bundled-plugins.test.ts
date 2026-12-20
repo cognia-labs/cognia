@@ -13,14 +13,20 @@ import {
   type SeedBundledPluginsDeps,
 } from "./seed-bundled-plugins"
 
-jest.mock("@cognia/logging", () => ({
-  loggers: {
-    plugin: {
-      child: () => ({ debug: jest.fn(), info: jest.fn(), warn: jest.fn() }),
-      warn: jest.fn(),
+jest.mock("@cognia/logging", () => {
+  const logging = jest.requireActual<typeof import("@cognia/logging")>("@cognia/logging")
+  return {
+    ...logging,
+    loggers: {
+      ...logging.loggers,
+      plugin: {
+        ...logging.loggers.plugin,
+        child: () => ({ debug: jest.fn(), info: jest.fn(), warn: jest.fn() }),
+        warn: jest.fn(),
+      },
     },
-  },
-}))
+  }
+})
 jest.mock("@tauri-apps/api/path", () => ({
   resolveResource: jest.fn(async (relative: string) => `/Bundle/${relative}`),
 }))

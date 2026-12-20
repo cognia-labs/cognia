@@ -24,6 +24,7 @@
 
 import { Fragment, useId, useMemo, useState, type ReactNode } from "react"
 import { useLocale, useTranslations } from "next-intl"
+import { toast } from "sonner"
 import { localizePluginText } from "@/hooks/plugins/use-localized-plugin-text"
 import { useLiveQuery } from "dexie-react-hooks"
 import {
@@ -60,6 +61,8 @@ import { cn } from "@/lib/utils"
 import type { PluginManifest, PluginPermission } from "@/types/plugin"
 import type { PluginPermissionTier } from "@/lib/plugin/security/permission-guard"
 import { usePermissionDescription, usePluginPermissions } from "@/hooks/plugins"
+import type { PluginPermissionPolicy } from "@/hooks/plugins/use-plugin-permissions"
+import { usePluginSettingsErrorText } from "@/hooks/plugins/use-plugin-settings-error-text"
 import { usePluginsStore } from "@/stores/plugins"
 import { nodePermissionSupport } from "@/lib/plugin/launcher/launchPluginJs"
 import { AuditLogEntry } from "./audit-log-entry"
@@ -225,6 +228,12 @@ export function PermissionList({
 }) {
   const t = useTranslations("plugins.permissionReview")
   const perms = usePluginPermissions()
+  const errorText = usePluginSettingsErrorText()
+  const applyPolicy = (permission: PluginPermission, policy: PluginPermissionPolicy) => {
+    void perms
+      .setPolicy(pluginId, permission, policy)
+      .catch((error) => toast.error(errorText(error)))
+  }
   // Localized; `perms.descriptions` is the English-only source map.
   const describePermission = usePermissionDescription()
   const declared = manifest?.permissions ?? []
@@ -270,9 +279,14 @@ export function PermissionList({
               granted={granted.has(perm)}
               dangerous={perms.isDangerous(perm)}
               onGrant={() => perms.grant(pluginId, perm, { grantedBy: "user" })}
-              onRevoke={() => perms.revoke(pluginId, perm)}
+              onRevoke={() => applyPolicy(perm, "blocked")}
               tier={perms.getTier(pluginId, perm)}
-              onTierChange={(tier) => perms.setTier(pluginId, perm, tier)}
+              onTierChange={(tier) => {
+                // Choosing a tier alone must never grant an optional permission.
+                // Forbid keeps the grant, unlike an explicit revocation.
+                if (!granted.has(perm) || tier === "forbid") perms.setTier(pluginId, perm, tier)
+                else applyPolicy(perm, tier === "silent" ? "silent" : "ask")
+              }}
               description={justifications[perm] ?? describePermission(perm)}
               runtimeAvailable={support.available}
               unavailableReason={unavailableReason}

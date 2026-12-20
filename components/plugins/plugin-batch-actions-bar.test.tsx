@@ -59,6 +59,11 @@ const mockRows: PluginRow[] = [
   },
 ]
 
+jest.mock("@/hooks/plugins/use-cogsets", () => ({
+  ...jest.requireActual("@/hooks/plugins/use-cogsets"),
+  usePluginCogsetMembership: () => null,
+}))
+
 jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: () => mockRows,
 }))

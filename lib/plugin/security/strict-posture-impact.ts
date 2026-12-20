@@ -10,16 +10,26 @@
  *   silently confirms each call instead, unless the person saved an `allow`
  *   decision for it (`PermissionGuard.getTier`). Revoked permissions are not
  *   listed; they are not usable under either posture.
- * - **Network.** A plugin holding a network permission without declaring the
- *   domains it may reach is refused every request (`evaluateEgress`). The
- *   list names those plugins so the person can see which ones go offline.
+ * - **Network.** Under strict a `*` allowlist entry admits nothing
+ *   (`applySecurityPostureToNetworkAccess`). The list names the plugins that
+ *   hold a usable network permission and whose effective allowlist — the
+ *   declaration with the person's edits (`userOverrides.network`) — reaches
+ *   any host (`hasWildcardEgress`), with the named domains they keep. A plugin
+ *   that declares no domains is not listed: it is refused under both
+ *   postures, so Strict changes nothing for it.
  */
 
 import type { PluginPermission } from "@/types/plugin"
-import type { PluginPermissionRow } from "@/lib/db/plugin-types"
+import type { PluginPermissionRow, PluginUserOverrides } from "@/lib/db/plugin-types"
 import { listPlugins } from "@/lib/db/plugins"
 import { listAllPermissionDecisions } from "@/lib/db/plugin-permissions"
-import type { NetworkAllowlist } from "./network-allowlist"
+import {
+  applyNetworkAllowlistOverrides,
+  applySecurityPostureToNetworkAccess,
+  effectiveNetworkDomains,
+  hasWildcardEgress,
+  type NetworkAllowlist,
+} from "./network-allowlist"
 import {
   expandLegacyPermissions,
   getPermissionGuard,
@@ -31,7 +41,10 @@ export interface StrictPostureImpactPlugin {
   pluginId: string
   /** Manifest-declared permissions. */
   permissions: readonly PluginPermission[]
+  /** The manifest's `networkAccess`. */
   networkAccess?: NetworkAllowlist
+  /** The person's allowlist edits (`PluginRow.userOverrides.network`). */
+  networkOverrides?: PluginUserOverrides["network"]
 }
 
 export interface StrictPostureImpactInput {
@@ -43,7 +56,13 @@ export interface StrictPostureImpactInput {
 }
 
 export interface StrictPostureImpact {
-  network: Array<{ pluginId: string; reason: "no-allowed-domains" }>
+  /** Plugins whose wildcard egress Strict stops. */
+  network: Array<{
+    pluginId: string
+    reason: "wildcard-egress"
+    /** Named domains the plugin can still reach under strict; empty means no network at all. */
+    keptDomains: string[]
+  }>
   permissions: Array<{
     pluginId: string
     permission: PluginPermission
@@ -57,12 +76,6 @@ const NETWORK_PERMISSIONS: ReadonlySet<PluginPermission> = new Set<PluginPermiss
   "network:upload",
   "network:websocket",
 ])
-
-/** Whether a manifest names at least one domain its requests may reach. */
-function declaresDomains(access: NetworkAllowlist | undefined): boolean {
-  const domains = access?.allowedDomains ?? access?.rules?.map((rule) => rule.domain)
-  return (domains ?? []).some((domain) => typeof domain === "string" && domain.trim().length > 0)
-}
 
 /** The impact of the strict posture. Pure; sorted by plugin, then permission. */
 export function computeStrictPostureImpact(input: StrictPostureImpactInput): StrictPostureImpact {
@@ -82,8 +95,18 @@ export function computeStrictPostureImpact(input: StrictPostureImpactInput): Str
 
     const usable = [...declared].filter((permission) => !saved.revoked.has(permission))
     if (usable.some((permission) => NETWORK_PERMISSIONS.has(permission))) {
-      if (!declaresDomains(plugin.networkAccess)) {
-        network.push({ pluginId: plugin.pluginId, reason: "no-allowed-domains" })
+      const effective = applyNetworkAllowlistOverrides(
+        plugin.networkAccess,
+        plugin.networkOverrides
+      )
+      if (hasWildcardEgress(effective)) {
+        network.push({
+          pluginId: plugin.pluginId,
+          reason: "wildcard-egress",
+          keptDomains: effectiveNetworkDomains(
+            applySecurityPostureToNetworkAccess(effective, "strict")
+          ),
+        })
       }
     }
 
@@ -127,6 +150,7 @@ export async function loadStrictPostureImpact(): Promise<StrictPostureImpact> {
       pluginId: row.id,
       permissions: manifestPermissions(row.manifest),
       networkAccess: manifestNetworkAccess(row.manifest),
+      networkOverrides: row.userOverrides?.network,
     })),
     decisions,
     defaultTier: (permission) => guard.getDefaultTier(permission),

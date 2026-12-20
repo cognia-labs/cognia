@@ -65,20 +65,30 @@ export function PluginCategorySidebar({ variant = "sheet", onSelect }: PluginCat
   const { totals, countsByCapability } = usePlugins()
   const filters = usePluginsStore((s) => s.filters)
   const setFilters = usePluginsStore((s) => s.setFilters)
-  const active = filters.capability
+  // The rail picks one capability. Several (chosen in the filter sheet)
+  // highlight no row here; the sheet and the chip strip show them.
+  const active =
+    filters.capabilities.length === 0
+      ? "all"
+      : filters.capabilities.length === 1
+        ? filters.capabilities[0]
+        : null
   const { curated, other } = splitCapabilityRows(countsByCapability)
   const visibleCurated = curated.filter((meta) => meta.count > 0 || meta.id === active)
   const otherIds = new Set(other.map((entry) => entry.id))
   // An active filter on a capability no plugin declares any more (it was
   // uninstalled under the filter) still gets a row, so it can be cleared.
   const orphanActive =
-    active !== "all" && !visibleCurated.some((meta) => meta.id === active) && !otherIds.has(active)
+    active !== null &&
+    active !== "all" &&
+    !visibleCurated.some((meta) => meta.id === active) &&
+    !otherIds.has(active)
       ? [{ id: active, count: 0 }]
       : []
   const visibleOther = [...other, ...orphanActive]
 
   const choose = (capability: string) => {
-    setFilters({ capability })
+    setFilters({ capabilities: capability === "all" ? [] : [capability] })
     onSelect?.()
   }
 

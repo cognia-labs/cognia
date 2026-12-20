@@ -13,7 +13,7 @@ import { useLiveQuery } from "dexie-react-hooks"
 import { listPluginsBySource } from "@/lib/db/plugins"
 import type { PluginRow } from "@/lib/db/plugin-types"
 import type { PluginPermission } from "@/types/plugin"
-import type { SignatureState } from "@/components/plugins/plugin-signature-badge"
+import { pluginRowSignature, type PluginSignatureFacet } from "./use-plugins"
 import type { PluginMarketplaceEntry } from "./use-plugin-marketplace"
 
 /**
@@ -25,15 +25,7 @@ import type { PluginMarketplaceEntry } from "./use-plugin-marketplace"
 export type BuiltinMarketplaceEntry = PluginMarketplaceEntry & {
   capabilities: string[]
   permissions: PluginPermission[]
-  signatureState: SignatureState
-}
-
-/** Mirror of plugin-library-row.tsx's manifest-signature derivation. */
-function signatureStateOf(manifest: Record<string, unknown>): SignatureState {
-  const sig = (manifest as { signature?: { verified?: boolean; failed?: boolean } })?.signature
-  if (sig?.verified) return "verified"
-  if (sig?.failed) return "failed"
-  return "unverified"
+  signatureState: PluginSignatureFacet
 }
 
 /** Manifest author may be a bare string or an object with a `name`. */
@@ -54,7 +46,7 @@ export function mapBuiltinRowToEntry(row: PluginRow): BuiltinMarketplaceEntry {
     : []
   const description = (manifest as { description?: unknown }).description
   const icon = (manifest as { icon?: unknown }).icon
-  const signatureState = signatureStateOf(manifest)
+  const signatureState = pluginRowSignature(row)
   return {
     id: row.id,
     name: row.name,

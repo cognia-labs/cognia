@@ -38,6 +38,14 @@ import {
   listPluginWallpapers,
   __resetPluginWallpapersForTesting,
 } from "@/lib/plugin/bridge/wallpaper-bridge"
+import {
+  getComposerDecoration,
+  __resetComposerDecorationsForTesting,
+} from "@/lib/appearance/composer-decoration-registry"
+import {
+  getAmbientEffect,
+  __resetAmbientEffectsForTesting,
+} from "@/lib/appearance/ambient-effect-registry"
 import type { PluginManifest } from "@/types/plugin"
 import { getLinkMatcher, registerLinkMatcher } from "@/lib/plugin/api/link-matchers"
 
@@ -82,6 +90,8 @@ describe("MODULE_BRIDGE_CAPABILITIES", () => {
   })
   afterEach(() => {
     __resetPluginWallpapersForTesting()
+    __resetComposerDecorationsForTesting()
+    __resetAmbientEffectsForTesting()
   })
 
   it("covers exactly the async-bridge capabilities the dispatch loop expects", () => {
@@ -101,6 +111,8 @@ describe("MODULE_BRIDGE_CAPABILITIES", () => {
         "integrations",
         "fonts",
         "wallpapers",
+        "composer-decoration",
+        "ambient-effect",
         "density-preset",
         "chat-middleware",
         "commands",
@@ -135,7 +147,8 @@ describe("MODULE_BRIDGE_CAPABILITIES", () => {
     // `decision-providers-bridge.test.ts` covers the python describe seam,
     // the JS factory, per-entry error isolation and the re-enable clear.
     // docs-provider adds public imperative implementations with manifest descriptors and teardown.
-    expect(MODULE_BRIDGE_CAPABILITY_KEYS).toHaveLength(31)
+    // composer-decoration & ambient-effect register declarative host-rendered seasonal layers.
+    expect(MODULE_BRIDGE_CAPABILITY_KEYS).toHaveLength(33)
   })
 
   describe.each(MODULE_BRIDGE_CAPABILITY_KEYS)("%s", (key) => {
@@ -183,6 +196,52 @@ describe("MODULE_BRIDGE_CAPABILITIES", () => {
 
     descriptor.unregister("wp-plugin")
     expect(listPluginWallpapers().some((w) => w.pluginId === "wp-plugin")).toBe(false)
+  })
+
+  it("round-trips composer-decoration and ambient-effect contributions", async () => {
+    const manifest = makeManifest({
+      id: "winter-plugin",
+      capabilities: ["composer-decoration", "ambient-effect"],
+      composerDecorations: [
+        {
+          id: "frost",
+          name: "Winter Frost",
+          topRimCap: {
+            light: "assets/cap-light.svg",
+            dark: "assets/cap-dark.svg",
+            heightPx: 16,
+            scaleWithContext: true,
+          },
+          localParticles: { preset: "snow", intensity: 1 },
+        },
+      ],
+      ambientEffects: [
+        {
+          id: "snow",
+          name: "Winter Snow",
+          preset: "snowfall",
+          shape: "flake",
+          intensity: 0.9,
+          centerColumnCalm: 0.6,
+        },
+      ],
+    })
+    const ctx = makeCtx(manifest)
+    ctx.resolveAsset = async (_root, rel) => `/plugins/winter-plugin/${rel}`
+
+    await MODULE_BRIDGE_CAPABILITIES["composer-decoration"].register(ctx)
+    await MODULE_BRIDGE_CAPABILITIES["ambient-effect"].register(ctx)
+
+    expect(getComposerDecoration("plugin-winter-plugin-frost")?.topRimCap?.light).toBe(
+      "/plugins/winter-plugin/assets/cap-light.svg"
+    )
+    expect(getAmbientEffect("plugin-winter-plugin-snow")?.preset).toBe("snowfall")
+
+    MODULE_BRIDGE_CAPABILITIES["composer-decoration"].unregister("winter-plugin")
+    MODULE_BRIDGE_CAPABILITIES["ambient-effect"].unregister("winter-plugin")
+
+    expect(getComposerDecoration("plugin-winter-plugin-frost")).toBeUndefined()
+    expect(getAmbientEffect("plugin-winter-plugin-snow")).toBeUndefined()
   })
 
   it("passes the live permission resolver and importer into lazy link registration", async () => {

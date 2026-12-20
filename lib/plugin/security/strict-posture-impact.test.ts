@@ -67,9 +67,10 @@ describe("computeStrictPostureImpact", () => {
     ])
   })
 
-  it("names plugins holding a network permission without declared domains", () => {
+  it("names the plugins whose wildcard egress Strict stops, with the names they keep", () => {
     const impact = computeStrictPostureImpact({
       plugins: [
+        // Refused under both postures: Strict changes nothing for them.
         { pluginId: "none", permissions: ["network:fetch"] },
         {
           pluginId: "empty",
@@ -82,19 +83,67 @@ describe("computeStrictPostureImpact", () => {
           networkAccess: { allowedDomains: ["a.com"] },
         },
         {
-          pluginId: "ruled",
-          permissions: ["network:websocket"],
-          networkAccess: { rules: [{ domain: "b.com" } as never] },
+          pluginId: "wild",
+          permissions: ["network:fetch"],
+          networkAccess: { allowedDomains: ["*"] },
         },
-        { pluginId: "revoked", permissions: ["network:fetch"] },
-        { pluginId: "offline", permissions: ["clipboard:read"] },
+        {
+          pluginId: "wild-and-named",
+          permissions: ["network:websocket"],
+          networkAccess: { allowedDomains: ["*", "b.com"] },
+        },
+        {
+          pluginId: "wild-rule",
+          permissions: ["network:fetch"],
+          networkAccess: { rules: [{ domain: "*", methods: ["GET"], paths: ["*"] }] },
+        },
+        {
+          // `*` only clamps named rules: it reaches c.com and nothing else.
+          pluginId: "clamped",
+          permissions: ["network:fetch"],
+          networkAccess: {
+            allowedDomains: ["*"],
+            rules: [{ domain: "c.com", methods: ["GET"], paths: ["*"] }],
+          },
+        },
+        {
+          pluginId: "edited",
+          permissions: ["network:fetch"],
+          networkAccess: { allowedDomains: ["*"] },
+          networkOverrides: { added: ["granted.com"], removed: [] },
+        },
+        {
+          pluginId: "wildcard-removed",
+          permissions: ["network:fetch"],
+          networkAccess: { allowedDomains: ["*"] },
+          networkOverrides: { added: ["only.com"], removed: ["*"] },
+        },
+        {
+          pluginId: "wildcard-added",
+          permissions: ["network:fetch"],
+          networkAccess: { allowedDomains: ["a.com"] },
+          networkOverrides: { added: ["*"], removed: [] },
+        },
+        {
+          pluginId: "revoked",
+          permissions: ["network:fetch"],
+          networkAccess: { allowedDomains: ["*"] },
+        },
+        {
+          pluginId: "offline",
+          permissions: ["clipboard:read"],
+          networkAccess: { allowedDomains: ["*"] },
+        },
       ],
       decisions: [decision("revoked", "network:fetch", { revoked: true })],
       defaultTier,
     })
     expect(impact.network).toEqual([
-      { pluginId: "empty", reason: "no-allowed-domains" },
-      { pluginId: "none", reason: "no-allowed-domains" },
+      { pluginId: "edited", reason: "wildcard-egress", keptDomains: ["granted.com"] },
+      { pluginId: "wild", reason: "wildcard-egress", keptDomains: [] },
+      { pluginId: "wild-and-named", reason: "wildcard-egress", keptDomains: ["b.com"] },
+      { pluginId: "wild-rule", reason: "wildcard-egress", keptDomains: [] },
+      { pluginId: "wildcard-added", reason: "wildcard-egress", keptDomains: ["a.com"] },
     ])
   })
 })
@@ -104,8 +153,13 @@ describe("loadStrictPostureImpact", () => {
     jest.mocked(listPlugins).mockResolvedValueOnce([
       {
         id: "p",
-        manifest: { permissions: ["clipboard:read", 42, "network:fetch"] },
+        manifest: {
+          permissions: ["clipboard:read", 42, "network:fetch"],
+          networkAccess: { allowedDomains: ["*"] },
+        },
+        userOverrides: { network: { added: ["kept.com"], removed: [] } },
       } as never,
+      { id: "undeclared", manifest: { permissions: ["network:fetch"] } } as never,
       { id: "bare", manifest: {} } as never,
     ])
     jest
@@ -115,7 +169,7 @@ describe("loadStrictPostureImpact", () => {
     const impact = await loadStrictPostureImpact()
 
     expect(impact).toEqual({
-      network: [{ pluginId: "p", reason: "no-allowed-domains" }],
+      network: [{ pluginId: "p", reason: "wildcard-egress", keptDomains: ["kept.com"] }],
       permissions: [{ pluginId: "p", permission: "clipboard:read", from: "silent", to: "confirm" }],
     })
   })

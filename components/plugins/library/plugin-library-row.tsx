@@ -47,7 +47,7 @@ import { useTranslations } from "next-intl"
 import { CircleAlertIcon, TriangleAlertIcon } from "lucide-react"
 import type { PluginRow } from "@/lib/db/plugin-types"
 import { useLocalizedPluginText } from "@/hooks/plugins/use-localized-plugin-text"
-import { isPluginRowErrored } from "@/hooks/plugins/use-plugins"
+import { isPluginRowErrored, pluginRowSignature } from "@/hooks/plugins/use-plugins"
 import { usePluginErrorMessage } from "@/hooks/plugins/use-plugin-error-message"
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -55,7 +55,7 @@ import { cn } from "@/lib/utils"
 import { getAllContributions } from "@/lib/plugin/contracts/capability-contributions"
 import { PluginCompatibilityBadge } from "../_shared/plugin-compatibility-badge"
 import { PluginRowActionsMenu } from "../plugin-row-actions-menu"
-import { PluginSignatureBadge, type SignatureState } from "../plugin-signature-badge"
+import { PluginSignatureBadge } from "../plugin-signature-badge"
 import { PluginPermissionCount } from "../_shared/plugin-permission-count"
 import { PluginSourceBadge, isDevelopmentSource, parsePluginSource } from "../plugin-source-badge"
 import { PluginActivationProgress } from "../plugin-activation-progress"
@@ -121,13 +121,7 @@ export const PluginLibraryRow = memo(function PluginLibraryRow({
   const describePluginError = usePluginErrorMessage()
   const isLoading =
     plugin.status === "loading" || plugin.status === "enabling" || plugin.status === "updating"
-  const signatureState: SignatureState = (() => {
-    const sig = (plugin.manifest as { signature?: { verified?: boolean; failed?: boolean } })
-      ?.signature
-    if (sig?.verified) return "verified"
-    if (sig?.failed) return "failed"
-    return "unverified"
-  })()
+  const signatureState = pluginRowSignature(plugin)
   const updateAvailable = !!(plugin.manifest as { updateAvailable?: boolean })?.updateAvailable
   const parsedSource = parsePluginSource(plugin.source)
   const developmentSource = parsedSource !== null && isDevelopmentSource(parsedSource)

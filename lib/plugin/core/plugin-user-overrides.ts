@@ -22,8 +22,10 @@ import { getPlugin, updatePluginUserOverrides } from "@/lib/db/plugins"
 import type { PluginUserOverrides } from "@/lib/db/plugin-types"
 import {
   applyNetworkAllowlistOverrides,
+  applySecurityPostureToNetworkAccess,
   type NetworkAllowlist,
 } from "@/lib/plugin/security/network-allowlist"
+import { getPluginSecurityPosture } from "@/lib/plugin/security/security-posture"
 
 import { PluginSettingsError } from "./plugin-settings-error"
 
@@ -88,17 +90,24 @@ export function getCachedPluginUserOverrides(pluginId: string): PluginUserOverri
 
 /**
  * The network allowlist every gate enforces for `pluginId`: the manifest's
- * declaration with the person's additions and removals applied. Synchronous,
- * from the cache; identical to the declaration when there are no edits.
+ * declaration with the person's additions and removals applied, then the
+ * active security posture (under `strict` a `*` entry admits nothing; the
+ * named domains, the person's additions among them, still do). This is the
+ * one place the posture meets the allowlist: `ctx.network`, the native
+ * egress allowlist the manager pushes, the webview CSP, a Node plugin's scope
+ * and promoted host tools all read it. Synchronous, from the cache and the
+ * posture source; identical to the declaration when there are no edits and
+ * nothing for the posture to take away.
  */
 export function effectivePluginNetworkAccess<T extends NetworkAllowlist>(
   pluginId: string,
   networkAccess: T | undefined
 ): T | undefined {
-  return applyNetworkAllowlistOverrides(
+  const edited = applyNetworkAllowlistOverrides(
     networkAccess,
     getCachedPluginUserOverrides(pluginId).network
   ) as T | undefined
+  return applySecurityPostureToNetworkAccess(edited, getPluginSecurityPosture())
 }
 
 /** Is `toolName` one of the agent tools the person switched off for `pluginId`? */

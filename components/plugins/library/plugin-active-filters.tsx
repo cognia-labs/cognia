@@ -13,43 +13,60 @@
 // `librarySubFilter`, so a status set in the filter sheet always surfaces as
 // either a lit segment or a chip — never as neither.
 //
-// Every value is shown in the user's language: statuses with the status
+// Every value is shown in the user's language, with the words the filter
+// sheet uses for it (`usePluginFilterValueLabel`): statuses with the status
 // pill's words, sources with the source badge's, permissions with their
-// permission description, sort modes with the sheet's sort labels.
+// permission description, sort modes with the sheet's sort labels. A list
+// dimension gets one chip per chosen value, so each can be dismissed alone.
 
 import { XIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { usePermissionDescription } from "@/hooks/plugins/use-permission-description"
+import { PLUGIN_FILTER_DIMENSIONS, type PluginFilterDimension } from "@/hooks/plugins/use-plugins"
 import { usePluginsStore, DEFAULT_PLUGIN_FILTERS, type PluginFilters } from "@/stores/plugins"
-import { CAPABILITY_META } from "../plugin-capabilities"
-import { parsePluginSource } from "../plugin-source-badge"
+import { usePluginFilterValueLabel } from "../dialogs/plugin-filter-sheet"
 import { deriveActiveSubFilter } from "./plugin-library-sub-filter"
-
-/** Status values with a localized label in `plugins.card.status`. */
-const LABELLED_STATUSES = new Set(["enabled", "disabled", "error"])
 
 const SORT_MODES = new Set(["name", "updated", "usage", "rating"])
 
-type ChipKey =
+/** What a chip's label names; list dimensions get one chip per chosen value. */
+type ChipKind =
   | "query"
-  | "capability"
   | "permission"
-  | "source"
-  | "status"
   | "hasUpdate"
+  | "hasDataTables"
   | "configurable"
   | "tag"
-  | "signedOnly"
   | "sort"
+  | PluginFilterDimension
 
 interface ActiveChip {
-  key: ChipKey
-  labelKey: string
+  /** Unique within the strip: the kind, plus the value for a list dimension. */
+  id: string
+  kind: ChipKind
   /** The raw filter value, localized at render time. */
   value?: string
-  reset: Partial<PluginFilters>
+  reset: (filters: PluginFilters) => Partial<PluginFilters>
+}
+
+/** The chip label key for each kind, under `plugins.activeFilters.chip`. */
+const CHIP_LABEL_KEY: Record<ChipKind, string> = {
+  query: "chip.query",
+  permission: "chip.permission",
+  hasUpdate: "chip.hasUpdate",
+  hasDataTables: "chip.hasDataTables",
+  configurable: "chip.configurable",
+  tag: "chip.tag",
+  sort: "chip.sort",
+  statuses: "chip.status",
+  runtimes: "chip.runtime",
+  sources: "chip.source",
+  signatures: "chip.signature",
+  permissionRisks: "chip.permissionRisk",
+  cogsetScopes: "chip.cogset",
+  capabilities: "chip.capability",
 }
 
 /**
@@ -69,70 +86,54 @@ export function segmentOwnedDimensions(filters: PluginFilters): {
   }
 }
 
-function buildChips(filters: PluginFilters): ActiveChip[] {
+/** One chip per non-default criterion, in the order the filter sheet lists them. */
+export function buildActiveFilterChips(filters: PluginFilters): ActiveChip[] {
   const chips: ActiveChip[] = []
   const owned = segmentOwnedDimensions(filters)
   const q = filters.query.trim()
   if (q.length > 0) {
-    chips.push({ key: "query", labelKey: "chip.query", value: q, reset: { query: "" } })
+    chips.push({ id: "query", kind: "query", value: q, reset: () => ({ query: "" }) })
   }
-  if (filters.capability !== "all") {
-    chips.push({
-      key: "capability",
-      labelKey: "chip.capability",
-      value: filters.capability,
-      reset: { capability: "all" },
-    })
+  for (const dimension of PLUGIN_FILTER_DIMENSIONS) {
+    if (dimension === "statuses" && owned.status) continue
+    for (const value of filters[dimension]) {
+      chips.push({
+        id: `${dimension}:${value}`,
+        kind: dimension,
+        value,
+        reset: (current) => ({ [dimension]: current[dimension].filter((v) => v !== value) }),
+      })
+    }
   }
   if (filters.permission !== "all") {
     chips.push({
-      key: "permission",
-      labelKey: "chip.permission",
+      id: "permission",
+      kind: "permission",
       value: filters.permission,
-      reset: { permission: "all" },
-    })
-  }
-  if (filters.source !== "all") {
-    chips.push({
-      key: "source",
-      labelKey: "chip.source",
-      value: filters.source,
-      reset: { source: "all" },
-    })
-  }
-  if (filters.status !== "all" && !owned.status) {
-    chips.push({
-      key: "status",
-      labelKey: "chip.status",
-      value: filters.status,
-      reset: { status: "all" },
+      reset: () => ({ permission: "all" }),
     })
   }
   if (filters.hasUpdate && !owned.hasUpdate) {
-    chips.push({ key: "hasUpdate", labelKey: "chip.hasUpdate", reset: { hasUpdate: false } })
+    chips.push({ id: "hasUpdate", kind: "hasUpdate", reset: () => ({ hasUpdate: false }) })
   }
   if (filters.configurable && !owned.configurable) {
-    chips.push({
-      key: "configurable",
-      labelKey: "chip.configurable",
-      reset: { configurable: false },
-    })
+    chips.push({ id: "configurable", kind: "configurable", reset: () => ({ configurable: false }) })
+  }
+  if (filters.hasDataTables) {
+    chips.push({ id: "hasDataTables", kind: "hasDataTables", reset: () => ({ hasDataTables: false }) })
   }
   if (filters.tag) {
     // Set by the detail overview's keyword chips. Without a chip of its own
     // the only way out of it was Filters → Reset, which also dropped every
     // other filter.
-    chips.push({ key: "tag", labelKey: "chip.tag", value: filters.tag, reset: { tag: null } })
-  }
-  if (filters.signedOnly) {
-    chips.push({ key: "signedOnly", labelKey: "chip.signedOnly", reset: { signedOnly: false } })
+    chips.push({ id: "tag", kind: "tag", value: filters.tag, reset: () => ({ tag: null }) })
   }
   if (filters.sort !== DEFAULT_PLUGIN_FILTERS.sort) {
     chips.push({
-      key: "sort",
-      labelKey: "chip.sort",
+      id: "sort",
+      kind: "sort",
       value: filters.sort,
-      reset: { sort: DEFAULT_PLUGIN_FILTERS.sort },
+      reset: () => ({ sort: DEFAULT_PLUGIN_FILTERS.sort }),
     })
   }
   return chips
@@ -140,7 +141,7 @@ function buildChips(filters: PluginFilters): ActiveChip[] {
 
 function useActiveFilterChips(): ActiveChip[] {
   const filters = usePluginsStore((s) => s.filters)
-  return buildChips(filters)
+  return buildActiveFilterChips(filters)
 }
 
 /**
@@ -156,33 +157,25 @@ export function useHasActivePluginFilters(): boolean {
 
 /** The user-facing words for one chip's value. */
 function useChipValueLabel(): (chip: ActiveChip) => string | undefined {
-  const tCategory = useTranslations("plugins.categorySidebar")
-  const tStatus = useTranslations("plugins.card.status")
-  const tSource = useTranslations("plugins.source")
   const tSort = useTranslations("plugins.filterSheet.sortMode")
   const describePermission = usePermissionDescription()
+  const facetLabel = usePluginFilterValueLabel()
   return (chip) => {
     const value = chip.value
     if (value === undefined) return undefined
-    switch (chip.key) {
-      case "capability": {
-        // Named the way the rail beside it names it ("Commands"); an
-        // uncurated id has no label in the rail either, so it stays as is.
-        const meta = CAPABILITY_META.find((entry) => entry.id === value)
-        return meta ? tCategory(`capability.${meta.i18nKey}` as never) : value
-      }
+    switch (chip.kind) {
       case "permission":
         return describePermission(value)
-      case "source": {
-        const known = parsePluginSource(value)
-        return known ? tSource(known as never) : value
-      }
-      case "status":
-        return LABELLED_STATUSES.has(value) ? tStatus(value as never) : value
       case "sort":
         return SORT_MODES.has(value) ? tSort(value as never) : value
-      default:
+      case "query":
+      case "tag":
+      case "hasUpdate":
+      case "hasDataTables":
+      case "configurable":
         return value
+      default:
+        return facetLabel(chip.kind, value)
     }
   }
 }
@@ -207,16 +200,17 @@ export function PluginActiveFilters() {
     >
       {chips.map((chip) => {
         const value = valueLabel(chip)
-        const label = value === undefined ? t(chip.labelKey) : t(chip.labelKey, { value })
+        const labelKey = CHIP_LABEL_KEY[chip.kind]
+        const label = value === undefined ? t(labelKey) : t(labelKey, { value })
         return (
           <Badge
-            key={chip.key}
+            key={chip.id}
             variant="secondary"
             // A coarse pointer gets a 40px chip so its remove control can be
             // a 40px target (the Badge clips overflow, so a padded-out hit
             // area inside a 24px chip would be cut off).
             className="h-6 gap-1 pr-1 text-xs pointer-coarse:h-10 pointer-coarse:pr-0"
-            data-testid={`plugin-active-filter-${chip.key}`}
+            data-testid={`plugin-active-filter-${chip.id}`}
           >
             <span className="max-w-[24ch] truncate" title={label}>
               {label}
@@ -224,7 +218,7 @@ export function PluginActiveFilters() {
             <button
               type="button"
               className="rounded p-0.5 hover:bg-background/60 pointer-coarse:flex pointer-coarse:size-10 pointer-coarse:items-center pointer-coarse:justify-center"
-              onClick={() => setFilters(chip.reset)}
+              onClick={() => setFilters(chip.reset(usePluginsStore.getState().filters))}
               aria-label={t("removeAria", { name: label })}
             >
               <XIcon className="size-3" />

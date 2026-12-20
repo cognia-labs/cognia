@@ -99,13 +99,13 @@ describe("PluginLibraryList", () => {
   it("offers a way out when filters yield zero rows", () => {
     mockState.totals.total = 3
     usePluginsStore.setState({
-      filters: { ...usePluginsStore.getState().filters, capability: "themes", tag: "ocr" },
+      filters: { ...usePluginsStore.getState().filters, capabilities: ["themes"], tag: "ocr" },
     })
     render(<PluginLibraryList />)
     expect(screen.getByText("emptyFiltered")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("plugin-library-clear-filters"))
     const { filters, librarySubFilter } = usePluginsStore.getState()
-    expect(filters.capability).toBe("all")
+    expect(filters.capabilities).toEqual([])
     expect(filters.tag).toBeNull()
     expect(librarySubFilter).toBe("all")
   })

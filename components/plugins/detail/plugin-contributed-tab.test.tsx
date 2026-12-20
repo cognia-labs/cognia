@@ -139,6 +139,18 @@ beforeEach(() => {
 })
 
 describe("PluginContributedTab", () => {
+  it("distinguishes an empty plugin from contributions already visible above", () => {
+    const tab = () => (
+      <PluginContributedTab pluginId="p1" exclude={["tools"]} excludedOnlyMessage="Shown above" />
+    )
+    const view = render(tab())
+    expect(screen.getByText("empty")).toBeInTheDocument()
+    mockGetToolsByPlugin.mockReturnValue([{ name: "tool_one" }])
+    view.rerender(tab())
+    expect(screen.getByText("Shown above")).toBeInTheDocument()
+    expect(screen.queryByText("tool_one")).toBeNull()
+  })
+
   it("renders the empty state when no category is populated", () => {
     render(<PluginContributedTab pluginId="p1" />)
     expect(screen.getByText("empty")).toBeInTheDocument()

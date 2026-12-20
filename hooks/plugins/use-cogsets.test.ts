@@ -19,7 +19,13 @@ import { upsertPlugin } from "@/lib/db/plugins"
 import { useCogsetSessionStore } from "@/stores/plugins/cogset-session-store"
 import { useProjectStore } from "@/stores/project/project-store"
 
-import { useCogsetDisplayName, useCogsets, useInstalledPluginSummaries } from "./use-cogsets"
+import {
+  resolveEffectiveCogsetView,
+  usePluginCogsetMembership,
+  useCogsetDisplayName,
+  useCogsets,
+  useInstalledPluginSummaries,
+} from "./use-cogsets"
 
 const dbFixture = createDbTestFixture()
 beforeAll(dbFixture.initialize)
@@ -64,6 +70,51 @@ describe("useCogsets", () => {
         source: "session",
       })
     )
+  })
+
+  it("ignores missing candidates and reports the surviving selection origin", async () => {
+    const row = await createCogset({ name: "Shared", members: [], source: { kind: "manual" } })
+    const byId = new Map([[row.id, row]])
+    const state = { globalCogsetId: row.id }
+    expect(resolveEffectiveCogsetView(byId, state, row.id, row.id)?.source).toBe("session")
+    expect(resolveEffectiveCogsetView(byId, state, "deleted", row.id)?.source).toBe("workspace")
+    expect(resolveEffectiveCogsetView(byId, state, "gone", "stale")?.source).toBe("global")
+    expect(resolveEffectiveCogsetView(byId, undefined, null, "missing")).toBeNull()
+  })
+
+  it("keeps active membership aligned with the effective selection and independent always-on plugins", async () => {
+    const create = (pluginId: string) =>
+      createCogset({ name: pluginId, members: [{ pluginId }], source: { kind: "manual" } })
+    const global = await create("global")
+    const bound = await create("bound")
+    const session = await create("session")
+    await updateCogsetState({
+      globalCogsetId: global.id,
+      appliedCogsetId: global.id,
+      alwaysOn: ["shared"],
+    })
+    const { result, rerender } = renderHook((enabled) => usePluginCogsetMembership(enabled), {
+      initialProps: false,
+    })
+    expect(result.current).toBeNull()
+    rerender(true)
+    await waitFor(() => expect(result.current?.members).toEqual(new Set(["global"])))
+    act(() => {
+      const project = useProjectStore.getState().createProject({ name: "P1" })
+      useProjectStore.setState({
+        activeProjectId: project.id,
+        projects: [{ ...project, pluginCogsetId: bound.id }],
+      })
+    })
+    expect(result.current?.members).toEqual(new Set(["bound"]))
+    act(() => useCogsetSessionStore.getState().setOverride(session.id))
+    expect(result.current).toEqual({ members: new Set(["session"]), alwaysOn: new Set(["shared"]) })
+    act(() => useCogsetSessionStore.getState().setOverride("deleted"))
+    expect(result.current?.members).toEqual(new Set(["bound"]))
+    await updateCogsetState({ alwaysOn: ["another"] })
+    await waitFor(() => expect(result.current?.alwaysOn).toEqual(new Set(["another"])))
+    rerender(false)
+    expect(result.current).toBeNull()
   })
 
   it("reports a mirrored client", async () => {

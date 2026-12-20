@@ -20,7 +20,7 @@ import { useTranslations } from "next-intl"
 import { useLocalizedPluginText } from "@/hooks/plugins/use-localized-plugin-text"
 import { CircleAlertIcon } from "lucide-react"
 import type { PluginRow } from "@/lib/db/plugin-types"
-import { isPluginRowErrored } from "@/hooks/plugins/use-plugins"
+import { isPluginRowErrored, pluginRowSignature } from "@/hooks/plugins/use-plugins"
 import { usePluginErrorMessage } from "@/hooks/plugins/use-plugin-error-message"
 import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
@@ -28,7 +28,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { cn } from "@/lib/utils"
 import { getAllContributions } from "@/lib/plugin/contracts/capability-contributions"
 import { PluginRowActionsMenu } from "./plugin-row-actions-menu"
-import { PluginSignatureBadge, type SignatureState } from "./plugin-signature-badge"
+import { PluginSignatureBadge } from "./plugin-signature-badge"
 import { PluginPermissionCount } from "./_shared/plugin-permission-count"
 import { PluginSimulatedBadge } from "./_shared/plugin-simulated-badge"
 import { PluginActivationProgress } from "./plugin-activation-progress"
@@ -76,13 +76,7 @@ export const PluginCard = memo(function PluginCard({
   const describePluginError = usePluginErrorMessage()
   const isLoading = status === "loading" || status === "enabling" || status === "updating"
   const permissions = (plugin.manifest as { permissions?: string[] })?.permissions ?? []
-  const signatureState: SignatureState = (() => {
-    const sig = (plugin.manifest as { signature?: { verified?: boolean; failed?: boolean } })
-      ?.signature
-    if (sig?.verified) return "verified"
-    if (sig?.failed) return "failed"
-    return "unverified"
-  })()
+  const signatureState = pluginRowSignature(plugin)
   const updateAvailable = !!(plugin.manifest as { updateAvailable?: boolean })?.updateAvailable
   const contributions = useMemo(
     () => getAllContributions(plugin.capabilities, plugin.manifest),

@@ -7,6 +7,13 @@ import type { PluginRow } from "@/lib/db/plugin-types"
 
 let mockRows: PluginRow[] | undefined = undefined
 let liveQueryCalls = 0
+const mockMembership = jest.fn((enabled = true) =>
+  enabled ? { members: new Set(["p_beta"]), alwaysOn: new Set(["p_alpha"]) } : null
+)
+
+jest.mock("./use-cogsets", () => ({
+  usePluginCogsetMembership: (enabled?: boolean) => mockMembership(enabled),
+}))
 
 jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: (querier: () => unknown) => {
@@ -55,6 +62,7 @@ function Consumer({ label }: { label: string }) {
 beforeEach(() => {
   mockRows = undefined
   liveQueryCalls = 0
+  mockMembership.mockClear()
   usePluginsStore.setState({ filters: DEFAULT_PLUGIN_FILTERS })
 })
 
@@ -87,6 +95,21 @@ describe("PluginsViewProvider", () => {
     // fallback queriers short-circuit to undefined.
     expect(listPlugins).toHaveBeenCalledTimes(1)
     expect(liveQueryCalls).toBeGreaterThanOrEqual(3)
+  })
+
+  it("shares one membership subscription between the provider and its consumers", () => {
+    mockRows = [row("alpha"), row("beta")]
+    usePluginsStore.getState().setFilters({ cogsetScopes: ["member"] })
+    render(
+      <PluginsViewProvider>
+        <Consumer label="a" />
+        <Consumer label="b" />
+      </PluginsViewProvider>
+    )
+    expect(screen.getByTestId("a")).toHaveTextContent("2:beta")
+    expect(screen.getByTestId("b")).toHaveTextContent("2:beta")
+    expect(mockMembership.mock.calls.filter(([enabled]) => enabled !== false)).toHaveLength(1)
+    expect(mockMembership.mock.calls.filter(([enabled]) => enabled === false)).toHaveLength(2)
   })
 
   it("usePlugins still works standalone without a provider", () => {

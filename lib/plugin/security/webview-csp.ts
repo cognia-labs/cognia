@@ -12,12 +12,22 @@
 // fail-closed) — declaring `network:fetch` alone no longer implies
 // unrestricted egress; `["*"]` is an explicit opt-in to unrestricted egress;
 // an explicit list is clamped to those origins over https/wss.
+//
+// The list passed in is the effective one (`effectivePluginNetworkAccess`):
+// the person's allowlist edits and the security posture are already applied,
+// so under `strict` a declared `*` has been taken out before it gets here
+// and only the named domains reach `connect-src`. The CSP is written into
+// the document once, at load, so a posture change reaches a running webview
+// when its plugin reloads.
 
 import { buildWebviewTokenCss } from "../api/theme-tokens"
 import { acquireCogniaProjectApiSource } from "../bridge/project-webview-rpc"
 
 export interface WebviewCspInput {
-  /** `manifest.networkAccess.allowedDomains` for the owning plugin. */
+  /**
+   * The owning plugin's effective `allowedDomains`: the manifest's, with the
+   * person's edits and the security posture applied.
+   */
   allowedDomains?: string[]
   /**
    * Also inject `acquireCogniaContextPanelApi()` — set by the webview bridge

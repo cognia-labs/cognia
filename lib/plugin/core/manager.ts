@@ -267,6 +267,8 @@ import {
 } from "@/stores/plugin-runtime/plugin-activation-progress-store"
 import { pluginHasApiPermission } from "@/lib/plugin/api/permission-api"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
+import { subscribePluginSecurityPosture } from "@/lib/plugin/security/security-posture"
+import { postureChangesFixedNetworkSurface } from "@/lib/plugin/core/plugin-network-allowlist"
 import { grantPluginPermission, listPluginPermissions, revokePluginPermission } from "./transport"
 import { getPluginConsentBroker } from "@/lib/plugin/security/consent-broker"
 import {
@@ -1186,6 +1188,9 @@ export class PluginManager {
 
   /** Unsubscribe from the person's override edits (set once in initialize). */
   private userOverridesUnsubscribe: (() => void) | null = null
+
+  /** Unsubscribe from security posture changes (set once in initialize). */
+  private securityPostureUnsubscribe: (() => void) | null = null
 
   constructor(config: PluginManagerConfig) {
     this.config = config
@@ -2800,6 +2805,11 @@ export class PluginManager {
       // tool switches) without a reload.
       this.userOverridesUnsubscribe ??= subscribePluginUserOverrides((pluginId) => {
         void this.applyUserOverridesToRunningPlugin(pluginId)
+      })
+      // ...and the security posture: the native ledger and egress allowlist
+      // were pushed at load, so they follow a posture change here.
+      this.securityPostureUnsubscribe ??= subscribePluginSecurityPosture(() => {
+        void this.applySecurityPostureToRunningPlugins()
       })
 
       // Forward out-of-process plugin API calls onto the trace surface. Not
@@ -6499,6 +6509,8 @@ export class PluginManager {
     this.syncedShellAllowlists.clear()
     this.userOverridesUnsubscribe?.()
     this.userOverridesUnsubscribe = null
+    this.securityPostureUnsubscribe?.()
+    this.securityPostureUnsubscribe = null
     stopPluginApiSpanBridge()
     void stopPluginTelemetry()
     void stopPluginAuditLogPersistence()
@@ -6844,6 +6856,46 @@ export class PluginManager {
     const plugin = usePluginStore.getState().plugins[pluginId]
     if (!plugin || (plugin.status !== "enabled" && !this.isPluginActivating(pluginId))) return
     await this.syncEffectiveNetworkAllowlistToHost(pluginId, plugin.manifest, true)
+  }
+
+  /**
+   * The security posture changed. The guard and `ctx.network` read it on
+   * every call; the native host holds what was pushed at load. For every
+   * running plugin, re-mirror the declared permissions (strict withdraws the
+   * silent grants that now ask each call, balanced grants them back) and push
+   * the effective egress allowlist again (strict takes `*` out of it).
+   * A webview CSP or Node scope fixed at load follows at the next reload
+   * ({@link listPostureReloadCandidates}).
+   */
+  private async applySecurityPostureToRunningPlugins(): Promise<void> {
+    const plugins = usePluginStore.getState().plugins
+    await Promise.all(
+      Object.entries(plugins)
+        .filter(
+          ([pluginId, plugin]) => plugin.status === "enabled" || this.isPluginActivating(pluginId)
+        )
+        .map(async ([pluginId, plugin]) => {
+          await this.mirrorDeclaredPermissionsToLedger(pluginId, plugin.manifest.permissions || [])
+          await this.syncEffectiveNetworkAllowlistToHost(pluginId, plugin.manifest, true)
+        })
+    )
+  }
+
+  /**
+   * Enabled plugins whose webview CSP or Node scope was fixed at load from
+   * an allowlist the security posture changes (`*` entries): after a posture
+   * change they keep the old list until they reload, so the Governance view
+   * offers the reload.
+   */
+  listPostureReloadCandidates(): string[] {
+    return Object.entries(usePluginStore.getState().plugins)
+      .filter(
+        ([pluginId, plugin]) =>
+          plugin.status === "enabled" &&
+          postureChangesFixedNetworkSurface(pluginId, plugin.manifest)
+      )
+      .map(([pluginId]) => pluginId)
+      .sort()
   }
 
   /** Push the manifest's domain/method/path policy into the Rust host. */

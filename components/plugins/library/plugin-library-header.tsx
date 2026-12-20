@@ -25,6 +25,7 @@ import { useTranslations } from "next-intl"
 import { ArrowDownUpIcon, FilterIcon } from "lucide-react"
 import { usePluginsStore, type PluginSortMode } from "@/stores/plugins"
 import { usePlugins } from "@/hooks/plugins"
+import { countActivePluginFilters } from "@/hooks/plugins/use-plugins"
 import { Button } from "@/components/ui/button"
 import {
   Select,
@@ -76,6 +77,8 @@ export function PluginLibraryHeader({ layout }: PluginLibraryHeaderProps = {}) {
   const setQuery = usePluginsStore((s) => s.setQuery)
   const setFilters = usePluginsStore((s) => s.setFilters)
   const setFilterSheetOpen = usePluginsStore((s) => s.setFilterSheetOpen)
+  // A number, so the header re-renders only when the count moves.
+  const activeFilters = usePluginsStore((s) => countActivePluginFilters(s.filters))
   const { all } = usePlugins()
   // Library's status axis rides the toolbar's segments slot — the same
   // control Governance's view picker uses, and no longer a second copy of
@@ -99,11 +102,24 @@ export function PluginLibraryHeader({ layout }: PluginLibraryHeaderProps = {}) {
             variant="outline"
             size="sm"
             onClick={() => setFilterSheetOpen(true)}
-            aria-label={t("filtersButton")}
+            aria-label={
+              activeFilters > 0
+                ? t("filtersButtonActive", { count: activeFilters })
+                : t("filtersButton")
+            }
             data-testid="plugin-library-filters-trigger"
           >
             <FilterIcon className="size-3.5" />
             <span className="hidden sm:inline ml-1.5">{t("filtersButton")}</span>
+            {activeFilters > 0 ? (
+              <span
+                className="ml-1.5 rounded-full bg-primary px-1.5 text-[10px] leading-4 font-medium text-primary-foreground tabular-nums"
+                aria-hidden="true"
+                data-testid="plugin-library-filters-count"
+              >
+                {activeFilters}
+              </span>
+            ) : null}
           </Button>
           <Select value={sort} onValueChange={(v) => setFilters({ sort: v as PluginSortMode })}>
             <SelectTrigger

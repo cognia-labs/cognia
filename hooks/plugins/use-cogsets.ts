@@ -5,6 +5,7 @@ import { useLiveQuery } from "dexie-react-hooks"
 import { useLocale, useTranslations } from "next-intl"
 
 import type { PluginRow } from "@/lib/db/plugin-types"
+import type { PluginCogsetMembership } from "@/hooks/plugins/use-plugins"
 import { getDb } from "@/lib/db/schema"
 import { localizedPluginName } from "@/lib/plugin/i18n/manifest-text"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
@@ -35,6 +36,66 @@ export interface CogsetsView {
 
 const NEVER_CHANGES = () => () => {}
 
+/**
+ * The cogset that should be running, and why: the session override, then the
+ * active workspace's binding, then the global choice — the first that still
+ * exists. Pure, shared by `useCogsets` and `usePluginCogsetMembership`.
+ */
+export function resolveEffectiveCogsetView(
+  byId: ReadonlyMap<string, CogsetRow>,
+  state: Pick<CogsetStateRow, "globalCogsetId"> | undefined,
+  override: string | null | undefined,
+  workspaceBinding: string | undefined
+): CogsetsView["effective"] {
+  const candidates: Array<[string | null | undefined, EffectiveCogsetSource]> = [
+    [override, "session"],
+    [workspaceBinding, "workspace"],
+    [state?.globalCogsetId, "global"],
+  ]
+  for (const [id, source] of candidates) {
+    const cogset = id ? byId.get(id) : undefined
+    if (cogset) return { cogset, source }
+  }
+  return null
+}
+
+interface CogsetMembershipRows {
+  cogsets: CogsetRow[]
+  state: CogsetStateRow | undefined
+}
+
+/**
+ * Which plugins the running cogset turns on, for the Library's cogset
+ * filter. `enabled: false` skips the Dexie subscription (a `usePlugins()`
+ * under the shared provider reads the provider's answer instead). `null`
+ * while loading or when disabled.
+ */
+export function usePluginCogsetMembership(enabled = true): PluginCogsetMembership | null {
+  const rows = useLiveQuery(
+    async (): Promise<CogsetMembershipRows | undefined> =>
+      enabled
+        ? {
+            cogsets: await getDb().pluginCogsets.toArray(),
+            state: await getDb().pluginCogsetState.get(COGSET_STATE_ID),
+          }
+        : undefined,
+    [enabled]
+  )
+  const override = useCogsetSessionStore((s) => s.overrideCogsetId)
+  const workspaceBinding = useProjectStore(
+    (s) => s.projects.find((project) => project.id === s.activeProjectId)?.pluginCogsetId
+  )
+  return useMemo(() => {
+    if (!enabled || !rows) return null
+    const byId = new Map(rows.cogsets.map((row) => [row.id, row]))
+    const effective = resolveEffectiveCogsetView(byId, rows.state, override, workspaceBinding)
+    return {
+      members: new Set(effective?.cogset.members.map((member) => member.pluginId) ?? []),
+      alwaysOn: new Set(rows.state?.alwaysOn ?? []),
+    }
+  }, [enabled, rows, override, workspaceBinding])
+}
+
 /** Everything the cogset UI reads, kept live. */
 export function useCogsets(): CogsetsView {
   const cogsets = useLiveQuery(() => getDb().pluginCogsets.orderBy("name").toArray(), [])
@@ -48,19 +109,7 @@ export function useCogsets(): CogsetsView {
 
   const list = cogsets ?? []
   const byId = new Map(list.map((row) => [row.id, row]))
-  const candidates: Array<[string | undefined, EffectiveCogsetSource]> = [
-    [override, "session"],
-    [workspaceBinding, "workspace"],
-    [state?.globalCogsetId, "global"],
-  ]
-  let effective: CogsetsView["effective"] = null
-  for (const [id, source] of candidates) {
-    const cogset = id ? byId.get(id) : undefined
-    if (cogset) {
-      effective = { cogset, source }
-      break
-    }
-  }
+  const effective = resolveEffectiveCogsetView(byId, state, override, workspaceBinding)
 
   return {
     cogsets: list,

@@ -12,6 +12,10 @@ jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: () => mockRows,
 }))
 
+// The mock live query supplies plugin rows only. Membership has an independent
+// subscription to the cogsets table.
+jest.mock("./use-cogsets", () => ({ usePluginCogsetMembership: () => null }))
+
 jest.mock("@/lib/db/plugins", () => ({
   listPlugins: jest.fn(() => Promise.resolve(mockRows ?? [])),
 }))
@@ -106,7 +110,7 @@ describe("usePlugins", () => {
       row({ name: "a", capabilities: ["tools"] }),
       row({ name: "b", capabilities: ["themes"] }),
     ]
-    act(() => usePluginsStore.getState().setFilters({ capability: "themes" }))
+    act(() => usePluginsStore.getState().setFilters({ capabilities: ["themes"] }))
     const { result } = renderHook(() => usePlugins())
     expect(result.current.filtered).toHaveLength(1)
     expect(result.current.filtered[0]?.name).toBe("b")
@@ -126,17 +130,39 @@ describe("usePlugins", () => {
     expect(result.current.filtered[0]?.name).toBe("b")
   })
 
+  it("combines selected sources with capability any/all matching", () => {
+    const rows = [
+      row({ name: "one", capabilities: ["tools"] }),
+      row({ name: "both", source: "dev", capabilities: ["tools", "commands"] }),
+      row({ name: "other", source: "git", capabilities: ["tools", "commands"] }),
+    ]
+    const filters = {
+      ...DEFAULT_PLUGIN_FILTERS,
+      sources: ["builtin", "dev"],
+      capabilities: ["tools", "commands"],
+    }
+    expect(buildView(rows, filters).filtered.map((r) => r.name)).toEqual(["both", "one"])
+    expect(
+      buildView(rows, { ...filters, capabilityMode: "all" }).filtered.map((r) => r.name)
+    ).toEqual(["both"])
+  })
+
+  it("matches the trimmed keywords displayed by the filter sheet", () => {
+    const rows = [row({ name: "one", manifest: { keywords: ["  Audio "] } })]
+    expect(buildView(rows, { ...DEFAULT_PLUGIN_FILTERS, tag: "audio" }).filtered).toEqual(rows)
+  })
+
   it("filters by signed-only and hasUpdate", () => {
     mockRows = [
       row({ name: "a", manifest: { id: "a", signature: { verified: true } } }),
       row({ name: "b", manifest: { id: "b" } }),
       row({ name: "c", manifest: { id: "c", updateAvailable: true } }),
     ]
-    act(() => usePluginsStore.getState().setFilters({ signedOnly: true }))
+    act(() => usePluginsStore.getState().setFilters({ signatures: ["verified"] }))
     const { result } = renderHook(() => usePlugins())
     expect(result.current.filtered.map((r) => r.name)).toEqual(["a"])
 
-    act(() => usePluginsStore.getState().setFilters({ signedOnly: false, hasUpdate: true }))
+    act(() => usePluginsStore.getState().setFilters({ signatures: [], hasUpdate: true }))
     const { result: result2 } = renderHook(() => usePlugins())
     expect(result2.current.filtered.map((r) => r.name)).toEqual(["c"])
   })
@@ -316,17 +342,17 @@ describe("status meaning: enabled / disabled / error", () => {
   ]
 
   it("'enabled' follows row.enabled, not row.status", () => {
-    const view = buildView(fixture(), { ...DEFAULT_PLUGIN_FILTERS, status: "enabled" })
+    const view = buildView(fixture(), { ...DEFAULT_PLUGIN_FILTERS, statuses: ["enabled"] })
     expect(view.filtered.map((r) => r.name).sort()).toEqual(["failed", "on"])
   })
 
   it("'disabled' is the complement of 'enabled'", () => {
-    const view = buildView(fixture(), { ...DEFAULT_PLUGIN_FILTERS, status: "disabled" })
+    const view = buildView(fixture(), { ...DEFAULT_PLUGIN_FILTERS, statuses: ["disabled"] })
     expect(view.filtered.map((r) => r.name).sort()).toEqual(["legacy", "off", "stuck"])
   })
 
   it("'error' covers a lifecycle error, a dirty teardown and a legacy error status", () => {
-    const view = buildView(fixture(), { ...DEFAULT_PLUGIN_FILTERS, status: "error" })
+    const view = buildView(fixture(), { ...DEFAULT_PLUGIN_FILTERS, statuses: ["error"] })
     expect(view.filtered.map((r) => r.name).sort()).toEqual(["failed", "legacy", "stuck"])
   })
 
@@ -334,8 +360,8 @@ describe("status meaning: enabled / disabled / error", () => {
     const rows = fixture()
     const view = buildView(rows, DEFAULT_PLUGIN_FILTERS)
     const counts = countLibrarySubFilters(rows)
-    const enabledShown = buildView(rows, { ...DEFAULT_PLUGIN_FILTERS, status: "enabled" })
-    const erroredShown = buildView(rows, { ...DEFAULT_PLUGIN_FILTERS, status: "error" })
+    const enabledShown = buildView(rows, { ...DEFAULT_PLUGIN_FILTERS, statuses: ["enabled"] })
+    const erroredShown = buildView(rows, { ...DEFAULT_PLUGIN_FILTERS, statuses: ["error"] })
     expect(view.totals.enabled).toBe(counts.enabled)
     expect(enabledShown.filtered).toHaveLength(counts.enabled)
     expect(view.totals.errored).toBe(counts.errored)
