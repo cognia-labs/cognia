@@ -17,14 +17,16 @@ import { useA2UIStore } from "@/stores/a2ui"
 import { globalEventEmitter } from "@/lib/a2ui/events"
 import { deepClone } from "@cognia/a2ui-core/data-model"
 import {
-  type A2UIAppTemplate,
   getLocalizedTemplateById,
   getLocalizedTemplates,
   getLocalizedTemplatesByCategory,
   searchLocalizedTemplates,
+} from "@/lib/a2ui/templates"
+import {
+  type A2UIAppTemplate,
   createAppFromTemplate,
   generateTemplateId,
-} from "@/lib/a2ui/templates"
+} from "@/lib/a2ui/templates/types"
 import { defaultLocale, type Locale } from "@/i18n/config"
 import type {
   A2UIComponent,

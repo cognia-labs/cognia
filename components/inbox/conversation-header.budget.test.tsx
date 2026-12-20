@@ -40,9 +40,11 @@ jest.mock("@/hooks/connectors/use-conversation-overrides", () => ({
   useConversationOverride: () => undefined,
 }))
 jest.mock("@/hooks/connectors/use-conversation-labels", () => ({ useConversationLabels: () => [] }))
-jest.mock("@/lib/connectors/inbox-writes", () => ({
+jest.mock("@/lib/connectors/inbox-writes/use-inbox-write-route", () => ({
   useInboxWriteRoute: () => "local",
   useInboxWriteReadiness: () => ({ route: "local", availability: { state: "available" } }),
+}))
+jest.mock("@/lib/connectors/inbox-writes", () => ({
   mutateConversationOverride: jest.fn(),
 }))
 // The chip renders one control whichever preset it lands on, so the budget

@@ -21,7 +21,7 @@
 import { useTranslations } from "next-intl"
 
 import { Badge } from "@/components/ui/badge"
-import type { RoutingExperimentReport } from "@/lib/ai/eval/routing-experiment"
+import type { RoutingExperimentReport } from "@/lib/router-fusion/eval/routing-experiment"
 
 /**
  * Integer microusd as dollars. Written out here rather than imported from

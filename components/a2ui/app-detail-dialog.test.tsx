@@ -6,7 +6,7 @@ import React from "react"
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { AppDetailDialog, type AppDetailDialogProps } from "./app-detail-dialog"
 import type { A2UIAppInstance } from "@/hooks/a2ui/use-app-builder"
-import type { A2UIAppTemplate } from "@/lib/a2ui/templates"
+import type { A2UIAppTemplate } from "@/lib/a2ui/templates/types"
 
 const mockToastError = jest.fn()
 const mockToastSuccess = jest.fn()

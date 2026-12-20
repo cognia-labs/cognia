@@ -5,7 +5,7 @@
  *
  * Lives outside `components/chat/composer.tsx` so the runtime side (the steer
  * queue in `lib/chat/steer-runtime.ts`) can dispatch it without importing the
- * composer component. The composer re-exports these for its existing callers.
+ * composer component. Everyone, the composer included, imports them from here.
  */
 
 import type { MessageReplyTo } from "@cognia/agent-config-types"

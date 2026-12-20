@@ -201,11 +201,17 @@ jest.mock("@/lib/a2ui/templates", () => ({
     }
     return []
   }),
+}))
+jest.mock("@/lib/a2ui/templates/types", () => ({
+  ...jest.requireActual("@/lib/a2ui/templates/types"),
   createAppFromTemplate: jest.fn(() => ({
     surfaceId: "app-surface-123",
     messages: [{ type: "createSurface" }],
   })),
   generateTemplateId: jest.fn(() => "custom-app-123"),
+}))
+jest.mock("@/lib/a2ui/templates/localization", () => ({
+  ...jest.requireActual("@/lib/a2ui/templates/localization"),
   // Built-in action handlers format their runtime copy through this; the suite
   // only asserts that the data write happened, so a marker string is enough.
   formatBuiltInRuntimeMessage: jest.fn(

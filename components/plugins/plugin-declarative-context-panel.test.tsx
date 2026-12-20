@@ -42,7 +42,7 @@ jest.mock("@/components/context-workbench/resource-workbench-chat-panel", () => 
 }))
 
 const appended: Array<{ text?: string; sessionId?: string }> = []
-jest.mock("@/components/chat/composer", () => ({
+jest.mock("@/lib/chat/composer-append", () => ({
   dispatchComposerAppend: (detail: { text?: string; sessionId?: string }) => {
     appended.push(detail)
   },

@@ -48,9 +48,9 @@ import {
   routingExperimentAvailable,
   runRecordedRoutingExperiment,
   runSimulatedRoutingExperiment,
-  type RoutingExperimentResult,
   type RoutingExperimentSettings,
 } from "./routing-experiment"
+import { type RoutingExperimentResult } from "../../router-fusion/eval/routing-experiment"
 
 jest.mock("@/lib/router-fusion/host", () => ({ currentFusionStore: jest.fn() }))
 jest.mock("@/lib/router-fusion/chat/store-provider", () => ({ currentFusionStore: jest.fn() }))

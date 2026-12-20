@@ -32,7 +32,7 @@ import {
 } from "@/lib/chat/turn-admission"
 import { cancelQueuedChatTurn, isChatTurnQueued } from "@/lib/execution/chat-lease"
 import { retryChatTurn } from "@/hooks/chat/chat-send-bridge"
-import { dispatchComposerAppend } from "@/components/chat/composer"
+import { dispatchComposerAppend } from "@/lib/chat/composer-append"
 import { useChatStore, useSessionStatus } from "@/stores/chat"
 import { commitMessageDelta } from "@/lib/db/messages"
 import { extractPlainText } from "@/lib/inbox/extract-plain-text"

@@ -112,7 +112,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import type { ComposerHandle, ComposerTurnMetadata } from "@/components/chat/composer"
+import type { ComposerHandle } from "@/components/chat/composer"
+import type { ComposerTurnMetadata } from "@/lib/chat/turn-metadata"
 import { turnMetadataSendOptions } from "@/lib/chat/turn-metadata"
 import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import { useAgentChat, useSessions, useTeamChat } from "@/hooks/chat"

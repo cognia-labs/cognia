@@ -6,7 +6,7 @@ import React from "react"
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { AppCard, type AppCardProps } from "./a2ui-app-card"
 import type { A2UIAppInstance } from "@/hooks/a2ui/use-app-builder"
-import type { A2UIAppTemplate } from "@/lib/a2ui/templates"
+import type { A2UIAppTemplate } from "@/lib/a2ui/templates/types"
 import { captureSurfaceThumbnail } from "@/lib/a2ui/thumbnail"
 import {
   HOVER_REVEAL_FORBIDDEN_CLASSES,

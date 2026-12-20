@@ -22,7 +22,8 @@ import {
   subscribeAttention,
 } from "@/lib/attention/attention-store"
 import type { AttentionItem } from "@/lib/attention/types"
-import { useInboxWriteRoute, type InboxWriteRoute } from "@/lib/connectors/inbox-writes"
+import { useInboxWriteRoute } from "@/lib/connectors/inbox-writes/use-inbox-write-route"
+import { type InboxWriteRoute } from "@/lib/connectors/inbox-writes/route"
 import { runApprovalOutbound } from "@/lib/execution/run-approval-outbound"
 import {
   RUN_APPROVAL_DETAIL_MAX_CHARS,

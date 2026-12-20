@@ -29,11 +29,11 @@ import {
   routingExperimentAvailable,
   runSimulatedRoutingExperiment,
   type RoutingEvalWorkspace,
-  type RoutingExperimentResult,
   type RoutingPromotionOutcome,
-  type RoutingSampleExport,
-  type ShadowRunOutcome,
 } from "@/lib/ai/eval/routing-experiment"
+import { type RoutingExperimentResult } from "@/lib/router-fusion/eval/routing-experiment"
+import { type RoutingSampleExport } from "@/lib/router-fusion/eval/routing-sample"
+import { type ShadowRunOutcome } from "@/lib/router-fusion/eval/shadow-router"
 import type { FusionPredictorManifestRow } from "@/lib/router-fusion/db/types"
 import { useSettingsStore } from "@/stores/settings"
 

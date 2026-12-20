@@ -33,7 +33,7 @@ import type {
   A2UISliderComponent,
   A2UITextAreaComponent,
 } from "@cognia/plugin-contract/types/a2ui/schema"
-import type { A2UIAppTemplate } from "@/lib/a2ui/templates"
+import type { A2UIAppTemplate } from "@/lib/a2ui/templates/types"
 
 // ---------------------------------------------------------------------------
 // Mocks — external dependencies
@@ -337,7 +337,9 @@ function seedSurface(surfaceId: string, template: A2UIAppTemplate): void {
 // ---------------------------------------------------------------------------
 
 import { A2UISurface } from "./a2ui-surface"
-import { todoListTemplate, calculatorTemplate, surveyFormTemplate } from "@/lib/a2ui/templates"
+import { todoListTemplate } from "@/lib/a2ui/templates/productivity"
+import { calculatorTemplate } from "@/lib/a2ui/templates/utility"
+import { surveyFormTemplate } from "@/lib/a2ui/templates/form"
 
 // ---------------------------------------------------------------------------
 // Tests

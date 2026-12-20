@@ -103,7 +103,7 @@ import { cn } from "@/lib/utils"
 import { loggers } from "@cognia/logging"
 import { toast } from "sonner"
 import type { A2UIAppInstance } from "@/hooks/a2ui/use-app-builder"
-import type { A2UIAppTemplate } from "@/lib/a2ui/templates"
+import type { A2UIAppTemplate } from "@/lib/a2ui/templates/types"
 import type { A2UIComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 
 type SortOption = "newest" | "oldest" | "name" | "mostUsed"

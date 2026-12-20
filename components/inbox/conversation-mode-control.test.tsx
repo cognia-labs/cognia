@@ -9,12 +9,15 @@ jest.mock("@/components/ui/tooltip")
 
 const mockAvailability = jest.fn((_command: string) => ({ state: "available" }))
 const mockWriteRoute = jest.fn<string, []>(() => "local")
-jest.mock("@/lib/connectors/inbox-writes", () => ({
+jest.mock("@/lib/connectors/inbox-writes/use-inbox-write-route", () => ({
   useInboxWriteRoute: () => mockWriteRoute(),
   useInboxWriteReadiness: (command: string) => ({
     route: mockWriteRoute(),
     availability: mockAvailability(command),
   }),
+}))
+jest.mock("@/lib/connectors/inbox-writes/route", () => ({
+  ...jest.requireActual("@/lib/connectors/inbox-writes/route"),
   canEnqueueInboxWrite: ({ state }: { state: string }) => state === "available",
 }))
 

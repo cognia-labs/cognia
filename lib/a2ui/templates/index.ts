@@ -1,37 +1,9 @@
 /**
- * A2UI Templates - Barrel Export
- * Re-exports all templates organized by category
+ * A2UI Templates: the built-in catalog (`appTemplates`) and its lookups,
+ * localized and not. A template, the template types and the localization
+ * helpers live in their own files; import them from there.
  */
 
-// Types and utilities
-export type { A2UIAppTemplate } from "./types"
-export { generateTemplateId, createAppFromTemplate, templateCategories } from "./types"
-export {
-  applyComponentLocalization,
-  formatBuiltInRuntimeMessage,
-  localizeTemplate,
-  mergeLocalizationOverlay,
-  type BuiltInRuntimeMessageKey,
-} from "./localization"
-
-// Category templates
-export {
-  todoListTemplate,
-  notesTemplate,
-  habitTrackerTemplate,
-  shoppingListTemplate,
-} from "./productivity"
-export {
-  calculatorTemplate,
-  timerTemplate,
-  weatherTemplate,
-  unitConverterTemplate,
-} from "./utility"
-export { surveyFormTemplate, contactFormTemplate } from "./form"
-export { dataDashboardTemplate, expenseTrackerTemplate } from "./data"
-export { profileCardTemplate } from "./social"
-
-// Re-import all for the appTemplates array
 import {
   todoListTemplate,
   notesTemplate,

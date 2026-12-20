@@ -47,7 +47,7 @@ import type { EditorStore } from "@/lib/workflow/editor/store"
 import { useMentionableWorkflowElements } from "@/lib/workflow/editor/use-mentionable-workflow-elements"
 import type { WorkflowElementRef } from "@/stores/chat/chat-store"
 import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
-import type { ComposerTurnMetadata } from "@/components/chat/composer"
+import type { ComposerTurnMetadata } from "@/lib/chat/turn-metadata"
 import { turnMetadataSendOptions } from "@/lib/chat/turn-metadata"
 import {
   WorkflowEditorProvider,

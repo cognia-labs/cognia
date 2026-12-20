@@ -74,8 +74,8 @@ import {
   exportArtifactAsWord,
   exportNeedsMountedPreview,
   renderArtifactExport,
-  supportsWordExport,
 } from "@/lib/artifacts/export"
+import { supportsWordExport } from "@/lib/artifacts/export/document-blocks"
 import type {
   ArtifactAuthoringOrigin,
   ArtifactExportFormat,

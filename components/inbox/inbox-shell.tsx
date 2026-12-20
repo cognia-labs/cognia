@@ -65,7 +65,7 @@ import { InboxNoticeArea } from "./notices/notice-area"
 import { StateCard } from "./state/state-card"
 import { TriagePreviewPane } from "./triage/triage-preview-pane"
 import { TriagePreviewDrawer, type TriagePreviewTarget } from "./triage/triage-preview-drawer"
-import { useInboxWriteRoute } from "@/lib/connectors/inbox-writes"
+import { useInboxWriteRoute } from "@/lib/connectors/inbox-writes/use-inbox-write-route"
 import { isTauri } from "@/lib/platform/detect"
 import { viewReadiness } from "@/lib/perf/view-readiness"
 

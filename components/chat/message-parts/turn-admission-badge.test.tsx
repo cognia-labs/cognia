@@ -7,7 +7,7 @@ import type { UIMessage } from "ai"
 // The composer module pulls in the whole chat stack; only the append bridge
 // matters here.
 const dispatchComposerAppendMock = jest.fn()
-jest.mock("@/components/chat/composer", () => ({
+jest.mock("@/lib/chat/composer-append", () => ({
   __esModule: true,
   dispatchComposerAppend: (detail: unknown) => dispatchComposerAppendMock(detail),
 }))

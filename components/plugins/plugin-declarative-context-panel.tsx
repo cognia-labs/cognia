@@ -53,6 +53,7 @@ import { resolvePluginLabel } from "@/lib/plugin/i18n/plugin-label"
 import { useA2UIStore } from "@/stores/a2ui/a2ui-store"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useChatStore } from "@/stores/chat"
+import { dispatchComposerAppend } from "@/lib/chat/composer-append"
 import { useSessionStore } from "@/stores/chat/session-store"
 import type { PluginSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 import {
@@ -255,10 +256,9 @@ function PanelSelectionToolbar({
     window.getSelection()?.removeAllRanges()
   }, [anchor, pluginId, resource, sourceLabel])
 
-  const askHere = useCallback(async () => {
+  const askHere = useCallback(() => {
     if (!anchor) return
     if (!binding) return
-    const { dispatchComposerAppend } = await import("@/components/chat/composer")
     dispatchComposerAppend({
       text: `${anchor.text
         .split("\n")
@@ -288,7 +288,7 @@ function PanelSelectionToolbar({
         variant="ghost"
         className="h-9 text-xs sm:h-7"
         disabled={!binding}
-        onClick={() => void askHere()}
+        onClick={askHere}
       >
         {t("selectionToAside")}
       </Button>

@@ -102,6 +102,8 @@ export default defineHostModule({
     "lib/connectors/identity-bind-code.ts",
     "lib/connectors/inbox-writes/index.ts",
     "lib/connectors/inbox-writes/local.ts",
+    "lib/connectors/inbox-writes/override-mutation.ts",
+    "lib/connectors/inbox-writes/route.ts",
     "lib/connectors/inbox-writes/use-inbox-write-route.ts",
     "lib/connectors/instance-transfer.ts",
     "lib/connectors/lifecycle.ts",

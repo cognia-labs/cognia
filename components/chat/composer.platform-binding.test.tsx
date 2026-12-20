@@ -151,8 +151,8 @@ jest.mock("@/lib/inbox/manual-send", () => ({
   ...jest.requireActual("@/lib/inbox/manual-send"),
   sendManualMessageToConversation: jest.fn(),
 }))
-jest.mock("@/lib/connectors/inbox-writes", () => ({
-  ...jest.requireActual("@/lib/connectors/inbox-writes"),
+jest.mock("@/lib/connectors/inbox-writes/use-inbox-write-route", () => ({
+  ...jest.requireActual("@/lib/connectors/inbox-writes/use-inbox-write-route"),
   useInboxWriteReadiness: () => ({
     route: "remote",
     hostSupported: true,

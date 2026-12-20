@@ -73,18 +73,6 @@ jest.mock("@/components/chat/restore-point-dialog", () => ({
     ) : null,
 }))
 
-// Importing the composer for the append-event constant would drag in the whole
-// composer module (stores, Dexie, etc.); stub it to just the string (mirrors
-// plugins/ocr/src/ocr-result-card.test.tsx).
-jest.mock("@/components/chat/composer", () => ({
-  __esModule: true,
-  COMPOSER_APPEND_EVENT: "cognia:composer-append",
-  // Real dispatch behavior (it is two lines in the composer module) so the
-  // listener-based assertions below still observe the event and its addressing.
-  dispatchComposerAppend: (detail: unknown) =>
-    window.dispatchEvent(new CustomEvent("cognia:composer-append", { detail })),
-}))
-
 jest.mock("@/lib/capacitor/haptics", () => ({
   __esModule: true,
   selectionFeedback: jest.fn(),

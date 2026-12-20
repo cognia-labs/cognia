@@ -23,10 +23,8 @@ import { useCallback, useMemo } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { useSessions } from "@/hooks/chat/use-sessions"
-import {
-  ConversationStateConflictError,
-  mutateConversationOverride,
-} from "@/lib/connectors/inbox-writes"
+import { mutateConversationOverride } from "@/lib/connectors/inbox-writes"
+import { ConversationStateConflictError } from "@/lib/connectors/inbox-writes/override-mutation"
 import { notifyAssignmentChanged } from "@/lib/connectors/assignment/notify-assignment"
 import { getDb } from "@/lib/db/schema"
 import { markSessionRead, markSessionUnread } from "@/lib/db/session-state"

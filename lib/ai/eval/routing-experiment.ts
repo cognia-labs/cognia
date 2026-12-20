@@ -23,19 +23,6 @@ import {
   type RouterFusionSwitches,
 } from "@cognia/router-fusion/settings/switches"
 
-export type { FusionRoutingSampleRow } from "@/lib/router-fusion/db/types"
-export type {
-  RoutingExperimentReport,
-  RoutingExperimentResult,
-  RoutingPromotionGateResult,
-} from "@/lib/router-fusion/eval/routing-experiment"
-export type {
-  RoutingSampleExport,
-  RoutingSampleExportRow,
-} from "@/lib/router-fusion/eval/routing-sample"
-export type { ShadowRunOutcome } from "@/lib/router-fusion/eval/shadow-router"
-export type { PromotionRefusal } from "@/lib/router-fusion/eval/promotion"
-
 /**
  * The evaluation modes the durable orchestrator drives. `model` and `agent`
  * come from `@cognia/eval-core`'s `EvalMode`; `routing` is this batch's, and it

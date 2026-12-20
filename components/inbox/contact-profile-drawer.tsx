@@ -45,7 +45,7 @@ import {
   issueHostOwnerBindCode,
   type IssuedHostOwnerBindCode,
 } from "@/lib/connectors/identity-bind-code"
-import { useInboxWriteRoute } from "@/lib/connectors/inbox-writes"
+import { useInboxWriteRoute } from "@/lib/connectors/inbox-writes/use-inbox-write-route"
 import { resolveConversationContact } from "@/lib/reply-copilot/resolve-contact"
 import { IdentityMergeDialog } from "@/components/connectors/identity-merge-dialog"
 

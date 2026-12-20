@@ -72,8 +72,8 @@ jest.mock("@/lib/inbox/manual-send", () => ({
   ...jest.requireActual("@/lib/inbox/manual-send"),
   sendManualMessageToConversation: jest.fn(async () => {}),
 }))
-jest.mock("@/lib/connectors/inbox-writes", () => ({
-  ...jest.requireActual("@/lib/connectors/inbox-writes"),
+jest.mock("@/lib/connectors/inbox-writes/route", () => ({
+  ...jest.requireActual("@/lib/connectors/inbox-writes/route"),
   canEnqueueInboxWrite: () => true,
 }))
 const mockFetchHistory = jest.fn(async function* () {

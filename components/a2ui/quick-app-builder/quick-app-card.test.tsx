@@ -6,7 +6,7 @@ import React from "react"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QuickAppCard } from "./quick-app-card"
 import type { A2UIAppInstance } from "@/hooks/a2ui/use-app-builder"
-import type { A2UIAppTemplate } from "@/lib/a2ui/templates"
+import type { A2UIAppTemplate } from "@/lib/a2ui/templates/types"
 
 const mockResolveIcon = jest.fn()
 

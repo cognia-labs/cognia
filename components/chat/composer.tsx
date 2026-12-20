@@ -91,7 +91,8 @@ import { ContextChipBar } from "./composer/context-chip-bar"
 import { CommandHintBar } from "./composer/command-hint-bar"
 import { ScheduleSuggestion } from "./composer/schedule-suggestion"
 import { ComposerCheatsheet } from "./composer/composer-cheatsheet"
-import { canEnqueueInboxWrite, useInboxWriteReadiness } from "@/lib/connectors/inbox-writes"
+import { canEnqueueInboxWrite } from "@/lib/connectors/inbox-writes/route"
+import { useInboxWriteReadiness } from "@/lib/connectors/inbox-writes/use-inbox-write-route"
 import { listPendingForConversation as listPendingDrafts } from "@/lib/db/connector-drafts"
 import {
   type SettingsTab,
@@ -299,13 +300,6 @@ interface Props {
   decisionDeck?: ReactNode
 }
 
-/**
- * Metadata assembled before dispatch that must travel with this exact turn.
- * Declared in `lib/chat/turn-metadata.ts` so every host maps it to send
- * options through one helper. Re-exported here because the hosts import it
- * from the composer.
- */
-export type { ComposerTurnMetadata } from "@/lib/chat/turn-metadata"
 import type { ComposerTurnMetadata } from "@/lib/chat/turn-metadata"
 import { useComposerOcr } from "./composer/hooks/use-composer-ocr"
 import { useComposerMentionSources } from "./composer/hooks/use-composer-mention-sources"
@@ -1794,12 +1788,6 @@ function copyToClipboard(text: string): void {
 function copyPageToClipboard(_page: number, text: string): void {
   void navigator.clipboard?.writeText(text)
 }
-
-export {
-  COMPOSER_APPEND_EVENT,
-  dispatchComposerAppend,
-  type ComposerAppendDetail,
-} from "@/lib/chat/composer-append"
 
 // --- Outer component ------------------------------------------------------
 

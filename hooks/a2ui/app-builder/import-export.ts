@@ -6,7 +6,7 @@
 import { useCallback } from "react"
 import type { Locale } from "@/i18n/config"
 import type { A2UISurfaceState } from "@cognia/plugin-contract/types/a2ui/schema"
-import { generateTemplateId } from "@/lib/a2ui/templates"
+import { generateTemplateId } from "@/lib/a2ui/templates/types"
 import {
   A2UI_APP_EXPORT_VERSION,
   A2UI_MAX_IMPORT_BYTES,

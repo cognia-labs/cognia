@@ -44,7 +44,9 @@ jest.mock("next/navigation", () => ({
 
 // ADR-0131 §2.2 — the shell swaps itself for `StateCard.RequiresHost` when
 // this shell can neither run connectors nor relay to a host.
-jest.mock("@/lib/connectors/inbox-writes", () => ({ useInboxWriteRoute: jest.fn(() => "local") }))
+jest.mock("@/lib/connectors/inbox-writes/use-inbox-write-route", () => ({
+  useInboxWriteRoute: jest.fn(() => "local"),
+}))
 jest.mock("@/lib/platform/detect", () => ({
   ...jest.requireActual("@/lib/platform/detect"),
   isTauri: jest.fn(() => false),
@@ -213,8 +215,9 @@ jest.mock("@/hooks/ui", () => ({
   useIsMobile: () => mockBreakpoint() === "mobile",
 }))
 
-const mockWriteRoute = // eslint-disable-next-line @typescript-eslint/no-require-imports
-  (require("@/lib/connectors/inbox-writes") as { useInboxWriteRoute: jest.Mock }).useInboxWriteRoute
+const mockWriteRoute = jest.requireMock<{ useInboxWriteRoute: jest.Mock }>(
+  "@/lib/connectors/inbox-writes/use-inbox-write-route"
+).useInboxWriteRoute
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const mockIsTauri = (require("@/lib/platform/detect") as { isTauri: jest.Mock }).isTauri
 

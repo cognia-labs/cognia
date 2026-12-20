@@ -13,7 +13,7 @@ import {
   generateWeatherApp,
 } from "./generators"
 import { createGenerationContext } from "./config"
-import { weatherTemplate } from "../templates"
+import { weatherTemplate } from "../templates/utility"
 
 describe("createAppMessages", () => {
   it("emits the canonical 4-message bootstrap sequence", () => {

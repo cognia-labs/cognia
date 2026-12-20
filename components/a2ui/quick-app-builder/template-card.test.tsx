@@ -5,7 +5,7 @@
 import React from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 import { TemplateCard } from "./template-card"
-import type { A2UIAppTemplate } from "@/lib/a2ui/templates"
+import type { A2UIAppTemplate } from "@/lib/a2ui/templates/types"
 
 const mockResolveIcon = jest.fn()
 

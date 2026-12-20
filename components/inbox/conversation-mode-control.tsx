@@ -24,7 +24,8 @@ import {
   IM_MODE_CUSTOM,
   type ImModePresetId,
 } from "@/lib/connectors/composition/im-mode-presets"
-import { useInboxWriteReadiness, canEnqueueInboxWrite } from "@/lib/connectors/inbox-writes"
+import { useInboxWriteReadiness } from "@/lib/connectors/inbox-writes/use-inbox-write-route"
+import { canEnqueueInboxWrite } from "@/lib/connectors/inbox-writes/route"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import { ModeSwitcher } from "./mode-switcher"
 

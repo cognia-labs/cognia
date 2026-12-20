@@ -17,7 +17,6 @@
  */
 
 import type {
-  LibraryFolder,
   LibraryFolderColor,
   LibraryFolderIcon,
   LibrarySmartCollection,
@@ -434,5 +433,3 @@ export function createLocalFilesOps(): FilesOps {
     revokeSharedLink: (code) => revokeShareLink(code),
   }
 }
-
-export type { FilesDownloadPayload, LibraryFolder }

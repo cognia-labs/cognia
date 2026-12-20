@@ -14,7 +14,7 @@ import { FileSearchIcon, GitPullRequestIcon, NotebookPenIcon } from "lucide-reac
 import type { ChatSession, SendContent } from "@cognia/agent-config-types"
 import type { ChatTemplateRun } from "@/lib/chat/template/run"
 import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
-import type { ComposerTurnMetadata } from "@/components/chat/composer"
+import type { ComposerTurnMetadata } from "@/lib/chat/turn-metadata"
 import type { StarterSample } from "@/components/chat/empty-state"
 import { ChatPane } from "@/components/chat/chat-view"
 import { ChatScopeProvider } from "@/components/chat/chat-scope-provider"

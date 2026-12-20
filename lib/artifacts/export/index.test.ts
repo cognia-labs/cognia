@@ -23,9 +23,6 @@ jest.mock("@/lib/files/document-writer", () => ({
 }))
 
 import {
-  ArtifactNotebookUnreadableError,
-  PdfFontUnavailableError,
-  PdfUnsupportedCharactersError,
   UnsupportedArtifactExportError,
   artifactExportFilename,
   describeArtifactExportFailure,
@@ -35,6 +32,9 @@ import {
   renderArtifactExport,
   renderArtifactWordExport,
 } from "./index"
+import { ArtifactNotebookUnreadableError } from "./document-blocks"
+import { PdfFontUnavailableError } from "../../files/document-writer/unicode-font"
+import { PdfUnsupportedCharactersError } from "../../files/document-writer/pdf-text"
 import type { Artifact } from "@/types"
 
 const artifact = (over: Partial<Artifact> = {}) =>

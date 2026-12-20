@@ -8,7 +8,7 @@ import type {
   A2UIDataModelChange,
 } from "@cognia/plugin-contract/types/artifact/a2ui"
 import type { A2UIAppInstance } from "@/hooks/a2ui/app-builder/types"
-import type { A2UIAppTemplate } from "@/lib/a2ui/templates"
+import type { A2UIAppTemplate } from "@/lib/a2ui/templates/types"
 import type { ViewMode } from "@/hooks/a2ui/use-app-gallery-filter"
 
 /**

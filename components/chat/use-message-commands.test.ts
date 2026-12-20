@@ -14,7 +14,7 @@ jest.mock("@/stores/project/project-store", () => ({
   useProjectStore: { getState: () => ({ activeProjectId: "p1" }) },
 }))
 const mockAppend = jest.fn((_detail: unknown) => true)
-jest.mock("@/components/chat/composer", () => ({
+jest.mock("@/lib/chat/composer-append", () => ({
   dispatchComposerAppend: (detail: unknown) => mockAppend(detail),
 }))
 let mockAside: string | null = null

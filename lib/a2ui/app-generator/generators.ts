@@ -6,12 +6,9 @@
 import type { A2UIComponent, A2UIServerMessage } from "@cognia/plugin-contract/types/a2ui/schema"
 import { deepClone } from "@cognia/a2ui-core/data-model"
 import { formatTimerDisplay } from "../surface-timer"
-import {
-  formatBuiltInRuntimeMessage,
-  generateTemplateId,
-  localizeTemplate,
-  weatherTemplate,
-} from "../templates"
+import { formatBuiltInRuntimeMessage, localizeTemplate } from "../templates/localization"
+import { generateTemplateId } from "../templates/types"
+import { weatherTemplate } from "../templates/utility"
 import type { GenerationContext } from "./config"
 import { texts, styles } from "./config"
 import {

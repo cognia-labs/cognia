@@ -241,7 +241,7 @@ import { SteerStatusBadge } from "@/components/chat/message-parts/steer-status-b
 import { TurnAdmissionBadge } from "@/components/chat/message-parts/turn-admission-badge"
 import { SessionPeerOriginBadge } from "@/components/chat/session-peer-origin-badge"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
-import { dispatchComposerAppend } from "@/components/chat/composer"
+import { dispatchComposerAppend } from "@/lib/chat/composer-append"
 import { useTranscriptSelectionHost } from "@/hooks/chat/use-transcript-selection"
 import {
   getMessagePartRenderer,

@@ -10,7 +10,7 @@ import type {
 } from "@cognia/plugin-contract/types/a2ui/schema"
 import type { A2UIHistoryEntry } from "@/stores/a2ui/a2ui-store"
 import type { A2UIAppInstance } from "@/hooks/a2ui/app-builder/types"
-import type { A2UIAppTemplate } from "@/lib/a2ui/templates"
+import type { A2UIAppTemplate } from "@/lib/a2ui/templates/types"
 
 export function makeA2UIProps<T extends A2UIComponent>(
   component: T,

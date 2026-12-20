@@ -53,7 +53,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { DownloadIcon } from "lucide-react"
-import type { ComposerTurnMetadata } from "@/components/chat/composer"
+import type { ComposerTurnMetadata } from "@/lib/chat/turn-metadata"
 import { turnMetadataSendOptions } from "@/lib/chat/turn-metadata"
 
 const ChatPane = lazy(() =>

@@ -4,10 +4,8 @@
 
 import { render, screen, within } from "@testing-library/react"
 
-import {
-  runSimulatedRoutingExperiment,
-  type RoutingExperimentReport,
-} from "@/lib/ai/eval/routing-experiment"
+import { runSimulatedRoutingExperiment } from "@/lib/ai/eval/routing-experiment"
+import { type RoutingExperimentReport } from "@/lib/router-fusion/eval/routing-experiment"
 
 import { formatMicrousd, formatShare, RoutingReportSummary } from "./routing-report-summary"
 

@@ -17,7 +17,7 @@ import { toast } from "sonner"
 import type { UIMessage } from "ai"
 import { loggers } from "@cognia/logging"
 
-import { dispatchComposerAppend } from "@/components/chat/composer"
+import { dispatchComposerAppend } from "@/lib/chat/composer-append"
 import { useAsideTarget } from "@/components/context-workbench/aside-target"
 import { messageRefId } from "@/lib/chat/mentions/message-reference"
 import { entityCitation } from "@/lib/chat/mentions/selection-citations"

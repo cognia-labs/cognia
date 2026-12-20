@@ -18,7 +18,9 @@ const mockUnmergeIdentity = jest.fn()
 const mockRoute = jest.fn(() => "local")
 
 jest.mock("sonner", () => ({ toast: { error: jest.fn(), success: jest.fn() } }))
-jest.mock("@/lib/connectors/inbox-writes", () => ({ useInboxWriteRoute: () => mockRoute() }))
+jest.mock("@/lib/connectors/inbox-writes/use-inbox-write-route", () => ({
+  useInboxWriteRoute: () => mockRoute(),
+}))
 jest.mock("@/lib/db/platform-identities", () => {
   const actual = jest.requireActual("@/lib/db/platform-identities")
   return {

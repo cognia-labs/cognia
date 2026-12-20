@@ -10,13 +10,9 @@ jest.mock("sonner", () => ({
 jest.mock("@/hooks/chat/use-sessions", () => ({
   useSessions: jest.fn(),
 }))
-jest.mock("@/lib/connectors/inbox-writes", () => {
-  const actual = jest.requireActual("@/lib/connectors/inbox-writes")
-  return {
-    ConversationStateConflictError: actual.ConversationStateConflictError,
-    mutateConversationOverride: jest.fn(),
-  }
-})
+jest.mock("@/lib/connectors/inbox-writes", () => ({
+  mutateConversationOverride: jest.fn(),
+}))
 jest.mock("@/lib/db/schema", () => ({
   getDb: jest.fn(() => undefined),
 }))
@@ -195,7 +191,8 @@ describe("useTriageActions", () => {
   })
 
   it("skips a stale resolve Undo with a conflict warning when fresh inbound reopened the conversation (F10)", async () => {
-    const { ConversationStateConflictError } = await import("@/lib/connectors/inbox-writes")
+    const { ConversationStateConflictError } =
+      await import("@/lib/connectors/inbox-writes/override-mutation")
     const { result } = renderHook(() => useTriageActions())
     await act(async () => {
       await result.current.run({ kind: "setStatus", status: "resolved" }, [

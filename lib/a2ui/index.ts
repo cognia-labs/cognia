@@ -133,26 +133,29 @@ export {
   getLocalizedTemplateById,
   getLocalizedTemplatesByCategory,
   searchLocalizedTemplates,
-  localizeTemplate,
-  formatBuiltInRuntimeMessage,
+} from "./templates"
+export { localizeTemplate, formatBuiltInRuntimeMessage } from "./templates/localization"
+export {
   createAppFromTemplate,
   generateTemplateId,
   templateCategories,
+  type A2UIAppTemplate,
+} from "./templates/types"
+export {
   todoListTemplate,
-  calculatorTemplate,
-  surveyFormTemplate,
-  dataDashboardTemplate,
-  timerTemplate,
   notesTemplate,
-  weatherTemplate,
-  contactFormTemplate,
-  unitConverterTemplate,
   habitTrackerTemplate,
   shoppingListTemplate,
-  expenseTrackerTemplate,
-  profileCardTemplate,
-  type A2UIAppTemplate,
-} from "./templates"
+} from "./templates/productivity"
+export {
+  calculatorTemplate,
+  timerTemplate,
+  weatherTemplate,
+  unitConverterTemplate,
+} from "./templates/utility"
+export { surveyFormTemplate, contactFormTemplate } from "./templates/form"
+export { dataDashboardTemplate, expenseTrackerTemplate } from "./templates/data"
+export { profileCardTemplate } from "./templates/social"
 
 // App Generator (AI-powered app generation)
 export {

@@ -100,7 +100,8 @@ jest.mock("./quick-app-builder/quick-app-card", () => ({
   ),
 }))
 
-jest.mock("@/lib/a2ui/templates", () => ({
+jest.mock("@/lib/a2ui/templates/types", () => ({
+  ...jest.requireActual("@/lib/a2ui/templates/types"),
   templateCategories: [
     { id: "productivity", name: "Productivity", icon: "Briefcase" },
     { id: "data", name: "Data", icon: "BarChart3" },

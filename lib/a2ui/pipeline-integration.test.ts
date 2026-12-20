@@ -6,9 +6,10 @@
 
 import { act } from "@testing-library/react"
 import { useA2UIStore } from "@/stores/a2ui/a2ui-store"
-import { appTemplates, createAppFromTemplate, getTemplateById } from "./templates"
+import { appTemplates, getTemplateById } from "./templates"
+import { createAppFromTemplate } from "./templates/types"
 import { getValueByPath, extractReferencedPaths } from "@cognia/a2ui-core/data-model"
-import type { A2UIAppTemplate } from "./templates"
+import type { A2UIAppTemplate } from "./templates/types"
 import type { A2UIComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import {
   generateCalculatorApp,

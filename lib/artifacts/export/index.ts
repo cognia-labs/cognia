@@ -30,19 +30,6 @@ import {
 } from "./document-blocks"
 import type { Artifact, ArtifactExportFormat } from "@/types"
 
-export {
-  ArtifactNotRasterisableError,
-  ArtifactPreviewNotMountedError,
-  ArtifactTooLargeToRasteriseError,
-} from "./raster"
-export {
-  ArtifactNotebookUnreadableError,
-  pdfNeedsMountedPreview,
-  supportsWordExport,
-} from "./document-blocks"
-export { PdfUnsupportedCharactersError } from "@/lib/files/document-writer/pdf-text"
-export { PdfFontUnavailableError } from "@/lib/files/document-writer/unicode-font"
-
 /** The artifact's adapter does not offer the requested format. */
 export class UnsupportedArtifactExportError extends Error {
   constructor(type: string, format: ArtifactExportFormat | "docx") {

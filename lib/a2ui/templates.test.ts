@@ -2,28 +2,23 @@
  * A2UI Templates Tests
  */
 
+import { appTemplates, getTemplateById, getTemplatesByCategory, searchTemplates } from "./templates"
+import { generateTemplateId, createAppFromTemplate, templateCategories } from "./templates/types"
 import {
-  generateTemplateId,
   todoListTemplate,
-  calculatorTemplate,
-  surveyFormTemplate,
-  dataDashboardTemplate,
-  timerTemplate,
   notesTemplate,
-  weatherTemplate,
-  contactFormTemplate,
-  unitConverterTemplate,
   habitTrackerTemplate,
   shoppingListTemplate,
-  expenseTrackerTemplate,
-  profileCardTemplate,
-  appTemplates,
-  getTemplateById,
-  getTemplatesByCategory,
-  searchTemplates,
-  createAppFromTemplate,
-  templateCategories,
-} from "./templates"
+} from "./templates/productivity"
+import {
+  calculatorTemplate,
+  timerTemplate,
+  weatherTemplate,
+  unitConverterTemplate,
+} from "./templates/utility"
+import { surveyFormTemplate, contactFormTemplate } from "./templates/form"
+import { dataDashboardTemplate, expenseTrackerTemplate } from "./templates/data"
+import { profileCardTemplate } from "./templates/social"
 
 describe("A2UI Templates", () => {
   describe("generateTemplateId", () => {

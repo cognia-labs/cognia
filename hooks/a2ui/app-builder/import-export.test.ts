@@ -11,7 +11,8 @@ jest.mock("./persistence", () => ({
   saveAppInstances: (...args: unknown[]) => mockSaveAppInstances(...args),
 }))
 
-jest.mock("@/lib/a2ui/templates", () => ({
+jest.mock("@/lib/a2ui/templates/types", () => ({
+  ...jest.requireActual("@/lib/a2ui/templates/types"),
   generateTemplateId: () => "imported-app",
 }))
 
