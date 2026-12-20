@@ -20,8 +20,10 @@ import type { LocalAccountRecord } from "@/lib/accounts/account-types"
 import { withAccountProvisioningLock } from "@/lib/accounts/provisioning-lock"
 import {
   bumpAccountEpoch,
+  inspectActiveWorkloads,
   runRegisteredAccountTeardownHooks,
   withAccountSwitchLock,
+  type ActiveWorkloadSummary,
 } from "@/lib/accounts/switch-barrier"
 import {
   deviceLocalAccountId,
@@ -284,6 +286,7 @@ export interface AccountStoreState {
    * password-protected profile, invalidating any earlier recovery key.
    */
   rotateRecoveryKey: (localAccountId: string, currentPassword: string) => Promise<string>
+  inspectActiveWorkloads: () => ActiveWorkloadSummary
   switchAccount: (localAccountId: string, password?: string) => Promise<void>
   renameAccount: (localAccountId: string, displayName: string) => Promise<LocalAccountRecord>
   changePassword: (
@@ -1722,20 +1725,21 @@ export function createAccountStore(
         }
       },
 
+      inspectActiveWorkloads: () => inspectActiveWorkloads(),
+
       switchAccount: (localAccountId, password) =>
         withAccountSwitchLock(async () => {
           set({ error: null })
           let nativeAccountActivated = false
+          let crossedBoundary = false
           try {
             if (get().unlockedAccountId === localAccountId) {
               await activateUnlockedAccount(localAccountId)
               return
             }
-            // Work out what the target opens with BEFORE locking anything. A
-            // switch with no password and no stored secret can only fail, and
-            // failing after the lock stranded the owner on the lock screen of
-            // the account they were trying to leave. Nothing here is checked
-            // against the host yet, so resolving it early widens nothing.
+            // Work out what the target opens with BEFORE locking anything or
+            // advancing accountEpoch. A switch with no password and no stored
+            // secret fails cleanly without aborting the active account's work.
             const account = await findAccount(localAccountId)
             let credentialFromDevice = false
             if (
@@ -1762,8 +1766,9 @@ export function createAccountStore(
               credentialFromDevice = password !== undefined
             }
             assertPasswordProvided(password)
-            // ADR-0272 P9-2: bump monotonic accountEpoch at the switch security boundary
-            // so late callbacks from the departing account are discarded.
+            // ADR-0272 P9-2: bump monotonic accountEpoch only once the switch
+            // actually crosses the security boundary (not on no-op / preflight).
+            crossedBoundary = true
             bumpAccountEpoch()
             // Switching begins at the security boundary, not after the target
             // password succeeds. This prevents a surviving plugin runtime from
@@ -1799,7 +1804,7 @@ export function createAccountStore(
             await activateUnlockedAccount(account.id, password)
             bumpAccountEpoch()
           } catch (error) {
-            bumpAccountEpoch()
+            if (crossedBoundary) bumpAccountEpoch()
             if (nativeAccountActivated) {
               const rollbackFailures = await rollbackNativeAccountActivation(localAccountId)
               if (rollbackFailures.length > 0) {

@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => {
@@ -60,16 +61,35 @@ jest.mock("@/lib/identity/complete-sign-in", () => ({
   ...jest.requireActual("@/lib/identity/complete-sign-in"),
   completeSignOut: jest.fn(async () => ({ botLinks: "done", hostLink: "not-applicable" })),
 }))
+jest.mock("@/lib/accounts/desktop-local-account", () => ({
+  ...jest.requireActual("@/lib/accounts/desktop-local-account"),
+  unlocksWithoutPrompt: jest.fn(
+    (account: { protection?: string; rememberOnDevice?: boolean } | null | undefined) =>
+      account?.protection === "device" || account?.rememberOnDevice === true
+  ),
+}))
 jest.mock("@/lib/logto/capacitor-drivers", () => ({
   ...jest.requireActual("@/lib/logto/capacitor-drivers"),
   createLogtoCapacitorDrivers: () => ({ flavour: "capacitor" }),
 }))
 
-let mockStore = {
+let mockStore: {
+  loaded: boolean
+  locked: boolean
+  unlockedAccountId: string | null
+  activeAccountId: string | null
+  accounts?: Array<{
+    id: string
+    displayName: string
+    protection?: "device" | "password"
+    rememberOnDevice?: boolean
+  }>
+  switchAccount?: (id: string) => Promise<void>
+} = {
   loaded: true,
   locked: false,
-  unlockedAccountId: "acct_a" as string | null,
-  activeAccountId: "acct_a" as string | null,
+  unlockedAccountId: "acct_a",
+  activeAccountId: "acct_a",
 }
 jest.mock("@/stores/account/account-store", () => ({
   useAccountStore: (selector: (state: typeof mockStore) => unknown) => selector(mockStore),
@@ -475,6 +495,7 @@ describe("CloudSignInGate", () => {
     renderGate(d)
     fireEvent.click(await screen.findByTestId("cloud-sign-in-logto"))
     expect(await screen.findByTestId("cloud-sign-in-unaffiliated")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("cloud-sign-in-tab-claim"))
     fireEvent.change(screen.getByTestId("cloud-sign-in-credential"), { target: { value: "cred" } })
     fireEvent.change(screen.getByTestId("cloud-sign-in-org-name"), { target: { value: "Acme" } })
     fireEvent.click(screen.getByTestId("cloud-sign-in-claim-submit"))
@@ -1533,5 +1554,108 @@ describe("CloudSignInGate account lifecycle", () => {
       })
     )
     await waitFor(() => expect(d.discover).toHaveBeenCalledTimes(2))
+  })
+
+  it("switches between Official Cloud and a probed Self-Hosted server in-place without reloading", async () => {
+    const official = officialDeployment({})!
+    // Even if first-run Official was previously dismissed, an explicit switch
+    // back to Official Cloud shows the official sign-in screen instead of passing.
+    recordOfficialPromptDecision("acct_a", "offline")
+    let useCustom = true
+    const discover = jest.fn(async (): Promise<DeploymentDiscovery> =>
+      useCustom ? deployment : { status: "official", deployment: official, reason: "no-host" }
+    )
+    const probeServer = jest.fn(async () => deployment)
+    const clearHost = jest.fn(async () => true)
+    const readOfficialConfig = jest.fn(async () => ({
+      providers: ["feishu", "github"] as const,
+      passkeyRecovery: false,
+    }))
+
+    renderGate(
+      deps({
+        profile: "desktop",
+        discover,
+        probeServer,
+        clearHost,
+        readOfficialConfig: readOfficialConfig as never,
+      })
+    )
+
+    // Starts on Self-Hosted; open Server Picker and switch back to Official Cloud.
+    expect(await screen.findByTestId("cloud-sign-in-methods")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("cloud-sign-in-switch-server"))
+    useCustom = false
+    fireEvent.click(screen.getByTestId("cloud-sign-in-use-official"))
+    expect(await screen.findByTestId("cloud-sign-in-official")).toBeInTheDocument()
+    expect(clearHost).toHaveBeenCalledTimes(1)
+
+    // Now switch back to Self-Hosted by probing the gateway in-place.
+    fireEvent.click(screen.getByTestId("cloud-sign-in-switch-server"))
+    fireEvent.change(screen.getByTestId("cloud-sign-in-server-url"), {
+      target: { value: "https://host.example" },
+    })
+    fireEvent.click(screen.getByTestId("cloud-sign-in-server-probe"))
+    expect(await screen.findByTestId("cloud-sign-in-server-connect")).toBeInTheDocument()
+    useCustom = true
+    fireEvent.click(screen.getByTestId("cloud-sign-in-server-connect"))
+    expect(await screen.findByTestId("cloud-sign-in-methods")).toBeInTheDocument()
+  })
+
+  it("captures the live authorization URL during desktop handoff so Reopen works and remembers last-used provider", async () => {
+    const reopen = jest.fn(async () => true)
+    const signIn = jest.fn(
+      async (
+        _deployment: unknown,
+        _method: unknown,
+        drivers: {
+          openUrl: (url: string) => void
+          waitForCode: (input: { state: string }) => Promise<unknown>
+        }
+      ) => {
+        drivers.openUrl("https://logto.example/oidc/auth?state=st-live")
+        await drivers.waitForCode({ state: "st-live" })
+        return session
+      }
+    )
+    renderGate(deps({ profile: "desktop", openUrl: reopen, signIn: signIn as never }))
+    fireEvent.click(await screen.findByTestId("cloud-sign-in-social-github"))
+    const reopenBtn = await screen.findByTestId("cloud-sign-in-reopen")
+    fireEvent.click(reopenBtn)
+    expect(reopen).toHaveBeenCalledWith("https://logto.example/oidc/auth?state=st-live")
+
+    // Quiet cancel returns to sign-in with the subtle Last used tag on GitHub.
+    fireEvent.click(screen.getByTestId("cloud-sign-in-cancel"))
+    const githubBtn = await screen.findByTestId("cloud-sign-in-social-github")
+    expect(githubBtn).toContainElement(screen.getByTestId("cloud-sign-in-last-used"))
+    expect(screen.queryByTestId("cloud-sign-in-error")).not.toBeInTheDocument()
+  })
+
+  it("switches directly to an automatic-unlock local profile from the footer popover and opens the dialog for password profiles", async () => {
+    const user = userEvent.setup()
+    const switchAccount = jest.fn(async () => undefined)
+    mockStore = {
+      loaded: true,
+      locked: false,
+      unlockedAccountId: "acct_a",
+      activeAccountId: "acct_a",
+      accounts: [
+        { id: "acct_a", displayName: "Work", protection: "device" },
+        { id: "acct_auto", displayName: "Auto", protection: "device" },
+        { id: "acct_pw", displayName: "Vaulted", protection: "password" },
+      ],
+      switchAccount,
+    }
+    renderGate(deps())
+    const trigger = await screen.findByTestId("cloud-sign-in-profile-switcher")
+    expect(trigger).toHaveTextContent("Work")
+
+    await user.click(trigger)
+    await user.click(screen.getByTestId("cloud-sign-in-profile-option-acct_auto"))
+    expect(switchAccount).toHaveBeenCalledWith("acct_auto")
+
+    await user.click(trigger)
+    await user.click(screen.getByTestId("cloud-sign-in-profile-option-acct_pw"))
+    expect(screen.getByTestId("account-manage-dialog")).toBeInTheDocument()
   })
 })

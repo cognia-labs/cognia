@@ -171,6 +171,9 @@ export function SyncDeviceList({
           )
         })}
       </ul>
+      <p className="text-[11px] text-muted-foreground" data-testid="account-sync-self-remove-hint">
+        {devices.length > 1 ? t("devices.selfRemoveHint") : t("devices.onlyDeviceHint")}
+      </p>
 
       <div className="flex flex-col gap-0.5">
         <span className="text-[11px] text-muted-foreground">{t("devices.fingerprint")}</span>

@@ -47,8 +47,11 @@ import { useTranslations } from "next-intl"
 
 import { extractCallback } from "@/lib/logto/extract-callback"
 import { isDevLocalAccountEnabled } from "@/lib/accounts/dev-auto-unlock"
+import { unlocksWithoutPrompt } from "@/lib/accounts/desktop-local-account"
 import { getWindowRole, isSecondaryOverlayRole } from "@/lib/platform/window-role"
 import { detectHostProfile, type HostProfile } from "@/lib/platform/capabilities"
+import { isCapacitor as detectCapacitor } from "@/lib/platform/detect"
+import { openUrl as openNativeUrl } from "@/lib/native/opener"
 import { platformSignInDrivers } from "@/lib/logto/platform-drivers"
 import { LogtoSignInCancelled } from "@/lib/logto/capacitor-drivers"
 import { CollabError, type CollabAccountMembership } from "@/lib/collab/client"
@@ -62,14 +65,19 @@ import { UserBindingError } from "@/lib/identity/user-binding"
 import { SignInIncompleteError } from "@/lib/identity/auth-operation"
 import type { CloudSignOutOutcome } from "@/lib/identity/cloud-sign-out"
 import type { IdentityReconcileOutcome } from "@/lib/identity/identity-reconcile"
-import { configureHostDeployment } from "@/lib/identity/host-person"
+import { clearHostDeployment, configureHostDeployment } from "@/lib/identity/host-person"
 import { authConfigIssuerKind } from "@/lib/tauri/companion-auth"
 import {
   discoverDeployment,
   type DeploymentDiscovery,
   type ReadyDeployment,
 } from "@/lib/identity/deployment-discovery"
-import { subscribeDeploymentSource } from "@/lib/identity/deployment-source"
+import {
+  forgetDeploymentSource,
+  saveDeploymentSource,
+  subscribeDeploymentSource,
+  type DeploymentSource,
+} from "@/lib/identity/deployment-source"
 import {
   recordOfficialPromptDecision,
   shouldOfferOfficialSignIn,
@@ -82,7 +90,7 @@ import {
 } from "@/lib/identity/personal-sign-in"
 import { latestRecoveryNotice } from "@/lib/identity/official-account-access"
 import { fetchOfficialAccountConfig } from "@/lib/identity/official-account-config"
-import { isOfficialIssuer } from "@/lib/identity/official-deployment"
+import { isOfficialIssuer, officialDeployment } from "@/lib/identity/official-deployment"
 import { subscribeCloudSignInRequest } from "@/lib/identity/sign-in-request"
 import {
   CloudSignInError,
@@ -105,13 +113,21 @@ import type { SocialProvider } from "@/lib/identity/deployment-discovery"
 import type { OfficialDeployment, OfficialSocialProvider } from "@/lib/identity/official-deployment"
 
 import { AccountManageDialog } from "./account-manage-dialog"
-import { CloudSignInScreen, type CloudSignInView } from "./cloud-sign-in-screen"
+import {
+  CloudSignInScreen,
+  type CloudSignInView,
+  type LocalProfileSummary,
+  type SignInTransportKind,
+} from "./cloud-sign-in-screen"
 
 export const CLOUD_OFFLINE_KEY_PREFIX = "cognia.cloud-sign-in.offline"
+export const CLOUD_LAST_PROVIDER_KEY_PREFIX = "cognia.cloud-sign-in.last-provider"
 const UNGATED_PATHS = ["/logto/callback", "/invite", "/pair", "/onboarding"]
 
 export interface CloudSignInGateDeps {
   discover?: () => Promise<DeploymentDiscovery>
+  /** Probe a candidate self-hosted gateway from the in-place server picker. */
+  probeServer?: (source: DeploymentSource) => Promise<DeploymentDiscovery>
   readState?: (localAccountId: string) => Promise<CloudSessionState>
   signIn?: typeof signInWithDeployment
   /** Sign in to the official account. Defaults to the personal flow. */
@@ -125,12 +141,14 @@ export interface CloudSignInGateDeps {
   redeem?: typeof redeemInvitation
   /** Sign the profile out. Defaults to `signOutOfCloud` (`lib/identity/cloud-sign-out.ts`). */
   signOut?: (localAccountId: string) => Promise<CloudSignOutOutcome>
-  /** Open the issuer's logout page. Defaults to the native opener. */
+  /** Open the issuer's logout or sign-in page. Defaults to the native opener. */
   openUrl?: (url: string) => Promise<boolean>
   /** Bring credentials and binding back in step. Defaults to the shared reconcile. */
   reconcile?: (localAccountId: string) => Promise<IdentityReconcileOutcome>
   /** Point the desktop host at the deployment. Defaults to the Tauri command. */
   configureHost?: typeof configureHostDeployment
+  /** Forget the desktop host's own trust anchor when returning to Official Cloud. */
+  clearHost?: () => Promise<boolean>
   profile?: HostProfile
   /** Whether this is the Capacitor shell. Defaults to the runtime detector. */
   isCapacitor?: () => boolean
@@ -172,6 +190,27 @@ export function forgetOfflineChoice(localAccountId: string): void {
     sessionStorage.removeItem(offlineKey(localAccountId))
   } catch {
     // Nothing to forget.
+  }
+}
+
+function lastProviderKey(localAccountId: string): string {
+  return `${CLOUD_LAST_PROVIDER_KEY_PREFIX}.${localAccountId}`
+}
+
+function readLastUsedProvider(localAccountId: string | null): string | null {
+  if (!localAccountId) return null
+  try {
+    return localStorage.getItem(lastProviderKey(localAccountId))
+  } catch {
+    return null
+  }
+}
+
+function rememberLastUsedProvider(localAccountId: string, provider: string): void {
+  try {
+    localStorage.setItem(lastProviderKey(localAccountId), provider)
+  } catch {
+    // Best-effort hint only.
   }
 }
 
@@ -219,6 +258,8 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
   const locked = useAccountStore((state) => state.locked)
   const unlockedAccountId = useAccountStore((state) => state.unlockedAccountId)
   const activeAccountId = useAccountStore((state) => state.activeAccountId)
+  const accounts = useAccountStore((state) => state.accounts) ?? []
+  const switchAccount = useAccountStore((state) => state.switchAccount)
   const localAccountId = unlockedAccountId ?? activeAccountId
 
   const [phase, setPhase] = useState<"checking" | "pass" | "screen">("checking")
@@ -228,11 +269,18 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [personName, setPersonName] = useState<string | null>(null)
-  // Bumped when the profile chooses or forgets a deployment in Settings, so
-  // the decision runs again against the new host without a reload.
+  const [activeProvider, setActiveProvider] = useState<string | null>(null)
+  const [activeAuthUrl, setActiveAuthUrl] = useState<string | null>(null)
+  const [hasPendingInvitation, setHasPendingInvitation] = useState(false)
+  const [currentServerHost, setCurrentServerHost] = useState<string | null>(null)
+  const [lastUsedByAccount, setLastUsedByAccount] = useState<Record<string, string>>({})
+  // Bumped when the profile chooses or forgets a deployment in Settings or the
+  // in-place server picker, so the decision runs again without a reload.
   const [discoveryEpoch, setDiscoveryEpoch] = useState(0)
   const deploymentRef = useRef<ReadyDeployment | null>(null)
   const officialRef = useRef<OfficialDeployment | null>(null)
+  const lastAuthUrlRef = useRef<string | null>(null)
+  const explicitServerSwitchRef = useRef(false)
   const officialPromptRef = useRef<{
     view: Extract<CloudSignInView, { kind: "official" }>
     firstRun: boolean
@@ -415,6 +463,7 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
     () =>
       subscribeCloudSignInRequest((request) => {
         if (!localAccountId || request.localAccountId !== localAccountId) return
+        forgetOfflineChoice(localAccountId)
         void (async () => {
           try {
             if (!officialRef.current && !deploymentRef.current) {
@@ -517,14 +566,18 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
             setView({ kind: "checking" })
             setError(null)
           }
+          const explicitServerSwitch = explicitServerSwitchRef.current
+          explicitServerSwitchRef.current = false
           const discovery = await (
             depsRef.current.discover ?? (() => discoverDeployment({ localAccountId }))
           )()
           if (cancelled) return
           const hasPendingInvite = Boolean(readPendingInvitation())
+          setHasPendingInvitation(hasPendingInvite)
           if (discovery.status === "none") {
             deploymentRef.current = null
             officialRef.current = null
+            setCurrentServerHost(null)
             if (hasPendingInvite) {
               setView({ kind: "invitation-failed", needsDeployment: true })
               setPhase("screen")
@@ -536,6 +589,11 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
           if (discovery.status === "official") {
             deploymentRef.current = null
             officialRef.current = discovery.deployment
+            try {
+              setCurrentServerHost(new URL(discovery.deployment.issuer).host)
+            } catch {
+              setCurrentServerHost(discovery.deployment.issuer)
+            }
             document.addEventListener("visibilitychange", resume)
             // An organization invitation belongs to a self-hosted deployment,
             // never the personal official account: explain instead of silently
@@ -580,15 +638,29 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
               })
               return
             }
-            if (!shouldOfferOfficialSignIn(localAccountId)) {
+            if (!explicitServerSwitch && !shouldOfferOfficialSignIn(localAccountId)) {
               setPhase("pass")
               return
             }
-            await offerOfficial({ kind: "official", deployment: discovery.deployment })
+            await offerOfficial(
+              { kind: "official", deployment: discovery.deployment },
+              explicitServerSwitch
+            )
             return
           }
           officialRef.current = null
           if (discovery.status === "unavailable") {
+            setCurrentServerHost(
+              discovery.baseUrl
+                ? (() => {
+                    try {
+                      return new URL(discovery.baseUrl).host
+                    } catch {
+                      return discovery.baseUrl
+                    }
+                  })()
+                : null
+            )
             if (!hasPendingInvite && hasChosenOffline(localAccountId)) {
               setPhase("pass")
               return
@@ -603,6 +675,11 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
             return
           }
           deploymentRef.current = discovery
+          try {
+            setCurrentServerHost(new URL(discovery.baseUrl).host)
+          } catch {
+            setCurrentServerHost(discovery.baseUrl)
+          }
           if ((depsRef.current.profile ?? detectHostProfile()) === "desktop") {
             // The host verifies every sign-in against a trust anchor of its own.
             // A desktop has no environment to read one from, so it is pointed at
@@ -711,7 +788,7 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
       deepLinkWait.current?.abort()
       const controller = new AbortController()
       deepLinkWait.current = controller
-      return platformSignInDrivers({
+      const platform = platformSignInDrivers({
         issuerKind,
         ...(deps.profile ? { profile: deps.profile } : {}),
         ...(deps.isCapacitor ? { isCapacitor: deps.isCapacitor } : {}),
@@ -730,6 +807,21 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
           })
         },
       })
+      if (typeof platform.drivers.openUrl === "function") {
+        const innerOpenUrl = platform.drivers.openUrl
+        return {
+          ...platform,
+          drivers: {
+            ...platform.drivers,
+            openUrl: (url: string) => {
+              lastAuthUrlRef.current = url
+              setActiveAuthUrl(url)
+              return innerOpenUrl(url)
+            },
+          },
+        }
+      }
+      return platform
     },
     [deps.profile, deps.isCapacitor]
   )
@@ -740,6 +832,9 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
     deepLinkWait.current?.abort()
     deepLinkWait.current = null
     activeDriversRef.current = null
+    lastAuthUrlRef.current = null
+    setActiveAuthUrl(null)
+    setActiveProvider(null)
   }
 
   const cancelSignIn = () => {
@@ -776,11 +871,17 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
     setView(fallback)
   }
 
-  const runSignIn = async (method: CloudSignInMethod) => {
+  const runSignIn = async (method: CloudSignInMethod, providerKey?: string) => {
     const deployment = deploymentRef.current
     if (!deployment || !localAccountId) return
     setError(null)
     setBusy(true)
+    const label = providerKey ?? (method.kind === "logto" ? "logto" : null)
+    setActiveProvider(label)
+    if (label) {
+      rememberLastUsedProvider(localAccountId, label)
+      setLastUsedByAccount((prev) => ({ ...prev, [localAccountId]: label }))
+    }
     const { drivers, redirectUri, clientKind } = driversFor(authConfigIssuerKind(deployment.config))
     activeDriversRef.current = drivers
     setView({ kind: "signing-in", canContinueOffline: true })
@@ -827,6 +928,11 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
     const { deployment } = prompt.view
     setError(null)
     setBusy(true)
+    setActiveProvider(provider)
+    if (provider !== "passkey") {
+      rememberLastUsedProvider(localAccountId, provider)
+      setLastUsedByAccount((prev) => ({ ...prev, [localAccountId]: provider }))
+    }
     const { drivers, redirectUri, clientKind } = driversFor(deployment.issuerKind)
     activeDriversRef.current = drivers
     setView({ kind: "signing-in", canContinueOffline: true })
@@ -909,6 +1015,21 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
   if (ungated && !requested) return <>{children}</>
   if (phase === "pass") return <>{children}</>
 
+  const transport: SignInTransportKind = (deps.isCapacitor ?? detectCapacitor)()
+    ? "mobile"
+    : (deps.profile ?? detectHostProfile()) === "desktop"
+      ? "desktop"
+      : "web"
+
+  const localProfiles: LocalProfileSummary[] = accounts.map((account) => ({
+    id: account.id,
+    displayName: account.displayName,
+    ...(account.avatarDataUrl ? { avatar: account.avatarDataUrl } : {}),
+    unlocksWithoutPrompt: unlocksWithoutPrompt(account),
+  }))
+  const activeLocalProfile = localProfiles.find((profile) => profile.id === localAccountId) ?? null
+  const lastUsedProvider = lastUsedByAccount[localAccountId] ?? readLastUsedProvider(localAccountId)
+
   return (
     <>
       <CloudSignInScreen
@@ -916,11 +1037,63 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
         error={error}
         busy={busy}
         personName={personName}
+        transport={transport}
+        activeProvider={activeProvider}
+        activeAuthUrl={activeAuthUrl}
+        onReopenBrowser={() => {
+          const url = lastAuthUrlRef.current
+          if (!url) return
+          void (depsRef.current.openUrl ?? openNativeUrl)(url)
+        }}
+        lastUsedProvider={lastUsedProvider}
+        hasPendingInvitation={hasPendingInvitation}
+        officialAvailable={Boolean(officialDeployment())}
+        currentServerHost={currentServerHost}
+        onProbeServer={(source) =>
+          (
+            depsRef.current.probeServer ??
+            ((candidate: DeploymentSource) =>
+              discoverDeployment({
+                localAccountId,
+                deploymentSource: () => candidate,
+                officialFallback: false,
+              }))
+          )(source)
+        }
+        onSelectServer={(source) => {
+          explicitServerSwitchRef.current = true
+          saveDeploymentSource(localAccountId, source)
+          forgetOfflineChoice(localAccountId)
+          setRequested(true)
+          setDiscoveryEpoch((epoch) => epoch + 1)
+        }}
+        onUseOfficialServer={() => {
+          explicitServerSwitchRef.current = true
+          forgetDeploymentSource(localAccountId)
+          forgetOfflineChoice(localAccountId)
+          if ((depsRef.current.profile ?? detectHostProfile()) === "desktop") {
+            void (depsRef.current.clearHost ?? clearHostDeployment)().catch((cause: unknown) => {
+              console.warn("[identity] the host kept its cloud deployment record", cause)
+            })
+          }
+          setRequested(true)
+          setDiscoveryEpoch((epoch) => epoch + 1)
+        }}
+        activeLocalProfile={activeLocalProfile}
+        localProfiles={localProfiles}
+        onSelectLocalProfile={(profileId) => {
+          const target = accounts.find((account) => account.id === profileId)
+          if (target && unlocksWithoutPrompt(target) && typeof switchAccount === "function") {
+            void switchAccount(profileId)
+          } else {
+            setProfilesOpen(true)
+          }
+        }}
         onSocial={(provider: SocialProvider) =>
-          void runSignIn({ kind: "social", directSignIn: provider.directSignIn })
+          void runSignIn({ kind: "social", directSignIn: provider.directSignIn }, provider.provider)
         }
         onOfficialProvider={(provider) => void runOfficialSignIn(provider)}
-        onLogto={() => void runSignIn({ kind: "logto" })}
+        onLogto={() => void runSignIn({ kind: "logto" }, "logto")}
         onManual={(config) => void runSignIn({ kind: "manual", config })}
         onSubmitCode={(pasted) => {
           const extracted = extractCallback(pasted)
@@ -989,6 +1162,7 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
           // navigation through an ungated route never unexpectedly replays it.
           invitationWaitRef.current = false
           clearPendingInvitation()
+          setHasPendingInvitation(false)
           setError(null)
           setPhase("pass")
         }}

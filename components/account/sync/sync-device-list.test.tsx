@@ -110,6 +110,9 @@ describe("SyncDeviceList", () => {
     expect(rows[1]).toHaveTextContent("devices.unnamed")
     expect(rows[1]).toHaveTextContent("devices.addedVia.approval(MacBook)")
     expect(within(rows[0]!).queryByTestId("account-sync-device-remove")).toBeNull()
+    expect(screen.getByTestId("account-sync-self-remove-hint")).toHaveTextContent(
+      "devices.selfRemoveHint"
+    )
     expect(screen.getByTestId("account-sync-fingerprint")).toHaveTextContent("0000 0000 0000 0000")
     expect(currentKeyChain).toHaveBeenCalled()
   })

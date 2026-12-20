@@ -17,8 +17,9 @@
 import { Suspense, useEffect, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useTranslations } from "next-intl"
-import { MailIcon } from "lucide-react"
+import { ArrowRightIcon, ExternalLinkIcon, MailCheckIcon, MailWarningIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { inviteAppLink } from "@/lib/identity/invitation-link"
 import { rememberPendingInvitation } from "@/lib/identity/pending-invitation"
@@ -57,6 +58,8 @@ function InviteLanding() {
     })
   }, [params])
 
+  const isInvalid = state === "invalid"
+
   return (
     <main
       // `w-full flex-1` because this renders in the platform shell's content
@@ -65,42 +68,78 @@ function InviteLanding() {
       // left edge: measured 336px of a 1440px window. `min-h-full` rather than
       // `min-h-dvh` for the same reason, the slot is already short of the
       // viewport by the chrome above it, so `dvh` overflowed it by 40px.
-      className="flex min-h-full w-full flex-1 items-center justify-center bg-background px-4 text-foreground"
+      className="flex min-h-full w-full flex-1 items-center justify-center bg-background px-4 py-6 text-foreground"
       data-testid="invite-page"
       data-state={state}
     >
-      <section className="flex w-full max-w-sm flex-col gap-4">
-        <div className="flex items-center gap-3">
-          <div className="flex size-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
-            <MailIcon className="size-5" aria-hidden />
-          </div>
-          <h1 className="text-lg font-semibold">{t("title")}</h1>
+      <section className="flex w-full max-w-[440px] flex-col gap-3.5">
+        <div className="flex items-center justify-center gap-2 select-none" aria-hidden="true">
+          <span className="flex size-7 items-center justify-center rounded-lg bg-primary text-xs font-bold text-primary-foreground shadow-xs">
+            C
+          </span>
+          {/* i18n-exempt: product brand name, identical in every locale */}
+          <span className="text-[15px] font-semibold tracking-tight text-foreground">Cognia</span>
         </div>
-        {state === "invalid" ? (
-          <p role="alert" className="text-sm text-destructive">
-            {t("invalid")}
-          </p>
-        ) : (
-          <p className="text-sm text-muted-foreground">{t("received")}</p>
-        )}
-        <Button
-          type="button"
-          disabled={state === "pending"}
-          onClick={() => router.replace("/")}
-          data-testid="invite-continue"
+
+        <Surface
+          layer="raised"
+          radius="stage"
+          elevation={1}
+          className="flex flex-col gap-4 rounded-2xl border border-border/80 p-5 shadow-sm sm:p-6"
         >
-          {t("continue")}
-        </Button>
-        {appLink ? (
-          <div className="flex flex-col gap-1.5">
-            <Button asChild variant="outline">
-              <a href={appLink} data-testid="invite-open-in-app">
-                {t("openInApp")}
-              </a>
-            </Button>
-            <p className="text-xs text-muted-foreground">{t("openInAppHint")}</p>
+          <div className="flex items-center gap-2.5">
+            <div
+              className={
+                isInvalid
+                  ? "flex size-9 shrink-0 items-center justify-center rounded-lg bg-destructive/10 text-destructive"
+                  : "flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"
+              }
+            >
+              {isInvalid ? (
+                <MailWarningIcon className="size-4" aria-hidden />
+              ) : (
+                <MailCheckIcon className="size-4" aria-hidden />
+              )}
+            </div>
+            <h1 className="text-base font-semibold tracking-tight">{t("title")}</h1>
           </div>
-        ) : null}
+
+          {isInvalid ? (
+            <p
+              role="alert"
+              className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+            >
+              {t("invalid")}
+            </p>
+          ) : (
+            <p className="text-sm leading-relaxed text-muted-foreground">{t("received")}</p>
+          )}
+
+          <div className="flex flex-col gap-2 pt-1">
+            <Button
+              type="button"
+              disabled={state === "pending"}
+              onClick={() => router.replace("/")}
+              data-testid="invite-continue"
+              className="h-10 gap-1.5"
+            >
+              {t("continue")}
+              <ArrowRightIcon className="size-4" aria-hidden />
+            </Button>
+
+            {appLink ? (
+              <div className="flex flex-col gap-1.5 pt-1">
+                <Button asChild variant="outline" className="h-10 gap-1.5">
+                  <a href={appLink} data-testid="invite-open-in-app">
+                    <ExternalLinkIcon className="size-4" aria-hidden />
+                    {t("openInApp")}
+                  </a>
+                </Button>
+                <p className="text-xs text-muted-foreground">{t("openInAppHint")}</p>
+              </div>
+            ) : null}
+          </div>
+        </Surface>
       </section>
     </main>
   )

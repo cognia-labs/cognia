@@ -15,13 +15,18 @@ import { useTranslations } from "next-intl"
 import { SYNCED_TABLES } from "@/lib/account-sync/data/tables"
 import { accountSyncEnabled } from "@/lib/account-sync/feature-flag"
 
+import { SyncCapabilityDescription } from "./sync-capability-description"
+
 export function AccountSyncSummary() {
   const t = useTranslations("accountSync.summary")
   if (accountSyncEnabled()) {
     return (
-      <p className="text-xs text-muted-foreground" data-testid="account-sync-capability-summary">
-        {t("enabled", { count: SYNCED_TABLES.length })}
-      </p>
+      <div className="flex flex-col gap-2">
+        <p className="text-xs text-muted-foreground" data-testid="account-sync-capability-summary">
+          {t("enabled", { count: SYNCED_TABLES.length })}
+        </p>
+        <SyncCapabilityDescription />
+      </div>
     )
   }
   return (

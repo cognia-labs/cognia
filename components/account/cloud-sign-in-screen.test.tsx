@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => {
@@ -263,6 +264,7 @@ describe("CloudSignInScreen", () => {
     fireEvent.click(screen.getByTestId("cloud-sign-in-redeem-submit"))
     expect(h.onRedeem).toHaveBeenCalledWith(token)
 
+    fireEvent.click(screen.getByTestId("cloud-sign-in-tab-claim"))
     fireEvent.click(screen.getByTestId("cloud-sign-in-claim-submit"))
     expect(h.onClaim).not.toHaveBeenCalled()
     fireEvent.change(screen.getByTestId("cloud-sign-in-credential"), { target: { value: "cred" } })
@@ -515,5 +517,174 @@ describe("CloudSignInScreen", () => {
     expect(main).not.toHaveClass("px-4")
     expect(main).toHaveAttribute("data-bg-target", "global")
     expect(main.querySelector("section")).toHaveClass("px-4", "py-6")
+  })
+
+  it("supports in-place server switching with live probe, TLS fingerprint disclosure, and switching back to official", async () => {
+    const onProbeServer = jest.fn(async () => deployment)
+    const onSelectServer = jest.fn()
+    const onUseOfficialServer = jest.fn()
+    const { rerender } = render(
+      <CloudSignInScreen
+        view={{ kind: "official", deployment: officialDeployment({})! }}
+        error={null}
+        busy={false}
+        officialAvailable
+        onProbeServer={onProbeServer}
+        onSelectServer={onSelectServer}
+        onUseOfficialServer={onUseOfficialServer}
+        {...handlers()}
+      />
+    )
+
+    // Open in-place Server Picker from the persistent Server Context Bar.
+    fireEvent.click(screen.getByTestId("cloud-sign-in-switch-server"))
+    expect(screen.getByTestId("cloud-sign-in-server-picker")).toBeInTheDocument()
+
+    // Invalid URL reports inline error without calling probe.
+    fireEvent.change(screen.getByTestId("cloud-sign-in-server-url"), {
+      target: { value: "ftp://bad" },
+    })
+    fireEvent.click(screen.getByTestId("cloud-sign-in-server-probe"))
+    expect(screen.getByTestId("cloud-sign-in-probe-error")).toHaveTextContent(
+      "deployment.error.invalid"
+    )
+    expect(onProbeServer).not.toHaveBeenCalled()
+
+    // Expand optional TLS fingerprint and probe a valid self-hosted gateway.
+    fireEvent.click(screen.getByTestId("cloud-sign-in-server-tls-toggle"))
+    fireEvent.change(screen.getByTestId("cloud-sign-in-server-url"), {
+      target: { value: "https://host.example" },
+    })
+    fireEvent.change(screen.getByTestId("cloud-sign-in-server-fingerprint"), {
+      target: { value: "a".repeat(64) },
+    })
+    fireEvent.click(screen.getByTestId("cloud-sign-in-server-probe"))
+    await waitFor(() =>
+      expect(onProbeServer).toHaveBeenCalledWith({
+        baseUrl: "https://host.example",
+        fingerprint: "a".repeat(64),
+      })
+    )
+    expect(screen.getByTestId("cloud-sign-in-server-probe-result")).toHaveTextContent(
+      "deployment.result.status.ready"
+    )
+    fireEvent.click(screen.getByTestId("cloud-sign-in-server-connect"))
+    expect(onSelectServer).toHaveBeenCalledWith({
+      baseUrl: "https://host.example",
+      fingerprint: "a".repeat(64),
+    })
+
+    // From a self-hosted sign-in view, switching back to Official Cloud works in-place.
+    rerender(
+      <CloudSignInScreen
+        view={{ kind: "sign-in", deployment, canContinueOffline: true }}
+        error={null}
+        busy={false}
+        officialAvailable
+        onProbeServer={onProbeServer}
+        onSelectServer={onSelectServer}
+        onUseOfficialServer={onUseOfficialServer}
+        {...handlers()}
+      />
+    )
+    fireEvent.click(screen.getByTestId("cloud-sign-in-switch-server"))
+    fireEvent.click(screen.getByTestId("cloud-sign-in-use-official"))
+    expect(onUseOfficialServer).toHaveBeenCalledTimes(1)
+  })
+
+  it("renders contextual handoff actions and a progressive collapsible paste drawer with live validation", () => {
+    const onReopenBrowser = jest.fn()
+    const h = handlers()
+    render(
+      <CloudSignInScreen
+        view={{ kind: "awaiting-code" }}
+        error={null}
+        busy={false}
+        transport="desktop"
+        activeProvider="github"
+        activeAuthUrl="https://id.cognia.cn/authorize?state=st"
+        onReopenBrowser={onReopenBrowser}
+        {...h}
+      />
+    )
+
+    expect(screen.getByTestId("cloud-sign-in-handoff")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("cloud-sign-in-reopen"))
+    expect(onReopenBrowser).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId("cloud-sign-in-copy-link")).toBeInTheDocument()
+
+    // Progressive paste drawer starts collapsed and opens on toggle.
+    const form = screen.getByTestId("cloud-sign-in-code")
+    expect(form).toHaveAttribute("hidden")
+    fireEvent.click(screen.getByTestId("cloud-sign-in-paste-toggle"))
+    expect(form).not.toHaveAttribute("hidden")
+
+    // Live URL / code / invalid feedback powered by extractCallback.
+    fireEvent.change(screen.getByTestId("cloud-sign-in-code-input"), {
+      target: { value: "not a valid callback with spaces" },
+    })
+    expect(screen.getByTestId("cloud-sign-in-code-status")).toHaveTextContent(
+      "handoff.pasteInvalid"
+    )
+
+    fireEvent.change(screen.getByTestId("cloud-sign-in-code-input"), {
+      target: { value: "barecode123" },
+    })
+    expect(screen.getByTestId("cloud-sign-in-code-status")).toHaveTextContent(
+      "handoff.pasteDetectedCode"
+    )
+
+    fireEvent.change(screen.getByTestId("cloud-sign-in-code-input"), {
+      target: { value: "cn.cognia.app:/auth/callback?code=abc&state=st" },
+    })
+    expect(screen.getByTestId("cloud-sign-in-code-status")).toHaveTextContent(
+      "handoff.pasteDetectedUrl"
+    )
+  })
+
+  it("shows subtle last-used tag, pending invitation banner, and footer local profile switcher popover", async () => {
+    const user = userEvent.setup()
+    const onSelectLocalProfile = jest.fn()
+    const onManageProfiles = jest.fn()
+    render(
+      <CloudSignInScreen
+        view={{ kind: "official", deployment: officialDeployment({})! }}
+        error={null}
+        busy={false}
+        lastUsedProvider="feishu"
+        hasPendingInvitation
+        activeLocalProfile={{ id: "acct_a", displayName: "Work Profile" }}
+        localProfiles={[
+          { id: "acct_a", displayName: "Work Profile", unlocksWithoutPrompt: true },
+          { id: "acct_b", displayName: "Personal", unlocksWithoutPrompt: false },
+        ]}
+        onSelectLocalProfile={onSelectLocalProfile}
+        onManageProfiles={onManageProfiles}
+        {...handlers()}
+      />
+    )
+
+    // Subtle "Last used" tag lives on the matching provider button.
+    expect(screen.getByTestId("cloud-sign-in-official-feishu")).toContainElement(
+      screen.getByTestId("cloud-sign-in-last-used")
+    )
+    // Persistent G15 pending invitation banner.
+    expect(screen.getByTestId("cloud-sign-in-pending-invitation")).toHaveTextContent(
+      "pendingInvitationBanner"
+    )
+    // Local profile switcher sits in the quiet footer, not above the heading.
+    const footer = screen.getByTestId("cloud-sign-in-footer")
+    const trigger = screen.getByTestId("cloud-sign-in-profile-switcher")
+    expect(footer).toContainElement(trigger)
+    expect(trigger).toHaveTextContent("Work Profile")
+
+    await user.click(trigger)
+    expect(screen.getByTestId("cloud-sign-in-profile-popover")).toBeInTheDocument()
+    await user.click(screen.getByTestId("cloud-sign-in-profile-option-acct_b"))
+    expect(onSelectLocalProfile).toHaveBeenCalledWith("acct_b")
+
+    await user.click(trigger)
+    await user.click(screen.getByTestId("cloud-sign-in-manage-profiles"))
+    expect(onManageProfiles).toHaveBeenCalledTimes(1)
   })
 })

@@ -152,10 +152,13 @@ describe("AccountDangerTab", () => {
     expect(deleteAccountMock).not.toHaveBeenCalled()
   })
 
-  it("disables deletion of the last account", () => {
+  it("disables deletion of the last account and explains local-only scope (G12)", () => {
     render(<AccountDangerTab account={alpha} accounts={[alpha]} activeAccountId="acct_alpha" />)
     expect(screen.getByTestId("account-danger-delete")).toBeDisabled()
     expect(screen.getByText("deleteBlockedLast")).toBeInTheDocument()
+    expect(screen.getByTestId("account-danger-cloud-scope")).toHaveTextContent(
+      "deleteCloudScopeNote"
+    )
   })
 
   it("surfaces a commit failure via a toast", async () => {

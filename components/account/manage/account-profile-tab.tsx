@@ -96,6 +96,9 @@ export function AccountProfileTab({ account }: AccountProfileTabProps) {
             {t("save")}
           </Button>
         </div>
+        <p className="text-xs text-muted-foreground" data-testid="account-profile-name-scope-hint">
+          {t("editDisplayNameHint")}
+        </p>
       </div>
 
       {error && (

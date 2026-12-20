@@ -136,6 +136,12 @@ export function AccountDangerTab({ account, accounts, activeAccountId }: Account
         <p className="mt-1 text-xs text-muted-foreground">
           {isLast ? t("deleteBlockedLast") : t("deleteHelp")}
         </p>
+        <p
+          className="mt-1.5 text-xs text-muted-foreground"
+          data-testid="account-danger-cloud-scope"
+        >
+          {t("deleteCloudScopeNote")}
+        </p>
 
         {phase === "scheduled" ? (
           <div className="mt-3 flex items-center justify-between gap-2">

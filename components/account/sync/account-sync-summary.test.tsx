@@ -21,12 +21,13 @@ describe("AccountSyncSummary", () => {
     expect(screen.queryByTestId("account-sync-capability-summary")).toBeNull()
   })
 
-  it("counts what can sync from the table policies when the build has account sync", () => {
+  it("counts what can sync and renders the expandable policy-driven capability list when account sync is enabled", () => {
     jest.mocked(accountSyncEnabled).mockReturnValue(true)
     render(<AccountSyncSummary />)
     expect(screen.getByTestId("account-sync-capability-summary")).toHaveTextContent(
       `enabled(${Object.keys(TABLE_POLICIES).length})`
     )
+    expect(screen.getByTestId("account-sync-capability")).toBeInTheDocument()
     expect(screen.queryByTestId("account-sync-not-in-build")).toBeNull()
   })
 })

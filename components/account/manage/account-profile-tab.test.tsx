@@ -105,8 +105,11 @@ describe("AccountProfileTab", () => {
     expect(await screen.findByText("rename failed")).toBeInTheDocument()
   })
 
-  it("renders created/updated metadata", () => {
+  it("renders created/updated metadata and local-vs-cloud name scope hint (G9)", () => {
     render(<AccountProfileTab account={account} />)
     expect(screen.getByTestId("account-metadata")).toBeInTheDocument()
+    expect(screen.getByTestId("account-profile-name-scope-hint")).toHaveTextContent(
+      "editDisplayNameHint"
+    )
   })
 })

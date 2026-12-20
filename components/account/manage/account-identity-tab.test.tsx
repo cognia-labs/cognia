@@ -183,9 +183,14 @@ function deps(overrides: Partial<AccountIdentityTabDeps> = {}): AccountIdentityT
     adopt: jest.fn(async () => ({}) as never),
     signOut: jest.fn(async () => outcome({ remoteRevocation: "failed" }, "https://logto/end")),
     reload: jest.fn(),
+    requestSignIn: jest.fn(),
     hostLink: { host: { isDesktop: () => false } },
     ...overrides,
   }
+}
+
+async function confirmSignOut() {
+  fireEvent.click(await screen.findByTestId("account-identity-sign-out-dialog-confirm"))
 }
 
 describe("AccountIdentityTab", () => {
@@ -193,6 +198,7 @@ describe("AccountIdentityTab", () => {
     ;(signOutFromLogto as jest.Mock).mockRejectedValueOnce(new Error("delete denied"))
     render(<AccountIdentityTab account={account} deps={deps({ signOut: undefined })} />)
     fireEvent.click(await screen.findByRole("button", { name: "signOut" }))
+    await confirmSignOut()
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("failed(delete denied)"))
     expect(toast.success).not.toHaveBeenCalled()
     expect(completeSignOut).not.toHaveBeenCalled()
@@ -201,6 +207,7 @@ describe("AccountIdentityTab", () => {
   it("runs default identity cleanup inside the successful credential-clear commit", async () => {
     render(<AccountIdentityTab account={account} deps={deps({ signOut: undefined })} />)
     fireEvent.click(await screen.findByRole("button", { name: "signOut" }))
+    await confirmSignOut()
     await waitFor(() =>
       expect(signOutFromLogto).toHaveBeenCalledWith({
         localAccountId: "acct_a",
@@ -231,10 +238,25 @@ describe("AccountIdentityTab", () => {
     expect(d.listMemberships).toHaveBeenCalledWith("https://collab", "at")
   })
 
+  it("previews sign-out impact and does nothing when cancelled", async () => {
+    const d = deps()
+    render(<AccountIdentityTab account={account} deps={d} />)
+    fireEvent.click(await screen.findByTestId("account-identity-sign-out"))
+    expect(await screen.findByTestId("account-identity-sign-out-keeps")).toHaveTextContent(
+      "signOutConfirm.keeps"
+    )
+    fireEvent.click(screen.getByTestId("account-identity-sign-out-dialog-cancel"))
+    await waitFor(() =>
+      expect(screen.queryByTestId("account-identity-sign-out-dialog")).not.toBeInTheDocument()
+    )
+    expect(d.signOut).not.toHaveBeenCalled()
+  })
+
   it("signs out, names the unconfirmed revocation, ends the issuer session and re-reads", async () => {
     const d = deps()
     render(<AccountIdentityTab account={account} deps={d} />)
     fireEvent.click(await screen.findByTestId("account-identity-sign-out"))
+    await confirmSignOut()
     await waitFor(() => expect(d.signOut).toHaveBeenCalledWith("acct_a"))
     await waitFor(() =>
       expect(toast.warning).toHaveBeenCalledWith("partial(step.remoteRevocation)", {})
@@ -247,6 +269,7 @@ describe("AccountIdentityTab", () => {
     const d = deps({ signOut: jest.fn(async () => outcome({ binding: "pending" })) })
     render(<AccountIdentityTab account={account} deps={d} />)
     fireEvent.click(await screen.findByTestId("account-identity-sign-out"))
+    await confirmSignOut()
     await waitFor(() =>
       expect(toast.warning).toHaveBeenCalledWith("partial(step.binding)", {
         description: "retriedLater",
@@ -262,6 +285,7 @@ describe("AccountIdentityTab", () => {
     })
     render(<AccountIdentityTab account={account} deps={d} />)
     fireEvent.click(await screen.findByTestId("account-identity-sign-out"))
+    await confirmSignOut()
     await waitFor(() => expect(d.readState).toHaveBeenCalledTimes(2))
     expect(toast.success).not.toHaveBeenCalled()
     expect(toast.warning).not.toHaveBeenCalled()
@@ -316,6 +340,7 @@ describe("AccountIdentityTab", () => {
     const signOutBtn = await screen.findByTestId("account-identity-sign-out")
     expect(screen.queryByTestId("account-identity-sign-in")).not.toBeInTheDocument()
     fireEvent.click(signOutBtn)
+    await confirmSignOut()
     await waitFor(() => expect(d.signOut).toHaveBeenCalledWith("acct_a"))
     await waitFor(() => expect(toast.info).toHaveBeenCalledWith("revocationUnsupported"))
     expect(toast.warning).toHaveBeenCalledWith("partial(step.browserSession)", {})
@@ -335,13 +360,14 @@ describe("AccountIdentityTab", () => {
     }
   })
 
-  it("offers sign-in when signed out on a deployment, forgetting the tab's offline choice", async () => {
+  it("offers sign-in when signed out on a deployment, forgetting the tab's offline choice without reloading", async () => {
     sessionStorage.setItem(`${CLOUD_OFFLINE_KEY_PREFIX}.acct_a`, "1")
     const d = deps({ readState: jest.fn(async () => ({ status: "signed-out" as const })) })
     render(<AccountIdentityTab account={account} deps={d} />)
     expect(await screen.findByTestId("account-identity-signed-out")).toHaveTextContent("signedOut")
     fireEvent.click(screen.getByTestId("account-identity-sign-in"))
-    expect(d.reload).toHaveBeenCalled()
+    expect(d.requestSignIn).toHaveBeenCalledWith("acct_a")
+    expect(d.reload).not.toHaveBeenCalled()
     expect(sessionStorage.getItem(`${CLOUD_OFFLINE_KEY_PREFIX}.acct_a`)).toBeNull()
   })
 

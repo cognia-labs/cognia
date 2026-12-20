@@ -18,11 +18,12 @@
  * deployment card below names a self-hosted gateway that would replace it.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react"
 import { useTranslations } from "next-intl"
 import { CloudIcon, LogInIcon, LogOutIcon } from "lucide-react"
 import { toast } from "sonner"
 
+import { useConfirmDialog } from "@/components/shared/confirm-dialog"
 import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -105,6 +106,7 @@ export function AccountIdentityTab({ account, deps = {} }: AccountIdentityTabPro
     ...(deps.signOut ? { signOut: deps.signOut } : {}),
     ...(deps.openUrl ? { openUrl: deps.openUrl } : {}),
   })
+  const { confirm, dialog: confirmDialog } = useConfirmDialog()
   const [hostLink, setHostLink] = useState<{ userId: string; state: HostLinkState } | null>(null)
   const [hostLinkBusy, setHostLinkBusy] = useState(false)
   const activeUserId = state?.status === "active" && isServedProfile ? state.identity.userId : null
@@ -200,11 +202,26 @@ export function AccountIdentityTab({ account, deps = {} }: AccountIdentityTabPro
     }
   }
 
-  const signOut = async () => {
+  const signOut = async (event: MouseEvent<HTMLButtonElement>) => {
     if (!isServedProfile) {
       toast.error(t("signInOtherProfile"))
       return
     }
+    const trigger = event.currentTarget
+    const confirmed = await confirm({
+      title: t("signOutConfirm.title"),
+      description: t("signOutConfirm.changes"),
+      details: (
+        <p className="text-muted-foreground" data-testid="account-identity-sign-out-keeps">
+          {t("signOutConfirm.keeps")}
+        </p>
+      ),
+      confirmLabel: t("signOutConfirm.confirm"),
+      destructive: true,
+      restoreFocus: () => trigger,
+      testid: "account-identity-sign-out-dialog",
+    })
+    if (!confirmed) return
     setBusy(true)
     try {
       // The outcome (complete, partial, failed, superseded) is announced by the
@@ -221,13 +238,8 @@ export function AccountIdentityTab({ account, deps = {} }: AccountIdentityTabPro
       toast.error(t("signInOtherProfile"))
       return
     }
-    if (discovery?.status === "official") {
-      ;(depsRef.current.requestSignIn ?? requestCloudSignIn)(account.id)
-      return
-    }
-    // The gate decides at boot. Forget the tab's offline choice and let it.
     forgetOfflineChoice(account.id)
-    ;(depsRef.current.reload ?? (() => window.location.reload()))()
+    ;(depsRef.current.requestSignIn ?? requestCloudSignIn)(account.id)
   }
 
   if (loadError) {
@@ -472,7 +484,7 @@ export function AccountIdentityTab({ account, deps = {} }: AccountIdentityTabPro
             size="sm"
             disabled={busy || !isServedProfile}
             title={!isServedProfile ? t("signInOtherProfile") : undefined}
-            onClick={() => void signOut()}
+            onClick={(event) => void signOut(event)}
             data-testid="account-identity-sign-out"
           >
             <LogOutIcon data-icon="inline-start" />
@@ -540,6 +552,7 @@ export function AccountIdentityTab({ account, deps = {} }: AccountIdentityTabPro
           />
         </section>
       ) : null}
+      {confirmDialog}
     </div>
   )
 }
