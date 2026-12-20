@@ -14,9 +14,7 @@ test("the installable manifest validates and separates Volcengine Ark and BytePl
   expect(manifest.capabilities).toEqual(["subscription-provider"])
   expect(manifest.permissions).toEqual([])
   expect(manifest.subscriptionProviders).toHaveLength(2)
-  expect(
-    manifest.subscriptionProviders?.map((entry) => ({ id: entry.id, icon: entry.icon }))
-  ).toEqual([
+  expect(manifest.subscriptionProviders?.map((entry) => ({ id: entry.id, icon: entry.icon }))).toEqual([
     { id: "volcengine-ark-family", icon: "assets/icon.png" },
     { id: "byteplus-modelark-family", icon: "assets/byteplus.svg" },
   ])

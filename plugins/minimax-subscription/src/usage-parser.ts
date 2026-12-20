@@ -105,9 +105,7 @@ export function parseUsage(
   const notices: string[] = []
   if (boostPermille !== undefined && boostPermille > 0) {
     const boostPct = Math.round(boostPermille / 10)
-    notices.push(
-      input.locale.startsWith("zh") ? `周额度加成 +${boostPct}%` : `Weekly boost +${boostPct}%`
-    )
+    notices.push(input.locale.startsWith("zh") ? `周额度加成 +${boostPct}%` : `Weekly boost +${boostPct}%`)
   }
   const statusTag = typeof row.status === "string" ? row.status.trim() : ""
   if (statusTag && statusTag.toLowerCase() !== "active" && statusTag.toLowerCase() !== "normal") {

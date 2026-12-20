@@ -98,6 +98,23 @@ docs/content
 plugins/pi-latex-workbench/vendor
 plugins/pi-latex-workbench/VENDOR.md
 plugins/pi-latex-workbench/vendor-lock.json
+# plugins/ and these scripts are a byte-exact mirror of the pinned
+# cognia-labs/cognia-plugins release (its host-sync-paths.txt), checked by
+# `pnpm cognia-plugins:check` against the pinned source tree hash. Upstream is
+# not formatted with this config, so a reformat here breaks that check.
+plugins/
+scripts/plugin/build-frontend-plugins.mjs
+scripts/plugin/build-frontend-plugins.test.mjs
+scripts/plugin/plugin-styles.mjs
+scripts/plugin/plugin-styles.test.mjs
+scripts/plugin/plugin-styles.browser.test.mjs
+scripts/plugin/bootstrap-authoring-kit.mjs
+scripts/plugin/bootstrap-authoring-kit.test.mjs
+scripts/plugin/artifacts/produce.mjs
+scripts/plugin/artifacts/builtin-chunks.mjs
+scripts/plugin/artifacts/builtin-chunks.test.mjs
+scripts/plugin/artifacts/desktop-plugins.mjs
+scripts/plugin/artifacts/desktop-plugins.test.mjs
 
 # The pinned external Browser Companion checkout and verification output.
 .cache/

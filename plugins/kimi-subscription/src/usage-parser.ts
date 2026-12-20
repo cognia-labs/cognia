@@ -59,13 +59,14 @@ function classifyLimitWindow(windowObj: unknown): { id: string; labelKey: string
   const duration = toNum(w.duration)
   const unit = String(w.timeUnit ?? w.unit ?? "").toUpperCase()
   if (duration === undefined) return null
-  const minutes = unit.includes("DAY")
-    ? duration * 24 * 60
-    : unit.includes("HOUR")
-      ? duration * 60
-      : unit.includes("SECOND")
-        ? duration / 60
-        : duration
+  const minutes =
+    unit.includes("DAY")
+      ? duration * 24 * 60
+      : unit.includes("HOUR")
+        ? duration * 60
+        : unit.includes("SECOND")
+          ? duration / 60
+          : duration
   if (minutes >= 240 && minutes <= 360) {
     return { id: "session", labelKey: "subscription.limits.meter.session" }
   }
@@ -109,7 +110,9 @@ export function parseUsage(
       if (!entry || typeof entry !== "object") continue
       const row = entry as Record<string, unknown>
       const detail =
-        row.detail && typeof row.detail === "object" ? (row.detail as Record<string, unknown>) : row
+        row.detail && typeof row.detail === "object"
+          ? (row.detail as Record<string, unknown>)
+          : row
       const slot = classifyLimitWindow(row.window)
       if (!slot) continue
       push(buildCountMeter(slot.id, slot.labelKey, detail))
