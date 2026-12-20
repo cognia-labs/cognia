@@ -70,6 +70,12 @@ describe("account storage lifecycle registry", () => {
       purge: (id) => purged.push(id),
     })
 
+    // Also verify exact-key entries without a trailing colon (the real keys
+    // written by artifact-store, agent-team-store, and project-editor-session-store).
+    window.localStorage.setItem("cognia-artifacts:acct_drop", '{"state":{}}')
+    window.localStorage.setItem("cognia-agent-teams:acct_drop", '{"state":{}}')
+    window.localStorage.setItem("cognia-project-editor-sessions:acct_drop", '{"state":{}}')
+    window.localStorage.setItem("cognia-artifacts:acct_keep", '{"state":{"keep":true}}')
     window.localStorage.setItem("cognia-account-acct_drop:plugins", "1")
     window.localStorage.setItem("cognia-artifacts:acct_drop:item", "2")
     window.localStorage.setItem("cognia-agent-teams:acct_drop:state", "3")
@@ -81,6 +87,12 @@ describe("account storage lifecycle registry", () => {
     purgeAccountStorageLifecycles("acct_drop")
 
     expect(purged).toEqual(["acct_drop"])
+    expect(window.localStorage.getItem("cognia-artifacts:acct_drop")).toBeNull()
+    expect(window.localStorage.getItem("cognia-agent-teams:acct_drop")).toBeNull()
+    expect(window.localStorage.getItem("cognia-project-editor-sessions:acct_drop")).toBeNull()
+    expect(window.localStorage.getItem("cognia-artifacts:acct_keep")).toBe(
+      '{"state":{"keep":true}}'
+    )
     expect(window.localStorage.getItem("cognia-account-acct_drop:plugins")).toBeNull()
     expect(window.localStorage.getItem("cognia-artifacts:acct_drop:item")).toBeNull()
     expect(window.localStorage.getItem("cognia-agent-teams:acct_drop:state")).toBeNull()

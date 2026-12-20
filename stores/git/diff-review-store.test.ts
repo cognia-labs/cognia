@@ -3,6 +3,7 @@
  */
 import { act } from "@testing-library/react"
 
+import { invalidatePendingPersistWrites } from "@/stores/persist-storage"
 import {
   DIFF_REVIEW_FILE_CAP,
   migrateDiffReviewState,
@@ -10,7 +11,10 @@ import {
 } from "./diff-review-store"
 
 function reset() {
+  invalidatePendingPersistWrites("cognia-git-review")
+  localStorage.removeItem("cognia-git-review")
   useDiffReviewStore.setState({ decisions: {}, order: [] })
+  invalidatePendingPersistWrites("cognia-git-review")
 }
 
 describe("useDiffReviewStore", () => {

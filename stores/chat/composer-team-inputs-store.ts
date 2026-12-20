@@ -89,7 +89,7 @@ export function composerTeamInputsOf(
 export function useComposerTeamInputs(
   sessionId: string | null | undefined
 ): readonly TeamFileRunInput[] {
-  const active = useChatStore((state) => state.activeSessionId)
+  const active = useChatStore((state) => (sessionId == null ? state.activeSessionId : null))
   const key = keyOf(sessionId, active)
   return useComposerTeamInputsStore((state) => state.inputs[key] ?? NONE)
 }

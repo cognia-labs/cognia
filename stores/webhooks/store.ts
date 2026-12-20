@@ -94,7 +94,7 @@ export const useWebhookStore = create<WebhookStore>()(
     }),
     {
       name: "cognia-remote-control",
-      storage: persistLocalStorage(),
+      storage: persistLocalStorage({ skipShallowEqual: true }),
       version: 1,
       partialize: (state) => ({ config: state.config }),
     }

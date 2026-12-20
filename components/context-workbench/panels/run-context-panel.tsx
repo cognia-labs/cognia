@@ -3,6 +3,7 @@
 import { memo, useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import { useLiveQuery } from "dexie-react-hooks"
+import { useShallow } from "zustand/react/shallow"
 import { ActivityIcon, ExternalLinkIcon, ListChecksIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
@@ -113,10 +114,10 @@ export function RunContextPanel({ sessionId }: RunContextPanelProps) {
     [sessionId],
     []
   )
-  const artifactMap = useArtifactStore((state) => state.artifacts)
-  const artifacts = useMemo(
-    () => Object.values(artifactMap).filter((artifact) => artifact.sessionId === sessionId),
-    [artifactMap, sessionId]
+  const artifacts = useArtifactStore(
+    useShallow((state) =>
+      Object.values(state.artifacts).filter((artifact) => artifact.sessionId === sessionId)
+    )
   )
   const [summary, setSummary] = useState("")
   const [kind, setKind] = useState<WorkingSetEntryKind>("fact")

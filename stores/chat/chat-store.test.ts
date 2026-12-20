@@ -2545,4 +2545,32 @@ describe("composer draft reads", () => {
       selectComposerPendingCommandOverrides(useChatStore.getState(), "ses_never_opened")
     ).toBeNull()
   })
+
+  it("removeEphemeralSkillIds cleans both top-level and materialized session slices", () => {
+    act(() => {
+      useChatStore.getState().setActiveSession("ses_a")
+      useChatStore.getState().setEphemeralSkillIds(["skill-1", "skill-2"], "ses_a")
+      useChatStore.getState().setActiveSession("ses_b")
+      useChatStore.getState().setEphemeralSkillIds(["skill-1", "skill-3"], "ses_b")
+      useChatStore.getState().removeEphemeralSkillIds(["skill-1"])
+    })
+    expect(useChatStore.getState().ephemeralSkillIds).toEqual(["skill-3"])
+    expect(useChatStore.getState().sessions.ses_a.ephemeralSkillIds).toEqual(["skill-2"])
+    expect(useChatStore.getState().sessions.ses_b.ephemeralSkillIds).toEqual(["skill-3"])
+  })
+
+  it("prunes least-recently-visited idle non-mounted session slices past the cap", () => {
+    act(() => {
+      for (let i = 0; i < 45; i += 1) {
+        const id = `idle_ses_${i}`
+        useChatStore.getState().setActiveSession(id)
+        useChatStore.getState().setSessionMessagesLoading(id, false)
+      }
+    })
+    const openIds = useChatStore.getState().openSessionIds
+    // Active session + up to 40 idle slices = 41 max.
+    expect(openIds.length).toBeLessThanOrEqual(41)
+    expect(openIds).toContain("idle_ses_44")
+    expect(openIds).not.toContain("idle_ses_0")
+  })
 })

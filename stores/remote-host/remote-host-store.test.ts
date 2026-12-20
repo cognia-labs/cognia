@@ -1297,4 +1297,28 @@ describe("host version tracking (ADR-0224 A10)", () => {
     recordHostContract("device-1", { contractVersion: COMPANION_CONTRACT_VERSION - 1 })
     expect(host("h1").connectionState).toBe("revoked")
   })
+
+  it("preserves tunnelBinding in addHost and skips redundant localStorage writes on liveness probes", () => {
+    const tunnelBinding = {
+      provider: "github" as const,
+      accountRef: "gh-1",
+      clusterId: "usw2",
+      tunnelId: "tun-123",
+      ingressPort: 27890,
+    }
+    const added = useRemoteHostStore.getState().addHost({
+      label: "Tunnel Host",
+      config: makeConfig({ baseUrl: "https://tun.example.com" }),
+      tunnelBinding,
+    })
+    expect(added.tunnelBinding).toEqual(tunnelBinding)
+
+    const setItemSpy = jest.spyOn(Storage.prototype, "setItem")
+    try {
+      recordHostProbe(added.id, { kind: "failed", error: "timeout" })
+      expect(setItemSpy).not.toHaveBeenCalled()
+    } finally {
+      setItemSpy.mockRestore()
+    }
+  })
 })

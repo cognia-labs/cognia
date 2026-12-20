@@ -280,4 +280,13 @@ describe("agent-team dexie bridge", () => {
 
     expect((await loadAgentTeamDefinitions()).teams).toHaveLength(1)
   })
+
+  it("discards an in-flight hydrate after stop() so disposed bridges cannot resurrect state", async () => {
+    await writeAgentTeamDefinitions({ teams: [team("stale")], teammates: [], tasks: [] })
+    const cancel = startAgentTeamDexieBridge()
+    // Dispose immediately before hydrate resolves.
+    cancel()
+    await settle()
+    expect(useAgentTeamStore.getState().teams.stale).toBeUndefined()
+  })
 })

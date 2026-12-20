@@ -15,12 +15,58 @@
  * same one the workbench's `?? "none"` scope key already uses.
  */
 
+import { useMemo } from "react"
+import { useShallow } from "zustand/react/shallow"
 import {
   selectActiveArtifactId,
   selectOpenArtifactIds,
   useArtifactStore,
 } from "@/stores/artifact/artifact-store"
 import { useChatStore } from "@/stores/chat"
+import type { ArtifactType } from "@cognia/plugin-contract/types/artifact/artifact"
+
+export interface ArtifactTabSummary {
+  id: string
+  title: string
+  type: ArtifactType
+  messageId: string
+}
+
+/**
+ * Header metadata for a bounded list of open artifact tab ids, excluding
+ * `content` so streaming or editing an artifact body never re-renders tab strips.
+ */
+export function useArtifactTabSummaries(
+  ids: readonly string[]
+): Record<string, ArtifactTabSummary> {
+  const encoded = useArtifactStore(
+    useShallow((state) => {
+      const next: Record<string, string> = {}
+      for (const id of ids) {
+        const artifact = state.artifacts[id]
+        if (artifact) {
+          next[id] = `${artifact.type}\0${artifact.messageId}\0${artifact.title}`
+        }
+      }
+      return next
+    })
+  )
+  return useMemo(() => {
+    const out: Record<string, ArtifactTabSummary> = {}
+    for (const id of Object.keys(encoded)) {
+      const raw = encoded[id]
+      const sep1 = raw.indexOf("\0")
+      const sep2 = raw.indexOf("\0", sep1 + 1)
+      out[id] = {
+        id,
+        type: raw.slice(0, sep1) as ArtifactType,
+        messageId: raw.slice(sep1 + 1, sep2),
+        title: raw.slice(sep2 + 1),
+      }
+    }
+    return out
+  }, [encoded])
+}
 
 /** The session whose artifact tabs the dock is showing. */
 export function useArtifactSessionId(): string | null {

@@ -73,7 +73,7 @@ export const useConversationManagerStore = create<ConversationManagerState>()(
     {
       name: "conversation-manager-prefs",
       version: 1,
-      storage: persistLocalStorage(),
+      storage: persistLocalStorage({ skipShallowEqual: true }),
       partialize: (s) => ({
         sortBy: s.sortBy,
         filters: s.filters,

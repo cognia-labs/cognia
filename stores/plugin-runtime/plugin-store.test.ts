@@ -339,4 +339,12 @@ describe("independent plugin identity", () => {
     expect(usePluginStore.getState().plugins[manifest.id].status).toBe("installed")
     expect(usePluginStore.getState().removedPlugins[manifest.id]).toBeUndefined()
   })
+
+  it("ignores status/config/hooks updates for unknown plugin ids without creating ghost entries", () => {
+    const store = usePluginStore.getState()
+    store.setPluginStatus("non-existent-plugin", "enabled")
+    store.setPluginConfig("non-existent-plugin", { foo: 1 })
+    store.registerPluginHooks("non-existent-plugin", {})
+    expect(usePluginStore.getState().plugins["non-existent-plugin"]).toBeUndefined()
+  })
 })

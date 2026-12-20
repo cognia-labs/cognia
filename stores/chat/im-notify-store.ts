@@ -102,7 +102,16 @@ export const useImNotifyStore = create<ImNotifyState>()(
           return { armed }
         }),
     }),
-    { name: "im-notify", storage: persistLocalStorage() }
+    {
+      name: "im-notify",
+      storage: persistLocalStorage({ skipShallowEqual: true }),
+      partialize: (s) => ({
+        enabled: s.enabled,
+        conversationKey: s.conversationKey,
+        events: s.events,
+        armed: s.armed,
+      }),
+    }
   )
 )
 
@@ -215,9 +224,25 @@ export function installImNotifyWatcher(
   const sessionTitle = deps?.sessionTitle ?? defaultSessionTitle
 
   return useChatStore.subscribe((state, prev) => {
-    for (const [sessionId, armed] of Object.entries(useImNotifyStore.getState().armed)) {
+    if (
+      state.sessions === prev.sessions &&
+      state.status === prev.status &&
+      state.activeSessionId === prev.activeSessionId
+    ) {
+      return
+    }
+    const armedMap = useImNotifyStore.getState().armed
+    for (const sessionId in armedMap) {
+      const armed = armedMap[sessionId]
       const slice = state.sessions[sessionId]
       const prevSlice = prev.sessions[sessionId]
+      if (
+        slice === prevSlice &&
+        sessionId !== state.activeSessionId &&
+        sessionId !== prev.activeSessionId
+      ) {
+        continue
+      }
       const next = slice?.status ?? (sessionId === state.activeSessionId ? state.status : null)
       const before = prevSlice?.status ?? (sessionId === prev.activeSessionId ? prev.status : null)
       if (!next || !before || next === before) continue

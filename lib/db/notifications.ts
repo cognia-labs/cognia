@@ -81,6 +81,20 @@ export async function patchUnseenNotifications(
     })
 }
 
+/** Apply a batch of per-id patches in one Dexie transaction (markAllRead / archiveAll). */
+export async function patchNotificationsBatch(
+  patches: ReadonlyMap<string, Partial<NotificationRecord>>
+): Promise<void> {
+  if (patches.size === 0) return
+  await getDb()
+    .notifications.where("id")
+    .anyOf([...patches.keys()])
+    .modify((row) => {
+      const patch = patches.get(row.id)
+      if (patch) Object.assign(row, patch)
+    })
+}
+
 /** Newest-first list, filtered. */
 export async function listNotifications(
   filter: NotificationListFilter = {}

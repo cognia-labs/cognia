@@ -407,4 +407,20 @@ describe("remove / clear / filter", () => {
     useNotificationStore.getState().setSourceFilter("connector")
     expect(useNotificationStore.getState().sourceFilter).toBe("connector")
   })
+
+  it("ingest of an absent done notification is a no-op", () => {
+    useNotificationStore.setState({ items: [rec({ id: "active-1" })] })
+    const before = useNotificationStore.getState().items
+    useNotificationStore.getState().ingest(rec({ id: "unknown-done", readState: "done" }))
+    expect(useNotificationStore.getState().items).toBe(before)
+  })
+
+  it("markAllRead and archiveAll no-op without calling Dexie when there is nothing to update", async () => {
+    useNotificationStore.setState({ items: [] })
+    const beforeState = useNotificationStore.getState()
+    await useNotificationStore.getState().markAllRead()
+    await useNotificationStore.getState().archiveAll()
+    expect(useNotificationStore.getState()).toBe(beforeState)
+    expect(db.patchNotification).not.toHaveBeenCalled()
+  })
 })

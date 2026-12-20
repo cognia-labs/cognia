@@ -77,13 +77,12 @@ export function VersionHistoryPanel({ documentId, trigger }: VersionHistoryPanel
   const showVersionTimestamps = useCanvasSettingsStore(
     (s) => s.settings.version.showVersionTimestamps
   )
-  const canvasDocuments = useArtifactStore((state) => state.canvasDocuments)
+  const canvasDoc = useArtifactStore((state) => state.canvasDocuments[documentId])
   const getCanvasVersions = useArtifactStore((state) => state.getCanvasVersions)
   const saveCanvasVersion = useArtifactStore((state) => state.saveCanvasVersion)
   const restoreCanvasVersion = useArtifactStore((state) => state.restoreCanvasVersion)
   const deleteCanvasVersionAction = useArtifactStore((state) => state.deleteCanvasVersion)
 
-  const canvasDoc = canvasDocuments[documentId]
   const versions = getCanvasVersions(documentId)
 
   useEffect(() => {

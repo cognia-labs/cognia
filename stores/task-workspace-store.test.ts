@@ -215,4 +215,28 @@ describe("task workspace store", () => {
     })
     expect(useTaskWorkspaceStore.getState().ownedRunBySession.session).toBeUndefined()
   })
+
+  it("caps retained completed runs and preserves unchanged map references on completeRun", () => {
+    const store = useTaskWorkspaceStore.getState()
+    for (let i = 0; i < 210; i += 1) {
+      store.activate({
+        taskId: `task-${i}`,
+        runId: `run-${i}`,
+        sessionId: "s-main",
+        workspaceRoot: "/repo",
+        executionRoot: "/repo",
+        state: "running",
+      })
+      store.completeRun(`run-${i}`, "ready", [])
+    }
+    expect(Object.keys(useTaskWorkspaceStore.getState().activeByRun).length).toBeLessThanOrEqual(
+      200
+    )
+
+    // bindTrace no-ops when traceId + traceSpanId are already bound.
+    store.bindTrace("s-main", "t1", "sp1")
+    const before = useTaskWorkspaceStore.getState()
+    store.bindTrace("s-main", "t1", "sp1")
+    expect(useTaskWorkspaceStore.getState()).toBe(before)
+  })
 })

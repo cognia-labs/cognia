@@ -97,25 +97,44 @@ export const useApprovalJournalStore = create<ApprovalJournalState>()(
           return { entries: next.slice(-MAX_ENTRIES) }
         }),
       settle: (requestId) =>
-        set((s) => ({ entries: s.entries.filter((e) => e.requestId !== requestId) })),
+        set((s) => {
+          if (!s.entries.some((e) => e.requestId === requestId)) return s
+          return { entries: s.entries.filter((e) => e.requestId !== requestId) }
+        }),
       interrupt: (requestId, reason) =>
-        set((s) => ({
-          entries: s.entries.map((e) =>
-            e.requestId === requestId && e.status !== "interrupted"
-              ? { ...e, status: "interrupted" as const, interruptReason: reason ?? "interrupted" }
-              : e
-          ),
-        })),
+        set((s) => {
+          const idx = s.entries.findIndex(
+            (e) => e.requestId === requestId && e.status !== "interrupted"
+          )
+          if (idx === -1) return s
+          const entries = s.entries.slice()
+          entries[idx] = {
+            ...entries[idx],
+            status: "interrupted" as const,
+            interruptReason: reason ?? "interrupted",
+          }
+          return { entries }
+        }),
       dismiss: (requestId) =>
-        set((s) => ({ entries: s.entries.filter((e) => e.requestId !== requestId) })),
+        set((s) => {
+          if (!s.entries.some((e) => e.requestId === requestId)) return s
+          return { entries: s.entries.filter((e) => e.requestId !== requestId) }
+        }),
       clearSettled: () =>
-        set((s) => ({ entries: s.entries.filter((e) => e.status !== "settled") })),
+        set((s) => {
+          if (!s.entries.some((e) => e.status === "settled")) return s
+          return { entries: s.entries.filter((e) => e.status !== "settled") }
+        }),
       markNotified: (requestIds, at) =>
-        set((s) => ({ entries: stampNotified(s.entries, requestIds, at) })),
+        set((s) => {
+          const ids = new Set(requestIds)
+          if (!s.entries.some((e) => ids.has(e.requestId) && e.notifiedAt === undefined)) return s
+          return { entries: stampNotified(s.entries, requestIds, at) }
+        }),
     }),
     {
       name: "cognia-approval-journal",
-      storage: persistLocalStorage(),
+      storage: persistLocalStorage({ skipShallowEqual: true }),
       version: 1,
       partialize: (s) => ({ entries: s.entries }),
       // The sidecar waiter died with the previous page — every restored ask is

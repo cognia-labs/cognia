@@ -765,38 +765,62 @@ const DEFAULT_PROVIDER_UI_PREFERENCES: ProviderUIPreferences = {
   sortBy: "name",
 }
 
+function createMemoizedDefaultMerge<T extends object>(defaults: T) {
+  let lastInput: Partial<T> | undefined | null = null
+  let lastOutput: T = { ...defaults }
+  return (input: Partial<T> | undefined): T => {
+    if (input === lastInput) return lastOutput
+    lastInput = input
+    lastOutput = input ? { ...defaults, ...input } : { ...defaults }
+    return lastOutput
+  }
+}
+
+const mergeProviderUiPrefs = createMemoizedDefaultMerge(DEFAULT_PROVIDER_UI_PREFERENCES)
+const mergeBackground = createMemoizedDefaultMerge(DEFAULT_BACKGROUND_SETTINGS)
+const mergeLockScreen = createMemoizedDefaultMerge(DEFAULT_LOCK_SCREEN)
+const mergeMonacoLink = createMemoizedDefaultMerge(DEFAULT_MONACO_LINK)
+const mergeAutoMode = createMemoizedDefaultMerge(DEFAULT_AUTOMODE)
+
+const EMPTY_CUSTOM_THEMES: CustomTheme[] = []
+const EMPTY_PROVIDER_SETTINGS: Record<string, UserProviderSettings> = {}
+const EMPTY_CUSTOM_PROVIDERS: CustomProviderSettings[] = []
+const EMPTY_PROVIDER_USAGE_STATS: Record<string, ProviderModelUsageEntry[]> = {}
+const EMPTY_WALLPAPERS: Wallpaper[] = []
+const EMPTY_IMPORTED_THEMES: ImportedThemeRecord[] = []
+
 /**
  * Project the plugin-facing flat fields out of an `AppSettings` blob.
  * Called from every place that updates `state.settings` so plugin code
- * reading the flat fields always sees the latest values.
+ * reading the flat fields always sees the latest values without allocating
+ * fresh default-merged objects when a sub-slice reference did not move.
  */
 function deriveFlatPluginFields(s: AppSettings | null): FlatPluginFields {
   return {
     theme: s?.theme ?? "system",
     colorTheme: s?.colorTheme ?? "default",
     language: s?.language ?? "en",
-    customThemes: Array.isArray(s?.customThemes) ? s.customThemes : [],
+    customThemes: Array.isArray(s?.customThemes) ? s.customThemes : EMPTY_CUSTOM_THEMES,
     activeCustomThemeId: s?.activeCustomThemeId ?? null,
     activePluginThemeId: s?.activePluginThemeId ?? null,
     accentColor: s?.accentColor ?? null,
     defaultProvider: s?.defaultProvider ?? "",
-    providerSettings: s?.providerSettings ?? {},
-    customProviders: s?.customProviders ?? [],
-    providerUsageStats: s?.providerUsageStats ?? {},
-    providerUIPreferences: {
-      ...DEFAULT_PROVIDER_UI_PREFERENCES,
-      ...(s?.providerUIPreferences ?? {}),
-    },
+    providerSettings: s?.providerSettings ?? EMPTY_PROVIDER_SETTINGS,
+    customProviders: s?.customProviders ?? EMPTY_CUSTOM_PROVIDERS,
+    providerUsageStats: s?.providerUsageStats ?? EMPTY_PROVIDER_USAGE_STATS,
+    providerUIPreferences: mergeProviderUiPrefs(s?.providerUIPreferences),
     providerOnboardingDismissed: s?.providerOnboardingDismissed ?? false,
-    background: { ...DEFAULT_BACKGROUND_SETTINGS, ...(s?.background ?? {}) },
-    lockScreen: { ...DEFAULT_LOCK_SCREEN, ...(s?.lockScreen ?? {}) },
-    wallpapers: Array.isArray(s?.wallpapers) ? s.wallpapers : [],
+    background: mergeBackground(s?.background),
+    lockScreen: mergeLockScreen(s?.lockScreen),
+    wallpapers: Array.isArray(s?.wallpapers) ? s.wallpapers : EMPTY_WALLPAPERS,
     customCss: typeof s?.customCss === "string" ? s.customCss : "",
     customCssEnabled: Boolean(s?.customCssEnabled),
     customCssScope: s?.customCssScope === "global" ? "global" : "app",
-    monacoLink: { ...DEFAULT_MONACO_LINK, ...(s?.monacoLink ?? {}) },
-    autoMode: { ...DEFAULT_AUTOMODE, ...(s?.autoMode ?? {}) },
-    importedVscodeThemes: Array.isArray(s?.importedVscodeThemes) ? s.importedVscodeThemes : [],
+    monacoLink: mergeMonacoLink(s?.monacoLink),
+    autoMode: mergeAutoMode(s?.autoMode),
+    importedVscodeThemes: Array.isArray(s?.importedVscodeThemes)
+      ? s.importedVscodeThemes
+      : EMPTY_IMPORTED_THEMES,
   }
 }
 
@@ -937,6 +961,9 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
           typeof updater === "function"
             ? (updater as (s: SettingsState) => Partial<SettingsState>)(state)
             : updater
+        // Preserve Zustand's `Object.is` bailout when an updater returns the
+        // unchanged state object (which always carries `"settings"`).
+        if (partial === state) return state
         if (partial && Object.prototype.hasOwnProperty.call(partial, "settings")) {
           // Derived first: a flat field the same update names itself (a test or
           // story seeding a specific state) keeps the value it was given.
@@ -958,6 +985,106 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
   // straight to the raw setter, so the nested settings changed while every
   // derived field (palette, accent colour, custom themes) kept the old value.
   api.setState = set as typeof api.setState
+
+  /**
+   * Persist an optimistic patch in the background and monotonically advance
+   * `updatedAt` on `state.settings` (only while on the same database) so
+   * `followStoredSettings` does not read the row back from Dexie and run a
+   * second 11-tree `reconcileFlat`.
+   */
+  const persistOptimistic = (
+    patch: Partial<Omit<AppSettings, "id">>,
+    warnMessage: string
+  ): void => {
+    let originDb: CogniaDB | null = null
+    try {
+      originDb = getDb()
+    } catch {
+      originDb = null
+    }
+    void saveSettings(patch)
+      .then((persisted) => {
+        const committedAt = persisted?.updatedAt
+        if (typeof committedAt !== "number") return
+        if (originDb !== null) {
+          try {
+            if (getDb() !== originDb) return
+          } catch {
+            return
+          }
+        }
+        set((state) => {
+          if (!state.settings) return state
+          const currentAt = state.settings.updatedAt ?? -Infinity
+          if (committedAt <= currentAt) return state
+          return { settings: { ...state.settings, updatedAt: committedAt } }
+        })
+      })
+      .catch((err) => settingsLog.warn(warnMessage, { error: err }))
+  }
+
+  let selfInvokeToolQueue: Promise<void> = Promise.resolve()
+  const setSelfInvokeTool = (
+    key: keyof NonNullable<AppSettings["selfInvokeTools"]>,
+    enabled: boolean
+  ): Promise<void> => {
+    const task = selfInvokeToolQueue
+      .catch(() => undefined)
+      .then(async () => {
+        const current = get().settings?.selfInvokeTools
+        const next = await saveSettings({ selfInvokeTools: { ...current, [key]: enabled } })
+        set({ settings: next })
+      })
+    selfInvokeToolQueue = task.catch(() => undefined)
+    return task
+  }
+
+  const mutateProviderConfig = (
+    providerId: string,
+    buildPatch: (existing: UserProviderSettings | undefined) => Partial<UserProviderSettings>,
+    scope?: CustomProviderMutationScope
+  ) =>
+    enqueueProviderMutation(async () => {
+      scope?.assertActive()
+      const cur = get().settings
+      const previous = cur?.providerSettings?.[providerId]
+      const patch = buildPatch(previous)
+      const existing =
+        previous ??
+        ({
+          providerId,
+          enabled: false,
+          defaultModel: "",
+        } as UserProviderSettings)
+      const map = { ...(cur?.providerSettings ?? {}) }
+      map[providerId] = dropStaleDiscoveredModels(
+        previous,
+        { ...existing, ...patch, providerId },
+        patch
+      )
+      const next = scope
+        ? await saveSettings({ providerSettings: map }, { scope })
+        : await saveSettings({ providerSettings: map })
+      scope?.assertActive()
+      set({ settings: next })
+      if (
+        isTauri() &&
+        providerId === "anthropic" &&
+        next.defaultProvider === providerId &&
+        ("apiKey" in patch || "baseURL" in patch)
+      ) {
+        const cfg = map[providerId]
+        const apiKey = cfg?.apiKey ?? null
+        const baseURL = cfg?.baseURL ?? null
+        try {
+          await setProviderEnv(apiKey, baseURL)
+          scheduleAnthropicSidecarRestart(apiKey, baseURL)
+        } catch (err) {
+          settingsLog.warn("Updating provider environment failed.", { error: err })
+        }
+      }
+    })
+
   return {
     settings: null,
     loaded: false,
@@ -1330,51 +1457,19 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       set({ settings: next })
     },
 
-    setSkillToolEnabled: async (enabled) => {
-      const current = get().settings?.selfInvokeTools
-      const next = await saveSettings({ selfInvokeTools: { ...current, skill: enabled } })
-      set({ settings: next })
-    },
+    setSkillToolEnabled: (enabled) => setSelfInvokeTool("skill", enabled),
 
-    setSlashCommandToolEnabled: async (enabled) => {
-      const current = get().settings?.selfInvokeTools
-      const next = await saveSettings({ selfInvokeTools: { ...current, slashCommand: enabled } })
-      set({ settings: next })
-    },
+    setSlashCommandToolEnabled: (enabled) => setSelfInvokeTool("slashCommand", enabled),
 
-    setTeamCollaborationToolEnabled: async (enabled) => {
-      const current = get().settings?.selfInvokeTools
-      const next = await saveSettings({
-        selfInvokeTools: { ...current, teamCollaboration: enabled },
-      })
-      set({ settings: next })
-    },
+    setTeamCollaborationToolEnabled: (enabled) => setSelfInvokeTool("teamCollaboration", enabled),
 
-    setSpawnTaskToolEnabled: async (enabled) => {
-      const current = get().settings?.selfInvokeTools
-      const next = await saveSettings({ selfInvokeTools: { ...current, spawnTask: enabled } })
-      set({ settings: next })
-    },
+    setSpawnTaskToolEnabled: (enabled) => setSelfInvokeTool("spawnTask", enabled),
 
-    setSessionMessagingToolEnabled: async (enabled) => {
-      const current = get().settings?.selfInvokeTools
-      const next = await saveSettings({
-        selfInvokeTools: { ...current, sessionMessaging: enabled },
-      })
-      set({ settings: next })
-    },
+    setSessionMessagingToolEnabled: (enabled) => setSelfInvokeTool("sessionMessaging", enabled),
 
-    setTemplateToolsEnabled: async (enabled) => {
-      const current = get().settings?.selfInvokeTools
-      const next = await saveSettings({ selfInvokeTools: { ...current, templates: enabled } })
-      set({ settings: next })
-    },
+    setTemplateToolsEnabled: (enabled) => setSelfInvokeTool("templates", enabled),
 
-    setPetToolsEnabled: async (enabled) => {
-      const current = get().settings?.selfInvokeTools
-      const next = await saveSettings({ selfInvokeTools: { ...current, pet: enabled } })
-      set({ settings: next })
-    },
+    setPetToolsEnabled: (enabled) => setSelfInvokeTool("pet", enabled),
 
     setApiKey: async (key) => {
       const previous = get().settings?.apiKey ?? undefined
@@ -1611,9 +1706,10 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       }
       const updatedStats = { ...stats, [providerId]: nextEntry }
       set({ settings: { ...cur, searchUsageStats: updatedStats } })
-      // Background persist; don't block the caller.
-      void saveSettings({ searchUsageStats: updatedStats }).catch((err) =>
-        settingsLog.warn("Persisting search usage increment failed.", { error: err })
+      // Background persist; sync committed updatedAt to skip followStoredSettings re-read.
+      persistOptimistic(
+        { searchUsageStats: updatedStats },
+        "Persisting search usage increment failed."
       )
     },
 
@@ -1685,9 +1781,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       const newTheme: CustomTheme = { ...theme, id }
       const updated = [...list, newTheme]
       set({ settings: { ...(cur ?? DEFAULTS), customThemes: updated } })
-      void saveSettings({ customThemes: updated }).catch((err) =>
-        settingsLog.warn("Persisting new custom theme failed.", { error: err })
-      )
+      persistOptimistic({ customThemes: updated }, "Persisting new custom theme failed.")
       return id
     },
 
@@ -1699,9 +1793,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       const next = [...list]
       next[idx] = { ...next[idx], ...updates, id: next[idx].id }
       set({ settings: { ...(cur ?? DEFAULTS), customThemes: next } })
-      void saveSettings({ customThemes: next }).catch((err) =>
-        settingsLog.warn("Persisting updated custom theme failed.", { error: err })
-      )
+      persistOptimistic({ customThemes: next }, "Persisting updated custom theme failed.")
     },
 
     deleteCustomTheme: (id) => {
@@ -1724,9 +1816,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
           ...patch,
         },
       })
-      void saveSettings(patch).catch((err) =>
-        settingsLog.warn("Persisting custom theme deletion failed.", { error: err })
-      )
+      persistOptimistic(patch, "Persisting custom theme deletion failed.")
     },
 
     setActiveCustomTheme: (id) => {
@@ -1735,9 +1825,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       // plugin theme so the two active pointers never both apply.
       const patch = { activeCustomThemeId: id, activePluginThemeId: null }
       set({ settings: { ...(cur ?? DEFAULTS), ...patch } })
-      void saveSettings(patch).catch((err) =>
-        settingsLog.warn("Persisting active custom theme failed.", { error: err })
-      )
+      persistOptimistic(patch, "Persisting active custom theme failed.")
     },
 
     setActivePluginTheme: (id) => {
@@ -1745,9 +1833,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       // Mutually exclusive with the custom-theme pointer (see above).
       const patch = { activePluginThemeId: id, activeCustomThemeId: null }
       set({ settings: { ...(cur ?? DEFAULTS), ...patch } })
-      void saveSettings(patch).catch((err) =>
-        settingsLog.warn("Persisting active plugin theme failed.", { error: err })
-      )
+      persistOptimistic(patch, "Persisting active plugin theme failed.")
       emitSystemBusEvent(SystemEvents.THEME_CHANGED, { activePluginThemeId: id })
     },
 
@@ -1896,49 +1982,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       }),
 
     setProviderConfig: (providerId, patch, scope) =>
-      enqueueProviderMutation(async () => {
-        scope?.assertActive()
-        const cur = get().settings
-        const existing =
-          cur?.providerSettings?.[providerId] ??
-          ({
-            providerId,
-            enabled: false,
-            defaultModel: "",
-          } as UserProviderSettings)
-        const map = { ...(cur?.providerSettings ?? {}) }
-        map[providerId] = dropStaleDiscoveredModels(
-          cur?.providerSettings?.[providerId],
-          { ...existing, ...patch, providerId },
-          patch
-        )
-        const next = scope
-          ? await saveSettings({ providerSettings: map }, { scope })
-          : await saveSettings({ providerSettings: map })
-        scope?.assertActive()
-        set({ settings: next })
-        // If this is the active default provider AND the patch touched
-        // `apiKey` or `baseURL`, push the change to the sidecar and schedule a
-        // (debounced) restart so the next chat turn actually picks it up —
-        // `ApiKeyState` only holds Anthropic's env, so this only applies when
-        // the edited provider IS Anthropic (see `scheduleAnthropicSidecarRestart`).
-        if (
-          isTauri() &&
-          providerId === "anthropic" &&
-          next.defaultProvider === providerId &&
-          ("apiKey" in patch || "baseURL" in patch)
-        ) {
-          const cfg = map[providerId]
-          const apiKey = cfg?.apiKey ?? null
-          const baseURL = cfg?.baseURL ?? null
-          try {
-            await setProviderEnv(apiKey, baseURL)
-            scheduleAnthropicSidecarRestart(apiKey, baseURL)
-          } catch (err) {
-            settingsLog.warn("Updating provider environment failed.", { error: err })
-          }
-        }
-      }),
+      mutateProviderConfig(providerId, () => patch, scope),
 
     compareAndSwapProviderEndpoint: async (providerId, expectedEndpoint, nextEndpoint) => {
       let swapped = false
@@ -2208,39 +2252,37 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       set({ settings: next })
     },
 
-    setProviderInferenceDefaults: async (providerId, patch) => {
-      const cur = get().settings?.providerSettings?.[providerId]
-      const merged = { ...(cur?.inferenceDefaults ?? {}), ...patch }
-      await get().setProviderConfig(providerId, { inferenceDefaults: merged })
-    },
+    setProviderInferenceDefaults: (providerId, patch) =>
+      mutateProviderConfig(providerId, (cur) => ({
+        inferenceDefaults: { ...(cur?.inferenceDefaults ?? {}), ...patch },
+      })),
 
-    setProviderSpecificParam: async (providerId, key, value) => {
-      const cur = get().settings?.providerSettings?.[providerId]
-      const params = { ...(cur?.providerSpecificParams ?? {}) }
-      if (value === undefined || value === null || value === "") {
-        delete params[key]
-      } else {
-        params[key] = value
-      }
-      await get().setProviderConfig(providerId, { providerSpecificParams: params })
-    },
+    setProviderSpecificParam: (providerId, key, value) =>
+      mutateProviderConfig(providerId, (cur) => {
+        const params = { ...(cur?.providerSpecificParams ?? {}) }
+        if (value === undefined || value === null || value === "") {
+          delete params[key]
+        } else {
+          params[key] = value
+        }
+        return { providerSpecificParams: params }
+      }),
 
-    setProviderConnectionParams: async (providerId, patch) => {
-      const cur = get().settings?.providerSettings?.[providerId]
-      const merged = { ...(cur?.connectionParams ?? {}), ...patch }
-      await get().setProviderConfig(providerId, { connectionParams: merged })
-    },
+    setProviderConnectionParams: (providerId, patch) =>
+      mutateProviderConfig(providerId, (cur) => ({
+        connectionParams: { ...(cur?.connectionParams ?? {}), ...patch },
+      })),
 
-    setProviderAdvancedParam: async (providerId, key, value) => {
-      const cur = get().settings?.providerSettings?.[providerId]
-      const params = { ...(cur?.advancedParams ?? {}) }
-      if (value === undefined || value === null || value === "") {
-        delete params[key]
-      } else {
-        params[key] = value
-      }
-      await get().setProviderConfig(providerId, { advancedParams: params })
-    },
+    setProviderAdvancedParam: (providerId, key, value) =>
+      mutateProviderConfig(providerId, (cur) => {
+        const params = { ...(cur?.advancedParams ?? {}) }
+        if (value === undefined || value === null || value === "") {
+          delete params[key]
+        } else {
+          params[key] = value
+        }
+        return { advancedParams: params }
+      }),
 
     resetProviderParams: async (providerId) => {
       await get().setProviderConfig(providerId, {

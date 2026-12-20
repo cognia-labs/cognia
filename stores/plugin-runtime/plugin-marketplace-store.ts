@@ -7,6 +7,7 @@
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
+import { redactText } from "@cognia/redact"
 import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
 import type { PluginSource } from "@cognia/plugin-contract/types/plugin/index"
 import type {
@@ -211,10 +212,17 @@ const DEFAULT_SOURCE_STATE: MarketplaceSourceState = {
 
 function redactSensitiveError(input: string): string {
   if (!input) return ""
-  return input
-    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [redacted]")
-    .replace(/\bsk_[A-Za-z0-9_-]{8,}\b/g, "[redacted-token]")
-    .replace(/api[_-]?key[=: ]+[A-Za-z0-9_-]{6,}/gi, "api-key=[redacted]")
+  // Delegate to the shared `@cognia/redact` engine (JWTs, provider keys, Bearer
+  // tokens, env secrets, etc.) and normalize placeholders to `[redacted]`.
+  const scrubbed = redactText(input).redacted
+  return scrubbed
+    .replace(/Bearer\s+(?:<[A-Z0-9_]+>|[A-Za-z0-9\-._~+/]+=*)/gi, "Bearer [redacted]")
+    .replace(/\b(api[_-]?key)([=:]\s*|\s+)(?:<[A-Z0-9_]+>|[A-Za-z0-9_-]{6,})/gi, "$1$2[redacted]")
+    .replace(/\bsk_[A-Za-z0-9_-]{8,}\b/g, "[redacted]")
+    .replace(
+      /<(?:API_KEY|SECRET|BEARER_TOKEN|JWT|PRIVATE_KEY|PASSWORD|ENV_SECRET)_\d+>/g,
+      "[redacted]"
+    )
     .slice(0, 500)
 }
 
@@ -469,22 +477,24 @@ export const usePluginMarketplaceStore = create<PluginMarketplaceState>()(
       },
 
       retryPluginOperation: (pluginId, operation, targetVersion) => {
-        const startResult = get().startPluginOperation(pluginId, operation, targetVersion)
-        if (startResult.skipped) {
-          return startResult
-        }
+        const key = `${operation}:${pluginId}:${targetVersion || "latest"}`
+        let skipped = false
 
         set((state) => {
           const previous = state.operationState[pluginId]
+          if (previous?.operationKey === key && previous.stage !== "error") {
+            skipped = true
+            return state
+          }
+          const nextStage: PluginOperationStage = operation === "update" ? "updating" : "installing"
           return {
             operationState: {
               ...state.operationState,
               [pluginId]: {
-                ...(previous || {
-                  stage: operation === "update" ? "updating" : "installing",
-                }),
-                stage: operation === "update" ? "updating" : "installing",
-                operationKey: startResult.operationKey,
+                ...(previous || { stage: nextStage }),
+                stage: nextStage,
+                operationKey: key,
+                targetVersion,
                 retryCount: (previous?.retryCount || 0) + 1,
                 lastErrorCategory: undefined,
                 lastErrorMessage: undefined,
@@ -495,7 +505,7 @@ export const usePluginMarketplaceStore = create<PluginMarketplaceState>()(
           }
         })
 
-        return startResult
+        return { operationKey: key, skipped }
       },
 
       getPluginOperationState: (pluginId) => get().operationState[pluginId],

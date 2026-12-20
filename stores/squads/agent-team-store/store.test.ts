@@ -139,6 +139,32 @@ describe("agent-team account storage buckets", () => {
     expect(localStorage.getItem("cognia-agent-teams:acct_a")).toContain("defaultConfig")
   })
 
+  it("clearAgentTeamAccountStorage never clobbers the unscoped signed-out bucket", () => {
+    localStorage.setItem("cognia-agent-teams", '{"state":{"workspaceTab":"guest"},"version":9}')
+    activateAgentTeamAccountStorage("acct_a")
+    clearAgentTeamAccountStorage()
+    expect(localStorage.getItem("cognia-agent-teams")).toBe(
+      '{"state":{"workspaceTab":"guest"},"version":9}'
+    )
+  })
+
+  it("skips localStorage writes for transient runtime updates like addEvent", () => {
+    const setItemSpy = jest.spyOn(Storage.prototype, "setItem")
+    activateAgentTeamAccountStorage("acct_perf")
+    setItemSpy.mockClear()
+
+    useAgentTeamStore.getState().addEvent({
+      type: "progress_update",
+      teamId: "t1",
+      taskId: "task-1",
+      timestamp: new Date(),
+      data: { progress: 50 },
+    })
+
+    expect(setItemSpy).not.toHaveBeenCalled()
+    setItemSpy.mockRestore()
+  })
+
   it("never reads teams, or a blob written under another version", () => {
     localStorage.setItem(
       "cognia-agent-teams:acct_a",

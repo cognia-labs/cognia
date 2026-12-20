@@ -54,7 +54,7 @@ export const useModelPickerPreferencesStore = create<ModelPickerPreferencesState
     {
       name: "model-picker-prefs",
       version: 1,
-      storage: persistLocalStorage(),
+      storage: persistLocalStorage({ skipShallowEqual: true }),
       partialize: (s) => ({
         favoriteModels: s.favoriteModels,
         recentModels: s.recentModels,

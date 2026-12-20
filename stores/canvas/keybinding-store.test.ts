@@ -316,4 +316,26 @@ describe("isModified", () => {
     })
     expect(result.current.isModified("canvas.save")).toBe(true)
   })
+
+  it("updates bindings and conflicts in a single store notification and single localStorage write", () => {
+    useKeybindingStore.getState().resetAllBindings()
+    const setItemSpy = jest.spyOn(Storage.prototype, "setItem")
+    let notifications = 0
+    const unsub = useKeybindingStore.subscribe(() => {
+      notifications += 1
+    })
+    try {
+      act(() => {
+        useKeybindingStore.getState().setKeybinding("canvas.save", "Ctrl+Shift+M")
+      })
+      expect(notifications).toBe(1)
+      expect(setItemSpy).toHaveBeenCalledTimes(1)
+      expect(useKeybindingStore.getState().conflicts["ctrl+shift+m"]).toEqual(
+        expect.arrayContaining(["canvas.save", "canvas.toggleMinimap"])
+      )
+    } finally {
+      unsub()
+      setItemSpy.mockRestore()
+    }
+  })
 })

@@ -819,4 +819,20 @@ describe("sidebar auto-fold (ADR-0214 D5)", () => {
       spy.mockRestore()
     }
   })
+
+  it("caps scratchpadCollapsed and groupCollapseOverrides and short-circuits no-op writes", () => {
+    const ui = useUIStore.getState()
+    for (let i = 0; i < 210; i += 1) {
+      ui.setScratchpadCollapsed(`ses-${i}`, true)
+      ui.setGroupCollapsed(`grp-${i}`, true)
+    }
+    expect(Object.keys(useUIStore.getState().scratchpadCollapsed)).toHaveLength(200)
+    expect(Object.keys(useUIStore.getState().groupCollapseOverrides)).toHaveLength(200)
+
+    const before = useUIStore.getState()
+    ui.setScratchpadCollapsed("ses-209", true)
+    ui.setSidebarWidth(before.sidebarWidth)
+    ui.clearMemberStatusFor("never-existed")
+    expect(useUIStore.getState()).toBe(before)
+  })
 })

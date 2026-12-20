@@ -41,7 +41,7 @@ export const usePalettePreferencesStore = create<PalettePreferencesState>()(
     {
       name: "workflow-palette-prefs",
       version: 1,
-      storage: persistLocalStorage(),
+      storage: persistLocalStorage({ skipShallowEqual: true }),
       partialize: (s) => ({
         favoriteNodeKinds: s.favoriteNodeKinds,
         recentlyUsedNodeKinds: s.recentlyUsedNodeKinds,

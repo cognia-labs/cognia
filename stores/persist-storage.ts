@@ -80,6 +80,55 @@ function shallowEqualStorageValue<S>(a: StorageValue<S> | undefined, b: StorageV
 }
 
 const livePersistCaches = new Set<{ invalidate: (name?: string) => void }>()
+let persistWriteSuppressionDepth = 0
+
+/**
+ * Run `fn` without writing Zustand `persist` snapshots to `localStorage`.
+ *
+ * Used by per-account storage lifecycles during `activate` (hydrating a
+ * snapshot that was just read from disk) and `clear` (resetting in-memory
+ * state after switching back to the unscoped base key so lock/sign-out never
+ * clobbers guest/pre-sign-in storage).
+ */
+export function withoutPersistWrites<T>(fn: () => T): T {
+  persistWriteSuppressionDepth += 1
+  try {
+    return fn()
+  } finally {
+    persistWriteSuppressionDepth -= 1
+  }
+}
+
+/**
+ * Safely read a raw string from `localStorage`, returning `null` when storage
+ * is unavailable or throws (SSR, Node, blocked cookies).
+ */
+export function safeLocalStorageGetItem(key: string): string | null {
+  try {
+    const value = resolvePersistStorage().getItem(key)
+    return typeof value === "string" ? value : null
+  } catch (error) {
+    loggers.store.warn("Persist read failed", {
+      name: key,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return null
+  }
+}
+
+/**
+ * Safely remove a key from `localStorage`, catching security/unavailable errors.
+ */
+export function safeLocalStorageRemoveItem(key: string): void {
+  try {
+    resolvePersistStorage().removeItem(key)
+  } catch (error) {
+    loggers.store.warn("Persist remove failed", {
+      name: key,
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
+}
 
 /**
  * Drop pending coalesced timers and `skipShallowEqual` caches (for one key or
@@ -113,10 +162,14 @@ export function persistLocalStorage<S = unknown>(
   return {
     getItem: (name) => {
       const value = inner.getItem(name)
-      if (lastWritten && value == null) lastWritten.delete(name)
+      if (lastWritten) {
+        if (value == null) lastWritten.delete(name)
+        else lastWritten.set(name, value as StorageValue<S>)
+      }
       return value
     },
     setItem: (name, value) => {
+      if (persistWriteSuppressionDepth > 0) return
       if (lastWritten && shallowEqualStorageValue(lastWritten.get(name), value)) {
         return
       }
@@ -303,17 +356,26 @@ export function persistCoalescedLocalStorage<S>(
       const buffered = pending.get(name)?.value ?? failedRetry.get(name)
       if (buffered !== undefined) return buffered
       const value = inner.getItem(name)
-      if (lastWritten && value == null) lastWritten.delete(name)
+      if (lastWritten) {
+        if (value == null) lastWritten.delete(name)
+        else lastWritten.set(name, value as StorageValue<S>)
+      }
       return value
     },
     setItem: (name, value) => {
-      if (
-        lastWritten &&
-        !pending.has(name) &&
-        !failedRetry.has(name) &&
-        shallowEqualStorageValue(lastWritten.get(name), value)
-      ) {
-        return
+      if (persistWriteSuppressionDepth > 0) return
+      const previous = pending.get(name)
+      if (lastWritten) {
+        if (!failedRetry.has(name) && shallowEqualStorageValue(lastWritten.get(name), value)) {
+          if (previous) {
+            clearTimeout(previous.timer)
+            pending.delete(name)
+          }
+          return
+        }
+        if (previous && shallowEqualStorageValue(previous.value, value)) {
+          return
+        }
       }
       if (typeof window === "undefined") {
         writeNow(name, value)
@@ -321,7 +383,6 @@ export function persistCoalescedLocalStorage<S>(
       }
       installLifecycleFlush()
       const now = Date.now()
-      const previous = pending.get(name)
       if (previous) clearTimeout(previous.timer)
       const firstAt = previous?.firstAt ?? now
       const delay = Math.max(0, Math.min(waitMs, firstAt + maxWaitMs - now))
@@ -345,4 +406,145 @@ export function persistCoalescedLocalStorage<S>(
   liveCoalescedStorages.add({ flush: () => flush() })
   livePersistCaches.add({ invalidate })
   return storage
+}
+
+// =============================================================================
+// Account-scoped persist bucket lifecycle
+// =============================================================================
+
+/**
+ * Read and parse the persisted `state` payload from a Zustand persist JSON
+ * envelope in `localStorage`. Returns `undefined` when unavailable, malformed,
+ * or mismatched against `expectedVersion`.
+ */
+export function readPersistedStorageState<T = unknown>(
+  storageKey: string,
+  expectedVersion?: number
+): T | undefined {
+  const raw = safeLocalStorageGetItem(storageKey)
+  if (!raw) return undefined
+  try {
+    const parsed = JSON.parse(raw) as { state?: unknown; version?: unknown } | null
+    if (!parsed || typeof parsed !== "object") return undefined
+    if (expectedVersion !== undefined && parsed.version !== expectedVersion) return undefined
+    return parsed.state as T | undefined
+  } catch {
+    return undefined
+  }
+}
+
+export interface AccountScopedPersistLifecycleOptions<S> {
+  /** Unscoped signed-out storage key. */
+  baseKey: string
+  /** Build the per-account storage key for `accountId`. */
+  keyForAccount: (accountId: string) => string
+  /** Zustand persisted store whose storage bucket is switched. */
+  store: {
+    setState: (partial: S | Partial<S>) => void
+    persist: {
+      getOptions: () => { name?: string }
+      setOptions: (options: { name: string }) => void
+    }
+  }
+  /** Optional coalesced storage so outgoing writes flush and incoming stale timers cancel. */
+  storage?: Pick<CoalescedPersistStorage<unknown>, "flush" | "cancel">
+  /** Read and normalize the persisted slice for `storageKey` into an activation patch. */
+  readState: (storageKey: string) => Partial<S>
+  /** Produce the signed-out reset patch (fresh mutable collections if needed). */
+  resetState: () => Partial<S>
+  /** Optional side effect run right before switching the active storage bucket. */
+  onBeforeSwitch?: (targetKey: string) => void
+  /** Optional cleanup hook run after removing an account's persisted storage key. */
+  onPurge?: (accountId: string) => void
+  /**
+   * When `true`, `activate()` allows the hydrated snapshot to write back to the
+   * newly selected account key (preserving stores whose schema normalization
+   * primes the bucket on activation). `clear()` always suppresses writes.
+   */
+  persistOnActivate?: boolean
+}
+
+export interface AccountScopedPersistLifecycle {
+  activate: (accountId: string) => void
+  clear: () => void
+  purge: (accountId: string) => void
+}
+
+/**
+ * Create uniform `activate` / `clear` / `purge` lifecycle handlers for a
+ * persisted Zustand store whose `localStorage` bucket is partitioned per
+ * `LocalAccount`.
+ *
+ * Guarantees:
+ * - Any pending coalesced write for the outgoing key flushes under its own name
+ *   before the store is repointed.
+ * - Any stale pending write or shallow-equal cache entry for the incoming key
+ *   is discarded before hydration.
+ * - Both `activate` and `clear` hydrate inside `withoutPersistWrites` so
+ *   switching accounts neither overwrites restored preferences nor clobbers the
+ *   unscoped signed-out bucket.
+ * - `purge` cancels pending writes before deleting the key so delayed flushes
+ *   cannot resurrect deleted account data.
+ */
+export function createAccountScopedPersistLifecycle<S>(
+  options: AccountScopedPersistLifecycleOptions<S>
+): AccountScopedPersistLifecycle {
+  const {
+    baseKey,
+    keyForAccount,
+    store,
+    storage,
+    readState,
+    resetState,
+    onBeforeSwitch,
+    onPurge,
+    persistOnActivate = false,
+  } = options
+
+  const switchTo = (
+    targetKey: string,
+    nextState: () => Partial<S>,
+    optionsForSwitch: { suppressWrites: boolean; flushSameKey: boolean }
+  ): void => {
+    const currentKey = store.persist.getOptions().name
+    if (storage && currentKey && (optionsForSwitch.flushSameKey || currentKey !== targetKey)) {
+      storage.flush(currentKey)
+    }
+    if (currentKey !== targetKey || !optionsForSwitch.flushSameKey) {
+      storage?.cancel(targetKey)
+    }
+    invalidatePendingPersistWrites(targetKey)
+    onBeforeSwitch?.(targetKey)
+    store.persist.setOptions({ name: targetKey })
+    if (optionsForSwitch.suppressWrites) {
+      withoutPersistWrites(() => {
+        store.setState(nextState())
+      })
+    } else {
+      store.setState(nextState())
+    }
+  }
+
+  return {
+    activate: (accountId: string) => {
+      const targetKey = keyForAccount(accountId)
+      switchTo(targetKey, () => readState(targetKey), {
+        suppressWrites: !persistOnActivate,
+        flushSameKey: true,
+      })
+    },
+    clear: () => {
+      switchTo(baseKey, resetState, {
+        suppressWrites: true,
+        flushSameKey: false,
+      })
+    },
+    purge: (accountId: string) => {
+      const targetKey = keyForAccount(accountId)
+      storage?.cancel(targetKey)
+      invalidatePendingPersistWrites(targetKey)
+      safeLocalStorageRemoveItem(targetKey)
+      onPurge?.(accountId)
+    },
+  }
 }

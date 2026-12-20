@@ -449,6 +449,14 @@ export function pruneContextWorkbenchLayouts(
 function withoutTakeoverModes(
   layouts: Record<string, ContextWorkbenchLayout>
 ): Record<string, ContextWorkbenchLayout> {
+  let hasFocus = false
+  for (const layout of Object.values(layouts)) {
+    if (layout.mode === "focus") {
+      hasFocus = true
+      break
+    }
+  }
+  if (!hasFocus) return layouts
   return Object.fromEntries(
     Object.entries(layouts).map(([scopeKey, layout]) => [
       scopeKey,
@@ -464,10 +472,21 @@ function updateLayout(
 ): Record<string, ContextWorkbenchLayout> {
   const now = Date.now()
   const current = normalizeLayout(layouts[scopeKey] ?? defaultLayout(now), now)
-  return pruneContextWorkbenchLayouts(
-    { ...layouts, [scopeKey]: { ...update(current), lastUsedAt: now } },
-    now
-  )
+  const updated = normalizeLayout({ ...update(current), lastUsedAt: now }, now)
+  const next = { ...layouts, [scopeKey]: updated }
+  // Only run the full O(N log N) prune sweep when the scope count exceeds the
+  // cap or an entry has aged past the 30-day TTL — avoiding normalizing and
+  // sorting up to 200 scopes on every single drag/resize frame.
+  const keys = Object.keys(next)
+  if (keys.length > CONTEXT_WORKBENCH_LAYOUT_LIMIT) {
+    return pruneByLastUsed(next, now)
+  }
+  for (const key of keys) {
+    if (now - next[key].lastUsedAt > CONTEXT_WORKBENCH_LAYOUT_MAX_AGE_MS) {
+      return pruneByLastUsed(next, now)
+    }
+  }
+  return next
 }
 
 function stateCreator(
@@ -887,35 +906,40 @@ function stateCreator(
       )
       const current = get().layouts[scopeKey]
       const frontAvailable = available.has(saved.activePanelId)
-      if (frontAvailable) {
-        reveal(scopeKey, saved.activePanelId, saved.mode, false, true)
-      } else if (!current?.activePanelId) {
+      if (!frontAvailable && !current?.activePanelId) {
         return { applied: false, missingPanelIds }
       }
-      // The width is part of the arrangement even when the panel in front
-      // could not be restored.
+      // Apply front panel, mode, split panel, and split ratio in ONE set()
+      // transaction instead of 4 sequential mutations.
       set((state) => ({
-        layouts: updateLayout(state.layouts, scopeKey, (layout) => ({
-          ...layout,
-          mode: saved.mode,
-          displacedIntent: null,
-          splitPanelId: saved.mode === "narrow" ? null : layout.splitPanelId,
-        })),
+        layouts: updateLayout(state.layouts, scopeKey, (layout) => {
+          const activePanelId = frontAvailable ? saved.activePanelId : layout.activePanelId
+          const canSplit =
+            Boolean(saved.splitPanelId) &&
+            available.has(saved.splitPanelId!) &&
+            saved.splitPanelId !== activePanelId &&
+            saved.mode === "wide"
+          const splitPanelId = canSplit ? saved.splitPanelId : null
+          const activated = [...layout.activatedPanelIds]
+          if (activePanelId && !activated.includes(activePanelId)) activated.push(activePanelId)
+          if (splitPanelId && !activated.includes(splitPanelId)) activated.push(splitPanelId)
+          return {
+            ...layout,
+            mode: saved.mode,
+            activePanelId,
+            width: frontAvailable
+              ? (layout.panelWidths[saved.activePanelId] ?? layout.width)
+              : layout.width,
+            splitPanelId,
+            splitRatio: canSplit ? normalizeSplitRatio(saved.splitRatio) : layout.splitRatio,
+            displacedIntent: null,
+            pendingPanelIds: activePanelId
+              ? layout.pendingPanelIds.filter((panelId) => panelId !== activePanelId)
+              : layout.pendingPanelIds,
+            activatedPanelIds: activated,
+          }
+        }),
       }))
-      const front = get().layouts[scopeKey]?.activePanelId
-      if (
-        saved.splitPanelId &&
-        available.has(saved.splitPanelId) &&
-        saved.splitPanelId !== front &&
-        saved.mode === "wide"
-      ) {
-        get().activateSplit(scopeKey, saved.splitPanelId)
-        get().setSplitRatio(scopeKey, saved.splitRatio)
-      } else {
-        // No second pane in the layout, or one this resource cannot draw: a
-        // different panel left below would not be the layout either.
-        get().closeSplit(scopeKey)
-      }
       return { applied: true, missingPanelIds }
     },
     setSessionOverride: (resourceKey, sessionId) =>
@@ -988,7 +1012,7 @@ export function createContextWorkbenchStoreForTesting() {
 export const useContextWorkbenchStore = create<ContextWorkbenchState>()(
   persist(stateCreator, {
     name: "cognia-context-workbench-v1",
-    storage: persistCoalescedLocalStorage(),
+    storage: persistCoalescedLocalStorage({ skipShallowEqual: true }),
     version: 3,
     partialize: (state) => ({
       // `updateLayout` and `merge` already prune and normalize `state.layouts`;

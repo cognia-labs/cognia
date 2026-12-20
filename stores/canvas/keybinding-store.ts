@@ -73,6 +73,21 @@ interface KeybindingState {
   isModified: (action: string) => boolean
 }
 
+let cachedBindingsRef: Record<string, string> | null = null
+let cachedReverseIndex: Map<string, string> = new Map()
+
+function getNormalizedReverseIndex(bindings: Record<string, string>): Map<string, string> {
+  if (cachedBindingsRef === bindings) return cachedReverseIndex
+  const next = new Map<string, string>()
+  for (const [action, binding] of Object.entries(bindings)) {
+    const normalized = normalizeKeyCombo(binding)
+    if (!next.has(normalized)) next.set(normalized, action)
+  }
+  cachedBindingsRef = bindings
+  cachedReverseIndex = next
+  return next
+}
+
 export const useKeybindingStore = create<KeybindingState>()(
   persist(
     (set, get) => ({
@@ -82,20 +97,20 @@ export const useKeybindingStore = create<KeybindingState>()(
 
       setKeybinding: (action: string, keyCombo: string) => {
         const normalized = normalizeKeyCombo(keyCombo)
-        set((state) => ({
-          bindings: { ...state.bindings, [action]: normalized },
-        }))
-        get().checkConflicts()
+        set((state) => {
+          if (state.bindings[action] === normalized) return state
+          const bindings = { ...state.bindings, [action]: normalized }
+          return { bindings, conflicts: findConflicts(bindings) }
+        })
       },
 
       resetKeybinding: (action: string) => {
-        set((state) => ({
-          bindings: {
-            ...state.bindings,
-            [action]: state.defaultBindings[action] || "",
-          },
-        }))
-        get().checkConflicts()
+        set((state) => {
+          const fallback = state.defaultBindings[action] || ""
+          if (state.bindings[action] === fallback) return state
+          const bindings = { ...state.bindings, [action]: fallback }
+          return { bindings, conflicts: findConflicts(bindings) }
+        })
       },
 
       resetAllBindings: () => {
@@ -123,8 +138,7 @@ export const useKeybindingStore = create<KeybindingState>()(
             }
           }
 
-          set({ bindings: normalizedBindings })
-          get().checkConflicts()
+          set({ bindings: normalizedBindings, conflicts: findConflicts(normalizedBindings) })
           return true
         } catch (err) {
           loggers.canvas.warn("keybinding import failed", {
@@ -142,13 +156,7 @@ export const useKeybindingStore = create<KeybindingState>()(
       getActionByKeybinding: (keyCombo: string) => {
         const normalized = normalizeKeyCombo(keyCombo)
         const bindings = get().bindings
-
-        for (const [action, binding] of Object.entries(bindings)) {
-          if (normalizeKeyCombo(binding) === normalized) {
-            return action
-          }
-        }
-        return undefined
+        return getNormalizedReverseIndex(bindings).get(normalized)
       },
 
       checkConflicts: () => {
@@ -164,7 +172,7 @@ export const useKeybindingStore = create<KeybindingState>()(
     }),
     {
       name: "cognia-canvas-keybindings",
-      storage: persistLocalStorage(),
+      storage: persistLocalStorage({ skipShallowEqual: true }),
       partialize: (state) => ({
         bindings: state.bindings,
       }),

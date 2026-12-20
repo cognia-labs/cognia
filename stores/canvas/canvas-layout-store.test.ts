@@ -4,6 +4,7 @@
  */
 
 import { act, renderHook } from "@testing-library/react"
+import { flushPendingPersistWrites, invalidatePendingPersistWrites } from "@/stores/persist-storage"
 import {
   CANVAS_LAYOUT_BOUNDS,
   CANVAS_LAYOUT_DEFAULTS,
@@ -15,17 +16,21 @@ import {
 const PERSIST_NAME = "cognia-canvas-layout"
 
 function readPersisted() {
+  flushPendingPersistWrites()
   const raw = window.localStorage.getItem(PERSIST_NAME)
   return raw ? (JSON.parse(raw) as { state: Record<string, unknown> }) : null
 }
 
 describe("useCanvasLayoutStore", () => {
   beforeEach(() => {
+    invalidatePendingPersistWrites()
     window.localStorage.clear()
     const { result } = renderHook(() => useCanvasLayoutStore())
     act(() => {
       result.current.resetLayout()
     })
+    invalidatePendingPersistWrites()
+    window.localStorage.clear()
   })
 
   describe("defaults", () => {
@@ -81,21 +86,25 @@ describe("useCanvasLayoutStore", () => {
 
     it("debounces persistence: 10 rapid drags result in one settled write", () => {
       jest.useFakeTimers()
+      const setItemSpy = jest.spyOn(Storage.prototype, "setItem")
       const { result } = renderHook(() => useCanvasLayoutStore())
       act(() => {
         for (let i = 0; i < 10; i++) {
           result.current.setSizes([10 + i, 60, 30 - i])
         }
       })
+      expect(setItemSpy).not.toHaveBeenCalled()
       // After all calls, the in-memory state reflects the last drag.
       expect(result.current.leftSize).toBe(19)
-      // Fast-forward past the debounce window — the settled write fires.
+      // Fast-forward past the debounce window — one settled write fires.
       act(() => {
         jest.advanceTimersByTime(CANVAS_LAYOUT_PERSIST_DEBOUNCE_MS + 5)
       })
+      expect(setItemSpy).toHaveBeenCalledTimes(1)
       const persisted = readPersisted()
       expect(persisted?.state.leftSize).toBe(19)
       expect(persisted?.state.rightSize).toBe(21)
+      setItemSpy.mockRestore()
       jest.useRealTimers()
     })
   })
@@ -312,6 +321,7 @@ describe("useCanvasLayoutStore", () => {
 
     it("never persists a request", () => {
       const { result } = renderHook(() => useCanvasLayoutStore())
+      act(() => result.current.setRightCollapsed(true))
       act(() => result.current.requestRightMode("narrow"))
       expect(readPersisted()?.state).not.toHaveProperty("rightModeRequest")
     })

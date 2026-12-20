@@ -153,7 +153,12 @@ export const useWorkflowLibraryStore = create<WorkflowLibraryState>()(
           return { selection: next }
         }),
       selectAll: (ids) => set({ selection: new Set(ids) }),
-      clearSelection: () => set({ selection: new Set(), selectionMode: false }),
+      clearSelection: () =>
+        set((s) =>
+          s.selection.size === 0 && !s.selectionMode
+            ? s
+            : { selection: new Set(), selectionMode: false }
+        ),
       setSelectionMode: (on) => set({ selectionMode: on }),
 
       openMoveDialog: (ids) => set({ moveDialogTarget: { ids } }),
@@ -170,7 +175,7 @@ export const useWorkflowLibraryStore = create<WorkflowLibraryState>()(
     {
       name: "workflow-library-prefs",
       version: 1,
-      storage: persistLocalStorage(),
+      storage: persistLocalStorage({ skipShallowEqual: true }),
       // Only the view/sort/filter preferences survive reloads. Folder, search,
       // and selection are session state and reset each load.
       partialize: (s) => ({ viewMode: s.viewMode, sort: s.sort, filters: s.filters }),

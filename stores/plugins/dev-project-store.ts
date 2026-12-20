@@ -31,6 +31,13 @@ export const useDevProjectStore = create<DevProjectState>()(
       setProject: (dir, name = null) => set({ projectDir: dir, projectName: name }),
       clearProject: () => set({ projectDir: null, projectName: null }),
     }),
-    { name: "cognia-plugin-dev-project", storage: persistCoalescedLocalStorage() }
+    {
+      name: "cognia-plugin-dev-project",
+      storage: persistCoalescedLocalStorage({ skipShallowEqual: true }),
+      partialize: (state) => ({
+        projectDir: state.projectDir,
+        projectName: state.projectName,
+      }),
+    }
   )
 )

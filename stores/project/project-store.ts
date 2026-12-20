@@ -599,8 +599,8 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           fallbackProject && !persisted.some((project) => project.id === fallbackProject.id)
             ? [...persisted, fallbackProject]
             : persisted
-        const pending = inMemory.filter((p) => !persistedWithFallback.some((q) => q.id === p.id))
         const byId = new Map(persistedWithFallback.map((p) => [p.id, p]))
+        const pending = inMemory.filter((p) => !byId.has(p.id))
         for (const p of inMemory) byId.set(p.id, p)
         set({ projects: [...byId.values()], activeProjectId, loaded: true, loadFailed: false })
 
@@ -756,22 +756,35 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     },
 
     archiveProject: (id) => {
-      set((state) => ({
-        projects: state.projects.map((p) =>
-          p.id === id ? { ...p, isArchived: true, updatedAt: nowDate() } : p
-        ),
-      }))
+      let changed = false
+      set((state) => {
+        const target = state.projects.find((p) => p.id === id)
+        if (!target || target.isArchived) return state
+        changed = true
+        return {
+          projects: state.projects.map((p) =>
+            p.id === id ? { ...p, isArchived: true, updatedAt: nowDate() } : p
+          ),
+        }
+      })
+      if (!changed) return
       announceUpdate(id, { isArchived: true })
       if (get().activeProjectId === id) void repairActivePointer()
     },
 
     unarchiveProject: (id) => {
-      set((state) => ({
-        projects: state.projects.map((p) =>
-          p.id === id ? { ...p, isArchived: false, updatedAt: nowDate() } : p
-        ),
-      }))
-      announceUpdate(id, { isArchived: false })
+      let changed = false
+      set((state) => {
+        const target = state.projects.find((p) => p.id === id)
+        if (!target || !target.isArchived) return state
+        changed = true
+        return {
+          projects: state.projects.map((p) =>
+            p.id === id ? { ...p, isArchived: false, updatedAt: nowDate() } : p
+          ),
+        }
+      })
+      if (changed) announceUpdate(id, { isArchived: false })
     },
 
     addKnowledgeFile: (projectId, file) => {
@@ -798,20 +811,22 @@ export const useProjectStore = create<ProjectState>((set, get) => {
 
     removeKnowledgeFile: (projectId, fileId) => {
       let removed = false
-      set((state) => ({
-        projects: state.projects.map((p) => {
-          if (p.id !== projectId) return p
-          const nextKb = p.knowledgeBase.filter((f) => f.id !== fileId)
-          if (nextKb.length !== p.knowledgeBase.length) {
-            removed = true
-          }
-          return {
-            ...p,
-            knowledgeBase: nextKb,
-            updatedAt: nowDate(),
-          }
-        }),
-      }))
+      set((state) => {
+        const target = state.projects.find((p) => p.id === projectId)
+        if (!target || !target.knowledgeBase.some((f) => f.id === fileId)) return state
+        removed = true
+        return {
+          projects: state.projects.map((p) =>
+            p.id === projectId
+              ? {
+                  ...p,
+                  knowledgeBase: p.knowledgeBase.filter((f) => f.id !== fileId),
+                  updatedAt: nowDate(),
+                }
+              : p
+          ),
+        }
+      })
       if (removed) {
         persist(projectId)
         getPluginEventHooks().dispatchKnowledgeFileRemove(projectId, fileId)
@@ -820,30 +835,38 @@ export const useProjectStore = create<ProjectState>((set, get) => {
 
     updateKnowledgeFile: (projectId, fileId, content) => {
       const now = nowDate()
-      set((state) => ({
-        projects: state.projects.map((p) => {
-          if (p.id !== projectId) return p
-          return {
-            ...p,
-            knowledgeBase: p.knowledgeBase.map((f) =>
-              f.id === fileId
-                ? {
-                    ...f,
-                    content,
-                    size: content.length,
-                    updatedAt: now,
-                    // A text edit invalidates the old embedding projection and
-                    // physical page/section ranges. Readers backfill text trees.
-                    ...(f.content !== content
-                      ? { embeddableContent: undefined, structure: undefined, pageCount: undefined }
-                      : {}),
-                  }
-                : f
-            ),
-            updatedAt: now,
-          }
-        }),
-      }))
+      let changed = false
+      set((state) => {
+        const target = state.projects.find((p) => p.id === projectId)
+        const existing = target?.knowledgeBase.find((f) => f.id === fileId)
+        if (!existing || existing.content === content) return state
+        changed = true
+        return {
+          projects: state.projects.map((p) => {
+            if (p.id !== projectId) return p
+            return {
+              ...p,
+              knowledgeBase: p.knowledgeBase.map((f) =>
+                f.id === fileId
+                  ? {
+                      ...f,
+                      content,
+                      size: content.length,
+                      updatedAt: now,
+                      // A text edit invalidates the old embedding projection and
+                      // physical page/section ranges. Readers backfill text trees.
+                      embeddableContent: undefined,
+                      structure: undefined,
+                      pageCount: undefined,
+                    }
+                  : f
+              ),
+              updatedAt: now,
+            }
+          }),
+        }
+      })
+      if (!changed) return
       const knowledgeBase = get().projects.find((p) => p.id === projectId)?.knowledgeBase
       announceUpdate(projectId, knowledgeBase ? { knowledgeBase } : {})
     },
@@ -872,21 +895,23 @@ export const useProjectStore = create<ProjectState>((set, get) => {
 
     removeSessionFromProject: (projectId, sessionId) => {
       let unlinked = false
-      set((state) => ({
-        projects: state.projects.map((p) => {
-          if (p.id !== projectId) return p
-          const sessionIds = p.sessionIds.filter((id) => id !== sessionId)
-          if (sessionIds.length !== p.sessionIds.length) {
-            unlinked = true
-          }
-          return {
-            ...p,
-            sessionIds,
-            sessionCount: sessionIds.length,
-            updatedAt: nowDate(),
-          }
-        }),
-      }))
+      set((state) => {
+        const target = state.projects.find((p) => p.id === projectId)
+        if (!target || !target.sessionIds.includes(sessionId)) return state
+        unlinked = true
+        return {
+          projects: state.projects.map((p) => {
+            if (p.id !== projectId) return p
+            const sessionIds = p.sessionIds.filter((id) => id !== sessionId)
+            return {
+              ...p,
+              sessionIds,
+              sessionCount: sessionIds.length,
+              updatedAt: nowDate(),
+            }
+          }),
+        }
+      })
       if (unlinked) {
         persist(projectId)
         getPluginEventHooks().dispatchSessionUnlinked(projectId, sessionId)
@@ -910,17 +935,31 @@ export const useProjectStore = create<ProjectState>((set, get) => {
 
     removeTag: (projectId, tag) => {
       let removed = false
-      set((state) => ({
-        projects: state.projects.map((p) => {
-          if (p.id !== projectId) return p
-          const tags = (p.tags ?? []).filter((t) => t !== tag)
-          removed = tags.length !== (p.tags ?? []).length
-          return { ...p, tags, updatedAt: nowDate() }
-        }),
-      }))
+      let initializedEmpty = false
+      set((state) => {
+        const target = state.projects.find((p) => p.id === projectId)
+        if (!target) return state
+        if (target.tags === undefined) {
+          initializedEmpty = true
+          return {
+            projects: state.projects.map((p) =>
+              p.id === projectId ? { ...p, tags: [], updatedAt: nowDate() } : p
+            ),
+          }
+        }
+        if (!target.tags.includes(tag)) return state
+        removed = true
+        return {
+          projects: state.projects.map((p) =>
+            p.id === projectId
+              ? { ...p, tags: (p.tags ?? []).filter((t) => t !== tag), updatedAt: nowDate() }
+              : p
+          ),
+        }
+      })
       if (removed) {
         announceUpdate(projectId, { tags: get().projects.find((p) => p.id === projectId)?.tags })
-      } else {
+      } else if (initializedEmpty) {
         persist(projectId)
       }
     },

@@ -940,6 +940,76 @@ export function createAccountStore(
       }
     }
 
+    const assertStoredPasswordMatches = async (
+      account: LocalAccountRecord,
+      password: string
+    ): Promise<void> => {
+      const ok = shouldUseBrowserVault()
+        ? await verifyBrowserVaultPassword(account.id, password)
+        : await verifyPassword(password, account.passwordVerifier)
+      if (!ok) {
+        throw new AccountUnlockError("invalid-password", "Invalid local account password.")
+      }
+    }
+
+    const resolveDeviceManagedSecret = async (account: LocalAccountRecord): Promise<string> => {
+      if (
+        !(isTauri() || isCapacitor()) ||
+        account.id !== deviceLocalAccountId() ||
+        !(await browserVaultExists(account.id))
+      ) {
+        throw new AccountUnlockError(
+          "vault-not-provisioned",
+          "The local workspace vault is missing."
+        )
+      }
+      const deviceSecret = await desktopLocalAccountPassword()
+      if (!deviceSecret) {
+        // Not "password required": nobody ever typed one. The store
+        // answered and holds no credential for this workspace (a
+        // restored or separate store, e.g. a debug build's dev store).
+        throw new AccountUnlockError(
+          "vault-not-provisioned",
+          "The local workspace's device credential is missing from this device's credential store."
+        )
+      }
+      return deviceSecret
+    }
+
+    const verifyAndOpenPasswordVault = async (
+      account: LocalAccountRecord,
+      password: string,
+      opts: {
+        assertCurrent?: () => void
+        onNativeActivated: () => void
+        onInvalidPassword?: () => Promise<void>
+      }
+    ): Promise<void> => {
+      if (shouldUseBrowserVault()) {
+        await unlockBrowserVault(account.id, password)
+        return
+      }
+      const ok = await verifyPassword(password, account.passwordVerifier, account.id)
+      if (!ok) {
+        await opts.onInvalidPassword?.()
+        throw new AccountUnlockError("invalid-password", "Invalid local account password.")
+      }
+      opts.onNativeActivated()
+      opts.assertCurrent?.()
+      if (await browserVaultExists(account.id)) {
+        await unlockBrowserVault(account.id, password)
+      } else {
+        if (await Dexie.exists(encryptedAccountDatabaseName(account.id))) {
+          throw new AccountUnlockError(
+            "vault-not-provisioned",
+            "This profile's encrypted database exists, but its local vault key record is missing. Restore from backup or reset local data instead of replacing the key."
+          )
+        }
+        const recoveryKey = await provisionBrowserVault(account.id, password)
+        set({ pendingRecoveryKey: recoveryKey, pendingRecoveryKeyAccountId: account.id })
+      }
+    }
+
     return {
       ...DEFAULT_STATE,
 
@@ -1091,6 +1161,7 @@ export function createAccountStore(
           }))
         } catch (error) {
           let bootFailureCode = error instanceof AccountRegistryBootError ? error.code : null
+          let rollbackAccountsPatch: Partial<AccountStoreState> = {}
           if (desktopBootstrapAttempted) {
             const rollbackFailures = await rollbackNativeAccountActivation(deviceLocalAccountId())
             try {
@@ -1102,13 +1173,15 @@ export function createAccountStore(
               const [accounts, registryState] = await readAccountRegistryForBoot(
                 dependencies.registry
               )
-              set({ accounts, activeAccountId: registryState.activeAccountId })
+              rollbackAccountsPatch = {
+                accounts,
+                activeAccountId: registryState.activeAccountId,
+              }
             } catch (registryError) {
               if (registryError instanceof AccountRegistryBootError)
                 bootFailureCode = registryError.code
               rollbackFailures.push(registryError)
             }
-            set({ unlockedAccountId: null, locked: true })
             if (rollbackFailures.length > 0) {
               error = new AggregateError(
                 [error, ...rollbackFailures],
@@ -1116,11 +1189,20 @@ export function createAccountStore(
               )
             }
           }
+          const normalized = toError(error)
+          const cause =
+            error instanceof AggregateError && error.errors.length > 0 ? error.errors[0] : error
+          // Commit rollback + bootFailure + error state in ONE set() transaction.
           set({
+            ...rollbackAccountsPatch,
+            ...(desktopBootstrapAttempted ? { unlockedAccountId: null, locked: true } : {}),
             loaded: true,
             ...(bootFailureCode ? { bootFailure: { code: bootFailureCode }, locked: true } : {}),
+            error: normalized.message,
+            errorCode: codeOf(cause),
+            loading: false,
           })
-          throw setFailure(error)
+          throw normalized
         }
       },
 
@@ -1273,52 +1355,16 @@ export function createAccountStore(
             const account = await findAccount(localAccountId)
             assertCurrent()
             if (isDeviceManagedAccount(account)) {
-              if (
-                !(isTauri() || isCapacitor()) ||
-                account.id !== deviceLocalAccountId() ||
-                !(await browserVaultExists(account.id))
-              ) {
-                throw new AccountUnlockError(
-                  "vault-not-provisioned",
-                  "The local workspace vault is missing."
-                )
-              }
-              const deviceSecret = await desktopLocalAccountPassword()
-              if (!deviceSecret) {
-                // Not "password required": nobody ever typed one. The store
-                // answered and holds no credential for this workspace (a
-                // restored or separate store, e.g. a debug build's dev store).
-                throw new AccountUnlockError(
-                  "vault-not-provisioned",
-                  "The local workspace's device credential is missing from this device's credential store."
-                )
-              }
-              password = deviceSecret
+              password = await resolveDeviceManagedSecret(account)
             }
             assertPasswordProvided(password)
             publishUnlockStage(account.id, "verifying")
-            if (shouldUseBrowserVault()) {
-              await unlockBrowserVault(account.id, password)
-            } else {
-              const ok = await verifyPassword(password, account.passwordVerifier, account.id)
-              if (!ok) {
-                throw new AccountUnlockError("invalid-password", "Invalid local account password.")
-              }
-              nativeAccountActivated = true
-              assertCurrent()
-              if (await browserVaultExists(account.id)) {
-                await unlockBrowserVault(account.id, password)
-              } else {
-                if (await Dexie.exists(encryptedAccountDatabaseName(account.id))) {
-                  throw new AccountUnlockError(
-                    "vault-not-provisioned",
-                    "This profile's encrypted database exists, but its local vault key record is missing. Restore from backup or reset local data instead of replacing the key."
-                  )
-                }
-                const recoveryKey = await provisionBrowserVault(account.id, password)
-                set({ pendingRecoveryKey: recoveryKey, pendingRecoveryKeyAccountId: account.id })
-              }
-            }
+            await verifyAndOpenPasswordVault(account, password, {
+              assertCurrent,
+              onNativeActivated: () => {
+                nativeAccountActivated = true
+              },
+            })
             // After the password is proven and before anything opens: a store
             // that refuses the secret fails this attempt with its own code, so
             // the owner can untick the option and get in, rather than landing in
@@ -1361,12 +1407,7 @@ export function createAccountStore(
           // profile does not open with would only fail at the next launch.
           // Verified without an account id, so the host binding of the
           // session that is already unlocked is left exactly as it is.
-          const ok = shouldUseBrowserVault()
-            ? await verifyBrowserVaultPassword(account.id, password)
-            : await verifyPassword(password, account.passwordVerifier)
-          if (!ok) {
-            throw new AccountUnlockError("invalid-password", "Invalid local account password.")
-          }
+          await assertStoredPasswordMatches(account, password)
           return await applyRememberOnDevice(account.id, true, password)
         } catch (error) {
           throw setFailure(error)
@@ -1580,13 +1621,10 @@ export function createAccountStore(
         // Proving the password is what earns the reset. Without this check the
         // attempt cap would be trivially resettable from the same screen an
         // attacker already reached.
-        const ok = shouldUseBrowserVault()
-          ? await verifyBrowserVaultPassword(account.id, password)
-          : await verifyPassword(password, account.passwordVerifier)
-        if (!ok) {
-          throw setFailure(
-            new AccountUnlockError("invalid-password", "Invalid local account password.")
-          )
+        try {
+          await assertStoredPasswordMatches(account, password)
+        } catch (error) {
+          throw setFailure(error)
         }
         const next = (account.quickUnlock ?? []).map((entry) =>
           entry.method === method ? withLockoutCleared(entry) : entry
@@ -1694,12 +1732,7 @@ export function createAccountStore(
               "Switch to and unlock this profile before rotating its recovery key."
             )
           }
-          const ok = shouldUseBrowserVault()
-            ? await verifyBrowserVaultPassword(localAccountId, currentPassword)
-            : await verifyPassword(currentPassword, account.passwordVerifier)
-          if (!ok) {
-            throw new AccountUnlockError("invalid-password", "Invalid local account password.")
-          }
+          await assertStoredPasswordMatches(account, currentPassword)
           const nextRecoveryKey = await rotateBrowserVaultRecoveryKey(
             localAccountId,
             currentPassword
@@ -1748,19 +1781,7 @@ export function createAccountStore(
               account.id === deviceLocalAccountId() &&
               (isTauri() || isCapacitor())
             ) {
-              if (!(await browserVaultExists(account.id))) {
-                throw new AccountUnlockError(
-                  "vault-not-provisioned",
-                  "The local workspace vault is missing."
-                )
-              }
-              password = (await desktopLocalAccountPassword()) ?? undefined
-              if (!password) {
-                throw new AccountUnlockError(
-                  "vault-not-provisioned",
-                  "The local workspace's device credential is missing from this device's credential store."
-                )
-              }
+              password = await resolveDeviceManagedSecret(account)
             } else if (!password && isDeviceUnlockSupported() && isRememberedOnDevice(account)) {
               password = (await readDeviceUnlockSecret(account.id).catch(() => null)) ?? undefined
               credentialFromDevice = password !== undefined
@@ -1779,28 +1800,14 @@ export function createAccountStore(
               await get().lock()
             }
             publishUnlockStage(account.id, "verifying")
-            if (shouldUseBrowserVault()) {
-              await unlockBrowserVault(account.id, password)
-            } else {
-              const ok = await verifyPassword(password, account.passwordVerifier, account.id)
-              if (!ok) {
-                if (credentialFromDevice) await forgetRejectedDeviceSecret(account.id)
-                throw new AccountUnlockError("invalid-password", "Invalid local account password.")
-              }
-              nativeAccountActivated = true
-              if (await browserVaultExists(account.id)) {
-                await unlockBrowserVault(account.id, password)
-              } else {
-                if (await Dexie.exists(encryptedAccountDatabaseName(account.id))) {
-                  throw new AccountUnlockError(
-                    "vault-not-provisioned",
-                    "This profile's encrypted database exists, but its local vault key record is missing. Restore from backup or reset local data instead of replacing the key."
-                  )
-                }
-                const recoveryKey = await provisionBrowserVault(account.id, password)
-                set({ pendingRecoveryKey: recoveryKey, pendingRecoveryKeyAccountId: account.id })
-              }
-            }
+            await verifyAndOpenPasswordVault(account, password, {
+              onNativeActivated: () => {
+                nativeAccountActivated = true
+              },
+              onInvalidPassword: credentialFromDevice
+                ? () => forgetRejectedDeviceSecret(account.id)
+                : undefined,
+            })
             await activateUnlockedAccount(account.id, password)
             bumpAccountEpoch()
           } catch (error) {
@@ -2247,7 +2254,9 @@ export const useAccountStore = createAccountStore()
 // store (ADR-0250 §14). The topic drops a repeated value, so only real changes
 // reach its readers.
 publishTopic("account.locked", useAccountStore.getState().locked)
-useAccountStore.subscribe((state) => publishTopic("account.locked", state.locked))
+useAccountStore.subscribe((state, previous) => {
+  if (state.locked !== previous.locked) publishTopic("account.locked", state.locked)
+})
 
 /**
  * ADR-0059 — unlock a local account for a HEADLESS HOST process (the

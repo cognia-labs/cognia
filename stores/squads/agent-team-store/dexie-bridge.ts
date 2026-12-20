@@ -32,6 +32,7 @@
 
 import { loggers } from "@cognia/logging"
 
+import { registerPendingAccountWriteFlusher } from "@/lib/accounts/pending-write-flush"
 import {
   loadAgentTeamDefinitions,
   writeAgentTeamDefinitions,
@@ -78,6 +79,8 @@ let hydration: Promise<void> = Promise.resolve()
 let resolveCandidates: BindingCandidateResolver | undefined
 let restorePauseCount = 0
 let cancelQueuedProjection: () => void = () => {}
+let syncQueue: Promise<void> = Promise.resolve()
+let bridgeGeneration = 0
 
 /** Flush local edits, restore atomically, then replace the running projection from authoritative rows. */
 export async function withAgentTeamDefinitionRestore<T>(restore: () => Promise<T>): Promise<T> {
@@ -176,6 +179,7 @@ export function getAgentTeamDexieBridgeDiagnostics(): {
 
 /** Test-only: drop the module state so suites do not leak into each other. */
 export function __resetAgentTeamDexieBridgeForTesting(): void {
+  bridgeGeneration += 1
   started = false
   mirror = { teams: {}, teammates: {}, tasks: {} }
   mirroredDbName = null
@@ -184,6 +188,7 @@ export function __resetAgentTeamDexieBridgeForTesting(): void {
   resolveCandidates = undefined
   restorePauseCount = 0
   cancelQueuedProjection = () => {}
+  syncQueue = Promise.resolve()
 }
 
 function changedIds<T extends { id: string }>(
@@ -201,8 +206,9 @@ function changedIds<T extends { id: string }>(
   return { changed, removed }
 }
 
-async function sync(next: Mirror): Promise<void> {
+async function syncNow(next: Mirror): Promise<void> {
   if (!hydrated) return
+  const gen = bridgeGeneration
   const dbName = getDb().name
   // Rule 1, see the module header.
   if (mirroredDbName !== null && mirroredDbName !== dbName) return
@@ -230,7 +236,23 @@ async function sync(next: Mirror): Promise<void> {
     deleteTeammateIds: teammates.removed,
     deleteTaskIds: tasks.removed,
   })
+  // Never overwrite a mirror that was reset or re-hydrated by a newer bridge lifecycle.
+  if (
+    gen !== bridgeGeneration ||
+    !hydrated ||
+    mirroredDbName !== dbName ||
+    getDb().name !== dbName
+  ) {
+    return
+  }
   mirror = { teams: next.teams, teammates: next.teammates, tasks: next.tasks }
+}
+
+/** Serialize Dexie writes so concurrent flushes cannot complete out of order and corrupt `mirror`. */
+function sync(next: Mirror): Promise<void> {
+  const run = syncQueue.catch(() => undefined).then(() => syncNow(next))
+  syncQueue = run.catch(() => undefined)
+  return run
 }
 
 /**
@@ -241,7 +263,9 @@ async function sync(next: Mirror): Promise<void> {
  * newer than the row.
  */
 async function hydrate(): Promise<void> {
+  const gen = bridgeGeneration
   const stored = await loadAgentTeamDefinitions()
+  if (gen !== bridgeGeneration) return
   const state = useAgentTeamStore.getState()
 
   const teamPatch: Record<string, AgentTeam> = {}
@@ -328,23 +352,51 @@ export function startAgentTeamDexieBridge(): () => void {
 
   let disposed = false
   let unsubscribe: () => void = () => {}
+  let unregisterFlusher: () => void = () => {}
   let pending: ReturnType<typeof setTimeout> | null = null
+  let retryTimer: ReturnType<typeof setTimeout> | null = null
   let queued: Mirror | null = null
 
-  const flush = () => {
-    pending = null
+  const flush = (): Promise<void> => {
+    if (pending) {
+      clearTimeout(pending)
+      pending = null
+    }
+    if (retryTimer) {
+      clearTimeout(retryTimer)
+      retryTimer = null
+    }
     const next = queued
     queued = null
-    if (!next) return
-    void sync(next).catch((err) =>
+    if (!next) return syncQueue.catch(() => undefined)
+    return sync(next).catch((err) => {
       log.warn("agent-team dexie-bridge sync failed", { err: String(err) })
-    )
+      // Retain unsynced snapshot for one bounded retry unless superseded or disposed.
+      if (!disposed && !queued && hydrated) {
+        queued = next
+        retryTimer = setTimeout(() => {
+          retryTimer = null
+          if (disposed || !queued) return
+          const retryTarget = queued
+          queued = null
+          void sync(retryTarget).catch((retryErr) =>
+            log.warn("agent-team dexie-bridge retry failed", { err: String(retryErr) })
+          )
+        }, SYNC_DEBOUNCE_MS * 2)
+      }
+    })
   }
   cancelQueuedProjection = () => {
     if (pending) clearTimeout(pending)
+    if (retryTimer) clearTimeout(retryTimer)
     pending = null
+    retryTimer = null
     queued = null
   }
+  unregisterFlusher = registerPendingAccountWriteFlusher(async () => {
+    if (disposed || !hydrated) return
+    await flush()
+  })
 
   hydration = hydrate().catch((err) => {
     log.warn("agent-team dexie-bridge hydration failed", { err: String(err) })
@@ -390,10 +442,15 @@ export function startAgentTeamDexieBridge(): () => void {
     })
 
   return () => {
+    bridgeGeneration += 1
     disposed = true
+    unregisterFlusher()
     cancelQueuedProjection()
     cancelQueuedProjection = () => {}
     unsubscribe()
     started = false
+    hydrated = false
+    mirroredDbName = null
+    mirror = { teams: {}, teammates: {}, tasks: {} }
   }
 }

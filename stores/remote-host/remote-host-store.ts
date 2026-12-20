@@ -675,7 +675,39 @@ export function useActiveHostSupportsFeature(feature: HostFeatureId, operation?:
   )
 }
 
-const hostPersistence = persistLocalStorage()
+const hostPersistence = persistLocalStorage({ skipShallowEqual: true })
+
+let cachedPersistedHostsInput: readonly RemoteHost[] | null = null
+let cachedPersistedHostsSerialized = ""
+let cachedPersistedHostsArray: RemoteHost[] = []
+
+function memoizedPersistedHosts(hosts: readonly RemoteHost[]): RemoteHost[] {
+  if (hosts === cachedPersistedHostsInput) return cachedPersistedHostsArray
+  cachedPersistedHostsInput = hosts
+  const sanitized = hosts.map((host) => {
+    const { lastProbe: _sessionProbe, ...rest } = host
+    return {
+      ...rest,
+      // Only `revoked` is a durable pairing fact; session-scoped connection
+      // transitions (`connecting` / `ready` / `degraded`) are transient.
+      connectionState:
+        host.connectionState === "revoked"
+          ? ("revoked" as const)
+          : (host.version?.advice ?? "none") !== "none"
+            ? ("versionMismatch" as const)
+            : ("disconnected" as const),
+      connectionError: undefined,
+      config: withoutPersistedSecrets(host.config),
+    }
+  })
+  const signature = JSON.stringify(sanitized)
+  if (signature === cachedPersistedHostsSerialized) {
+    return cachedPersistedHostsArray
+  }
+  cachedPersistedHostsSerialized = signature
+  cachedPersistedHostsArray = sanitized
+  return sanitized
+}
 
 export const useRemoteHostStore = create<RemoteHostState>()(
   persist(
@@ -683,7 +715,7 @@ export const useRemoteHostStore = create<RemoteHostState>()(
       hosts: [],
       activeHostId: null,
 
-      addHost: ({ label, config, alwaysOn, installBinding }) => {
+      addHost: ({ label, config, alwaysOn, installBinding, tunnelBinding }) => {
         if (!config.devicePrivateKeyJwk || !config.deviceKeyThumbprint) {
           throw new Error("remote host device identity is unavailable; pair again")
         }
@@ -706,6 +738,7 @@ export const useRemoteHostStore = create<RemoteHostState>()(
             connectionError: undefined,
             ...(alwaysOn === undefined ? {} : { alwaysOn }),
             ...(installBinding ? { installBinding } : {}),
+            ...(tunnelBinding ? { tunnelBinding } : {}),
           }
           set({ hosts: get().hosts.map((h) => (h.id === existing.id ? updated : h)) })
           notifyRemoteHostPairingChanged()
@@ -724,6 +757,7 @@ export const useRemoteHostStore = create<RemoteHostState>()(
           connectionState: "disconnected",
           ...(alwaysOn ? { alwaysOn: true } : {}),
           ...(installBinding ? { installBinding } : {}),
+          ...(tunnelBinding ? { tunnelBinding } : {}),
         }
         set({ hosts: [...get().hosts, host] })
         // The host profile is derived from this list, and localStorage has no
@@ -874,13 +908,11 @@ export const useRemoteHostStore = create<RemoteHostState>()(
           })),
         } as RemoteHostState
       },
-      // Persist the host list only — the active host is session-scoped so every
-      // launch starts local (ADR-0082).
+      // Persist durable host metadata only — session-scoped `activeHostId`,
+      // `lastProbe`, and in-memory secret material stay out of storage so boot
+      // credential hydration and liveness probes do not rewrite localStorage.
       partialize: (state) => ({
-        hosts: state.hosts.map((host) => ({
-          ...host,
-          config: withoutPersistedSecrets(host.config),
-        })),
+        hosts: memoizedPersistedHosts(state.hosts),
       }),
       merge: (persisted, current) => {
         const stored = persisted as Partial<RemoteHostState> | undefined

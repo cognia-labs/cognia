@@ -431,7 +431,7 @@ export const usePluginsStore = create<PluginsStoreState>()(
           return { selection: next }
         }),
       selectAll: (ids) => set({ selection: new Set(ids) }),
-      clearSelection: () => set({ selection: new Set() }),
+      clearSelection: () => set((s) => (s.selection.size === 0 ? s : { selection: new Set() })),
       pruneSelection: (visibleIds) =>
         set((s) => {
           if (s.selection.size === 0) return s
@@ -440,11 +440,18 @@ export const usePluginsStore = create<PluginsStoreState>()(
           return next.size === s.selection.size ? s : { selection: next }
         }),
       setSelectionMode: (on) =>
-        set(on ? { selectionMode: true } : { selectionMode: false, selection: new Set<string>() }),
+        set((s) => {
+          if (on) return s.selectionMode ? s : { selectionMode: true }
+          if (!s.selectionMode && s.selection.size === 0) return s
+          return {
+            selectionMode: false,
+            selection: s.selection.size === 0 ? s.selection : new Set<string>(),
+          }
+        }),
       openDetail: (pluginId) =>
         set((s) =>
           s.detailPluginId === pluginId
-            ? { detailPluginId: pluginId }
+            ? s
             : { detailPluginId: pluginId, detailOverviewView: "info" }
         ),
       closeDetail: () => set({ detailPluginId: null }),
@@ -482,7 +489,7 @@ export const usePluginsStore = create<PluginsStoreState>()(
     {
       name: "plugins-ui-prefs",
       version: 1,
-      storage: persistCoalescedLocalStorage(),
+      storage: persistCoalescedLocalStorage({ skipShallowEqual: true }),
       // Only `listViewMode` survives reloads. Everything else is ephemeral UI
       // state and should reset every session.
       partialize: (s) => ({ listViewMode: s.listViewMode }),

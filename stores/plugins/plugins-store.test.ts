@@ -459,5 +459,30 @@ describe("usePluginsStore", () => {
       act(() => result.current.setRollbackTarget(null))
       expect(result.current.rollbackTarget).toBeNull()
     })
+
+    it("skips localStorage persistence on transient query/selection updates and no-ops redundant openDetail", () => {
+      jest.useFakeTimers()
+      const setItemSpy = jest.spyOn(Storage.prototype, "setItem")
+      try {
+        act(() => usePluginsStore.getState().setListViewMode("card"))
+        jest.advanceTimersByTime(300)
+        setItemSpy.mockClear()
+
+        act(() => {
+          usePluginsStore.getState().setQuery("git")
+          usePluginsStore.getState().toggleSelection("p1")
+          usePluginsStore.getState().openDetail("p1")
+        })
+        const afterOpen = usePluginsStore.getState()
+        act(() => usePluginsStore.getState().openDetail("p1"))
+        expect(usePluginsStore.getState()).toBe(afterOpen)
+
+        jest.advanceTimersByTime(1100)
+        expect(setItemSpy).not.toHaveBeenCalled()
+      } finally {
+        setItemSpy.mockRestore()
+        jest.useRealTimers()
+      }
+    })
   })
 })

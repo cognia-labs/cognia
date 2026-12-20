@@ -61,9 +61,17 @@ export const useCustomThemeStore = create<CustomThemeState>()(
         }))
         return next
       },
-      remove: (id) => set((state) => ({ themes: state.themes.filter((t) => t.id !== id) })),
+      remove: (id) =>
+        set((state) => {
+          if (!state.themes.some((t) => t.id === id)) return state
+          return { themes: state.themes.filter((t) => t.id !== id) }
+        }),
     }),
-    { name: "cognia-custom-themes", storage: persistLocalStorage() }
+    {
+      name: "cognia-custom-themes",
+      storage: persistLocalStorage({ skipShallowEqual: true }),
+      partialize: (state) => ({ themes: state.themes }),
+    }
   )
 )
 

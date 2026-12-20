@@ -367,4 +367,14 @@ describe("listNotifyConversations", () => {
     toArray.mockResolvedValue([])
     await expect(resolveAutoConversation()).resolves.toBeUndefined()
   })
+
+  it("watcher skips session scans when no session is armed", () => {
+    const { push, deps } = installDeps()
+    const un = installImNotifyWatcher(STRINGS, deps)
+    useImNotifyStore.setState({ enabled: true, armed: {} })
+    act(() => setSlice("s-unarmed", "streaming", 1))
+    act(() => setSlice("s-unarmed", "idle", 1))
+    expect(push).not.toHaveBeenCalled()
+    un()
+  })
 })

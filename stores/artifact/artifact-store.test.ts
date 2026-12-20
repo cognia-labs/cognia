@@ -3791,3 +3791,20 @@ it.each(["artifact", "canvas"])(
     ).toBe("edited")
   }
 )
+
+it("clearSessionData preserves pending Canvas reviews belonging to surviving sessions", () => {
+  const store = useArtifactStore.getState()
+  const canvasId = store.createCanvasDocument({
+    sessionId: "sess-keep",
+    title: "Keep Doc",
+    content: "hello",
+    language: "markdown",
+    type: "text",
+    createdBy: "user",
+  })
+  store.proposeCanvasReview(canvasId, "hello world")
+  expect(useArtifactStore.getState().pendingReviews[canvasId]).toBeDefined()
+
+  store.clearSessionData("sess-other")
+  expect(useArtifactStore.getState().pendingReviews[canvasId]).toBeDefined()
+})

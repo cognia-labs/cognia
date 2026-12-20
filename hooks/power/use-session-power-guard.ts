@@ -21,14 +21,10 @@ import { useChatStore } from "@/stores/chat/chat-store"
 import { useSettingsStore } from "@/stores/settings"
 
 export function useSessionPowerGuard(): void {
-  const sessions = useChatStore((s) => s.sessions)
+  // Derive a primitive key inside the selector so streaming tokens do not
+  // re-render this root-mounted hook unless the in-flight session set changes.
+  const runningKey = useChatStore((s) => inFlightSessionIds(s.sessions).join(","))
   const appDefault = resolveDefaultPowerMode(useSettingsStore((s) => s.settings))
-
-  // One scan per store tick, and a STABLE key out of it: this store updates on
-  // every streamed token, and re-running the Dexie read for each one would put
-  // a query on the token path.
-  const runningIds = useMemo(() => inFlightSessionIds(sessions), [sessions])
-  const runningKey = runningIds.join(",")
 
   const rows = useLiveQuery(
     () => getSessionsByIds(runningKey ? runningKey.split(",") : []),

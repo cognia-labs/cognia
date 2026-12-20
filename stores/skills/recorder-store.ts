@@ -145,14 +145,32 @@ export const useRecorderStore = create<RecorderStoreState>((set, get) => ({
     return true
   },
 
-  setUi: (patch) => set(patch),
+  setUi: (patch) =>
+    set((state) => {
+      for (const [key, value] of Object.entries(patch)) {
+        if (state[key as keyof RecorderUiState] !== value) return patch
+      }
+      return state
+    }),
   setOptions: (patch) => set((state) => ({ options: { ...state.options, ...patch } })),
   setPreflight: (preflight) => set({ preflight }),
 
   setCapturedSteps: (steps) => set(withDerivedSteps(steps, get().edits)),
 
   appendStep: (step) =>
-    set((state) => withDerivedSteps([...state.capturedSteps, step], state.edits)),
+    set((state) => {
+      const capturedSteps = [...state.capturedSteps, step]
+      // O(1) incremental append during live capture when no manual steps or
+      // custom ordering are active (avoids O(N²) full rebuilds over 400 steps).
+      if (state.edits.manual.length === 0 && !state.edits.order?.length) {
+        const added = applyStepEdits([step], state.edits)
+        return {
+          capturedSteps,
+          steps: added.length > 0 ? [...state.steps, ...added] : state.steps,
+        }
+      }
+      return withDerivedSteps(capturedSteps, state.edits)
+    }),
 
   dropStep: (seq) =>
     set((state) =>

@@ -1178,4 +1178,32 @@ describe("Host scoped project hydration", () => {
     expect(useProjectStore.getState().projects.map((row) => row.id)).toEqual(["host-b"])
     expect(putProject).not.toHaveBeenCalled()
   })
+
+  it("short-circuits no-op archive, unarchive, tag, session, and knowledge mutations without touching Dexie", () => {
+    const project = projectFixture({
+      id: "p-noop",
+      isArchived: false,
+      tags: ["alpha"],
+      sessionIds: ["s-1"],
+      knowledgeBase: [],
+    })
+    useProjectStore.setState({ projects: [project], loaded: true })
+    putProject.mockClear()
+
+    const before = useProjectStore.getState()
+    useProjectStore.getState().unarchiveProject("p-noop")
+    useProjectStore.getState().removeTag("p-noop", "missing-tag")
+    useProjectStore.getState().removeSessionFromProject("p-noop", "missing-session")
+    useProjectStore.getState().updateKnowledgeFile("p-noop", "missing-file", "x")
+    useProjectStore.getState().removeKnowledgeFile("p-noop", "missing-file")
+    expect(useProjectStore.getState()).toBe(before)
+    expect(putProject).not.toHaveBeenCalled()
+
+    useProjectStore.getState().archiveProject("p-noop")
+    expect(putProject).toHaveBeenCalledTimes(1)
+    const archivedState = useProjectStore.getState()
+    useProjectStore.getState().archiveProject("p-noop")
+    expect(useProjectStore.getState()).toBe(archivedState)
+    expect(putProject).toHaveBeenCalledTimes(1)
+  })
 })

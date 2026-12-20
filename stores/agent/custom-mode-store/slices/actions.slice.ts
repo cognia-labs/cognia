@@ -132,6 +132,20 @@ function createModeRecord(mode: Partial<CustomModeConfig>): CustomModeConfig {
   return newMode
 }
 
+function serializeModeForExport(mode: CustomModeConfig) {
+  return {
+    ...mode,
+    // Emit CLI-compatible flat aliases alongside GUI `*Override` fields so
+    // both desktop and CLI consumers read the exact same effective settings.
+    ...(mode.modelOverride ? { model: mode.modelOverride } : {}),
+    ...(mode.temperatureOverride !== undefined ? { temperature: mode.temperatureOverride } : {}),
+    ...(mode.maxTokensOverride !== undefined ? { maxTokens: mode.maxTokensOverride } : {}),
+    // Reset usage stats for export
+    usageCount: 0,
+    lastUsedAt: undefined,
+  }
+}
+
 export const createCustomModeActionsSlice = (
   set: CustomModeStoreSet,
   get: CustomModeStoreGet
@@ -296,19 +310,7 @@ export const createCustomModeActionsSlice = (
     const exportData = {
       version: "1.0",
       type: "custom-mode",
-      mode: {
-        ...mode,
-        // Emit CLI-compatible flat aliases alongside GUI `*Override` fields so
-        // both desktop and CLI consumers read the exact same effective settings.
-        ...(mode.modelOverride ? { model: mode.modelOverride } : {}),
-        ...(mode.temperatureOverride !== undefined
-          ? { temperature: mode.temperatureOverride }
-          : {}),
-        ...(mode.maxTokensOverride !== undefined ? { maxTokens: mode.maxTokensOverride } : {}),
-        // Reset usage stats for export
-        usageCount: 0,
-        lastUsedAt: undefined,
-      },
+      mode: serializeModeForExport(mode),
     }
 
     return JSON.stringify(exportData, null, 2)
@@ -337,14 +339,7 @@ export const createCustomModeActionsSlice = (
   },
 
   exportAllModes: () => {
-    const modes = Object.values(get().customModes).map((mode) => ({
-      ...mode,
-      ...(mode.modelOverride ? { model: mode.modelOverride } : {}),
-      ...(mode.temperatureOverride !== undefined ? { temperature: mode.temperatureOverride } : {}),
-      ...(mode.maxTokensOverride !== undefined ? { maxTokens: mode.maxTokensOverride } : {}),
-      usageCount: 0,
-      lastUsedAt: undefined,
-    }))
+    const modes = Object.values(get().customModes).map(serializeModeForExport)
 
     const exportData = {
       version: "1.0",
@@ -403,13 +398,13 @@ export const createCustomModeActionsSlice = (
   // =====================================================================
 
   generateModeFromDescription: async (request) => {
-    set({ isGenerating: true, generationError: null })
-
     try {
-      // Analyze description for patterns
+      // Analyze description synchronously without triggering a redundant
+      // isGenerating true → false double set() cycle.
       const result = analyzeModeDescription(request)
-
-      set({ isGenerating: false })
+      if (get().generationError !== null || get().isGenerating) {
+        set({ isGenerating: false, generationError: null })
+      }
       return result
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : "Generation failed"

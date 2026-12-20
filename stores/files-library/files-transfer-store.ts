@@ -104,109 +104,114 @@ export const useFilesTransferStore = create<FilesTransferState>((set, get) => ({
   },
 
   markRunning: (id, abortController) =>
-    set((state) => ({
-      tasks: state.tasks.map((task) => {
-        if (task.id !== id) return task
-        // Allow retrying a previously cancelled or failed task when a fresh
-        // abortController is supplied, while still ignoring late starts on a
-        // cancelled task without a fresh controller.
-        if (task.status === "cancelled" && !abortController) return task
-        return {
-          ...task,
-          status: "running",
-          phase: undefined,
-          cancelling: false,
-          error: undefined,
-          updatedAt: Date.now(),
-          ...(abortController ? { abortController } : {}),
-        }
-      }),
-    })),
+    set((state) => {
+      const idx = state.tasks.findIndex((t) => t.id === id)
+      if (idx === -1) return state
+      const task = state.tasks[idx]
+      if (task.status === "cancelled" && !abortController) return state
+      const tasks = state.tasks.slice()
+      tasks[idx] = {
+        ...task,
+        status: "running",
+        phase: undefined,
+        cancelling: false,
+        error: undefined,
+        updatedAt: Date.now(),
+        ...(abortController ? { abortController } : {}),
+      }
+      return { tasks }
+    }),
 
   setPhase: (id, phase) =>
-    set((state) => ({
-      tasks: state.tasks.map((task) =>
-        task.id === id && task.status === "running"
-          ? {
-              ...task,
-              phase,
-              updatedAt: Date.now(),
-            }
-          : task
-      ),
-    })),
+    set((state) => {
+      const idx = state.tasks.findIndex((t) => t.id === id)
+      if (idx === -1) return state
+      const task = state.tasks[idx]
+      if (task.status !== "running" || task.phase === phase) return state
+      const tasks = state.tasks.slice()
+      tasks[idx] = { ...task, phase, updatedAt: Date.now() }
+      return { tasks }
+    }),
 
   updateProgress: (id, loadedBytes, totalBytes) =>
-    set((state) => ({
-      tasks: state.tasks.map((task) => {
-        if (task.id !== id || task.status === "cancelled") return task
-        const nextTotal =
-          totalBytes !== undefined && Number.isFinite(totalBytes)
-            ? Math.max(0, totalBytes)
-            : task.totalBytes
-        const clampedLoaded =
-          nextTotal > 0 ? Math.min(Math.max(0, loadedBytes), nextTotal) : Math.max(0, loadedBytes)
-        return {
-          ...task,
-          loadedBytes: clampedLoaded,
-          totalBytes: nextTotal,
-          updatedAt: Date.now(),
-        }
-      }),
-    })),
+    set((state) => {
+      const idx = state.tasks.findIndex((t) => t.id === id)
+      if (idx === -1) return state
+      const task = state.tasks[idx]
+      if (task.status === "cancelled") return state
+      const nextTotal =
+        totalBytes !== undefined && Number.isFinite(totalBytes)
+          ? Math.max(0, totalBytes)
+          : task.totalBytes
+      const clampedLoaded =
+        nextTotal > 0 ? Math.min(Math.max(0, loadedBytes), nextTotal) : Math.max(0, loadedBytes)
+      if (task.loadedBytes === clampedLoaded && task.totalBytes === nextTotal) return state
+      const tasks = state.tasks.slice()
+      tasks[idx] = {
+        ...task,
+        loadedBytes: clampedLoaded,
+        totalBytes: nextTotal,
+        updatedAt: Date.now(),
+      }
+      return { tasks }
+    }),
 
   markCompleted: (id) =>
-    set((state) => ({
-      tasks: state.tasks.map((task) =>
-        // Never jump a finalized "cancelled" task to "completed".
-        task.id === id && task.status !== "cancelled"
-          ? {
-              ...task,
-              status: "completed",
-              phase: undefined,
-              cancelling: false,
-              loadedBytes: task.totalBytes,
-              error: undefined,
-              abortController: undefined,
-              updatedAt: Date.now(),
-            }
-          : task
-      ),
-    })),
+    set((state) => {
+      const idx = state.tasks.findIndex((t) => t.id === id)
+      if (idx === -1) return state
+      const task = state.tasks[idx]
+      if (task.status === "cancelled" || task.status === "completed") return state
+      const tasks = state.tasks.slice()
+      tasks[idx] = {
+        ...task,
+        status: "completed",
+        phase: undefined,
+        cancelling: false,
+        loadedBytes: task.totalBytes,
+        error: undefined,
+        abortController: undefined,
+        updatedAt: Date.now(),
+      }
+      return { tasks }
+    }),
 
   markCancelled: (id) =>
-    set((state) => ({
-      tasks: state.tasks.map((task) =>
-        task.id === id && task.status !== "completed"
-          ? {
-              ...task,
-              status: "cancelled",
-              phase: undefined,
-              cancelling: false,
-              abortController: undefined,
-              updatedAt: Date.now(),
-            }
-          : task
-      ),
-    })),
+    set((state) => {
+      const idx = state.tasks.findIndex((t) => t.id === id)
+      if (idx === -1) return state
+      const task = state.tasks[idx]
+      if (task.status === "completed" || task.status === "cancelled") return state
+      const tasks = state.tasks.slice()
+      tasks[idx] = {
+        ...task,
+        status: "cancelled",
+        phase: undefined,
+        cancelling: false,
+        abortController: undefined,
+        updatedAt: Date.now(),
+      }
+      return { tasks }
+    }),
 
   markFailed: (id, error) =>
-    set((state) => ({
-      tasks: state.tasks.map((task) =>
-        task.id === id && task.status !== "cancelled"
-          ? {
-              ...task,
-              status: "failed",
-              phase: undefined,
-              cancelling: false,
-              error,
-              abortController: undefined,
-              updatedAt: Date.now(),
-            }
-          : task
-      ),
-      open: true,
-    })),
+    set((state) => {
+      const idx = state.tasks.findIndex((t) => t.id === id)
+      if (idx === -1) return state
+      const task = state.tasks[idx]
+      if (task.status === "cancelled") return state
+      const tasks = state.tasks.slice()
+      tasks[idx] = {
+        ...task,
+        status: "failed",
+        phase: undefined,
+        cancelling: false,
+        error,
+        abortController: undefined,
+        updatedAt: Date.now(),
+      }
+      return { tasks, open: true }
+    }),
 
   cancelTask: (id) => {
     const target = get().tasks.find((task) => task.id === id)
@@ -265,18 +270,24 @@ export const useFilesTransferStore = create<FilesTransferState>((set, get) => ({
   dismissTask: (id) =>
     set((state) => {
       const target = state.tasks.find((task) => task.id === id)
-      if (target && (target.status === "queued" || target.status === "running")) {
+      if (!target) return state
+      if (target.status === "queued" || target.status === "running") {
         target.abortController?.abort()
       }
       return { tasks: state.tasks.filter((task) => task.id !== id) }
     }),
 
   clearFinished: () =>
-    set((state) => ({
-      tasks: state.tasks.filter(
-        (task) => task.status !== "completed" && task.status !== "cancelled"
-      ),
-    })),
+    set((state) => {
+      if (!state.tasks.some((task) => task.status === "completed" || task.status === "cancelled")) {
+        return state
+      }
+      return {
+        tasks: state.tasks.filter(
+          (task) => task.status !== "completed" && task.status !== "cancelled"
+        ),
+      }
+    }),
 
   setOpen: (open) => set({ open }),
 

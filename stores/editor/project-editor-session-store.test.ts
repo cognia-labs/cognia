@@ -96,4 +96,28 @@ describe("useProjectEditorSessionStore", () => {
     activateProjectEditorAccountStorage("no-sessions")
     expect(useProjectEditorSessionStore.getState().sessions).toEqual({})
   })
+
+  it("never clobbers unscoped guest storage on clear and bounds sessions by LRU", () => {
+    window.localStorage.setItem(
+      "cognia-project-editor-sessions",
+      JSON.stringify({
+        state: { sessions: { guest: { rootKey: "/g", openPaths: [], activePath: null } } },
+      })
+    )
+    activateProjectEditorAccountStorage("acct-lru")
+    for (let i = 0; i < 110; i += 1) {
+      useProjectEditorSessionStore.getState().setSession(`scope-${i}`, {
+        rootKey: `/r/${i}`,
+        openPaths: [],
+        activePath: null,
+      })
+    }
+    const keys = Object.keys(useProjectEditorSessionStore.getState().sessions)
+    expect(keys).toHaveLength(100)
+    expect(keys).not.toContain("scope-0")
+    expect(keys).toContain("scope-109")
+
+    clearProjectEditorAccountStorage()
+    expect(window.localStorage.getItem("cognia-project-editor-sessions")).toContain("/g")
+  })
 })

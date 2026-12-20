@@ -349,6 +349,80 @@ function normalizeAll(
   )
 }
 
+interface PersistedDockTabsCache {
+  bySession: Record<string, SessionDockTabs>
+  entryBySession: Map<
+    string,
+    {
+      order: DockTabKey[]
+      dock: RememberedDock | null
+      pages: DockPageTab[]
+      activePageTabId: string | null
+      closedTabs: ClosedDockTab[] | undefined
+      lastUsedAt: number
+    }
+  >
+  result: Record<string, SessionDockTabs>
+}
+
+let cachedDockTabsPersist: PersistedDockTabsCache | null = null
+
+function memoizedPersistedDockTabs(
+  bySession: Record<string, SessionDockTabs>
+): Record<string, SessionDockTabs> {
+  if (cachedDockTabsPersist) {
+    if (cachedDockTabsPersist.bySession === bySession) return cachedDockTabsPersist.result
+    const keys = Object.keys(bySession)
+    if (keys.length === cachedDockTabsPersist.entryBySession.size) {
+      let same = true
+      for (const id of keys) {
+        const cur = bySession[id]
+        const prev = cachedDockTabsPersist.entryBySession.get(id)
+        if (
+          !prev ||
+          prev.order !== cur.order ||
+          prev.dock !== cur.dock ||
+          prev.pages !== cur.pages ||
+          prev.activePageTabId !== cur.activePageTabId ||
+          prev.closedTabs !== cur.closedTabs
+        ) {
+          same = false
+          break
+        }
+      }
+      if (same) {
+        cachedDockTabsPersist.bySession = bySession
+        return cachedDockTabsPersist.result
+      }
+    }
+  }
+  const entryBySession: PersistedDockTabsCache["entryBySession"] = new Map()
+  const result: Record<string, SessionDockTabs> = {}
+  for (const [id, entry] of Object.entries(bySession)) {
+    entryBySession.set(id, {
+      order: entry.order,
+      dock: entry.dock,
+      pages: entry.pages,
+      activePageTabId: entry.activePageTabId,
+      closedTabs: entry.closedTabs,
+      lastUsedAt: entry.lastUsedAt,
+    })
+    result[id] = {
+      ...entry,
+      pendingBrowserRequests: undefined,
+      reviewAttention: undefined,
+      changesDestination: undefined,
+      gitDestination: undefined,
+      pages: entry.pages.map((page) =>
+        isSandboxPreviewBootstrapUrl(page.url) ? { ...page, url: "", title: "" } : page
+      ),
+      closedTabs: readClosedTabs(entry.closedTabs),
+    }
+  }
+  cachedDockTabsPersist = { bySession, entryBySession, result }
+  return result
+}
+
 export const useDockTabsStore = create<DockTabsState>()(
   persist(
     (set, get) => ({
@@ -408,19 +482,28 @@ export const useDockTabsStore = create<DockTabsState>()(
               }
         ),
       clearReviewState: () =>
-        set((state) => ({
-          bySession: Object.fromEntries(
-            Object.entries(state.bySession).map(([id, entry]) => [
-              id,
-              {
+        set((state) => {
+          let changed = false
+          const next: Record<string, SessionDockTabs> = {}
+          for (const [id, entry] of Object.entries(state.bySession)) {
+            if (
+              entry.reviewAttention ||
+              (entry.changesDestination ?? null) !== null ||
+              (entry.gitDestination ?? null) !== null
+            ) {
+              changed = true
+              next[id] = {
                 ...entry,
                 reviewAttention: false,
                 changesDestination: null,
                 gitDestination: null,
-              },
-            ])
-          ),
-        })),
+              }
+            } else {
+              next[id] = entry
+            }
+          }
+          return changed ? { bySession: next } : state
+        }),
       moveTab: (sessionId, currentOrder, key, toIndex) =>
         set((state) => {
           const from = currentOrder.indexOf(key)
@@ -540,27 +623,12 @@ export const useDockTabsStore = create<DockTabsState>()(
     }),
     {
       name: "cognia-dock-tabs-v1",
-      storage: persistCoalescedLocalStorage(),
+      storage: persistCoalescedLocalStorage({ skipShallowEqual: true }),
       version: 2,
       partialize: (state) => ({
-        // `touch` and `merge` already enforce `pruneByLastUsed`; avoid re-sorting
-        // the entire 200-session map a second time on every write.
-        bySession: Object.fromEntries(
-          Object.entries(state.bySession).map(([id, entry]) => [
-            id,
-            {
-              ...entry,
-              pendingBrowserRequests: undefined,
-              reviewAttention: undefined,
-              changesDestination: undefined,
-              gitDestination: undefined,
-              pages: entry.pages.map((page) =>
-                isSandboxPreviewBootstrapUrl(page.url) ? { ...page, url: "", title: "" } : page
-              ),
-              closedTabs: readClosedTabs(entry.closedTabs),
-            },
-          ])
-        ),
+        // `touch` and `merge` already enforce `pruneByLastUsed`; memoize by
+        // persisted fields so runtime-only review/browser flags never rewrite.
+        bySession: memoizedPersistedDockTabs(state.bySession),
       }),
       merge: (persisted, current) => ({
         ...current,

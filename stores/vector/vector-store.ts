@@ -50,10 +50,11 @@ export const useVectorStore = create<VectorStoreState>()(
     }),
     {
       name: "cognia-vector-settings",
-      storage: persistLocalStorage(),
+      storage: persistLocalStorage({ skipShallowEqual: true }),
       // Bump when the persisted shape changes; Zustand then discards a
       // persisted state from an older version.
       version: 2,
+      partialize: (state) => ({ settings: state.settings }),
     }
   )
 )

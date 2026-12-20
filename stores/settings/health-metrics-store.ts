@@ -20,11 +20,8 @@ import {
   mergeBucketLists,
   recordToBuckets,
 } from "@cognia/provider-core/providers/health-metrics-collector"
-import {
-  deploymentKeyOf,
-  DEPLOYMENT_MODEL_WILDCARD,
-  providerIdOfDeploymentKey,
-} from "@cognia/provider-types/deployment"
+import { providerIdOfDeploymentKey } from "@cognia/provider-types/deployment"
+import { deploymentKeyFor, keyBelongsToProvider } from "./circuit-breaker-store"
 import {
   DEFAULT_HEALTH_METRICS_CONFIG,
   EMPTY_PROVIDER_HEALTH_METRICS,
@@ -42,23 +39,11 @@ function emptyMetrics(providerId: string): ProviderHealthMetrics {
   return { providerId, ...EMPTY_PROVIDER_HEALTH_METRICS }
 }
 
-/**
- * Store key for a record. Ids that cannot be encoded (contain `::`) fall back
- * to the raw providerId so the sample is never dropped; `keysForProvider`
- * matches that fallback too.
- */
 function deploymentKeyForRecord(record: MetricsRecord): string {
-  return (
-    deploymentKeyOf({
-      providerId: record.providerId,
-      modelId: record.modelId ?? DEPLOYMENT_MODEL_WILDCARD,
-      ...(record.keyId !== undefined ? { keyId: record.keyId } : {}),
-    }) ?? record.providerId
-  )
-}
-
-function keyBelongsToProvider(key: string, providerId: string): boolean {
-  return key === providerId || providerIdOfDeploymentKey(key) === providerId
+  return deploymentKeyFor(record.providerId, {
+    ...(record.modelId !== undefined ? { modelId: record.modelId } : {}),
+    ...(record.keyId !== undefined ? { keyId: record.keyId } : {}),
+  })
 }
 
 function keysForProvider(buckets: Record<string, unknown>, providerId: string): string[] {

@@ -53,11 +53,11 @@ export const useEvalRunStore = create<EvalRunState>((set, get) => ({
       controller,
     }),
 
-  updateProgress: (progress) => set((s) => (s.active ? { active: { ...s.active, progress } } : {})),
+  updateProgress: (progress) => set((s) => (s.active ? { active: { ...s.active, progress } } : s)),
 
   cancel: () => {
     get().controller?.abort()
-    set((s) => (s.active ? { active: { ...s.active, cancelling: true } } : {}))
+    set((s) => (s.active ? { active: { ...s.active, cancelling: true } } : s))
   },
 
   finish: () => set({ active: null, controller: null }),

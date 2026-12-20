@@ -149,14 +149,15 @@ export const useCommentStore = create<CommentState>()((set, get) => ({
         ...state.comments,
         [docId]: (state.comments[docId] || []).map((c) => {
           if (c.id !== commentId) return c
-          const reactions = [...c.reactions]
-          const existing = reactions.find((r) => r.emoji === emoji)
-          if (existing) {
-            if (!existing.users.includes(userId)) existing.users.push(userId)
-          } else {
-            reactions.push({ emoji, users: [userId] })
+          const idx = c.reactions.findIndex((r) => r.emoji === emoji)
+          if (idx >= 0) {
+            const existing = c.reactions[idx]
+            if (existing.users.includes(userId)) return c
+            const reactions = c.reactions.slice()
+            reactions[idx] = { ...existing, users: [...existing.users, userId] }
+            return { ...c, reactions }
           }
-          return { ...c, reactions }
+          return { ...c, reactions: [...c.reactions, { emoji, users: [userId] }] }
         }),
       },
     }))
@@ -224,12 +225,15 @@ export const useCommentStore = create<CommentState>()((set, get) => ({
   setActiveThread: (threadId) => set({ activeThreadId: threadId }),
 
   clearDocumentComments: (docId) => {
-    set((state) => {
-      const { [docId]: _removed, ...rest } = state.comments
-      const nextLoaded = new Set(state.loadedDocs)
-      nextLoaded.delete(docId)
-      return { comments: rest, loadedDocs: nextLoaded }
-    })
+    const hadInMemory = docId in get().comments || get().loadedDocs.has(docId)
+    if (hadInMemory) {
+      set((state) => {
+        const { [docId]: _removed, ...rest } = state.comments
+        const nextLoaded = new Set(state.loadedDocs)
+        nextLoaded.delete(docId)
+        return { comments: rest, loadedDocs: nextLoaded }
+      })
+    }
     safeDexieCall("clearForDocument", () => canvasCommentsDb.clearForDocument(docId))
   },
 }))

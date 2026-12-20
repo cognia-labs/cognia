@@ -22,17 +22,19 @@ import { useTerminalStore } from "@/stores/terminal/terminal-store"
 
 export function StatusBarTerminal() {
   const t = useTranslations("desktop.statusBar")
-  // Narrow selectors: this renders inside a bar that is mounted on every
-  // desktop route, so subscribing to the whole store would re-render it on
-  // every keystroke's worth of session churn.
-  const sessions = useTerminalStore((s) => s.sessions)
+  // Primitive selectors: this renders inside a bar that is mounted on every
+  // desktop route, so subscribing to `s.sessions` directly would re-render it
+  // on every terminal title, cwd, or activity update.
+  const count = useTerminalStore((s) => Object.keys(s.sessions).length)
+  const hasRunning = useTerminalStore((s) => {
+    for (const key in s.sessions) {
+      if (s.sessions[key]?.status === "running") return true
+    }
+    return false
+  })
   const panelOpen = useTerminalStore((s) => s.panelOpen)
   const togglePanel = useTerminalStore((s) => s.togglePanel)
   const { canSpawn } = useTerminalTransport()
-
-  const rows = Object.values(sessions)
-  const count = rows.length
-  const hasRunning = rows.some((row) => row.status === "running")
 
   if (count === 0 && !canSpawn) return null
 

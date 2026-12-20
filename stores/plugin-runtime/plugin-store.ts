@@ -5,7 +5,12 @@
 import { registerAccountStorageLifecycle } from "@/lib/accounts/account-storage-registry"
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
+import {
+  createAccountScopedPersistLifecycle,
+  persistCoalescedLocalStorage,
+  readPersistedStorageState,
+  safeLocalStorageGetItem,
+} from "@/stores/persist-storage"
 import { invoke } from "@tauri-apps/api/core"
 import type {
   ExtensionCompatibilityDiagnostic,
@@ -41,55 +46,54 @@ import { purgePluginAccountData } from "@/lib/plugin/api/storage-api"
 
 const PLUGIN_POLICY_STORAGE_KEY = "cognia.plugins.policy"
 
-/**
- * Resolve the active plugin-point governance mode without creating a
- * circular import on `lib/plugin/core/manager`. Honours the
- * `COGNIA_PLUGIN_POINT_GOVERNANCE_MODE` env override first, then the
- * persisted policy in `localStorage`, then defaults to `"warn"`.
- */
-function resolvePluginPointGovernanceMode(): PluginPointGovernanceMode {
-  const fromEnv =
-    typeof process !== "undefined" ? process.env?.COGNIA_PLUGIN_POINT_GOVERNANCE_MODE : undefined
-  if (fromEnv === "warn" || fromEnv === "block") {
-    return fromEnv
-  }
-  if (typeof window === "undefined") return "warn"
-  try {
-    const raw = window.localStorage.getItem(PLUGIN_POLICY_STORAGE_KEY)
-    if (!raw) return "warn"
-    const parsed = JSON.parse(raw) as { governance?: unknown }
-    return parsed?.governance === "block" ? "block" : "warn"
-  } catch {
-    return "warn"
-  }
-}
-
-/**
- * Reads a boolean field from the persisted plugin-policy localStorage
- * blob. Mirrors `resolvePluginPointGovernanceMode` so the seed path in
- * `initialize()` doesn't depend on the Settings panel implementation
- * details (the policy panel writes to the same key but is mounted
- * later).
- */
-// ADR 0016 P0-3 (2026-05-17) — `signatureRequired` is default-on; users can
-// disable via Settings → Plugins → Policy. `autoUpdate` stays default-off.
-const PLUGIN_POLICY_DEFAULTS: Record<"signatureRequired" | "autoUpdate", boolean> = {
+const PLUGIN_POLICY_DEFAULTS = {
+  governance: "warn" as PluginPointGovernanceMode,
   signatureRequired: true,
   autoUpdate: false,
 }
 
-function resolvePluginPolicyFlag(field: "signatureRequired" | "autoUpdate"): boolean {
-  const fallback = PLUGIN_POLICY_DEFAULTS[field]
-  if (typeof window === "undefined") return fallback
-  try {
-    const raw = window.localStorage.getItem(PLUGIN_POLICY_STORAGE_KEY)
-    if (!raw) return fallback
-    const parsed = JSON.parse(raw) as Record<string, unknown>
-    if (typeof parsed?.[field] === "boolean") return parsed[field] as boolean
-    return fallback
-  } catch {
-    return fallback
+/** Read and parse `cognia.plugins.policy` once (shared across initialize and scanPlugins). */
+function readPersistedPluginPolicy(): {
+  governance: PluginPointGovernanceMode
+  signatureRequired: boolean
+  autoUpdate: boolean
+} {
+  const fromEnv =
+    typeof process !== "undefined" ? process.env?.COGNIA_PLUGIN_POINT_GOVERNANCE_MODE : undefined
+  const envGovernance: PluginPointGovernanceMode | null =
+    fromEnv === "warn" || fromEnv === "block" ? fromEnv : null
+
+  const raw =
+    typeof window === "undefined" ? null : safeLocalStorageGetItem(PLUGIN_POLICY_STORAGE_KEY)
+  if (!raw) {
+    return {
+      ...PLUGIN_POLICY_DEFAULTS,
+      ...(envGovernance ? { governance: envGovernance } : {}),
+    }
   }
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    return {
+      governance: envGovernance ?? (parsed?.governance === "block" ? "block" : "warn"),
+      signatureRequired:
+        typeof parsed?.signatureRequired === "boolean"
+          ? parsed.signatureRequired
+          : PLUGIN_POLICY_DEFAULTS.signatureRequired,
+      autoUpdate:
+        typeof parsed?.autoUpdate === "boolean"
+          ? parsed.autoUpdate
+          : PLUGIN_POLICY_DEFAULTS.autoUpdate,
+    }
+  } catch {
+    return {
+      ...PLUGIN_POLICY_DEFAULTS,
+      ...(envGovernance ? { governance: envGovernance } : {}),
+    }
+  }
+}
+
+function resolvePluginPointGovernanceMode(): PluginPointGovernanceMode {
+  return readPersistedPluginPolicy().governance
 }
 
 const log = loggers.plugin
@@ -264,7 +268,111 @@ const PLUGIN_STORAGE_KEY = "cognia-plugins"
  * Writes are coalesced instead; the account functions below flush or cancel
  * the pending write wherever they read or delete the key directly.
  */
-const pluginPersistStorage = persistCoalescedLocalStorage<Partial<PluginState>>()
+const pluginPersistStorage = persistCoalescedLocalStorage<Partial<PluginState>>({
+  skipShallowEqual: true,
+})
+
+interface PersistedPluginProjection {
+  manifest: PluginManifest
+  status: PluginStatus
+  source: PluginSource
+  path: string
+  config: Record<string, unknown>
+  verificationSnapshot?: PluginVerificationSnapshot
+  lastKnownGoodVerification?: PluginVerificationSnapshot
+  installedAt?: Date
+  updatedAt?: Date
+}
+
+let cachedPersistedPluginsInput: Record<string, Plugin> | null = null
+let cachedPersistedPluginsEntryMeta = new Map<
+  string,
+  {
+    manifest: PluginManifest
+    persistedStatus: PluginStatus
+    source: PluginSource
+    path: string
+    config: Record<string, unknown>
+    verificationSnapshot?: PluginVerificationSnapshot
+    lastKnownGoodVerification?: PluginVerificationSnapshot
+    installedAt?: Date
+    updatedAt?: Date
+  }
+>()
+let cachedPersistedPluginsResult: Record<string, PersistedPluginProjection> = {}
+
+function memoizedPersistedPlugins(
+  plugins: Record<string, Plugin>
+): Record<string, PersistedPluginProjection> {
+  if (plugins === cachedPersistedPluginsInput) return cachedPersistedPluginsResult
+  const keys = Object.keys(plugins)
+  if (keys.length === cachedPersistedPluginsEntryMeta.size) {
+    let same = true
+    for (const id of keys) {
+      const plugin = plugins[id]
+      const prev = cachedPersistedPluginsEntryMeta.get(id)
+      if (
+        !plugin?.manifest ||
+        !prev ||
+        prev.manifest !== plugin.manifest ||
+        prev.persistedStatus !== normalizePersistedPluginStatus(plugin.status) ||
+        prev.source !== plugin.source ||
+        prev.path !== plugin.path ||
+        prev.config !== plugin.config ||
+        prev.verificationSnapshot !== plugin.verificationSnapshot ||
+        prev.lastKnownGoodVerification !== plugin.lastKnownGoodVerification ||
+        prev.installedAt !== plugin.installedAt ||
+        prev.updatedAt !== plugin.updatedAt
+      ) {
+        same = false
+        break
+      }
+    }
+    if (same) {
+      cachedPersistedPluginsInput = plugins
+      return cachedPersistedPluginsResult
+    }
+  }
+
+  const nextMeta = new Map<
+    string,
+    typeof cachedPersistedPluginsEntryMeta extends Map<string, infer V> ? V : never
+  >()
+  const nextResult: Record<string, PersistedPluginProjection> = {}
+  for (const [id, plugin] of Object.entries(plugins)) {
+    if (!plugin?.manifest) continue
+    const persistedStatus = normalizePersistedPluginStatus(plugin.status)
+    nextMeta.set(id, {
+      manifest: plugin.manifest,
+      persistedStatus,
+      source: plugin.source,
+      path: plugin.path,
+      config: plugin.config,
+      verificationSnapshot: plugin.verificationSnapshot,
+      lastKnownGoodVerification: plugin.lastKnownGoodVerification,
+      installedAt: plugin.installedAt,
+      updatedAt: plugin.updatedAt,
+    })
+    nextResult[id] = {
+      manifest:
+        plugin.source === "builtin"
+          ? slimBuiltinManifestForPersist(plugin.manifest)
+          : plugin.manifest,
+      status: persistedStatus,
+      source: plugin.source,
+      path: plugin.path,
+      config: plugin.config,
+      verificationSnapshot: plugin.verificationSnapshot,
+      lastKnownGoodVerification: plugin.lastKnownGoodVerification,
+      installedAt: plugin.installedAt,
+      updatedAt: plugin.updatedAt,
+    }
+  }
+  cachedPersistedPluginsInput = plugins
+  cachedPersistedPluginsEntryMeta = nextMeta
+  cachedPersistedPluginsResult = nextResult
+  return nextResult
+}
 
 /** Write the pending plugin snapshot now (tests, and direct readers of the key). */
 export function flushPluginPersistence(): void {
@@ -351,6 +459,92 @@ async function resolveVerifiedPluginManager(action: string) {
 // Store Implementation
 // =============================================================================
 
+function upsertPluginCollectionItem<
+  K extends "tools" | "components" | "modes" | "commands",
+  T extends NonNullable<Plugin[K]>[number],
+>(
+  state: PluginState,
+  pluginId: string,
+  field: K,
+  item: T,
+  matches: (existing: T) => boolean
+): Partial<PluginState> | PluginState {
+  const plugin = state.plugins[pluginId]
+  if (!plugin) return state
+  const current = (plugin[field] ?? []) as T[]
+  return {
+    plugins: {
+      ...state.plugins,
+      [pluginId]: { ...plugin, [field]: [...current.filter((x) => !matches(x)), item] },
+    },
+  }
+}
+
+function removePluginCollectionItem<
+  K extends "tools" | "components" | "modes" | "commands",
+  T extends NonNullable<Plugin[K]>[number],
+>(
+  state: PluginState,
+  pluginId: string,
+  field: K,
+  matches: (existing: T) => boolean
+): Partial<PluginState> | PluginState {
+  const plugin = state.plugins[pluginId]
+  const current = plugin?.[field] as T[] | undefined
+  if (!plugin || !current || !current.some(matches)) return state
+  return {
+    plugins: {
+      ...state.plugins,
+      [pluginId]: { ...plugin, [field]: current.filter((x) => !matches(x)) },
+    },
+  }
+}
+
+function buildDiscoveredPluginEntry(args: {
+  existing: Plugin | undefined
+  manifest: PluginManifest
+  source: PluginSource
+  path: string
+  pluginDirectory: string | undefined
+  options?: PluginDiscoveryOptions
+  status: PluginStatus
+  installedAt?: Date
+}): Plugin {
+  const { existing, manifest, source, path, pluginDirectory, options, status, installedAt } = args
+  const observedSources = mergeObservedSources(existing, source)
+  const mergedDiagnostics = withSourceTransitionDiagnostics(
+    existing,
+    source,
+    options?.compatibilityDiagnostics
+  )
+  const descriptor =
+    options?.descriptor ||
+    buildExtensionDescriptor({
+      manifest,
+      source,
+      path,
+      pluginDirectory,
+      installRootKind: options?.installRootKind,
+      observedSources,
+      compatibilityDiagnostics: mergedDiagnostics,
+    })
+  return {
+    ...existing,
+    manifest,
+    status,
+    source,
+    path,
+    descriptor,
+    resolvedIcon: resolvePluginIcon({
+      icon: manifest.icon,
+      pluginRoot: path,
+      pluginId: manifest.id,
+    }),
+    config: existing?.config || (manifest.defaultConfig as Record<string, unknown>) || {},
+    ...(installedAt ? { installedAt } : {}),
+  }
+}
+
 export const usePluginStore = create<PluginState>()(
   persist(
     (set, get) => ({
@@ -367,37 +561,15 @@ export const usePluginStore = create<PluginState>()(
           (get().removedPlugins[manifest.id] || (existing && existing.source !== "builtin"))
         )
           return
-        const observedSources = mergeObservedSources(existing, source)
-        const mergedDiagnostics = withSourceTransitionDiagnostics(
+        const plugin = buildDiscoveredPluginEntry({
           existing,
-          source,
-          options?.compatibilityDiagnostics
-        )
-        const descriptor =
-          options?.descriptor ||
-          buildExtensionDescriptor({
-            manifest,
-            source,
-            path,
-            pluginDirectory: get().pluginDirectory || undefined,
-            installRootKind: options?.installRootKind,
-            observedSources,
-            compatibilityDiagnostics: mergedDiagnostics,
-          })
-        const plugin: Plugin = {
-          ...existing,
           manifest,
-          status: existing?.status || "discovered",
           source,
           path,
-          descriptor,
-          resolvedIcon: resolvePluginIcon({
-            icon: manifest.icon,
-            pluginRoot: path,
-            pluginId: manifest.id,
-          }),
-          config: existing?.config || manifest.defaultConfig || {},
-        }
+          pluginDirectory: get().pluginDirectory || undefined,
+          options,
+          status: existing?.status || "discovered",
+        })
 
         set((state) => ({
           plugins: { ...state.plugins, [manifest.id]: plugin },
@@ -426,42 +598,17 @@ export const usePluginStore = create<PluginState>()(
           ) {
             continue
           }
-          const observedSources = mergeObservedSources(existing, source)
-          const mergedDiagnostics = withSourceTransitionDiagnostics(
-            existing,
-            source,
-            options?.compatibilityDiagnostics
-          )
-          const descriptor =
-            options?.descriptor ||
-            buildExtensionDescriptor({
-              manifest,
-              source,
-              path,
-              pluginDirectory,
-              installRootKind: options?.installRootKind,
-              observedSources,
-              compatibilityDiagnostics: mergedDiagnostics,
-            })
           const shouldInstall = Boolean(autoInstall && !existing)
-          const status: PluginStatus = shouldInstall
-            ? "installed"
-            : (existing?.status ?? "discovered")
-          nextPlugins[manifest.id] = {
-            ...existing,
+          nextPlugins[manifest.id] = buildDiscoveredPluginEntry({
+            existing,
             manifest,
-            status,
             source,
             path,
-            descriptor,
-            resolvedIcon: resolvePluginIcon({
-              icon: manifest.icon,
-              pluginRoot: path,
-              pluginId: manifest.id,
-            }),
-            config: existing?.config || manifest.defaultConfig || {},
+            pluginDirectory,
+            options,
+            status: shouldInstall ? "installed" : (existing?.status ?? "discovered"),
             ...(shouldInstall ? { installedAt: new Date() } : {}),
-          }
+          })
           discoveredEvents.push({ pluginId: manifest.id, manifest })
           if (shouldInstall) {
             installedIds.push(manifest.id)
@@ -498,16 +645,15 @@ export const usePluginStore = create<PluginState>()(
           throw new Error(`Plugin not found: ${pluginId}`)
         }
 
-        set((state) => ({
-          plugins: {
-            ...state.plugins,
-            [pluginId]: { ...plugin, status: "installed", installedAt: new Date() },
-          },
-        }))
-
         set((state) => {
           const { [pluginId]: _removed, ...removedPlugins } = state.removedPlugins
-          return { removedPlugins }
+          return {
+            plugins: {
+              ...state.plugins,
+              [pluginId]: { ...plugin, status: "installed", installedAt: new Date() },
+            },
+            removedPlugins,
+          }
         })
         get().emitEvent({ type: "plugin:installed", pluginId })
       },
@@ -796,13 +942,17 @@ export const usePluginStore = create<PluginState>()(
 
       setPluginStatus: (pluginId, status) => {
         const current = get().plugins[pluginId]
-        if (current && current.status === status) return
-        set((state) => ({
-          plugins: {
-            ...state.plugins,
-            [pluginId]: { ...state.plugins[pluginId], status },
-          },
-        }))
+        if (!current || current.status === status) return
+        set((state) => {
+          const plugin = state.plugins[pluginId]
+          if (!plugin || plugin.status === status) return state
+          return {
+            plugins: {
+              ...state.plugins,
+              [pluginId]: { ...plugin, status },
+            },
+          }
+        })
       },
 
       setPluginError: (pluginId, error) => {
@@ -815,21 +965,30 @@ export const usePluginStore = create<PluginState>()(
           return
         }
         set((state) => {
+          const plugin = state.plugins[pluginId]
           if (error === null) {
             const { [pluginId]: _, ...remainingErrors } = state.errors
             return {
-              plugins: {
-                ...state.plugins,
-                [pluginId]: { ...state.plugins[pluginId], error: undefined },
-              },
+              ...(plugin
+                ? {
+                    plugins: {
+                      ...state.plugins,
+                      [pluginId]: { ...plugin, error: undefined },
+                    },
+                  }
+                : {}),
               errors: remainingErrors,
             }
           }
           return {
-            plugins: {
-              ...state.plugins,
-              [pluginId]: { ...state.plugins[pluginId], status: "error", error },
-            },
+            ...(plugin
+              ? {
+                  plugins: {
+                    ...state.plugins,
+                    [pluginId]: { ...plugin, status: "error", error },
+                  },
+                }
+              : {}),
             errors: { ...state.errors, [pluginId]: error },
           }
         })
@@ -862,12 +1021,19 @@ export const usePluginStore = create<PluginState>()(
       },
 
       setPluginConfig: (pluginId, config) => {
-        set((state) => ({
-          plugins: {
-            ...state.plugins,
-            [pluginId]: { ...state.plugins[pluginId], config },
-          },
-        }))
+        let updated = false
+        set((state) => {
+          const plugin = state.plugins[pluginId]
+          if (!plugin) return state
+          updated = true
+          return {
+            plugins: {
+              ...state.plugins,
+              [pluginId]: { ...plugin, config },
+            },
+          }
+        })
+        if (!updated) return
 
         const plugin = get().plugins[pluginId]
         if (plugin?.hooks?.onConfigChange) {
@@ -963,154 +1129,74 @@ export const usePluginStore = create<PluginState>()(
       // =====================================================================
 
       registerPluginHooks: (pluginId, hooks) => {
-        set((state) => ({
-          plugins: {
-            ...state.plugins,
-            [pluginId]: { ...state.plugins[pluginId], hooks },
-          },
-        }))
+        set((state) => {
+          const plugin = state.plugins[pluginId]
+          if (!plugin) return state
+          return {
+            plugins: {
+              ...state.plugins,
+              [pluginId]: { ...plugin, hooks },
+            },
+          }
+        })
       },
 
       registerPluginTool: (pluginId, tool) => {
-        set((state) => {
-          const plugin = state.plugins[pluginId]
-          if (!plugin) return state
-
-          const existingTools = plugin.tools || []
-          const filteredTools = existingTools.filter((t) => t.name !== tool.name)
-
-          return {
-            plugins: {
-              ...state.plugins,
-              [pluginId]: { ...plugin, tools: [...filteredTools, tool] },
-            },
-          }
-        })
+        set((state) =>
+          upsertPluginCollectionItem(state, pluginId, "tools", tool, (t) => t.name === tool.name)
+        )
       },
 
       unregisterPluginTool: (pluginId, toolName) => {
-        set((state) => {
-          const plugin = state.plugins[pluginId]
-          if (!plugin || !plugin.tools) return state
-
-          return {
-            plugins: {
-              ...state.plugins,
-              [pluginId]: {
-                ...plugin,
-                tools: plugin.tools.filter((t) => t.name !== toolName),
-              },
-            },
-          }
-        })
+        set((state) =>
+          removePluginCollectionItem(state, pluginId, "tools", (t) => t.name === toolName)
+        )
       },
 
       registerPluginComponent: (pluginId, component) => {
-        set((state) => {
-          const plugin = state.plugins[pluginId]
-          if (!plugin) return state
-
-          const existingComponents = plugin.components || []
-          const filteredComponents = existingComponents.filter((c) => c.type !== component.type)
-
-          return {
-            plugins: {
-              ...state.plugins,
-              [pluginId]: {
-                ...plugin,
-                components: [...filteredComponents, component],
-              },
-            },
-          }
-        })
+        set((state) =>
+          upsertPluginCollectionItem(
+            state,
+            pluginId,
+            "components",
+            component,
+            (c) => c.type === component.type
+          )
+        )
       },
 
       unregisterPluginComponent: (pluginId, componentType) => {
-        set((state) => {
-          const plugin = state.plugins[pluginId]
-          if (!plugin || !plugin.components) return state
-
-          return {
-            plugins: {
-              ...state.plugins,
-              [pluginId]: {
-                ...plugin,
-                components: plugin.components.filter((c) => c.type !== componentType),
-              },
-            },
-          }
-        })
+        set((state) =>
+          removePluginCollectionItem(state, pluginId, "components", (c) => c.type === componentType)
+        )
       },
 
       registerPluginMode: (pluginId, mode) => {
-        set((state) => {
-          const plugin = state.plugins[pluginId]
-          if (!plugin) return state
-
-          const existingModes = plugin.modes || []
-          const filteredModes = existingModes.filter((m) => m.id !== mode.id)
-
-          return {
-            plugins: {
-              ...state.plugins,
-              [pluginId]: { ...plugin, modes: [...filteredModes, mode] },
-            },
-          }
-        })
+        set((state) =>
+          upsertPluginCollectionItem(state, pluginId, "modes", mode, (m) => m.id === mode.id)
+        )
       },
 
       unregisterPluginMode: (pluginId, modeId) => {
-        set((state) => {
-          const plugin = state.plugins[pluginId]
-          if (!plugin || !plugin.modes) return state
-
-          return {
-            plugins: {
-              ...state.plugins,
-              [pluginId]: {
-                ...plugin,
-                modes: plugin.modes.filter((m) => m.id !== modeId),
-              },
-            },
-          }
-        })
+        set((state) => removePluginCollectionItem(state, pluginId, "modes", (m) => m.id === modeId))
       },
 
       registerPluginCommand: (pluginId, command) => {
-        set((state) => {
-          const plugin = state.plugins[pluginId]
-          if (!plugin) return state
-
-          const existingCommands = plugin.commands || []
-          const filteredCommands = existingCommands.filter((c) => c.id !== command.id)
-
-          return {
-            plugins: {
-              ...state.plugins,
-              [pluginId]: {
-                ...plugin,
-                commands: [...filteredCommands, command],
-              },
-            },
-          }
-        })
+        set((state) =>
+          upsertPluginCollectionItem(
+            state,
+            pluginId,
+            "commands",
+            command,
+            (c) => c.id === command.id
+          )
+        )
       },
 
       unregisterPluginCommand: (pluginId, commandId) => {
-        set((state) => {
-          const plugin = state.plugins[pluginId]
-          if (!plugin || !plugin.commands) return state
-
-          return {
-            plugins: {
-              ...state.plugins,
-              [pluginId]: {
-                ...plugin,
-                commands: plugin.commands.filter((c) => c.id !== commandId),
-              },
-            },
-          }
-        })
+        set((state) =>
+          removePluginCollectionItem(state, pluginId, "commands", (c) => c.id === commandId)
+        )
       },
 
       // =====================================================================
@@ -1126,11 +1212,7 @@ export const usePluginStore = create<PluginState>()(
         // module's static graph.
         try {
           const { applyPluginPolicyToRuntime } = await import("@/lib/plugin/core/policy-runtime")
-          applyPluginPolicyToRuntime({
-            governance: resolvePluginPointGovernanceMode(),
-            signatureRequired: resolvePluginPolicyFlag("signatureRequired"),
-            autoUpdate: resolvePluginPolicyFlag("autoUpdate"),
-          })
+          applyPluginPolicyToRuntime(readPersistedPluginPolicy())
         } catch (error) {
           log.debug("Plugin policy hydration skipped:", {
             message: error instanceof Error ? error.message : String(error),
@@ -1173,51 +1255,19 @@ export const usePluginStore = create<PluginState>()(
               const { manifest, path } = entry
               const source = entry.source || "local"
               const existing = nextPlugins[manifest.id]
-              const observedSources = mergeObservedSources(existing, source)
-              const mergedDiagnostics = withSourceTransitionDiagnostics(
+              nextPlugins[manifest.id] = buildDiscoveredPluginEntry({
                 existing,
-                source,
-                entry.compatibilityDiagnostics
-              )
-              const descriptor = buildExtensionDescriptor({
                 manifest,
                 source,
                 path,
                 pluginDirectory,
-                installRootKind: entry.installRootKind,
-                observedSources,
-                compatibilityDiagnostics: mergedDiagnostics,
+                options: {
+                  installRootKind: entry.installRootKind,
+                  compatibilityDiagnostics: entry.compatibilityDiagnostics,
+                },
+                status: existing ? existing.status : "installed",
+                ...(!existing ? { installedAt: new Date() } : {}),
               })
-              if (!existing) {
-                nextPlugins[manifest.id] = {
-                  manifest,
-                  status: "installed",
-                  source,
-                  path,
-                  descriptor,
-                  resolvedIcon: resolvePluginIcon({
-                    icon: manifest.icon,
-                    pluginRoot: path,
-                    pluginId: manifest.id,
-                  }),
-                  config: (manifest.defaultConfig as Record<string, unknown>) || {},
-                  installedAt: new Date(),
-                }
-                continue
-              }
-
-              nextPlugins[manifest.id] = {
-                ...existing,
-                manifest,
-                source,
-                path,
-                descriptor,
-                resolvedIcon: resolvePluginIcon({
-                  icon: manifest.icon,
-                  pluginRoot: path,
-                  pluginId: manifest.id,
-                }),
-              }
             }
 
             return {
@@ -1316,27 +1366,10 @@ export const usePluginStore = create<PluginState>()(
       version: 2,
       storage: pluginPersistStorage,
       partialize: (state) => ({
-        // Only persist essential plugin state
+        // Only persist essential plugin state; memoized per plugin's persisted
+        // fields so transient loading/registration updates skip serialization.
         removedPlugins: state.removedPlugins,
-        plugins: Object.fromEntries(
-          Object.entries(state.plugins).map(([id, plugin]) => [
-            id,
-            {
-              manifest:
-                plugin.source === "builtin"
-                  ? slimBuiltinManifestForPersist(plugin.manifest)
-                  : plugin.manifest,
-              status: normalizePersistedPluginStatus(plugin.status),
-              source: plugin.source,
-              path: plugin.path,
-              config: plugin.config,
-              verificationSnapshot: plugin.verificationSnapshot,
-              lastKnownGoodVerification: plugin.lastKnownGoodVerification,
-              installedAt: plugin.installedAt,
-              updatedAt: plugin.updatedAt,
-            },
-          ])
-        ),
+        plugins: memoizedPersistedPlugins(state.plugins) as unknown as Record<string, Plugin>,
         pluginDirectory: state.pluginDirectory,
         pluginSettings: state.pluginSettings,
         rememberedPermissions: state.rememberedPermissions,
@@ -1389,58 +1422,42 @@ installPluginRecordReader((pluginId) => usePluginStore.getState().plugins[plugin
 // register one is loaded through this store.
 installHostPluginDispatch()
 
+const pluginAccountLifecycle = createAccountScopedPersistLifecycle<PluginState>({
+  baseKey: PLUGIN_STORAGE_KEY,
+  keyForAccount: pluginAccountStorageKey,
+  store: usePluginStore,
+  storage: pluginPersistStorage,
+  readState: readPluginAccountState,
+  resetState: () => ({ ...initialState, eventListeners: new Map() }),
+  onPurge: purgePluginAccountData,
+})
+
 /** Select the persisted plugin policy for one LocalProfile. */
-export function activatePluginAccountStorage(localAccountId: string): void {
-  if (typeof window === "undefined") return
-  // Land the outgoing key's pending snapshot under ITS name before the store
-  // is pointed elsewhere, and before the localStorage reads below.
-  pluginPersistStorage.flush()
-  const storageKey = pluginAccountStorageKey(localAccountId)
-  usePluginStore.persist.setOptions({ name: storageKey })
-  usePluginStore.setState(readPluginAccountState(storageKey))
-}
-
-export function clearPluginAccountStorage(): void {
-  // The signed-out account keeps its latest snapshot on disk.
-  pluginPersistStorage.flush()
-  usePluginStore.persist.setOptions({ name: PLUGIN_STORAGE_KEY })
-  usePluginStore.setState({ ...initialState, eventListeners: new Map() })
-}
-
-export function purgePluginAccountStorage(localAccountId: string): void {
-  if (typeof window === "undefined") return
-  const storageKey = pluginAccountStorageKey(localAccountId)
-  // A pending write would otherwise land after the removal and resurrect it.
-  pluginPersistStorage.cancel(storageKey)
-  window.localStorage.removeItem(storageKey)
-  purgePluginAccountData(localAccountId)
-}
+export const activatePluginAccountStorage = pluginAccountLifecycle.activate
+export const clearPluginAccountStorage = pluginAccountLifecycle.clear
+export const purgePluginAccountStorage = pluginAccountLifecycle.purge
 
 function readPluginAccountState(storageKey: string): Partial<PluginState> {
-  const raw = window.localStorage.getItem(storageKey)
-  if (!raw) return { ...initialState, eventListeners: new Map() }
-  try {
-    const parsed = JSON.parse(raw) as { state?: Partial<PluginState> }
-    const persisted = parsed.state ?? {}
-    const plugins = Object.fromEntries(
-      Object.entries(persisted.plugins ?? {}).map(([id, plugin]) => [
-        id,
-        { ...plugin, status: normalizePersistedPluginStatus(plugin.status) },
-      ])
-    )
-    return {
-      ...initialState,
-      ...persisted,
-      plugins,
-      pluginSettings: { ...initialState.pluginSettings, ...(persisted.pluginSettings ?? {}) },
-      rememberedPermissions: { ...(persisted.rememberedPermissions ?? {}) },
-      groupPermissionPolicies: { ...(persisted.groupPermissionPolicies ?? {}) },
-      reviews: { ...(persisted.reviews ?? {}) },
-      loading: new Set(),
-      eventListeners: new Map(),
-    }
-  } catch {
+  const persisted = readPersistedStorageState<Partial<PluginState>>(storageKey)
+  if (!persisted || typeof persisted !== "object") {
     return { ...initialState, eventListeners: new Map() }
+  }
+  const plugins = Object.fromEntries(
+    Object.entries(persisted.plugins ?? {}).map(([id, plugin]) => [
+      id,
+      { ...plugin, status: normalizePersistedPluginStatus(plugin.status) },
+    ])
+  )
+  return {
+    ...initialState,
+    ...persisted,
+    plugins,
+    pluginSettings: { ...initialState.pluginSettings, ...(persisted.pluginSettings ?? {}) },
+    rememberedPermissions: { ...(persisted.rememberedPermissions ?? {}) },
+    groupPermissionPolicies: { ...(persisted.groupPermissionPolicies ?? {}) },
+    reviews: { ...(persisted.reviews ?? {}) },
+    loading: new Set(),
+    eventListeners: new Map(),
   }
 }
 

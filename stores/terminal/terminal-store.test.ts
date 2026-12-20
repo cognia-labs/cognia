@@ -1254,4 +1254,26 @@ describe("replaceSession and adoptReplacedSessionMeta (T04)", () => {
       1
     )
   })
+
+  it("clears tabActivity on removeSession and avoids persisting on high-frequency runtime updates", () => {
+    const state = () => useTerminalStore.getState()
+    state().registerSession(baseInfo({ id: "bg-tab", projectId: "proj-a" }))
+    state().registerSession(baseInfo({ id: "fg-tab", projectId: "proj-a" }))
+    state().markTabActivity("bg-tab")
+    expect(state().tabActivity["bg-tab"]).toBe(true)
+
+    const partialize = useTerminalStore.persist.getOptions().partialize!
+    const before = partialize(state())
+    state().pushPrompt("fg-tab", 100)
+    state().closePrompt("fg-tab", 200)
+    state().pushCommand("fg-tab", { cmd: "ls", exitCode: 0, endedAt: 250 })
+    state().setSessionCwd("fg-tab", "/tmp")
+    state().setSessionStatus("fg-tab", "running")
+    const after = partialize(state())
+    // Memoized reload layout keeps identical reference across non-layout runtime updates.
+    expect(after.pendingReloadLayout).toBe(before.pendingReloadLayout)
+
+    state().removeSession("bg-tab")
+    expect(state().tabActivity["bg-tab"]).toBeUndefined()
+  })
 })

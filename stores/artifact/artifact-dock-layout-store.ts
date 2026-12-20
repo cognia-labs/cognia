@@ -409,6 +409,15 @@ function clampDockSize(value: number): number {
   return Math.max(DOCK_SIZE_PERSIST_FLOOR, Math.min(ARTIFACT_DOCK_BOUNDS.max, value))
 }
 
+const WORKSPACE_REVEAL_BASE = {
+  workspaceSurfaceActive: true,
+  dockCollapsed: false,
+  userDismissed: false,
+  unreadArtifact: false,
+  mobileSheetOpen: true,
+  mobileSnapPoint: CONTEXT_WORKBENCH_DRAWER_DEFAULT_SNAP,
+} as const
+
 export const useArtifactDockLayoutStore = create<ArtifactDockLayoutState>()(
   persist(
     (set, get) => ({
@@ -520,16 +529,7 @@ export const useArtifactDockLayoutStore = create<ArtifactDockLayoutState>()(
       requestReveal: (revealIntent) => set({ revealIntent, unreadArtifact: false }),
       consumeRevealIntent: (panelId) =>
         set((state) => (state.revealIntent?.panelId === panelId ? { revealIntent: null } : state)),
-      openBrowser: () =>
-        set(() => ({
-          revealIntent: { panelId: "browser", mode: "wide" },
-          dockCollapsed: false,
-          userDismissed: false,
-          unreadArtifact: false,
-          mobileSheetOpen: true,
-          workspaceRevealRequest: null,
-          workspaceContext: null,
-        })),
+      openBrowser: () => get().openSessionPanel("browser", "wide"),
       openSessionPanel: (panelId, mode = "wide") =>
         set({
           revealIntent: { panelId, mode },
@@ -550,19 +550,8 @@ export const useArtifactDockLayoutStore = create<ArtifactDockLayoutState>()(
         }),
       revealWorkspaceFile: (request) =>
         set({
+          ...WORKSPACE_REVEAL_BASE,
           revealIntent: { panelId: WORKSPACE_PANEL_ID, mode: "wide" },
-          // Seed the surface flag so the workbench's own sync (which still
-          // sees the outgoing panel for a frame) cannot drop this reveal; it
-          // re-derives the same value from its active panel once it settles.
-          workspaceSurfaceActive: true,
-          dockCollapsed: false,
-          userDismissed: false,
-          unreadArtifact: false,
-          mobileSheetOpen: true,
-          // A revealed file needs the room: at the half-open snap the
-          // phone showed it in the bottom half of the screen under the chat,
-          // with the body cut off. The user can still drag it back down.
-          mobileSnapPoint: CONTEXT_WORKBENCH_DRAWER_DEFAULT_SNAP,
           workspaceContext: { kind: "file", ...request },
           workspaceRevealRequest: {
             id: nextRevealId(),
@@ -572,40 +561,20 @@ export const useArtifactDockLayoutStore = create<ArtifactDockLayoutState>()(
         }),
       revealConversationChanges: (request) =>
         set({
+          ...WORKSPACE_REVEAL_BASE,
           revealIntent: { panelId: CONVERSATION_CHANGES_PANEL_ID, mode: "wide" },
-          // Seed the surface flag so the workbench's own sync (which still
-          // sees the outgoing panel for a frame) cannot drop this reveal; it
-          // re-derives the same value from its active panel once it settles.
-          workspaceSurfaceActive: true,
-          dockCollapsed: false,
-          userDismissed: false,
-          unreadArtifact: false,
-          mobileSheetOpen: true,
-          // A revealed diff needs the room: at the half-open snap the phone
-          // showed it in the bottom half of the screen under the chat.
-          mobileSnapPoint: CONTEXT_WORKBENCH_DRAWER_DEFAULT_SNAP,
           workspaceRevealRequest: { id: nextRevealId(), kind: "changes", ...request },
         }),
       revealSourceControl: (request) =>
         set({
+          ...WORKSPACE_REVEAL_BASE,
           revealIntent: { panelId: SOURCE_CONTROL_PANEL_ID, mode: "wide" },
-          workspaceSurfaceActive: true,
-          dockCollapsed: false,
-          userDismissed: false,
-          unreadArtifact: false,
-          mobileSheetOpen: true,
-          mobileSnapPoint: CONTEXT_WORKBENCH_DRAWER_DEFAULT_SNAP,
           workspaceRevealRequest: { id: nextRevealId(), kind: "git", ...request },
         }),
       revealWorkspaceRoot: (request) =>
         set({
+          ...WORKSPACE_REVEAL_BASE,
           revealIntent: { panelId: WORKSPACE_PANEL_ID, mode: "wide" },
-          workspaceSurfaceActive: true,
-          dockCollapsed: false,
-          userDismissed: false,
-          unreadArtifact: false,
-          mobileSheetOpen: true,
-          mobileSnapPoint: CONTEXT_WORKBENCH_DRAWER_DEFAULT_SNAP,
           workspaceContext: { kind: "root", ...request },
           // A pending file reveal for another root would re-root the editor on
           // its next render; the user just asked for this one.
@@ -657,6 +626,7 @@ export const useArtifactDockLayoutStore = create<ArtifactDockLayoutState>()(
       storage: persistCoalescedLocalStorage({
         waitMs: ARTIFACT_DOCK_PERSIST_DEBOUNCE_MS,
         maxWaitMs: 500,
+        skipShallowEqual: true,
       }),
       version: 4,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- subset persistence

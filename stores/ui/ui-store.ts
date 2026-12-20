@@ -386,6 +386,25 @@ function memberKey(teamSessionId: string, characterId: string) {
   return `${teamSessionId}::${characterId}`
 }
 
+const MAX_UI_COLLAPSE_ENTRIES = 200
+
+function setBoundedBool(
+  map: Record<string, boolean>,
+  key: string,
+  value: boolean
+): Record<string, boolean> {
+  const next = { ...map }
+  delete next[key]
+  next[key] = value
+  const keys = Object.keys(next)
+  if (keys.length > MAX_UI_COLLAPSE_ENTRIES) {
+    for (const stale of keys.slice(0, keys.length - MAX_UI_COLLAPSE_ENTRIES)) {
+      delete next[stale]
+    }
+  }
+  return next
+}
+
 export const useUIStore = create<UIState>()(
   persist(
     (set, get) => ({
@@ -408,24 +427,37 @@ export const useUIStore = create<UIState>()(
 
       memberStatus: {},
       setMemberStatus: (teamSessionId, characterId, status) =>
-        set((s) => ({
-          memberStatus: {
-            ...s.memberStatus,
-            [memberKey(teamSessionId, characterId)]: status,
-          },
-        })),
+        set((s) => {
+          const key = memberKey(teamSessionId, characterId)
+          if (s.memberStatus[key] === status) return s
+          return {
+            memberStatus: {
+              ...s.memberStatus,
+              [key]: status,
+            },
+          }
+        }),
       clearMemberStatusFor: (teamSessionId) =>
         set((s) => {
           const prefix = `${teamSessionId}::`
-          const next: Record<string, MemberStatus> = {}
-          for (const [k, v] of Object.entries(s.memberStatus)) {
-            if (!k.startsWith(prefix)) next[k] = v
+          const hasStatus = Object.keys(s.memberStatus).some((k) => k.startsWith(prefix))
+          const hasActivity = Object.keys(s.memberActivity).some((k) => k.startsWith(prefix))
+          if (!hasStatus && !hasActivity) return s
+          let memberStatus = s.memberStatus
+          if (hasStatus) {
+            memberStatus = {}
+            for (const [k, v] of Object.entries(s.memberStatus)) {
+              if (!k.startsWith(prefix)) memberStatus[k] = v
+            }
           }
-          const activity: Record<string, string> = {}
-          for (const [k, v] of Object.entries(s.memberActivity)) {
-            if (!k.startsWith(prefix)) activity[k] = v
+          let memberActivity = s.memberActivity
+          if (hasActivity) {
+            memberActivity = {}
+            for (const [k, v] of Object.entries(s.memberActivity)) {
+              if (!k.startsWith(prefix)) memberActivity[k] = v
+            }
           }
-          return { memberStatus: next, memberActivity: activity }
+          return { memberStatus, memberActivity }
         }),
       memberActivity: {},
       setMemberActivity: (teamSessionId, characterId, activity) =>
@@ -486,7 +518,11 @@ export const useUIStore = create<UIState>()(
       toggleSidebarTeams: () => set((s) => ({ sidebarTeamsCollapsed: !s.sidebarTeamsCollapsed })),
 
       sidebarWidth: SIDEBAR_WIDTH_DEFAULT,
-      setSidebarWidth: (width) => set({ sidebarWidth: clampSidebarWidth(width) }),
+      setSidebarWidth: (width) =>
+        set((s) => {
+          const clamped = clampSidebarWidth(width)
+          return s.sidebarWidth === clamped ? s : { sidebarWidth: clamped }
+        }),
 
       sidebarPeekEnabled: true,
       setSidebarPeekEnabled: (enabled) => set({ sidebarPeekEnabled: enabled }),
@@ -511,7 +547,7 @@ export const useUIStore = create<UIState>()(
         set((s) =>
           s.groupCollapseOverrides[key] === collapsed
             ? s
-            : { groupCollapseOverrides: { ...s.groupCollapseOverrides, [key]: collapsed } }
+            : { groupCollapseOverrides: setBoundedBool(s.groupCollapseOverrides, key, collapsed) }
         ),
 
       conversationFilters: EMPTY_CONVERSATION_FILTERS,
@@ -568,12 +604,11 @@ export const useUIStore = create<UIState>()(
 
       scratchpadCollapsed: {},
       setScratchpadCollapsed: (sessionId, collapsed) =>
-        set((s) => ({
-          scratchpadCollapsed: {
-            ...s.scratchpadCollapsed,
-            [sessionId]: collapsed,
-          },
-        })),
+        set((s) =>
+          s.scratchpadCollapsed[sessionId] === collapsed
+            ? s
+            : { scratchpadCollapsed: setBoundedBool(s.scratchpadCollapsed, sessionId, collapsed) }
+        ),
 
       stopRequestedFor: {},
       requestStopMember: (teamSessionId, characterId) =>

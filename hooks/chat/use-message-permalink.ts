@@ -134,14 +134,19 @@ export function useMessagePermalink({
     onUnresolvedRef.current = onUnresolved
   }, [onConsumed, onUnresolved])
 
-  const jumpToMessage = useChatViewportStore((s) => s.jumpToMessage)
-  const sessionAsyncJumps = useChatViewportStore((s) => s.sessionAsyncJumps)
+  const isTracking = Boolean(sessionId && messageId)
+  const jumpToMessage = useChatViewportStore((s) => (isTracking ? s.jumpToMessage : null))
+  const asyncJump = useChatViewportStore((s) =>
+    isTracking && sessionId ? s.sessionAsyncJumps[sessionId] : undefined
+  )
   const locatingKeyRef = useRef<string | null>(null)
-  // Subscribed purely so the arrival of history re-runs the effect below; the
-  // effect itself reads fresh values off the store.
-  const messages = useChatStore((s) => s.messages)
-  const messagesLoading = useChatStore((s) => s.messagesLoading)
-  const activeSessionId = useChatStore((s) => s.activeSessionId)
+  // Gate subscriptions on `isTracking` so ordinary chat pages without a
+  // permalink query never re-render on streaming message chunks.
+  const hasTargetMessage = useChatStore((s) =>
+    isTracking && messageId ? s.messages.some((m) => m.id === messageId) : false
+  )
+  const messagesLoading = useChatStore((s) => (isTracking ? s.messagesLoading : false))
+  const activeSessionId = useChatStore((s) => (isTracking ? s.activeSessionId : null))
 
   const disarm = useCallback((consumed: boolean) => {
     armedKeyRef.current = null
@@ -234,7 +239,6 @@ export function useMessagePermalink({
       reportJump("left")
       return
     }
-    const asyncJump = sessionAsyncJumps[sessionId]
     const timelineMode = getSessionHistoryMode(sessionId) === "timeline"
     if (asyncJump && (timelineMode || !state.messages.some((m) => m.id === messageId))) {
       if (locatingKeyRef.current === key) return
@@ -287,10 +291,10 @@ export function useMessagePermalink({
     messageId,
     target,
     activeSessionId,
-    messages,
+    hasTargetMessage,
     messagesLoading,
     jumpToMessage,
-    sessionAsyncJumps,
+    asyncJump,
     disarm,
   ])
 

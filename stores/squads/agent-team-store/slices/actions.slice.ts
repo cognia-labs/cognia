@@ -86,52 +86,72 @@ function shutDownTeammates(
   return { teammates: updatedTeammates }
 }
 
-/**
- * Drop a team and everything keyed to it: roster, tasks, messages, consensus,
- * shared memory, delegations and the persisted Editor session.
- *
- * Also a module helper for the same reason as `shutDownTeammates` — `deleteTeam`
- * is the only caller. Keeping it on the public state surface after the
- * workspace batch bar went would have left an unreferenced second way to
- * delete a team, one that skips `deleteTeam`'s durable-runtime purge.
- */
-function cleanUpTeam(
+const MAX_TEAM_MESSAGES = 500
+
+function removeTeamsFromState(
   state: AgentTeamState,
-  teamId: string
+  removedTeamIds: ReadonlySet<string>
 ): Partial<AgentTeamState> | AgentTeamState {
-  const team = state.teams[teamId]
-  if (!team) return state
+  if (removedTeamIds.size === 0) return state
 
-  const { [teamId]: _, ...restTeams } = state.teams
+  const restTeams: Record<string, AgentTeam> = {}
+  const removedTeammateIds = new Set<string>()
+  const removedTaskIds = new Set<string>()
+  const removedMessageIds = new Set<string>()
 
-  const restTeammates = { ...state.teammates }
-  for (const id of team.teammateIds) {
-    delete restTeammates[id]
+  for (const [id, team] of Object.entries(state.teams)) {
+    if (removedTeamIds.has(id)) {
+      for (const tmId of team.teammateIds) removedTeammateIds.add(tmId)
+      for (const taskId of team.taskIds) removedTaskIds.add(taskId)
+      for (const msgId of team.messageIds) removedMessageIds.add(msgId)
+    } else {
+      restTeams[id] = team
+    }
   }
 
-  const restTasks = { ...state.tasks }
-  for (const id of team.taskIds) {
-    delete restTasks[id]
+  const restTeammates: Record<string, AgentTeammate> = {}
+  for (const [id, tm] of Object.entries(state.teammates)) {
+    if (!removedTeamIds.has(tm.teamId) && !removedTeammateIds.has(id)) restTeammates[id] = tm
   }
 
-  const restMessages = { ...state.messages }
-  for (const id of team.messageIds) {
-    delete restMessages[id]
+  const restTasks: Record<string, AgentTeamTask> = {}
+  for (const [id, t] of Object.entries(state.tasks)) {
+    if (!removedTeamIds.has(t.teamId) && !removedTaskIds.has(id)) restTasks[id] = t
   }
 
-  // Clean consensus entries belonging to this team
-  const restConsensus = { ...state.consensus }
-  for (const [id, c] of Object.entries(restConsensus)) {
-    if (c.teamId === teamId) delete restConsensus[id]
+  const restMessages: Record<string, AgentTeamMessage> = {}
+  for (const [id, m] of Object.entries(state.messages)) {
+    if (!removedTeamIds.has(m.teamId) && !removedMessageIds.has(id)) restMessages[id] = m
   }
 
-  // Clean shared memory for this team
-  const { [teamId]: _sm, ...restSharedMemory } = state.sharedMemory
+  const restConsensus: Record<string, (typeof state.consensus)[string]> = {}
+  for (const [id, c] of Object.entries(state.consensus)) {
+    if (!removedTeamIds.has(c.teamId)) restConsensus[id] = c
+  }
 
-  // Clean delegations belonging to this team
-  const restDelegations = { ...state.delegations }
-  for (const [id, d] of Object.entries(restDelegations)) {
-    if (d.sourceTeamId === teamId) delete restDelegations[id]
+  const restSharedMemory: typeof state.sharedMemory = {}
+  for (const [id, mem] of Object.entries(state.sharedMemory)) {
+    if (!removedTeamIds.has(id)) restSharedMemory[id] = mem
+  }
+
+  const restDelegations: Record<string, TeamDelegationRecord> = {}
+  for (const [id, d] of Object.entries(state.delegations)) {
+    if (!removedTeamIds.has(d.sourceTeamId)) restDelegations[id] = d
+  }
+
+  const restEvents = state.events.some((e) => removedTeamIds.has(e.teamId))
+    ? state.events.filter((e) => !removedTeamIds.has(e.teamId))
+    : state.events
+
+  const hasSyncCursorToDrop = Object.keys(state.lastAdapterSyncVersion).some((id) =>
+    removedTeamIds.has(id)
+  )
+  let restSyncVersion = state.lastAdapterSyncVersion
+  if (hasSyncCursorToDrop) {
+    restSyncVersion = {}
+    for (const [id, v] of Object.entries(state.lastAdapterSyncVersion)) {
+      if (!removedTeamIds.has(id)) restSyncVersion[id] = v
+    }
   }
 
   return {
@@ -142,8 +162,54 @@ function cleanUpTeam(
     consensus: restConsensus,
     sharedMemory: restSharedMemory,
     delegations: restDelegations,
-    activeTeamId: state.activeTeamId === teamId ? null : state.activeTeamId,
+    events: restEvents,
+    lastAdapterSyncVersion: restSyncVersion,
+    activeTeamId:
+      state.activeTeamId && removedTeamIds.has(state.activeTeamId) ? null : state.activeTeamId,
   }
+}
+
+/**
+ * Drop a team and everything keyed to it: roster, tasks, messages, consensus,
+ * shared memory, delegations, events, and adapter sync cursors.
+ */
+function cleanUpTeam(
+  state: AgentTeamState,
+  teamId: string
+): Partial<AgentTeamState> | AgentTeamState {
+  if (!state.teams[teamId]) return state
+  return removeTeamsFromState(state, new Set([teamId]))
+}
+
+function reattachTeamMemberList(
+  teams: Record<string, AgentTeam>,
+  listKey: "teammateIds" | "taskIds",
+  previousTeamId: string | undefined,
+  nextTeamId: string,
+  childId: string
+): Record<string, AgentTeam> {
+  let updated = teams
+  if (previousTeamId && previousTeamId !== nextTeamId && updated[previousTeamId]) {
+    const previousTeam = updated[previousTeamId]
+    updated = {
+      ...updated,
+      [previousTeamId]: {
+        ...previousTeam,
+        [listKey]: removeId(previousTeam[listKey], childId),
+      },
+    }
+  }
+  const destinationTeam = updated[nextTeamId]
+  if (destinationTeam) {
+    updated = {
+      ...updated,
+      [nextTeamId]: {
+        ...destinationTeam,
+        [listKey]: ensureIdExactlyOnce(destinationTeam[listKey], childId),
+      },
+    }
+  }
+  return updated
 }
 
 /** Team statuses under which a run may still be in flight or resumable. */
@@ -498,25 +564,14 @@ export const createAgentTeamActionsSlice = (
 
   purgeProject: (projectId) => {
     // Workspace isolation cascade (Dexie v86): drop every team owned by the
-    // deleted workspace, plus its teammates + tasks. Templates are
+    // deleted workspace and all collections keyed to those teams. Templates are
     // profile-shared and left untouched. Called by `deleteProjectCascade`.
     set((state) => {
       const removedTeamIds = new Set<string>()
-      const teams: Record<string, AgentTeam> = {}
       for (const [id, team] of Object.entries(state.teams)) {
         if (team.projectId === projectId) removedTeamIds.add(id)
-        else teams[id] = team
       }
-      if (removedTeamIds.size === 0) return state
-      const teammates = Object.fromEntries(
-        Object.entries(state.teammates).filter(([, tm]) => !removedTeamIds.has(tm.teamId))
-      )
-      const tasks = Object.fromEntries(
-        Object.entries(state.tasks).filter(([, t]) => !removedTeamIds.has(t.teamId))
-      )
-      const activeTeamId =
-        state.activeTeamId && removedTeamIds.has(state.activeTeamId) ? null : state.activeTeamId
-      return { teams, teammates, tasks, activeTeamId }
+      return removeTeamsFromState(state, removedTeamIds)
     })
   },
 
@@ -617,27 +672,13 @@ export const createAgentTeamActionsSlice = (
         return state
       }
 
-      let teams = state.teams
-      if (previousTeammate && previousTeammate.teamId !== teammate.teamId && previousTeam) {
-        teams = {
-          ...teams,
-          [previousTeammate.teamId]: {
-            ...previousTeam,
-            teammateIds: removeId(previousTeam.teammateIds, teammate.id),
-          },
-        }
-      }
-
-      const nextTeam = teams[teammate.teamId]
-      if (nextTeam) {
-        teams = {
-          ...teams,
-          [teammate.teamId]: {
-            ...nextTeam,
-            teammateIds: ensureIdExactlyOnce(nextTeam.teammateIds, teammate.id),
-          },
-        }
-      }
+      const teams = reattachTeamMemberList(
+        state.teams,
+        "teammateIds",
+        previousTeammate?.teamId,
+        teammate.teamId,
+        teammate.id
+      )
 
       return {
         teammates: { ...state.teammates, [teammate.id]: teammate },
@@ -778,29 +819,13 @@ export const createAgentTeamActionsSlice = (
       }
 
       const previousTask = state.tasks[normalizedTask.id]
-      const previousTeam = previousTask ? state.teams[previousTask.teamId] : undefined
-
-      let teams = state.teams
-      if (previousTask && previousTask.teamId !== normalizedTask.teamId && previousTeam) {
-        teams = {
-          ...teams,
-          [previousTask.teamId]: {
-            ...previousTeam,
-            taskIds: removeId(previousTeam.taskIds, normalizedTask.id),
-          },
-        }
-      }
-
-      const nextTeam = teams[normalizedTask.teamId]
-      if (nextTeam) {
-        teams = {
-          ...teams,
-          [normalizedTask.teamId]: {
-            ...nextTeam,
-            taskIds: ensureIdExactlyOnce(nextTeam.taskIds, normalizedTask.id),
-          },
-        }
-      }
+      const teams = reattachTeamMemberList(
+        state.teams,
+        "taskIds",
+        previousTask?.teamId,
+        normalizedTask.teamId,
+        normalizedTask.id
+      )
 
       return {
         tasks: { ...state.tasks, [normalizedTask.id]: normalizedTask },
@@ -1086,19 +1111,23 @@ export const createAgentTeamActionsSlice = (
 
     set((state) => {
       const team = state.teams[input.teamId]
+      const nextMessages = { ...state.messages, [message.id]: message }
+      if (!team) return { messages: nextMessages }
+      let nextMessageIds = [...team.messageIds, message.id]
+      if (nextMessageIds.length > MAX_TEAM_MESSAGES) {
+        const evicted = nextMessageIds.slice(0, nextMessageIds.length - MAX_TEAM_MESSAGES)
+        nextMessageIds = nextMessageIds.slice(-MAX_TEAM_MESSAGES)
+        for (const oldId of evicted) delete nextMessages[oldId]
+      }
       return {
-        messages: { ...state.messages, [message.id]: message },
-        ...(team
-          ? {
-              teams: {
-                ...state.teams,
-                [input.teamId]: {
-                  ...team,
-                  messageIds: [...team.messageIds, message.id],
-                },
-              },
-            }
-          : {}),
+        messages: nextMessages,
+        teams: {
+          ...state.teams,
+          [input.teamId]: {
+            ...team,
+            messageIds: nextMessageIds,
+          },
+        },
       }
     })
 
@@ -1368,21 +1397,26 @@ export const createAgentTeamActionsSlice = (
     set((state) => {
       const team = state.teams[teamId]
       const teamMemory = state.sharedMemory[teamId] || {}
+      // Copy before mutating so eviction never mutates existing Zustand state in place.
+      const updatedTeamMemory: Record<string, (typeof teamMemory)[string]> = { ...teamMemory }
 
       // Enforce max entries if configured
-      const config = team?.config
-      const maxEntries = config?.maxSharedMemoryEntries
-      if (maxEntries && Object.keys(teamMemory).length >= maxEntries && !teamMemory[key]) {
+      const maxEntries = team?.config?.maxSharedMemoryEntries
+      if (
+        maxEntries &&
+        Object.keys(updatedTeamMemory).length >= maxEntries &&
+        !updatedTeamMemory[key]
+      ) {
         // Evict oldest entry
-        const oldest = Object.entries(teamMemory).sort(
+        const oldest = Object.entries(updatedTeamMemory).sort(
           ([, a], [, b]) => new Date(a.writtenAt).getTime() - new Date(b.writtenAt).getTime()
         )[0]
         if (oldest) {
-          delete teamMemory[oldest[0]]
+          delete updatedTeamMemory[oldest[0]]
         }
       }
 
-      const updatedTeamMemory = { ...teamMemory, [key]: entry }
+      updatedTeamMemory[key] = entry
       return {
         sharedMemory: { ...state.sharedMemory, [teamId]: updatedTeamMemory },
         ...(team
@@ -1391,7 +1425,8 @@ export const createAgentTeamActionsSlice = (
                 ...state.teams,
                 [teamId]: {
                   ...team,
-                  sharedMemory: { ...team.sharedMemory, [key]: entry },
+                  // Mirror the evicted map so `team.sharedMemory` stays bounded and consistent.
+                  sharedMemory: updatedTeamMemory,
                 },
               },
             }

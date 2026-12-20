@@ -17,7 +17,7 @@
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
 
 export type CanvasRightTab =
   "suggestions" | "history" | "comments" | "collaboration" | "execution" | "outline"
@@ -156,12 +156,14 @@ export const CANVAS_LAYOUT_DEFAULTS = {
 
 export const CANVAS_LAYOUT_PERSIST_DEBOUNCE_MS = 150
 
-// Module-level debounce token shared across calls. Each `setSizes` invocation
-// applies the new state immediately (so the UI tracks the drag) and schedules
-// a single delayed `setState` that nudges Zustand's persist middleware to
-// flush. Without this the persist layer writes localStorage on every animation
-// frame while the user drags a divider.
-let pendingFlush: ReturnType<typeof setTimeout> | null = null
+let lastPinnedSet: Set<string> | null = null
+let lastPinnedArray: string[] = []
+function memoizedPinnedDocIds(pinned: Set<string>): string[] {
+  if (pinned === lastPinnedSet) return lastPinnedArray
+  lastPinnedSet = pinned
+  lastPinnedArray = [...pinned]
+  return lastPinnedArray
+}
 
 function clamp(value: number): number {
   if (!Number.isFinite(value)) return 0
@@ -197,18 +199,18 @@ export const useCanvasLayoutStore = create<CanvasLayoutState>()(
         const clampedCenter = clamp(Math.max(centerMin, 100 - clampedLeft - clampedRight))
         const total = clampedLeft + clampedCenter + clampedRight
         const scale = total > 0 ? 100 / total : 1
-        set({
-          leftSize: clampedLeft * scale,
-          centerSize: clampedCenter * scale,
-          rightSize: clampedRight * scale,
-        })
-        if (pendingFlush) clearTimeout(pendingFlush)
-        pendingFlush = setTimeout(() => {
-          pendingFlush = null
-          // Touching state again forces the persist middleware to write the
-          // settled values exactly once after the drag stops.
-          set({ leftSize: get().leftSize })
-        }, CANVAS_LAYOUT_PERSIST_DEBOUNCE_MS)
+        const leftSize = clampedLeft * scale
+        const centerSize = clampedCenter * scale
+        const rightSize = clampedRight * scale
+        const current = get()
+        if (
+          current.leftSize === leftSize &&
+          current.centerSize === centerSize &&
+          current.rightSize === rightSize
+        ) {
+          return
+        }
+        set({ leftSize, centerSize, rightSize })
       },
 
       toggleLeft: () => set((state) => ({ leftCollapsed: !state.leftCollapsed })),
@@ -264,7 +266,11 @@ export const useCanvasLayoutStore = create<CanvasLayoutState>()(
     }),
     {
       name: "cognia-canvas-layout",
-      storage: persistLocalStorage(),
+      storage: persistCoalescedLocalStorage({
+        waitMs: CANVAS_LAYOUT_PERSIST_DEBOUNCE_MS,
+        maxWaitMs: 500,
+        skipShallowEqual: true,
+      }),
       version: 6,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Set → array serialization
       partialize: (state): any => ({
@@ -277,8 +283,8 @@ export const useCanvasLayoutStore = create<CanvasLayoutState>()(
         railViewMode: state.railViewMode,
         previewMode: state.previewMode,
         layoutVersion: state.layoutVersion,
-        pinnedDocIds: [...state.pinnedDocIds],
-        openDocIds: [...state.openDocIds],
+        pinnedDocIds: memoizedPinnedDocIds(state.pinnedDocIds),
+        openDocIds: state.openDocIds,
       }),
       merge: (persisted: unknown, current: CanvasLayoutState) => {
         const p = persisted as PersistedCanvasLayoutState

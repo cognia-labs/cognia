@@ -6,7 +6,7 @@
 import { create } from "zustand"
 import type { McpToolSelectionConfig } from "@/types/mcp"
 import { DEFAULT_TOOL_SELECTION_CONFIG } from "@/types/mcp"
-import { getDb } from "@/lib/db/schema"
+import { getDb, onActiveDatabaseChange } from "@/lib/db/schema"
 import { defaultMcpRuntimeGateway } from "@/lib/mcp/runtime-gateway"
 
 export interface McpToolStub {
@@ -50,21 +50,34 @@ export const useMcpStore = create<McpStoreState>((set) => ({
 }))
 
 let runtimeUnsubscribe: (() => void) | null = null
+let refreshGeneration = 0
+let refreshDebounceTimer: ReturnType<typeof setTimeout> | null = null
+const MCP_REFRESH_DEBOUNCE_MS = 50
+
+function scheduleDebouncedRefresh(): void {
+  if (refreshDebounceTimer !== null) return
+  refreshDebounceTimer = setTimeout(() => {
+    refreshDebounceTimer = null
+    void refreshMcpStore()
+  }, MCP_REFRESH_DEBOUNCE_MS)
+}
 
 function ensureRuntimeSubscription(): void {
   if (runtimeUnsubscribe) return
   runtimeUnsubscribe = defaultMcpRuntimeGateway.subscribe(() => {
-    void refreshMcpStore()
+    scheduleDebouncedRefresh()
   })
 }
 
 export async function refreshMcpStore(): Promise<void> {
   ensureRuntimeSubscription()
+  const gen = ++refreshGeneration
   const db = getDb()
   const [definitions, capabilities] = await Promise.all([
     db.mcpServers.toArray(),
     db.mcpCapabilityCache.toArray(),
   ])
+  if (gen !== refreshGeneration || getDb() !== db) return
   // Keep expired capability cache rows (matching `useMcpServerTools`) so
   // Custom Mode tool selectors do not wipe discovered tool lists after the
   // 5-minute runtime freshness TTL.
@@ -107,6 +120,21 @@ export async function refreshMcpStore(): Promise<void> {
 }
 
 export function stopMcpStoreRuntimeSubscription(): void {
+  if (refreshDebounceTimer !== null) {
+    clearTimeout(refreshDebounceTimer)
+    refreshDebounceTimer = null
+  }
   runtimeUnsubscribe?.()
   runtimeUnsubscribe = null
+}
+
+if (typeof onActiveDatabaseChange === "function") {
+  onActiveDatabaseChange(() => {
+    refreshGeneration += 1
+    if (refreshDebounceTimer !== null) {
+      clearTimeout(refreshDebounceTimer)
+      refreshDebounceTimer = null
+    }
+    useMcpStore.setState({ servers: [], lastToolSelection: null })
+  })
 }

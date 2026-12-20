@@ -9,6 +9,7 @@
 
 import { useEffect } from "react"
 import { usePathname } from "next/navigation"
+import { useShallow } from "zustand/react/shallow"
 
 import { useChatStore } from "@/stores/chat"
 import { useUIStore } from "@/stores/ui"
@@ -19,32 +20,40 @@ import { setContextKey, setContextKeys } from "@/lib/plugin/context-keys/context
 import { deriveContextKeys, detectOs } from "@/lib/plugin/context-keys/derive-context-keys"
 
 export function ContextKeysInitializer() {
-  const status = useChatStore((s) => s.status)
-  const activeSessionId = useChatStore((s) => s.activeSessionId)
-  const messageCount = useChatStore((s) => s.messages.length)
+  const chatStreaming = useChatStore((s) => s.status === "streaming")
+  const chatActive = useChatStore((s) => Boolean(s.activeSessionId))
+  const chatHasMessages = useChatStore((s) => s.messages.length > 0)
   const guildKind = useUIStore((s) => s.selectedGuild.kind)
-  const activeProjectId = useProjectStore((s) => s.activeProjectId)
-  const plugins = usePluginStore((s) => s.plugins)
+  const projectActive = useProjectStore((s) => Boolean(s.activeProjectId))
+  const pluginEnabledById = usePluginStore(
+    useShallow((s) => {
+      const next: Record<string, boolean> = {}
+      for (const id of Object.keys(s.plugins)) {
+        next[id] = s.plugins[id]?.status === "enabled"
+      }
+      return next
+    })
+  )
   const pathname = usePathname()
 
   // Project the enumerated / boolean dimensions on any relevant change.
   useEffect(() => {
-    const allPluginIds = Object.keys(plugins)
-    const enabledPluginIds = allPluginIds.filter((id) => plugins[id]?.status === "enabled")
+    const allPluginIds = Object.keys(pluginEnabledById)
+    const enabledPluginIds = allPluginIds.filter((id) => pluginEnabledById[id])
     setContextKeys(
       deriveContextKeys({
         isTauri: isTauri(),
         os: detectOs(),
-        chatActive: !!activeSessionId,
-        chatStreaming: status === "streaming",
-        chatHasMessages: messageCount > 0,
-        projectActive: !!activeProjectId,
+        chatActive,
+        chatStreaming,
+        chatHasMessages,
+        projectActive,
         guildKind,
         allPluginIds,
         enabledPluginIds,
       })
     )
-  }, [status, activeSessionId, messageCount, guildKind, activeProjectId, plugins])
+  }, [chatStreaming, chatActive, chatHasMessages, guildKind, projectActive, pluginEnabledById])
 
   // Route keys are open-ended, so manage `route.<seg>` imperatively: set the
   // current route true and clear it on change (the cleanup runs before the

@@ -3,9 +3,14 @@
 // that natively — under jsdom, `window` is non-configurable and cannot be
 // removed or redefined at all.
 import {
+  createAccountScopedPersistLifecycle,
   persistCoalescedLocalStorage,
   persistLocalStorage,
+  readPersistedStorageState,
   resolvePersistStorage,
+  safeLocalStorageGetItem,
+  safeLocalStorageRemoveItem,
+  withoutPersistWrites,
 } from "./persist-storage"
 
 type WindowHost = { window?: { localStorage?: unknown } }
@@ -107,6 +112,37 @@ describe("resolvePersistStorage", () => {
       ).not.toThrow()
     })
   })
+
+  it("seeds lastWritten on getItem and suppresses writes inside withoutPersistWrites", () => {
+    const backing = new Map<string, string>([
+      ["hydrated", JSON.stringify({ state: { count: 42 }, version: 1 })],
+    ])
+    const setItem = jest.fn((k: string, v: string) => void backing.set(k, v))
+    const real = {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem,
+      removeItem: (k: string) => void backing.delete(k),
+    }
+    withWindow(real, () => {
+      const storage = persistLocalStorage<{ count: number }>({ skipShallowEqual: true })
+      expect(storage?.getItem("hydrated")).toEqual({ state: { count: 42 }, version: 1 })
+      // First write matching the rehydrated value is skipped.
+      storage?.setItem("hydrated", { state: { count: 42 }, version: 1 })
+      expect(setItem).not.toHaveBeenCalled()
+
+      // Suppressed writes never touch localStorage.
+      withoutPersistWrites(() => {
+        storage?.setItem("hydrated", { state: { count: 99 }, version: 1 })
+      })
+      expect(setItem).not.toHaveBeenCalled()
+
+      expect(safeLocalStorageGetItem("hydrated")).toBe(
+        JSON.stringify({ state: { count: 42 }, version: 1 })
+      )
+      safeLocalStorageRemoveItem("hydrated")
+      expect(safeLocalStorageGetItem("hydrated")).toBeNull()
+    })
+  })
 })
 
 describe("persistCoalescedLocalStorage without a browser", () => {
@@ -140,5 +176,96 @@ describe("persistCoalescedLocalStorage without a browser", () => {
     } finally {
       jest.useRealTimers()
     }
+  })
+})
+
+describe("createAccountScopedPersistLifecycle & readPersistedStorageState", () => {
+  it("parses valid envelopes, checks expectedVersion, and rejects malformed JSON", () => {
+    const map = new Map<string, string>([
+      ["k-ok", JSON.stringify({ state: { tab: "a" }, version: 3 })],
+      ["k-old", JSON.stringify({ state: { tab: "old" }, version: 2 })],
+      ["k-bad", "{not-json"],
+      ["k-null", "null"],
+    ])
+    const fake = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => map.set(k, v),
+      removeItem: (k: string) => map.delete(k),
+    }
+    withWindow(fake, () => {
+      expect(readPersistedStorageState("k-ok", 3)).toEqual({ tab: "a" })
+      expect(readPersistedStorageState("k-old", 3)).toBeUndefined()
+      expect(readPersistedStorageState("k-bad")).toBeUndefined()
+      expect(readPersistedStorageState("k-null")).toBeUndefined()
+      expect(readPersistedStorageState("k-missing")).toBeUndefined()
+    })
+  })
+
+  it("flushes outgoing key, cancels incoming key, suppresses write-back on activate/clear, and purges cleanly", () => {
+    const map = new Map<string, string>([
+      ["base", JSON.stringify({ state: { value: "guest" } })],
+      ["base:acct-a", JSON.stringify({ state: { value: "a" } })],
+      ["base:acct-b", JSON.stringify({ state: { value: "b" } })],
+    ])
+    const fake = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: jest.fn((k: string, v: string) => map.set(k, v)),
+      removeItem: jest.fn((k: string) => map.delete(k)),
+    }
+    withWindow(fake, () => {
+      let currentName = "base"
+      let currentState = { value: "guest" }
+      const storage = { flush: jest.fn(), cancel: jest.fn() }
+      const onPurge = jest.fn()
+      const persist = persistLocalStorage<{ value: string }>({ skipShallowEqual: true })
+      const lifecycle = createAccountScopedPersistLifecycle<{ value: string }>({
+        baseKey: "base",
+        keyForAccount: (id) => `base:${id}`,
+        storage,
+        store: {
+          setState: (partial) => {
+            currentState = { ...currentState, ...partial }
+            persist!.setItem(currentName, { state: currentState, version: 0 })
+          },
+          persist: {
+            getOptions: () => ({ name: currentName }),
+            setOptions: ({ name }) => {
+              currentName = name
+            },
+          },
+        },
+        readState: (key) => readPersistedStorageState<{ value: string }>(key) ?? { value: "empty" },
+        resetState: () => ({ value: "reset" }),
+        onPurge,
+      })
+
+      lifecycle.activate("acct-a")
+      expect(storage.flush).toHaveBeenCalledWith("base")
+      expect(storage.cancel).toHaveBeenCalledWith("base:acct-a")
+      expect(currentName).toBe("base:acct-a")
+      expect(currentState).toEqual({ value: "a" })
+      expect(fake.setItem).not.toHaveBeenCalled()
+
+      // Re-activating the same account flushes any pending coalesced write for
+      // it before reading back, rather than cancelling its own pending write.
+      storage.flush.mockClear()
+      storage.cancel.mockClear()
+      lifecycle.activate("acct-a")
+      expect(storage.flush).toHaveBeenCalledWith("base:acct-a")
+      expect(storage.cancel).not.toHaveBeenCalled()
+
+      lifecycle.clear()
+      expect(storage.flush).toHaveBeenCalledWith("base:acct-a")
+      expect(storage.cancel).toHaveBeenCalledWith("base")
+      expect(currentName).toBe("base")
+      expect(currentState).toEqual({ value: "reset" })
+      expect(fake.setItem).not.toHaveBeenCalled()
+      expect(map.get("base")).toContain("guest")
+
+      lifecycle.purge("acct-b")
+      expect(storage.cancel).toHaveBeenCalledWith("base:acct-b")
+      expect(fake.removeItem).toHaveBeenCalledWith("base:acct-b")
+      expect(onPurge).toHaveBeenCalledWith("acct-b")
+    })
   })
 })

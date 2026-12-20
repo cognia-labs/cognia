@@ -296,14 +296,20 @@ export const usePluginDevSessionStore = create<PluginDevSessionStore>((set) => (
       }
     }),
   markStale: (now = Date.now()) =>
-    set((state) => ({
-      sessions: state.sessions.map((session) =>
-        session.state !== "stopped" &&
-        session.state !== "stale" &&
-        now - session.lastSeenAt > STALE_AFTER_MS
-          ? { ...session, state: "stale" }
-          : session
-      ),
-    })),
+    set((state) => {
+      let changed = false
+      const sessions = state.sessions.map((session) => {
+        if (
+          session.state !== "stopped" &&
+          session.state !== "stale" &&
+          now - session.lastSeenAt > STALE_AFTER_MS
+        ) {
+          changed = true
+          return { ...session, state: "stale" as const }
+        }
+        return session
+      })
+      return changed ? { sessions } : state
+    }),
   clear: () => set({ sessions: [] }),
 }))

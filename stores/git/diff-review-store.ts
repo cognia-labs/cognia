@@ -14,7 +14,8 @@
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
+import { upsertLruRecord } from "./git-store"
 
 import type { HunkDecision, StoredHunkDecision } from "@/lib/git/hunk-review"
 import type { HunkAiFinding } from "@cognia/plugin-contract/types/git/index"
@@ -101,13 +102,13 @@ export const useDiffReviewStore = create<DiffReviewState>()(
       // Touch a fileKey: update its decisions + bump LRU, evicting the overflow.
       const writeFile = (key: string, list: StoredHunkDecision[]) =>
         set((s) => {
-          const order = s.order.filter((k) => k !== key)
-          order.push(key)
-          const decisions = { ...s.decisions, [key]: list }
-          while (order.length > DIFF_REVIEW_FILE_CAP) {
-            const evicted = order.shift()
-            if (evicted) delete decisions[evicted]
-          }
+          const { map: decisions, order } = upsertLruRecord(
+            s.decisions,
+            s.order,
+            key,
+            list,
+            DIFF_REVIEW_FILE_CAP
+          )
           return { decisions, order }
         })
 
@@ -165,7 +166,7 @@ export const useDiffReviewStore = create<DiffReviewState>()(
       // is provided — so an identity migrate is load-bearing here.
       version: 2,
       migrate: migrateDiffReviewState,
-      storage: persistLocalStorage(),
+      storage: persistCoalescedLocalStorage({ skipShallowEqual: true }),
       partialize: (s) => ({ decisions: s.decisions, order: s.order }),
     }
   )

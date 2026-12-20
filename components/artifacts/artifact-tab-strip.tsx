@@ -17,13 +17,18 @@ import { useLayoutEffect, useRef, useState } from "react"
 import { CornerUpLeftIcon, MessageSquarePlusIcon, XIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
+import { useShallow } from "zustand/react/shallow"
 import { Button } from "@/components/ui/button"
 import { wholeArtifactSelection } from "@/lib/artifacts/format-selection-context"
 import { cn } from "@/lib/utils"
 import { MotionSelectionIndicator } from "@/components/chat/motion/motion-reveal"
 import { selectActiveArtifactId, useArtifactStore } from "@/stores/artifact/artifact-store"
 import { requestDockTabFocus, takeDockTabFocus } from "@/lib/artifacts/dock-tab-focus"
-import { useActiveArtifactId, useOpenArtifactIds } from "@/hooks/artifacts/use-session-artifacts"
+import {
+  useActiveArtifactId,
+  useArtifactTabSummaries,
+  useOpenArtifactIds,
+} from "@/hooks/artifacts/use-session-artifacts"
 import { useChatStore } from "@/stores/chat"
 import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
 import {
@@ -45,9 +50,12 @@ import { getArtifactTypeIcon } from "./artifact-icons"
  */
 export function useOpenArtifactTabs(showSingle = false): string[] {
   const openArtifactIds = useOpenArtifactIds()
-  const artifacts = useArtifactStore((state) => state.artifacts)
-  const tabs = openArtifactIds.filter((id: string) => artifacts[id])
-  return tabs.length < (showSingle ? 1 : 2) ? EMPTY_TABS : tabs
+  return useArtifactStore(
+    useShallow((state) => {
+      const tabs = openArtifactIds.filter((id: string) => Boolean(state.artifacts[id]))
+      return tabs.length < (showSingle ? 1 : 2) ? EMPTY_TABS : tabs
+    })
+  )
 }
 
 const EMPTY_TABS: string[] = []
@@ -61,12 +69,12 @@ export function ArtifactTabStrip({
 }) {
   const t = useTranslations("artifacts")
   const tJump = useTranslations("chat.jump")
-  const artifacts = useArtifactStore((state) => state.artifacts)
+  const tabs = useOpenArtifactTabs(showSingle)
+  const tabSummaries = useArtifactTabSummaries(tabs)
   const activeArtifactId = useActiveArtifactId()
   const setActiveArtifact = useArtifactStore((state) => state.setActiveArtifact)
   const closeArtifact = useArtifactStore((state) => state.closeArtifact)
   const reorderOpenArtifact = useArtifactStore((state) => state.reorderOpenArtifact)
-  const tabs = useOpenArtifactTabs(showSingle)
   const [draggedId, setDraggedId] = useState<string | null>(null)
   // Which turn the conversation is scrolled to, so a tab can point back at the
   // message that produced it. Published per *turn change*, not per scroll
@@ -127,7 +135,8 @@ export function ArtifactTabStrip({
       )}
     >
       {tabs.map((id, index) => {
-        const artifact = artifacts[id]
+        const artifact = tabSummaries[id]
+        if (!artifact) return null
         const active = id === activeArtifactId
         // The conversation is scrolled to the turn this artifact came out of.
         const inView = activeTurnMessageIds.includes(artifact.messageId)
@@ -218,7 +227,10 @@ export function ArtifactTabStrip({
             <ContextMenuContent>
               <ContextMenuItem
                 data-testid={`artifact-tab-reference-${id}`}
-                onSelect={() => addContextSelection(wholeArtifactSelection({ ...artifact, id }))}
+                onSelect={() => {
+                  const full = useArtifactStore.getState().artifacts[id]
+                  if (full) addContextSelection(wholeArtifactSelection({ ...full, id }))
+                }}
               >
                 <MessageSquarePlusIcon className="size-4" />
                 {t("dock.referenceInChat")}

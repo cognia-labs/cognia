@@ -67,6 +67,11 @@ export function purgeAccountStorageLifecycles(localAccountId: string): void {
     lifecycle.purge?.(localAccountId)
   }
   if (typeof window === "undefined") return
+  const exactAccountKeys = new Set([
+    `cognia-artifacts:${localAccountId}`,
+    `cognia-agent-teams:${localAccountId}`,
+    `cognia-project-editor-sessions:${localAccountId}`,
+  ])
   const prefixes = [
     `cognia-account-${localAccountId}:`,
     `cognia-artifacts:${localAccountId}:`,
@@ -78,11 +83,21 @@ export function purgeAccountStorageLifecycles(localAccountId: string): void {
     "cognia.globalSearch.recentQueries",
     "cognia.globalSearch.recentItems",
   ])
-  for (let index = window.localStorage.length - 1; index >= 0; index -= 1) {
-    const key = window.localStorage.key(index)
-    if (key && (prefixes.some((prefix) => key.startsWith(prefix)) || legacyExactKeys.has(key))) {
-      window.localStorage.removeItem(key)
+  try {
+    const storage = window.localStorage
+    for (let index = storage.length - 1; index >= 0; index -= 1) {
+      const key = storage.key(index)
+      if (
+        key &&
+        (exactAccountKeys.has(key) ||
+          prefixes.some((prefix) => key.startsWith(prefix)) ||
+          legacyExactKeys.has(key))
+      ) {
+        storage.removeItem(key)
+      }
     }
+  } catch {
+    // Storage may be denied when cookies are blocked.
   }
 }
 

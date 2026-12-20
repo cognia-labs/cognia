@@ -40,6 +40,7 @@ import {
   promoteSubagentSession,
   type AgentThreadNode,
 } from "@/lib/agent/thread-browser"
+import { inFlightSessionIds } from "@/lib/chat/aggregate-run-state"
 import { cn } from "@/lib/utils"
 import { useChatStore } from "@/stores/chat"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -123,15 +124,13 @@ export function AgentThreadBrowser() {
   const t = useTranslations("agentThreadBrowser")
   const [open, setOpen] = useState(false)
   const sessions = useLiveQuery(() => listAgentThreadSessions(), [], [])
-  const chatSessions = useChatStore((state) => state.sessions)
+  // Select only the primitive status key so streaming tokens never re-render
+  // this status-bar widget or rebuild the thread forest on every chunk.
+  const runningKey = useChatStore((state) => inFlightSessionIds(state.sessions).join("\0"))
   const forest = useMemo(() => {
-    const running = new Set(
-      Object.entries(chatSessions)
-        .filter(([, slice]) => slice.status === "streaming" || slice.status === "awaiting_approval")
-        .map(([id]) => id)
-    )
+    const running = new Set(runningKey ? runningKey.split("\0") : [])
     return buildAgentThreadForest(sessions ?? [], running)
-  }, [sessions, chatSessions])
+  }, [sessions, runningKey])
   const runningCount = useMemo(() => countRunning(forest), [forest])
 
   const openNode = (node: AgentThreadNode) => {

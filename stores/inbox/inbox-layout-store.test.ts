@@ -4,6 +4,7 @@
  */
 
 import { act, renderHook } from "@testing-library/react"
+import { flushPendingPersistWrites, invalidatePendingPersistWrites } from "@/stores/persist-storage"
 import {
   INBOX_COLLAPSED_SECTIONS_MAX,
   INBOX_LAYOUT_BOUNDS,
@@ -15,17 +16,21 @@ import {
 const PERSIST_NAME = "cognia-inbox-layout"
 
 function readPersisted() {
+  flushPendingPersistWrites()
   const raw = window.localStorage.getItem(PERSIST_NAME)
   return raw ? (JSON.parse(raw) as { state: Record<string, unknown> }) : null
 }
 
 describe("useInboxLayoutStore", () => {
   beforeEach(() => {
+    invalidatePendingPersistWrites()
     window.localStorage.clear()
     const { result } = renderHook(() => useInboxLayoutStore())
     act(() => {
       result.current.reset()
     })
+    invalidatePendingPersistWrites()
+    window.localStorage.clear()
   })
 
   describe("defaults", () => {
@@ -107,20 +112,24 @@ describe("useInboxLayoutStore", () => {
 
     it("debounces persistence: 10 rapid drags result in one settled write", () => {
       jest.useFakeTimers()
+      const setItemSpy = jest.spyOn(Storage.prototype, "setItem")
       const { result } = renderHook(() => useInboxLayoutStore())
       act(() => {
         for (let i = 0; i < 10; i++) {
           result.current.setSizes([14 + i, 26, 60 - i])
         }
       })
+      expect(setItemSpy).not.toHaveBeenCalled()
       // Final in-memory state reflects the last drag (23 sidebar after 10 ticks
       // starting at 14, scaled to sum 100 — value will be ≥ 23 after clamping).
       expect(result.current.sidebarSize).toBeGreaterThanOrEqual(14)
       act(() => {
         jest.advanceTimersByTime(INBOX_LAYOUT_PERSIST_DEBOUNCE_MS + 5)
       })
+      expect(setItemSpy).toHaveBeenCalledTimes(1)
       const persisted = readPersisted()
       expect(persisted?.state.sidebarSize).toBe(result.current.sidebarSize)
+      setItemSpy.mockRestore()
       jest.useRealTimers()
     })
   })

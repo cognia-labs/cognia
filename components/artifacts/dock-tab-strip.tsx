@@ -69,7 +69,11 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { useActiveArtifactId, useOpenArtifactIds } from "@/hooks/artifacts/use-session-artifacts"
+import {
+  useActiveArtifactId,
+  useArtifactTabSummaries,
+  useOpenArtifactIds,
+} from "@/hooks/artifacts/use-session-artifacts"
 import { useCopy } from "@/hooks/ui/use-copy"
 import {
   DOCK_BROWSER_PANEL_ID,
@@ -395,9 +399,16 @@ export function DockTabStrip({
   )
   const navigatePanel = useContextWorkbenchStore((state) => state.navigatePanel)
   const closePanelTab = useContextWorkbenchStore((state) => state.closePanelTab)
-  const artifacts = useArtifactStore((state) => state.artifacts)
   const openArtifactIds = useOpenArtifactIds()
   const activeArtifactId = useActiveArtifactId()
+  const watchedArtifactIds = useMemo(
+    () =>
+      activeArtifactId && !openArtifactIds.includes(activeArtifactId)
+        ? [...openArtifactIds, activeArtifactId]
+        : openArtifactIds,
+    [openArtifactIds, activeArtifactId]
+  )
+  const artifacts = useArtifactTabSummaries(watchedArtifactIds)
   const setActiveArtifact = useArtifactStore((state) => state.setActiveArtifact)
   const closeArtifact = useArtifactStore((state) => state.closeArtifact)
   const setDockCollapsed = useArtifactDockLayoutStore((state) => state.setDockCollapsed)
@@ -1060,7 +1071,10 @@ export function DockTabStrip({
                   {artifact ? (
                     <>
                       <ContextMenuItem
-                        onSelect={() => addContextSelection(wholeArtifactSelection(artifact))}
+                        onSelect={() => {
+                          const full = useArtifactStore.getState().artifacts[artifact.id]
+                          if (full) addContextSelection(wholeArtifactSelection(full))
+                        }}
                       >
                         <MessageSquarePlusIcon className="size-4" />
                         {tArtifacts("dock.referenceInChat")}

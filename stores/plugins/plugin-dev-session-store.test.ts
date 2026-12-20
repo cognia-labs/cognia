@@ -213,4 +213,21 @@ describe("usePluginDevSessionStore", () => {
     expect(state.sessions).toHaveLength(10)
     expect(state.sessions.every((session) => session.attempts.length <= 50)).toBe(true)
   })
+
+  it("markStale preserves state reference when no session transitions to stale", () => {
+    const emptyBefore = usePluginDevSessionStore.getState().sessions
+    usePluginDevSessionStore.getState().markStale(100_000)
+    expect(usePluginDevSessionStore.getState().sessions).toBe(emptyBefore)
+
+    usePluginDevSessionStore.getState().ingest({
+      schemaVersion: 1,
+      sessionId: "session-fresh",
+      attempt: 1,
+      event: "heartbeat",
+      occurredAt: new Date(100_000).toISOString(),
+    })
+    const activeBefore = usePluginDevSessionStore.getState().sessions
+    usePluginDevSessionStore.getState().markStale(105_000)
+    expect(usePluginDevSessionStore.getState().sessions).toBe(activeBefore)
+  })
 })

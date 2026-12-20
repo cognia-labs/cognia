@@ -1669,16 +1669,14 @@ function ComposerFusedWrapper({
     seasonalEffects.composerDecorationId &&
     seasonalEffects.scaleSnowdriftWithContext !== false
   )
-  const sessionMessages = useChatStore((s) => {
+  const contextFraction = useChatStore((s) => {
     if (!scaleWithContext || !sessionId) return null
-    return s.sessions[sessionId]?.messages ?? (sessionId === s.activeSessionId ? s.messages : null)
+    const msgs =
+      s.sessions[sessionId]?.messages ?? (sessionId === s.activeSessionId ? s.messages : null)
+    if (!msgs || msgs.length === 0) return null
+    const usage = getLatestUsage(msgs)
+    return usage ? computeContextWindowUsage(usage, modelId).fraction : null
   })
-  const contextFraction = useMemo(() => {
-    if (!scaleWithContext || !sessionMessages || sessionMessages.length === 0) return null
-    const usage = getLatestUsage(sessionMessages)
-    if (!usage) return null
-    return computeContextWindowUsage(usage, modelId).fraction
-  }, [scaleWithContext, sessionMessages, modelId])
   const handleToggleHideSnow = useCallback(
     (nextHidden: boolean) => {
       void saveSettings({

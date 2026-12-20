@@ -147,6 +147,18 @@ export function persistedDockDocuments(value: unknown): {
   return { bySession: pruneByLastUsed(bySession) }
 }
 
+let cachedDockDocsBySession: Record<string, SessionDockDocuments> | null = null
+let cachedDockDocsPersisted: { bySession: Record<string, SessionDockDocuments> } = { bySession: {} }
+
+function memoizedPersistedDockDocuments(state: DockDocumentsState): {
+  bySession: Record<string, SessionDockDocuments>
+} {
+  if (state.bySession === cachedDockDocsBySession) return cachedDockDocsPersisted
+  cachedDockDocsBySession = state.bySession
+  cachedDockDocsPersisted = persistedDockDocuments(state)
+  return cachedDockDocsPersisted
+}
+
 export const useDockDocumentsStore = create<DockDocumentsState>()(
   persist(
     (set) => ({
@@ -208,8 +220,8 @@ export const useDockDocumentsStore = create<DockDocumentsState>()(
     {
       name: "cognia-dock-documents-v1",
       version: 1,
-      storage: persistCoalescedLocalStorage(),
-      partialize: (state) => persistedDockDocuments(state),
+      storage: persistCoalescedLocalStorage({ skipShallowEqual: true }),
+      partialize: (state) => memoizedPersistedDockDocuments(state),
       merge: (value, current) => ({ ...current, ...persistedDockDocuments(value) }),
     }
   )

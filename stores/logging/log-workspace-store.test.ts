@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
 
+import { flushPendingPersistWrites, invalidatePendingPersistWrites } from "@/stores/persist-storage"
 import {
   DEFAULT_DETAIL_WIDTH,
   DETAIL_WIDTH_MAX,
@@ -123,7 +124,11 @@ describe("errors channel filters", () => {
   })
 
   it("never persists the search text", () => {
+    invalidatePendingPersistWrites("cognia-log-workspace-v1")
+    localStorage.removeItem("cognia-log-workspace-v1")
+    useLogWorkspaceStore.getState().setCrashLevel("error")
     useLogWorkspaceStore.getState().setCrashSearch("secret-ish query")
+    flushPendingPersistWrites()
     const raw = localStorage.getItem("cognia-log-workspace-v1")
     expect(raw).not.toBeNull()
     expect(raw).not.toContain("secret-ish query")

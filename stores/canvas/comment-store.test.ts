@@ -551,6 +551,21 @@ describe("multi-comment branch coverage", () => {
     expect(result.current.getCommentsForDocument("doc1")).toHaveLength(3)
   })
 
+  it("addReaction does not mutate prior reaction users array in place", () => {
+    const { result, aId } = seedTwo()
+    act(() => {
+      result.current.addReaction("doc1", aId, "👍", "u1")
+    })
+    const beforeUsers = result.current.getCommentsForDocument("doc1")[0].reactions[0].users
+    act(() => {
+      result.current.addReaction("doc1", aId, "👍", "u2")
+    })
+    const afterUsers = result.current.getCommentsForDocument("doc1")[0].reactions[0].users
+    expect(beforeUsers).toEqual(["u1"])
+    expect(afterUsers).toEqual(["u1", "u2"])
+    expect(afterUsers).not.toBe(beforeUsers)
+  })
+
   it("getCommentsInRange skips comments whose range field is missing", () => {
     useCommentStore.setState({
       comments: {

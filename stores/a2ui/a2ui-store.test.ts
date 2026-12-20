@@ -106,6 +106,21 @@ describe("useA2UIStore", () => {
       expect(useA2UIStore.getState().surfaces.tie.title).toBe("Local tie")
     })
 
+    it("does not re-upsert unchanged hydrated surfaces back to Dexie on cold start", async () => {
+      const row = durableSurface("unchanged", 20, "Same")
+      mockListDurableSurfaces.mockResolvedValue([row])
+      useA2UIStore.setState({
+        surfaces: {
+          unchanged: { ...row, ready: true },
+        },
+      })
+
+      await expect(hydrateA2UISurfaceCache()).resolves.toBe(true)
+      await flushA2UISurfacePersistence()
+
+      expect(mockUpsertDurableSurface).not.toHaveBeenCalled()
+    })
+
     it("caps hydrated ready surfaces to the configured LRU size", async () => {
       mockListDurableSurfaces.mockResolvedValue(
         Array.from({ length: 25 }, (_, index) => durableSurface(`surface-${index}`, index))

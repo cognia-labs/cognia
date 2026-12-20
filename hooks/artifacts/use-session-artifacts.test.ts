@@ -7,6 +7,7 @@ import { act, renderHook } from "@testing-library/react"
 import {
   useActiveArtifactId,
   useArtifactSessionId,
+  useArtifactTabSummaries,
   useOpenArtifactIds,
   useSessionArtifactSummary,
 } from "./use-session-artifacts"
@@ -125,5 +126,29 @@ describe("useSessionArtifactSummary", () => {
   it("reports zero for a conversation holding nothing", () => {
     const { result } = renderHook(() => useSessionArtifactSummary("nobody"))
     expect(result.current).toEqual({ openCount: 0, pendingReviewCount: 0 })
+  })
+})
+
+describe("useArtifactTabSummaries", () => {
+  it("does not re-render on artifact content edits while tracking title and existence changes", () => {
+    const a = seed("s1", "First Title")
+    let renders = 0
+    const { result } = renderHook(() => {
+      renders += 1
+      return useArtifactTabSummaries([a.id])
+    })
+    expect(result.current[a.id]?.title).toBe("First Title")
+    const rendersAfterMount = renders
+
+    act(() => {
+      useArtifactStore.getState().updateArtifact(a.id, { content: "body edited 100 times" })
+    })
+    expect(renders).toBe(rendersAfterMount)
+
+    act(() => {
+      useArtifactStore.getState().updateArtifact(a.id, { title: "Renamed Title" })
+    })
+    expect(renders).toBe(rendersAfterMount + 1)
+    expect(result.current[a.id]?.title).toBe("Renamed Title")
   })
 })

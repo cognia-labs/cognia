@@ -23,7 +23,7 @@
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
 import type { RangePreset } from "@/lib/observability/time-range"
 import type { TraceFilters } from "@/lib/observability/filters"
 import type { ThresholdMetric, ThresholdOverrides } from "@/lib/observability/thresholds"
@@ -254,7 +254,7 @@ export const useObservabilityStore = create<ObservabilityState>()(
     }),
     {
       name: "cognia-observability",
-      storage: persistLocalStorage(),
+      storage: persistCoalescedLocalStorage({ skipShallowEqual: true }),
       version: 1,
       // editMode, timelineZoom and the explore query/span stay transient — see
       // the file header and the field docs.

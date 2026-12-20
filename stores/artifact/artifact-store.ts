@@ -15,7 +15,11 @@ import { registerAccountStorageLifecycle } from "@/lib/accounts/account-storage-
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
+import {
+  createAccountScopedPersistLifecycle,
+  persistCoalescedLocalStorage,
+  readPersistedStorageState,
+} from "@/stores/persist-storage"
 import { nanoid } from "nanoid"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { getPluginRateLimiter, RateLimitError } from "@/lib/plugin/security/rate-limiter"
@@ -187,20 +191,43 @@ function shouldDispatchHighFrequency(operation: string): boolean {
   }
 }
 
-function lineColumnToOffset(
+/** Single-pass scan from 1-based (line, column) to UTF-16 offset without splitting the string. */
+function lineColumnPairToOffsets(
   content: string,
-  position: { lineNumber: number; column: number }
-): number {
-  const lines = content.split("\n")
-  let offset = 0
-  for (let index = 0; index < lines.length; index += 1) {
-    const lineNumber = index + 1
-    if (lineNumber === position.lineNumber) {
-      return offset + Math.max(0, position.column - 1)
-    }
-    offset += lines[index].length + 1
+  startPos: { lineNumber: number; column: number },
+  endPos: { lineNumber: number; column: number }
+): { start: number; end: number } {
+  let line = 1
+  let lineStart = 0
+  let startOffset: number | null = null
+  let endOffset: number | null = null
+  const maxLine = Math.max(startPos.lineNumber, endPos.lineNumber)
+
+  if (startPos.lineNumber === 1) {
+    startOffset = Math.min(content.length, Math.max(0, startPos.column - 1))
   }
-  return content.length
+  if (endPos.lineNumber === 1) {
+    endOffset = Math.min(content.length, Math.max(0, endPos.column - 1))
+  }
+
+  for (let i = 0; i < content.length && (startOffset === null || endOffset === null); i += 1) {
+    if (content.charCodeAt(i) === 10) {
+      line += 1
+      lineStart = i + 1
+      if (startOffset === null && line === startPos.lineNumber) {
+        startOffset = Math.min(content.length, lineStart + Math.max(0, startPos.column - 1))
+      }
+      if (endOffset === null && line === endPos.lineNumber) {
+        endOffset = Math.min(content.length, lineStart + Math.max(0, endPos.column - 1))
+      }
+      if (line > maxLine) break
+    }
+  }
+
+  return {
+    start: startOffset ?? content.length,
+    end: endOffset ?? content.length,
+  }
 }
 
 function selectionToOffsets(
@@ -220,14 +247,11 @@ function selectionToOffsets(
   ) {
     return null
   }
-  const start = lineColumnToOffset(content, {
-    lineNumber: startLineNumber,
-    column: startColumn,
-  })
-  const end = lineColumnToOffset(content, {
-    lineNumber: endLineNumber,
-    column: endColumn,
-  })
+  const { start, end } = lineColumnPairToOffsets(
+    content,
+    { lineNumber: startLineNumber, column: startColumn },
+    { lineNumber: endLineNumber, column: endColumn }
+  )
   const lo = Math.min(start, end)
   const hi = Math.max(start, end)
   return { start: lo, end: hi, text: content.slice(lo, hi) }
@@ -256,9 +280,20 @@ function ensureDate(date: Date | string): Date {
 }
 
 /**
- * Rehydrate artifact dates from storage
+ * Rehydrate artifact dates from storage. Returns the input reference unchanged
+ * when dates are already `Date` instances so read-only queries avoid cloning.
  */
 function rehydrateArtifact(artifact: Artifact): Artifact {
+  const metadataNeedsFix =
+    artifact.metadata?.lastAccessedAt !== undefined &&
+    !(artifact.metadata.lastAccessedAt instanceof Date)
+  if (
+    artifact.createdAt instanceof Date &&
+    artifact.updatedAt instanceof Date &&
+    !metadataNeedsFix
+  ) {
+    return artifact
+  }
   return {
     ...artifact,
     createdAt: ensureDate(artifact.createdAt),
@@ -1131,7 +1166,108 @@ export const ARTIFACT_LAST_ACCESSED_THROTTLE_MS = 60_000
 /** Retention cap for per-artifact version snapshots in memory and Dexie. */
 export const MAX_ARTIFACT_VERSIONS = 50
 
-const artifactPersistStorage = persistCoalescedLocalStorage<Partial<ArtifactState>>()
+/**
+ * Apply the terminal/invalidated status update for a Canvas review's associated
+ * suggestion and workbench action-history entry. Shared across propose, apply,
+ * reject, and rediff review transitions so all four stay in lock-step.
+ */
+function patchCanvasReviewDoc(
+  doc: CanvasDocument,
+  review: CanvasPendingReview,
+  historyStatus: CanvasActionHistoryEntry["status"],
+  suggestionStatus?: CanvasSuggestion["status"]
+): CanvasDocument {
+  const aiSuggestions =
+    suggestionStatus && review.sourceSuggestionId
+      ? doc.aiSuggestions?.map((sg) =>
+          sg.id === review.sourceSuggestionId ? { ...sg, status: suggestionStatus } : sg
+        )
+      : doc.aiSuggestions
+  const aiWorkbench = doc.aiWorkbench
+    ? {
+        ...doc.aiWorkbench,
+        actionHistory: doc.aiWorkbench.actionHistory.map((entry) =>
+          (entry.reviewId === review.id || entry.requestId === review.requestId) &&
+          entry.status === "pending-review"
+            ? { ...entry, status: historyStatus }
+            : entry
+        ),
+      }
+    : doc.aiWorkbench
+  return { ...doc, aiSuggestions, aiWorkbench }
+}
+
+const artifactPersistStorage = persistCoalescedLocalStorage<Partial<ArtifactState>>({
+  skipShallowEqual: true,
+})
+
+interface ArtifactPersistCache {
+  artifactWorkspace: ArtifactWorkspaceState
+  openArtifactIdsBySession: Record<string, string[]>
+  activeArtifactIdBySession: Record<string, string | null>
+  artifactKeysSignature: string
+  result: Pick<
+    ArtifactState,
+    "artifactWorkspace" | "openArtifactIdsBySession" | "activeArtifactIdBySession"
+  >
+}
+
+let cachedArtifactPersist: ArtifactPersistCache | null = null
+
+function memoizedArtifactPersistSlice(
+  state: ArtifactState
+): Pick<
+  ArtifactState,
+  "artifactWorkspace" | "openArtifactIdsBySession" | "activeArtifactIdBySession"
+> {
+  // Only keys actually referenced by open/active tabs can affect pruning; if
+  // none of the persisted preference references changed and every referenced
+  // artifact still exists with the same presence mask, reuse the cached slice
+  // so Canvas keystrokes/cursor moves and artifact content edits never trigger
+  // localStorage writes.
+  let openExistsMask = ""
+  for (const [sessionKey, tabs] of Object.entries(state.openArtifactIdsBySession)) {
+    openExistsMask += `${sessionKey}:`
+    for (const id of tabs) openExistsMask += id in state.artifacts ? "1" : "0"
+    openExistsMask += ";"
+  }
+  for (const [sessionKey, activeId] of Object.entries(state.activeArtifactIdBySession)) {
+    openExistsMask += `${sessionKey}=${activeId && activeId in state.artifacts ? "1" : "0"};`
+  }
+
+  if (
+    cachedArtifactPersist &&
+    cachedArtifactPersist.artifactWorkspace === state.artifactWorkspace &&
+    cachedArtifactPersist.openArtifactIdsBySession === state.openArtifactIdsBySession &&
+    cachedArtifactPersist.activeArtifactIdBySession === state.activeArtifactIdBySession &&
+    cachedArtifactPersist.artifactKeysSignature === openExistsMask
+  ) {
+    return cachedArtifactPersist.result
+  }
+
+  const result = {
+    artifactWorkspace: {
+      ...state.artifactWorkspace,
+      searchQuery: "",
+      sessionId: null,
+    },
+    openArtifactIdsBySession: pruneSessionTabs(state.openArtifactIdsBySession, (id) =>
+      Boolean(state.artifacts[id])
+    ),
+    activeArtifactIdBySession: pruneSessionActive(
+      state.activeArtifactIdBySession,
+      (_sessionKey, current) => (current && state.artifacts[current] ? current : null)
+    ),
+  }
+  cachedArtifactPersist = {
+    artifactWorkspace: state.artifactWorkspace,
+    openArtifactIdsBySession: state.openArtifactIdsBySession,
+    activeArtifactIdBySession: state.activeArtifactIdBySession,
+    artifactKeysSignature: openExistsMask,
+    result,
+  }
+  return result
+}
 
 export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
   persist(
@@ -1199,6 +1335,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
       },
 
       purgeProject: (projectId) => {
+        let purgedCanvasIds: string[] = []
         set((state) => {
           // An installed Artifact App's source survives (ADR-0261 §7): the
           // workspace dialog uninstalls the apps first when the person agrees.
@@ -1210,16 +1347,12 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
           const artifactVersions = Object.fromEntries(
             Object.entries(state.artifactVersions).filter(([id]) => Boolean(artifacts[id]))
           )
-          const purgedCanvasIds = Object.entries(state.canvasDocuments)
+          purgedCanvasIds = Object.entries(state.canvasDocuments)
             .filter(([, d]) => d.projectId === projectId)
             .map(([id]) => id)
           const canvasDocuments = Object.fromEntries(
             Object.entries(state.canvasDocuments).filter(([, d]) => d.projectId !== projectId)
           )
-          // Tabs pointing at a purged workspace's documents would come back the
-          // next time that id was reused, and render as ghost rows until then.
-          useCanvasLayoutStore.getState().closeDocuments(purgedCanvasIds)
-          for (const id of purgedCanvasIds) disposeCanvasDocument(id)
           // Keep reviews whose target (artifact OR canvas document) survives the
           // purge — canvas reviews share this map, keyed by document id.
           const pendingReviews = Object.fromEntries(
@@ -1256,9 +1389,15 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
             activeCanvasId: removedActiveCanvas ? null : state.activeCanvasId,
           }
         })
+        // Dispose outside `set()` so listeners observe the post-purge state.
+        if (purgedCanvasIds.length > 0) {
+          useCanvasLayoutStore.getState().closeDocuments(purgedCanvasIds)
+          for (const id of purgedCanvasIds) disposeCanvasDocument(id)
+        }
       },
 
       updateArtifact: (id, updates) => {
+        let dispatchedArtifact: Artifact | null = null
         set((state) => {
           const artifact = state.artifacts[id]
           if (!artifact) return state
@@ -1269,13 +1408,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
             version: artifact.version + 1,
             updatedAt: new Date(),
           }
-
-          getPluginEventHooks().dispatchArtifactUpdate(updated, updates)
-
-          loggers.store.debug("artifacts.update", {
-            id,
-            fieldsChanged: Object.keys(updates),
-          })
+          dispatchedArtifact = updated
 
           // If a proposal is open against this artifact and the content moved
           // out from under it, mark the proposal stale so the review surface
@@ -1293,6 +1426,13 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
             pendingReviews,
           }
         })
+        if (dispatchedArtifact) {
+          getPluginEventHooks().dispatchArtifactUpdate(dispatchedArtifact, updates)
+          loggers.store.debug("artifacts.update", {
+            id,
+            fieldsChanged: Object.keys(updates),
+          })
+        }
       },
 
       setArtifactRuntimeHealth: (id, health, error) => {
@@ -1329,7 +1469,9 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
           loggers.store.warn("artifacts.delete-kept-installed", { artifactId: id })
           return
         }
+        let deletedSessionId: string | undefined
         set((state) => {
+          deletedSessionId = state.artifacts[id]?.sessionId
           const { [id]: _removed, ...rest } = state.artifacts
           const { [id]: _removedVersions, ...artifactVersions } = state.artifactVersions
           const { [id]: _removedReview, ...pendingReviews } = state.pendingReviews
@@ -1344,11 +1486,6 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
                 ? null
                 : state.artifactWorkspace.returnContext,
           }
-          getPluginEventHooks().dispatchArtifactDelete(id)
-          loggers.store.info("artifacts.delete", {
-            id,
-            sessionId: state.artifacts[id]?.sessionId,
-          })
           return {
             artifacts: rest,
             artifactVersions,
@@ -1366,6 +1503,11 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
               (openId) => openId !== id
             ),
           }
+        })
+        getPluginEventHooks().dispatchArtifactDelete(id)
+        loggers.store.info("artifacts.delete", {
+          id,
+          sessionId: deletedSessionId,
         })
       },
 
@@ -1608,23 +1750,25 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         limit,
       }: NonNullable<Parameters<ArtifactActions["getArtifactsForWorkspace"]>[0]> = {}) => {
         const state = get()
-        const sorted = Object.values(state.artifacts)
-          .map(rehydrateArtifact)
-          .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
-
-        let scoped =
+        const allArtifacts = Object.values(state.artifacts)
+        const recentSet =
           state.artifactWorkspace.scope === "recent"
-            ? sorted.filter((artifact) =>
-                state.artifactWorkspace.recentArtifactIds.includes(artifact.id)
-              )
-            : sorted
+            ? new Set(state.artifactWorkspace.recentArtifactIds)
+            : null
+        const preFiltered = recentSet
+          ? allArtifacts.filter((artifact) => recentSet.has(artifact.id))
+          : allArtifacts
 
-        scoped = applyArtifactWorkspaceFilters(
-          scoped,
+        // Filter BEFORE sorting and date-rehydration so queries over 500+
+        // artifacts only sort the matching subset.
+        const scoped = applyArtifactWorkspaceFilters(
+          preFiltered,
           state.artifactWorkspace,
           sessionId,
           projectId
         )
+          .map(rehydrateArtifact)
+          .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
 
         return typeof limit === "number" ? scoped.slice(0, limit) : scoped
       },
@@ -1657,6 +1801,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         })
 
         const createdArtifacts: Artifact[] = []
+        const candidateMap: Record<string, Artifact> = { ...get().artifacts }
 
         for (const item of detected) {
           if (!isCurrentScope()) return []
@@ -1683,7 +1828,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
 
           if (
             isDuplicateArtifactSource({
-              artifacts: get().artifacts,
+              artifacts: candidateMap,
               sessionId,
               messageId,
               type: item.type,
@@ -1708,48 +1853,42 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
             updatedAt: new Date(),
           }
 
-          set((state) => ({
-            artifacts: { ...state.artifacts, [artifact.id]: artifact },
-          }))
-
-          getPluginEventHooks().dispatchArtifactCreate(artifact)
-
+          candidateMap[artifact.id] = artifact
           createdArtifacts.push(artifact)
         }
 
-        // Set the first artifact as active and open panel
+        // Batch all detected artifacts + activation into ONE set() transaction.
         if (createdArtifacts.length > 0 && isCurrentScope()) {
           const sessionKey = artifactSessionKey(sessionId)
-          set({
+          const createdEntries: Record<string, Artifact> = {}
+          for (const artifact of createdArtifacts) createdEntries[artifact.id] = artifact
+          set((state) => ({
+            artifacts: { ...state.artifacts, ...createdEntries },
             activeArtifactIdBySession: {
-              ...get().activeArtifactIdBySession,
+              ...state.activeArtifactIdBySession,
               [sessionKey]: createdArtifacts[0].id,
             },
             openArtifactIdsBySession: withSessionTabs(
-              get().openArtifactIdsBySession,
+              state.openArtifactIdsBySession,
               sessionKey,
               withOpenArtifact(
-                get().openArtifactIdsBySession[sessionKey] ?? [],
+                state.openArtifactIdsBySession[sessionKey] ?? [],
                 createdArtifacts[0].id
               )
             ),
             artifactWorkspace: {
-              ...get().artifactWorkspace,
+              ...state.artifactWorkspace,
               // Background completions must not change the foreground workspace scope.
               ...(focusedSessionId() === sessionId ? { sessionId } : {}),
               recentArtifactIds: updateRecentArtifactIds(
-                get().artifactWorkspace.recentArtifactIds,
+                state.artifactWorkspace.recentArtifactIds,
                 createdArtifacts[0].id
               ),
             },
-            // Deliberately does NOT open the panel. Whether a fresh artifact is
-            // allowed to take over the screen is a layout decision that depends
-            // on `userDismissed`, which this store cannot see; forcing it open
-            // from here re-threw the mobile Sheet over the conversation every
-            // time, including right after the user closed it. The dock's
-            // `useDockAttentionSignal` watches `activeArtifactId` and routes it
-            // through `notifyNewArtifact` instead.
-          })
+          }))
+          for (const artifact of createdArtifacts) {
+            getPluginEventHooks().dispatchArtifactCreate(artifact)
+          }
         }
 
         loggers.store.debug("artifacts.auto-create.done", {
@@ -1983,18 +2122,9 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
           // If replacing an earlier unapplied review, mark its pending history
           // entry invalidated so stale runs never remain stuck in pending-review.
           if (previous && currentDoc?.aiWorkbench) {
-            const actionHistory = currentDoc.aiWorkbench.actionHistory.map((entry) =>
-              (entry.reviewId === previous.id || entry.requestId === previous.requestId) &&
-              entry.status === "pending-review"
-                ? { ...entry, status: "invalidated" as const }
-                : entry
-            )
             canvasDocuments = {
               ...state.canvasDocuments,
-              [documentId]: {
-                ...currentDoc,
-                aiWorkbench: { ...currentDoc.aiWorkbench, actionHistory },
-              },
+              [documentId]: patchCanvasReviewDoc(currentDoc, previous, "invalidated"),
             }
           }
           return {
@@ -2052,31 +2182,11 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
           const { [documentId]: _applied, ...pendingReviews } = s.pendingReviews
           const currentDoc = s.canvasDocuments[documentId]
           if (!currentDoc) return { pendingReviews }
-          const aiSuggestions = review.sourceSuggestionId
-            ? currentDoc.aiSuggestions?.map((sg) =>
-                sg.id === review.sourceSuggestionId ? { ...sg, status: "accepted" as const } : sg
-              )
-            : currentDoc.aiSuggestions
-          const aiWorkbench = currentDoc.aiWorkbench
-            ? {
-                ...currentDoc.aiWorkbench,
-                actionHistory: currentDoc.aiWorkbench.actionHistory.map((entry) =>
-                  (entry.reviewId === review.id || entry.requestId === review.requestId) &&
-                  entry.status === "pending-review"
-                    ? { ...entry, status: "completed" as const }
-                    : entry
-                ),
-              }
-            : currentDoc.aiWorkbench
           return {
             pendingReviews,
             canvasDocuments: {
               ...s.canvasDocuments,
-              [documentId]: {
-                ...currentDoc,
-                aiSuggestions,
-                aiWorkbench,
-              },
+              [documentId]: patchCanvasReviewDoc(currentDoc, review, "completed", "accepted"),
             },
           }
         })
@@ -2102,31 +2212,11 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
           const { [documentId]: _rejected, ...pendingReviews } = state.pendingReviews
           const currentDoc = state.canvasDocuments[documentId]
           if (!currentDoc) return { pendingReviews }
-          const aiSuggestions = review.sourceSuggestionId
-            ? currentDoc.aiSuggestions?.map((sg) =>
-                sg.id === review.sourceSuggestionId ? { ...sg, status: "pending" as const } : sg
-              )
-            : currentDoc.aiSuggestions
-          const aiWorkbench = currentDoc.aiWorkbench
-            ? {
-                ...currentDoc.aiWorkbench,
-                actionHistory: currentDoc.aiWorkbench.actionHistory.map((entry) =>
-                  (entry.reviewId === review.id || entry.requestId === review.requestId) &&
-                  entry.status === "pending-review"
-                    ? { ...entry, status: "rejected" as const }
-                    : entry
-                ),
-              }
-            : currentDoc.aiWorkbench
           return {
             pendingReviews,
             canvasDocuments: {
               ...state.canvasDocuments,
-              [documentId]: {
-                ...currentDoc,
-                aiSuggestions,
-                aiWorkbench,
-              },
+              [documentId]: patchCanvasReviewDoc(currentDoc, review, "rejected", "pending"),
             },
           }
         })
@@ -2150,31 +2240,11 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
           const { [documentId]: _resolved, ...pendingReviews } = s.pendingReviews
           const currentDoc = s.canvasDocuments[documentId]
           if (!currentDoc) return { pendingReviews }
-          const aiSuggestions = review.sourceSuggestionId
-            ? currentDoc.aiSuggestions?.map((sg) =>
-                sg.id === review.sourceSuggestionId ? { ...sg, status: "accepted" as const } : sg
-              )
-            : currentDoc.aiSuggestions
-          const aiWorkbench = currentDoc.aiWorkbench
-            ? {
-                ...currentDoc.aiWorkbench,
-                actionHistory: currentDoc.aiWorkbench.actionHistory.map((entry) =>
-                  (entry.reviewId === review.id || entry.requestId === review.requestId) &&
-                  entry.status === "pending-review"
-                    ? { ...entry, status: "completed" as const }
-                    : entry
-                ),
-              }
-            : currentDoc.aiWorkbench
           return {
             pendingReviews,
             canvasDocuments: {
               ...s.canvasDocuments,
-              [documentId]: {
-                ...currentDoc,
-                aiSuggestions,
-                aiWorkbench,
-              },
+              [documentId]: patchCanvasReviewDoc(currentDoc, review, "completed", "accepted"),
             },
           }
         })
@@ -2912,6 +2982,8 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
           loggers.store.warn("artifacts.delete-kept-installed", { artifactIds: [...kept] })
         }
         const ids = requested.filter((id) => !kept.has(id))
+        if (ids.length === 0) return
+        const removed = new Set(ids)
         set((state) => {
           const artifacts = { ...state.artifacts }
           const artifactVersions = { ...state.artifactVersions }
@@ -2924,24 +2996,17 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
           }
 
           const recentArtifactIds = state.artifactWorkspace.recentArtifactIds.filter(
-            (artifactId) => !ids.includes(artifactId)
+            (artifactId) => !removed.has(artifactId)
           )
           const nextWorkspace = {
             ...state.artifactWorkspace,
             recentArtifactIds,
             returnContext:
               state.artifactWorkspace.returnContext?.activeArtifactId &&
-              ids.includes(state.artifactWorkspace.returnContext.activeArtifactId)
+              removed.has(state.artifactWorkspace.returnContext.activeArtifactId)
                 ? null
                 : state.artifactWorkspace.returnContext,
           }
-          const removed = new Set(ids)
-
-          for (const id of ids) {
-            getPluginEventHooks().dispatchArtifactDelete(id)
-          }
-
-          loggers.store.info("artifacts.delete-bulk", { count: ids.length })
 
           return {
             artifacts,
@@ -2960,6 +3025,10 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
             ),
           }
         })
+        for (const id of ids) {
+          getPluginEventHooks().dispatchArtifactDelete(id)
+        }
+        loggers.store.info("artifacts.delete-bulk", { count: ids.length })
       },
 
       duplicateArtifact: (id) => {
@@ -3044,6 +3113,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
       clearSessionData: (sessionId, keep) => {
         const keepArtifactIds = keep?.artifactIds
         const keepCanvasIds = keep?.canvasIds
+        let clearedCanvasIds: string[] = []
         set((state) => {
           const artifacts = Object.fromEntries(
             Object.entries(state.artifacts).filter(
@@ -3058,17 +3128,20 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
           const artifactVersions = Object.fromEntries(
             Object.entries(state.artifactVersions).filter(([id]) => artifacts[id])
           )
-          const pendingReviews = Object.fromEntries(
-            Object.entries(state.pendingReviews).filter(([id]) => artifacts[id])
-          )
-          const clearedCanvasIds = Object.entries(state.canvasDocuments)
+          clearedCanvasIds = Object.entries(state.canvasDocuments)
             .filter(([id, d]) => d.sessionId === sessionId && keepCanvasIds?.has(id) !== true)
             .map(([id]) => id)
-          useCanvasLayoutStore.getState().closeDocuments(clearedCanvasIds)
-          for (const id of clearedCanvasIds) disposeCanvasDocument(id)
           const cleared = new Set(clearedCanvasIds)
           const canvasDocuments = Object.fromEntries(
             Object.entries(state.canvasDocuments).filter(([id]) => !cleared.has(id))
+          )
+          // Keep pending reviews whose target (artifact OR surviving canvas
+          // document) still exists — matching `purgeProject` so deleting one
+          // session never wipes active Canvas reviews in other sessions.
+          const pendingReviews = Object.fromEntries(
+            Object.entries(state.pendingReviews).filter(([reviewId]) =>
+              Boolean(artifacts[reviewId] || canvasDocuments[reviewId])
+            )
           )
           return {
             artifacts,
@@ -3107,6 +3180,10 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
                 : null,
           }
         })
+        if (clearedCanvasIds.length > 0) {
+          useCanvasLayoutStore.getState().closeDocuments(clearedCanvasIds)
+          for (const id of clearedCanvasIds) disposeCanvasDocument(id)
+        }
       },
     }),
     {
@@ -3119,47 +3196,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         ...currentState,
         ...persistedArtifactPreferences(persistedState),
       }),
-      partialize: (state) => {
-        // `artifacts` and `artifactVersions` are deliberately absent: Dexie
-        // owns them (`lib/artifacts/dexie-bridge.ts`). They used to be written
-        // here on every keystroke, and to fit the ~5 MB localStorage ceiling
-        // each artifact's content was cut at 100 KB and everything past the 200
-        // most recent was evicted — silently, and permanently, because the
-        // truncated copy was what the next reload read back.
-        return {
-          // Only the durable *preferences* survive a reload. `searchQuery` and
-          // `sessionId` describe the conversation you happened to be in when
-          // the app closed: restoring them boots the artifact list already
-          // filtered by a stale query and a session that may not even be open
-          // (`applyArtifactWorkspaceFilters` uses `sessionId` as the scope
-          // fallback), which reads as "the list is empty".
-          artifactWorkspace: {
-            ...state.artifactWorkspace,
-            searchQuery: "",
-            sessionId: null,
-          },
-          // Only tabs whose artifact still exists. There is no LRU cap to
-          // survive any more, so this now drops exactly the tabs whose artifact
-          // was deleted rather than also the ones evicted to save bytes.
-          openArtifactIdsBySession: pruneSessionTabs(state.openArtifactIdsBySession, (id) =>
-            Boolean(state.artifacts[id])
-          ),
-          // Which artifact each conversation was parked on. Persisted alongside
-          // the tabs so re-opening the app puts the dock back where it was;
-          // keeping only the tabs restored the strip but dropped you onto the
-          // session workbench every time. Same existence gate as the tabs.
-          activeArtifactIdBySession: pruneSessionActive(
-            state.activeArtifactIdBySession,
-            (_sessionKey, current) => (current && state.artifacts[current] ? current : null)
-          ),
-          // `canvasDocuments` is deliberately absent from v7 on: Dexie owns
-          // them (`lib/canvas/dexie-bridge.ts`), the same way it owns artifacts
-          // from v6. They were serialised in full — no truncation, no cap — on
-          // every state change, and `editorContext.selection` changes on every
-          // cursor move, so moving the caret through one large document meant
-          // re-stringifying every canvas document the user has.
-        }
-      },
+      partialize: (state) => memoizedArtifactPersistSlice(state),
     }
   )
 )
@@ -3168,52 +3205,26 @@ registerProjectBucketPurger("artifacts", (projectId) => {
   useArtifactStore.getState().purgeProject(projectId)
 })
 
-export function activateArtifactAccountStorage(accountId: string): void {
-  const currentKey = useArtifactStore.persist.getOptions().name
-  const storageKey = artifactAccountStorageKey(accountId)
-  if (currentKey && currentKey !== storageKey) {
-    artifactPersistStorage.flush(currentKey)
-  }
-  artifactPersistStorage.cancel(storageKey)
-  artifactStorageGeneration += 1
-  useDockTabsStore.getState().clearReviewState()
-  useArtifactStore.persist.setOptions({ name: storageKey })
-  useArtifactStore.setState({
+const artifactAccountLifecycle = createAccountScopedPersistLifecycle<ArtifactState>({
+  baseKey: ARTIFACT_STORAGE_KEY,
+  keyForAccount: artifactAccountStorageKey,
+  store: useArtifactStore,
+  storage: artifactPersistStorage,
+  onBeforeSwitch: () => {
+    cachedArtifactPersist = null
+    artifactStorageGeneration += 1
+    useDockTabsStore.getState().clearReviewState()
+  },
+  readState: (storageKey) => ({
     ...initialState,
-    ...readArtifactPersistedState(storageKey),
-  })
-}
+    ...persistedArtifactPreferences(readPersistedStorageState(storageKey)),
+  }),
+  resetState: () => initialState,
+})
 
-export function clearArtifactAccountStorage(): void {
-  const currentKey = useArtifactStore.persist.getOptions().name
-  if (currentKey && currentKey !== ARTIFACT_STORAGE_KEY) {
-    artifactPersistStorage.flush(currentKey)
-  }
-  artifactPersistStorage.cancel(ARTIFACT_STORAGE_KEY)
-  artifactStorageGeneration += 1
-  useDockTabsStore.getState().clearReviewState()
-  useArtifactStore.persist.setOptions({ name: ARTIFACT_STORAGE_KEY })
-  useArtifactStore.setState(initialState)
-}
-
-export function purgeArtifactAccountStorage(accountId: string): void {
-  if (typeof window === "undefined") return
-  const key = artifactAccountStorageKey(accountId)
-  artifactPersistStorage.cancel(key)
-  window.localStorage.removeItem(key)
-}
-
-function readArtifactPersistedState(storageKey: string): Partial<ArtifactState> {
-  if (typeof window === "undefined") return {}
-  const snapshot = window.localStorage.getItem(storageKey)
-  if (!snapshot) return {}
-  try {
-    const parsed = JSON.parse(snapshot) as { state?: unknown }
-    return persistedArtifactPreferences(parsed.state)
-  } catch {
-    return {}
-  }
-}
+export const activateArtifactAccountStorage = artifactAccountLifecycle.activate
+export const clearArtifactAccountStorage = artifactAccountLifecycle.clear
+export const purgeArtifactAccountStorage = artifactAccountLifecycle.purge
 
 export default useArtifactStore
 

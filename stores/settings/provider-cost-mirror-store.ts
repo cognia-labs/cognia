@@ -81,7 +81,6 @@ export const useProviderCostMirrorStore = create<ProviderCostMirrorStore>((set, 
       const current = s.totalsByProvider[providerId]
       if (current === undefined) return s
       return {
-        ...s,
         totalsByProvider: {
           ...s.totalsByProvider,
           [providerId]: Math.max(0, current - costUsd),

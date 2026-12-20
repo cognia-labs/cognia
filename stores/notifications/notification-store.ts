@@ -11,6 +11,7 @@ import {
   listNotifications,
   getNotification,
   patchNotification,
+  patchNotificationsBatch,
   patchUnseenNotifications,
   deleteNotification,
   clearNotifications,
@@ -159,8 +160,12 @@ export const useNotificationStore = create<NotificationStoreState>()((set, get) 
   ingest: (rec) => {
     if (rec.readState === "done") {
       // Coalesce bump should not resurrect a done row into the active feed.
-      const items = get().items.filter((r) => r.id !== rec.id)
-      recount(set, items)
+      const current = get().items
+      if (!current.some((r) => r.id === rec.id)) return
+      recount(
+        set,
+        current.filter((r) => r.id !== rec.id)
+      )
       return
     }
     recount(set, upsert(get().items, rec))
@@ -203,7 +208,9 @@ export const useNotificationStore = create<NotificationStoreState>()((set, get) 
     if (!rec) return
     const patch = cascadeReadState(rec, "seen", now())
     if (Object.keys(patch).length === 0) return
+    const owner = safeActiveDatabaseName()
     await patchNotification(id, patch)
+    if (owner !== safeActiveDatabaseName()) return
     recount(
       set,
       get().items.map((r) => (r.id === id ? { ...r, ...patch } : r))
@@ -215,7 +222,9 @@ export const useNotificationStore = create<NotificationStoreState>()((set, get) 
     if (!rec) return
     const patch = cascadeReadState(rec, "read", now())
     if (Object.keys(patch).length === 0) return
+    const owner = safeActiveDatabaseName()
     await patchNotification(id, patch)
+    if (owner !== safeActiveDatabaseName()) return
     recount(
       set,
       get().items.map((r) => (r.id === id ? { ...r, ...patch } : r))
@@ -235,20 +244,32 @@ export const useNotificationStore = create<NotificationStoreState>()((set, get) 
   },
 
   restore: async (id) => {
+    const owner = safeActiveDatabaseName()
     const rec = await getNotification(id)
+    if (owner !== safeActiveDatabaseName()) return
     if (!rec || rec.readState !== "done") return
     const patch = { readState: "read" as const, doneAt: undefined }
     await patchNotification(id, patch)
+    if (owner !== safeActiveDatabaseName()) return
     recount(set, upsert(get().items, { ...rec, ...patch }))
   },
 
   markAllRead: async () => {
     const t = now()
-    const patches = get()
-      .items.filter((r) => r.readState === "unseen" || r.readState === "seen")
-      .map((r) => ({ id: r.id, patch: cascadeReadState(r, "read", t) }))
-    await Promise.all(patches.map((p) => patchNotification(p.id, p.patch)))
-    const patchById = new Map(patches.map((p) => [p.id, p.patch]))
+    const patchById = new Map<string, Partial<NotificationRecord>>()
+    for (const r of get().items) {
+      if (r.readState === "unseen" || r.readState === "seen") {
+        patchById.set(r.id, cascadeReadState(r, "read", t))
+      }
+    }
+    if (patchById.size === 0) return
+    const owner = safeActiveDatabaseName()
+    if (typeof patchNotificationsBatch === "function") {
+      await patchNotificationsBatch(patchById)
+    } else {
+      await Promise.all([...patchById.entries()].map(([id, patch]) => patchNotification(id, patch)))
+    }
+    if (owner !== safeActiveDatabaseName()) return
     recount(
       set,
       get().items.map((r) => (patchById.has(r.id) ? { ...r, ...patchById.get(r.id)! } : r))
@@ -256,16 +277,27 @@ export const useNotificationStore = create<NotificationStoreState>()((set, get) 
   },
 
   archiveAll: async () => {
-    const t = now()
     const items = get().items
-    await Promise.all(items.map((r) => patchNotification(r.id, cascadeReadState(r, "done", t))))
+    if (items.length === 0) return
+    const t = now()
+    const patchById = new Map<string, Partial<NotificationRecord>>()
+    for (const r of items) patchById.set(r.id, cascadeReadState(r, "done", t))
+    const owner = safeActiveDatabaseName()
+    if (typeof patchNotificationsBatch === "function") {
+      await patchNotificationsBatch(patchById)
+    } else {
+      await Promise.all([...patchById.entries()].map(([id, patch]) => patchNotification(id, patch)))
+    }
+    if (owner !== safeActiveDatabaseName()) return
     // Every active row moved to "done" → the active feed is empty.
     set({ items: [], directedUnread: 0, ambientUnseen: 0 })
   },
 
   snooze: async (id, durationMs) => {
+    const owner = safeActiveDatabaseName()
     const until = snoozeUntil(now(), durationMs)
     await patchNotification(id, { snoozedUntil: until })
+    if (owner !== safeActiveDatabaseName()) return
     pendingSnoozeDeadlines.set(id, until)
     // Snoozed items leave the active feed until their deadline wakes them.
     recount(
@@ -278,13 +310,16 @@ export const useNotificationStore = create<NotificationStoreState>()((set, get) 
   },
 
   unsnooze: async (id) => {
+    const owner = safeActiveDatabaseName()
     pendingSnoozeDeadlines.delete(id)
     scheduleNextSnoozeWake(() => {
       void get().hydrate()
     })
     await patchNotification(id, { snoozedUntil: undefined })
+    if (owner !== safeActiveDatabaseName()) return
     // Snoozed rows left the active feed — re-fetch and re-insert if still active.
     const rec = await getNotification(id)
+    if (owner !== safeActiveDatabaseName()) return
     if (rec && rec.readState !== "done") {
       recount(set, upsert(get().items, { ...rec, snoozedUntil: undefined }))
     }
@@ -317,6 +352,16 @@ export function resetNotificationStoreForAccountChange(): void {
   hydrateGeneration += 1
   pendingSnoozeDeadlines.clear()
   clearSnoozeWakeTimer()
+  const state = useNotificationStore.getState()
+  if (
+    state.items.length === 0 &&
+    state.directedUnread === 0 &&
+    state.ambientUnseen === 0 &&
+    !state.hydrated &&
+    state.sourceFilter === undefined
+  ) {
+    return
+  }
   useNotificationStore.setState({
     items: [],
     directedUnread: 0,

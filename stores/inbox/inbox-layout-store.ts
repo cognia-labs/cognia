@@ -16,7 +16,7 @@
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
 import { isInboxGrouping, type InboxGrouping } from "@/lib/inbox/inbox-url-state"
 
 export interface InboxLayoutState {
@@ -69,8 +69,6 @@ function sanitizeCollapsedSections(value: unknown): Record<string, boolean> {
   return Object.fromEntries(entries.slice(-INBOX_COLLAPSED_SECTIONS_MAX))
 }
 
-let pendingFlush: ReturnType<typeof setTimeout> | null = null
-
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min
   if (value < min) return min
@@ -95,18 +93,18 @@ export const useInboxLayoutStore = create<InboxLayoutState>()(
         const clampedDetail = clamp(100 - clampedSidebar - clampedList, detailMin, 100)
         const total = clampedSidebar + clampedList + clampedDetail
         const scale = total > 0 ? 100 / total : 1
-        set({
-          sidebarSize: clampedSidebar * scale,
-          listSize: clampedList * scale,
-          detailSize: clampedDetail * scale,
-        })
-        if (pendingFlush) clearTimeout(pendingFlush)
-        pendingFlush = setTimeout(() => {
-          pendingFlush = null
-          // Re-touch state to make the persist middleware flush the settled
-          // sizes exactly once after the drag stops.
-          set({ sidebarSize: get().sidebarSize })
-        }, INBOX_LAYOUT_PERSIST_DEBOUNCE_MS)
+        const sidebarSize = clampedSidebar * scale
+        const listSize = clampedList * scale
+        const detailSize = clampedDetail * scale
+        const current = get()
+        if (
+          current.sidebarSize === sidebarSize &&
+          current.listSize === listSize &&
+          current.detailSize === detailSize
+        ) {
+          return
+        }
+        set({ sidebarSize, listSize, detailSize })
       },
 
       setGrouping: (grouping) => {
@@ -127,7 +125,11 @@ export const useInboxLayoutStore = create<InboxLayoutState>()(
     }),
     {
       name: "cognia-inbox-layout",
-      storage: persistLocalStorage(),
+      storage: persistCoalescedLocalStorage({
+        waitMs: INBOX_LAYOUT_PERSIST_DEBOUNCE_MS,
+        maxWaitMs: 500,
+        skipShallowEqual: true,
+      }),
       version: 3,
       partialize: (state) => ({
         sidebarSize: state.sidebarSize,

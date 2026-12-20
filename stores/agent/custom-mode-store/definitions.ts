@@ -1,5 +1,10 @@
 import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 import type { A2UIComponent } from "@cognia/plugin-contract/types/artifact/a2ui"
+import {
+  BUILTIN_TOOL_CATEGORIES,
+  listNamespacedToolsInCategory,
+  namespaced,
+} from "@/lib/settings/builtin-tools"
 
 export interface CustomModeConfig extends AgentModeConfig {
   type: "custom"
@@ -145,65 +150,27 @@ export const TOOL_CATEGORIES = {
   cognia_file_extras: {
     name: "File extras",
     icon: "FolderOpen",
-    tools: [
-      "mcp__cognia-tools__file_hash",
-      "mcp__cognia-tools__file_diff",
-      "mcp__cognia-tools__file_info",
-      "mcp__cognia-tools__file_search",
-      "mcp__cognia-tools__content_search",
-      "mcp__cognia-tools__file_exists",
-      "mcp__cognia-tools__file_append",
-      "mcp__cognia-tools__file_binary_write",
-      "mcp__cognia-tools__file_copy",
-      "mcp__cognia-tools__file_rename",
-      "mcp__cognia-tools__file_move",
-      "mcp__cognia-tools__directory_create",
-      "mcp__cognia-tools__directory_delete",
-    ],
+    tools: listNamespacedToolsInCategory("fileExtras"),
   },
   cognia_git: {
     name: "Git",
     icon: "GitBranch",
-    tools: [
-      "mcp__cognia-tools__git_status",
-      "mcp__cognia-tools__git_diff",
-      "mcp__cognia-tools__git_log",
-      "mcp__cognia-tools__git_branch",
-      "mcp__cognia-tools__git_remote",
-      "mcp__cognia-tools__git_tag",
-      "mcp__cognia-tools__git_repo_inspect",
-      "mcp__cognia-tools__git_changes",
-      "mcp__cognia-tools__git_history",
-    ],
+    tools: listNamespacedToolsInCategory("git"),
   },
   cognia_process: {
     name: "Processes",
     icon: "Cpu",
-    tools: [
-      "mcp__cognia-tools__list_processes",
-      "mcp__cognia-tools__get_process",
-      "mcp__cognia-tools__search_processes",
-      "mcp__cognia-tools__top_memory_processes",
-      "mcp__cognia-tools__check_program_allowed",
-      "mcp__cognia-tools__get_process_manager_status",
-      "mcp__cognia-tools__get_tracked_processes",
-      "mcp__cognia-tools__start_process",
-      "mcp__cognia-tools__terminate_process",
-    ],
+    tools: listNamespacedToolsInCategory("process"),
   },
   cognia_environment: {
     name: "Environment",
     icon: "Box",
-    tools: [
-      "mcp__cognia-tools__list_env",
-      "mcp__cognia-tools__get_env",
-      "mcp__cognia-tools__system_info",
-    ],
+    tools: listNamespacedToolsInCategory("environment"),
   },
   cognia_shell_advanced: {
     name: "Guarded shell",
     icon: "Terminal",
-    tools: ["mcp__cognia-tools__shell_execute_advanced"],
+    tools: listNamespacedToolsInCategory("shellAdvanced"),
   },
 } as const
 
@@ -216,10 +183,31 @@ export const ALL_AVAILABLE_TOOLS = Object.values(TOOL_CATEGORIES).flatMap((cat) 
  * Tool requirements - which tools need specific API keys or configurations.
  * `desktopOnly: true` means the tool is only functional in the Tauri desktop build.
  *
- * The names are the same ones used in `Character.allowedTools` /
- * `MODE_TEMPLATES.tools` — SDK built-ins (Bash, Read, Write, …) plus the
- * `mcp__cognia-tools__*` namespaced tools registered by the sidecar.
+ * SDK built-ins are listed explicitly; `mcp__cognia-tools__*` requirements are
+ * derived from `BUILTIN_TOOL_CATEGORIES` (`lib/settings/builtin-tools.ts`) so
+ * the two registries can never drift.
  */
+const BUILTIN_MCP_TOOL_REQUIREMENTS: Record<
+  string,
+  {
+    requiresApiKey?: string
+    description: string
+    desktopOnly?: boolean
+  }
+> = Object.fromEntries(
+  BUILTIN_TOOL_CATEGORIES.flatMap((category) =>
+    category.tools.map((tool) => [
+      namespaced(tool.name),
+      {
+        desktopOnly: category.desktopOnly,
+        description: category.desktopOnly
+          ? `${tool.name}. Requires the desktop sidecar.`
+          : tool.name,
+      },
+    ])
+  )
+)
+
 export const TOOL_REQUIREMENTS: Record<
   string,
   {
@@ -251,147 +239,7 @@ export const TOOL_REQUIREMENTS: Record<
     desktopOnly: true,
     description: "Built-in content search. Requires the desktop sidecar.",
   },
-  // Cognia-tools MCP server — every tool requires the sidecar.
-  "mcp__cognia-tools__file_hash": {
-    desktopOnly: true,
-    description: "File hash. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__file_diff": {
-    desktopOnly: true,
-    description: "Unified file diff. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__file_info": {
-    desktopOnly: true,
-    description: "File metadata. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__file_search": {
-    desktopOnly: true,
-    description: "Glob-based file search. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__content_search": {
-    desktopOnly: true,
-    description: "Regex content search. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__file_exists": {
-    desktopOnly: true,
-    description: "Existence check. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__file_append": {
-    desktopOnly: true,
-    description: "Append to a file. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__file_binary_write": {
-    desktopOnly: true,
-    description: "Binary write. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__file_copy": {
-    desktopOnly: true,
-    description: "Copy a file. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__file_rename": {
-    desktopOnly: true,
-    description: "Rename a file. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__file_move": {
-    desktopOnly: true,
-    description: "Move a file. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__directory_create": {
-    desktopOnly: true,
-    description: "Create a directory. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__directory_delete": {
-    desktopOnly: true,
-    description: "Delete a directory. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__git_status": {
-    desktopOnly: true,
-    description: "git status. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__git_diff": {
-    desktopOnly: true,
-    description: "git diff. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__git_log": {
-    desktopOnly: true,
-    description: "git log. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__git_branch": {
-    desktopOnly: true,
-    description: "git branch. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__git_remote": {
-    desktopOnly: true,
-    description: "git remote. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__git_tag": {
-    desktopOnly: true,
-    description: "git tag. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__git_repo_inspect": {
-    desktopOnly: true,
-    description: "Inspect repo HEAD/upstream. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__git_changes": {
-    desktopOnly: true,
-    description: "Working-tree changes. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__git_history": {
-    desktopOnly: true,
-    description: "Path history. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__list_processes": {
-    desktopOnly: true,
-    description: "List processes. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__get_process": {
-    desktopOnly: true,
-    description: "Get a process. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__search_processes": {
-    desktopOnly: true,
-    description: "Search processes. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__top_memory_processes": {
-    desktopOnly: true,
-    description: "Top-memory processes. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__check_program_allowed": {
-    desktopOnly: true,
-    description: "Check program allowlist. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__get_process_manager_status": {
-    desktopOnly: true,
-    description: "Process manager status. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__get_tracked_processes": {
-    desktopOnly: true,
-    description: "Tracked PIDs. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__start_process": {
-    desktopOnly: true,
-    description: "Start a process. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__terminate_process": {
-    desktopOnly: true,
-    description: "Terminate a process. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__list_env": {
-    desktopOnly: true,
-    description: "List env vars. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__get_env": {
-    desktopOnly: true,
-    description: "Read an env var. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__system_info": {
-    desktopOnly: true,
-    description: "Platform info. Requires the desktop sidecar.",
-  },
-  "mcp__cognia-tools__shell_execute_advanced": {
-    desktopOnly: true,
-    description: "Guarded shell. Requires the desktop sidecar.",
-  },
+  ...BUILTIN_MCP_TOOL_REQUIREMENTS,
 }
 
 /**

@@ -93,7 +93,7 @@ export const useAppKeybindingStore = create<AppKeybindingState>()(
     }),
     {
       name: "cognia-app-keybindings",
-      storage: persistLocalStorage(),
+      storage: persistLocalStorage({ skipShallowEqual: true }),
       partialize: (state) => ({ overrides: state.overrides }),
     }
   )

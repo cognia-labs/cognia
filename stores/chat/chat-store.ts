@@ -565,6 +565,97 @@ function resolveApprovalBucket(sessionId: string): string {
   return resolveRootSessionId(sessionId)
 }
 
+/**
+ * Locate the session slice holding `requestId`, checking the routed bucket
+ * first and falling back to a scan across open slices when the route has
+ * already been cleared. Shared by `clearApproval` and `markApprovalInterrupted`.
+ */
+function findApprovalBucket(
+  s: ChatState,
+  requestId: string,
+  sessionId?: string
+): string | null | undefined {
+  const routed = sessionId ? resolveApprovalBucket(sessionId) : undefined
+  if (routed && sliceForId(s, routed).pendingApprovals.some((a) => a.requestId === requestId)) {
+    return routed
+  }
+  const scanned = Object.keys(s.sessions).find((k) =>
+    s.sessions[k].pendingApprovals.some((a) => a.requestId === requestId)
+  )
+  if (scanned) return scanned
+  if (s.pendingApprovals.some((a) => a.requestId === requestId)) return s.activeSessionId
+  return routed
+}
+
+/** Max idle, non-mounted session slices retained in memory before oldest-visited eviction. */
+const MAX_IDLE_SESSION_SLICES = 40
+
+function hasComposerDraft(slice: SessionChatSlice): boolean {
+  return (
+    slice.referencedPaths.length > 0 ||
+    slice.referencedWorkflowElements.length > 0 ||
+    slice.citedRefs.length > 0 ||
+    slice.contextSelections.length > 0 ||
+    slice.carriedPreambles.length > 0 ||
+    slice.pendingCommandOverrides !== null ||
+    slice.ephemeralSkillIds.length > 0 ||
+    slice.replyTo !== null ||
+    slice.steerQueue.length > 0
+  )
+}
+
+/** Monotonic recency counter for true LRU idle-slice eviction (never breaks tab order). */
+let sessionVisitSeq = 0
+const sessionLastVisited = new Map<string, number>()
+
+function pruneIdleSessionSlices(
+  sessions: Record<string, SessionChatSlice>,
+  openSessionIds: string[],
+  keep: {
+    activeId: string
+    splitSessionId: string | null
+    paneIdsBySession: Record<string, string[]>
+    backgroundHolds: Record<string, string[]>
+  }
+): { sessions: Record<string, SessionChatSlice>; openSessionIds: string[] } {
+  sessionVisitSeq += 1
+  sessionLastVisited.set(keep.activeId, sessionVisitSeq)
+  const evictable: string[] = []
+  for (const id of openSessionIds) {
+    if (
+      id === keep.activeId ||
+      id === keep.splitSessionId ||
+      Boolean(keep.paneIdsBySession[id]?.length) ||
+      Boolean(keep.backgroundHolds[id]?.length)
+    ) {
+      continue
+    }
+    const slice = sessions[id]
+    if (
+      !slice ||
+      (slice.status === "idle" &&
+        !slice.messagesLoading &&
+        slice.pendingApprovals.length === 0 &&
+        !hasComposerDraft(slice))
+    ) {
+      evictable.push(id)
+    }
+  }
+  const overflow = evictable.length - MAX_IDLE_SESSION_SLICES
+  if (overflow <= 0) return { sessions, openSessionIds }
+  evictable.sort((a, b) => (sessionLastVisited.get(a) ?? 0) - (sessionLastVisited.get(b) ?? 0))
+  const drop = new Set(evictable.slice(0, overflow))
+  const nextSessions = { ...sessions }
+  for (const id of drop) {
+    delete nextSessions[id]
+    sessionLastVisited.delete(id)
+  }
+  return {
+    sessions: nextSessions,
+    openSessionIds: openSessionIds.filter((id) => !drop.has(id)),
+  }
+}
+
 function sliceForId(state: ChatState, id: string): SessionChatSlice {
   const existing = state.sessions[id]
   if (existing) return existing
@@ -1208,10 +1299,16 @@ export const useChatStore = create<ChatState>((set) => ({
       // history hydration spinner shows; an already-open session keeps its
       // accumulated (possibly mid-stream) slice verbatim.
       const slice = s.sessions[id] ?? makeSessionSlice(true)
-      const sessions = existed ? s.sessions : { ...s.sessions, [id]: slice }
-      const openSessionIds = s.openSessionIds.includes(id)
+      const baseSessions = existed ? s.sessions : { ...s.sessions, [id]: slice }
+      const baseOpenIds = s.openSessionIds.includes(id)
         ? s.openSessionIds
         : [...s.openSessionIds, id]
+      const { sessions, openSessionIds } = pruneIdleSessionSlices(baseSessions, baseOpenIds, {
+        activeId: id,
+        splitSessionId: s.splitSessionId,
+        paneIdsBySession: s.paneIdsBySession,
+        backgroundHolds: s.backgroundHolds,
+      })
       return {
         activeSessionId: id,
         activeSessionEpoch,
@@ -1285,6 +1382,7 @@ export const useChatStore = create<ChatState>((set) => ({
       }
       const sessions = { ...s.sessions }
       delete sessions[sessionId]
+      sessionLastVisited.delete(sessionId)
       const lastSendBySession = { ...s.lastSendBySession }
       delete lastSendBySession[sessionId]
       return { backgroundHolds, sessions, lastSendBySession }
@@ -1296,6 +1394,7 @@ export const useChatStore = create<ChatState>((set) => ({
       const retained = Boolean(s.paneIdsBySession[id]?.length || s.backgroundHolds[id]?.length)
       if (!retained) {
         delete sessions[id]
+        sessionLastVisited.delete(id)
         clearComputerUsePipSession(id, true)
       }
       const lastSendBySession = { ...s.lastSendBySession }
@@ -1376,8 +1475,13 @@ export const useChatStore = create<ChatState>((set) => ({
     set((s) => {
       const next: ChatStatus = msg ? "error" : "idle"
       const id = s.activeSessionId
-      const timing = id ? { runTiming: statusPatch(s, id, next).runTiming } : {}
-      return patchActiveState(s, { errorMessage: msg, status: next, ...timing })
+      return patchActiveState(s, {
+        errorMessage: msg,
+        errorDiagnostic: null,
+        ...(id
+          ? statusPatch(s, id, next, { retryable: isRecoverableChatFailure(null, msg) })
+          : { status: next }),
+      })
     }),
   setSessionMessages: (id, msgs) =>
     set((s) => {
@@ -1587,14 +1691,7 @@ export const useChatStore = create<ChatState>((set) => ({
     }),
   clearApproval: (requestId, sessionId) =>
     set((s) => {
-      const targetId =
-        (sessionId ? resolveApprovalBucket(sessionId) : undefined) ??
-        Object.keys(s.sessions).find((k) =>
-          s.sessions[k].pendingApprovals.some((a) => a.requestId === requestId)
-        ) ??
-        // Fall back to the active session when the slice map hasn't been
-        // materialised (e.g. the only approval lives in the projection).
-        (s.pendingApprovals.some((a) => a.requestId === requestId) ? s.activeSessionId : undefined)
+      const targetId = findApprovalBucket(s, requestId, sessionId)
       if (targetId == null) return s
       const slice = sliceForId(s, targetId)
       const next = slice.pendingApprovals.filter((a) => a.requestId !== requestId)
@@ -1613,27 +1710,7 @@ export const useChatStore = create<ChatState>((set) => ({
     }),
   markApprovalInterrupted: (requestId, sessionId, reason) =>
     set((s) => {
-      // Same routing rules as pushApproval/clearApproval: team sub-session ids
-      // and subagent ephemeral ids bucket under the parent. When the executor
-      // already cleared the route (its `finally` may run before the drain's
-      // `permission_interrupted`), the requestId scan below still finds the
-      // parent-bucketed entry — so a cleared route never strands the marker.
-      const bucketId = sessionId
-        ? resolveApprovalBucket(sessionId)
-        : (Object.keys(s.sessions).find((k) =>
-            s.sessions[k].pendingApprovals.some((a) => a.requestId === requestId)
-          ) ??
-          (s.pendingApprovals.some((a) => a.requestId === requestId)
-            ? s.activeSessionId
-            : undefined))
-      // If the route resolved to a bucket with no matching entry (route cleared
-      // + entry lives elsewhere), fall back to the requestId scan.
-      const resolvedBucket =
-        bucketId && sliceForId(s, bucketId).pendingApprovals.some((a) => a.requestId === requestId)
-          ? bucketId
-          : (Object.keys(s.sessions).find((k) =>
-              s.sessions[k].pendingApprovals.some((a) => a.requestId === requestId)
-            ) ?? bucketId)
+      const resolvedBucket = findApprovalBucket(s, requestId, sessionId)
       if (resolvedBucket == null) return s
       const slice = sliceForId(s, resolvedBucket)
       let changed = false
@@ -1877,9 +1954,25 @@ export const useChatStore = create<ChatState>((set) => ({
     set((s) => patchComposerState(s, sessionId, { ephemeralSkillIds: [] })),
   removeEphemeralSkillIds: (ids) =>
     set((s) => {
+      if (ids.length === 0) return s
       const drop = new Set(ids)
-      const next = s.ephemeralSkillIds.filter((id) => !drop.has(id))
-      return next.length === s.ephemeralSkillIds.length ? s : { ephemeralSkillIds: next }
+      const nextTop = s.ephemeralSkillIds.filter((id) => !drop.has(id))
+      let changed = nextTop.length !== s.ephemeralSkillIds.length
+      let nextSessions = s.sessions
+      for (const [sessionId, slice] of Object.entries(s.sessions)) {
+        if (slice.ephemeralSkillIds.length === 0) continue
+        const filtered = slice.ephemeralSkillIds.filter((id) => !drop.has(id))
+        if (filtered.length !== slice.ephemeralSkillIds.length) {
+          if (nextSessions === s.sessions) nextSessions = { ...s.sessions }
+          nextSessions[sessionId] = { ...slice, ephemeralSkillIds: filtered }
+          changed = true
+        }
+      }
+      if (!changed) return s
+      return {
+        ...(nextTop.length !== s.ephemeralSkillIds.length ? { ephemeralSkillIds: nextTop } : {}),
+        ...(nextSessions !== s.sessions ? { sessions: nextSessions } : {}),
+      }
     }),
   setLastSend: (sessionId, entry) =>
     set((s) => {
@@ -1893,7 +1986,7 @@ export const useChatStore = create<ChatState>((set) => ({
               ? {
                   turnId: entry.options.turnId,
                   requestedAt: Date.now(),
-                  userMessageId: [...visible].reverse().find((m) => m.role === "user")?.id ?? null,
+                  userMessageId: visible.findLast((m) => m.role === "user")?.id ?? null,
                   text: null,
                   branchKey: JSON.stringify(slice.activeBranchByGroup),
                 }
@@ -1909,7 +2002,7 @@ export const useChatStore = create<ChatState>((set) => ({
       if (!slice || !prediction || prediction.turnId !== turnId) return s
       if (prediction.branchKey !== JSON.stringify(slice.activeBranchByGroup)) return s
       const visible = selectVisibleMessages(slice.messages, slice.activeBranchByGroup)
-      const userMessageId = [...visible].reverse().find((m) => m.role === "user")?.id ?? null
+      const userMessageId = visible.findLast((m) => m.role === "user")?.id ?? null
       if (userMessageId !== prediction.userMessageId) return s
       const cleaned = text.trim()
       if (!cleaned || cleaned.length > 200 || prediction.text === cleaned) return s
@@ -1973,6 +2066,7 @@ export const useChatStore = create<ChatState>((set) => ({
     set((s) => patchActiveState(s, { activeBranchByGroup: { ...map } })),
   clear: () =>
     set((state) => {
+      sessionLastVisited.clear()
       for (const sessionId of Object.keys(state.sessions))
         clearComputerUsePipSession(sessionId, true)
       return {

@@ -135,10 +135,19 @@ export const useCanvasSettingsStore = create<CanvasSettingsState>()(
     }),
     {
       name: "cognia-canvas-settings",
-      storage: persistLocalStorage(),
+      storage: persistLocalStorage({ skipShallowEqual: true }),
       partialize: (state) => ({
         settings: state.settings,
       }),
+      merge: (persisted, current) => {
+        const stored = persisted as Partial<CanvasSettingsState> | undefined
+        return {
+          ...current,
+          settings: stored?.settings
+            ? mergeSettings(current.settings, stored.settings)
+            : current.settings,
+        }
+      },
     }
   )
 )

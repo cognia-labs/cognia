@@ -298,6 +298,32 @@ export interface PromptTemplateContext {
   timezone?: string
 }
 
+function buildTemplateVariableMap(
+  context: PromptTemplateContext = {},
+  useNavigatorLanguageFallback = false
+): Record<string, string> {
+  const now = new Date()
+  const language =
+    context.language ||
+    (useNavigatorLanguageFallback && typeof navigator !== "undefined"
+      ? navigator.language
+      : undefined) ||
+    "en"
+  return {
+    "{{date}}": now.toISOString().split("T")[0],
+    "{{time}}": now.toTimeString().slice(0, 5),
+    "{{datetime}}": now.toLocaleString(),
+    "{{weekday}}": now.toLocaleDateString("en-US", { weekday: "long" }),
+    "{{timezone}}": context.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone,
+    "{{language}}": language,
+    "{{tools_list}}": context.tools?.length
+      ? context.tools.join(", ")
+      : "No specific tools configured",
+    "{{mode_name}}": context.modeName || "Custom Mode",
+    "{{mode_description}}": context.modeDescription || "",
+  }
+}
+
 /**
  * Process template variables in a system prompt
  * Replaces {{variable}} placeholders with actual values
@@ -308,24 +334,7 @@ export function processPromptTemplateVariables(
 ): string {
   if (!prompt) return prompt
 
-  const now = new Date()
-
-  const replacements: Record<string, string> = {
-    "{{date}}": now.toISOString().split("T")[0],
-    "{{time}}": now.toTimeString().slice(0, 5),
-    "{{datetime}}": now.toLocaleString(),
-    "{{weekday}}": now.toLocaleDateString("en-US", { weekday: "long" }),
-    "{{timezone}}": context.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone,
-    "{{language}}":
-      context.language ||
-      (typeof navigator !== "undefined" ? navigator.language : undefined) ||
-      "en",
-    "{{tools_list}}": context.tools?.length
-      ? context.tools.join(", ")
-      : "No specific tools configured",
-    "{{mode_name}}": context.modeName || "Custom Mode",
-    "{{mode_description}}": context.modeDescription || "",
-  }
+  const replacements = buildTemplateVariableMap(context, true)
 
   let processedPrompt = prompt
   for (const [variable, value] of Object.entries(replacements)) {
@@ -341,21 +350,7 @@ export function processPromptTemplateVariables(
 export function getTemplateVariablePreview(
   context: PromptTemplateContext = {}
 ): Record<string, string> {
-  const now = new Date()
-
-  return {
-    "{{date}}": now.toISOString().split("T")[0],
-    "{{time}}": now.toTimeString().slice(0, 5),
-    "{{datetime}}": now.toLocaleString(),
-    "{{weekday}}": now.toLocaleDateString("en-US", { weekday: "long" }),
-    "{{timezone}}": context.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone,
-    "{{language}}": context.language || "en",
-    "{{tools_list}}": context.tools?.length
-      ? context.tools.join(", ")
-      : "No specific tools configured",
-    "{{mode_name}}": context.modeName || "Custom Mode",
-    "{{mode_description}}": context.modeDescription || "",
-  }
+  return buildTemplateVariableMap(context, false)
 }
 
 // =============================================================================

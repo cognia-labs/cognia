@@ -192,4 +192,38 @@ describe("persistCoalescedLocalStorage", () => {
     storage.flush("dedup")
     expect(setItem).toHaveBeenCalledTimes(2)
   })
+
+  it("does not starve the quiet timer on identical pending snapshots and seeds lastWritten on getItem", () => {
+    window.localStorage.setItem("rehydrated", JSON.stringify(value(10)))
+    setItem.mockClear()
+
+    const storage = persistCoalescedLocalStorage<Snapshot>({
+      waitMs: 100,
+      maxWaitMs: 500,
+      skipShallowEqual: true,
+    })
+
+    // Rehydration seeds lastWritten so an identical write schedules nothing.
+    expect(storage.getItem("rehydrated")).toEqual(value(10))
+    storage.setItem("rehydrated", value(10))
+    expect(storage.hasPending("rehydrated")).toBe(false)
+
+    // Schedule a real change at t=0, then fire identical snapshots every 60ms.
+    // The write must still flush at t=100 instead of being delayed to maxWaitMs.
+    storage.setItem("rehydrated", value(11))
+    expect(storage.hasPending("rehydrated")).toBe(true)
+    jest.advanceTimersByTime(60)
+    storage.setItem("rehydrated", value(11))
+    jest.advanceTimersByTime(40)
+    expect(setItem).toHaveBeenCalledTimes(1)
+    expect(stored("rehydrated")).toEqual(value(11))
+
+    // Reverting back to the on-disk value while pending cancels the pending write.
+    storage.setItem("rehydrated", value(12))
+    expect(storage.hasPending("rehydrated")).toBe(true)
+    storage.setItem("rehydrated", value(11))
+    expect(storage.hasPending("rehydrated")).toBe(false)
+    jest.advanceTimersByTime(500)
+    expect(setItem).toHaveBeenCalledTimes(1)
+  })
 })

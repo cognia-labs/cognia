@@ -40,6 +40,40 @@ import {
 
 /** Cap on the live tool-call list retained per run (most recent kept). */
 const MAX_SUBAGENT_TOOL_CALLS = 100
+/** Cap on total subagent entries retained in memory; oldest terminal entries evict first. */
+const MAX_RETAINED_SUBAGENTS = 100
+
+function isTerminalSubAgentStatus(status: SubAgentStatus): boolean {
+  return (
+    status === "completed" || status === "failed" || status === "cancelled" || status === "timeout"
+  )
+}
+
+function pruneTerminalSubAgents(
+  subAgents: Record<string, SubAgent>,
+  runs: Record<string, SubAgentRunState>,
+  protectId: string
+): { subAgents: Record<string, SubAgent>; runs: Record<string, SubAgentRunState> } {
+  const keys = Object.keys(subAgents)
+  if (keys.length <= MAX_RETAINED_SUBAGENTS) return { subAgents, runs }
+  let overflow = keys.length - MAX_RETAINED_SUBAGENTS
+  const nextAgents = { ...subAgents }
+  let nextRuns = runs
+  for (const id of keys) {
+    if (overflow <= 0) break
+    if (id === protectId) continue
+    const entry = nextAgents[id]
+    if (entry && isTerminalSubAgentStatus(entry.status)) {
+      delete nextAgents[id]
+      if (id in nextRuns) {
+        if (nextRuns === runs) nextRuns = { ...runs }
+        delete nextRuns[id]
+      }
+      overflow -= 1
+    }
+  }
+  return { subAgents: nextAgents, runs: nextRuns }
+}
 
 interface TemplatesSlice {
   templates: Record<string, SubAgentTemplate>
@@ -142,6 +176,8 @@ function seedTemplates(): Record<string, SubAgentTemplate> {
   return out
 }
 
+let runProjectionTriggered = false
+
 export const useSubagentRuntimeStore = create<SubagentRuntimeState>()(
   persist(
     (set) => ({
@@ -175,44 +211,56 @@ export const useSubagentRuntimeStore = create<SubagentRuntimeState>()(
       runs: {},
       applyRuns: (runs) =>
         set((s) => {
-          let changed = false
-          const nextRuns = { ...s.runs }
-          const nextAgents = { ...s.subAgents }
+          let nextRuns: Record<string, SubAgentRunState> | null = null
+          let nextAgents: Record<string, SubAgent> | null = null
           for (const [id, run] of Object.entries(runs)) {
             const before = s.runs[id]
             if (run) {
               if (before?.status !== run.status || before?.endedAt !== run.endedAt) {
+                nextRuns ??= { ...s.runs }
                 nextRuns[id] = run
-                changed = true
               }
             } else if (before) {
+              nextRuns ??= { ...s.runs }
               delete nextRuns[id]
-              changed = true
             }
             const sa = s.subAgents[id]
             if (sa && run) {
               const derived = withRunStatus(sa, run)
               if (derived !== sa) {
+                nextAgents ??= { ...s.subAgents }
                 nextAgents[id] = derived
-                changed = true
               }
             }
           }
-          return changed ? { runs: nextRuns, subAgents: nextAgents } : s
+          if (!nextRuns && !nextAgents) return s
+          return {
+            ...(nextRuns ? { runs: nextRuns } : {}),
+            ...(nextAgents ? { subAgents: nextAgents } : {}),
+          }
         }),
       // An engine's status stands only until the run row says otherwise.
       upsert: (subAgent) => {
-        set((s) => ({
-          subAgents: {
+        set((s) => {
+          const updated = {
             ...s.subAgents,
             [subAgent.id]: withRunStatus(subAgent, s.runs[subAgent.id]),
-          },
-        }))
-        void import("./run-projection")
-          .then(({ ensureSubagentRunProjection }) =>
-            ensureSubagentRunProjection(useSubagentRuntimeStore)
-          )
-          .catch(() => undefined)
+          }
+          const pruned = pruneTerminalSubAgents(updated, s.runs, subAgent.id)
+          return pruned.runs === s.runs
+            ? { subAgents: pruned.subAgents }
+            : { subAgents: pruned.subAgents, runs: pruned.runs }
+        })
+        if (!runProjectionTriggered) {
+          runProjectionTriggered = true
+          void import("./run-projection")
+            .then(({ ensureSubagentRunProjection }) =>
+              ensureSubagentRunProjection(useSubagentRuntimeStore)
+            )
+            .catch(() => {
+              runProjectionTriggered = false
+            })
+        }
       },
       setStatus: (id, status) =>
         set((s) => {
@@ -298,27 +346,20 @@ export const useSubagentRuntimeStore = create<SubagentRuntimeState>()(
           if (patch.toolEnd) {
             const { id: callId, output, isError } = patch.toolEnd
             const calls = next.toolCalls ?? sa.toolCalls ?? []
-            // Resolve the most recent running call with this id.
-            let resolved = false
-            const updated = calls
-              .slice()
-              .reverse()
-              .map((c) => {
-                if (!resolved && c.id === callId) {
-                  resolved = true
-                  return {
-                    ...c,
-                    state: isError ? ("error" as const) : ("done" as const),
-                    ...(output !== undefined ? { output } : {}),
-                    ...(isError ? { isError: true } : {}),
-                  }
+            // Resolve the most recent running call with this id in a single reverse scan.
+            for (let idx = calls.length - 1; idx >= 0; idx -= 1) {
+              if (calls[idx].id === callId) {
+                const updated = calls.slice()
+                updated[idx] = {
+                  ...calls[idx],
+                  state: isError ? ("error" as const) : ("done" as const),
+                  ...(output !== undefined ? { output } : {}),
+                  ...(isError ? { isError: true } : {}),
                 }
-                return c
-              })
-              .reverse()
-            if (resolved) {
-              next.toolCalls = updated
-              changed = true
+                next.toolCalls = updated
+                changed = true
+                break
+              }
             }
           }
           if (!changed) return s

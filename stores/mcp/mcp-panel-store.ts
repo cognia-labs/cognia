@@ -139,12 +139,21 @@ export const useMcpPanelStore = create<McpPanelStoreState>((set) => ({
       return { selection: next }
     }),
   selectAll: (ids) => set({ selection: new Set(ids), multiSelectMode: true }),
-  clearSelection: () => set({ selection: new Set(), multiSelectMode: false }),
+  clearSelection: () =>
+    set((s) =>
+      s.selection.size === 0 && !s.multiSelectMode
+        ? s
+        : { selection: new Set(), multiSelectMode: false }
+    ),
   setMultiSelectMode: (enabled) =>
-    set((s) => ({
-      multiSelectMode: enabled,
-      selection: enabled ? s.selection : new Set<string>(),
-    })),
+    set((s) => {
+      if (enabled) return s.multiSelectMode ? s : { multiSelectMode: true }
+      if (!s.multiSelectMode && s.selection.size === 0) return s
+      return {
+        multiSelectMode: false,
+        selection: s.selection.size === 0 ? s.selection : new Set<string>(),
+      }
+    }),
   openCreate: (seed) => set({ editorTarget: { mode: "create", seed } }),
   openEdit: (serverId) => set({ editorTarget: { mode: "edit", serverId } }),
   closeEditor: () => set({ editorTarget: null }),

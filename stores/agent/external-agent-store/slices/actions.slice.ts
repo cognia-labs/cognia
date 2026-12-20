@@ -111,6 +111,40 @@ function normalizeBenchmarkEntry(
   }
 }
 
+function commitNormalizedExternalAgent(
+  set: ExternalAgentStoreSet,
+  normalized: ReturnType<typeof normalizeExternalAgentConfigInput>,
+  normalizedAt: Date
+): string {
+  const iso = normalizedAt.toISOString()
+  const config: StoredExternalAgentConfig = {
+    ...normalized,
+    createdAt: normalized.createdAt?.toISOString() ?? iso,
+    updatedAt: normalized.updatedAt?.toISOString() ?? iso,
+  }
+  const normalizedValidity = config.validitySnapshot
+    ? normalizeExternalAgentValiditySnapshot(config.validitySnapshot, {
+        fallbackProtocol: config.protocol,
+        fallbackSource: config.validitySnapshot.source,
+      })
+    : undefined
+  const baseline = createExternalAgentBenchmarkBaseline(normalizedAt)
+
+  set((state) => ({
+    agents: { ...state.agents, [config.id]: config },
+    connectionStatus: { ...state.connectionStatus, [config.id]: "disconnected" },
+    agentValidity: normalizedValidity
+      ? { ...state.agentValidity, [config.id]: normalizedValidity }
+      : state.agentValidity,
+    benchmarkCapabilityMap: {
+      ...state.benchmarkCapabilityMap,
+      [config.id]: baseline,
+    },
+  }))
+
+  return config.id
+}
+
 export const createExternalAgentActionsSlice = (
   set: ExternalAgentStoreSet,
   get: ExternalAgentStoreGet
@@ -127,32 +161,7 @@ export const createExternalAgentActionsSlice = (
       now: normalizedAt,
       defaultPermissionMode: get().defaultPermissionMode,
     })
-    const config: StoredExternalAgentConfig = {
-      ...normalized,
-      createdAt: normalized.createdAt?.toISOString() ?? normalizedAt.toISOString(),
-      updatedAt: normalized.updatedAt?.toISOString() ?? normalizedAt.toISOString(),
-    }
-    const normalizedValidity = config.validitySnapshot
-      ? normalizeExternalAgentValiditySnapshot(config.validitySnapshot, {
-          fallbackProtocol: config.protocol,
-          fallbackSource: config.validitySnapshot.source,
-        })
-      : undefined
-    const baseline = createExternalAgentBenchmarkBaseline(normalizedAt)
-
-    set((state) => ({
-      agents: { ...state.agents, [id]: config },
-      connectionStatus: { ...state.connectionStatus, [id]: "disconnected" },
-      agentValidity: normalizedValidity
-        ? { ...state.agentValidity, [id]: normalizedValidity }
-        : state.agentValidity,
-      benchmarkCapabilityMap: {
-        ...state.benchmarkCapabilityMap,
-        [id]: baseline,
-      },
-    }))
-
-    return id
+    return commitNormalizedExternalAgent(set, normalized, normalizedAt)
   },
 
   addAgentFromPreset: (
@@ -203,33 +212,7 @@ export const createExternalAgentActionsSlice = (
         defaultPermissionMode: get().defaultPermissionMode,
       }
     )
-    const now = normalizedAt.toISOString()
-    const stored: StoredExternalAgentConfig = {
-      ...normalized,
-      createdAt: now,
-      updatedAt: now,
-    }
-    const normalizedValidity = normalized.validitySnapshot
-      ? normalizeExternalAgentValiditySnapshot(normalized.validitySnapshot, {
-          fallbackProtocol: normalized.protocol,
-          fallbackSource: normalized.validitySnapshot.source,
-        })
-      : undefined
-    const baseline = createExternalAgentBenchmarkBaseline(new Date(now))
-
-    set((state) => ({
-      agents: { ...state.agents, [normalized.id]: stored },
-      connectionStatus: { ...state.connectionStatus, [normalized.id]: "disconnected" },
-      agentValidity: normalizedValidity
-        ? { ...state.agentValidity, [normalized.id]: normalizedValidity }
-        : state.agentValidity,
-      benchmarkCapabilityMap: {
-        ...state.benchmarkCapabilityMap,
-        [normalized.id]: baseline,
-      },
-    }))
-
-    return normalized.id
+    return commitNormalizedExternalAgent(set, normalized, normalizedAt)
   },
 
   updateAgent: (id: string, updates: UpdateExternalAgentInput): void => {
@@ -377,6 +360,7 @@ export const createExternalAgentActionsSlice = (
       const { [id]: _removedValidity, ...restValidity } = state.agentValidity
       const { [id]: _removedBenchmark, ...restBenchmark } = state.benchmarkCapabilityMap
       const { [id]: _removedLastRun, ...restLastRun } = state.lastRunSnapshots
+      const { [id]: _removedFailure, ...restFailures } = state.agentFailures
 
       return {
         agents: rest,
@@ -384,6 +368,7 @@ export const createExternalAgentActionsSlice = (
         agentValidity: restValidity,
         benchmarkCapabilityMap: restBenchmark,
         lastRunSnapshots: restLastRun,
+        agentFailures: restFailures,
         activeAgentId: state.activeAgentId === id ? null : state.activeAgentId,
         delegationRules: state.delegationRules.filter((r) => r.targetAgentId !== id),
       }
@@ -754,11 +739,14 @@ export const createExternalAgentActionsSlice = (
 
     try {
       const agentIds = await listExternalAgents()
+      const statuses = await Promise.all(agentIds.map((id) => getExternalAgentStatus(id)))
+      const currentRunning = get().runningAgents
       const runningAgents: Record<string, RunningAgentInstance> = {}
 
-      for (const id of agentIds) {
-        const status = await getExternalAgentStatus(id)
-        const existing = get().runningAgents[id]
+      for (let i = 0; i < agentIds.length; i += 1) {
+        const id = agentIds[i]
+        const status = statuses[i]
+        const existing = currentRunning[id]
         runningAgents[id] = {
           id,
           status: status === "Running" ? "running" : "stopped",
@@ -1016,30 +1004,43 @@ export const createExternalAgentActionsSlice = (
     set({ isLoading: true })
 
     try {
-      const terminalIds = await acpTerminalList()
-      const terminals: Record<string, TerminalInstance> = {}
-
-      for (const id of terminalIds) {
-        try {
-          const info = await acpTerminalGetInfo(id)
-          const output = await acpTerminalOutput(id)
-          const isRunning = await acpTerminalIsRunning(id)
-          const existing = get().terminals[id]
-          const exitCode = output.exitCode ?? output.exitStatus?.exitCode ?? null
-
-          terminals[id] = {
-            id,
-            sessionId: info.sessionId,
-            command: info.command,
-            isRunning,
-            output: output.output,
-            exitCode,
-            createdAt: existing?.createdAt ?? Date.now(),
+      const listedIds = await acpTerminalList()
+      const currentTerminals = get().terminals
+      const results = await Promise.all(
+        listedIds.map(async (id) => {
+          try {
+            const [info, output, isRunning] = await Promise.all([
+              acpTerminalGetInfo(id),
+              acpTerminalOutput(id),
+              acpTerminalIsRunning(id),
+            ])
+            const existing = currentTerminals[id]
+            const exitCode = output.exitCode ?? output.exitStatus?.exitCode ?? null
+            return {
+              id,
+              instance: {
+                id,
+                sessionId: info.sessionId,
+                command: info.command,
+                isRunning,
+                output: output.output,
+                exitCode,
+                createdAt: existing?.createdAt ?? Date.now(),
+              } satisfies TerminalInstance,
+            }
+          } catch (err) {
+            // Terminal may have been released
+            externalAgentStoreLogger.debug("Skipping released terminal during refresh", { id, err })
+            return null
           }
-        } catch (err) {
-          // Terminal may have been released
-          externalAgentStoreLogger.debug("Skipping released terminal during refresh", { id, err })
-        }
+        })
+      )
+      const terminals: Record<string, TerminalInstance> = {}
+      const terminalIds: string[] = []
+      for (const item of results) {
+        if (!item) continue
+        terminals[item.id] = item.instance
+        terminalIds.push(item.id)
       }
 
       set({ terminals, terminalIds, isLoading: false })

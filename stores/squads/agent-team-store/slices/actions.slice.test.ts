@@ -1303,10 +1303,17 @@ describe("useAgentTeamStore Shared Memory", () => {
     })
     useAgentTeamStore.getState().writeSharedMemory(team.id, "old", baseEntry("old", 1))
     useAgentTeamStore.getState().writeSharedMemory(team.id, "mid", baseEntry("mid", 2))
+    const beforeEvict = useAgentTeamStore.getState().sharedMemory[team.id]
     useAgentTeamStore.getState().writeSharedMemory(team.id, "new", baseEntry("new", 3))
+    // Must not mutate the previous state snapshot in place.
+    expect(Object.keys(beforeEvict)).toEqual(expect.arrayContaining(["old", "mid"]))
     const mem = useAgentTeamStore.getState().sharedMemory[team.id]
     expect(Object.keys(mem)).not.toContain("old")
     expect(Object.keys(mem)).toEqual(expect.arrayContaining(["mid", "new"]))
+    // Team mirror stays bounded and consistent with the evicted map.
+    expect(
+      Object.keys(useAgentTeamStore.getState().teams[team.id].sharedMemory ?? {})
+    ).not.toContain("old")
   })
 
   it("writeSharedMemory handles a missing team without throwing", () => {

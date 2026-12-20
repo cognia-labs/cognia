@@ -5,7 +5,7 @@
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
 import type {
   ScheduledTask,
   TaskExecution,
@@ -43,9 +43,17 @@ let initializationGeneration = 0
 
 // Deduplication guard for concurrent refreshAll() calls
 let refreshPromise: Promise<void> | null = null
+let refreshQueued = false
 let schedulerRoutingUnsubscribe: (() => void) | null = null
 let schedulerTargetUnsubscribe: (() => void) | null = null
 let schedulerHostGeneration = 0
+
+function teardownSchedulerSubscriptions(): void {
+  schedulerRoutingUnsubscribe?.()
+  schedulerRoutingUnsubscribe = null
+  schedulerTargetUnsubscribe?.()
+  schedulerTargetUnsubscribe = null
+}
 
 // Scheduler system status
 export type SchedulerStatus = "idle" | "running" | "stopped"
@@ -615,7 +623,8 @@ export const useSchedulerStore = create<SchedulerStore>()(
       },
 
       refreshAll: async () => {
-        // Deduplicate concurrent refreshAll calls
+        // Deduplicate concurrent refreshAll calls; if a caller requested a
+        // refresh after filter changes mid-flight, run one trailing pass.
         if (refreshPromise) return refreshPromise
 
         refreshPromise = (async () => {
@@ -657,6 +666,10 @@ export const useSchedulerStore = create<SchedulerStore>()(
             set({ error: "Failed to refresh scheduler data", isLoading: false })
           } finally {
             refreshPromise = null
+            if (refreshQueued) {
+              refreshQueued = false
+              void get().refreshAll()
+            }
           }
         })()
 
@@ -676,12 +689,14 @@ export const useSchedulerStore = create<SchedulerStore>()(
         set((state) => ({
           filter: { ...state.filter, ...filter },
         }))
-        void get().refreshAll()
+        if (refreshPromise) refreshQueued = true
+        else void get().refreshAll()
       },
 
       clearFilter: () => {
         set({ filter: {} })
-        void get().refreshAll()
+        if (refreshPromise) refreshQueued = true
+        else void get().refreshAll()
       },
 
       setListFilter: (patch) => {
@@ -710,7 +725,7 @@ export const useSchedulerStore = create<SchedulerStore>()(
       },
 
       clearMultiSelection: () => {
-        set({ multiSelection: [] })
+        set((state) => (state.multiSelection.length === 0 ? state : { multiSelection: [] }))
       },
 
       setMultiSelection: (unifiedIds: string[]) => {
@@ -902,6 +917,7 @@ export const useSchedulerStore = create<SchedulerStore>()(
         if (status === "stopped") {
           initializationGeneration += 1
           initPromise = null
+          teardownSchedulerSubscriptions()
           set({ schedulerStatus: status, isInitialized: false, isLoading: false })
           return
         }
@@ -985,12 +1001,14 @@ export const useSchedulerStore = create<SchedulerStore>()(
       reset: () => {
         initializationGeneration += 1
         initPromise = null
+        refreshQueued = false
+        teardownSchedulerSubscriptions()
         set(initialState)
       },
     }),
     {
       name: "cognia-scheduler",
-      storage: persistLocalStorage(),
+      storage: persistCoalescedLocalStorage({ skipShallowEqual: true }),
       // `permissionPolicy` is deliberately absent. It is a rule about what
       // agents and plugins may do on the user's behalf, so it belongs inside
       // the account (encrypted, backed up, per-account) rather than in this

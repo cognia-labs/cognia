@@ -9,9 +9,10 @@
  * `stores/ui`.
  */
 
+import { useMemo } from "react"
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
 import type {
   GitBranch,
   GitWorktree,
@@ -57,7 +58,47 @@ export const GIT_DEFAULTS = {
 export const GIT_BOUNDS = {
   /** Max cached file diffs before LRU eviction. */
   diffCacheMax: 50,
+  /** Max persisted per-repo commit drafts retained in localStorage. */
+  commitDraftMax: 50,
 } as const
+
+const TRANSIENT_REPO_RESET = {
+  repoState: null,
+  status: null,
+  loadingStatus: false,
+  loadError: null,
+  selectedPath: null,
+  selectedCommit: null,
+  diffCache: {} as Record<string, GitDiff>,
+  diffCacheOrder: [] as string[],
+  branches: [] as GitBranch[],
+  stashes: [] as GitStashEntry[],
+  conflicts: [] as GitConflict[],
+  activeConflictPath: null,
+  worktrees: [] as GitWorktree[],
+  stackParents: [] as Array<[string, string]>,
+  timelineRepo: [] as GitCommit[],
+  timelineFile: [] as GitCommit[],
+  lastError: null,
+}
+
+/** Shared LRU upsert over a Record + insertion-order array. */
+export function upsertLruRecord<T>(
+  map: Record<string, T>,
+  order: string[],
+  key: string,
+  value: T,
+  cap: number
+): { map: Record<string, T>; order: string[] } {
+  const nextOrder = order.filter((k) => k !== key)
+  nextOrder.push(key)
+  const nextMap = { ...map, [key]: value }
+  while (nextOrder.length > cap) {
+    const evicted = nextOrder.shift()
+    if (evicted) delete nextMap[evicted]
+  }
+  return { map: nextMap, order: nextOrder }
+}
 
 const DEFAULT_EXPANDED: Record<GitStatusGroup, boolean> = {
   merge: true,
@@ -287,28 +328,9 @@ export const useGitStore = create<GitState>()(
         if (rootDir === get().rootDir) return
         // Switching repos clears all transient backend-derived state.
         set({
+          ...TRANSIENT_REPO_RESET,
           rootDir,
-          repoState: null,
-          status: null,
-          loadingStatus: false,
-          loadError: null,
-          selectedPath: null,
-          selectedCommit: null,
-          diffCache: {},
-          diffCacheOrder: [],
-          branches: [],
-          stashes: [],
-          conflicts: [],
-          activeConflictPath: null,
-          // Must clear with the branches they annotate: a worktree list held
-          // across a repo switch would place the NEXT repository's branches
-          // in the PREVIOUS one's directories.
-          worktrees: [],
-          stackParents: [],
-          timelineRepo: [],
-          timelineFile: [],
           commitAmend: false,
-          lastError: null,
         })
       },
 
@@ -332,14 +354,14 @@ export const useGitStore = create<GitState>()(
 
       cacheDiff: (key, diff) =>
         set((s) => {
-          const order = s.diffCacheOrder.filter((k) => k !== key)
-          order.push(key)
-          const cache = { ...s.diffCache, [key]: diff }
-          while (order.length > GIT_BOUNDS.diffCacheMax) {
-            const evicted = order.shift()
-            if (evicted) delete cache[evicted]
-          }
-          return { diffCache: cache, diffCacheOrder: order }
+          const { map: diffCache, order: diffCacheOrder } = upsertLruRecord(
+            s.diffCache,
+            s.diffCacheOrder,
+            key,
+            diff,
+            GIT_BOUNDS.diffCacheMax
+          )
+          return { diffCache, diffCacheOrder }
         }),
 
       getCachedDiff: (key) => get().diffCache[key],
@@ -369,7 +391,25 @@ export const useGitStore = create<GitState>()(
         }),
 
       setCommitDraft: (rootDir, message) =>
-        set((s) => ({ commitDraft: { ...s.commitDraft, [rootDir]: message } })),
+        set((s) => {
+          if (message === "") {
+            if (!(rootDir in s.commitDraft)) return s
+            const commitDraft = { ...s.commitDraft }
+            delete commitDraft[rootDir]
+            return { commitDraft }
+          }
+          if (s.commitDraft[rootDir] === message) return s
+          const commitDraft = { ...s.commitDraft }
+          delete commitDraft[rootDir]
+          commitDraft[rootDir] = message
+          const keys = Object.keys(commitDraft)
+          if (keys.length > GIT_BOUNDS.commitDraftMax) {
+            for (const stale of keys.slice(0, keys.length - GIT_BOUNDS.commitDraftMax)) {
+              delete commitDraft[stale]
+            }
+          }
+          return { commitDraft }
+        }),
 
       setAmend: (commitAmend) => set({ commitAmend }),
       setBranches: (branches) => set({ branches }),
@@ -396,33 +436,14 @@ export const useGitStore = create<GitState>()(
 
       reset: () =>
         set({
-          repoState: null,
-          status: null,
-          loadingStatus: false,
-          loadError: null,
-          selectedPath: null,
-          selectedCommit: null,
-          diffCache: {},
-          diffCacheOrder: [],
-          branches: [],
-          stashes: [],
-          conflicts: [],
-          activeConflictPath: null,
-          // Must clear with the branches they annotate: a worktree list held
-          // across a repo switch would place the NEXT repository's branches
-          // in the PREVIOUS one's directories.
-          worktrees: [],
-          stackParents: [],
-          timelineRepo: [],
-          timelineFile: [],
+          ...TRANSIENT_REPO_RESET,
           ops: emptyOps(),
-          lastError: null,
         }),
     }),
     {
       name: "cognia-git-ui",
       version: 1,
-      storage: persistLocalStorage(),
+      storage: persistCoalescedLocalStorage({ skipShallowEqual: true }),
       // Persist only durable UI shape; everything backend-derived is transient.
       partialize: (s) => ({
         expandedGroups: s.expandedGroups,
@@ -443,8 +464,8 @@ export const useGitOp = (op: GitOp) => useGitStore((s) => s.ops[op])
 
 /**
  * Branch + divergence shared by the panel header AND the StatusBar. Selects
- * primitives individually — returning a fresh object from a single selector
- * would break zustand v5's Object.is snapshot check and loop forever.
+ * primitives individually and memoizes the returned object so downstream
+ * `useMemo`/`React.memo` consumers observe a stable reference.
  */
 export function useGitBranchInfo(): {
   branch: string | null
@@ -456,7 +477,7 @@ export function useGitBranchInfo(): {
   const upstream = useGitStore((s) => s.status?.upstream ?? null)
   const ahead = useGitStore((s) => s.status?.ahead ?? 0)
   const behind = useGitStore((s) => s.status?.behind ?? 0)
-  return { branch, upstream, ahead, behind }
+  return useMemo(() => ({ branch, upstream, ahead, behind }), [branch, upstream, ahead, behind])
 }
 
 /** True when any network/long op is running (for the StatusBar sync spinner). */

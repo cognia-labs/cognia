@@ -3,6 +3,7 @@
 import { useMemo, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
+import { useShallow } from "zustand/react/shallow"
 import {
   AlertTriangleIcon,
   BoxIcon,
@@ -104,13 +105,14 @@ export function SessionSummaryCard({
   const changes = useSessionResourceChanges(session.id)
   const sharedChatEnabled = useSharedChatEnabled()
   const messages = useSessionMessages(session.id)
-  const allArtifacts = useArtifactStore((state) => state.artifacts)
+  const sessionArtifacts = useArtifactStore(
+    useShallow((state) =>
+      Object.values(state.artifacts).filter((artifact) => artifact.sessionId === session.id)
+    )
+  )
   const artifacts = useMemo(
-    () =>
-      Object.values(allArtifacts)
-        .filter((artifact) => artifact.sessionId === session.id)
-        .sort((a, b) => toTime(b.updatedAt) - toTime(a.updatedAt)),
-    [allArtifacts, session.id]
+    () => [...sessionArtifacts].sort((a, b) => toTime(b.updatedAt) - toTime(a.updatedAt)),
+    [sessionArtifacts]
   )
   const sourceGroups = useMemo(
     () =>

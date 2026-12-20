@@ -1,7 +1,11 @@
 import { registerAccountStorageLifecycle } from "@/lib/accounts/account-storage-registry"
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import {
+  createAccountScopedPersistLifecycle,
+  persistLocalStorage,
+  readPersistedStorageState,
+} from "@/stores/persist-storage"
 import { registerProjectBucketPurger } from "@/lib/project/project-bucket-purge"
 import { initialState } from "./initial-state"
 import { createAgentTeamActionsSlice } from "./slices/actions.slice"
@@ -51,7 +55,7 @@ export const useAgentTeamStore = create<AgentTeamState>()(
     }),
     {
       name: AGENT_TEAM_STORAGE_KEY,
-      storage: persistLocalStorage(),
+      storage: persistLocalStorage({ skipShallowEqual: true }),
       version: PERSIST_VERSION,
       partialize: partializeAgentTeamState,
     }
@@ -62,26 +66,21 @@ registerProjectBucketPurger("agent-teams", (projectId) => {
   useAgentTeamStore.getState().purgeProject(projectId)
 })
 
-export function activateAgentTeamAccountStorage(accountId: string): void {
-  if (typeof window === "undefined") return
-  const storageKey = agentTeamAccountStorageKey(accountId)
-  useAgentTeamStore.persist.setOptions({ name: storageKey })
-  useAgentTeamStore.setState({
+const agentTeamAccountLifecycle = createAccountScopedPersistLifecycle<AgentTeamState>({
+  baseKey: AGENT_TEAM_STORAGE_KEY,
+  keyForAccount: agentTeamAccountStorageKey,
+  store: useAgentTeamStore,
+  readState: (storageKey) => ({
     ...initialState,
     ...readAgentTeamPersistedState(storageKey),
-  })
-}
+  }),
+  resetState: () => initialState,
+  persistOnActivate: true,
+})
 
-export function clearAgentTeamAccountStorage(): void {
-  if (typeof window === "undefined") return
-  useAgentTeamStore.persist.setOptions({ name: AGENT_TEAM_STORAGE_KEY })
-  useAgentTeamStore.setState(initialState)
-}
-
-export function purgeAgentTeamAccountStorage(accountId: string): void {
-  if (typeof window === "undefined") return
-  window.localStorage.removeItem(agentTeamAccountStorageKey(accountId))
-}
+export const activateAgentTeamAccountStorage = agentTeamAccountLifecycle.activate
+export const clearAgentTeamAccountStorage = agentTeamAccountLifecycle.clear
+export const purgeAgentTeamAccountStorage = agentTeamAccountLifecycle.purge
 
 /** Only the fields `partializeAgentTeamState` writes. */
 function pickPersistedFields(state: Partial<AgentTeamState>): Partial<AgentTeamState> {
@@ -98,19 +97,9 @@ function pickPersistedFields(state: Partial<AgentTeamState>): Partial<AgentTeamS
 }
 
 function readAgentTeamPersistedState(storageKey: string): Partial<AgentTeamState> {
-  if (typeof window === "undefined") return {}
-  const snapshot = window.localStorage.getItem(storageKey)
-  if (!snapshot) return {}
-  try {
-    const parsed = JSON.parse(snapshot) as { state?: unknown; version?: unknown }
-    // Same rule as the persist middleware: another version's blob is not read.
-    if (parsed.version !== PERSIST_VERSION) return {}
-    return parsed.state && typeof parsed.state === "object"
-      ? pickPersistedFields(parsed.state as Partial<AgentTeamState>)
-      : {}
-  } catch {
-    return {}
-  }
+  // Same rule as the persist middleware: another version's blob is not read.
+  const persisted = readPersistedStorageState<Partial<AgentTeamState>>(storageKey, PERSIST_VERSION)
+  return persisted && typeof persisted === "object" ? pickPersistedFields(persisted) : {}
 }
 
 export default useAgentTeamStore

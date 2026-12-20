@@ -20,7 +20,7 @@ import { create } from "zustand"
 import { persist } from "zustand/middleware"
 
 import { INCIDENT_CLIENT_STATES, type IncidentClientState } from "@/lib/diagnostic-service/types"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
 import { useObservabilityStore } from "@/stores/observability/observability-store"
 import type { CrashLogLevelFilter, CrashLogSourceFilter } from "@/types/logging"
 
@@ -105,6 +105,7 @@ const DEFAULTS = {
 }
 
 function clamp(value: number, minimum: number, maximum: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_DETAIL_WIDTH
   return Math.min(maximum, Math.max(minimum, value))
 }
 
@@ -163,7 +164,10 @@ export const useLogWorkspaceStore = create<LogWorkspaceState>()(
       setActiveView: (activeView) => set({ activeView }),
       setDensity: (density) => set({ density }),
       setDetailWidth: (detailWidth) =>
-        set({ detailWidth: clamp(detailWidth, DETAIL_WIDTH_MIN, DETAIL_WIDTH_MAX) }),
+        set((state) => {
+          const clamped = clamp(detailWidth, DETAIL_WIDTH_MIN, DETAIL_WIDTH_MAX)
+          return state.detailWidth === clamped ? state : { detailWidth: clamped }
+        }),
       setActiveSource: (activeSource) => set({ activeSource }),
       setIncidentStateFilter: (incidentStateFilter) => set({ incidentStateFilter }),
       setReceiptsOnly: (receiptsOnly) => set({ receiptsOnly }),
@@ -186,9 +190,24 @@ export const useLogWorkspaceStore = create<LogWorkspaceState>()(
     {
       name: "cognia-log-workspace-v1",
       version: 4,
-      storage: persistLocalStorage(),
-      // Everything but the Errors channel's search text: see `crashSearch`.
-      partialize: ({ crashSearch: _crashSearch, ...persisted }) => persisted,
+      storage: persistCoalescedLocalStorage({
+        waitMs: 150,
+        maxWaitMs: 500,
+        skipShallowEqual: true,
+      }),
+      // Explicit persisted preference slice (excludes transient `crashSearch` and actions).
+      partialize: (state) => ({
+        activeView: state.activeView,
+        density: state.density,
+        detailWidth: state.detailWidth,
+        activeSource: state.activeSource,
+        incidentStateFilter: state.incidentStateFilter,
+        receiptsOnly: state.receiptsOnly,
+        traceSubView: state.traceSubView,
+        traceErrorsOnly: state.traceErrorsOnly,
+        crashSource: state.crashSource,
+        crashLevel: state.crashLevel,
+      }),
     }
   )
 )

@@ -32,7 +32,7 @@ import {
   type IssueViewPreferences,
 } from "@/lib/issues/views"
 import type { IssueBoardFilter, IssueGroupBy } from "@/lib/issues/board-model"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
 import type { IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 
 /** Stored overrides for one view id. Absent keys fall back to the definition. */
@@ -132,7 +132,7 @@ export const useIssueViewStore = create<IssueViewState>()(
     },
     {
       name: "cognia-issue-view",
-      storage: persistLocalStorage(),
+      storage: persistCoalescedLocalStorage({ skipShallowEqual: true }),
       version: 1,
       partialize: (state) => ({
         viewId: state.viewId,

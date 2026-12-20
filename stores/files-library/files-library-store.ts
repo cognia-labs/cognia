@@ -188,7 +188,11 @@ export const useFilesLibraryStore = create<FilesLibraryState>()(
       setViewMode: (viewMode) => set({ viewMode }),
       setSort: (sort) => set({ sort }),
       setProjectScope: (projectScope) => set({ projectScope }),
-      setSidebarWidth: (px) => set({ sidebarWidthPx: clampSidebar(px) }),
+      setSidebarWidth: (px) =>
+        set((state) => {
+          const clamped = clampSidebar(px)
+          return state.sidebarWidthPx === clamped ? state : { sidebarWidthPx: clamped }
+        }),
       setFolderExpanded: (folderId, expanded) =>
         set((state) => {
           const open = state.expandedFolderIds.includes(folderId)
@@ -210,7 +214,11 @@ export const useFilesLibraryStore = create<FilesLibraryState>()(
             : {}),
         })),
       setLens: (lens) =>
-        set((state) => (state.section.kind === "team" && lens === "favorites" ? {} : { lens })),
+        set((state) =>
+          (state.section.kind === "team" && lens === "favorites") || state.lens === lens
+            ? state
+            : { lens }
+        ),
       setSearch: (search) => set({ search }),
       setTeamSearchScope: (teamSearchScope) => set({ teamSearchScope }),
       setFilters: (patch) => set((state) => ({ filters: { ...state.filters, ...patch } })),
@@ -278,7 +286,7 @@ export const useFilesLibraryStore = create<FilesLibraryState>()(
     {
       name: "files-library-prefs",
       version: 2,
-      storage: persistLocalStorage(),
+      storage: persistLocalStorage({ skipShallowEqual: true }),
       partialize: (s): Persisted => ({
         viewMode: s.viewMode,
         sort: s.sort,

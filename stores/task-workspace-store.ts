@@ -53,6 +53,55 @@ interface TaskWorkspaceStore {
   clear: () => void
 }
 
+const MAX_RETAINED_COMPLETED_RUNS = 200
+
+function pruneCompletedRuns(
+  activeByRun: Record<string, ActiveTaskRun>,
+  activeBySession: Record<string, ActiveTaskRun>
+): Record<string, ActiveTaskRun> {
+  const keys = Object.keys(activeByRun)
+  if (keys.length <= MAX_RETAINED_COMPLETED_RUNS) return activeByRun
+  const activeRunIds = new Set(Object.values(activeBySession).map((r) => r.runId))
+  const next = { ...activeByRun }
+  let count = keys.length
+  for (const runId of keys) {
+    if (count <= MAX_RETAINED_COMPLETED_RUNS) break
+    const entry = next[runId]
+    if (
+      entry &&
+      entry.state !== "running" &&
+      entry.state !== "settling" &&
+      !activeRunIds.has(runId)
+    ) {
+      delete next[runId]
+      count -= 1
+    }
+  }
+  return next
+}
+
+function applyReconcileForRun(
+  state: TaskWorkspaceStore,
+  active: ActiveTaskRun,
+  resources: ResourceChange[]
+): Partial<TaskWorkspaceStore> {
+  const hadProvisional = active.runId in state.provisionalByRun
+  let provisionalByRun = state.provisionalByRun
+  if (hadProvisional) {
+    provisionalByRun = { ...state.provisionalByRun }
+    delete provisionalByRun[active.runId]
+  }
+  return {
+    resourcesByTask: { ...state.resourcesByTask, [active.taskId]: resources },
+    ...(hadProvisional ? { provisionalByRun } : {}),
+    eventVersion: state.eventVersion + 1,
+    eventVersionBySession: {
+      ...state.eventVersionBySession,
+      [active.sessionId]: (state.eventVersionBySession[active.sessionId] ?? 0) + 1,
+    },
+  }
+}
+
 export const useTaskWorkspaceStore = create<TaskWorkspaceStore>((set) => ({
   activeBySession: {},
   activeByRun: {},
@@ -64,49 +113,44 @@ export const useTaskWorkspaceStore = create<TaskWorkspaceStore>((set) => ({
   unownedEventVersion: 0,
   activate: (run) =>
     set((state) => {
-      const ownedRunBySession = { ...state.ownedRunBySession }
-      if (run.state === "running" || run.state === "settling") {
-        ownedRunBySession[run.sessionId] = run.runId
+      const isLive = run.state === "running" || run.state === "settling"
+      let ownedRunBySession = state.ownedRunBySession
+      if (isLive) {
+        if (ownedRunBySession[run.sessionId] !== run.runId) {
+          ownedRunBySession = { ...ownedRunBySession, [run.sessionId]: run.runId }
+        }
       } else if (ownedRunBySession[run.sessionId] === run.runId) {
+        ownedRunBySession = { ...ownedRunBySession }
         delete ownedRunBySession[run.sessionId]
       }
+      const activeBySession = { ...state.activeBySession, [run.sessionId]: run }
+      const activeByRun = pruneCompletedRuns(
+        { ...state.activeByRun, [run.runId]: run },
+        activeBySession
+      )
       return {
-        activeBySession: { ...state.activeBySession, [run.sessionId]: run },
-        activeByRun: { ...state.activeByRun, [run.runId]: run },
-        ownedRunBySession,
+        activeBySession,
+        activeByRun,
+        ...(ownedRunBySession !== state.ownedRunBySession ? { ownedRunBySession } : {}),
       }
     }),
   bindTrace: (sessionId, traceId, traceSpanId) =>
     set((state) => {
       const active = state.activeBySession[sessionId]
-      if (!active) return state
+      if (!active || (active.traceId === traceId && active.traceSpanId === traceSpanId)) {
+        return state
+      }
+      const updated: ActiveTaskRun = { ...active, traceId, traceSpanId }
       return {
-        activeBySession: {
-          ...state.activeBySession,
-          [sessionId]: { ...active, traceId, traceSpanId },
-        },
-        activeByRun: {
-          ...state.activeByRun,
-          [active.runId]: { ...active, traceId, traceSpanId },
-        },
+        activeBySession: { ...state.activeBySession, [sessionId]: updated },
+        activeByRun: { ...state.activeByRun, [active.runId]: updated },
       }
     }),
   reconcile: (sessionId, resources) =>
     set((state) => {
       const active = state.activeBySession[sessionId]
       if (!active) return state
-      const provisionalByRun = { ...state.provisionalByRun }
-      delete provisionalByRun[active.runId]
-      const nextVersion = state.eventVersion + 1
-      return {
-        resourcesByTask: { ...state.resourcesByTask, [active.taskId]: resources },
-        provisionalByRun,
-        eventVersion: nextVersion,
-        eventVersionBySession: {
-          ...state.eventVersionBySession,
-          [active.sessionId]: (state.eventVersionBySession[active.sessionId] ?? 0) + 1,
-        },
-      }
+      return applyReconcileForRun(state, active, resources)
     }),
   reconcileRun: (runId, resources) =>
     set((state) => {
@@ -114,52 +158,47 @@ export const useTaskWorkspaceStore = create<TaskWorkspaceStore>((set) => ({
       if (!active) return state
       const current = state.activeBySession[active.sessionId]
       if (current?.taskId === active.taskId && current.runId !== runId) return state
-      const provisionalByRun = { ...state.provisionalByRun }
-      delete provisionalByRun[runId]
-      const nextVersion = state.eventVersion + 1
-      return {
-        resourcesByTask: { ...state.resourcesByTask, [active.taskId]: resources },
-        provisionalByRun,
-        eventVersion: nextVersion,
-        eventVersionBySession: {
-          ...state.eventVersionBySession,
-          [active.sessionId]: (state.eventVersionBySession[active.sessionId] ?? 0) + 1,
-        },
-      }
+      return applyReconcileForRun(state, active, resources)
     }),
   completeRun: (runId, finalState, resources) =>
     set((state) => {
       const active = state.activeByRun[runId]
       if (!active) return state
-      const provisionalByRun = { ...state.provisionalByRun }
-      delete provisionalByRun[runId]
-      const activeBySession = { ...state.activeBySession }
-      if (activeBySession[active.sessionId]?.runId === runId) {
-        activeBySession[active.sessionId] = { ...active, state: finalState }
+      const hadProvisional = runId in state.provisionalByRun
+      let provisionalByRun = state.provisionalByRun
+      if (hadProvisional) {
+        provisionalByRun = { ...state.provisionalByRun }
+        delete provisionalByRun[runId]
       }
-      const ownedRunBySession = { ...state.ownedRunBySession }
-      if (
+      const updatedRun: ActiveTaskRun = { ...active, state: finalState }
+      const isActiveInSession = state.activeBySession[active.sessionId]?.runId === runId
+      const activeBySession = isActiveInSession
+        ? { ...state.activeBySession, [active.sessionId]: updatedRun }
+        : state.activeBySession
+      const shouldDropOwner =
         finalState !== "running" &&
         finalState !== "settling" &&
-        ownedRunBySession[active.sessionId] === runId
-      ) {
+        state.ownedRunBySession[active.sessionId] === runId
+      let ownedRunBySession = state.ownedRunBySession
+      if (shouldDropOwner) {
+        ownedRunBySession = { ...state.ownedRunBySession }
         delete ownedRunBySession[active.sessionId]
       }
       const current = activeBySession[active.sessionId]
       const newerTaskRun = current?.taskId === active.taskId && current.runId !== runId
-      const nextVersion = state.eventVersion + 1
+      const activeByRun = pruneCompletedRuns(
+        { ...state.activeByRun, [runId]: updatedRun },
+        activeBySession
+      )
       return {
-        activeBySession,
-        activeByRun: {
-          ...state.activeByRun,
-          [runId]: { ...active, state: finalState },
-        },
-        ownedRunBySession,
-        resourcesByTask: newerTaskRun
-          ? state.resourcesByTask
-          : { ...state.resourcesByTask, [active.taskId]: resources },
-        provisionalByRun,
-        eventVersion: nextVersion,
+        ...(isActiveInSession ? { activeBySession } : {}),
+        activeByRun,
+        ...(shouldDropOwner ? { ownedRunBySession } : {}),
+        ...(newerTaskRun
+          ? {}
+          : { resourcesByTask: { ...state.resourcesByTask, [active.taskId]: resources } }),
+        ...(hadProvisional ? { provisionalByRun } : {}),
+        eventVersion: state.eventVersion + 1,
         eventVersionBySession: {
           ...state.eventVersionBySession,
           [active.sessionId]: (state.eventVersionBySession[active.sessionId] ?? 0) + 1,

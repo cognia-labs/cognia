@@ -22,6 +22,7 @@ import {
   listSessions as dbListSessions,
   updateSession as dbUpdateSession,
 } from "@/lib/db/sessions"
+import { onActiveDatabaseChange } from "@/lib/db/schema"
 import { resolveThinkingLevel, thinkingLevelPatch } from "@/lib/ai/thinking-level"
 import { clearActiveComputerUseSettings } from "@/lib/plugin/security/computer-use-active-settings"
 import { desktop } from "@/lib/automation/client"
@@ -257,30 +258,20 @@ async function hydrateSession(
  * row. After the turn of the loop the transaction has settled, and re-reading is
  * correct whether it committed or aborted.
  */
-let sessionWriteHookInstalled = false
+let hookedDbs = new WeakSet<object>()
+let unsubscribeChatStore: (() => void) | null = null
+let sessionLoadGeneration = 0
+
 async function installSessionWriteHook(set: SetState, get: GetState): Promise<void> {
-  if (sessionWriteHookInstalled) return
-  sessionWriteHookInstalled = true
   try {
     const { getDb } = await import("@/lib/db/schema")
     const db = getDb()
+    if (hookedDbs.has(db)) return
     const refresh = (primaryKey: unknown) => {
       const id = typeof primaryKey === "string" ? primaryKey : null
       if (!id) return
       setTimeout(() => void hydrateSession(id, set, get, "write"), 0)
     }
-    /**
-     * A delete needs the OPPOSITE of a re-read. `refresh` bails on a row it
-     * cannot find, so pointing it at this hook made it a no-op by construction:
-     * the UI's own conversation delete goes through `lib/db/sessions`, not this
-     * store, and the deleted row then sat in the cache for the life of the
-     * process, with `listSessions` / `getSession` handing plugins a
-     * conversation the user had closed.
-     *
-     * Confirmed against Dexie rather than assumed, on the same macrotask delay
-     * and for the same reason: the hook fires DURING the transaction, and an
-     * aborted delete leaves the row exactly where it was.
-     */
     const evict = (primaryKey: unknown) => {
       const id = typeof primaryKey === "string" ? primaryKey : null
       if (!id) return
@@ -304,27 +295,22 @@ async function installSessionWriteHook(set: SetState, get: GetState): Promise<vo
     }
     db.sessions.hook("updating", (_mods, primaryKey) => refresh(primaryKey))
     db.sessions.hook("deleting", (primaryKey) => evict(primaryKey))
+    hookedDbs.add(db)
   } catch (err) {
     // A shell without Dexie (or a suite that stubs it) simply keeps the
     // switch-driven refresh. Never fatal.
-    sessionWriteHookInstalled = false
     console.warn("session-store.installSessionWriteHook failed", err)
   }
 }
 
 /**
- * Test-only: let a suite re-arm the once-per-process hook.
- *
- * Guarded like `__resetPermissionGuardForTesting`, and for the same reason: the
- * flag is the only thing stopping a second `updating` / `deleting` handler
- * being registered on `db.sessions`, and every extra handler doubles the
- * refresh work behind every session write in the app.
+ * Test-only: let a suite re-arm the per-database hook set.
  */
 export function __resetSessionWriteHookForTesting(): void {
   if (process.env.NODE_ENV !== "test") {
     throw new Error("__resetSessionWriteHookForTesting is only callable in NODE_ENV=test")
   }
-  sessionWriteHookInstalled = false
+  hookedDbs = new WeakSet<object>()
 }
 
 /**
@@ -503,6 +489,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   load: async () => {
     if (get().loaded) return
+    const generation = ++sessionLoadGeneration
     // Claimed BEFORE the await, not after. `createSessionAPI` calls this once
     // per plugin context and startup activates dozens of built-ins, so a guard
     // that only closed once Dexie answered let every one of them through and
@@ -511,11 +498,13 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     set({ loaded: true })
     try {
       const rows = await dbListSessions()
+      if (generation !== sessionLoadGeneration) return
       set({ sessions: rows as Session[] })
     } catch (err) {
       // Non-fatal: plugin code can still operate on the empty list.
       console.warn("session-store.load failed", err)
     }
+    if (generation !== sessionLoadGeneration) return
     void installSessionWriteHook(set, get)
     // Track the chat store's active session pointer.
     const bootId = useChatStore.getState().activeSessionId
@@ -525,7 +514,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     // flight, so the listing above can miss it and a plugin would answer "no
     // active session" for a conversation that is plainly open.
     void hydrateSession(bootId, set, get)
-    useChatStore.subscribe((state) => {
+    unsubscribeChatStore?.()
+    unsubscribeChatStore = useChatStore.subscribe((state) => {
       const current = get().activeSessionId
       if (state.activeSessionId === current) return
       set({ activeSessionId: state.activeSessionId })
@@ -650,3 +640,15 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     useChatStore.getState().setActiveSession(id)
   },
 }))
+
+// Reset cached sessions on account / database partition switch so a previous
+// account's rows never bleed into the next account and the next `load()`
+// attaches Dexie write/delete hooks to the newly active database instance.
+if (typeof onActiveDatabaseChange === "function") {
+  onActiveDatabaseChange(() => {
+    sessionLoadGeneration += 1
+    unsubscribeChatStore?.()
+    unsubscribeChatStore = null
+    useSessionStore.setState({ sessions: [], activeSessionId: null, loaded: false })
+  })
+}

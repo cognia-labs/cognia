@@ -58,7 +58,7 @@ export const useChatFusionModeStore = create<ChatFusionModeState>()(
     {
       name: "cognia-next.chat-fusion-mode",
       version: 1,
-      storage: persistLocalStorage(),
+      storage: persistLocalStorage({ skipShallowEqual: true }),
       partialize: (state) => ({ modes: state.modes }),
       merge: (persisted, current) => {
         const raw = (persisted as { modes?: unknown } | undefined)?.modes

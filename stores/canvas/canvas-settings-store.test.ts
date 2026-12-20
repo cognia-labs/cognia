@@ -397,5 +397,24 @@ describe("useCanvasSettingsStore", () => {
         expect(errors.some((e) => e.includes(expected))).toBe(true)
       }
     })
+
+    it("deep-merges partial persisted nested settings with defaults on rehydrate", async () => {
+      window.localStorage.setItem(
+        "cognia-canvas-settings",
+        JSON.stringify({
+          state: { settings: { editor: { fontSize: 19 } } },
+          version: 0,
+        })
+      )
+      await act(async () => {
+        await useCanvasSettingsStore.persist.rehydrate()
+      })
+      const settings = useCanvasSettingsStore.getState().settings
+      expect(settings.editor.fontSize).toBe(19)
+      // Nested sibling defaults must survive partial rehydration.
+      expect(settings.editor.tabSize).toBe(DEFAULT_CANVAS_SETTINGS.editor.tabSize)
+      expect(settings.ai).toEqual(DEFAULT_CANVAS_SETTINGS.ai)
+      expect(settings.accessibility).toEqual(DEFAULT_CANVAS_SETTINGS.accessibility)
+    })
   })
 })

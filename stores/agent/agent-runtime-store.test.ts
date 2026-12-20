@@ -312,3 +312,23 @@ it("skips serialization when an unchanged session choice is observed again", () 
   rememberSessionChoices(rows)
   expect(toJSON).not.toHaveBeenCalled()
 })
+
+it("no-ops when clearing an absent external link and skips localStorage writes for session cache updates", () => {
+  const store = useAgentRuntimeStore.getState()
+  const before = useAgentRuntimeStore.getState()
+  store.setSessionExternalLink("never-linked", undefined)
+  expect(useAgentRuntimeStore.getState()).toBe(before)
+
+  const setItemSpy = jest.spyOn(Storage.prototype, "setItem")
+  try {
+    // Prime lastWritten once, then update only non-persisted session cache.
+    store.setProjectRuntimeRef("proj-1", { kind: "builtin", engine: "claude-agent-sdk" })
+    setItemSpy.mockClear()
+    store.rememberSessionChoices([
+      { id: "cached-only", runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
+    ])
+    expect(setItemSpy).not.toHaveBeenCalled()
+  } finally {
+    setItemSpy.mockRestore()
+  }
+})

@@ -48,17 +48,26 @@ export function startSubagentRunProjection(
   let key = ""
   let subscription: Subscription | undefined
 
-  const follow = (ids: string[]) => {
-    const nextKey = idKey(ids)
+  let trackedIds = new Set<string>()
+  const follow = (subAgents: Record<string, unknown>) => {
+    // Fast-path: high-frequency stream-text/progress updates replace values on
+    // existing keys without adding or removing any id — check key-set identity
+    // in O(N) without sorting or joining strings on every token.
+    const keys = Object.keys(subAgents)
+    if (keys.length === trackedIds.size && keys.every((id) => trackedIds.has(id))) {
+      return
+    }
+    trackedIds = new Set(keys)
+    const nextKey = idKey(keys)
     if (nextKey === key) return
     key = nextKey
     subscription?.unsubscribe()
     subscription = undefined
-    if (ids.length === 0) return
-    subscription = liveQuery(() => deps.readRuns(ids.map(executionRowId))).subscribe({
+    if (keys.length === 0) return
+    subscription = liveQuery(() => deps.readRuns(keys.map(executionRowId))).subscribe({
       next(rows: (ExecutionRun | undefined)[]) {
         const runs: Record<string, SubAgentRunState | undefined> = {}
-        ids.forEach((id, index) => {
+        keys.forEach((id, index) => {
           const row = rows[index]
           runs[id] = row
             ? { status: row.status, ...(row.endedAt !== undefined ? { endedAt: row.endedAt } : {}) }
@@ -72,8 +81,8 @@ export function startSubagentRunProjection(
     })
   }
 
-  follow(Object.keys(store.getState().subAgents))
-  const unsubscribe = store.subscribe((state) => follow(Object.keys(state.subAgents)))
+  follow(store.getState().subAgents)
+  const unsubscribe = store.subscribe((state) => follow(state.subAgents))
   return () => {
     unsubscribe()
     subscription?.unsubscribe()

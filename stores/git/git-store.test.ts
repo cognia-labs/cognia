@@ -311,4 +311,15 @@ describe("git-store", () => {
     })
     expect(renderHook(() => useGitBusy()).result.current).toBe(true)
   })
+
+  it("deletes empty commit drafts instead of accumulating empty strings", () => {
+    act(() => {
+      useGitStore.getState().setCommitDraft("/repo-a", "wip")
+    })
+    expect(useGitStore.getState().commitDraft["/repo-a"]).toBe("wip")
+    act(() => {
+      useGitStore.getState().setCommitDraft("/repo-a", "")
+    })
+    expect("/repo-a" in useGitStore.getState().commitDraft).toBe(false)
+  })
 })

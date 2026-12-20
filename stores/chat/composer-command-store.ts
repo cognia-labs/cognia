@@ -42,7 +42,8 @@ export const useComposerCommandStore = create<ComposerCommandState>()(
       recentCommands: [],
       pinnedCommands: [],
       lastMemoryTargetKey: null,
-      noteMemoryTargetUsed: (key) => set(() => (key ? { lastMemoryTargetKey: key } : {})),
+      noteMemoryTargetUsed: (key) =>
+        set((s) => (!key || s.lastMemoryTargetKey === key ? s : { lastMemoryTargetKey: key })),
       noteCommandUsed: (name) =>
         set((s) =>
           name ? { recentCommands: pushRecent(s.recentCommands, name, RECENT_LIMIT) } : s
@@ -52,7 +53,7 @@ export const useComposerCommandStore = create<ComposerCommandState>()(
     }),
     {
       name: "cognia-composer-commands",
-      storage: persistLocalStorage(),
+      storage: persistLocalStorage({ skipShallowEqual: true }),
       partialize: (s) => ({
         recentCommands: s.recentCommands,
         pinnedCommands: s.pinnedCommands,

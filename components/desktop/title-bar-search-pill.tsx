@@ -19,9 +19,9 @@
  * to re-render whenever the active chat changed.
  */
 
-import { useMemo } from "react"
 import { useTranslations } from "next-intl"
 import { SearchIcon } from "lucide-react"
+import { useShallow } from "zustand/react/shallow"
 
 import { useBarTitle } from "@/hooks/desktop/use-bar-title"
 import { useAppShortcutLabel } from "@/hooks/shortcuts/use-app-shortcut-label"
@@ -47,11 +47,10 @@ export function TitleBarSearchPill({
   // The other strings arrive as props so the bar can keep this leaf render
   // stable; this one is local because only the leaf knows the count.
   const t = useTranslations("desktop.statusBar")
-  const sessions = useChatStore((s) => s.sessions)
-  const activeSessionId = useChatStore((s) => s.activeSessionId)
-  const run = useMemo(
-    () => aggregateRunState({ sessions, activeSessionId }),
-    [sessions, activeSessionId]
+  const run = useChatStore(
+    useShallow((s) =>
+      aggregateRunState({ sessions: s.sessions, activeSessionId: s.activeSessionId })
+    )
   )
   const { title: subject, label: doc } = useBarTitle()
   const title = doc ? `${appName}${separator}${doc}` : appName

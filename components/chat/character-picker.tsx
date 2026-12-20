@@ -1,6 +1,7 @@
 "use client"
 
 import { useTranslations } from "next-intl"
+import { useShallow } from "zustand/react/shallow"
 import {
   CommandDialog,
   CommandEmpty,
@@ -73,10 +74,21 @@ function groupCharacters(characters: Character[]): GroupedCharacters {
  * groups; search runs cross-group through `CommandInput`'s built-in
  * filter.
  */
+const EMPTY_PLUGIN_NAMES: Record<string, string | undefined> = {}
+
 export function CharacterPicker({ open, onOpenChange, onPick }: Props) {
   const t = useTranslations("chat.characterPicker")
   const characters = useCharacters() ?? []
-  const plugins = usePluginStore((s) => s.plugins)
+  const pluginNames = usePluginStore(
+    useShallow((s) => {
+      if (!open) return EMPTY_PLUGIN_NAMES
+      const next: Record<string, string | undefined> = {}
+      for (const id of Object.keys(s.plugins)) {
+        next[id] = s.plugins[id]?.manifest?.name
+      }
+      return next
+    })
+  )
   // ADR-0030 — hide characters a pack restricted away from this host profile.
   const visible = characters.filter((c) => isAvailableOnProfile(c.availableOnPlatforms))
   const groups = groupCharacters(visible)
@@ -121,7 +133,7 @@ export function CharacterPicker({ open, onOpenChange, onPick }: Props) {
           const heading =
             pluginId === LOCAL_PACK_PLUGIN_ID
               ? t("groupLocalFile")
-              : t("groupPlugin", { name: plugins[pluginId]?.manifest?.name ?? pluginId })
+              : t("groupPlugin", { name: pluginNames[pluginId] ?? pluginId })
           return (
             <CommandGroup key={pluginId} heading={heading}>
               {list.map(renderItem)}

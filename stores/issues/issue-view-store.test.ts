@@ -11,11 +11,13 @@ import { act, renderHook } from "@testing-library/react"
 
 import { EMPTY_ISSUE_FILTER } from "@/lib/issues/board-model"
 import { DEFAULT_ISSUE_VIEW_ID } from "@/lib/issues/views"
+import { flushPendingPersistWrites, invalidatePendingPersistWrites } from "@/stores/persist-storage"
 import { useIssueViewStore } from "./issue-view-store"
 
 const PERSIST_NAME = "cognia-issue-view"
 
 function readPersisted() {
+  flushPendingPersistWrites()
   const raw = window.localStorage.getItem(PERSIST_NAME)
   return raw ? (JSON.parse(raw) as { state: Record<string, unknown> }) : null
 }
@@ -26,11 +28,14 @@ function store() {
 
 describe("useIssueViewStore", () => {
   beforeEach(() => {
+    invalidatePendingPersistWrites()
     window.localStorage.clear()
     const result = store()
     act(() => {
       result.current.reset()
     })
+    invalidatePendingPersistWrites()
+    window.localStorage.clear()
   })
 
   describe("defaults", () => {

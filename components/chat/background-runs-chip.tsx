@@ -15,9 +15,9 @@
  * looking at", and it disappears the moment that stops being true.
  */
 
-import { useMemo } from "react"
 import { useTranslations } from "next-intl"
 import { LoaderCircleIcon } from "lucide-react"
+import { useShallow } from "zustand/react/shallow"
 
 import { Badge } from "@/components/ui/badge"
 import { backgroundActiveSessionIds } from "@/lib/chat/aggregate-run-state"
@@ -35,15 +35,10 @@ export interface BackgroundRunsChipProps {
 
 export function BackgroundRunsChip({ onSelect, className }: BackgroundRunsChipProps) {
   const t = useTranslations("chat.backgroundRuns")
-  const sessions = useChatStore((s) => s.sessions)
-  const activeSessionId = useChatStore((s) => s.activeSessionId)
-
-  // One scan, not two: `aggregateRunState().activeElsewhere` is by construction
-  // `backgroundIds.length > 0` — same predicate, same input — and this
-  // component re-renders once per animation frame for the whole of any stream.
-  const backgroundIds = useMemo(
-    () => backgroundActiveSessionIds({ sessions, activeSessionId }),
-    [sessions, activeSessionId]
+  const backgroundIds = useChatStore(
+    useShallow((s) =>
+      backgroundActiveSessionIds({ sessions: s.sessions, activeSessionId: s.activeSessionId })
+    )
   )
 
   if (backgroundIds.length === 0) return null

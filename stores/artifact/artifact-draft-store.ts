@@ -105,6 +105,10 @@ export function isDraftConflicted(
 // collection keeps the store from accumulating them across a long session.
 useArtifactStore.subscribe((state, previous) => {
   if (state.artifacts === previous.artifacts) return
-  if (Object.keys(useArtifactDraftStore.getState().drafts).length === 0) return
+  const draftKeys = Object.keys(useArtifactDraftStore.getState().drafts)
+  if (draftKeys.length === 0) return
+  // O(#drafts) presence check avoids allocating a full Set of every artifact id
+  // on every content/metadata edit when no draft's artifact was deleted.
+  if (!draftKeys.some((id) => !(id in state.artifacts))) return
   useArtifactDraftStore.getState().pruneDrafts(new Set(Object.keys(state.artifacts)))
 })

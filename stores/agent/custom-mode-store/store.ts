@@ -21,6 +21,29 @@ const storedMetadata = z.object({
   sharedBy: z.string().optional(),
 })
 
+let lastCustomModesInput: CustomModeState["customModes"] | null = null
+let lastSerializedCustomModes: Record<string, unknown> = {}
+
+function serializeCustomModesForPersist(
+  customModes: CustomModeState["customModes"]
+): Record<string, unknown> {
+  if (customModes === lastCustomModesInput) return lastSerializedCustomModes
+  lastCustomModesInput = customModes
+  lastSerializedCustomModes = Object.fromEntries(
+    Object.entries(customModes).map(([id, mode]) => [
+      id,
+      {
+        ...mode,
+        createdAt: mode.createdAt instanceof Date ? mode.createdAt.toISOString() : mode.createdAt,
+        updatedAt: mode.updatedAt instanceof Date ? mode.updatedAt.toISOString() : mode.updatedAt,
+        lastUsedAt:
+          mode.lastUsedAt instanceof Date ? mode.lastUsedAt.toISOString() : mode.lastUsedAt,
+      },
+    ])
+  )
+  return lastSerializedCustomModes
+}
+
 export const useCustomModeStore = create<CustomModeState>()(
   persist(
     (set, get) => ({
@@ -29,24 +52,10 @@ export const useCustomModeStore = create<CustomModeState>()(
     }),
     {
       name: "cognia-custom-modes",
-      storage: persistLocalStorage(),
+      storage: persistLocalStorage({ skipShallowEqual: true }),
       partialize: (state) => ({
         rejectedImports: state.rejectedImports,
-        customModes: Object.fromEntries(
-          Object.entries(state.customModes).map(([id, mode]) => [
-            id,
-            {
-              ...mode,
-              // Convert dates to strings for storage
-              createdAt:
-                mode.createdAt instanceof Date ? mode.createdAt.toISOString() : mode.createdAt,
-              updatedAt:
-                mode.updatedAt instanceof Date ? mode.updatedAt.toISOString() : mode.updatedAt,
-              lastUsedAt:
-                mode.lastUsedAt instanceof Date ? mode.lastUsedAt.toISOString() : mode.lastUsedAt,
-            },
-          ])
-        ),
+        customModes: serializeCustomModesForPersist(state.customModes),
       }),
       // Validate before publishing to subscribers. A post-hydration callback is
       // too late for a mounted picker that projects the entire mode catalog.

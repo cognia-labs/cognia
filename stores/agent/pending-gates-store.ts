@@ -96,15 +96,26 @@ export const usePendingGatesStore = create<PendingGatesState>()(
           return { gates: [...s.gates, fresh] }
         }),
       close: (key) =>
-        set((s) => ({
-          gates: s.gates.filter((g) => !(g.key.scope === key.scope && g.key.id === key.id)),
-        })),
-      clearForRun: (runId) => set((s) => ({ gates: s.gates.filter((g) => g.runId !== runId) })),
-      clearForPlan: (planId) => set((s) => ({ gates: s.gates.filter((g) => g.planId !== planId) })),
+        set((s) => {
+          if (!s.gates.some((g) => g.key.scope === key.scope && g.key.id === key.id)) return s
+          return {
+            gates: s.gates.filter((g) => !(g.key.scope === key.scope && g.key.id === key.id)),
+          }
+        }),
+      clearForRun: (runId) =>
+        set((s) => {
+          if (!s.gates.some((g) => g.runId === runId)) return s
+          return { gates: s.gates.filter((g) => g.runId !== runId) }
+        }),
+      clearForPlan: (planId) =>
+        set((s) => {
+          if (!s.gates.some((g) => g.planId === planId)) return s
+          return { gates: s.gates.filter((g) => g.planId !== planId) }
+        }),
     }),
     {
       name: "cognia-pending-gates",
-      storage: persistLocalStorage(),
+      storage: persistLocalStorage({ skipShallowEqual: true }),
       version: 1,
       partialize: (s) => ({ gates: s.gates }),
       // The approval-bus waiter died with the previous page: every restored

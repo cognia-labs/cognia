@@ -57,6 +57,7 @@ export const useActiveConversationStore = create<ActiveConversationState>()((set
   },
   releaseVisiblePane: (ownerId) =>
     set((state) => {
+      if (!(ownerId in state.visiblePanes)) return state
       const visiblePanes = { ...state.visiblePanes }
       delete visiblePanes[ownerId]
       return { visiblePanes }

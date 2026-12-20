@@ -97,10 +97,57 @@ interface AgentRuntimeState {
 /** A thread's lane before anyone picked one: Claude Code, the primary engine. */
 const DEFAULT_RUNTIME_REF = builtinRuntimeRef("claude-agent-sdk")
 
+/** Cap on cached per-session row choices retained in memory. */
+const MAX_CACHED_SESSION_CHOICES = 500
+
+function sameFlatRecord(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (typeof a !== "object" || a === null || typeof b !== "object" || b === null) return false
+  const aIsArray = Array.isArray(a)
+  if (aIsArray !== Array.isArray(b)) return false
+  if (aIsArray) {
+    const aArr = a as unknown[]
+    const bArr = b as unknown[]
+    if (aArr.length !== bArr.length) return false
+    for (let i = 0; i < aArr.length; i += 1) {
+      if (!sameFlatRecord(aArr[i], bArr[i])) return false
+    }
+    return true
+  }
+  const aRec = a as Record<string, unknown>
+  const bRec = b as Record<string, unknown>
+  let aDefined = 0
+  for (const k of Object.keys(aRec)) {
+    if (aRec[k] === undefined) continue
+    aDefined += 1
+    if (!sameFlatRecord(aRec[k], bRec[k])) return false
+  }
+  let bDefined = 0
+  for (const k of Object.keys(bRec)) {
+    if (bRec[k] !== undefined) bDefined += 1
+  }
+  return aDefined === bDefined
+}
+
+function capRecord<T>(map: Record<string, T>, max: number): Record<string, T> {
+  const keys = Object.keys(map)
+  if (keys.length <= max) return map
+  for (const stale of keys.slice(0, keys.length - max)) delete map[stale]
+  return map
+}
+
 function withoutStaleLinks(
   links: Record<string, ExternalSessionLink>,
   refOf: (sessionId: string) => AgentRuntimeRef
 ): Record<string, ExternalSessionLink> {
+  let dropped = false
+  for (const [id, link] of Object.entries(links)) {
+    if (!linkMatchesRuntime(link, refOf(id))) {
+      dropped = true
+      break
+    }
+  }
+  if (!dropped) return links
   return Object.fromEntries(
     Object.entries(links).filter(([id, link]) => linkMatchesRuntime(link, refOf(id)))
   )
@@ -118,38 +165,46 @@ export const useAgentRuntimeStore = create<AgentRuntimeState>()(
       sessionCompositions: {},
 
       setRuntimeRef: (runtimeRef) =>
-        set((state) => ({
-          runtimeRef,
-          runtimeRefChosen: true,
-          sessionExternalLinks: withoutStaleLinks(
-            state.sessionExternalLinks,
-            (id) => state.sessionRuntimeRefs[id] ?? runtimeRef
-          ),
-        })),
+        set((state) => {
+          if (state.runtimeRefChosen && sameFlatRecord(state.runtimeRef, runtimeRef)) {
+            return state
+          }
+          return {
+            runtimeRef,
+            runtimeRefChosen: true,
+            sessionExternalLinks: withoutStaleLinks(
+              state.sessionExternalLinks,
+              (id) => state.sessionRuntimeRefs[id] ?? runtimeRef
+            ),
+          }
+        }),
       setProjectRuntimeRef: (projectId, ref) =>
         set((state) =>
-          JSON.stringify(state.projectRuntimeRefs[projectId]) === JSON.stringify(ref)
+          sameFlatRecord(state.projectRuntimeRefs[projectId], ref)
             ? state
             : { projectRuntimeRefs: { ...state.projectRuntimeRefs, [projectId]: ref } }
         ),
       setSessionExternalLink: (sessionId, link) =>
         set((state) => {
+          if (!link) {
+            if (!(sessionId in state.sessionExternalLinks)) return state
+            const links = { ...state.sessionExternalLinks }
+            delete links[sessionId]
+            return { sessionExternalLinks: links }
+          }
           const ref = selectRuntimeRefForSession(state, sessionId)
           // A late event from the previously selected runtime must not retarget
           // controls in the newly selected conversation lane.
-          if (link && !linkMatchesRuntime(link, ref)) return state
+          if (!linkMatchesRuntime(link, ref)) return state
+          const existing = state.sessionExternalLinks[sessionId]
           if (
-            link &&
-            state.sessionExternalLinks[sessionId]?.agentId === link.agentId &&
-            state.sessionExternalLinks[sessionId]?.sessionId === link.sessionId &&
-            JSON.stringify(state.sessionExternalLinks[sessionId]?.host) ===
-              JSON.stringify(link.host)
-          )
+            existing?.agentId === link.agentId &&
+            existing?.sessionId === link.sessionId &&
+            sameFlatRecord(existing?.host, link.host)
+          ) {
             return state
-          const links = { ...state.sessionExternalLinks }
-          if (link) links[sessionId] = link
-          else delete links[sessionId]
-          return { sessionExternalLinks: links }
+          }
+          return { sessionExternalLinks: { ...state.sessionExternalLinks, [sessionId]: link } }
         }),
       setDefaultComposition: (selection) => set({ defaultComposition: selection }),
       rememberSessionChoices: (rows) =>
@@ -157,18 +212,12 @@ export const useAgentRuntimeStore = create<AgentRuntimeState>()(
           let refs = state.sessionRuntimeRefs
           let compositions = state.sessionCompositions
           for (const row of rows) {
-            if (
-              refs[row.id] !== row.runtimeRef &&
-              JSON.stringify(refs[row.id]) !== JSON.stringify(row.runtimeRef)
-            ) {
+            if (!sameFlatRecord(refs[row.id], row.runtimeRef)) {
               refs = refs === state.sessionRuntimeRefs ? { ...refs } : refs
               if (row.runtimeRef) refs[row.id] = row.runtimeRef
               else delete refs[row.id]
             }
-            if (
-              compositions[row.id] !== row.composition &&
-              JSON.stringify(compositions[row.id]) !== JSON.stringify(row.composition)
-            ) {
+            if (!sameFlatRecord(compositions[row.id], row.composition)) {
               compositions =
                 compositions === state.sessionCompositions ? { ...compositions } : compositions
               if (row.composition) compositions[row.id] = row.composition
@@ -177,6 +226,9 @@ export const useAgentRuntimeStore = create<AgentRuntimeState>()(
           }
           if (refs === state.sessionRuntimeRefs && compositions === state.sessionCompositions)
             return state
+          if (refs !== state.sessionRuntimeRefs) capRecord(refs, MAX_CACHED_SESSION_CHOICES)
+          if (compositions !== state.sessionCompositions)
+            capRecord(compositions, MAX_CACHED_SESSION_CHOICES)
           return {
             sessionRuntimeRefs: refs,
             sessionCompositions: compositions,
@@ -189,7 +241,7 @@ export const useAgentRuntimeStore = create<AgentRuntimeState>()(
     }),
     {
       name: "cognia-next.agent-runtime",
-      storage: persistLocalStorage(),
+      storage: persistLocalStorage({ skipShallowEqual: true }),
       // 4: per-session choices moved onto the session row (ADR-0268 §9) and the
       // builtin lane names its engine. No migrate step: an older state falls
       // back to the defaults.

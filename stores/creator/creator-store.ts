@@ -79,7 +79,7 @@ export const useCreatorStore = create<CreatorState>()(
     {
       name: "cognia-next.creator",
       version: 1,
-      storage: persistLocalStorage(),
+      storage: persistLocalStorage({ skipShallowEqual: true }),
       // `activeRunId` is persisted so a reload reattaches; approvals are not
       // persisted across a browser restart, so a long-dormant tab cannot resume
       // straight into a write with a stale grant.

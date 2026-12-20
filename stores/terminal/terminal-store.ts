@@ -28,6 +28,7 @@
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
+import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
 
 import type { SshHostProfile } from "@/lib/terminal/ssh-profiles"
 import type { SessionInfo, SpawnRequest } from "@/lib/terminal/types"
@@ -251,8 +252,6 @@ export const TERMINAL_LAYOUT_PERSIST_DEBOUNCE_MS = 150
 export const TERMINAL_HISTORY_RING_SIZE = 50
 /** Maximum entries in the prompt-boundary ring (decoration consumer only needs the last few). */
 export const TERMINAL_PROMPT_RING_SIZE = 32
-
-let pendingFlush: ReturnType<typeof setTimeout> | null = null
 
 /** Min/max for the axis the dock currently resizes along. */
 function axisBounds(position: TerminalPanelPosition): { min: number; max: number } {
@@ -484,6 +483,143 @@ function isGroupMember(sessionId: string, splitPanes: Record<string, string[]>):
     if (members.includes(sessionId)) return true
   }
   return false
+}
+
+/**
+ * Remap a replaced session id across split-pane groups, directions, focus
+ * pointers, and per-project tab order. Shared by `replaceSession` and
+ * `adoptReplacedSessionMeta` so both keep identical layout invariants.
+ */
+function remapSessionIdInLayout(
+  state: Pick<
+    TerminalStoreState,
+    "splitPanes" | "splitDirection" | "focusedPaneByAnchor" | "tabOrder"
+  >,
+  oldId: string,
+  newId: string,
+  dedupe: boolean
+): Pick<TerminalStoreState, "splitPanes" | "splitDirection" | "focusedPaneByAnchor" | "tabOrder"> {
+  const splitPanes: Record<string, string[]> = {}
+  for (const [anchor, members] of Object.entries(state.splitPanes)) {
+    const nextAnchor = anchor === oldId ? newId : anchor
+    const mapped = members.map((m) => (m === oldId ? newId : m))
+    const cleaned = dedupe
+      ? mapped.filter((m, idx, arr) => m !== nextAnchor && arr.indexOf(m) === idx)
+      : mapped
+    if (!dedupe || cleaned.length > 0) splitPanes[nextAnchor] = cleaned
+  }
+
+  const splitDirection: Record<string, "row" | "col"> = {}
+  for (const [anchor, dir] of Object.entries(state.splitDirection)) {
+    const nextAnchor = anchor === oldId ? newId : anchor
+    if (!dedupe || splitPanes[nextAnchor]) splitDirection[nextAnchor] = dir
+  }
+
+  const focusedPaneByAnchor: Record<string, string> = {}
+  for (const [anchor, focused] of Object.entries(state.focusedPaneByAnchor)) {
+    focusedPaneByAnchor[anchor === oldId ? newId : anchor] = focused === oldId ? newId : focused
+  }
+
+  const tabOrder: Record<string, string[]> = {}
+  for (const [proj, ids] of Object.entries(state.tabOrder)) {
+    if (dedupe) {
+      const remapped: string[] = []
+      for (const entry of ids) {
+        const candidate = entry === oldId ? newId : entry
+        if (!remapped.includes(candidate)) remapped.push(candidate)
+      }
+      tabOrder[proj] = remapped
+    } else {
+      tabOrder[proj] = ids.map((entry) => (entry === oldId ? newId : entry))
+    }
+  }
+
+  return { splitPanes, splitDirection, focusedPaneByAnchor, tabOrder }
+}
+
+interface ReloadLayoutCache {
+  splitPanes: Record<string, string[]>
+  focusedPaneByAnchor: Record<string, string>
+  splitDirection: Record<string, "row" | "col">
+  activeSessionIdByProject: Record<string, string | null>
+  tabOrder: Record<string, string[]>
+  sessionTuples: Map<
+    string,
+    {
+      customTitle: string | null
+      hostId: string | null
+      controllerId: string | null
+      launchSpec: SpawnRequest | undefined
+      sshLaunchSnapshot: TerminalSessionRow["sshLaunchSnapshot"]
+    }
+  >
+  result: TerminalReloadLayout
+}
+
+let cachedReloadLayout: ReloadLayoutCache | null = null
+
+function getMemoizedReloadLayout(
+  state: Pick<
+    TerminalStoreState,
+    | "sessions"
+    | "splitPanes"
+    | "focusedPaneByAnchor"
+    | "splitDirection"
+    | "activeSessionIdByProject"
+    | "tabOrder"
+  >
+): TerminalReloadLayout {
+  if (
+    cachedReloadLayout &&
+    cachedReloadLayout.splitPanes === state.splitPanes &&
+    cachedReloadLayout.focusedPaneByAnchor === state.focusedPaneByAnchor &&
+    cachedReloadLayout.splitDirection === state.splitDirection &&
+    cachedReloadLayout.activeSessionIdByProject === state.activeSessionIdByProject &&
+    cachedReloadLayout.tabOrder === state.tabOrder
+  ) {
+    const keys = Object.keys(state.sessions)
+    if (keys.length === cachedReloadLayout.sessionTuples.size) {
+      let same = true
+      for (const id of keys) {
+        const row = state.sessions[id]
+        const prev = cachedReloadLayout.sessionTuples.get(id)
+        if (
+          !prev ||
+          prev.customTitle !== row.customTitle ||
+          prev.hostId !== row.hostId ||
+          prev.controllerId !== row.controllerId ||
+          prev.launchSpec !== row.launchSpec ||
+          prev.sshLaunchSnapshot !== row.sshLaunchSnapshot
+        ) {
+          same = false
+          break
+        }
+      }
+      if (same) return cachedReloadLayout.result
+    }
+  }
+
+  const sessionTuples: ReloadLayoutCache["sessionTuples"] = new Map()
+  for (const [id, row] of Object.entries(state.sessions)) {
+    sessionTuples.set(id, {
+      customTitle: row.customTitle,
+      hostId: row.hostId,
+      controllerId: row.controllerId,
+      launchSpec: row.launchSpec,
+      sshLaunchSnapshot: row.sshLaunchSnapshot,
+    })
+  }
+  const result = captureReloadLayout(state)
+  cachedReloadLayout = {
+    splitPanes: state.splitPanes,
+    focusedPaneByAnchor: state.focusedPaneByAnchor,
+    splitDirection: state.splitDirection,
+    activeSessionIdByProject: state.activeSessionIdByProject,
+    tabOrder: state.tabOrder,
+    sessionTuples,
+    result,
+  }
+  return result
 }
 
 function captureReloadLayout(
@@ -770,7 +906,12 @@ export const useTerminalStore = create<TerminalStoreState>()(
 
       togglePanel: () => runTerminalDockGesture(() => set((s) => ({ panelOpen: !s.panelOpen }))),
 
-      setHostState: (hostState, hostStateMessage = null) => set({ hostState, hostStateMessage }),
+      setHostState: (hostState, hostStateMessage = null) =>
+        set((s) =>
+          s.hostState === hostState && s.hostStateMessage === hostStateMessage
+            ? s
+            : { hostState, hostStateMessage }
+        ),
 
       setPanelPosition: (panelPosition) => {
         if (get().panelPosition === panelPosition) return
@@ -787,19 +928,14 @@ export const useTerminalStore = create<TerminalStoreState>()(
       },
 
       setPanelSize: (pct) => {
-        const bounds = axisBounds(get().panelPosition)
+        const s = get()
+        const bounds = axisBounds(s.panelPosition)
         const clamped = clamp(snapPanelPct(pct), bounds.min, bounds.max)
-        const key = get().panelPosition === "right" ? "panelWidthPct" : "panelHeightPct"
+        const key = s.panelPosition === "right" ? "panelWidthPct" : "panelHeightPct"
+        if (s[key] === clamped && !s.maximized) return
         // A manual resize (drag / arrow keys) exits the maximized state so the
         // toggle button reads "maximize" again and won't clobber the new size.
         set({ [key]: clamped, maximized: false } as Partial<TerminalStoreState>)
-        if (pendingFlush) clearTimeout(pendingFlush)
-        pendingFlush = setTimeout(() => {
-          pendingFlush = null
-          // Touch the value again so `persist` sees a write after the drag
-          // settles rather than once per pointermove.
-          set({ [key]: get()[key] } as Partial<TerminalStoreState>)
-        }, TERMINAL_LAYOUT_PERSIST_DEBOUNCE_MS)
       },
 
       setPanelHeight: (pct) => {
@@ -983,22 +1119,8 @@ export const useTerminalStore = create<TerminalStoreState>()(
           delete sessions[oldId]
           sessions[info.id] = nextRow
 
-          const splitPanes: Record<string, string[]> = {}
-          for (const [anchor, members] of Object.entries(s.splitPanes)) {
-            const nextAnchor = anchor === oldId ? info.id : anchor
-            splitPanes[nextAnchor] = members.map((m) => (m === oldId ? info.id : m))
-          }
-
-          const splitDirection: Record<string, "row" | "col"> = {}
-          for (const [anchor, dir] of Object.entries(s.splitDirection)) {
-            splitDirection[anchor === oldId ? info.id : anchor] = dir
-          }
-
-          const focusedPaneByAnchor: Record<string, string> = {}
-          for (const [anchor, focused] of Object.entries(s.focusedPaneByAnchor)) {
-            focusedPaneByAnchor[anchor === oldId ? info.id : anchor] =
-              focused === oldId ? info.id : focused
-          }
+          const { splitPanes, splitDirection, focusedPaneByAnchor, tabOrder } =
+            remapSessionIdInLayout(s, oldId, info.id, false)
 
           const activeSessionIdByProject = { ...s.activeSessionIdByProject }
           for (const [proj, active] of Object.entries(activeSessionIdByProject)) {
@@ -1007,11 +1129,6 @@ export const useTerminalStore = create<TerminalStoreState>()(
           const projectKey = info.projectId ?? ""
           if (!isGroupMember(info.id, splitPanes) && !activeSessionIdByProject[projectKey]) {
             activeSessionIdByProject[projectKey] = info.id
-          }
-
-          const tabOrder: Record<string, string[]> = {}
-          for (const [proj, ids] of Object.entries(s.tabOrder)) {
-            tabOrder[proj] = ids.map((entry) => (entry === oldId ? info.id : entry))
           }
 
           const outputThrottled = { ...s.outputThrottled }
@@ -1054,41 +1171,13 @@ export const useTerminalStore = create<TerminalStoreState>()(
             },
           }
 
-          const splitPanes: Record<string, string[]> = {}
-          for (const [anchor, members] of Object.entries(s.splitPanes)) {
-            const nextAnchor = anchor === oldId ? newId : anchor
-            splitPanes[nextAnchor] = members
-              .map((m) => (m === oldId ? newId : m))
-              .filter((m, idx, arr) => m !== nextAnchor && arr.indexOf(m) === idx)
-            if (splitPanes[nextAnchor].length === 0) delete splitPanes[nextAnchor]
-          }
-
-          const splitDirection: Record<string, "row" | "col"> = {}
-          for (const [anchor, dir] of Object.entries(s.splitDirection)) {
-            const nextAnchor = anchor === oldId ? newId : anchor
-            if (splitPanes[nextAnchor]) splitDirection[nextAnchor] = dir
-          }
-
-          const focusedPaneByAnchor: Record<string, string> = {}
-          for (const [anchor, focused] of Object.entries(s.focusedPaneByAnchor)) {
-            const nextAnchor = anchor === oldId ? newId : anchor
-            focusedPaneByAnchor[nextAnchor] = focused === oldId ? newId : focused
-          }
+          const { splitPanes, splitDirection, focusedPaneByAnchor, tabOrder } =
+            remapSessionIdInLayout(s, oldId, newId, true)
 
           const activeSessionIdByProject = { ...s.activeSessionIdByProject }
           const projectKey = newRow.projectId ?? ""
           const groupAnchor = resolveAnchor(newId, splitPanes)
           activeSessionIdByProject[projectKey] = groupAnchor
-
-          const tabOrder: Record<string, string[]> = {}
-          for (const [proj, ids] of Object.entries(s.tabOrder)) {
-            const remapped: string[] = []
-            for (const entry of ids) {
-              const candidate = entry === oldId ? newId : entry
-              if (!remapped.includes(candidate)) remapped.push(candidate)
-            }
-            tabOrder[proj] = remapped
-          }
 
           return {
             sessions,
@@ -1172,6 +1261,8 @@ export const useTerminalStore = create<TerminalStoreState>()(
           }
           const outputThrottled = { ...s.outputThrottled }
           delete outputThrottled[id]
+          const tabActivity = id in s.tabActivity ? { ...s.tabActivity } : s.tabActivity
+          if (tabActivity !== s.tabActivity) delete tabActivity[id]
 
           return {
             sessions: next,
@@ -1181,6 +1272,7 @@ export const useTerminalStore = create<TerminalStoreState>()(
             splitDirection,
             tabOrder,
             outputThrottled,
+            tabActivity,
           }
         })
       },
@@ -1188,7 +1280,7 @@ export const useTerminalStore = create<TerminalStoreState>()(
       setSessionStatus: (id, status) => {
         set((s) => {
           const row = s.sessions[id]
-          if (!row) return s
+          if (!row || row.status === status) return s
           return { sessions: { ...s.sessions, [id]: { ...row, status } } }
         })
       },
@@ -1196,7 +1288,13 @@ export const useTerminalStore = create<TerminalStoreState>()(
       setSessionExit: (id, exitCode, confirmed = true) => {
         set((s) => {
           const row = s.sessions[id]
-          if (!row) return s
+          if (
+            !row ||
+            (row.status === "exited" &&
+              row.exitCode === exitCode &&
+              row.exitConfirmed === confirmed)
+          )
+            return s
           return {
             sessions: {
               ...s.sessions,
@@ -1209,7 +1307,7 @@ export const useTerminalStore = create<TerminalStoreState>()(
       setSessionCwd: (id, cwd) => {
         set((s) => {
           const row = s.sessions[id]
-          if (!row) return s
+          if (!row || row.cwd === cwd) return s
           return { sessions: { ...s.sessions, [id]: { ...row, cwd } } }
         })
       },
@@ -1217,7 +1315,7 @@ export const useTerminalStore = create<TerminalStoreState>()(
       setSessionTitle: (id, title) => {
         set((s) => {
           const row = s.sessions[id]
-          if (!row) return s
+          if (!row || row.title === title) return s
           return { sessions: { ...s.sessions, [id]: { ...row, title } } }
         })
       },
@@ -1227,6 +1325,7 @@ export const useTerminalStore = create<TerminalStoreState>()(
           const row = s.sessions[id]
           if (!row) return s
           const next = customTitle && customTitle.trim().length > 0 ? customTitle.trim() : null
+          if (row.customTitle === next) return s
           return { sessions: { ...s.sessions, [id]: { ...row, customTitle: next } } }
         })
       },
@@ -1234,7 +1333,7 @@ export const useTerminalStore = create<TerminalStoreState>()(
       setAgentTrusted: (id, trusted) => {
         set((s) => {
           const row = s.sessions[id]
-          if (!row) return s
+          if (!row || row.agentTrusted === trusted) return s
           return { sessions: { ...s.sessions, [id]: { ...row, agentTrusted: trusted } } }
         })
       },
@@ -1242,7 +1341,7 @@ export const useTerminalStore = create<TerminalStoreState>()(
       setAgentSpawner: (id, agentSpawner) => {
         set((s) => {
           const row = s.sessions[id]
-          if (!row) return s
+          if (!row || row.agentSpawner === agentSpawner) return s
           return { sessions: { ...s.sessions, [id]: { ...row, agentSpawner } } }
         })
       },
@@ -1298,7 +1397,7 @@ export const useTerminalStore = create<TerminalStoreState>()(
       setHistoryOpen: (id, open) => {
         set((s) => {
           const row = s.sessions[id]
-          if (!row) return s
+          if (!row || row.historyOpen === open) return s
           return { sessions: { ...s.sessions, [id]: { ...row, historyOpen: open } } }
         })
       },
@@ -1507,8 +1606,7 @@ export const useTerminalStore = create<TerminalStoreState>()(
       },
 
       reset: () => {
-        if (pendingFlush) clearTimeout(pendingFlush)
-        pendingFlush = null
+        cachedReloadLayout = null
         set({
           ...TERMINAL_LAYOUT_DEFAULTS,
           hostState: "online",
@@ -1530,16 +1628,21 @@ export const useTerminalStore = create<TerminalStoreState>()(
     }),
     {
       name: "cognia-terminal-layout",
+      storage: persistCoalescedLocalStorage<TerminalPersistedState>({
+        waitMs: TERMINAL_LAYOUT_PERSIST_DEBOUNCE_MS,
+        maxWaitMs: 500,
+        skipShallowEqual: true,
+      }),
       version: 5,
       // `panelOpen` intentionally resets to closed. While reattaching, retain
-      // the complete pending snapshot; otherwise capture the current live layout.
-      // `tabOrder` rides `pendingReloadLayout`, not this — it is keyed by
-      // session ids that die with the PTY.
+      // the complete pending snapshot; otherwise capture the current live layout
+      // (memoized on layout-relevant fields so high-frequency runtime updates
+      // like prompt/command/cwd/activity never trigger localStorage writes).
       partialize: (state) => ({
         panelHeightPct: state.panelHeightPct,
         panelWidthPct: state.panelWidthPct,
         panelPosition: state.panelPosition,
-        pendingReloadLayout: state.pendingReloadLayout ?? captureReloadLayout(state),
+        pendingReloadLayout: state.pendingReloadLayout ?? getMemoizedReloadLayout(state),
       }),
     }
   )

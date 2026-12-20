@@ -280,4 +280,17 @@ describe("recorderStatusSnapshot", () => {
     })
     expect(recorderStatusSnapshot()).toMatchObject({ recording: false, phase: "review" })
   })
+
+  it("incrementally appends steps matching full applyStepEdits and skips no-op setUi writes", () => {
+    startRecording()
+    store().setEdits({ bySeq: { 2: { intent: "custom intent" } }, manual: [] })
+    store().appendStep(step(1))
+    store().appendStep({ ...step(2), kind: "outOfScope" as unknown as RecordedStep["kind"] })
+    store().appendStep(step(3))
+    expect(store().steps.map((s) => s.seq)).toEqual([1, 3])
+
+    const beforeUi = useRecorderStore.getState()
+    store().setUi({ detailView: beforeUi.detailView, splitPercent: beforeUi.splitPercent })
+    expect(useRecorderStore.getState()).toBe(beforeUi)
+  })
 })

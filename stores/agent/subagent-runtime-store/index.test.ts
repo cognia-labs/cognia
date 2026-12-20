@@ -456,4 +456,16 @@ describe("subagent-runtime-store — runtime slice", () => {
       spy.mockRestore()
     }
   })
+
+  it("prunes oldest terminal subagents past the cap while preserving running entries", () => {
+    snapshot().upsert(makeSubAgent({ id: "live-1", status: "running" }))
+    for (let i = 0; i < 110; i += 1) {
+      snapshot().upsert(makeSubAgent({ id: `done-${i}`, status: "completed" }))
+    }
+    const ids = Object.keys(snapshot().subAgents)
+    expect(ids).toHaveLength(100)
+    expect(snapshot().subAgents["live-1"]).toBeDefined()
+    expect(snapshot().subAgents["done-0"]).toBeUndefined()
+    expect(snapshot().subAgents["done-109"]).toBeDefined()
+  })
 })

@@ -146,6 +146,53 @@ function buildSnapshotUpdate(
   }
 }
 
+function applyHistoryStep(
+  state: A2UIState,
+  surfaceId: string,
+  direction: "undo" | "redo"
+): Partial<A2UIState> | A2UIState {
+  const sourceStacks = direction === "undo" ? state.undoStacks : state.redoStacks
+  const targetStacks = direction === "undo" ? state.redoStacks : state.undoStacks
+  const sourceStack = sourceStacks[surfaceId] || []
+  if (sourceStack.length === 0) return state
+
+  const surface = state.surfaces[surfaceId]
+  if (!surface) return state
+
+  const restoreEntry = sourceStack[sourceStack.length - 1]
+  const pushedEntry: A2UIHistoryEntry = {
+    id: `${direction === "undo" ? "redo" : "undo"}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    timestamp: Date.now(),
+    description: direction,
+    components: surface.components,
+    dataModel: surface.dataModel,
+    rootId: surface.rootId,
+  }
+
+  const nextSource = { ...sourceStacks, [surfaceId]: sourceStack.slice(0, -1) }
+  const nextTarget = {
+    ...targetStacks,
+    [surfaceId]: [...(targetStacks[surfaceId] || []), pushedEntry].slice(-MAX_HISTORY_ENTRIES),
+  }
+
+  return {
+    surfaces: {
+      ...state.surfaces,
+      [surfaceId]: {
+        ...surface,
+        components: restoreEntry.components,
+        // History holds data, not declarations: the surface's current
+        // declarations recompute over the restored model.
+        dataModel: withComputed(restoreEntry.dataModel, surface.computed),
+        rootId: restoreEntry.rootId,
+        updatedAt: Date.now(),
+      },
+    },
+    undoStacks: direction === "undo" ? nextSource : nextTarget,
+    redoStacks: direction === "undo" ? nextTarget : nextSource,
+  }
+}
+
 /**
  * A2UI Store State
  */
@@ -265,7 +312,34 @@ export interface A2UIActions {
   reset: () => void
 }
 
-const a2uiPersistStorage = persistCoalescedLocalStorage<Partial<A2UIState>>()
+const a2uiPersistStorage = persistCoalescedLocalStorage<Partial<A2UIState>>({
+  skipShallowEqual: true,
+})
+
+let cachedPersistSurfacesInput: Record<string, A2UISurfaceState> | null = null
+let cachedPersistSurfacesLimit = -1
+let cachedPersistSurfacesResult: Record<string, A2UISurfaceState> = {}
+
+function memoizedReadySurfaceCache(
+  surfaces: Record<string, A2UISurfaceState>
+): Record<string, A2UISurfaceState> {
+  const limit = getA2UIPersistenceLimit(useSettingsStore.getState().settings)
+  if (surfaces === cachedPersistSurfacesInput && limit === cachedPersistSurfacesLimit) {
+    return cachedPersistSurfacesResult
+  }
+  const next = readySurfaceCache(surfaces)
+  const prevKeys = Object.keys(cachedPersistSurfacesResult)
+  const nextKeys = Object.keys(next)
+  const sameEntries =
+    prevKeys.length === nextKeys.length &&
+    nextKeys.every((key) => cachedPersistSurfacesResult[key] === next[key])
+  cachedPersistSurfacesInput = surfaces
+  cachedPersistSurfacesLimit = limit
+  if (!sameEntries) {
+    cachedPersistSurfacesResult = next
+  }
+  return cachedPersistSurfacesResult
+}
 
 /**
  * Initial state
@@ -1063,7 +1137,6 @@ export const useA2UIStore = create<A2UIState & A2UIActions>()(
             updateDataModel,
             deleteSurface,
             setSurfaceReady,
-            setComputedFields,
             emitAction,
           } = get()
 
@@ -1098,8 +1171,33 @@ export const useA2UIStore = create<A2UIState & A2UIActions>()(
           } else if (isUpdateComponentsMessage(message)) {
             updateComponents(message.surfaceId, message.components)
           } else if (isUpdateDataModelMessage(message)) {
-            updateDataModel(message.surfaceId, message.data, message.merge)
-            if (message.computed) setComputedFields(message.surfaceId, message.computed)
+            if (message.computed) {
+              set((state) => {
+                const surface = state.surfaces[message.surfaceId]
+                if (!surface) return state
+                const snapshot = buildSnapshotUpdate(state, message.surfaceId, "updateDataModel")
+                const computed = mergeA2UIComputedFields(surface.computed, message.computed!)
+                const { computed: _previous, ...rest } = surface
+                const baseDataModel =
+                  (message.merge ?? true)
+                    ? deepMerge(surface.dataModel, message.data)
+                    : deepClone(message.data)
+                return {
+                  ...snapshot,
+                  surfaces: {
+                    ...state.surfaces,
+                    [message.surfaceId]: {
+                      ...rest,
+                      ...(computed ? { computed } : {}),
+                      dataModel: withComputed(baseDataModel, computed),
+                      updatedAt: Date.now(),
+                    },
+                  },
+                }
+              })
+            } else {
+              updateDataModel(message.surfaceId, message.data, message.merge)
+            }
           } else if (isDeleteSurfaceMessage(message)) {
             deleteSurface(message.surfaceId)
           } else if (isSurfaceReadyMessage(message)) {
@@ -1162,10 +1260,12 @@ export const useA2UIStore = create<A2UIState & A2UIActions>()(
         setSurfaceStreaming: (surfaceId, streaming) => {
           set((state) => {
             if (streaming) {
+              if (state.streamingSurfaces[surfaceId]) return state
               return {
                 streamingSurfaces: { ...state.streamingSurfaces, [surfaceId]: true as const },
               }
             }
+            if (!(surfaceId in state.streamingSurfaces)) return state
             const { [surfaceId]: _, ...rest } = state.streamingSurfaces
             return { streamingSurfaces: rest }
           })
@@ -1204,8 +1304,19 @@ export const useA2UIStore = create<A2UIState & A2UIActions>()(
             const surface = state.surfaces[surfaceId]
             if (!surface) return state
 
-            const { [surfaceId]: _, ...remainingLoading } = state.loadingSurfaces
-            if (surface.ready) return { loadingSurfaces: remainingLoading }
+            const hadLoading = surfaceId in state.loadingSurfaces
+            if (surface.ready) {
+              if (!hadLoading) return state
+              const { [surfaceId]: _, ...remainingLoading } = state.loadingSurfaces
+              return { loadingSurfaces: remainingLoading }
+            }
+
+            const loadingSurfaces = hadLoading
+              ? (() => {
+                  const { [surfaceId]: _, ...rest } = state.loadingSurfaces
+                  return rest
+                })()
+              : state.loadingSurfaces
 
             return {
               surfaces: {
@@ -1216,7 +1327,7 @@ export const useA2UIStore = create<A2UIState & A2UIActions>()(
                   updatedAt: Date.now(),
                 },
               },
-              loadingSurfaces: remainingLoading,
+              loadingSurfaces,
             }
           })
         },
@@ -1224,8 +1335,10 @@ export const useA2UIStore = create<A2UIState & A2UIActions>()(
         setSurfaceLoading: (surfaceId, loading) => {
           set((state) => {
             if (loading) {
+              if (state.loadingSurfaces[surfaceId]) return state
               return { loadingSurfaces: { ...state.loadingSurfaces, [surfaceId]: true as const } }
             }
+            if (!(surfaceId in state.loadingSurfaces)) return state
             const { [surfaceId]: _, ...rest } = state.loadingSurfaces
             return { loadingSurfaces: rest }
           })
@@ -1234,9 +1347,11 @@ export const useA2UIStore = create<A2UIState & A2UIActions>()(
         setError: (surfaceId, error) => {
           set((state) => {
             if (error === null) {
+              if (!(surfaceId in state.errors)) return state
               const { [surfaceId]: _, ...remainingErrors } = state.errors
               return { errors: remainingErrors }
             }
+            if (state.errors[surfaceId] === error) return state
             return {
               errors: {
                 ...state.errors,
@@ -1252,89 +1367,11 @@ export const useA2UIStore = create<A2UIState & A2UIActions>()(
         },
 
         undo: (surfaceId) => {
-          const state = get()
-          const undoStack = state.undoStacks[surfaceId] || []
-          if (undoStack.length === 0) return
-
-          const surface = state.surfaces[surfaceId]
-          if (!surface) return
-
-          const lastEntry = undoStack[undoStack.length - 1]
-
-          // Save current state to redo stack — immutable refs (see pushSnapshot).
-          const redoEntry: A2UIHistoryEntry = {
-            id: `redo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-            timestamp: Date.now(),
-            description: "undo",
-            components: surface.components,
-            dataModel: surface.dataModel,
-            rootId: surface.rootId,
-          }
-
-          set({
-            surfaces: {
-              ...state.surfaces,
-              [surfaceId]: {
-                ...surface,
-                components: lastEntry.components,
-                // History holds data, not declarations: the surface's current
-                // declarations recompute over the restored model.
-                dataModel: withComputed(lastEntry.dataModel, surface.computed),
-                rootId: lastEntry.rootId,
-                updatedAt: Date.now(),
-              },
-            },
-            undoStacks: {
-              ...state.undoStacks,
-              [surfaceId]: undoStack.slice(0, -1),
-            },
-            redoStacks: {
-              ...state.redoStacks,
-              [surfaceId]: [...(state.redoStacks[surfaceId] || []), redoEntry],
-            },
-          })
+          set((state) => applyHistoryStep(state, surfaceId, "undo"))
         },
 
         redo: (surfaceId) => {
-          const state = get()
-          const redoStack = state.redoStacks[surfaceId] || []
-          if (redoStack.length === 0) return
-
-          const surface = state.surfaces[surfaceId]
-          if (!surface) return
-
-          const nextEntry = redoStack[redoStack.length - 1]
-
-          // Save current state to undo stack — immutable refs (see pushSnapshot).
-          const undoEntry: A2UIHistoryEntry = {
-            id: `undo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-            timestamp: Date.now(),
-            description: "redo",
-            components: surface.components,
-            dataModel: surface.dataModel,
-            rootId: surface.rootId,
-          }
-
-          set({
-            surfaces: {
-              ...state.surfaces,
-              [surfaceId]: {
-                ...surface,
-                components: nextEntry.components,
-                dataModel: withComputed(nextEntry.dataModel, surface.computed),
-                rootId: nextEntry.rootId,
-                updatedAt: Date.now(),
-              },
-            },
-            undoStacks: {
-              ...state.undoStacks,
-              [surfaceId]: [...(state.undoStacks[surfaceId] || []), undoEntry],
-            },
-            redoStacks: {
-              ...state.redoStacks,
-              [surfaceId]: redoStack.slice(0, -1),
-            },
-          })
+          set((state) => applyHistoryStep(state, surfaceId, "redo"))
         },
 
         canUndo: (surfaceId) => {
@@ -1382,34 +1419,11 @@ export const useA2UIStore = create<A2UIState & A2UIActions>()(
           state.surfaces = normalizedSurfaces
           state.activeSurfaceId = activeSurfaceId
         },
-        partialize: (state) => {
-          // LRU: persist the configured number of most recently used surfaces
-          // in full. The
-          // component tree + data model MUST be persisted — nothing regenerates
-          // them on reload (custom apps have no template, and template apps
-          // carry user edits + live data-model state). Dropping them was what
-          // left every surface stuck at `ready:false` (perpetual loading
-          // spinner) after a refresh. `partialize` output round-trips through
-          // `normalizePersistedSurfaces` on rehydrate, which restores `ready`
-          // only when a renderable tree is present.
-          const maxPersistedSurfaces = getA2UIPersistenceLimit(useSettingsStore.getState().settings)
-          const entries = Object.entries(state.surfaces)
-          const sorted = entries
-            .filter(([, s]) => s.ready && s.type !== "inline")
-            .sort(([, a], [, b]) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-            .slice(0, maxPersistedSurfaces)
-
-          const persistedSurfaces: Record<string, A2UISurfaceState> = {}
-          for (const [id, surface] of sorted) {
-            persistedSurfaces[id] = surface
-          }
-
-          return {
-            surfaces: persistedSurfaces,
-            activeSurfaceId: state.activeSurfaceId,
-            // Exclude undo/redo stacks from persistence
-          }
-        },
+        partialize: (state) => ({
+          surfaces: memoizedReadySurfaceCache(state.surfaces),
+          activeSurfaceId: state.activeSurfaceId,
+          // Exclude undo/redo stacks from persistence
+        }),
       }
     )
   )
@@ -1419,6 +1433,22 @@ useA2UIStore.subscribe(
   (state) => state.surfaces,
   (surfaces, previous) => syncDurableSurfaceChanges(surfaces, previous)
 )
+
+function isSameDurableSurface(a: A2UISurfaceState, b: A2UISurfaceState): boolean {
+  return (
+    a.id === b.id &&
+    a.type === b.type &&
+    a.title === b.title &&
+    a.rootId === b.rootId &&
+    a.catalogId === b.catalogId &&
+    a.createdAt === b.createdAt &&
+    a.updatedAt === b.updatedAt &&
+    JSON.stringify(a.widget) === JSON.stringify(b.widget) &&
+    JSON.stringify(a.components) === JSON.stringify(b.components) &&
+    JSON.stringify(a.dataModel) === JSON.stringify(b.dataModel) &&
+    JSON.stringify(a.computed) === JSON.stringify(b.computed)
+  )
+}
 
 /** Merge the durable Dexie source into the local ready-surface LRU cache. */
 export async function hydrateA2UISurfaceCache(): Promise<boolean> {
@@ -1434,9 +1464,13 @@ export async function hydrateA2UISurfaceCache(): Promise<boolean> {
   }
 
   const local = useA2UIStore.getState().surfaces
+  const durableSnapshot: Record<string, A2UISurfaceState> = {}
   const merged: Record<string, A2UISurfaceState> = {}
   for (const row of rows) {
-    if (row.type !== "inline") merged[row.id] = fromDurableSurface(row)
+    if (row.type === "inline") continue
+    const hydrated = fromDurableSurface(row)
+    durableSnapshot[row.id] = hydrated
+    merged[row.id] = hydrated
   }
   for (const [id, surface] of Object.entries(local)) {
     if (surface.type === "inline") {
@@ -1444,7 +1478,16 @@ export async function hydrateA2UISurfaceCache(): Promise<boolean> {
       continue
     }
     const durable = merged[id]
-    if (!durable || surface.updatedAt >= durable.updatedAt) merged[id] = surface
+    // Local wins strictly-newer timestamps and content-differing ties; equal
+    // timestamps with identical content keep the hydrated durable reference so
+    // cold-start hydration does not redundantly re-upsert every row to Dexie.
+    if (
+      !durable ||
+      surface.updatedAt > durable.updatedAt ||
+      (surface.updatedAt === durable.updatedAt && !isSameDurableSurface(surface, durable))
+    ) {
+      merged[id] = surface
+    }
   }
 
   const inline = Object.fromEntries(
@@ -1461,9 +1504,6 @@ export async function hydrateA2UISurfaceCache(): Promise<boolean> {
 
   durableSurfaceHydrated = true
   durableSurfaceAvailable = true
-  const durableSnapshot = Object.fromEntries(
-    rows.filter((row) => row.type !== "inline").map((row) => [row.id, fromDurableSurface(row)])
-  )
   // Cache eviction must never delete the durable source of an older surface.
   syncDurableSurfaceChanges(merged, durableSnapshot)
   return true
@@ -1488,11 +1528,14 @@ export const selectSurface = (surfaceId: string) => (state: A2UIState) => state.
 export const selectActiveSurface = (state: A2UIState & A2UIActions) =>
   state.activeSurfaceId ? state.surfaces[state.activeSurfaceId] : undefined
 
+const EMPTY_SURFACE_COMPONENTS: Record<string, A2UIComponent> = Object.freeze({})
+const EMPTY_SURFACE_DATA_MODEL: Record<string, unknown> = Object.freeze({})
+
 export const selectSurfaceComponents = (surfaceId: string) => (state: A2UIState) =>
-  state.surfaces[surfaceId]?.components ?? {}
+  state.surfaces[surfaceId]?.components ?? EMPTY_SURFACE_COMPONENTS
 
 export const selectSurfaceDataModel = (surfaceId: string) => (state: A2UIState) =>
-  state.surfaces[surfaceId]?.dataModel ?? {}
+  state.surfaces[surfaceId]?.dataModel ?? EMPTY_SURFACE_DATA_MODEL
 
 export const selectIsSurfaceLoading = (surfaceId: string) => (state: A2UIState) =>
   surfaceId in state.loadingSurfaces

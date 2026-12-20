@@ -1087,4 +1087,35 @@ describe("no-op bailouts", () => {
     store.getState().setWidth(key, 440, "comments")
     expect(store.getState().layouts).toBe(beforeLayouts)
   })
+
+  it("commits applyNamedLayout in a single state notification", () => {
+    const store = createContextWorkbenchStoreForTesting()
+    const key = "window-a::session:s1"
+    store.getState().navigatePanel(key, "comments", "wide")
+    store.getState().activateSplit(key, "review")
+    store.getState().setSplitRatio(key, 65)
+    const saved = store.getState().saveNamedLayout(key, "session", "Review Pair")!
+    expect(saved).not.toBeNull()
+
+    store.getState().closeSplit(key)
+    store.getState().navigatePanel(key, "outline", "narrow")
+
+    let notifications = 0
+    const unsub = store.subscribe(() => {
+      notifications += 1
+    })
+    const result = store
+      .getState()
+      .applyNamedLayout(key, saved.id, ["comments", "review", "outline"])
+    unsub()
+
+    expect(result).toEqual({ applied: true, missingPanelIds: [] })
+    expect(notifications).toBe(1)
+    expect(store.getState().layouts[key]).toMatchObject({
+      mode: "wide",
+      activePanelId: "comments",
+      splitPanelId: "review",
+      splitRatio: 65,
+    })
+  })
 })

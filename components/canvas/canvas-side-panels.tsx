@@ -311,7 +311,9 @@ function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnl
   const tPanels = useTranslations("canvas.panels")
   const workbenchInstanceId = useContextWorkbenchInstanceId("canvas")
   const activeId = useArtifactStore((state) => state.activeCanvasId)
-  const documents = useArtifactStore((state) => state.canvasDocuments)
+  const document = useArtifactStore((state) =>
+    state.activeCanvasId ? state.canvasDocuments[state.activeCanvasId] : undefined
+  )
   const getCanvasVersions = useArtifactStore((state) => state.getCanvasVersions)
   const pendingReview = useArtifactStore((state) =>
     activeId ? (state.pendingReviews[activeId] ?? null) : null
@@ -326,11 +328,12 @@ function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnl
   const resetCanvasLayout = useCanvasLayoutStore((state) => state.resetLayout)
   const navigatePanel = useContextWorkbenchStore((state) => state.navigatePanel)
   const smartReveal = useContextWorkbenchStore((state) => state.smartReveal)
-  const layouts = useContextWorkbenchStore((state) => state.layouts)
-  const document = activeId ? documents[activeId] : undefined
   const unresolvedCommentCount = useContextCommentBadge("canvas-document", activeId)
   const canvasAnchors = useCanvasCommentAnchors(activeId)
   const scopeKey = activeId ? `${workbenchInstanceId}::canvas:${activeId}` : null
+  const activeScopePanelId = useContextWorkbenchStore((state) =>
+    scopeKey ? (state.layouts[scopeKey]?.activePanelId ?? null) : null
+  )
   const [selectionState, setSelectionState] = useState<
     { documentId: string; start: number; end: number } | undefined
   >()
@@ -354,9 +357,9 @@ function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnl
   }, [activeId])
 
   useEffect(() => {
-    if (!scopeKey || layouts[scopeKey]?.activePanelId) return
+    if (!scopeKey || activeScopePanelId) return
     navigatePanel(scopeKey, activeRightTab, "narrow")
-  }, [activeRightTab, layouts, navigatePanel, scopeKey])
+  }, [activeRightTab, activeScopePanelId, navigatePanel, scopeKey])
 
   useEffect(() => {
     const appeared = !hadPendingReview.current && pendingReview !== null
@@ -522,9 +525,39 @@ function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnl
   )
 
   // No document to describe, so there is no resource to build a workbench
+  const revision = document
+    ? (document.currentVersionId ?? document.updatedAt.toISOString())
+    : undefined
+  const isRunnable = document?.type === "code"
+  const resource = useMemo<ContextResource | null>(() => {
+    if (!activeId || !revision) return null
+    return {
+      kind: "canvas-document",
+      documentId: activeId,
+      revision,
+      selection: textSelection
+        ? { kind: "canvas", blockIds: [], text: { kind: "text", ...textSelection } }
+        : undefined,
+      capabilities: resolveContextCapabilities({
+        kind: "canvas-document",
+        runnable: isRunnable,
+      }),
+    }
+  }, [activeId, isRunnable, revision, textSelection])
+
+  const handleCollapse = useCallback(() => {
+    if (mobile) setMobileRightOpen(false)
+    else setRightCollapsed(true)
+  }, [mobile, setMobileRightOpen, setRightCollapsed])
+
+  const handleEnsureVisible = useCallback(() => {
+    if (mobile) setMobileRightOpen(true)
+    else setRightCollapsed(false)
+  }, [mobile, setMobileRightOpen, setRightCollapsed])
+
   // around. The rail would render a row of buttons that all lead nowhere, so
   // show the hint instead — the same one the pre-workbench rail showed here.
-  if (!activeId || !document) {
+  if (!activeId || !document || !resource) {
     return (
       <div className="flex h-full min-h-0 min-w-0 flex-col" data-testid="canvas-side-panels-empty">
         <Empty className="border-0 p-4 text-xs">
@@ -534,19 +567,6 @@ function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnl
         </Empty>
       </div>
     )
-  }
-
-  const resource: ContextResource = {
-    kind: "canvas-document",
-    documentId: activeId,
-    revision: document.currentVersionId ?? document.updatedAt.toISOString(),
-    selection: textSelection
-      ? { kind: "canvas", blockIds: [], text: { kind: "text", ...textSelection } }
-      : undefined,
-    capabilities: resolveContextCapabilities({
-      kind: "canvas-document",
-      runnable: document.type === "code",
-    }),
   }
 
   return (
@@ -559,8 +579,8 @@ function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnl
         workbenchInstanceId={workbenchInstanceId}
         resource={resource}
         panels={panels}
-        onCollapse={() => (mobile ? setMobileRightOpen(false) : setRightCollapsed(true))}
-        onEnsureVisible={() => (mobile ? setMobileRightOpen(true) : setRightCollapsed(false))}
+        onCollapse={handleCollapse}
+        onEnsureVisible={handleEnsureVisible}
         railOnly={mobile ? false : railOnly}
         onResetLayout={resetCanvasLayout}
         placement={mobile ? "mobile-sheet" : "adjacent-editor"}
@@ -582,8 +602,7 @@ function CanvasContextWorkbench({ mobile, railOnly }: { mobile: boolean; railOnl
  */
 function SuggestionsHost({ documentId }: { documentId: string }) {
   const t = useTranslations("canvas.panels")
-  const documents = useArtifactStore((s) => s.canvasDocuments)
-  const doc = documents[documentId]
+  const doc = useArtifactStore((s) => s.canvasDocuments[documentId])
   const suggestions = doc?.aiSuggestions ?? []
 
   if (suggestions.length === 0) {
@@ -696,8 +715,7 @@ function CollaborationHost({
   // narrowed by the org's server decision. When disabled, the panel shows the
   // hint but no "open collaboration" entry.
   const collaborationEnabled = useCanvasCollaborationEnabled()
-  const documents = useArtifactStore((s) => s.canvasDocuments)
-  const doc = documents[documentId]
+  const doc = useArtifactStore((s) => s.canvasDocuments[documentId])
   return (
     <Empty className="h-full border-0">
       <EmptyHeader>
@@ -731,12 +749,13 @@ function CollaborationHost({
  * routes JS to an iframe and Python through the Tauri sidecar.
  */
 function ExecutionHost({ documentId }: { documentId: string }) {
-  const documents = useArtifactStore((s) => s.canvasDocuments)
-  const doc = documents[documentId]
+  const doc = useArtifactStore((s) => s.canvasDocuments[documentId])
   const language = doc?.language ?? "javascript"
   const { execute, cancel, clear, result, isExecuting, showOutput, availabilityFor } =
     useCanvasCodeExecution()
   const availability = availabilityFor(language)
+  const handleCancel = useCallback(() => cancel(), [cancel])
+  const handleClear = useCallback(() => clear(), [clear])
 
   const run = useCallback(() => {
     flushPendingCanvasEdits(documentId)
@@ -766,8 +785,8 @@ function ExecutionHost({ documentId }: { documentId: string }) {
       isExecuting={isExecuting}
       language={language}
       onExecute={run}
-      onCancel={() => cancel()}
-      onClear={() => clear()}
+      onCancel={handleCancel}
+      onClear={handleClear}
       unavailableReason={availability.reason}
       showOutput={showOutput}
       className="border-t-0"
