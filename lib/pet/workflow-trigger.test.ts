@@ -19,8 +19,8 @@ import {
 } from "./workflow-trigger"
 import { _seedTriggerSubscriptionsForTest } from "@/lib/workflow/runtime/trigger-subscriptions"
 import { __resetPortsForTesting, __setPortForTesting } from "@/lib/modules/ports"
-import type { PetEvent } from "@/types/pet"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { PetEvent } from "@cognia/plugin-contract/types/pet/index"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 function workflowWithPetTrigger(id: string, params: Record<string, unknown> = {}): WorkflowRow {
   return {

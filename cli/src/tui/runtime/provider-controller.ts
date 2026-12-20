@@ -16,7 +16,7 @@
  * cannot turn subsequent input into a queued steer.
  */
 
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 import type { ConnectDeps } from "../../api/connect"
 import type { HostTransport } from "../../api/transport"

@@ -4,7 +4,7 @@ import { clearCredentialBlocks, handleSubscriptionFailure } from "./failover"
 
 import type { FailoverDeps } from "./failover"
 import type { SubscriptionFailure } from "./failure-class"
-import type { AccountSummary, ProviderId } from "@/types/subscription"
+import type { AccountSummary, ProviderId } from "@cognia/plugin-contract/types/subscription/index"
 
 const NOW = 1_000_000
 const noJitter = () => 0

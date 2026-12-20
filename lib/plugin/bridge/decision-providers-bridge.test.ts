@@ -5,7 +5,7 @@ jest.mock("@/lib/decisions/host-registry", () => ({ getDecisionRegistry: () => r
 jest.mock("@/lib/decisions/config", () => ({ loadDecisionSettings: jest.fn() }))
 jest.mock("@/lib/decisions/run-decision", () => ({ runDecision: jest.fn() }))
 
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import {
   registerDecisionProvidersForPlugin,
   unregisterDecisionProvidersForPlugin,

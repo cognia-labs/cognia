@@ -1,4 +1,4 @@
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 
 jest.mock("@/lib/connectors/tauri/commands", () => ({ connectorsKeyringGet: jest.fn() }))

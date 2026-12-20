@@ -14,7 +14,10 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { ALL_MAPPING_ROWS, type MappingRow } from "@/lib/pet/live2d/state-keys"
-import type { Live2dMotionOverride, Live2dMotionOverrides } from "@/types/pet"
+import type {
+  Live2dMotionOverride,
+  Live2dMotionOverrides,
+} from "@cognia/plugin-contract/types/pet/index"
 
 const SENTINEL_DEFAULT = "__default"
 const SENTINEL_ENGINE = "__engine"

@@ -5,8 +5,8 @@
 // mutation method the adapter does NOT declare.
 
 import { invoke } from "@tauri-apps/api/core"
-import type { AdapterContext } from "@/types/connectors/adapter"
-import type { OutboundRequest } from "@/types/connectors/outbound"
+import type { AdapterContext } from "@cognia/plugin-contract/types/connectors/adapter"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 import { createQQOfficialAdapter } from "./index"
 import { __resetQQMsgSeqForTesting, qqPassiveMsgSeq } from "./serialize"
 import { startQQGateway } from "./gateway-client"

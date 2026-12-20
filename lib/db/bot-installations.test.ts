@@ -2,7 +2,7 @@
 
 import "fake-indexeddb/auto"
 
-import type { PluginBotCredentialSlot } from "@/types/plugin/plugin-bot"
+import type { PluginBotCredentialSlot } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import {
   getBotInstallation,

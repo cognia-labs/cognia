@@ -23,7 +23,7 @@ import type {
   RepresentativeClaim,
   SubscriptionUsageRow,
   UsageStatus,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 import type { UsageWindowsSource } from "@cognia/plugin-contract/lib/subscription/anthropic/overview-windows"
 export type { UsageWindowsSource } from "@cognia/plugin-contract/lib/subscription/anthropic/overview-windows"
 

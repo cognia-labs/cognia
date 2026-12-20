@@ -10,8 +10,11 @@ import {
 } from "@/lib/execution/personal-sink"
 import { samePersonForHost } from "@/lib/execution/personal-visibility"
 import type { OutboundTarget } from "@/lib/policy/action-review/outbound-targets"
-import type { OutboundRequest, PlatformAdapter } from "@/types/connectors"
-import { parseConversationKey } from "@/types/connectors/event"
+import type {
+  OutboundRequest,
+  PlatformAdapter,
+} from "@cognia/plugin-contract/types/connectors/index"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import { resolveScheduledNoticeI18n } from "./scheduled-notice-i18n"
 import { connectorVendor } from "./vendor-contribution"
 

@@ -16,8 +16,8 @@
 
 import type { ChatSession } from "@cognia/agent-config-types"
 
-import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
-import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
+import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
+import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
 import {
   mintSquadRunId,
   startSquadRun,

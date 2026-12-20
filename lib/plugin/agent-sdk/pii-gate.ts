@@ -13,7 +13,7 @@ import { redactValueDeep } from "@/lib/plugin/api/plugin-pii-gate"
 import type {
   PluginToolPermissionFn,
   PluginToolPermissionResult,
-} from "@/types/plugin/plugin-agent-sdk"
+} from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 
 export interface PiiRedactionGateOptions {
   /**

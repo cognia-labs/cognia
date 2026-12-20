@@ -14,7 +14,7 @@ import {
   resolveContextComment,
   updateContextComment,
 } from "./context-comments"
-import { isContextCommentAnchorStale } from "@/types/context-comment"
+import { isContextCommentAnchorStale } from "@cognia/plugin-contract/types/context-comment"
 
 const dbFixture = createDbTestFixture()
 

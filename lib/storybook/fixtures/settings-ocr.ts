@@ -8,7 +8,7 @@ import {
   type OcrPage,
   type OcrResult,
   type UserOcrSettings,
-} from "@/types/ocr"
+} from "@cognia/plugin-contract/types/ocr/index"
 import type { OcrSidebarProvider } from "@/components/settings/ocr/ocr-sidebar"
 import type { OcrCompareProviderOption } from "@/components/settings/ocr/ocr-compare-view"
 

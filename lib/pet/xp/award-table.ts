@@ -3,7 +3,7 @@
 // reference for "how much is each activity worth"). Finishing a goal is the
 // richest reward; passive radar states grant nothing.
 
-import type { PetEventKind } from "@/types/pet"
+import type { PetEventKind } from "@cognia/plugin-contract/types/pet/index"
 
 export const XP_AWARD: Partial<Record<PetEventKind, number>> = {
   // radar / passive

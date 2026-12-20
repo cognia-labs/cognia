@@ -31,7 +31,7 @@ import { revealSessionPanel } from "@/lib/artifacts/reveal"
 import {
   SUMMARY_CARD_ROW_VISIBILITIES,
   type SummaryCardRowVisibility,
-} from "@/types/shell/session-summary-card"
+} from "@cognia/plugin-contract/types/shell/session-summary-card"
 import type { SummaryCardMode } from "./summary-card-placement"
 
 export interface SessionSummaryCardMenuProps {

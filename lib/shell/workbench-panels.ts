@@ -20,11 +20,11 @@
 
 import { resolveOrderedLayout, type ResolvedOrderedCatalog } from "@/lib/shell/layout-partition"
 import { contextPanelRegistry } from "@/lib/context-workbench/panel-registry"
-import type { ContextActivity } from "@/types/context-workbench"
+import type { ContextActivity } from "@cognia/plugin-contract/types/context-workbench"
 import {
   DEFAULT_WORKBENCH_PANEL_LAYOUT,
   type WorkbenchPanelLayout,
-} from "@/types/shell/workbench-panels"
+} from "@cognia/plugin-contract/types/shell/workbench-panels"
 
 /** A customizable panel: its id, the activity it groups under, and its label. */
 export interface WorkbenchPanelCatalogItem {

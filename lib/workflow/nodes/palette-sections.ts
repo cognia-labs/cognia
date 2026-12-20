@@ -13,7 +13,7 @@
  * too big get sections. The others render flat, exactly as before.
  */
 
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 
 /** Ordered section ids. The palette renders them in this order. */
 export const PALETTE_SECTIONS = [

@@ -25,7 +25,7 @@ import {
   __resetChatMiddlewareRegistryForTesting,
   listAllChatMiddlewares,
 } from "@cognia/plugin-contract/lib/claude/chat-middleware/registry"
-import type { ChatMiddleware } from "@/types/plugin/plugin-chat-middleware"
+import type { ChatMiddleware } from "@cognia/plugin-contract/types/plugin/plugin-chat-middleware"
 import { clearAllLinkMatchers, getLinkMatcher } from "./link-matchers"
 
 const noop: ChatMiddleware = async (_req, next) => next()

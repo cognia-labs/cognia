@@ -44,9 +44,9 @@ import type {
   AgentSystemType,
   TeamDelegationRecord,
   TeamDelegationStatus,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import type { ChildRunOutcome } from "@/types/execution/child-run"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { getPluginLifecycleHooks } from "@/lib/plugin/messaging/hooks-system"
 import { isInQuietRange } from "@/lib/notifications/policy/quiet-hours"

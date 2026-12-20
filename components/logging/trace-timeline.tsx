@@ -95,7 +95,7 @@ import {
   type TraceTimeline as TraceTimelineModel,
 } from "@/lib/observability/trace-timeline"
 import { cn } from "@/lib/utils"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 
 export const TIMELINE_SCALES: readonly TimelineScale[] = ["duration", "sequence"]
 export const TIMELINE_GROUPINGS: readonly TimelineGrouping[] = [

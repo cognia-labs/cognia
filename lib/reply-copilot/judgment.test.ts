@@ -1,4 +1,4 @@
-import type { DecisionAnswers } from "@/types/decisions"
+import type { DecisionAnswers } from "@cognia/plugin-contract/types/decisions/index"
 import { dangerTone, isEmptyJudgment, rankCandidates, toJudgment } from "./judgment"
 
 const answers: DecisionAnswers = {

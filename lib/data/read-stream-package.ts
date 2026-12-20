@@ -55,7 +55,7 @@ import { invalidateBuiltInSeedState } from "@/lib/db/seed"
 import { invalidateResidentCorpus } from "@/lib/chat/search/engine"
 import { projectMcpToAllAgents } from "./sync-projection"
 import type { SessionAsset } from "@/lib/db/session-assets"
-import type { TwinChunk, TwinSource } from "@/types/twin"
+import type { TwinChunk, TwinSource } from "@cognia/plugin-contract/types/twin/index"
 import {
   emptySummary,
   type BackupManifestV3,

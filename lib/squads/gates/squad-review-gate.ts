@@ -55,7 +55,7 @@ import {
   type RunControlCommand,
   type SquadReviewDecision,
   type SquadReviewKind,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 
 /** The channel each review kind is audited under. */
 const SQUAD_REVIEW_CHANNELS: Record<SquadReviewKind, ActionReviewChannel> = {

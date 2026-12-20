@@ -52,7 +52,7 @@ import type {
   DescriptorExtract,
   ProviderLimits,
   WindowSpec,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 
 type AuthStyle = "bearer" | "raw"
 

@@ -40,7 +40,7 @@ import {
 } from "@/lib/placement/machine-bound"
 import type { Platform } from "@/lib/platform/detect"
 import type { Transport } from "@/lib/tauri/transport-types"
-import type { ItemOwner, OwnedItemKind } from "@/types/placement/item-owner"
+import type { ItemOwner, OwnedItemKind } from "@cognia/plugin-contract/types/placement/item-owner"
 import type { ScheduledTask, ScheduledTaskStatus } from "@/types/scheduler"
 
 import type { HostFacts } from "./host-facts"

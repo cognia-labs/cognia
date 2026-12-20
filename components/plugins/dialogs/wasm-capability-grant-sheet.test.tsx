@@ -18,7 +18,7 @@ jest.mock("next-intl", () => ({
 
 import { render, screen, fireEvent } from "@testing-library/react"
 import { WasmCapabilityGrantSheet } from "./wasm-capability-grant-sheet"
-import type { PluginManifest, PluginPermission } from "@/types/plugin"
+import type { PluginManifest, PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 
 const baseManifest: PluginManifest = {
   id: "demo.wasm",

@@ -5,7 +5,7 @@ import {
 } from "@cognia/rag"
 
 import type { ProfileDekHandle } from "@/lib/rag/profile-dek-store"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 
 export const MEMORY_CONTENT_PROTOCOL_VERSION = 1 as const
 export const MEMORY_SYNC_PROFILE_ID = "memory-shared"

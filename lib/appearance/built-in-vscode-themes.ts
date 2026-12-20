@@ -14,7 +14,7 @@ import nightOwlJson from "./vscode-theme/__fixtures__/night-owl.json"
 import githubLightJson from "./vscode-theme/__fixtures__/github-light-default.json"
 import { vscodeThemeToCustomTheme, type VscodeThemeJson } from "./vscode-theme/parse-json"
 import { deriveOppositeVariant } from "./derive-variant"
-import type { CustomTheme, ThemeColors } from "@/types/plugin/plugin"
+import type { CustomTheme, ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 
 /**
  * A pre-built CustomTheme produced from an inlined VSCode JSON. The parser

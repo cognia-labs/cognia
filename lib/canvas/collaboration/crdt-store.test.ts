@@ -5,7 +5,7 @@
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { CanvasCRDTStore, canvasSeedOperationId, crdtStore, encodeSeedUpdate } from "./crdt-store"
-import type { Participant, ContentUpdate } from "@/types/canvas/collaboration"
+import type { Participant, ContentUpdate } from "@cognia/plugin-contract/types/canvas/collaboration"
 import * as canvasSessionsDb from "@/lib/db/canvas-sessions"
 import { getDb } from "@/lib/db/schema"
 

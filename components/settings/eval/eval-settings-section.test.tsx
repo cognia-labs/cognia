@@ -32,7 +32,7 @@ jest.mock("@/lib/eval/settings", () => ({
   evalSettingsView: { update: (patch: unknown) => mockSave(patch) },
 }))
 
-import { DEFAULT_EVAL_SETTINGS, MAX_STORED_OUTPUT_CHARS } from "@/types/eval/settings"
+import { DEFAULT_EVAL_SETTINGS, MAX_STORED_OUTPUT_CHARS } from "@cognia/eval-core/domain/settings"
 import { EvalSettingsSection } from "./eval-settings-section"
 
 beforeEach(() => {

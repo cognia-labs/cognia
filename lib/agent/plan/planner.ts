@@ -17,8 +17,12 @@
 
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import { extractJson } from "@/lib/twin/distill/llm"
-import type { AgentPlan, CreatePlanInput, PlanRefinementRequest } from "@/types/agent/plan"
-import { PLAN_REFINEMENT_PROMPTS } from "@/types/agent/plan"
+import type {
+  AgentPlan,
+  CreatePlanInput,
+  PlanRefinementRequest,
+} from "@cognia/plugin-contract/types/agent/plan"
+import { PLAN_REFINEMENT_PROMPTS } from "@cognia/plugin-contract/types/agent/plan"
 import { resolvePrompt, resolvePromptAsync } from "@/lib/prompts/resolve"
 import { definePrompt } from "@/lib/prompts/types"
 import { planPromptContext } from "./prompts"

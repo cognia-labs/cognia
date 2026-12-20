@@ -152,7 +152,7 @@ describe("useA2UI", () => {
 
       act(() => {
         result.current.processMessage(
-          message as unknown as import("@/types/artifact/a2ui").A2UIServerMessage
+          message as unknown as import("@cognia/plugin-contract/types/artifact/a2ui").A2UIServerMessage
         )
       })
 
@@ -168,7 +168,7 @@ describe("useA2UI", () => {
 
       act(() => {
         result.current.processMessages(
-          messages as unknown as import("@/types/artifact/a2ui").A2UIServerMessage[]
+          messages as unknown as import("@cognia/plugin-contract/types/artifact/a2ui").A2UIServerMessage[]
         )
       })
 
@@ -244,7 +244,7 @@ describe("useA2UI", () => {
       act(() => {
         result.current.createQuickSurface(
           "quick-surface",
-          components as unknown as import("@/types/artifact/a2ui").A2UIComponent[],
+          components as unknown as import("@cognia/plugin-contract/types/artifact/a2ui").A2UIComponent[],
           dataModel,
           {
             type: "inline",

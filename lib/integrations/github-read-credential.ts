@@ -30,7 +30,7 @@ import {
 import { listAllIntegrationAccounts } from "@/lib/db/integrations"
 import { GITHUB_DOT_COM, type GithubHost } from "@/lib/github/host"
 import { getProvider } from "@/lib/plugin/auth/auth-provider-registry"
-import type { IntegrationAccount } from "@/types/plugin/plugin-integration"
+import type { IntegrationAccount } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 
 const GITHUB_PROVIDER_IDS = new Set(["github-app", "github-pat"])
 

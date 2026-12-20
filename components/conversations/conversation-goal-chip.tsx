@@ -19,7 +19,7 @@ import { goalStatusStyle } from "@/components/goal/goal-status-style"
 import { goalConsoleHref } from "@/lib/goal/console-prefs"
 import { isAwaitingAcceptance, isOpenGoal } from "@/lib/goal/overview-filter"
 import { cn } from "@/lib/utils"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 export interface ConversationGoalChipProps {
   goal: Pick<

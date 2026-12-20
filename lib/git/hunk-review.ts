@@ -11,7 +11,7 @@
  * guess. Pure — no React, no I/O.
  */
 
-import type { GitFileStatus, GitHunk, HunkAiFinding } from "@/types/git"
+import type { GitFileStatus, GitHunk, HunkAiFinding } from "@cognia/plugin-contract/types/git/index"
 
 export type HunkDecision = "accepted" | "rejected" | "undecided"
 

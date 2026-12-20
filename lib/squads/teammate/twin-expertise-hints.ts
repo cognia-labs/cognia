@@ -8,7 +8,7 @@
  * data flows; this only surfaces bindings the runtime already uses.
  */
 
-import type { AgentTeammate, AgentTeamTask } from "@/types/agent/agent-team"
+import type { AgentTeammate, AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { TeamTwinSummary } from "../team-run-context"
 
 export interface AssigneeHint {

@@ -17,8 +17,8 @@ import type {
   ConversationAddress,
   ConversationDeliveryTarget,
   ConversationReference,
-} from "@/types/connectors/event"
-import type { ExecutionRunBinding } from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/connectors/event"
+import type { ExecutionRunBinding } from "@cognia/plugin-contract/types/execution/run"
 import { getDb } from "@/lib/db/schema"
 import { putExecutionRunBinding } from "@/lib/db/execution-runs"
 import { appendAudit } from "@/lib/connectors/audit"

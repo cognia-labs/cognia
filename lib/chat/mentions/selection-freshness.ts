@@ -14,7 +14,10 @@
  * user would have approved one body and sent another.
  */
 
-import type { ContextSelectionRef, EntitySelectionRef } from "@/types/artifact/artifact"
+import type {
+  ContextSelectionRef,
+  EntitySelectionRef,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 import { checkEntitySelection } from "./entity-sources"
 
 interface Checked {

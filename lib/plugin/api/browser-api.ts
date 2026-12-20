@@ -21,7 +21,7 @@ import {
   pluginExecutionContext,
   pluginEgressContextResolver,
 } from "@/lib/plugin/core/invocation-identity"
-import type { PluginSource } from "@/types/plugin"
+import type { PluginSource } from "@cognia/plugin-contract/types/plugin/index"
 import type {
   PluginBrowserAPI,
   PluginBrowserEngine,

@@ -1,5 +1,8 @@
 import type { PluginRow } from "@/lib/db/plugin-types"
-import type { CogsetRow, PluginInstallOriginRecord } from "@/types/plugin/plugin-cogset"
+import type {
+  CogsetRow,
+  PluginInstallOriginRecord,
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import {
   exportCogsetPreview,

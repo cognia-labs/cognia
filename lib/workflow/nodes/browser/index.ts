@@ -24,7 +24,7 @@
 
 import type { BrowserEngine } from "@/lib/browser/agent-engine"
 import type { BrowserActionResult } from "@/lib/browser/protocol"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { registerNodeExecutor } from "../registry"
 import { nonRetryable } from "../shared/executor-support"
 import { assertBrowserUrlAllowed, resolveRunBrowserEngine } from "./engine"

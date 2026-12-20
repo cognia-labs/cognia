@@ -9,9 +9,9 @@
 
 import { nanoid } from "nanoid"
 import { getDb, type CogniaDB } from "./schema"
-import type { NotificationAggregateMember } from "@/types/notifications/delivery"
+import type { NotificationAggregateMember } from "@cognia/plugin-contract/types/notifications/delivery"
 import type { NotificationLevel } from "@/types/notifications"
-import type { NotificationCategory } from "@/types/notifications/decision"
+import type { NotificationCategory } from "@cognia/plugin-contract/types/notifications/decision"
 
 export type { NotificationAggregateMember }
 

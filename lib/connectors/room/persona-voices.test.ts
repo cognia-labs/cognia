@@ -1,5 +1,5 @@
 import type { AdapterInstanceRow, OutboundJobRow } from "@/lib/db/connector-types"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import {
   RESPOND_VIA_ECHO_WAIT_MS,
   findRespondViaEcho,

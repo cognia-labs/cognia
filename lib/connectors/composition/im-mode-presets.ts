@@ -31,7 +31,7 @@
 
 import type { AutonomyLevel, EngagementMode } from "@cognia/agent-config-types/agent-composition"
 
-import type { ConnectorMode } from "@/types/connectors/policy"
+import type { ConnectorMode } from "@cognia/plugin-contract/types/connectors/policy"
 
 import { connectorModeFromComposition, type ImTargetKind } from "./mode-projection"
 

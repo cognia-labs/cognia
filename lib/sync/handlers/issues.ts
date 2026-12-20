@@ -26,7 +26,13 @@
 import { getDb } from "@/lib/db/schema"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { Project } from "@/types"
-import type { Issue, IssueCycle, IssueEvent, IssueProject, IssueRun } from "@/types/issues"
+import type {
+  Issue,
+  IssueCycle,
+  IssueEvent,
+  IssueProject,
+  IssueRun,
+} from "@cognia/plugin-contract/types/issues/index"
 import type { LabelRow } from "@/types/labels"
 
 import type { SyncCursor, SyncOutcome } from "../types"

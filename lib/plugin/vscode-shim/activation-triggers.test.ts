@@ -27,7 +27,7 @@ import {
 } from "@/lib/plugin/commands/registry"
 import { __resetLanguagesForTesting, listLanguages } from "@/lib/plugin/bridge/languages-bridge"
 import { usePluginStore } from "@/stores/plugin-runtime"
-import type { PluginManifest, PluginStatus } from "@/types/plugin/plugin"
+import type { PluginManifest, PluginStatus } from "@cognia/plugin-contract/types/plugin/plugin"
 
 import {
   __settleVscodeActivationTriggers,

@@ -4,7 +4,10 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 
 import { DEFAULT_EXECUTION_LOCATION, loadDeclaredWorkspace } from "@/lib/workspace/repo-declared"
 import { primaryRootOf } from "@/lib/workspace/roots"
-import type { SessionExecutionLocation, SessionWorkspaceBaseSpec } from "@/types/execution-context"
+import type {
+  SessionExecutionLocation,
+  SessionWorkspaceBaseSpec,
+} from "@cognia/plugin-contract/types/execution-context"
 import { useProjectStore } from "@/stores/project/project-store"
 import type { NewChatExecutionSelection } from "@/components/chat/new-chat-execution-picker"
 

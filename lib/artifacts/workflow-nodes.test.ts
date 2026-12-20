@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"

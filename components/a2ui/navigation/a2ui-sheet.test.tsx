@@ -1,7 +1,7 @@
 import React from "react"
 import { render, screen, fireEvent } from "@testing-library/react"
 import { A2UISheet, type A2UISheetComponent } from "./a2ui-sheet"
-import type { A2UIComponentProps } from "@/types/a2ui/schema"
+import type { A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
 
 jest.mock("../a2ui-context", () => ({
   useA2UIData: () => ({

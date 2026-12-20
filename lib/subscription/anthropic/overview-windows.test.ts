@@ -9,7 +9,10 @@ import {
   USAGE_WINDOWS_STALE_MS,
 } from "./overview-windows"
 
-import type { ProviderLimitsRow, SubscriptionUsageRow } from "@/types/subscription"
+import type {
+  ProviderLimitsRow,
+  SubscriptionUsageRow,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 const NOW = 1_700_000_000_000
 

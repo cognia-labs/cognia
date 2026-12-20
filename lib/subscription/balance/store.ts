@@ -4,7 +4,10 @@
 
 import { getDb } from "@/lib/db/schema"
 
-import type { BalanceSnapshot, SubscriptionBalanceRow } from "@/types/subscription"
+import type {
+  BalanceSnapshot,
+  SubscriptionBalanceRow,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 const CAP = 500
 

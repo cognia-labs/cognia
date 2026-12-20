@@ -3,7 +3,7 @@
  */
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import type { AccountSummary } from "@/types/subscription"
+import type { AccountSummary } from "@cognia/plugin-contract/types/subscription/index"
 
 const persistProviderAccountMock = jest.fn()
 const replaceAccountCredentialMock = jest.fn()

@@ -45,7 +45,7 @@ import { publishStack, type PublishStackResult } from "@/lib/stack/publish"
 import { restackNoteBody, type RestackAnnouncement } from "@/lib/stack/restack"
 import { recordHumanGithubWrite } from "@/lib/policy/action-review/human-github-write"
 import { repositoryOnHost } from "@/lib/policy/action-review/outbound-targets"
-import type { GitStackPushOutcome } from "@/types/git"
+import type { GitStackPushOutcome } from "@cognia/plugin-contract/types/git/index"
 
 /** A forge that is anything other than usable. */
 export type StackForgeUnavailable = Exclude<StackForge, { status: "ready" }>

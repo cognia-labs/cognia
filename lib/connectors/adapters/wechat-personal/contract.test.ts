@@ -6,8 +6,8 @@
 // reply-only, no outbound media in v1, no streaming).
 
 import { createWechatPersonalAdapter } from "./index"
-import type { AdapterContext } from "@/types/connectors/adapter"
-import type { OutboundRequest } from "@/types/connectors/outbound"
+import type { AdapterContext } from "@cognia/plugin-contract/types/connectors/adapter"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 import type { WechatPersonalConversationRef } from "./parse"
 
 jest.mock("@/lib/connectors/at-gate", () => ({

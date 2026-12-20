@@ -18,7 +18,7 @@
  */
 
 import type { AgentTaskStatus } from "@/types/agent/agent-task"
-import type { IssueRun } from "@/types/issues"
+import type { IssueRun } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueRunAdapter, IssueRunPollResult } from "@/lib/issues/run/types"
 
 /** How a fake engine item ends when the spec finishes it. */

@@ -1,6 +1,10 @@
 import { makeProviderInput } from "../testing"
 import { createSitesProvider, loadSiteSearchRows, type SitesProviderDeps } from "./sites"
-import type { SiteDeploymentRow, SiteProjectRow, SiteResourceRow } from "@/types/sites"
+import type {
+  SiteDeploymentRow,
+  SiteProjectRow,
+  SiteResourceRow,
+} from "@cognia/plugin-contract/types/sites"
 
 function site(overrides: Partial<SiteProjectRow> = {}): SiteProjectRow {
   return {

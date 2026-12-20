@@ -9,7 +9,10 @@ import {
   registerBot,
   unregisterBotsByPlugin,
 } from "@/lib/plugin/registries/bot-registry"
-import type { PluginBotDef, PluginBotTriggerDef } from "@/types/plugin/plugin-bot"
+import type {
+  PluginBotDef,
+  PluginBotTriggerDef,
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import { listDesktopEventTypes, watchDesktopEventTypes } from "./desktop-event-types"
 

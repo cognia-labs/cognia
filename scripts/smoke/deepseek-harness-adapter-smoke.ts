@@ -18,7 +18,10 @@ import { verifyPiExtension } from "@/cli/src/agent/tool-host/pi-extension"
 import { createDshRuntimeTransport, resolveDshLaunchFromConfig } from "@cognia/agent-dsh/transport"
 import { buildDshLaunchSpec } from "@cognia/agent-dsh/install"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
-import type { ExternalAgentConfig, ExternalAgentEvent } from "@/types/agent/external-agent"
+import type {
+  ExternalAgentConfig,
+  ExternalAgentEvent,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import { startToolHostBroker } from "@/cli/src/agent/tool-host/broker"
 import { buildToolHostMcpServers } from "@/cli/src/agent/tool-host/spawn"
 import { createHostToolExecutor } from "@/cli/src/agent/tool-host/host-tools"

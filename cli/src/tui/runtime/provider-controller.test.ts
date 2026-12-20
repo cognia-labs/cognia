@@ -3,7 +3,7 @@
  */
 import type { ProviderOperationProfile } from "@cognia/provider-types"
 
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 import { DEFAULT_RESOLVED_CONFIG, type ResolvedConfig } from "../../config/schema"
 import type { CommandOutcome, HostTransport } from "../../api/transport"

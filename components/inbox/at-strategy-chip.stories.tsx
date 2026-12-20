@@ -3,7 +3,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { AtStrategyChip } from "./at-strategy-chip"
 import { seedDb } from "@/lib/storybook/seed-db"
 import { makeAdapterInstance } from "@/lib/storybook/fixtures/inbox"
-import type { InboundActivationPolicy } from "@/types/connectors/policy"
+import type { InboundActivationPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 const ADAPTER_ID = "story-adapter"
 const CONVERSATION_KEY = `telegram:${ADAPTER_ID}:c1`

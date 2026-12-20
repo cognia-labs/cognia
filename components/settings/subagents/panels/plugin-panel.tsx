@@ -13,7 +13,7 @@ import { InfoIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Label } from "@/components/ui/label"
 import { SettingsAlert, SettingsEmptyState } from "@/components/settings/common/settings-section"
-import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
+import type { PluginSubagentDef } from "@cognia/plugin-contract/types/plugin/plugin-subagent"
 
 export interface PluginPanelProps {
   runtimeId: string

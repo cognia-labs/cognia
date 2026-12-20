@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { A2UIList } from "./a2ui-list"
-import type { A2UIListComponent } from "@/types/a2ui/schema"
+import type { A2UIListComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
 import { withA2UISurface } from "@/lib/storybook/fixtures/a2ui-surface"
 

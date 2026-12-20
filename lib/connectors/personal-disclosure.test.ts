@@ -13,11 +13,14 @@ import { checkPersonalSink } from "@/lib/execution/personal-sink"
 import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
 import { withholdForReaders } from "@cognia/plugin-contract/types/execution/personal-visibility"
 import { preservePersonalMarkMetadata } from "@cognia/plugin-contract/types/execution/acting-identity"
-import type { OutboundRequest, PlatformAdapter } from "@/types/connectors"
+import type {
+  OutboundRequest,
+  PlatformAdapter,
+} from "@cognia/plugin-contract/types/connectors/index"
 import type {
   ConnectorCallbackBindingRow,
   ConnectorCallbackEvent,
-} from "@/types/connectors/interaction"
+} from "@cognia/plugin-contract/types/connectors/interaction"
 import { ConnectorDeliveryGateway } from "./delivery-gateway"
 import { handlePersonalDisclosureCallback } from "./personal-disclosure"
 import { offerPersonalToolDisclosure } from "./personal-disclosure"

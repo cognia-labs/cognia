@@ -3,7 +3,7 @@ import path from "node:path"
 
 import { navCatalog, navCatalogEntry } from "@/lib/shell/nav-catalog"
 import { WINDOW_ROUTE_PREFIXES } from "@/lib/platform/window-routes"
-import { SIDEBAR_NAV_META } from "@/types/shell/sidebar"
+import { SIDEBAR_NAV_META } from "@cognia/plugin-contract/types/shell/sidebar"
 import type { RuntimeSnapshot } from "./operation-availability"
 import { resolveRuntimeRecovery } from "./recovery-resolver"
 import {

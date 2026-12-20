@@ -5,7 +5,7 @@ import { RotateCcwIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
 import { usePluginStore } from "@/stores/plugin-runtime"
-import type { PluginSurfaceFormFactor } from "@/types/plugin/plugin-surface"
+import type { PluginSurfaceFormFactor } from "@cognia/plugin-contract/types/plugin/plugin-surface"
 
 const DISPLAY_CONTENTS: CSSProperties = { display: "contents" }
 /**

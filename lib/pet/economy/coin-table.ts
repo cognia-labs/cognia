@@ -3,7 +3,7 @@
 // faucet), work milestones sit at roughly half their XP, and lifecycle/radar
 // kinds mint nothing. Streak multipliers apply on top in `applyPetEvent`.
 
-import type { PetEventKind } from "@/types/pet"
+import type { PetEventKind } from "@cognia/plugin-contract/types/pet/index"
 
 export const COIN_AWARD: Partial<Record<PetEventKind, number>> = {
   // Direct care interactions (the faucet).

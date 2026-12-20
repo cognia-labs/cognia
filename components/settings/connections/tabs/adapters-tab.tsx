@@ -11,7 +11,10 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/co
 import { SettingsEmptyState } from "@/components/settings/common/settings-section"
 import { getDb } from "@/lib/db/schema"
 import type { AdapterInstanceRow, OutboundJobRow } from "@/lib/db/connector-types"
-import { isPlatformKind, type PlatformKind } from "@/types/connectors/platform-kind"
+import {
+  isPlatformKind,
+  type PlatformKind,
+} from "@cognia/plugin-contract/types/connectors/platform-kind"
 import { listPluginConnectors } from "@/lib/connectors/plugin-connector-registry"
 import {
   AdapterConfigDialog,

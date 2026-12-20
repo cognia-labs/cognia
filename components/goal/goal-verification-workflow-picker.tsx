@@ -16,7 +16,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { useGoalVerifierOptions } from "@/hooks/goal/use-goal-verifier-options"
-import type { WorkflowDependencyBinding } from "@/types/workflow/deployment"
+import type { WorkflowDependencyBinding } from "@cognia/plugin-contract/types/workflow/deployment"
 
 const NONE = "__none__"
 

@@ -22,7 +22,7 @@
 import { getDb } from "@/lib/db/schema"
 import { runWorkflow, type RunWorkflowResult } from "./orchestrator"
 import type { SecretResolver } from "./secret-resolver"
-import type { TriggerEvent, VisualWorkflow } from "@/types/workflow/visual"
+import type { TriggerEvent, VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 /** Per-step outputs from a specific run's `step_completed` events, keyed by step id. */
 export async function getRunStepOutputs(runId: string): Promise<Record<string, unknown>> {

@@ -6,7 +6,7 @@ import {
   type DevinPlanStatus,
 } from "./devin"
 
-import type { LimitsSourceContext } from "@/types/subscription"
+import type { LimitsSourceContext } from "@cognia/plugin-contract/types/subscription/index"
 
 const NOW = 1_800_000_000_000
 

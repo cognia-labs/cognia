@@ -26,7 +26,10 @@ import {
   reportSecretStoreFailure,
   toSecretStoreUnavailableError,
 } from "@/lib/credentials/secret-store-readiness"
-import type { PluginSecretsAPI, PluginSecretsBackend } from "@/types/plugin/plugin"
+import type {
+  PluginSecretsAPI,
+  PluginSecretsBackend,
+} from "@cognia/plugin-contract/types/plugin/plugin"
 
 const namespaceFor = (pluginId: string) => `plugin:${pluginId}`
 const indexStorageKey = (pluginId: string) =>

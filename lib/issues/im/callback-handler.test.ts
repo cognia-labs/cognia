@@ -10,7 +10,7 @@ jest.mock("@/lib/connectors/session-bindings", () => ({
 }))
 
 import { LOCAL_PERSON_RUN, startToolExecutionRun } from "@/lib/execution/acting-authority"
-import type { ConnectorCallbackBindingRow } from "@/types/connectors/interaction"
+import type { ConnectorCallbackBindingRow } from "@cognia/plugin-contract/types/connectors/interaction"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { patchConversationOverride, readForResolution } from "@/lib/db/conversation-overrides"
 import { createIssueProject } from "@/lib/db/issue-projects"

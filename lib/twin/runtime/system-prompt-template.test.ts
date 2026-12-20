@@ -13,7 +13,12 @@ import {
 } from "@/lib/prompts/snapshot"
 import { __resetPromptVerdictsForTests } from "@/lib/prompts/resolve"
 import { validatePromptBody } from "@/lib/prompts/template"
-import type { Playbook, ProfileEntity, RetrievedTwinChunk, StyleSample } from "@/types/twin"
+import type {
+  Playbook,
+  ProfileEntity,
+  RetrievedTwinChunk,
+  StyleSample,
+} from "@cognia/plugin-contract/types/twin/index"
 
 function makeChunk(id: string, content = "the chunk body"): RetrievedTwinChunk["chunk"] {
   return {

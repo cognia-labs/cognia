@@ -120,10 +120,10 @@ const playwright = defineMcpServerPreset({
 })
 ```
 
-The plugin preset type (`types/plugin/plugin-mcp-preset.ts:15`) mirrors the built-in `McpPreset` and
+The plugin preset type (`packages/plugin-contract/src/types/plugin/plugin-mcp-preset.ts:15`) mirrors the built-in `McpPreset` and
 adds a `runtime` discriminator so a preset can target a specific agent runtime:
 
-```typescript title="types/plugin/plugin-mcp-preset.ts:15"
+```typescript title="packages/plugin-contract/src/types/plugin/plugin-mcp-preset.ts:15"
 export interface PluginMcpServerPresetDef {
   id: string
   name: string

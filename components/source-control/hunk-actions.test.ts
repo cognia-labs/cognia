@@ -1,5 +1,5 @@
 import { CheckIcon, MessageSquarePlusIcon, MinusIcon, Undo2Icon } from "lucide-react"
-import type { GitHunk } from "@/types/git"
+import type { GitHunk } from "@cognia/plugin-contract/types/git/index"
 import { HUNK_ACTION_ICON, hunkLineRange, sendHunkToChatAction } from "./hunk-actions"
 
 function hunk(partial: Partial<GitHunk>): GitHunk {

@@ -3,7 +3,7 @@
  */
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { ComponentStyles } from "@/types/appearance"
+import type { ComponentStyles } from "@cognia/plugin-contract/types/appearance/index"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (k: string) => k,

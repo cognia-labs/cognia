@@ -59,7 +59,7 @@ import {
   type IssueSortMode,
   type IssueViewLayout,
 } from "@/lib/issues/views"
-import { ISSUE_PRIORITIES } from "@/types/issues"
+import { ISSUE_PRIORITIES } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import type { LabelRow } from "@/types/labels"
 import { ActiveFilterChips } from "./active-filter-chips"

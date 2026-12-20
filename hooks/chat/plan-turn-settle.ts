@@ -34,7 +34,7 @@
  */
 
 import type { UIMessage } from "ai"
-import type { PlanStepHaltCause } from "@/types/agent/plan"
+import type { PlanStepHaltCause } from "@cognia/plugin-contract/types/agent/plan"
 import type { PlanStepTurn } from "@/lib/agent/plan/turn-driver"
 import { useChatStore } from "@/stores/chat"
 import { commitMessageDelta } from "@/lib/db/messages"

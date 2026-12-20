@@ -32,7 +32,10 @@ import { toggleDesktopPetWindow } from "@/lib/pet/commands"
 import { petConsoleHref } from "@/lib/pet/console-tabs"
 import { usePetSettingsView } from "@/lib/pet/settings"
 import { useUIStore } from "@/stores/ui/ui-store"
-import { DEFAULT_PET_DESKTOP_OVERLAY, DEFAULT_PET_SETTINGS } from "@/types/pet"
+import {
+  DEFAULT_PET_DESKTOP_OVERLAY,
+  DEFAULT_PET_SETTINGS,
+} from "@cognia/plugin-contract/types/pet/index"
 
 function QuickButton({
   label,

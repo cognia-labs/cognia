@@ -1,7 +1,10 @@
 /** @jest-environment jsdom */
 
-import type { VisualWorkflow } from "@/types/workflow/visual"
-import type { PluginTriggerDef, PluginTriggerStartContext } from "@/types/plugin/plugin-workflow"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
+import type {
+  PluginTriggerDef,
+  PluginTriggerStartContext,
+} from "@cognia/plugin-contract/types/plugin/plugin-workflow"
 import {
   __resetTriggerRegistryForTesting,
   registerPluginTrigger,

@@ -22,7 +22,7 @@ import { CheckIcon, Undo2Icon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useGoalControls } from "@/hooks/goal/use-goal-controls"
 import { cn } from "@/lib/utils"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 export interface GoalAcceptanceActionsProps {
   goal: Pick<Goal, "id" | "status" | "config">

@@ -63,8 +63,11 @@ import {
   BUILTIN_EXECUTABLE_PRESET_IDS,
   getPresetDisplayInfo,
 } from "@/lib/ai/agent/external/config/presets"
-import type { SubAgentTemplate, SubAgentPriority } from "@/types/agent/sub-agent"
-import { SUB_AGENT_PRIORITY_CONFIG } from "@/types/agent/sub-agent"
+import type {
+  SubAgentTemplate,
+  SubAgentPriority,
+} from "@cognia/plugin-contract/types/agent/sub-agent"
+import { SUB_AGENT_PRIORITY_CONFIG } from "@cognia/plugin-contract/types/agent/sub-agent"
 
 import { usePolicyDraft } from "../use-policy-draft"
 import { useReportPanelDirty } from "../panel-dirty-context"

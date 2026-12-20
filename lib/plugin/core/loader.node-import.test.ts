@@ -1,5 +1,5 @@
 import { PluginLoader } from "./loader"
-import type { Plugin } from "@/types/plugin"
+import type { Plugin } from "@cognia/plugin-contract/types/plugin/index"
 
 function frontendPlugin(id: string): Plugin {
   return {

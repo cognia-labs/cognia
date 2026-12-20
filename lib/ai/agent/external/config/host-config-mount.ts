@@ -30,8 +30,8 @@
  * secret rather than with someone else's.
  */
 
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
-import type { ExternalAgentCredentialRefs } from "@/types/agent/external-agent-lifecycle"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
+import type { ExternalAgentCredentialRefs } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 
 import { externalAgentProcessPlane } from "../capability/process-plane"
 import { getRemoteHostConfig } from "../runtimes/remote/remote-host-configs"

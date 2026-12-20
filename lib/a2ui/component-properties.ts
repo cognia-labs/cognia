@@ -19,7 +19,7 @@ import type {
   A2UIBadgeComponent,
   A2UIToggleComponent,
   A2UIMockupFrameComponent,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import type {
   A2UIAvatarComponent,
   A2UIButtonGroupComponent,
@@ -35,7 +35,7 @@ import type {
   A2UIToastComponent,
   A2UIToggleGroupComponent,
   A2UITooltipComponent,
-} from "@/types/artifact/a2ui"
+} from "@cognia/plugin-contract/types/artifact/a2ui"
 import type { A2UIAnimationType, AnimationDirection } from "@/types/a2ui/animation"
 import { getComponentCollectionSlots } from "@cognia/a2ui-core/component-tree"
 import { deepClone } from "@cognia/a2ui-core/data-model"

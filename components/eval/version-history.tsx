@@ -23,7 +23,7 @@ import { Badge } from "@/components/ui/badge"
 import { restoreVersion, tagVersion } from "@/lib/db/eval-dataset-versions"
 import { diffVersions, planRestore, versionCaseIds } from "@/lib/ai/eval/version-diff"
 import { useEvalCases, useEvalDatasetVersions } from "@/hooks/eval/use-eval-data"
-import { snapshotCaseCount } from "@/types/eval/version"
+import { snapshotCaseCount } from "@cognia/eval-core/domain/version"
 
 export function VersionHistory({ datasetId }: { datasetId: string }) {
   const t = useTranslations("eval")

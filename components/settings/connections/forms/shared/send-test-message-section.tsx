@@ -34,11 +34,11 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { getConnectorDeliveryGateway } from "@/lib/connectors/delivery-gateway"
 import { waitForOutboundTerminal } from "@/lib/db/outbound-jobs"
-import { newIdempotencyKey } from "@/types/connectors/outbound"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
-import type { OutboundResult } from "@/types/connectors/outbound"
-import type { ConversationReference } from "@/types/connectors/event"
-import { buildConversationKey } from "@/types/connectors/event"
+import { newIdempotencyKey } from "@cognia/plugin-contract/types/connectors/outbound"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
+import type { OutboundResult } from "@cognia/plugin-contract/types/connectors/outbound"
+import type { ConversationReference } from "@cognia/plugin-contract/types/connectors/event"
+import { buildConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import {
   ConnectorHostNotice,
   useConnectorControlReach,

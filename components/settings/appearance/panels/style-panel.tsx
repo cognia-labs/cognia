@@ -14,8 +14,11 @@ import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { useSettingsStore } from "@/stores/settings"
-import { DEFAULT_RADIUS, type RadiusSettings } from "@/types/appearance"
-import { DEFAULT_STYLE_PACK, resolveStylePack } from "@/types/appearance/style-pack"
+import { DEFAULT_RADIUS, type RadiusSettings } from "@cognia/plugin-contract/types/appearance/index"
+import {
+  DEFAULT_STYLE_PACK,
+  resolveStylePack,
+} from "@cognia/plugin-contract/types/appearance/style-pack"
 import { StylePackPicker } from "@/components/surface/style-pack-picker"
 import { SettingSliderRow } from "../components/setting-slider-row"
 

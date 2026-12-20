@@ -5,10 +5,10 @@
  * Manager-owned installs defer replacement until capability review completes.
  */
 
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { canUseTauriInvoke } from "@/lib/native/utils"
 import { isFullCommitSha, recordInstallOrigin } from "@/lib/plugin/origin/install-origin"
-import type { CogpackProvenance } from "@/types/plugin/plugin-cogset"
+import type { CogpackProvenance } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 export interface GitInstallArgs {
   /** HTTPS / SSH URL of the repository. */

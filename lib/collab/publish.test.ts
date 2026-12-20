@@ -1,6 +1,6 @@
 import { enqueueCollabMutation } from "@/lib/db/mobile-outbound-queue"
-import { DEFAULT_PLAN_CONFIG, type AgentPlan } from "@/types/agent/plan"
-import type { IssueRun } from "@/types/issues"
+import { DEFAULT_PLAN_CONFIG, type AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
+import type { IssueRun } from "@cognia/plugin-contract/types/issues/index"
 
 import { publishPlanToCollab, publishRunToCollab } from "./publish"
 

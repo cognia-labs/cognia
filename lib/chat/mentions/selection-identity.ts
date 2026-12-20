@@ -12,7 +12,7 @@
  * references. Pure, so the store and the chips agree on it.
  */
 
-import type { ContextSelectionRef } from "@/types/artifact/artifact"
+import type { ContextSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 import { contentFingerprint } from "./content-fingerprint"
 
 function rangeKey(range: { startLine: number; endLine: number } | undefined): string {

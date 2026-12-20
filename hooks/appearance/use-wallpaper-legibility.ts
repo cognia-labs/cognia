@@ -34,7 +34,7 @@ import {
   type WallpaperThemeAnalysis,
 } from "@/lib/appearance/wallpaper-theme-generator"
 import { getWindowRole, isSecondaryOverlayRole } from "@/lib/platform/window-role"
-import type { Wallpaper } from "@/types/appearance"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 
 export interface UseWallpaperLegibilityArgs {
   /** The wallpaper being painted, or null when the layer is off. */

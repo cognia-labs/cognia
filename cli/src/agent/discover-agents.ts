@@ -21,7 +21,7 @@ import type {
   SubagentImportDraft,
   SubagentSourceAdapter,
 } from "@/lib/agents/subagent-importers/types"
-import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
+import type { PluginSubagentDef } from "@cognia/plugin-contract/types/plugin/plugin-subagent"
 
 import type { SubagentModelOverride } from "../config/schema"
 

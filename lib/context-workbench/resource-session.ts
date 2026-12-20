@@ -1,5 +1,5 @@
 import type { ChatSession, SessionSurfaceBinding } from "@cognia/agent-config-types"
-import type { ContextResource } from "@/types/context-workbench"
+import type { ContextResource } from "@cognia/plugin-contract/types/context-workbench"
 import {
   inheritableSessionConfig,
   missingInheritedSessionConfig,

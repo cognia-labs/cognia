@@ -33,7 +33,7 @@ import type {
   ProfileEntity,
   RetrievedTwinChunk,
   StyleSample,
-} from "@/types/twin"
+} from "@cognia/plugin-contract/types/twin/index"
 
 export interface ApplyTemplateInput {
   /** The character's existing systemPrompt (may be empty for fresh twins). */

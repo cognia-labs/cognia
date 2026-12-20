@@ -7,7 +7,7 @@
  */
 
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { Goal, GoalConfig } from "@/types/goal"
+import type { Goal, GoalConfig } from "@cognia/plugin-contract/types/goal"
 import { getGoalTemplate } from "@/lib/db/goal-templates"
 import { getGoalRuntime } from "./runtime"
 

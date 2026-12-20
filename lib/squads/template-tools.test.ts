@@ -1,6 +1,10 @@
 import type { TemplateRuntime } from "@/lib/templates/runtime"
 import type { ToolSurfaceContext } from "@/lib/modules/manifest-types"
-import type { AgentTeam, AgentTeamTemplate, AgentTeammate } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeamTemplate,
+  AgentTeammate,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 import {
   SQUAD_TOOL_NAMES,

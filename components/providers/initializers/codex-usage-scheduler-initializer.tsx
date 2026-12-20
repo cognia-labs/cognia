@@ -19,7 +19,7 @@ import { isLimitsQueryEnabled } from "@/lib/subscription/limits/policy"
 import {
   DEFAULT_CODEX_SUBSCRIPTION_SETTINGS,
   type CodexSubscriptionSettings,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 
 function resolveCodexSettings(

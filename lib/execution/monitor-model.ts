@@ -16,7 +16,7 @@
  */
 
 import type { ExecutionLegSnapshot } from "./types"
-import type { WorkflowRunRow, RunStatus } from "@/types/workflow/visual"
+import type { WorkflowRunRow, RunStatus } from "@cognia/plugin-contract/types/workflow/visual"
 import type { TaskExecution, TaskExecutionStatus } from "@/types/scheduler"
 import {
   isTerminalRunStatus,
@@ -24,7 +24,7 @@ import {
   type ExecutionRunOrigin,
   type ExecutionRunStatus,
   type RunControlAction,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 
 export type UnifiedExecutionStatus =
   "queued" | "running" | "waiting" | "done" | "error" | "cancelled"

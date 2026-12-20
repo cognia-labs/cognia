@@ -47,7 +47,7 @@ import { useSettingsStore } from "@/stores/settings"
 import { useTerminalStore } from "@/stores/terminal/terminal-store"
 import { resolvePanelRoot } from "@/lib/workspace/panel-follow"
 import { useChatStore } from "@/stores/chat/chat-store"
-import type { SessionExecutionContext } from "@/types/execution-context"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 import { ensureExecutionPortLease } from "@/lib/task-workspace/execution-port-lease"
 
 /**

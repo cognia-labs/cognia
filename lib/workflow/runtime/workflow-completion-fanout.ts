@@ -20,10 +20,14 @@
  * static import would be a cycle.
  */
 
-import type { RunStatus, TriggerEvent, WorkflowRunError } from "@/types/workflow/visual"
+import type {
+  RunStatus,
+  TriggerEvent,
+  WorkflowRunError,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { loggers } from "@cognia/logging"
 import { loadPort } from "@/lib/modules/ports"
-import type { BotEventProvenanceV1 } from "@/types/bot/event"
+import type { BotEventProvenanceV1 } from "@cognia/plugin-contract/types/bot/event"
 
 const log = loggers.scheduler
 
@@ -56,7 +60,7 @@ export interface WorkflowCompletedPayload {
   /** Depth of THIS link in the trigger chain (1 = first chained hop). */
   chainDepth: number
   botProvenance?: BotEventProvenanceV1
-  securityContext?: import("@/types/workflow/visual").WorkflowRunSecurityContext
+  securityContext?: import("@cognia/plugin-contract/types/workflow/visual").WorkflowRunSecurityContext
 }
 
 export interface EmitWorkflowCompletedInput {
@@ -68,7 +72,7 @@ export interface EmitWorkflowCompletedInput {
   /** The finished run's own trigger — source of the inherited chain depth. */
   trigger: TriggerEvent
   botProvenance?: BotEventProvenanceV1
-  securityContext?: import("@/types/workflow/visual").WorkflowRunSecurityContext
+  securityContext?: import("@cognia/plugin-contract/types/workflow/visual").WorkflowRunSecurityContext
 }
 
 /**

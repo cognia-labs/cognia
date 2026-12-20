@@ -9,7 +9,10 @@
  * `lib/workspace/session-workspace.ts`) answers none for it.
  */
 
-import type { SessionExecutionContext, SessionSshWorkspaceBinding } from "@/types/execution-context"
+import type {
+  SessionExecutionContext,
+  SessionSshWorkspaceBinding,
+} from "@cognia/plugin-contract/types/execution-context"
 
 import {
   remoteWorkspaceExecutionContext,

@@ -70,7 +70,7 @@ import {
 import { parseLarkDocUrl } from "@cognia/feishu-protocol"
 import { safeHostname } from "@/lib/web/reader/types"
 import type { RawSource } from "@/lib/retrieval/ingest/parse"
-import type { TwinSourceFormat, TwinSourceKind } from "@/types/twin"
+import type { TwinSourceFormat, TwinSourceKind } from "@cognia/plugin-contract/types/twin/index"
 
 // ---------------------------------------------------------------------------
 // Error envelope

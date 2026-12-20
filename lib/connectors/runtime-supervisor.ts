@@ -1,4 +1,7 @@
-import type { AdapterHealthState, PlatformAdapter } from "@/types/connectors"
+import type {
+  AdapterHealthState,
+  PlatformAdapter,
+} from "@cognia/plugin-contract/types/connectors/index"
 import { confirmSelfIdentityOnStart } from "@/lib/connectors/self-identity"
 import { appendAudit, type AuditEntryInput } from "./audit"
 

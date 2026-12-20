@@ -35,7 +35,7 @@ import { applyCoalescedResult, limitsBreakerKey, recordCoalescedThrow } from "./
 import { runQuotaFailover } from "./quota-failover"
 import { queryAccountLimits } from "./runner"
 
-import type { ProviderId, ProviderLimits } from "@/types/subscription"
+import type { ProviderId, ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 /**
  * Minimum spacing between automatic network queries for one account. Five

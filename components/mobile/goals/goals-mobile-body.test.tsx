@@ -6,7 +6,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { ChatSession } from "@cognia/agent-config-types"
 
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 const mockPush = jest.fn()
 jest.mock("next/navigation", () => ({

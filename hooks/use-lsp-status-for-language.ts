@@ -17,7 +17,7 @@
  */
 
 import { useEffect, useMemo } from "react"
-import type { LspServerConfig, LspServerStatus } from "@/types/lsp/config"
+import type { LspServerConfig, LspServerStatus } from "@cognia/plugin-contract/types/lsp/config"
 import { BUILTIN_LSP_SERVERS } from "@/lib/lsp/builtin-defaults"
 import { useLspStatusStore } from "@/lib/lsp/lsp-status-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"

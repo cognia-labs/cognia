@@ -1,5 +1,5 @@
 import type { HostFeatureManifest } from "@/lib/platform/host-feature-manifest"
-import type { ExternalAgentEvent } from "@/types/agent/external-agent"
+import type { ExternalAgentEvent } from "@cognia/plugin-contract/types/agent/external-agent"
 import type { TaskWorkspaceOrigin } from "@/lib/task-workspace/types"
 
 jest.mock("@/lib/remote-host/management-channel", () => ({

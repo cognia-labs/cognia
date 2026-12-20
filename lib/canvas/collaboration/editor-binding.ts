@@ -35,7 +35,7 @@ import type * as Y from "yjs"
 import type { editor as MonacoEditor } from "monaco-editor"
 import type { Extension } from "@codemirror/state"
 
-import type { Participant } from "@/types/canvas/collaboration"
+import type { Participant } from "@cognia/plugin-contract/types/canvas/collaboration"
 import type { CanvasCollaborationSettings } from "@/types/canvas/settings"
 
 /** The subset of the collaboration settings that changes what is drawn. */

@@ -12,7 +12,10 @@
  * nested object.
  */
 
-import type { CollaborativeSession, Participant } from "@/types/canvas/collaboration"
+import type {
+  CollaborativeSession,
+  Participant,
+} from "@cognia/plugin-contract/types/canvas/collaboration"
 import type { CanvasSessionRow } from "./canvas-types"
 import { getDb } from "./schema"
 

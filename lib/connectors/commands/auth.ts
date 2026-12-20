@@ -10,7 +10,7 @@
  * Bilingual literals, like every other command reply (see `render.ts`).
  */
 
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { connectorRequester } from "@/lib/execution/acting-authority"
 import { readResolvedPrincipal } from "@/lib/execution/resolved-principal"

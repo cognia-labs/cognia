@@ -5,7 +5,7 @@ import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import { WorkflowRowActionsSheet } from "./workflow-row-actions-sheet"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) => {

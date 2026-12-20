@@ -24,7 +24,7 @@ type GoMenuItem = (&'static str, &'static str);
 /// The native Go submenu, section by section — a separator goes between
 /// sections. Mirrors `lib/desktop/go-menu.ts:GO_MENU_SECTIONS` id for id and
 /// section for section: that table derives one `go-<id>` per entry of the
-/// navigation catalog (`types/shell/sidebar.ts:SIDEBAR_NAV_META`) plus
+/// navigation catalog (`packages/plugin-contract/src/types/shell/sidebar.ts:SIDEBAR_NAV_META`) plus
 /// `go-dms`, `go-canvas` and `go-settings`, and the in-app Menubar and
 /// hamburger render it. Labels are the rail's `desktop.guildRail.*` English
 /// strings. `lib/desktop/menu-actions.test.ts` parses this table and fails

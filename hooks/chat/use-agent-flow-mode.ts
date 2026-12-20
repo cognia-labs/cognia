@@ -18,7 +18,11 @@
 import { useCallback } from "react"
 
 import { useSettingsStore } from "@/stores/settings"
-import { type AgentFlowMode, DEFAULT_AGENT_FLOW, isAgentFlowMode } from "@/types/appearance"
+import {
+  type AgentFlowMode,
+  DEFAULT_AGENT_FLOW,
+  isAgentFlowMode,
+} from "@cognia/plugin-contract/types/appearance/index"
 import { resolveMessageDisplayOptions } from "@/lib/chat/message-display"
 
 /** Pure resolver — exported for unit tests. */

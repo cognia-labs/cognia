@@ -14,7 +14,7 @@ import {
   type StartupHoldAction,
   type StartupHoldView,
 } from "@/lib/plugin/core/startup-hold-view"
-import type { PluginSource } from "@/types/plugin"
+import type { PluginSource } from "@cognia/plugin-contract/types/plugin/index"
 
 /** Test seam, kept under the plugin page's name. */
 export { __resetStartupPolicyForTesting as __resetStartupHoldsForTesting } from "@/hooks/recovery/use-startup-policy"

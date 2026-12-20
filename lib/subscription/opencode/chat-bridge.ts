@@ -20,12 +20,12 @@ import {
   getProviderPreset,
   listPresets,
 } from "@/lib/subscription/core/transport"
-import type { Account, ProviderPreset } from "@/types/subscription"
+import type { Account, ProviderPreset } from "@cognia/plugin-contract/types/subscription/index"
 import {
   isOpencodeChatProviderId,
   opencodeDefaultBaseUrl,
   planForOpencodeChatProvider,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export interface OpencodeVaultCredential {
   apiKey: string

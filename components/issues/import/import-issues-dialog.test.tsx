@@ -30,7 +30,7 @@ jest.mock("sonner", () => ({
 }))
 
 import { act, fireEvent, render, screen } from "@testing-library/react"
-import type { IssueProject } from "@/types/issues"
+import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import { ImportIssuesDialog } from "./import-issues-dialog"
 
 const projects: IssueProject[] = [

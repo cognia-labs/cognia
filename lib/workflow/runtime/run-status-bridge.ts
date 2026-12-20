@@ -13,7 +13,7 @@ import { useEffect } from "react"
 import Dexie, { type Subscription } from "dexie"
 import type { EditorStore, NodeRunStatus } from "@/lib/workflow/editor/store"
 import { getDb } from "@/lib/db/index"
-import type { WorkflowRunEventRow } from "@/types/workflow/visual"
+import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 interface BridgeOptions {
   workflowId: string

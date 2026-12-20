@@ -8,10 +8,10 @@
  * never by platform-specific code up here.
  */
 
-import type { Capability } from "@/types/connectors/capability"
-import type { PlatformAdapter } from "@/types/connectors/adapter"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
-import { ChatManagementScopeError } from "@/types/connectors/chat-management"
+import type { Capability } from "@cognia/plugin-contract/types/connectors/capability"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
+import { ChatManagementScopeError } from "@cognia/plugin-contract/types/connectors/chat-management"
 import type { OutboundAuthorization } from "@/lib/policy/action-review/plan-delivery"
 import type { BuiltInSkillContext } from "../types"
 

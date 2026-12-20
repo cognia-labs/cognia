@@ -21,7 +21,7 @@
  * precisely what to change.
  */
 
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import { deriveRuntimeCompatibility, type RuntimeNeed } from "./manifest"
 
 /** One contribution to splice into an existing manifest. */

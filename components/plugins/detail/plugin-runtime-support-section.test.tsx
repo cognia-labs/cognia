@@ -30,7 +30,7 @@ import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import auth from "@/i18n/messages/en/plugins/auth.json"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { PluginRuntimeSupportSection } from "./plugin-runtime-support-section"
 jest.mock("@/hooks/plugins/use-external-service-runtime-profile", () => ({
   useExternalServiceRuntimeProfile: () => ({ local: "tauri", gateway: "tauri" }),

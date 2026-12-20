@@ -6,7 +6,7 @@ import { extractJson, type LlmClient } from "../llm"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { EVALUATOR_PROMPT } from "../prompts"
-import type { TwinDraft, TwinDraftEvaluation } from "@/types/twin"
+import type { TwinDraft, TwinDraftEvaluation } from "@cognia/plugin-contract/types/twin/index"
 
 export interface EvaluatorInput {
   drafts: TwinDraft[]

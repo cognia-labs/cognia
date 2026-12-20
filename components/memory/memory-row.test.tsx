@@ -3,7 +3,7 @@
  */
 import { render, screen, fireEvent, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import { HOVER_REVEAL_REQUIRED_VARIANTS } from "@/lib/ui/hover-reveal"
 import { MemoryRow } from "./memory-row"
 

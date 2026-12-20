@@ -22,7 +22,7 @@
 
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import { extractJson } from "@/lib/twin/distill/llm"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import {
   noopLifecycleFirer,
   firePreCallHooks,

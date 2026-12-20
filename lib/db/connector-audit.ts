@@ -1,7 +1,7 @@
 /** Tier-retained audit log for Platform Connector activity. */
 
 import Dexie from "dexie"
-import type { AuditEntry } from "@/types/connectors/audit"
+import type { AuditEntry } from "@cognia/plugin-contract/types/connectors/audit"
 import { getDb } from "./schema"
 
 export const CONNECTOR_AUDIT_SECURITY_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000

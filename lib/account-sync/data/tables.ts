@@ -32,7 +32,7 @@ import { SETTINGS_SYNC } from "@cognia/agent-config-types/settings-sync"
 import type { ChatTemplateRow } from "@/lib/db/chat-templates"
 import type { PromptOverrideBindingRow } from "@/lib/db/prompt-overrides"
 import type { Project } from "@/types"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 
 import type { SyncedTableName } from "./types"
 

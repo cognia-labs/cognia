@@ -23,7 +23,7 @@
  * chat turn's end funnels through, on every runtime lane.
  */
 
-import type { AgentPlan } from "@/types/agent/plan"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 
 export interface PlanChatHandoff {
   prompt: string

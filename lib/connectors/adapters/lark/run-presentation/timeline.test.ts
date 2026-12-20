@@ -1,6 +1,10 @@
 import { resolveActivityI18n } from "@/lib/connectors/activity/i18n"
 import { reduceRunEvents } from "@/lib/execution/run-reducer"
-import type { RunActivitySnapshot, RunProjectionSnapshot, RunEvent } from "@/types/execution/run"
+import type {
+  RunActivitySnapshot,
+  RunProjectionSnapshot,
+  RunEvent,
+} from "@cognia/plugin-contract/types/execution/run"
 import { formatLarkRunTimeline, larkActivityCount } from "./timeline"
 
 const snapshot: RunProjectionSnapshot = {

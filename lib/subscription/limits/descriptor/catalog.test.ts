@@ -4,7 +4,10 @@ import { BUILTIN_DESCRIPTORS, CATALOG_SOURCES } from "./catalog"
 import { descriptorToSource } from "./engine"
 import { balanceMeter } from "../meters"
 
-import type { LimitsSourceContext, SourceDescriptor } from "@/types/subscription"
+import type {
+  LimitsSourceContext,
+  SourceDescriptor,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 function ctx(over: Partial<LimitsSourceContext> = {}): LimitsSourceContext {
   return {

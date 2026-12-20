@@ -1,7 +1,10 @@
 import { fireEvent, render, screen, within, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import en from "@/i18n/messages/en.json"
-import type { AgentModelRoleOverrides, ExternalAgentConfig } from "@/types/agent/external-agent"
+import type {
+  AgentModelRoleOverrides,
+  ExternalAgentConfig,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import { getPresetConfig } from "@/lib/ai/agent/external/config/presets"
 import { RoleModelFields } from "./role-model-fields"
 import { resolvePiSubagents } from "@/lib/ai/agent/external/config/pi-subagents"

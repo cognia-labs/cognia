@@ -14,7 +14,7 @@ import { decodeBase64, encodeBase64 } from "@/lib/share/encoding"
 import { dispatchPluginError } from "@/lib/plugin/error-bus"
 import { recordInstallOrigin } from "@/lib/plugin/origin/install-origin"
 import { isTauri } from "@/lib/tauri"
-import type { CogpackProvenance } from "@/types/plugin/plugin-cogset"
+import type { CogpackProvenance } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import type { EmbeddedPluginFile } from "./package"
 

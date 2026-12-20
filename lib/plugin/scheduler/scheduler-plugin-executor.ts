@@ -4,7 +4,7 @@
  * Provides handler registration and execution for plugin-defined scheduled tasks
  */
 
-import type { PluginTaskHandler } from "@/types/plugin/plugin-scheduler"
+import type { PluginTaskHandler } from "@cognia/plugin-contract/types/plugin/plugin-scheduler"
 import { loggers } from "@cognia/logging"
 
 // cognia-next's logger module exports a fixed `loggers` map keyed by namespace;

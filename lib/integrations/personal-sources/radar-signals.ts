@@ -21,7 +21,10 @@ import {
 } from "@/lib/auth-providers/feishu/cli/exec-lark-cli"
 import { invokeMcpTool, type InvokeMcpToolInput, type InvokeMcpToolResult } from "@/lib/mcp/invoke"
 import type { McpServer } from "@cognia/agent-config-types"
-import type { RadarDataItem, RadarExternalSourcesSettings } from "@/types/radar"
+import type {
+  RadarDataItem,
+  RadarExternalSourcesSettings,
+} from "@cognia/plugin-contract/types/radar/index"
 import { getDb } from "@/lib/db/schema"
 import {
   PERSONAL_DATA_SOURCE_PRESETS,

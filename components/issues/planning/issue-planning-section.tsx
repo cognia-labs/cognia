@@ -33,8 +33,8 @@ import {
   childIssues,
   wouldCreateParentLoop,
 } from "@/lib/issues/planning-hints"
-import { ISSUE_STAGE_MAX, isIssueStage } from "@/types/issues"
-import type { IssueCycle, IssueExternalRef } from "@/types/issues"
+import { ISSUE_STAGE_MAX, isIssueStage } from "@cognia/plugin-contract/types/issues/index"
+import type { IssueCycle, IssueExternalRef } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { IssuePropertyMenu } from "../editors/issue-property-menu"
 import type { MenuEntryPresentation } from "../editors/menu-entry-presentation"

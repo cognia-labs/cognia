@@ -3,7 +3,7 @@
  */
 
 import { act, renderHook } from "@testing-library/react"
-import type { AuditEntry } from "@/types/connectors/audit"
+import type { AuditEntry } from "@cognia/plugin-contract/types/connectors/audit"
 
 let mockRows: AuditEntry[] = []
 jest.mock("dexie-react-hooks", () => ({

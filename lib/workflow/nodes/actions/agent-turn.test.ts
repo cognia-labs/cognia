@@ -10,7 +10,7 @@ jest.mock("@/lib/execution/run-authority", () => ({
   enforceRunAuthorityOnSendOptions: jest.fn(async () => undefined),
 }))
 import { addAgentUsage, agentTurnCapabilityGrant, runAgentTurn } from "./agent-turn"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 const mockStartSpan = jest.fn(() => ({ spanId: "span1", traceId: "trace1" }))
 const mockEndSpan = jest.fn()

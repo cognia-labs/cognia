@@ -143,7 +143,7 @@ import { usePlatform } from "@/hooks/use-platform"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 import { useSiteLiveData } from "@/hooks/sites/use-site-live-data"
-import type { SiteProjectRow } from "@/types/sites"
+import type { SiteProjectRow } from "@cognia/plugin-contract/types/sites"
 import { useSiteConsoleStore } from "@/stores/sites/site-console-store"
 import { SitesConsole } from "./sites-console"
 

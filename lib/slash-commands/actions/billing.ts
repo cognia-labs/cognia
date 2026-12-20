@@ -22,8 +22,15 @@ import { buildUsageScopes, type UsageNote } from "@/lib/usage/usage-report"
 import { filterByRange } from "@/lib/usage/session-analytics"
 import { useSettingsStore } from "@/stores/settings"
 import { isTauri } from "@/lib/tauri"
-import { ALL_PROVIDER_IDS, DEFAULT_ANTHROPIC_SUBSCRIPTION_SETTINGS } from "@/types/subscription"
-import type { AccountSummary, ProviderLimitsRow, SubscriptionUsageRow } from "@/types/subscription"
+import {
+  ALL_PROVIDER_IDS,
+  DEFAULT_ANTHROPIC_SUBSCRIPTION_SETTINGS,
+} from "@cognia/plugin-contract/types/subscription/index"
+import type {
+  AccountSummary,
+  ProviderLimitsRow,
+  SubscriptionUsageRow,
+} from "@cognia/plugin-contract/types/subscription/index"
 import type { SessionUsageRow } from "@/lib/db/session-usage"
 
 /** Widest scope the card can attribute over — 7 local days. */

@@ -1,5 +1,5 @@
-import { OPEN_PLAN_STATUSES } from "@/types/agent/plan"
-import { ISSUE_RUN_STATUSES } from "@/types/issues"
+import { OPEN_PLAN_STATUSES } from "@cognia/plugin-contract/types/agent/plan"
+import { ISSUE_RUN_STATUSES } from "@cognia/plugin-contract/types/issues/index"
 
 import {
   PLAN_STATUS_VARIANT,

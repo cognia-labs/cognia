@@ -1,7 +1,7 @@
 import { bindCliToolPluginRoot, findPluginRootToken } from "./plugin-root-binding"
 import { CliTemplateError } from "./template"
 import { PLUGIN_ROOT_TOKENS } from "@/lib/plugin/utils/plugin-root-tokens"
-import type { PluginCliToolDef } from "@/types/plugin"
+import type { PluginCliToolDef } from "@cognia/plugin-contract/types/plugin/index"
 
 const TOOL: Pick<PluginCliToolDef, "name" | "argv" | "env"> = {
   name: "latexwb_build",

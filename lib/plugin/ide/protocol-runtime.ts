@@ -13,7 +13,7 @@ import { useSettingsStore } from "@/stores/settings"
 import type {
   PluginIdeExecutableResource,
   PluginIdeProtocolServer,
-} from "@/types/plugin/plugin-ide"
+} from "@cognia/plugin-contract/types/plugin/plugin-ide"
 
 export type ManagedProtocolFamily = "lsp" | "dap" | "mcp"
 

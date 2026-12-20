@@ -30,10 +30,10 @@ import {
   explicitHostPersonalSinkContext,
   unverifiedPersonalSinkContext,
 } from "@/lib/execution/personal-sink"
-import type { ConnectorCallbackBindingRow } from "@/types/connectors/interaction"
-import type { PlatformIdentity } from "@/types/connectors/event"
-import type { Issue, IssueActor, IssueStatus } from "@/types/issues"
-import { ISSUE_STATUSES } from "@/types/issues"
+import type { ConnectorCallbackBindingRow } from "@cognia/plugin-contract/types/connectors/interaction"
+import type { PlatformIdentity } from "@cognia/plugin-contract/types/connectors/event"
+import type { Issue, IssueActor, IssueStatus } from "@cognia/plugin-contract/types/issues/index"
+import { ISSUE_STATUSES } from "@cognia/plugin-contract/types/issues/index"
 import { getDb } from "@/lib/db/schema"
 import { patchConversationOverride } from "@/lib/db/conversation-overrides"
 import { createIssue, getIssue, moveIssue } from "@/lib/db/issues"

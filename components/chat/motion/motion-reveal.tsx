@@ -32,7 +32,7 @@ import { speedToDurationScale } from "@/lib/appearance/motion-applier"
 import { resolveReduceMotion } from "@/lib/appearance/reduced-motion"
 import { MOBILE_DURATION, MOBILE_EASE, MOBILE_SPRING } from "@/lib/ui/motion"
 import { cn } from "@/lib/utils"
-import type { MessageMotion } from "@/types/appearance"
+import type { MessageMotion } from "@cognia/plugin-contract/types/appearance/index"
 
 const MessageMotionContext = createContext<MessageMotion | undefined>(undefined)
 

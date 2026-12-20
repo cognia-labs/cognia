@@ -57,7 +57,7 @@ import JSZip from "jszip"
 import { runMarketplaceInstall } from "@/lib/plugin/marketplace/install-flow"
 import { prepareVscodeExtension } from "./install-vscode-extension"
 import type { PluginRow } from "@/lib/db/plugin-types"
-import type { PluginManifest, PluginPermission } from "@/types/plugin"
+import type { PluginManifest, PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import type { PreparedVscodeExtension, VscodeExtensionCommit } from "./install-vscode-extension"
 import {
   commitGraph,

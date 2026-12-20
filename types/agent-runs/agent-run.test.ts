@@ -6,8 +6,8 @@ import {
   toAgentRunFromGoal,
   toAgentRunFromPlan,
 } from "./agent-run"
-import type { Goal } from "@/types/goal"
-import type { AgentPlan } from "@/types/agent/plan"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 
 const goal = (over: Partial<Goal> = {}): Goal =>
   ({

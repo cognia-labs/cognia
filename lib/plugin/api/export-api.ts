@@ -24,7 +24,7 @@ import type {
   ExportData,
   ExportResult,
   CustomExporter,
-} from "@/types/plugin/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import type { Session, UIMessage } from "@/types"
 import type { ChatSession, StoredMessage } from "@cognia/agent-config-types"
 import { resolveSessionTwinProvenance } from "@/lib/twin/export-provenance"

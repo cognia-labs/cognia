@@ -15,7 +15,7 @@ import type {
   A2UIMessageSegment,
   A2UISegmentContent,
   MessageSegment,
-} from "@/types/connectors/segment"
+} from "@cognia/plugin-contract/types/connectors/segment"
 import { generatePlainTextMirror } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
 import { trackInboxEvent } from "@/lib/telemetry/inbox-events"
 import { parseA2UIInput } from "@cognia/a2ui-core/parser"
@@ -26,7 +26,7 @@ import {
   hasComponentReferenceCycle,
 } from "@cognia/a2ui-core/component-tree"
 import { applyA2UIComputedFields, mergeA2UIComputedFields } from "@cognia/a2ui-core/computed"
-import type { A2UIComponent, A2UIComputedFields } from "@/types/a2ui/schema"
+import type { A2UIComponent, A2UIComputedFields } from "@cognia/plugin-contract/types/a2ui/schema"
 import { isA2UIPreviewSurfaceId } from "@cognia/a2ui-core/parser"
 import { isA2UIComputedFields } from "@cognia/a2ui-core/computed"
 

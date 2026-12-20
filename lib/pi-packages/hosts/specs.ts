@@ -27,7 +27,7 @@ import type {
   CogpackAgentPackage,
   CogpackAgentPackageSource,
   CogpackAgentPackageSourceKind,
-} from "@/types/plugin/plugin-cogset"
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { parsePiSource, piPackageIdentity } from "../identity"
 import type { HostPackage } from "./types"

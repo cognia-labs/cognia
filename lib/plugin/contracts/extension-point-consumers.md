@@ -103,7 +103,7 @@ All hooks are dispatched through `lib/plugin/messaging/hooks-system.ts`
 (`getPluginLifecycleHooks().dispatchOn*()`). Each hook below lists the
 **file that calls the dispatcher** — that's the integration point.
 
-For payload schemas, see `types/plugin/plugin.ts:PluginHooks`.
+For payload schemas, see `packages/plugin-contract/src/types/plugin/plugin.ts:PluginHooks`.
 
 ### Plugin lifecycle (5)
 

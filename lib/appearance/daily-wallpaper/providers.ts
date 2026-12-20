@@ -21,7 +21,7 @@ import type {
   DailyWallpaperProviderId,
   DailyWallpaperSettings,
   NasaApodProviderOptions,
-} from "@/types/appearance/daily-wallpaper"
+} from "@cognia/plugin-contract/types/appearance/daily-wallpaper"
 
 /** What a provider produced from one successful response. */
 export interface DailyWallpaperCandidate {

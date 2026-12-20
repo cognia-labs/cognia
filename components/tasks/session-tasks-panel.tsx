@@ -38,7 +38,11 @@ import { listPlanEvents, listPlansBySession } from "@/lib/db/plans"
 import { cn } from "@/lib/utils"
 import { usePlanDecisionOwner } from "@/stores/agent/plan-decision-store"
 import { useSettingsStore } from "@/stores/settings"
-import { OPEN_PLAN_STATUSES, type AgentPlan, type PlanEditPatch } from "@/types/agent/plan"
+import {
+  OPEN_PLAN_STATUSES,
+  type AgentPlan,
+  type PlanEditPatch,
+} from "@cognia/plugin-contract/types/agent/plan"
 import { TaskListView } from "./task-list-view"
 import { TaskProgressBar } from "./task-progress-bar"
 

@@ -5,7 +5,10 @@ import {
   type ManagedDesktopCreation,
   type ManagedDesktopResource,
 } from "@/lib/automation/managed-desktop-client"
-import type { SandboxConnectionRow, SandboxLifecycleState } from "@/types/sandbox"
+import type {
+  SandboxConnectionRow,
+  SandboxLifecycleState,
+} from "@cognia/plugin-contract/types/sandbox/index"
 import {
   SandboxCapabilityError,
   type SandboxAdapterOutcome,

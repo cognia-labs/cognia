@@ -6,7 +6,7 @@ import type {
   ProjectEnvironmentPolicy,
   ProjectEnvironmentVersion,
   ProjectRuntimeSelection,
-} from "@/types/project-environment"
+} from "@cognia/plugin-contract/types/project-environment"
 import { getDb } from "./schema"
 
 /**

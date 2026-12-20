@@ -17,13 +17,13 @@ import type {
   Character,
   CharacterRuntimeBinding,
 } from "@cognia/agent-config-types"
-import type { SandboxShellTier } from "@/types/sandbox"
+import type { SandboxShellTier } from "@cognia/plugin-contract/types/sandbox/index"
 import type {
   PluginCharacterAvatarImage,
   PluginCharacterPersona,
   PluginCharacterVoiceProfile,
-} from "@/types/plugin/plugin-character-pack"
-import type { PluginRuntimeProfile } from "@/types/plugin/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin-character-pack"
+import type { PluginRuntimeProfile } from "@cognia/plugin-contract/types/plugin/plugin"
 import { normalizeTTSProvider, type SelectableTTSProvider } from "@cognia/tts/types"
 import { buildPersona, buildVoiceProfile } from "@/lib/plugin/character-pack/editor-projection"
 import { isValidAgentEnvName } from "@/lib/agent/agent-profile-policy"

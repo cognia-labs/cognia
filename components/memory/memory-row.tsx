@@ -39,7 +39,7 @@ import {
   XIcon,
 } from "lucide-react"
 
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import { cn } from "@/lib/utils"
 import { HOVER_REVEAL_GROUP_BASE_CLASS } from "@/lib/ui/hover-reveal"
 import { Badge } from "@/components/ui/badge"

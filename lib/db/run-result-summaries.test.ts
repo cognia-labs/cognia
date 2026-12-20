@@ -11,7 +11,7 @@ import {
   getRunResultSummary,
   listRunResultSummaries,
 } from "./run-result-summaries"
-import type { RunResultSummary } from "@/types/notifications/result"
+import type { RunResultSummary } from "@cognia/plugin-contract/types/notifications/result"
 
 const dbFixture = createDbTestFixture()
 beforeAll(dbFixture.initialize)

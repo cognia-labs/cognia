@@ -298,9 +298,13 @@ import {
   type RunTeamLifecycleDeps,
 } from "./agent-team-runtime"
 import { __setSquadReviewTestHooksForTesting, settleSquadReview } from "./gates/squad-review-gate"
-import type { SquadReviewKind } from "@/types/execution/run"
+import type { SquadReviewKind } from "@cognia/plugin-contract/types/execution/run"
 import { getTeamRunContext } from "./team-run-context"
-import type { AgentTeam, AgentTeammate, AgentTeamTask } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  AgentTeamTask,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 type PlanApprovalRequest = Parameters<NonNullable<RunTeamLifecycleDeps["planApprovalDelegate"]>>[0]
 

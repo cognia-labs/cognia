@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils"
 import { useA2UI } from "@/hooks/a2ui"
 import { detectA2UIContent, parseA2UIInput } from "@cognia/a2ui-core/parser"
 import { A2UIInlineSurface } from "./a2ui-surface"
-import type { A2UIUserAction, A2UIDataModelChange } from "@/types/a2ui/schema"
+import type { A2UIUserAction, A2UIDataModelChange } from "@cognia/plugin-contract/types/a2ui/schema"
 import type { A2UIMessageRendererProps } from "@/types/a2ui/renderer"
 
 const PROCESSED_A2UI_CACHE_SIZE = 200

@@ -17,7 +17,10 @@ import {
   EmptyDescription,
   EmptyContent,
 } from "@/components/ui/empty"
-import type { A2UIComponentProps, A2UIBaseComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIBaseComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 export interface A2UIEmptyComponent extends A2UIBaseComponent {
   component: "Empty"

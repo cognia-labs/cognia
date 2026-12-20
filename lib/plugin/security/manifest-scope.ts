@@ -9,7 +9,7 @@
  * is pure, so the update preflight and its tests share one rule.
  */
 
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { hasNetworkAccessWidened } from "./network-allowlist"
 
 type ScopeManifest = Pick<

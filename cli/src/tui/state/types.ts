@@ -1,4 +1,7 @@
-import type { ExternalAgentUiState, ExternalAgentUiUpdateEvent } from "@/types/agent/external-agent"
+import type {
+  ExternalAgentUiState,
+  ExternalAgentUiUpdateEvent,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { ToolBrowserEntry } from "../components/ToolBrowser"
 import type { HookPanelRow } from "../runtime/hooks-controller"
 /**
@@ -27,7 +30,7 @@ export type NativeAgentRateLimits = Record<
   Extract<CanonicalAgentEvent, { kind: "rate-limit" }> & { receivedAt?: number }
 >
 import type { SettingsSectionView } from "../runtime/settings-sections"
-import type { WorkflowRunEventRow } from "@/types/workflow/visual"
+import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
 import type { MarketplaceBrowseEntry } from "../runtime/marketplace-filter"
 import type { McpPanelServer, McpPanelTool } from "../runtime/mcp-panel-model"
 import type { SkillPanelRow } from "../runtime/skill-panel-model"
@@ -57,7 +60,7 @@ import type { CredentialKind } from "../../config/credentials"
 import type { ModelMeta } from "../runtime/model-meta"
 import type { FormOverlayState } from "./form"
 import type { SessionAnalysis } from "../format/usage-analysis"
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 import type { TuiA2UISurface } from "../a2ui/surface"
 
 export type PermissionMode = (typeof PERMISSION_MODES)[number]
@@ -981,7 +984,7 @@ export type DocumentFormat = "markdown" | "text" | "diff"
 
 /** Data-only plugin hints. Executables and install arguments come from the trusted tool catalog. */
 export type CompanionRequirement = Pick<
-  import("@/types/plugin").PluginBinaryRequirement,
+  import("@cognia/plugin-contract/types/plugin/index").PluginBinaryRequirement,
   "name" | "minVersion"
 >
 

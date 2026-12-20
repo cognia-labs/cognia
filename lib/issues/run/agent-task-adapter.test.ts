@@ -3,7 +3,7 @@
  */
 
 import type { AgentTask, AgentTaskAttempt } from "@/types/agent/agent-task"
-import type { Issue, IssueProject, IssueRun } from "@/types/issues"
+import type { Issue, IssueProject, IssueRun } from "@cognia/plugin-contract/types/issues/index"
 import type { WorkspaceBundle } from "@/lib/task-workspace/types"
 import {
   AGENT_TASK_RUN_ADAPTER_ID,

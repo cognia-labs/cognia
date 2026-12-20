@@ -2,7 +2,7 @@
 
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
 import { glancePluginModules } from "@/lib/glance/plugin-registry"
-import { pluginEntryId } from "@/types/glance/layout"
+import { pluginEntryId } from "@cognia/plugin-contract/types/glance/layout"
 /**
  * Drift guard for the overlay-registry capability map (PR-D).
  *
@@ -30,7 +30,7 @@ import {
 } from "@/lib/plugin/registries/mcp-server-preset-registry"
 import { __resetSubagentsForTesting, getSubagent } from "@/lib/plugin/registries/subagent-registry"
 import { getPluginPromptEntry } from "@/lib/prompts/plugin-prompts"
-import type { PluginCapability, PluginManifest } from "@/types/plugin"
+import type { PluginCapability, PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import {
   getProvider,
   registerAuthenticationProvider,

@@ -2,7 +2,7 @@ import { nanoid } from "nanoid"
 import { pickAndReadBinaryFiles, saveBinaryFileAs } from "@/lib/files/file-bridge"
 import { saveExport } from "@/lib/files/save-export"
 import { isCapacitor, isTauri } from "@/lib/platform/detect"
-import type { PluginFileHandle, PluginFilesAPI } from "@/types/plugin"
+import type { PluginFileHandle, PluginFilesAPI } from "@cognia/plugin-contract/types/plugin/index"
 import { createApiGuardedAPI } from "./api-permission-gate"
 
 const DEFAULT_MAX_BYTES = 25 * 1024 * 1024

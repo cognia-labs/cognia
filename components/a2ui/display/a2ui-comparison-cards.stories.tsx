@@ -3,7 +3,10 @@ import { fn } from "storybook/test"
 
 import { A2UIComparisonCards } from "./a2ui-comparison-cards"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
-import type { A2UIComparisonCardItem, A2UIComparisonCardsComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComparisonCardItem,
+  A2UIComparisonCardsComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 const PLAN_ITEMS: A2UIComparisonCardItem[] = [
   {

@@ -36,7 +36,7 @@ import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { detectOsFamily, type OsFamily } from "@/lib/platform/os"
 import type { RuntimeSnapshot } from "@/lib/runtime/operation-availability"
 import { canAuthorSite, type SiteAuthoringCapability } from "@/lib/sites/authoring-policy"
-import type { SiteProjectRow } from "@/types/sites"
+import type { SiteProjectRow } from "@cognia/plugin-contract/types/sites"
 
 /**
  * What an action needs from the machine it runs on.

@@ -8,7 +8,7 @@
 // squad template fails and no legacy squad templates are migrated.
 
 import type { AgentTeamTemplatePort } from "@/lib/templates/adapters"
-import type { AgentTeamTemplate } from "@/types/agent/agent-team"
+import type { AgentTeamTemplate } from "@cognia/plugin-contract/types/agent/agent-team"
 
 export interface SquadTemplatesPort {
   /** The template platform's port onto the agent-team store. */

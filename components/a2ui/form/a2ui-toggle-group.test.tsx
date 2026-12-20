@@ -1,7 +1,7 @@
 import React from "react"
 import { render, screen, fireEvent } from "@testing-library/react"
 import { A2UIToggleGroup, type A2UIToggleGroupComponent } from "./a2ui-toggle-group"
-import type { A2UIComponentProps } from "@/types/a2ui/schema"
+import type { A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
 
 jest.mock("../a2ui-context", () => ({
   useA2UIData: () => ({

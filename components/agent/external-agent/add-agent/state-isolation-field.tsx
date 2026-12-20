@@ -21,7 +21,7 @@ import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { agentStateIsolationFor } from "@/lib/ai/agent/external/policy/engine-launch"
 import { cn } from "@/lib/utils"
-import type { ExternalAgentStateIsolation } from "@/types/agent/external-agent"
+import type { ExternalAgentStateIsolation } from "@cognia/plugin-contract/types/agent/external-agent"
 
 /** Whether a launch target can be given its own state root. */
 export function stateIsolationSupported(

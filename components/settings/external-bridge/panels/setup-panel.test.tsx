@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import { BridgeSetupPanel } from "./setup-panel"
-import type { ExternalBridgeSettings } from "@/types/external-bridge"
+import type { ExternalBridgeSettings } from "@cognia/plugin-contract/types/external-bridge/index"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, values?: Record<string, unknown>) =>

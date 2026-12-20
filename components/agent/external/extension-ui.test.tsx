@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { toast } from "sonner"
 import { EXTENSION_NOTICE_MS, ExternalAgentExtensionUi, stripAnsi } from "./extension-ui"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
-import type { ExternalAgentEvent } from "@/types/agent/external-agent"
+import type { ExternalAgentEvent } from "@cognia/plugin-contract/types/agent/external-agent"
 
 const mockListeners = new Set<(event: ExternalAgentEvent) => void>()
 const mockGetSession = jest.fn()

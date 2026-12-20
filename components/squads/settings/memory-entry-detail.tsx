@@ -20,7 +20,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { deleteEntry } from "@/lib/squads/memory/shared-memory-orchestrator"
-import type { SharedMemoryEntry } from "@/types/agent/agent-team"
+import type { SharedMemoryEntry } from "@cognia/plugin-contract/types/agent/agent-team"
 import { ConfirmActionDialog } from "@/components/shared/confirm-action-dialog"
 import { markSettingsSaved } from "./settings-save-indicator"
 

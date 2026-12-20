@@ -1,5 +1,5 @@
-import type { AgentTeamRunRecord } from "@/types/agent/agent-team-runtime"
-import type { ExecutionRunInterrupt } from "@/types/execution/run"
+import type { AgentTeamRunRecord } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
+import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 
 const mockCreateSshWorkspaceGit = jest.fn()
 jest.mock("@/lib/terminal/ssh-workspace-git", () => ({

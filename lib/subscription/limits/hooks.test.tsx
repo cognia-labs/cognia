@@ -3,7 +3,7 @@
  */
 import { act, renderHook, waitFor } from "@testing-library/react"
 
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 const isTauriMock = jest.fn(() => true)
 jest.mock("@/lib/tauri", () => ({ isTauri: () => isTauriMock() }))

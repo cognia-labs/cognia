@@ -8,7 +8,7 @@
  * v12 `promptPresets` table uses.
  */
 
-import type { GoalTemplate } from "@/types/goal"
+import type { GoalTemplate } from "@cognia/plugin-contract/types/goal"
 import { getDb } from "./schema"
 
 /**

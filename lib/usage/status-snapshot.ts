@@ -22,7 +22,7 @@ import {
 } from "@/lib/usage/session-analytics"
 import { resolveModelPricingUsd } from "@/lib/usage/pricing"
 import { formatTokens } from "@/types/system/usage"
-import type { UsagePresenceWindow } from "@/types/connectors/presence"
+import type { UsagePresenceWindow } from "@cognia/plugin-contract/types/connectors/presence"
 
 export interface UsageStatusSnapshot {
   window: UsagePresenceWindow

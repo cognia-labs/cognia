@@ -2,7 +2,7 @@
  * Coverage for the pure bucket/classify helpers in `derive-history.ts`.
  */
 
-import type { AuditEntry } from "@/types/connectors/audit"
+import type { AuditEntry } from "@cognia/plugin-contract/types/connectors/audit"
 import {
   deriveCurrentState,
   deriveHistory,

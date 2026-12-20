@@ -1,5 +1,5 @@
 import { builtInEvaluatorVersionId, type OnlineEvalPolicyV1 } from "@cognia/eval-core"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 import {
   evaluateTraceDeterministically,
   resolveDeterministicScorers,

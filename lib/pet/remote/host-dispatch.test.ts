@@ -37,7 +37,11 @@ import {
 } from "@/lib/pet/runtime/pet-controller"
 import { PetScopeInvalidatedError } from "@/lib/pet/runtime/pet-scope"
 import { XP_AWARD } from "@/lib/pet/xp/award-table"
-import { DEFAULT_PET_SETTINGS, type PetProfile, type PetSettings } from "@/types/pet"
+import {
+  DEFAULT_PET_SETTINGS,
+  type PetProfile,
+  type PetSettings,
+} from "@cognia/plugin-contract/types/pet/index"
 import type { PetChatResult } from "@/lib/pet/chat/respond"
 import { dispatchPetHostCommand, type PetHostDispatchDeps } from "./host-dispatch"
 import { createPetIdempotencyLedger } from "./idempotency"

@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { PetModelTransformEditor } from "./pet-model-transform-editor"
-import { DEFAULT_LIVE2D_TRANSFORM } from "@/types/pet"
+import { DEFAULT_LIVE2D_TRANSFORM } from "@cognia/plugin-contract/types/pet/index"
 
 // Pure, props-only: scale + X/Y offset slider/number pairs. The parent dialog
 // owns the draft, so `onChange` is a spy here and stories vary `value`.

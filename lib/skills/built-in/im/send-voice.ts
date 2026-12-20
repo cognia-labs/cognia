@@ -9,7 +9,7 @@ import { buildConfirmSurface } from "../_shared/confirm-surface"
 import { skillDeliveryAuthorization } from "./_helpers"
 import { findSessionByConversationKey } from "@/lib/connectors/session-bindings"
 import { getConnectorConversationState } from "@/lib/db/connector-conversation-state"
-import { parseConversationKey } from "@/types/connectors/event"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 
 const schema = z
   .object({ conversationKey: z.string().min(1), text: z.string().trim().min(1).max(16_384) })

@@ -1,6 +1,12 @@
 import { runSynthesizer } from "./synthesizer"
 import type { LlmClient } from "../llm"
-import type { Playbook, ProfileEntity, StyleSample, TwinChunk, TwinProfile } from "@/types/twin"
+import type {
+  Playbook,
+  ProfileEntity,
+  StyleSample,
+  TwinChunk,
+  TwinProfile,
+} from "@cognia/plugin-contract/types/twin/index"
 
 function makeChunk(id: string, content: string): TwinChunk {
   return {

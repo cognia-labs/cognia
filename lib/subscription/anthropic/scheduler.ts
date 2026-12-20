@@ -31,7 +31,10 @@ import {
 import { jitterCadenceMs } from "@/lib/subscription/retry/backoff"
 import { classifySubscriptionFailure } from "@/lib/subscription/retry/failure-class"
 
-import type { AnthropicCredentialData, AnthropicSubscriptionSettings } from "@/types/subscription"
+import type {
+  AnthropicCredentialData,
+  AnthropicSubscriptionSettings,
+} from "@cognia/plugin-contract/types/subscription/index"
 import { isAnthropicCredentialFresh } from "./oauth"
 import { probeOnce } from "./usage-probe"
 import { recordUsageSnapshot } from "./usage-collector"

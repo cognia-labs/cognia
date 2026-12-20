@@ -10,7 +10,7 @@ import {
   resolveChatCodeTheme,
   type ChatCodeThemePair,
 } from "@/lib/chat/code-theme"
-import type { ChatCodeThemeId } from "@/types/appearance"
+import type { ChatCodeThemeId } from "@cognia/plugin-contract/types/appearance/index"
 
 /**
  * Shared Streamdown plugin set for streaming chat surfaces (assistant

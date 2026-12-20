@@ -5,7 +5,7 @@ import type {
   ConsensusRequest,
   SharedMemoryEntry,
   TeamDelegationRecord,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { resolveTeammateCapabilities } from "@/lib/squads/teammate/capability-resolver"
 
 // ============================================================================

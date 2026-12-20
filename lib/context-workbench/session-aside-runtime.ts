@@ -1,5 +1,8 @@
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { AcpCapabilities, ExternalAgentProtocol } from "@/types/agent/external-agent"
+import type {
+  AcpCapabilities,
+  ExternalAgentProtocol,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { ExternalAgentCapabilityProfileV1 } from "@cognia/agent-config-types/external-agent-capability"
 import {
   builtinRuntimeRef,
@@ -7,7 +10,7 @@ import {
   type BuiltinRuntimeRef,
 } from "@/lib/ai/agent/runtime-catalog/types"
 import { deriveExternalSessionPermission } from "@/lib/ai/agent/external/policy/permission-cascade"
-import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
+import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
 import {
   attestsExternalPermissionMode,
   hasUnsupportedExternalPermissionDimensions,

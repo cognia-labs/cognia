@@ -6,7 +6,7 @@ import { useSettingsStore } from "@/stores/settings"
 import {
   DEFAULT_SEMANTIC_TOOL_ROUTING,
   type SemanticToolRoutingSettings,
-} from "@/types/routing/tool-route"
+} from "@cognia/plugin-contract/types/routing/tool-route"
 import type { AppSettings } from "@cognia/agent-config-types"
 
 // Opt-in semantic tool routing: prune the exposed plugin-tool manifest to the

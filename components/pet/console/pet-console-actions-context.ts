@@ -28,7 +28,7 @@ import type {
 import type { PetActionOutcome } from "@/lib/pet/console/outcome-messages"
 import type { PetRemoteSnapshot } from "@/lib/pet/remote/types"
 import type { RuntimeConnectionState } from "@/lib/runtime/operation-availability"
-import type { PetConversationRow, PetShopItem } from "@/types/pet"
+import type { PetConversationRow, PetShopItem } from "@cognia/plugin-contract/types/pet/index"
 import type { PetRemoteSnapshotFailure } from "@/hooks/pet/use-pet-remote-snapshot"
 
 export interface PetConsoleChat {

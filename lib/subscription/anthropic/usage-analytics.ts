@@ -13,7 +13,7 @@ import type {
   SubscriptionUsageRow,
   UsageStatus,
   UsageWindow,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 import type { UsageLevel } from "@cognia/plugin-contract/lib/subscription/anthropic/usage-analytics"
 export type { UsageLevel } from "@cognia/plugin-contract/lib/subscription/anthropic/usage-analytics"
 

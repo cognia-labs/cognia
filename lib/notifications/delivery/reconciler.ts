@@ -55,10 +55,10 @@ import { checkConnectorPersonalSink } from "@/lib/execution/personal-delivery"
 import type {
   NotificationPolicyContext,
   NotificationCategory,
-} from "@/types/notifications/decision"
-import type { NotificationTimer } from "@/types/notifications/delivery"
+} from "@cognia/plugin-contract/types/notifications/decision"
+import type { NotificationTimer } from "@cognia/plugin-contract/types/notifications/delivery"
 import type { NotificationLevel } from "@/types/notifications"
-import type { RunResultFact } from "@/types/notifications/result"
+import type { RunResultFact } from "@cognia/plugin-contract/types/notifications/result"
 
 export interface ReconcileResult {
   claimedWork: number

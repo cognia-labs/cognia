@@ -17,7 +17,7 @@ import { isTauri } from "@/lib/tauri"
 import { isHeadlessHost } from "@/lib/platform/detect"
 import { getRemoteLspTransport } from "@/lib/lsp/host-transport"
 import { readWorkspaceFile } from "@/lib/files/workspace-fs"
-import type { LspProjectFile, LspServerConfig } from "@/types/lsp/config"
+import type { LspProjectFile, LspServerConfig } from "@cognia/plugin-contract/types/lsp/config"
 
 /** Relative path of the project-local config under a workspace root. */
 export const PROJECT_LSP_CONFIG_RELPATH = ".cognia/lsp.json"

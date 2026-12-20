@@ -21,8 +21,8 @@ import {
   reconcileNotificationReceipts,
 } from "./receipts"
 import type { OutboundJobRow } from "@/lib/db/connector-types"
-import type { NotificationRenderedPayload } from "@/types/notifications/result"
-import type { NotificationScope } from "@/types/notifications/scope"
+import type { NotificationRenderedPayload } from "@cognia/plugin-contract/types/notifications/result"
+import type { NotificationScope } from "@cognia/plugin-contract/types/notifications/scope"
 
 const dbFixture = createDbTestFixture()
 beforeAll(dbFixture.initialize)

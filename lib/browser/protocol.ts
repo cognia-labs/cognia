@@ -13,7 +13,7 @@ import type {
   ElementSourceHint,
   ParentLayout,
   ViewportSize,
-} from "@/types/element-selection"
+} from "@cognia/plugin-contract/types/element-selection"
 import type {
   BrowserSelection,
   ConsoleEntry,

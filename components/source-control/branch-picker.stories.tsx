@@ -3,7 +3,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs-vite"
 import { fn } from "storybook/test"
 
 import { BranchPicker } from "./branch-picker"
-import type { GitBranch } from "@/types/git"
+import type { GitBranch } from "@cognia/plugin-contract/types/git/index"
 
 type BranchPickerProps = ComponentProps<typeof BranchPicker>
 

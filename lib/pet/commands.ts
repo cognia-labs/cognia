@@ -42,7 +42,10 @@ import { petSettingsView } from "@/lib/pet/settings"
 import { updateDesktopPetSettings, updatePetSettings } from "@/lib/pet/settings-sync"
 import { broadcastPetReposition } from "@/lib/pet/events/cross-window-bridge"
 import { togglePetFocus } from "@/lib/pet/focus/set-focus"
-import { DEFAULT_PET_DESKTOP_OVERLAY, DEFAULT_PET_SETTINGS } from "@/types/pet"
+import {
+  DEFAULT_PET_DESKTOP_OVERLAY,
+  DEFAULT_PET_SETTINGS,
+} from "@cognia/plugin-contract/types/pet/index"
 
 export {
   PET_INTERACTION_COMMAND_IDS,

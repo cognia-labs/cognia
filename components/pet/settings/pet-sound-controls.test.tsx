@@ -1,7 +1,7 @@
 import { render, screen, fireEvent } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { PetSoundControls } from "./pet-sound-controls"
-import { DEFAULT_PET_SETTINGS, type PetSettings } from "@/types/pet"
+import { DEFAULT_PET_SETTINGS, type PetSettings } from "@cognia/plugin-contract/types/pet/index"
 
 const withSound = (sound: PetSettings["sound"]): PetSettings => ({ ...DEFAULT_PET_SETTINGS, sound })
 

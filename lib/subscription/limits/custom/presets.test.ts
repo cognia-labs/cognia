@@ -2,7 +2,7 @@ import { runCustomLimitsSource } from "./runner"
 import { isCustomSourceComplete } from "./store"
 import { CUSTOM_SOURCE_PRESETS, NEW_API_QUOTA_SCALE, presetById } from "./presets"
 
-import type { CustomLimitsSource } from "@/types/subscription"
+import type { CustomLimitsSource } from "@cognia/plugin-contract/types/subscription/index"
 
 /** A draft carrying only the user-supplied identity fields a preset preserves. */
 function draft(over: Partial<CustomLimitsSource> = {}): CustomLimitsSource {

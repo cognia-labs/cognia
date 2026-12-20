@@ -18,7 +18,7 @@
 
 import { PLUGIN_API_NAMESPACE_CONTRACTS } from "@cognia/plugin-contract/contracts/catalog"
 import { decodeBase64, encodeBase64 } from "@cognia/plugin-contract/lib/share/encoding"
-import type { PluginContext } from "@/types/plugin/plugin"
+import type { PluginContext } from "@cognia/plugin-contract/types/plugin/plugin"
 
 /** One plugin → host RPC frame, as it arrives from the Rust runtime. */
 export interface PythonHostRequestFrame {

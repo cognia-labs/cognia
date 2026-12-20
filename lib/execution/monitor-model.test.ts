@@ -14,9 +14,9 @@ import {
 } from "./monitor-model"
 import type { UnifiedExecutionRow } from "./monitor-model"
 import type { ExecutionLegSnapshot } from "./types"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import type { TaskExecution } from "@/types/scheduler"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 const leg = (o: Partial<ExecutionLegSnapshot> = {}): ExecutionLegSnapshot => ({
   id: "leg1",

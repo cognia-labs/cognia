@@ -30,7 +30,10 @@ import { cjk } from "@streamdown/cjk"
 import { resolveChatCodeTheme, type ChatCodeThemePair } from "@/lib/chat/code-theme"
 import { DEFAULT_MESSAGE_MARKDOWN_OPTIONS } from "@/lib/chat/message-display"
 import { cn } from "@/lib/utils"
-import type { MessageMarkdownOptions, MessageMathFontScale } from "@/types/appearance"
+import type {
+  MessageMarkdownOptions,
+  MessageMathFontScale,
+} from "@cognia/plugin-contract/types/appearance/index"
 
 import {
   preprocessLatex,

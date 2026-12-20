@@ -34,7 +34,10 @@
  * `await import(...)` instead, so the registry itself stays free of it.
  */
 
-import type { EntitySelectionKind, EntitySelectionRef } from "@/types/artifact/artifact"
+import type {
+  EntitySelectionKind,
+  EntitySelectionRef,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 import type { HistoryReferenceKind } from "./host-references"
 import type { ChatSearchTextRow } from "@/lib/db/chat-search-text"
 import { TRUNCATION_MARKER_LEAD, truncationMarker } from "@/lib/docs-providers/limits"

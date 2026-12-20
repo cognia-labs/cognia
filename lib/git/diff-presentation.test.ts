@@ -1,4 +1,4 @@
-import type { GitDiff, GitHunk, GitStatus } from "@/types/git"
+import type { GitDiff, GitHunk, GitStatus } from "@cognia/plugin-contract/types/git/index"
 import {
   MONACO_DIFF_CHAR_LIMIT,
   MONACO_DIFF_LINE_LIMIT,

@@ -144,7 +144,7 @@ export const RUNTIME_BOOTS = [
   "knowledge-agents",
 ]
 export const CRITICALITIES = ["required", "optional"]
-/** `SidebarNavMeta.group` and `SidebarNavCategory` (`types/shell/sidebar.ts`). */
+/** `SidebarNavMeta.group` and `SidebarNavCategory` (`packages/plugin-contract/src/types/shell/sidebar.ts`). */
 export const NAV_GROUPS = ["feature", "auxiliary"]
 export const NAV_CATEGORIES = ["explore", "agents", "spaces", "insights", "system", "you"]
 export const KINDS = ["kernel", "module"]

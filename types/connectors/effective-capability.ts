@@ -1,7 +1,7 @@
-import type { Capability } from "./capability"
-import type { ChannelKind } from "./event"
-import type { PlatformKind } from "./platform-kind"
-import type { ConnectorRuntimeCapabilityMatrix } from "./runtime-capability"
+import type { Capability } from "@cognia/plugin-contract/types/connectors/capability"
+import type { ChannelKind } from "@cognia/plugin-contract/types/connectors/event"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
+import type { ConnectorRuntimeCapabilityMatrix } from "@cognia/plugin-contract/types/connectors/runtime-capability"
 
 /**
  * Why a capability the platform declares is not usable for one adapter

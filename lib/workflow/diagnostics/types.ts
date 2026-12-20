@@ -8,7 +8,7 @@
  * (+ optional interpolation params) so no English leaks into the UI.
  */
 
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 export type DiagnosticSeverity = "error" | "warning" | "info"
 

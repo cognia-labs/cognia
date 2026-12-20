@@ -20,7 +20,7 @@
 // duplication — which is exactly why the class strings, rather than the DOM,
 // are what gets centralised.
 
-import type { MessageDisplayLayout } from "@/types/appearance"
+import type { MessageDisplayLayout } from "@cognia/plugin-contract/types/appearance/index"
 
 /*
  * `rounded-2xl` is deliberate and NOT migrated to the named scale: it is 16px

@@ -16,7 +16,7 @@
  * its row and collects the bytes once nothing else holds them.
  */
 
-import type { TwinSource, TwinSourceOriginal } from "@/types/twin"
+import type { TwinSource, TwinSourceOriginal } from "@cognia/plugin-contract/types/twin/index"
 import {
   collectUnreferencedMessageMedia,
   TWIN_SOURCE_OWNER_PREFIX,

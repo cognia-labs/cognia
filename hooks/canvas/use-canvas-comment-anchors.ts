@@ -27,8 +27,8 @@ import {
   lineRangeFromOffsets,
   resolveCrdtAnchor,
 } from "@/lib/canvas/collaboration/relative-anchor"
-import type { CanvasCrdtAnchor } from "@/types/canvas/collaboration"
-import type { ContextCommentAnchor } from "@/types/context-comment"
+import type { CanvasCrdtAnchor } from "@cognia/plugin-contract/types/canvas/collaboration"
+import type { ContextCommentAnchor } from "@cognia/plugin-contract/types/context-comment"
 
 export interface CanvasCommentAnchors {
   /** The CRDT anchor for a selection, or `undefined` when there is no session. */

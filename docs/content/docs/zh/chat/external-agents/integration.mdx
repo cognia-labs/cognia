@@ -121,10 +121,10 @@ flowchart LR
 | 权限映射 | `lib/plugin/api/permission-api.ts` | 51 |
 | 守卫注册表（描述 + 列表） | `lib/plugin/security/permission-guard.ts` | 143 / 185 |
 | 合法权限集 | `lib/plugin/core/validation.ts` | 80 |
-| 类型面（`PluginAgentAPI.runExternalAgent`） | `types/plugin/plugin.ts` | 1825 |
+| 类型面（`PluginAgentAPI.runExternalAgent`） | `packages/plugin-contract/src/types/plugin/plugin.ts` | 1825 |
 | Rust 对等（lint 镜像） | `crates/cognia-cli/src/cmd_lint.rs` | 43 |
 
-插件也能经 `externalAgentPresets` manifest 字段（`types/plugin/plugin.ts:564`）/`ctx.registerExternalAgentPreset`（`:1845`）**贡献预设**，由 `"external-agent-preset"` 叠加能力桥接（`lib/plugin/contracts/capability-bridge-map.ts:210`）。见 [生态与预设](./ecosystem-presets)。
+插件也能经 `externalAgentPresets` manifest 字段（`packages/plugin-contract/src/types/plugin/plugin.ts:564`）/`ctx.registerExternalAgentPreset`（`:1845`）**贡献预设**，由 `"external-agent-preset"` 叠加能力桥接（`lib/plugin/contracts/capability-bridge-map.ts:210`）。见 [生态与预设](./ecosystem-presets)。
 
 ### 贡献新协议（`external-agent-adapter` 能力）
 

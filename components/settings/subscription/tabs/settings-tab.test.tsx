@@ -4,7 +4,7 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-import { DEFAULT_ANTHROPIC_SUBSCRIPTION_SETTINGS } from "@/types/subscription"
+import { DEFAULT_ANTHROPIC_SUBSCRIPTION_SETTINGS } from "@cognia/plugin-contract/types/subscription/index"
 
 const saveMock = jest.fn(async () => {})
 let settings: unknown = undefined

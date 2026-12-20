@@ -25,7 +25,7 @@ import { useEffect, useMemo, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
 import { getDb } from "@/lib/db/schema"
-import type { AuditEntry } from "@/types/connectors/audit"
+import type { AuditEntry } from "@cognia/plugin-contract/types/connectors/audit"
 import type { ConnectorAuditRow } from "@/lib/db/connector-types"
 import {
   DEFAULT_HEARTBEAT_STALE_MS,

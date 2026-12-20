@@ -24,7 +24,7 @@ import {
   pickNextWallpaperId,
   resolveRotationPool,
 } from "@/lib/appearance/wallpaper-rotation"
-import { DEFAULT_WALLPAPER_ROTATION } from "@/types/appearance/wallpaper-rotation"
+import { DEFAULT_WALLPAPER_ROTATION } from "@cognia/plugin-contract/types/appearance/wallpaper-rotation"
 
 /**
  * Ceiling on a single `setTimeout`.

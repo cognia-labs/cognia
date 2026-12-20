@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { LspEditDialog } from "./lsp-edit-dialog"
-import type { LspServerConfig } from "@/types/lsp/config"
+import type { LspServerConfig } from "@cognia/plugin-contract/types/lsp/config"
 
 // `LspEditDialog` is the prop-driven add / edit form for a Language Server
 // entry. In add mode (`initial` omitted) it generates a fresh id on submit; in

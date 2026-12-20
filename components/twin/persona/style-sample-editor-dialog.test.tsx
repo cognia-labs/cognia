@@ -45,7 +45,7 @@ jest.mock("@/lib/twin/distill/draft-pii-guard", () => {
 })
 
 import { StyleSampleEditorDialog } from "./style-sample-editor-dialog"
-import type { StyleSample } from "@/types/twin"
+import type { StyleSample } from "@cognia/plugin-contract/types/twin/index"
 import { DraftPiiError } from "@/lib/twin/distill/draft-pii-guard"
 
 const BASE_TIMESTAMP = 1_700_000_000_000

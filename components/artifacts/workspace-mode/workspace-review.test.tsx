@@ -148,7 +148,7 @@ jest.mock("@/components/source-control/commit-box", () => ({
 
 import { REVIEW_SPLIT_MIN_WIDTH, WorkspaceReview } from "./workspace-review"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
-import type { GitStatus } from "@/types/git"
+import type { GitStatus } from "@cognia/plugin-contract/types/git/index"
 
 function change(path: string, group: "staged" | "changes" | "merge") {
   return { path, origPath: null, status: "modified" as const, staged: group === "staged", group }

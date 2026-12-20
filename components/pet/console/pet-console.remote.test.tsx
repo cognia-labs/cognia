@@ -144,7 +144,7 @@ import { updatePetSettings } from "@/lib/pet/settings-sync"
 import { createDefaultProfile } from "@/lib/pet/defaults"
 import { computePetView } from "@/lib/pet/runtime/pet-view"
 import type { PetRemoteSnapshot } from "@/lib/pet/remote/types"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 import { resolvePetConsoleTarget } from "@/lib/pet/console-tabs"
 import { PetConsole } from "./pet-console"
 

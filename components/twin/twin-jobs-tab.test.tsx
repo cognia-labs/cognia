@@ -34,7 +34,7 @@ jest.mock("@/components/rag/retrieval-control-panel", () => ({
 import { TwinJobsTab } from "./twin-jobs-tab"
 import { getDb } from "@/lib/db/schema"
 import { createTwinSource } from "@/lib/db/twin-sources"
-import type { TwinJob } from "@/types/twin"
+import type { TwinJob } from "@cognia/plugin-contract/types/twin/index"
 
 async function seedJob(overrides: Partial<TwinJob> = {}): Promise<TwinJob> {
   const job: TwinJob = {

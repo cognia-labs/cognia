@@ -2,7 +2,7 @@ import {
   buildA2UICapabilityMatrix,
   type A2UICapabilityMatrix,
   type Capability,
-} from "@/types/connectors/capability"
+} from "@cognia/plugin-contract/types/connectors/capability"
 
 /**
  * Capability flags declared by the OneBot adapter.

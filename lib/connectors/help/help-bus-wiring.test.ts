@@ -18,9 +18,12 @@ import {
   pendingApprovalCount,
   __resetApprovalRegistryForTesting,
 } from "@/lib/ai/agent/execution/hitl/approval-registry"
-import type { NormalizedInboundEvent, PlatformAdapter } from "@/types/connectors"
-import type { ConnectorCallbackEvent } from "@/types/connectors/interaction"
-import type { TriggerPolicy } from "@/types/connectors/policy"
+import type {
+  NormalizedInboundEvent,
+  PlatformAdapter,
+} from "@cognia/plugin-contract/types/connectors/index"
+import type { ConnectorCallbackEvent } from "@cognia/plugin-contract/types/connectors/interaction"
+import type { TriggerPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 const AUTO_TRIGGER: TriggerPolicy = {
   rules: [{ kind: "private-default" }, { kind: "self-mention" }],

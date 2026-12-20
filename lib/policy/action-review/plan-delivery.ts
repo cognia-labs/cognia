@@ -101,7 +101,7 @@ import { jobAuthorizationOf, outboundReceipt, type OutboundReceipt } from "./out
 import { resolveSessionRequestOrigin } from "./resolve-request-origin"
 import type { PersonalSinkContext } from "@/lib/execution/personal-sink"
 import { checkConnectorPersonalSink } from "@/lib/execution/personal-delivery"
-import type { OutboundRequest } from "@/types/connectors"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/index"
 
 export const OUTBOUND_DELIVERY_POLICY_VERSION = "adr-0239.delivery.v1"
 

@@ -46,7 +46,7 @@
  * unreachable without an explicit affirmative from the user.
  */
 
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 
 /** The executable a binary-consent prompt is about. */
 export interface BinaryConsentSubject {

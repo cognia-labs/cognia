@@ -21,7 +21,7 @@
  */
 
 import type { AgentTask, AgentTaskAttempt } from "@/types/agent/agent-task"
-import type { IssueRun, IssueRunArtifact } from "@/types/issues"
+import type { IssueRun, IssueRunArtifact } from "@cognia/plugin-contract/types/issues/index"
 import type { WorkspaceBundle } from "@/lib/task-workspace/types"
 import {
   bundleExecutionContext,

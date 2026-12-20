@@ -24,7 +24,7 @@ import { loggers } from "@cognia/logging"
 
 import { projectLegacyAgentTeam } from "@/lib/templates/legacy-sources"
 import { getTemplateRuntime } from "@/lib/templates/runtime"
-import type { AgentTeamTemplate } from "@/types/agent/agent-team"
+import type { AgentTeamTemplate } from "@cognia/plugin-contract/types/agent/agent-team"
 
 // The agent channel, not the shell one: this is squad-template code, and it
 // runs from the squad surfaces that already log there.

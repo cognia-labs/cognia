@@ -24,7 +24,7 @@ import {
   GLANCE_PRESET_IDS,
   type GlancePanelSettings,
   type GlancePresetId,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 
 export interface GlancePresetMenuProps {
   preset: GlancePanelSettings["preset"]

@@ -11,8 +11,11 @@ import {
   listLinkMatchers,
   registerLinkMatcher,
 } from "@/lib/plugin/api/link-matchers"
-import type { PluginManifest } from "@/types/plugin/plugin"
-import type { LinkMatcherProps, PluginLinkMatcherDef } from "@/types/plugin/plugin-link-matcher"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
+import type {
+  LinkMatcherProps,
+  PluginLinkMatcherDef,
+} from "@cognia/plugin-contract/types/plugin/plugin-link-matcher"
 import { loggers } from "@/lib/plugin/core/logger"
 
 jest.mock("@/lib/plugin/core/logger", () => ({

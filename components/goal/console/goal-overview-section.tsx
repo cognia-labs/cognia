@@ -61,7 +61,7 @@ import {
   type OpenGoalScope,
 } from "@/lib/goal/overview-filter"
 import { cn } from "@/lib/utils"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 import { GoalConsoleViewToggle } from "../goal-console-view-toggle"
 import { GoalQuickCreateDialog } from "../goal-quick-create-dialog"

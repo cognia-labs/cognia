@@ -5,7 +5,7 @@
  */
 
 import { compare, coerce, satisfies, valid, validRange } from "semver"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 // =============================================================================
 // Types

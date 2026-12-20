@@ -20,7 +20,10 @@ import "./built-ins"
 import "@/lib/squads/patterns"
 import { listRegisteredKinds } from "./registry"
 import { loadModuleWorkflowNodes } from "./module-nodes"
-import { WORKFLOW_NODE_KINDS, type WorkflowNodeKind } from "@/types/workflow/visual"
+import {
+  WORKFLOW_NODE_KINDS,
+  type WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 // Kinds that legitimately have NO host executor: annotations are pure canvas
 // decoration. Marketplace action kinds are dynamic and therefore do not

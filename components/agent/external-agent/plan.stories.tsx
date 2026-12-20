@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { ExternalAgentPlan } from "./plan"
-import type { AcpPlanEntry } from "@/types/agent/external-agent"
+import type { AcpPlanEntry } from "@cognia/plugin-contract/types/agent/external-agent"
 
 const ENTRIES: AcpPlanEntry[] = [
   { content: "Read the failing test and reproduce locally", priority: "high", status: "completed" },

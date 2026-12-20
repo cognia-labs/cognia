@@ -2,8 +2,8 @@
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
-import type { MemoryScope, MemoryType } from "@/types/memory/memory"
-import { MEMORY_TYPES } from "@/types/memory/memory"
+import type { MemoryScope, MemoryType } from "@cognia/plugin-contract/types/memory/memory"
+import { MEMORY_TYPES } from "@cognia/plugin-contract/types/memory/memory"
 import {
   Dialog,
   DialogContent,

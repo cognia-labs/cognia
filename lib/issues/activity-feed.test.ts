@@ -1,4 +1,4 @@
-import type { IssueEvent } from "@/types/issues"
+import type { IssueEvent } from "@cognia/plugin-contract/types/issues/index"
 import { collapseActivity } from "./activity-feed"
 
 const failed = (id: string): IssueEvent => ({

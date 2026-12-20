@@ -17,7 +17,7 @@ import { listActiveIssueRunIssueIds, listIssueRuns } from "@/lib/db/issue-runs"
 import { AGENT_TEAM_RUN_ADAPTER_ID } from "@/lib/issues/run/agent-team-adapter"
 import { actorKey } from "@/lib/issues/board-model"
 import type { IssueViewerContext } from "@/lib/issues/views"
-import type { IssueRun, IssueRunStatus } from "@/types/issues"
+import type { IssueRun, IssueRunStatus } from "@cognia/plugin-contract/types/issues/index"
 
 /** `actorKey` for the local human — the only human principal. */
 export const SELF_ACTOR_KEY = "human:self"

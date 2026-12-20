@@ -8,11 +8,11 @@ description: 插件安全的五阶段流程 —— 清单声明、安装/运行�
 <Status variant="experimental" />
 
 <TLDR>
-插件的 `plugin.json` 声明 `PluginPermission` 字符串（规范联合类型位于 `types/plugin/plugin.ts:262`）。注册时守卫将每一项记为 `manifest` 授予，并把 `DANGEROUS_PERMISSIONS` 标记到 `confirm` 层级（`permission-guard.ts:280`）。集中强制点是 `createGuardedAPI`（`permission-guard.ts:777`）—— 一个包裹每个面向插件命名空间的 `Proxy`，对每个方法调用 `guard.require()`，并把 `confirm` 层级的方法路由到每次调用的授权代理。签名校验（`signature.ts:157`）控制加载。令牌桶限流器（`rate-limiter.ts:56`）限制频率。
+插件的 `plugin.json` 声明 `PluginPermission` 字符串（规范联合类型位于 `packages/plugin-contract/src/types/plugin/plugin.ts:262`）。注册时守卫将每一项记为 `manifest` 授予，并把 `DANGEROUS_PERMISSIONS` 标记到 `confirm` 层级（`permission-guard.ts:280`）。集中强制点是 `createGuardedAPI`（`permission-guard.ts:777`）—— 一个包裹每个面向插件命名空间的 `Proxy`，对每个方法调用 `guard.require()`，并把 `confirm` 层级的方法路由到每次调用的授权代理。签名校验（`signature.ts:157`）控制加载。令牌桶限流器（`rate-limiter.ts:56`）限制频率。
 </TLDR>
 
 <StatGrid>
-  <Stat label="规范权限数" value="~55" hint="types/plugin/plugin.ts:262-318" />
+  <Stat label="规范权限数" value="~55" hint="packages/plugin-contract/src/types/plugin/plugin.ts:262-318" />
   <Stat label="危险权限" value="confirm 层级" hint="permission-guard.ts:177-221" />
   <Stat label="授权超时" value="30 秒自动拒绝" hint="consent-broker.ts:54" />
   <Stat label="签名算法" value="Ed25519" hint="signature.ts:71" />
@@ -24,7 +24,7 @@ description: 插件安全的五阶段流程 —— 清单声明、安装/运行�
 
 安全检查分为五个阶段：清单声明、安装/运行期授权、每次受控 API 调用的守卫强制、限流，以及加载时的代码签名与校验。全部位于 `lib/plugin/security/`。
 
-插件的 `plugin.json` 列出 `PluginPermission` 字符串（规范联合类型位于 `types/plugin/plugin.ts:262`）。注册时守卫将每一项记为 `manifest` 授予，并把 `DANGEROUS_PERMISSIONS` 标记到 `confirm` 层级（`permission-guard.ts:280`）。集中强制点是 `createGuardedAPI`（`permission-guard.ts:777`），一个包裹每个面向插件 API 命名空间的 `Proxy`，对每个方法调用 `guard.require()`（会抛出 `PermissionError`），并把 `confirm` 层级的方法路由到每次调用的授权代理。签名校验（`signature.ts`）控制加载。限流（`rate-limiter.ts`）限制频率。
+插件的 `plugin.json` 列出 `PluginPermission` 字符串（规范联合类型位于 `packages/plugin-contract/src/types/plugin/plugin.ts:262`）。注册时守卫将每一项记为 `manifest` 授予，并把 `DANGEROUS_PERMISSIONS` 标记到 `confirm` 层级（`permission-guard.ts:280`）。集中强制点是 `createGuardedAPI`（`permission-guard.ts:777`），一个包裹每个面向插件 API 命名空间的 `Proxy`，对每个方法调用 `guard.require()`（会抛出 `PermissionError`），并把 `confirm` 层级的方法路由到每次调用的授权代理。签名校验（`signature.ts`）控制加载。限流（`rate-limiter.ts`）限制频率。
 
 ## 2. 守卫 —— `permission-guard.ts`
 
@@ -145,7 +145,7 @@ check(pluginId: string, operation: string): void {
 
 ## 9. 权限分类
 
-规范类型是位于 `types/plugin/plugin.ts:262-318` 的 `PluginPermission` 联合类型（~55 个字符串），在 `lib/plugin/core/validation.ts:63` 中镜像为运行期校验器 `VALID_PERMISSIONS`。分类来自 `PERMISSION_GROUPS`（`permission-guard.ts:83-119`）。
+规范类型是位于 `packages/plugin-contract/src/types/plugin/plugin.ts:262-318` 的 `PluginPermission` 联合类型（~55 个字符串），在 `lib/plugin/core/validation.ts:63` 中镜像为运行期校验器 `VALID_PERMISSIONS`。分类来自 `PERMISSION_GROUPS`（`permission-guard.ts:83-119`）。
 
 | 分组 | 代表性权限 |
 | --- | --- |
@@ -215,7 +215,7 @@ flowchart TD
   classDef deny fill:#4c1d1d,stroke:#ef4444,color:#fee2e2
   classDef verify fill:#1f3d2f,stroke:#22c55e,color:#dcfce7
 
-  M["manifest perms (plugin.json)<br/>types/plugin/plugin.ts:262"] --> REG["registerPlugin grant + dangerous to confirm tier<br/>permission-guard.ts:263"]
+  M["manifest perms (plugin.json)<br/>packages/plugin-contract/src/types/plugin/plugin.ts:262"] --> REG["registerPlugin grant + dangerous to confirm tier<br/>permission-guard.ts:263"]
   REG --> INST["install consent / WASM grant<br/>wasm-grant.ts:76"]
   INST --> STORE["persist grant Dexie pluginId+permission<br/>lib/db/plugin-permissions.ts:30"]
 

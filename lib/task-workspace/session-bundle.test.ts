@@ -12,7 +12,7 @@ jest.mock("./client", () => ({
 }))
 
 import { ensureSessionExecutionBundle, validateSessionScratchBundle } from "./session-bundle"
-import type { SessionExecutionContext } from "@/types/execution-context"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 
 const context: SessionExecutionContext = {
   location: "managedWorktree",

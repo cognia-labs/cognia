@@ -11,7 +11,10 @@
  */
 
 import { getDb } from "./schema"
-import { DEFAULT_TWIN_RUNTIME_SETTINGS, type TwinRuntimeSettings } from "@/types/twin"
+import {
+  DEFAULT_TWIN_RUNTIME_SETTINGS,
+  type TwinRuntimeSettings,
+} from "@cognia/plugin-contract/types/twin/index"
 import { createKeyringStore } from "@/lib/credentials/keyring-store"
 
 const TWIN_RUNTIME_ID = "twin-runtime"

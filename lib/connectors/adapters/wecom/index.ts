@@ -19,7 +19,7 @@ import {
   personalEgressOptionsSource,
   runPersonalEgressOperation,
 } from "@/lib/execution/personal-egress"
-import type { AdapterSendOptions } from "@/types/connectors/adapter"
+import type { AdapterSendOptions } from "@cognia/plugin-contract/types/connectors/adapter"
 import { connectorListen } from "@/lib/connectors/events"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { reconnectBackoffMs } from "../_shared/reconnect-backoff"
@@ -29,12 +29,18 @@ import type {
   AdapterHealth,
   AdapterHealthState,
   StreamReplyRequest,
-} from "@/types/connectors/adapter"
-import type { OutboundRequest, OutboundResult } from "@/types/connectors/outbound"
-import { builtInConnectorRuntimeCapabilities } from "@/types/connectors/runtime-capability"
+} from "@cognia/plugin-contract/types/connectors/adapter"
+import type {
+  OutboundRequest,
+  OutboundResult,
+} from "@cognia/plugin-contract/types/connectors/outbound"
+import { builtInConnectorRuntimeCapabilities } from "@cognia/plugin-contract/types/connectors/runtime-capability"
 import { conversationBoundRoute } from "@/lib/connectors/adapters/_shared/message-route"
 import { registerWeComLiveConnection, weComCredentialFingerprint } from "./live-connection"
-import { buildConversationKey, type NormalizedInboundEvent } from "@/types/connectors/event"
+import {
+  buildConversationKey,
+  type NormalizedInboundEvent,
+} from "@cognia/plugin-contract/types/connectors/event"
 import {
   connectorsWsOpen,
   connectorsWsSend,

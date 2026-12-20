@@ -47,8 +47,8 @@ import {
 import type {
   PluginSharedMemoryAdapterDef,
   SharedMemoryAdapterChangeSet,
-} from "@/types/plugin/plugin-shared-memory-adapter"
-import type { SharedMemoryEntry } from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/plugin/plugin-shared-memory-adapter"
+import type { SharedMemoryEntry } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const flushMicrotasks = () => new Promise((resolve) => setTimeout(resolve, 0))
 

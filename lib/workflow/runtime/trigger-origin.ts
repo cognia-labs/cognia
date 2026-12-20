@@ -16,8 +16,8 @@
  */
 
 import { getDb } from "@/lib/db/schema"
-import type { CallbackActorScope } from "@/types/connectors/interaction"
-import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
+import type { CallbackActorScope } from "@cognia/plugin-contract/types/connectors/interaction"
+import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
 
 /**
  * The conversation's `running` inbound job carries the verified sender, plus

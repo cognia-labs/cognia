@@ -35,7 +35,12 @@ import {
   upsertPlaybooks,
   upsertStyleSamples,
 } from "./twin-profile"
-import type { DecisionRecord, Playbook, ProfileEntity, StyleSample } from "@/types/twin"
+import type {
+  DecisionRecord,
+  Playbook,
+  ProfileEntity,
+  StyleSample,
+} from "@cognia/plugin-contract/types/twin/index"
 import { getDecisionContext } from "./governance-ledger"
 import { getDb } from "./schema"
 

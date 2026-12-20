@@ -45,7 +45,7 @@ import {
   isTerminalRunStatus,
   type ExecutionRun,
   type ExecutionRunInitiator,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 import { reduceRunEvents } from "./run-reducer"
 
 import { ensureConnectorRunBinding } from "./agent-state-bridge"

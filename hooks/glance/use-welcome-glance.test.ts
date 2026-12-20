@@ -1,7 +1,10 @@
 import { act, renderHook, waitFor } from "@testing-library/react"
 
 import type { GlanceFleetSlice } from "@/lib/glance/snapshot"
-import type { GlanceHomeSettings, GlanceLayoutEntry } from "@/types/glance/layout"
+import type {
+  GlanceHomeSettings,
+  GlanceLayoutEntry,
+} from "@cognia/plugin-contract/types/glance/layout"
 
 jest.mock("./use-glance-sources", () => ({ useGlanceSources: jest.fn() }))
 jest.mock("@/hooks/use-document-hidden", () => ({ useDocumentHidden: jest.fn() }))

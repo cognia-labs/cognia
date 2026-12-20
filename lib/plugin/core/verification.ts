@@ -1,7 +1,7 @@
 import type {
   CreatePluginVerificationSnapshotInput,
   PluginVerificationSnapshot,
-} from "@/types/plugin"
+} from "@cognia/plugin-contract/types/plugin/index"
 import { getPluginCapabilityContract } from "@/lib/plugin/contracts/plugin-capabilities"
 
 export interface CapabilityRuntimeProof {

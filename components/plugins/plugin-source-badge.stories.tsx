@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs-vite"
 
 import { PluginSourceBadge } from "./plugin-source-badge"
-import type { PluginSource } from "@/types/plugin"
+import type { PluginSource } from "@cognia/plugin-contract/types/plugin/index"
 
 // Only these sources have labels in plugins.source.*; `git` is intentionally omitted.
 const SOURCES: PluginSource[] = ["builtin", "local", "marketplace", "git", "dev"]

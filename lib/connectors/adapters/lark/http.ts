@@ -16,7 +16,7 @@ import type { TenantTokenPurposeV1 } from "@cognia/plugin-contract/types/executi
 import { LarkApiError, extractLarkCode, isLarkPermissionDenied } from "@cognia/feishu-protocol"
 import { getTenantToken } from "@/lib/auth-providers/feishu/auth"
 import { withTatRefresh, withUserTokenRefresh } from "@/lib/auth-providers/feishu/auth-retry"
-import { ChatManagementScopeError } from "@/types/connectors/chat-management"
+import { ChatManagementScopeError } from "@cognia/plugin-contract/types/connectors/chat-management"
 import {
   assertLarkActingIdentity,
   larkSkillCredentialContext,

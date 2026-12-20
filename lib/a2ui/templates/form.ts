@@ -3,7 +3,7 @@
  * Templates for input forms and surveys
  */
 
-import type { A2UIComponent } from "@/types/a2ui/schema"
+import type { A2UIComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import type { A2UIAppTemplate } from "./types"
 
 /**

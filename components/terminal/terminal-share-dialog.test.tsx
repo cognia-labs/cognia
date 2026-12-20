@@ -11,7 +11,7 @@
 
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 import { useSettingsStore } from "@/stores/settings"
 
 const mockPush = jest.fn()

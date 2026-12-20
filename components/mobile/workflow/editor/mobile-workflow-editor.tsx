@@ -32,7 +32,7 @@ import { RightSidebar } from "@/components/workflow/editor/right-sidebar"
 import { createEditorStore, type EditorStore } from "@/lib/workflow/editor/store"
 import { EditorStoreProvider } from "@/lib/workflow/editor/store-context"
 import type { NodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import {
   buildClipboardEnvelope,

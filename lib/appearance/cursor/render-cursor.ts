@@ -21,8 +21,12 @@
 
 import { converter, formatHex, parse } from "culori"
 import { wcagContrast } from "@/lib/appearance/contrast"
-import type { CursorPack, CursorPalette, CursorRole } from "@/types/appearance"
-import { CURSOR_SIZE_MAX, CURSOR_SIZE_MIN } from "@/types/appearance"
+import type {
+  CursorPack,
+  CursorPalette,
+  CursorRole,
+} from "@cognia/plugin-contract/types/appearance/index"
+import { CURSOR_SIZE_MAX, CURSOR_SIZE_MIN } from "@cognia/plugin-contract/types/appearance/index"
 import { buildCursorSvg, CURSOR_SHAPE_DEFS, scaledHotspot, type CursorShapeDef } from "./cursor-art"
 
 const toOklch = converter("oklch")

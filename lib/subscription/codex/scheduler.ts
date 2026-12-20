@@ -18,7 +18,10 @@ import { clampCadence, PROBE_CADENCE_JITTER_RATIO } from "@/lib/subscription/ant
 import { jitterCadenceMs } from "@/lib/subscription/retry/backoff"
 import { probeCodexUsage } from "./usage-probe"
 
-import type { CodexSubscriptionSettings, ProviderLimits } from "@/types/subscription"
+import type {
+  CodexSubscriptionSettings,
+  ProviderLimits,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export interface CodexSchedulerDeps {
   /** Active Codex account id, or null to pause the loop (no account). */

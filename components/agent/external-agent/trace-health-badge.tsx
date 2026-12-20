@@ -4,7 +4,7 @@ import { useTranslations } from "next-intl"
 import { Badge } from "@/components/ui/badge"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
-import type { SessionObservationSummary } from "@/types/agent/agent-trace"
+import type { SessionObservationSummary } from "@cognia/plugin-contract/types/agent/agent-trace"
 
 export type TraceHealthGrade = "A" | "B" | "C" | "D" | "F"
 

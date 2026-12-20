@@ -7,7 +7,7 @@ import {
   __resetDynamicSessionSourcesForTesting,
   type AgentSessionSourceAdapter,
 } from "@/lib/session-import"
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import { createDescribedPythonContribution } from "@/lib/plugin/bridge/_shared/python-backed-proxy"
 
 const mockCreateDescribed = createDescribedPythonContribution as jest.MockedFunction<

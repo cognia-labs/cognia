@@ -52,7 +52,7 @@ import type {
   ExternalAgentEvent,
   ExternalAgentSession,
   ExternalAgentUiState,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import {
   getExternalAgentManager,
   type AgentCapabilityResult,
@@ -75,7 +75,7 @@ import {
 } from "@/lib/ai/agent/execution/capture-types"
 
 import type { McpServer } from "@cognia/agent-config-types"
-import type { AcpMcpServerConfig } from "@/types/agent/external-agent"
+import type { AcpMcpServerConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 import type { SessionCreateOptions } from "@/lib/ai/agent/external/protocol-adapter"
 import type { AdapterExtension } from "@cognia/agent-contracts/adapter-extension"
 import { codexAppServerExtension } from "@cognia/agent-codex/app-server-client"
@@ -238,11 +238,11 @@ export interface ExternalAgentSessionManager {
   respondToPermission?: (
     agentId: string,
     sessionId: string,
-    response: import("@/types/agent/external-agent").AcpPermissionResponse
+    response: import("@cognia/plugin-contract/types/agent/external-agent").AcpPermissionResponse
   ) => Promise<void>
   respondToElicitation?: (
     agentId: string,
-    response: import("@/types/agent/external-agent").AcpElicitationResponse
+    response: import("@cognia/plugin-contract/types/agent/external-agent").AcpElicitationResponse
   ) => Promise<void>
   getSession?: (agentId: string, sessionId: string) => ExternalAgentSession | undefined
   addEventListener?: (agentId: string, listener: (event: ExternalAgentEvent) => void) => () => void
@@ -250,7 +250,7 @@ export interface ExternalAgentSessionManager {
   getAdapterExtension?: <T>(agentId: string, extension: AdapterExtension<T>) => T | null
   getAgentCapabilities?: (
     agentId: string
-  ) => import("@/types/agent/external-agent").AcpCapabilities | undefined
+  ) => import("@cognia/plugin-contract/types/agent/external-agent").AcpCapabilities | undefined
   addAgent(config: ExternalAgentConfig): Promise<unknown>
   compactSession?(agentId: string, sessionId: string, options?: { focus?: string }): Promise<void>
   execute(
@@ -375,7 +375,7 @@ export interface ExternalAgentSessionParams {
      * whether the protocol can carry Cognia's bridge at all. */
     capabilities?: {
       features?: unknown
-      negotiated?: import("@/types/agent/external-agent").AcpCapabilities
+      negotiated?: import("@cognia/plugin-contract/types/agent/external-agent").AcpCapabilities
     }
   }
   /** Publish the session's actual projected tool surface back to capability UI. */

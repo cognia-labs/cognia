@@ -16,7 +16,7 @@ import {
 } from "@/lib/pet/console/outcome-messages"
 import { consumeItem, purchaseItem } from "@/lib/pet/economy/shop"
 import { petItemTitle } from "@/lib/pet/plugin-display"
-import type { PetShopItem } from "@/types/pet"
+import type { PetShopItem } from "@cognia/plugin-contract/types/pet/index"
 
 /** The console's `pet` translator, as the toasts below need it. */
 export type PetTranslate = (key: string, values?: Record<string, string | number>) => string

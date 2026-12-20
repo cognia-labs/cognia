@@ -25,7 +25,11 @@ import { readChatHandoff } from "@/lib/agent/plan/chat-handoff"
 import { resolvePlanStrategy } from "@/lib/agent/plan/strategy"
 import { chatPlanStepHooks } from "@/lib/agent/plan/turn-driver"
 import { useChatStore } from "@/stores/chat"
-import type { AgentPlan, PlanStepContinueAction, PlanStepHalt } from "@/types/agent/plan"
+import type {
+  AgentPlan,
+  PlanStepContinueAction,
+  PlanStepHalt,
+} from "@cognia/plugin-contract/types/agent/plan"
 
 export interface PlanRunControls {
   busy: boolean

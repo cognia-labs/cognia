@@ -4,11 +4,11 @@ import React from "react"
 import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { registerPluginI18n, unregisterPluginI18n } from "@/lib/i18n/plugin-i18n-registry"
-import type { ContextResource } from "@/types/context-workbench"
+import type { ContextResource } from "@cognia/plugin-contract/types/context-workbench"
 import type {
   PluginA2UIContextPanelDef,
   PluginChatContextPanelDef,
-} from "@/types/plugin/plugin-context-panel"
+} from "@cognia/plugin-contract/types/plugin/plugin-context-panel"
 
 const invokePluginTool = jest.fn()
 jest.mock("@/lib/plugin/core/invoke-plugin-tool", () => ({

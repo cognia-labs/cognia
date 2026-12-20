@@ -43,9 +43,9 @@ import type {
   WorkflowRunLineage,
   WorkflowRunSecurityContext,
   WorkflowTriggeredFrom,
-} from "@/types/workflow/visual"
-import type { LoopItemError, LoopNodeParams } from "@/types/workflow/visual"
-import type { WorkflowExecutionBinding } from "@/types/workflow/deployment"
+} from "@cognia/plugin-contract/types/workflow/visual"
+import type { LoopItemError, LoopNodeParams } from "@cognia/plugin-contract/types/workflow/visual"
+import type { WorkflowExecutionBinding } from "@cognia/plugin-contract/types/workflow/deployment"
 import { resolveDeep, resolveExpression } from "./expression"
 import { IdempotencyCache, iterationCacheKey, type StepRouting } from "./idempotency"
 import type { RunLogger, StepEventMeta } from "./event-log"

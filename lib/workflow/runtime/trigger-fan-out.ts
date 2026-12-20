@@ -17,7 +17,7 @@
  */
 
 import { loggers } from "@cognia/logging"
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 import type { TriggerMatchContext } from "./trigger-subscriptions"
 
 const log = loggers.scheduler

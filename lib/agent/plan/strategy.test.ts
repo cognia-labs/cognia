@@ -1,5 +1,5 @@
 import { isLinearAgentTurnPlan, resolvePlanStrategy, type StrategyInput } from "./strategy"
-import type { PlanStep, PlanStepKind } from "@/types/agent/plan"
+import type { PlanStep, PlanStepKind } from "@cognia/plugin-contract/types/agent/plan"
 
 /** Build a chain of `n` steps where each depends on its predecessor. */
 function chain(n: number, kind: PlanStepKind = "agent_turn"): PlanStep[] {

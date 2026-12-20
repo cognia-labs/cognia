@@ -2,7 +2,7 @@
 // Mirrors the shapes the goal-status-pill story already builds inline, factored
 // out so the console / detail-sheet / tab / analytics stories share one source
 // of truth. Dependency-free (types only) so importing it never drags a store.
-import type { Goal, GoalEvent, GoalStatus } from "@/types/goal"
+import type { Goal, GoalEvent, GoalStatus } from "@cognia/plugin-contract/types/goal"
 import { DEFAULT_PROJECT_ID } from "@/lib/db/project-defaults"
 
 /** Fixed clock so timeline buckets + "elapsed" counters render deterministically. */

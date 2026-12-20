@@ -24,7 +24,7 @@ import {
   type BridgeScope,
   type ExternalBridgeSettings,
   type RetrievalBridgeDomain,
-} from "@/types/external-bridge"
+} from "@cognia/plugin-contract/types/external-bridge/index"
 import { retrievalTool, type RetrievalToolOutput } from "../handlers/retrieval"
 import { checkRetrievalCall } from "../permission-gate"
 import { MAX_RETRIEVAL_KNOWLEDGE_BASE_IDS } from "../types"

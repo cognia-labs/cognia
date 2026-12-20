@@ -137,7 +137,7 @@ import { isTauri } from "@/lib/utils"
 import { usePlatform } from "@/hooks/use-platform"
 import { toast } from "sonner"
 import { saveTwinRuntimeSettings, observeTwinRuntimeSettings } from "@/lib/db/twin-runtime-settings"
-import { DEFAULT_TWIN_RUNTIME_SETTINGS } from "@/types/twin"
+import { DEFAULT_TWIN_RUNTIME_SETTINGS } from "@cognia/plugin-contract/types/twin/index"
 import { TwinSettingsTab } from "./twin-settings-tab"
 import {
   registerMockExtension,

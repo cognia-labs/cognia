@@ -1,5 +1,5 @@
 /** Bilingual bot replies for Feishu's synchronous card callback response. */
-import type { ConnectorCallbackDecision } from "@/types/connectors/interaction"
+import type { ConnectorCallbackDecision } from "@cognia/plugin-contract/types/connectors/interaction"
 import { larkReplyLocale } from "./card-kit"
 
 export interface LarkCallbackToast {

@@ -11,7 +11,10 @@
  * runtimes (where the editor can swap the snippet for a direct import).
  */
 
-import { DEFAULT_WORKFLOW_SETTINGS, type VisualWorkflow } from "@/types/workflow/visual"
+import {
+  DEFAULT_WORKFLOW_SETTINGS,
+  type VisualWorkflow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 const NOW = 1_730_000_000_000
 

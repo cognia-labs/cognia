@@ -7,7 +7,7 @@ import type {
   PlanSource,
   PlanStatus,
   PlanStepStatus,
-} from "@/types/agent/plan"
+} from "@cognia/plugin-contract/types/agent/plan"
 import { registerNodeExecutor } from "../registry"
 import { getPlanRuntime } from "@/lib/agent/plan/runtime"
 import { buildPlanRepairClient } from "@/lib/agent/plan/repair-client"

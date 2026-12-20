@@ -20,7 +20,7 @@ import {
   type EnrichableSegment,
   type InboundMediaDeps,
 } from "@/lib/connectors/adapters/_shared/inbound-media"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 /** Host suffixes QQ serves group / C2C attachments from. */
 const MEDIA_HOST_SUFFIXES = [".qpic.cn", ".qlogo.cn", ".qq.com", ".qq.com.cn"]

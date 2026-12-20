@@ -26,8 +26,8 @@ import { contextPanelRegistry } from "@/lib/context-workbench/panel-registry"
 import { getPluginSignatureVerifier } from "@/lib/plugin/security/signature"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import { canUseTauriInvoke } from "@/lib/native/utils"
-import type { ContextResource } from "@/types/context-workbench"
-import type { Plugin, PluginManifest } from "@/types/plugin"
+import type { ContextResource } from "@cognia/plugin-contract/types/context-workbench"
+import type { Plugin, PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { stagedBuiltinFetch } from "./builtin-artifact-fixture"
 
 // What the host observes once sre-agent is enabled: its manifest id, the

@@ -1,6 +1,9 @@
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
-import type { AgentTeamEvidenceKind } from "@/types/agent/agent-team-runtime"
-import type { ProjectEnvironment, ProjectEnvironmentVersion } from "@/types/project-environment"
+import type { AgentTeamEvidenceKind } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
+import type {
+  ProjectEnvironment,
+  ProjectEnvironmentVersion,
+} from "@cognia/plugin-contract/types/project-environment"
 import type { WorkspaceBundleTurnLease } from "@/lib/task-workspace/run-lease"
 import type {
   AcquireWorkspaceBundle,

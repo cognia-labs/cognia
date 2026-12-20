@@ -1,7 +1,7 @@
 /** @jest-environment node */
-import type { PlatformAdapter } from "@/types/connectors/adapter"
-import type { ConversationDeliveryTarget } from "@/types/connectors/event"
-import type { RoomMemberRead } from "@/types/connectors/room-members"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
+import type { ConversationDeliveryTarget } from "@cognia/plugin-contract/types/connectors/event"
+import type { RoomMemberRead } from "@cognia/plugin-contract/types/connectors/room-members"
 import {
   ROOM_ROSTER_MAX_MEMBERS,
   ROOM_ROSTER_RETRY_MS,

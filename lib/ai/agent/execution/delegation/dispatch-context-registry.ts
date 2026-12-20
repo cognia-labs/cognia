@@ -17,7 +17,7 @@
  * `finally` so a re-used sessionId never inherits a stale context.
  */
 
-import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
+import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
 
 export interface DispatchContext {
   /** Nesting level the agent owning this session runs at. Top-level chat = 0. */

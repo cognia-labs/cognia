@@ -15,7 +15,11 @@ import { findBalanceAdapter } from "@/lib/subscription/balance/registry"
 
 import { balanceMeter, errorLimits } from "../meters"
 
-import type { LimitsSource, LimitsSourceContext, ProviderLimits } from "@/types/subscription"
+import type {
+  LimitsSource,
+  LimitsSourceContext,
+  ProviderLimits,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export const balanceLimitsSource: LimitsSource = {
   key: "balance",

@@ -12,7 +12,7 @@ import type {
   ItemOwnerRemoteHost,
   ItemOwnerThisDevice,
   OwnedItemKind,
-} from "@/types/placement/item-owner"
+} from "@cognia/plugin-contract/types/placement/item-owner"
 
 import type { AuthorityDecision } from "./authority"
 

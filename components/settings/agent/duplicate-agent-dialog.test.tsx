@@ -7,7 +7,7 @@
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { DuplicateAgentDialog } from "./duplicate-agent-dialog"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 
 function source(overrides: Partial<ExternalAgentConfig> = {}): ExternalAgentConfig {
   return {

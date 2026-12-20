@@ -29,7 +29,10 @@ import type {
   BotScopeKind,
 } from "@/lib/db/bot-types"
 import type { BotResolutionProblem } from "@/lib/bot/installed-bot"
-import type { PluginBotExecutor, PluginBotPolicyV1 } from "@/types/plugin/plugin-bot"
+import type {
+  PluginBotExecutor,
+  PluginBotPolicyV1,
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 const STATUSES = [
   "enabled",

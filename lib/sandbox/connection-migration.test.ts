@@ -1,4 +1,7 @@
-import type { LegacySandboxConnectionRow, SandboxConnectionRow } from "@/types/sandbox"
+import type {
+  LegacySandboxConnectionRow,
+  SandboxConnectionRow,
+} from "@cognia/plugin-contract/types/sandbox/index"
 import {
   defaultSandboxCapabilities,
   managedDesktopCapabilities,

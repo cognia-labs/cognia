@@ -8,7 +8,7 @@ import { TemplateCatalog } from "@/lib/templates/catalog"
 import { createTemplateDefinition } from "@/lib/templates/contracts"
 import { InMemoryTemplateRepository } from "@/lib/templates/repository"
 import type { TemplateRuntime } from "@/lib/templates/runtime"
-import type { AgentTeamTemplate } from "@/types/agent/agent-team"
+import type { AgentTeamTemplate } from "@cognia/plugin-contract/types/agent/agent-team"
 
 import {
   useSquadTemplatePlatformStatuses,

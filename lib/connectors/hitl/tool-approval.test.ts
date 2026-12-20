@@ -32,7 +32,10 @@ import {
   __resetApprovalRegistryForTesting,
 } from "@/lib/ai/agent/execution/hitl/approval-registry"
 import type { PermissionRequestEvent } from "@cognia/agent-config-types"
-import type { ConversationDeliveryTarget, ConversationReference } from "@/types/connectors/event"
+import type {
+  ConversationDeliveryTarget,
+  ConversationReference,
+} from "@cognia/plugin-contract/types/connectors/event"
 
 const REF: ConversationReference = { platform: "telegram", adapterId: "tg-1" }
 

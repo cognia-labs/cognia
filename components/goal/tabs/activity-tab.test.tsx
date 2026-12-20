@@ -5,7 +5,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { appendGoalEvent, createGoal } from "@/lib/db/goals"
 import { getDb } from "@/lib/db/schema"
 import { applyGoalEventRows, projectGoalEventForSync } from "@/lib/sync/handlers/goals"
-import type { Goal, GoalEvent } from "@/types/goal"
+import type { Goal, GoalEvent } from "@cognia/plugin-contract/types/goal"
 import { GoalActivityTab } from "./activity-tab"
 
 const goal: Goal = {

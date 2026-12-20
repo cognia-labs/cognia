@@ -57,7 +57,7 @@ import { requestWorkspaceDialog } from "@/lib/workspace/workspace-dialog-request
 import { requestJoinInvite } from "@/lib/chat/join-invite-request"
 import { useUIStore } from "@/stores/ui"
 import { requestComposerReference } from "@/lib/chat/composer-reference-request"
-import { DEFAULT_SIDEBAR_SIDE, type SidebarSide } from "@/types/shell/sidebar"
+import { DEFAULT_SIDEBAR_SIDE, type SidebarSide } from "@cognia/plugin-contract/types/shell/sidebar"
 import { petConsoleHref } from "@/lib/pet/console-tabs"
 
 const log = loggers.ui

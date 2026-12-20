@@ -41,7 +41,7 @@ import type {
   GitDiff,
   GitFileChange,
   GitStatus,
-} from "@/types/git"
+} from "@cognia/plugin-contract/types/git/index"
 
 import { createScmHost, type ScmHost } from "./host"
 import type { AgentChangeset, CaptureChangeset, IntegrationRun } from "./types"

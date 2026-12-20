@@ -27,7 +27,7 @@
  *    git installer does build, but frontend plugins have no such path.
  */
 
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import { serializeManifest } from "./manifest"
 import type { ConvertFileMap, ConvertSourceKind } from "./types"
 

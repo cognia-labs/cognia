@@ -16,7 +16,7 @@
 import { recordLimitsSnapshot } from "@/lib/subscription/limits/store"
 import { queryAccountLimitsCoalesced } from "@/lib/subscription/limits/coalesce"
 
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 /**
  * Newest `fetchedAt` this module has already written, per account.

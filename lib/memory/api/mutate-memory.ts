@@ -71,7 +71,7 @@ export async function updateExternalMemory(
   const scope = captureDatabaseScope()
   const [{ getSettings }, { resolveMemoryConfig }] = await Promise.all([
     import("@/lib/db/settings"),
-    import("@/types/memory/memory"),
+    import("@cognia/plugin-contract/types/memory/memory"),
   ])
   scope.assertActive()
   const settings = await getSettings()
@@ -251,7 +251,7 @@ export async function forgetExternalMemory(
   const scope = captureDatabaseScope()
   const [{ getSettings }, { resolveMemoryConfig }] = await Promise.all([
     import("@/lib/db/settings"),
-    import("@/types/memory/memory"),
+    import("@cognia/plugin-contract/types/memory/memory"),
   ])
   scope.assertActive()
   const settings = await getSettings()

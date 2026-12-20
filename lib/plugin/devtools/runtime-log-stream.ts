@@ -15,7 +15,7 @@
  * workbench shows a plugin's output wherever it was written.
  */
 
-import type { PluginType } from "@/types/plugin"
+import type { PluginType } from "@cognia/plugin-contract/types/plugin/index"
 import type { JsonSafeValue } from "@/lib/error/serialize-error"
 import { getPluginDebugger, type LogEntry } from "./debugger"
 import {

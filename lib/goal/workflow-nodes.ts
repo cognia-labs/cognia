@@ -12,7 +12,7 @@
  * surface as "no executor registered" run failures.
  */
 import type { ModuleWorkflowNodesModule } from "@/lib/modules/manifest-types"
-import type { Goal, GoalTemplate } from "@/types/goal"
+import type { Goal, GoalTemplate } from "@cognia/plugin-contract/types/goal"
 import { registerNodeExecutor } from "@/lib/workflow/nodes/registry"
 import { computeGoalAnalytics } from "@/lib/goal/analytics"
 import { getGoalRuntime } from "@/lib/goal/runtime"

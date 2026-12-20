@@ -41,7 +41,11 @@ import { getExecutorId } from "./run-lease"
 import { isRunLive } from "./run-cancel-registry"
 import { drainWorkflowRunQueue, isQueuedWorkflowRun, originalTriggerOf } from "./run-queue"
 export { originalTriggerOf }
-import type { InFlightRunRow, RunStatus, WorkflowRunRow } from "@/types/workflow/visual"
+import type {
+  InFlightRunRow,
+  RunStatus,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 /** Statuses a dead process can leave behind that the boot scan continues. */
 const RESUMABLE_STATUSES: readonly RunStatus[] = ["pending", "running"]

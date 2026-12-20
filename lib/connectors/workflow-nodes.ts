@@ -14,7 +14,7 @@ import {
 import { createDraft } from "@/lib/db/connector-drafts"
 import { nonRetryable } from "@/lib/workflow/nodes/shared/executor-support"
 import { assertPersonalSink } from "@/lib/execution/personal-sink"
-import type { ParsedConversationKey } from "@/types/connectors/event"
+import type { ParsedConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 
 type WorkflowOutboundRequest = Parameters<typeof enqueueOutbound>[0]["request"]
 
@@ -121,7 +121,8 @@ registerNodeExecutor({
     // An explicit `threadId` param targets a thread inside the conversation
     // and extends the FIFO lane key; the address is then resolved for that
     // thread's own key (`workflowDeliveryAddress`).
-    const { parseConversationKey, buildConversationKey } = await import("@/types/connectors/event")
+    const { parseConversationKey, buildConversationKey } =
+      await import("@cognia/plugin-contract/types/connectors/event")
     let parsedKey: ReturnType<typeof parseConversationKey>
     try {
       parsedKey = parseConversationKey(rawConversationKey)
@@ -346,7 +347,7 @@ registerNodeExecutor({
     if (!rawConversationKey) throw nonRetryable("action.connector.draft requires 'conversationKey'")
     if (!sessionId) throw nonRetryable("action.connector.draft requires 'sessionId'")
     if (!content) throw nonRetryable("action.connector.draft requires non-empty 'content'")
-    const { parseConversationKey } = await import("@/types/connectors/event")
+    const { parseConversationKey } = await import("@cognia/plugin-contract/types/connectors/event")
     let parsedKey: ReturnType<typeof parseConversationKey>
     try {
       parsedKey = parseConversationKey(rawConversationKey)
@@ -621,7 +622,7 @@ registerNodeExecutor({
     const waitStartedAt = Date.now()
 
     const reply = await new Promise<
-      import("@/types/connectors/event").NormalizedInboundEvent | null
+      import("@cognia/plugin-contract/types/connectors/event").NormalizedInboundEvent | null
     >((resolve, reject) => {
       let settled = false
       const cleanup = (): void => {
@@ -630,7 +631,8 @@ registerNodeExecutor({
         dispose()
       }
       const settle = (
-        value: import("@/types/connectors/event").NormalizedInboundEvent | null
+        value:
+          import("@cognia/plugin-contract/types/connectors/event").NormalizedInboundEvent | null
       ): void => {
         if (settled) return
         settled = true

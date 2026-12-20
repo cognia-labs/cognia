@@ -43,7 +43,7 @@ import {
 import { CompanionApiError } from "@/lib/tauri/companion-auth"
 import { CompanionError } from "@/lib/tauri/transport-companion"
 import { RtcCarrierError } from "@/lib/tauri/transport-rtc"
-import type { ItemOwnerRemoteHost } from "@/types/placement/item-owner"
+import type { ItemOwnerRemoteHost } from "@cognia/plugin-contract/types/placement/item-owner"
 
 import { readHostFacts, type HostFacts } from "./host-facts"
 import {

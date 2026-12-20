@@ -39,7 +39,7 @@ import type {
   StepExecutionContext,
   StepExecutionResult,
   TriggerEvent,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { workflowVersionDigest } from "@/lib/workflow/versioning/version-snapshot"
 
 const trigger: TriggerEvent = {

@@ -44,7 +44,7 @@ import {
   __liveSubagentRunCountForTesting,
 } from "./subagent-cancel-registry"
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
-import type { PluginSubagentDispatchResult } from "@/types/plugin/plugin-agent-sdk"
+import type { PluginSubagentDispatchResult } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 import {
   registerKnowledgeAccessForSession,
   clearKnowledgeReaderForSession,

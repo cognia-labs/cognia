@@ -17,7 +17,7 @@ import {
 import type {
   PluginDispatchErrorEnvelope,
   PluginSubagentDispatchResult,
-} from "@/types/plugin/plugin-agent-sdk"
+} from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 
 const journal = createDexieBackgroundTaskJournal()
 

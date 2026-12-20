@@ -33,7 +33,7 @@ import {
 } from "@/lib/issues/views"
 import type { IssueBoardFilter, IssueGroupBy } from "@/lib/issues/board-model"
 import { persistLocalStorage } from "@/stores/persist-storage"
-import type { IssueStatus } from "@/types/issues"
+import type { IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 
 /** Stored overrides for one view id. Absent keys fall back to the definition. */
 export type IssueViewOverrides = Partial<IssueViewPreferences>

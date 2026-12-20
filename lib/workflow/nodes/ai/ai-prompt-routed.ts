@@ -34,7 +34,7 @@ import { RoutingAttemptController } from "@cognia/provider-routing/routing-attem
 import type { RouterFusionSurface } from "@cognia/router-fusion/settings/switches"
 import { isRefusal, type RouterFusionRefusalError } from "@/lib/router-fusion/gate/faults"
 import type { UtilityRunOrigin } from "@/lib/router-fusion/gate/utility-ledger"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { budgetedLlmClient } from "@/lib/execution/run-budget-rail"
 import { RunBudgetError } from "@/lib/execution/run-ledger"
 

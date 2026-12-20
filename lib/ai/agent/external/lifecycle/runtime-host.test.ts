@@ -4,7 +4,7 @@ import type {
   ExternalAgentJsDistribution,
   ExternalAgentRuntimeCatalogEntry,
   ExternalAgentRuntimeReceipt,
-} from "@/types/agent/external-agent-lifecycle"
+} from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 
 const LOCK_SHA = "a".repeat(64)
 const NOW = new Date("2026-08-22T12:00:00.000Z")

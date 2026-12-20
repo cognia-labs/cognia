@@ -6,7 +6,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createIssueProject } from "@/lib/db/issue-projects"
 import { createIssue, getIssue } from "@/lib/db/issues"
 import { appendIssueEvent, listIssueEvents } from "@/lib/db/issue-events"
-import { syncActorFor, type IssueActor } from "@/types/issues"
+import { syncActorFor, type IssueActor } from "@cognia/plugin-contract/types/issues/index"
 import { listWorkspaceSyncConflicts, resolveSyncConflict } from "./conflicts"
 
 /** One issue's open conflicts, through the workspace read the panel uses. */

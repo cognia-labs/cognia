@@ -12,7 +12,7 @@ import {
   useEdgeDiagnostics,
 } from "./use-diagnostics"
 import type { EditorStore } from "./store"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 function workflowWithUnknownRef(): VisualWorkflow {
   return {

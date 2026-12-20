@@ -22,12 +22,12 @@
 // cursor never skips a failed event (no "advance past the hole").
 
 import { getDb } from "@/lib/db/schema"
-import type { ExecutionRun, RunEvent } from "@/types/execution/run"
-import type { NotificationProjectionWork } from "@/types/notifications/delivery"
+import type { ExecutionRun, RunEvent } from "@cognia/plugin-contract/types/execution/run"
+import type { NotificationProjectionWork } from "@cognia/plugin-contract/types/notifications/delivery"
 import type {
   NotificationPolicyContext,
   NotificationRouteDecision,
-} from "@/types/notifications/decision"
+} from "@cognia/plugin-contract/types/notifications/decision"
 import { getExecutionRun, listExecutionRunEventsRange } from "@/lib/db/execution-runs"
 import { getLatestRunResultSummary } from "@/lib/db/run-result-summaries"
 import {

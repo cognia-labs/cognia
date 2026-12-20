@@ -27,8 +27,17 @@
  * plugin-tool lookup) and these stay unit-testable.
  */
 
-import type { VisualWorkflow, WorkflowEdge, WorkflowNode } from "@/types/workflow/visual"
-import type { AgentPlan, CreatePlanInput, PlanStep, PlanStepKind } from "@/types/agent/plan"
+import type {
+  VisualWorkflow,
+  WorkflowEdge,
+  WorkflowNode,
+} from "@cognia/plugin-contract/types/workflow/visual"
+import type {
+  AgentPlan,
+  CreatePlanInput,
+  PlanStep,
+  PlanStepKind,
+} from "@cognia/plugin-contract/types/agent/plan"
 import { synthesizePlanWorkflow } from "./synthesize-workflow"
 import { planStepPrompt } from "./steps"
 

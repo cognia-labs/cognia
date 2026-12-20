@@ -23,16 +23,16 @@ import {
   type PluginSubscriptionProviderSingleDefinition,
   type SubscriptionProviderDefinition,
   type SubscriptionModelDefinition,
-} from "@/types/subscription/provider-definition"
+} from "@cognia/plugin-contract/types/subscription/provider-definition"
 export {
   expandPluginSubscriptionProviders,
   isSubscriptionProviderFamily,
   validateSubscriptionProvider,
-} from "@/types/subscription/provider-definition"
+} from "@cognia/plugin-contract/types/subscription/provider-definition"
 
 import { notifySubscriptionChanged } from "./subscription-events"
 import type { getDb } from "@/lib/db/schema"
-import { isValidSubscriptionProviderId } from "@/types/subscription/credential"
+import { isValidSubscriptionProviderId } from "@cognia/plugin-contract/types/subscription/credential"
 
 /**
  * An account-bound settings write: the database a person-started save was
@@ -46,7 +46,7 @@ export interface SettingsWriteScope {
 export type {
   PluginSubscriptionProviderDefinition,
   SubscriptionProviderDefinition,
-} from "@/types/subscription/provider-definition"
+} from "@cognia/plugin-contract/types/subscription/provider-definition"
 
 const builtins: readonly SubscriptionProviderDefinition[] = [
   { id: "anthropic", name: "Anthropic", authMode: "anthropic-oauth", source: "builtin" },
@@ -117,7 +117,7 @@ function changed() {
   notifySubscriptionChanged()
 }
 
-export { isValidSubscriptionProviderId } from "@/types/subscription/credential"
+export { isValidSubscriptionProviderId } from "@cognia/plugin-contract/types/subscription/credential"
 
 /** Preserve the existing ID-only host surface while retaining declared model information. */
 export function subscriptionModelMetadata(

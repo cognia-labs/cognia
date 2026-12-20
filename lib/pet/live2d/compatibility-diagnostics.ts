@@ -1,4 +1,7 @@
-import type { PetAssetDiagnostic, PetAssetDiagnosticCode } from "@/types/pet"
+import type {
+  PetAssetDiagnostic,
+  PetAssetDiagnosticCode,
+} from "@cognia/plugin-contract/types/pet/index"
 import type { Live2dCompatibilityDiagnostic } from "./types"
 
 const OPTIONAL_CODES = new Set<Live2dCompatibilityDiagnostic["code"]>([

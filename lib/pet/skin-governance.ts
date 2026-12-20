@@ -3,7 +3,7 @@ import type {
   PetSkinCapabilities,
   PetSkinId,
   PetSkinSelection,
-} from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
 
 export const PET_SKIN_CAPABILITIES: Readonly<Record<PetSkinId, PetSkinCapabilities>> = {
   media: {

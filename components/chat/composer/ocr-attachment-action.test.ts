@@ -1,5 +1,5 @@
 import { applyComposerOcr } from "./ocr-attachment-action"
-import type { OcrResult } from "@/types/ocr"
+import type { OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 
 function mkResult(text: string): OcrResult {
   return {

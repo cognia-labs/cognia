@@ -22,7 +22,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { OcrTextOverlay } from "./ocr-text-overlay"
-import type { OcrResult } from "@/types/ocr"
+import type { OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 
 export interface OcrResultBubbleProps {
   open: boolean

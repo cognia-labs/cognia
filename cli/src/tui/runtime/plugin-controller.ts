@@ -51,7 +51,7 @@ import { compareVersions } from "@/lib/plugin/package/dependency-resolver"
 import { formatGithubPluginRef, parseGithubPluginRef } from "@/lib/plugin/package/github-source"
 import type { CompanionRequirement, TuiAction } from "../state/types"
 import { isCompanionTool, probeCompanionBinary } from "./companion-tools"
-import type { PluginManifest, PluginPermission } from "@/types/plugin"
+import type { PluginManifest, PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 
 type RuntimePluginInfo = PluginInfo &
   Pick<PluginManifest, "requires"> & { status?: string; awaitingTrust?: boolean }

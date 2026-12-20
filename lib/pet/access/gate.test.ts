@@ -1,4 +1,4 @@
-import type { PetEvent, PetProfile } from "@/types/pet"
+import type { PetEvent, PetProfile } from "@cognia/plugin-contract/types/pet/index"
 import {
   checkInteractionAccepted,
   MAX_COINS_PER_REWARD,

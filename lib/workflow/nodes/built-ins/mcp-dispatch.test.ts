@@ -36,7 +36,11 @@ import "."
 import { getExecutor } from "../registry"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import type { McpServer } from "@cognia/agent-config-types"
-import type { StepExecutionContext, TriggerEvent, WorkflowNodeKind } from "@/types/workflow/visual"
+import type {
+  StepExecutionContext,
+  TriggerEvent,
+  WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 const trigger: TriggerEvent = {
   workflowId: "wf",

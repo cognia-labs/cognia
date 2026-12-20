@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { A2UIAccordion } from "./a2ui-accordion"
-import type { A2UIAccordionComponent } from "@/types/a2ui/schema"
+import type { A2UIAccordionComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
 import { childStub, withA2UISurface } from "@/lib/storybook/fixtures/a2ui-surface"
 

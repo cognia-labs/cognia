@@ -7,7 +7,7 @@ import type { SharePayload } from "@/lib/share/types"
 import { useA2UIStore } from "@/stores/a2ui/a2ui-store"
 import { createA2UISurface } from "@cognia/a2ui-core/parser"
 import { A2UISurface } from "@/components/a2ui/a2ui-surface"
-import type { A2UIComponent, A2UISurfaceType } from "@/types/a2ui/schema"
+import type { A2UIComponent, A2UISurfaceType } from "@cognia/plugin-contract/types/a2ui/schema"
 
 interface ExportedA2UIApp {
   components?: unknown

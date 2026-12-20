@@ -18,7 +18,11 @@ import { useTranslations } from "next-intl"
 import { InfoIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import type { TriggerPolicy, TriggerRule, TriggerBlocker } from "@/types/connectors/policy"
+import type {
+  TriggerPolicy,
+  TriggerRule,
+  TriggerBlocker,
+} from "@cognia/plugin-contract/types/connectors/policy"
 
 interface PolicyInfoProps {
   policy: TriggerPolicy | undefined

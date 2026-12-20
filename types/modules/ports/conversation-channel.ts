@@ -23,16 +23,16 @@ import type {
   BuiltInSkillContext,
   BuiltInSkillResult,
 } from "@/lib/skills/built-in/types"
-import type { AuditKind } from "@/types/connectors/audit"
-import type { Capability } from "@/types/connectors/capability"
+import type { AuditKind } from "@cognia/plugin-contract/types/connectors/audit"
+import type { Capability } from "@cognia/plugin-contract/types/connectors/capability"
 import type {
   CallbackActorScope,
   ConnectorCallbackBindingKind,
-} from "@/types/connectors/interaction"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
-import type { A2UISegmentContent } from "@/types/connectors/segment"
+} from "@cognia/plugin-contract/types/connectors/interaction"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
 import type { NotificationRecord } from "@/types/notifications"
-import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
+import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
 import type { PrincipalRefV1 } from "@cognia/plugin-contract/types/execution/acting-identity"
 
 /** A person as a channel's platform names them. */

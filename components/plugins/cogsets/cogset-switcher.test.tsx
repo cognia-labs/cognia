@@ -30,7 +30,7 @@ jest.mock("@/components/plugins/cogpacks/cogpack-export-dialog", () => ({
 }))
 
 import type { CogsetsView } from "@/hooks/plugins/use-cogsets"
-import type { CogsetRow } from "@/types/plugin/plugin-cogset"
+import type { CogsetRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 const writing: CogsetRow = {
   id: "w",

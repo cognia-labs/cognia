@@ -1,6 +1,6 @@
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { readCachedPage, readCachedResult, writeCachedPage, writeCachedResult } from "./cache"
-import type { OcrPage, OcrResult } from "@/types/ocr"
+import type { OcrPage, OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 
 const sample: OcrResult = {
   providerId: "mistral-ocr",

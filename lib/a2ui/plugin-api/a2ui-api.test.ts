@@ -7,7 +7,10 @@ const store = {
 
 jest.mock("@/stores/a2ui", () => ({ useA2UIStore: { getState: () => store } }))
 
-import type { A2UITemplateDef, PluginA2UIComponent } from "@/types/plugin"
+import type {
+  A2UITemplateDef,
+  PluginA2UIComponent,
+} from "@cognia/plugin-contract/types/plugin/index"
 import {
   __resetA2UISurfaceOwnershipForTesting,
   clearA2UISurfacesForPlugin,

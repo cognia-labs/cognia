@@ -4,7 +4,7 @@ import {
   resolveMaxRevisions,
   reviewNodeId,
 } from "./task-review-policy"
-import type { AgentTeamConfig } from "@/types/agent/agent-team"
+import type { AgentTeamConfig } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const config = (taskReview?: AgentTeamConfig["taskReview"]): AgentTeamConfig =>
   ({ taskReview }) as AgentTeamConfig

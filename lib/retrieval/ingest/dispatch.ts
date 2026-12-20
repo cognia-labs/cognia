@@ -12,7 +12,7 @@
  * default before the user confirms.
  */
 
-import type { TwinSourceFormat, TwinSourceKind } from "@/types/twin"
+import type { TwinSourceFormat, TwinSourceKind } from "@cognia/plugin-contract/types/twin/index"
 
 /** Result of dispatching a source — consumed by `parse.ts`. */
 export interface DispatchResult {

@@ -17,7 +17,7 @@ import {
   resolveModelPricingUsd,
   type ResolvePricingOptions,
 } from "@/lib/usage/pricing"
-import type { ExternalAgentResult } from "@/types/agent/external-agent"
+import type { ExternalAgentResult } from "@cognia/plugin-contract/types/agent/external-agent"
 
 /** Prefix of the per-invocation cost steps. Reserved (`__host:`), plugin-unwritable. */
 export const BOT_RUN_COST_STEP_PREFIX = "__host:cost:"

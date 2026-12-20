@@ -118,12 +118,15 @@ import {
   type ProjectViews,
 } from "./project-context-workbench"
 import { ParkedView, ParkedViewSlot, useParkedViewTarget } from "./parked-view"
-import type { ContextPanelMode, TextSelectionCoordinates } from "@/types/context-workbench"
-import { WORKBENCH_RAIL_WIDTH_PX } from "@/types/shell/workbench-rail"
+import type {
+  ContextPanelMode,
+  TextSelectionCoordinates,
+} from "@cognia/plugin-contract/types/context-workbench"
+import { WORKBENCH_RAIL_WIDTH_PX } from "@cognia/plugin-contract/types/shell/workbench-rail"
 import { useShowKeyboardHints } from "@/hooks/ui/use-pointer"
 import type { EditorLike, MonacoLike } from "@/hooks/use-monaco-markers"
 import { useChatStore } from "@/stores/chat"
-import type { FileSelectionRef } from "@/types/artifact/artifact"
+import type { FileSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 import { fileUriToPath } from "@/lib/files/path-uri"
 import { revealInExplorer } from "@/lib/tauri/opener"
 import { loadConfiguredMonaco } from "@/lib/canvas/monaco-loader"

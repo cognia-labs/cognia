@@ -12,8 +12,8 @@ import {
   CONTEXT_RESOURCE_READ_PERMISSIONS,
   type ContextPanelDefinition,
   type ContextPanelRenderProps,
-} from "@/types/context-workbench"
-import type { PluginManifest } from "@/types/plugin/plugin"
+} from "@cognia/plugin-contract/types/context-workbench"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 
 export interface ContextPanelBridgeError {
   pluginId: string

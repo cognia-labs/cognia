@@ -39,8 +39,11 @@ import {
   type ExecutionRunDetailSources,
 } from "@/lib/execution/run-detail-source"
 import { projectRunDetail, type RunDetailProjection } from "@/lib/execution/run-detail-model"
-import type { ExecutionRun, ExecutionRunInterrupt } from "@/types/execution/run"
-import type { BotHandlerResultV1 } from "@/types/bot/run"
+import type {
+  ExecutionRun,
+  ExecutionRunInterrupt,
+} from "@cognia/plugin-contract/types/execution/run"
+import type { BotHandlerResultV1 } from "@cognia/plugin-contract/types/bot/run"
 import type { BotRunCostSummary } from "@/lib/bot/runtime/run-cost"
 
 export interface ExecutionRunDetailState {

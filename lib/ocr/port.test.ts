@@ -1,4 +1,4 @@
-import { DEFAULT_OCR_SETTINGS, type UserOcrSettings } from "@/types/ocr"
+import { DEFAULT_OCR_SETTINGS, type UserOcrSettings } from "@cognia/plugin-contract/types/ocr/index"
 
 const builtDeps = (settings: UserOcrSettings = DEFAULT_OCR_SETTINGS) => ({
   registry: { marker: "registry" },

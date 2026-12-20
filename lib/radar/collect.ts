@@ -24,7 +24,10 @@ import { hasNoLeakingPii, normalizeForRedaction, redactText } from "@cognia/reda
 import { collectExternalRadarSignals } from "@/lib/integrations/personal-sources/radar-signals"
 import { smartPreFilter } from "./prefilter"
 import { radarItemPromptText } from "./prompts"
-import type { RadarDataItem, RadarExternalSourcesSettings } from "@/types/radar"
+import type {
+  RadarDataItem,
+  RadarExternalSourcesSettings,
+} from "@cognia/plugin-contract/types/radar/index"
 
 const DAY_MS = 86_400_000
 const BLOCKED_GOAL_STATUSES = new Set(["paused", "budget_limited", "turn_limited", "timed_out"])

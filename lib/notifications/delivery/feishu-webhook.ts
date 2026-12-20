@@ -17,10 +17,13 @@
 // The executor is DI-shaped (`sendHttp`, `resolveSecret`, `now`) so it's
 // unit-testable with no Tauri and no network.
 
-import type { NotificationTarget } from "@/types/notifications/target"
-import type { NotificationRenderedPayload } from "@/types/notifications/result"
-import type { NotificationAttemptOutcome } from "@/types/notifications/delivery"
-import type { TauriHttpRequest, TauriHttpResponse } from "@/types/connectors/adapter"
+import type { NotificationTarget } from "@cognia/plugin-contract/types/notifications/target"
+import type { NotificationRenderedPayload } from "@cognia/plugin-contract/types/notifications/result"
+import type { NotificationAttemptOutcome } from "@cognia/plugin-contract/types/notifications/delivery"
+import type {
+  TauriHttpRequest,
+  TauriHttpResponse,
+} from "@cognia/plugin-contract/types/connectors/adapter"
 
 /** The deps the executor needs — injected for testability + shell swaps. */
 export interface FeishuWebhookDeps {

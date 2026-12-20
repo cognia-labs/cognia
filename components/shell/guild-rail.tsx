@@ -53,7 +53,7 @@ import { ShellLayoutDialog } from "./shell-layout-dialog"
 import { SidebarRovingGroup, SidebarRowsScope, useSidebarRowRoving } from "./sidebar-row-roving"
 import { useShellNavShortcuts } from "./use-shell-nav-shortcuts"
 import { WorkspaceBadge, WorkspaceSwitcher } from "./workspace-switcher"
-import { GUILD_RAIL_WIDTH_PX, type SidebarSide } from "@/types/shell/sidebar"
+import { GUILD_RAIL_WIDTH_PX, type SidebarSide } from "@cognia/plugin-contract/types/shell/sidebar"
 
 const log = loggers.ui
 

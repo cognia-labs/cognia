@@ -7,7 +7,7 @@ jest.mock("@/lib/tauri/transport-instance", () => ({ transport: { call: jest.fn(
 
 import { CompanionError } from "@/lib/tauri/transport-companion"
 import { createEditorStore } from "@/lib/workflow/editor/store"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import {
   HOST_WRITE_SETTLE_TIMEOUT_MS,

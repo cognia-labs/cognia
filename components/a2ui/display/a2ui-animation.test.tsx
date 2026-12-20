@@ -6,7 +6,7 @@ import React from "react"
 import { render, screen } from "@testing-library/react"
 import { A2UIAnimation } from "./a2ui-animation"
 import type { A2UIAnimationComponentDef } from "@/types/a2ui/animation"
-import type { A2UIComponentProps } from "@/types/a2ui/schema"
+import type { A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
 
 // Mock motion/react
 jest.mock("motion/react", () => ({

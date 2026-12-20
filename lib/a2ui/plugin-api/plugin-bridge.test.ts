@@ -6,7 +6,10 @@
 import React from "react"
 import { render, screen } from "@testing-library/react"
 import { PluginA2UIBridge } from "./plugin-bridge"
-import type { PluginA2UIComponent, A2UITemplateDef } from "@/types/plugin"
+import type {
+  PluginA2UIComponent,
+  A2UITemplateDef,
+} from "@cognia/plugin-contract/types/plugin/index"
 import { PluginRegistry } from "@/lib/plugin/core/registry"
 import { reservePluginOwnership } from "@/lib/plugin/registries/createOverlayRegistry"
 import type { PluginLifecycleHooks } from "@/lib/plugin/messaging/hooks-system"

@@ -18,7 +18,11 @@ import { ALL_PET_SPECIES } from "@/lib/pet/skins/species-traits"
 import { listPetModels } from "@/lib/db/pet-models"
 import { usePetSettingsView } from "@/lib/pet/settings"
 import { useActiveLive2dModel } from "@/hooks/pet/use-active-live2d-model"
-import { DEFAULT_PET_SETTINGS, type PetBones, type PetSpecies } from "@/types/pet"
+import {
+  DEFAULT_PET_SETTINGS,
+  type PetBones,
+  type PetSpecies,
+} from "@cognia/plugin-contract/types/pet/index"
 import { updatePetSettings } from "@/lib/pet/settings-sync"
 import { PetRenderer } from "../pet-renderer"
 import { PetTabSkeleton } from "./pet-console-skeleton"

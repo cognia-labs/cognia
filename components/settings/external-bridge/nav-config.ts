@@ -36,7 +36,10 @@ import type {
   SettingsNavGroup,
   SettingsNavItem,
 } from "@/components/settings/common/settings-panel-nav"
-import { ALL_BRIDGE_SCOPES, type BridgeScope } from "@/types/external-bridge"
+import {
+  ALL_BRIDGE_SCOPES,
+  type BridgeScope,
+} from "@cognia/plugin-contract/types/external-bridge/index"
 
 export type BridgePanelId = "server" | "scopes" | "workspace" | "inbound" | "setup" | "audit"
 

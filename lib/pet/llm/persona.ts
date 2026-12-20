@@ -11,7 +11,7 @@
 // data. The recall framing is the chat recall's own (shared, not owned here),
 // and the emotion-tag line is the protocol `emotion-tags.ts` parses.
 
-import type { PetBones, PetMood, PetSoul } from "@/types/pet"
+import type { PetBones, PetMood, PetSoul } from "@cognia/plugin-contract/types/pet/index"
 import { MEMORY_RECALL_PREAMBLE, RECALL_HEADING } from "@cognia/memory/runtime/recall-framing"
 import { resolvePrompt } from "@/lib/prompts/resolve"
 import type { PromptOverrideSnapshot } from "@/lib/prompts/snapshot"

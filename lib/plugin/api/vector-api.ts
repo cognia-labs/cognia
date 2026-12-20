@@ -29,7 +29,7 @@ import type {
   VectorSearchResult,
   CollectionOptions,
   CollectionStats,
-} from "@/types/plugin/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import { nanoid } from "nanoid"
 import type { UserProviderSettings } from "@cognia/provider-types"
 

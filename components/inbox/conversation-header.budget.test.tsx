@@ -19,7 +19,7 @@
 import { render } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import messages from "@/i18n/messages/en.json"
-import type { TriggerPolicy } from "@/types/connectors/policy"
+import type { TriggerPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: jest.fn(), back: jest.fn() }),

@@ -1,6 +1,6 @@
 import { resolveLspServers } from "./resolve-config"
 import { BUILTIN_LSP_SERVERS } from "./builtin-defaults"
-import type { LspProjectFile, LspServerConfig } from "@/types/lsp/config"
+import type { LspProjectFile, LspServerConfig } from "@cognia/plugin-contract/types/lsp/config"
 
 const ALL_BUILTIN_IDS = [...BUILTIN_LSP_SERVERS.map((s) => s.id)].sort()
 

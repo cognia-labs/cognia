@@ -1,4 +1,4 @@
-import type { PetAssetDiagnostic, PetRenderMode } from "@/types/pet"
+import type { PetAssetDiagnostic, PetRenderMode } from "@cognia/plugin-contract/types/pet/index"
 
 export type PetRenderPriority = "thumbnail" | "console" | "interactive" | "configuration"
 export type PetRuntimeResource = "webglContexts" | "tickers" | "timers"

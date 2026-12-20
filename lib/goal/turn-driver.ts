@@ -43,8 +43,8 @@ import type {
   AgentHookContext,
   LifecycleHookFirer,
 } from "@/lib/ai/agent/execution/hooks/lifecycle-firer"
-import type { ExitReason, Goal, GoalStatus } from "@/types/goal"
-import { isTerminalGoalStatus, statusForExit } from "@/types/goal"
+import type { ExitReason, Goal, GoalStatus } from "@cognia/plugin-contract/types/goal"
+import { isTerminalGoalStatus, statusForExit } from "@cognia/plugin-contract/types/goal"
 import { appendGoalEvent, getGoal, updateGoal } from "@/lib/db/goals"
 import { evaluateExitConditions } from "./exit-conditions"
 import { evaluateGoal } from "./judge"

@@ -4,7 +4,7 @@
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen, waitFor } from "@testing-library/react"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 jest.mock("./workflow-card", () => ({
   WorkflowCard: ({ workflow }: { workflow: WorkflowRow }) => (

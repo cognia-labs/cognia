@@ -5,7 +5,7 @@ import { MemoryComposer } from "./memory-composer"
 import { resetStore } from "@/lib/storybook/seed-stores"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { buildTeam } from "@/lib/storybook/fixtures/agent-team"
-import type { SharedMemoryEntry } from "@/types/agent/agent-team"
+import type { SharedMemoryEntry } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const existing: SharedMemoryEntry = {
   key: "decision.reducer-fix",

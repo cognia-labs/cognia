@@ -13,7 +13,7 @@ import { useTranslations } from "next-intl"
 
 import { StatStrip, type StatStripItem } from "@/components/surface/stat-strip"
 import { buildBotStats, type BotConsoleRow } from "@/lib/bot/console/bot-rows"
-import type { PluginBotExecutor } from "@/types/plugin/plugin-bot"
+import type { PluginBotExecutor } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 import { cn } from "@/lib/utils"
 
 import { BotLifecycleControls } from "./bot-lifecycle-controls"

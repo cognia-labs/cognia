@@ -21,7 +21,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react"
 import { useTheme } from "next-themes"
 import { useSettingsStore } from "@/stores/settings"
 import { useAccountStore } from "@/stores/account/account-store"
-import type { BackgroundSettings, Wallpaper } from "@/types/appearance"
+import type { BackgroundSettings, Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 import {
   listPluginWallpapers,
   subscribePluginWallpapers,

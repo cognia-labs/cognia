@@ -12,7 +12,7 @@ import {
 } from "./usage-format"
 
 import { buildUsageGlance, type UsageGlanceSnapshotV1 } from "@/lib/usage/usage-glance"
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 import type { TrayUsageAccount, TrayUsageMeterSummary } from "./types"
 
 function windowMeter(over: Partial<TrayUsageMeterSummary> = {}): TrayUsageMeterSummary {

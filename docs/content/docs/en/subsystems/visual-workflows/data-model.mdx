@@ -22,7 +22,7 @@ A workflow is a `VisualWorkflow` graph made of `WorkflowNode` plus `WorkflowEdge
 
 ## The graph type
 
-`VisualWorkflow` (`types/workflow/visual.ts:242-285`) is the single persisted authority for a workflow definition. It carries identity, the node and edge arrays, run-time settings, declarative credential references, variables, pin data, static data, the editor viewport, and folder placement.
+`VisualWorkflow` (`packages/plugin-contract/src/types/workflow/visual.ts:242-285`) is the single persisted authority for a workflow definition. It carries identity, the node and edge arrays, run-time settings, declarative credential references, variables, pin data, static data, the editor viewport, and folder placement.
 
 | Field | Source | Purpose |
 | --- | --- | --- |
@@ -42,7 +42,7 @@ A workflow is a `VisualWorkflow` graph made of `WorkflowNode` plus `WorkflowEdge
 | `isTemplate` / `isBuiltIn` | visual.ts:242-285 | template and built-in flags |
 
 ```ts
-// types/workflow/visual.ts:287-323 — node and node data
+// packages/plugin-contract/src/types/workflow/visual.ts:287-323 — node and node data
 export interface WorkflowNode<TParams = Record<string, unknown>> {
   // id (n_ prefix), type: WorkflowNodeKind, position, data: WorkflowNodeData<TParams>
 }
@@ -57,14 +57,14 @@ export interface WorkflowNodeData<TParams> {
 }
 ```
 
-`WorkflowNodeData` (`types/workflow/visual.ts:305-323`) declares an open `[key: string]: unknown` index signature precisely so React Flow v12 can attach its own data without TypeScript friction. Edges are `WorkflowEdge` (`types/workflow/visual.ts:325-334`) whose `WorkflowEdgeKind` (`types/workflow/visual.ts:336`) is one of `default | conditional | parallel | loop | error`.
+`WorkflowNodeData` (`packages/plugin-contract/src/types/workflow/visual.ts:305-323`) declares an open `[key: string]: unknown` index signature precisely so React Flow v12 can attach its own data without TypeScript friction. Edges are `WorkflowEdge` (`packages/plugin-contract/src/types/workflow/visual.ts:325-334`) whose `WorkflowEdgeKind` (`packages/plugin-contract/src/types/workflow/visual.ts:336`) is one of `default | conditional | parallel | loop | error`.
 
 ## The 153-kind taxonomy
 
 `WorkflowNodeKind` is a union of 153 string literals, mirrored by the `WORKFLOW_NODE_KINDS` runtime array. `workflowNodeCategory()` buckets each kind into one of 7 categories and maps `pattern.*` onto `action`.
 
 ```ts
-// types/workflow/visual.ts:130-141
+// packages/plugin-contract/src/types/workflow/visual.ts:130-141
 export function workflowNodeCategory(kind: WorkflowNodeKind): WorkflowNodeCategory {
   const head = kind.split(".")[0]
   if (head === "trigger") return "trigger"
@@ -93,10 +93,10 @@ The 6 `pattern.*` kinds are synthesizer-only — they are emitted by the AI plan
 
 ## Settings, retries, and defaults
 
-`WorkflowSettings` (`types/workflow/visual.ts:338-354`) holds `errorPolicy`, `timeoutMs`, `concurrency`, an optional `maxConcurrency`, `retryDefaults` (`WorkflowRetryPolicy`, `types/workflow/visual.ts:356-362`), and an optional `timezone`. There are two distinct concurrency knobs: `concurrency` caps concurrent **runs** of the workflow, while `maxConcurrency` caps concurrent **nodes** inside a single run.
+`WorkflowSettings` (`packages/plugin-contract/src/types/workflow/visual.ts:338-354`) holds `errorPolicy`, `timeoutMs`, `concurrency`, an optional `maxConcurrency`, `retryDefaults` (`WorkflowRetryPolicy`, `packages/plugin-contract/src/types/workflow/visual.ts:356-362`), and an optional `timezone`. There are two distinct concurrency knobs: `concurrency` caps concurrent **runs** of the workflow, while `maxConcurrency` caps concurrent **nodes** inside a single run.
 
 ```ts
-// types/workflow/visual.ts:633-638
+// packages/plugin-contract/src/types/workflow/visual.ts:633-638
 export const DEFAULT_WORKFLOW_SETTINGS = {
   errorPolicy: "stop",
   timeoutMs: 600_000,
@@ -105,16 +105,16 @@ export const DEFAULT_WORKFLOW_SETTINGS = {
 }
 ```
 
-`DEFAULT_RETRY_POLICY` (`types/workflow/visual.ts:640-645`) supplies the same retry shape standalone. `WorkflowCredentialRef` (`types/workflow/visual.ts:364-369`) stores reference identifiers only — secret values never enter a `VisualWorkflow`.
+`DEFAULT_RETRY_POLICY` (`packages/plugin-contract/src/types/workflow/visual.ts:640-645`) supplies the same retry shape standalone. `WorkflowCredentialRef` (`packages/plugin-contract/src/types/workflow/visual.ts:364-369`) stores reference identifiers only — secret values never enter a `VisualWorkflow`.
 
-The NDV editor-only shapes `NodeIoSource`, `NodeIoOutput`, `NodeIoData`, and `SchemaRow` (`types/workflow/visual.ts:647-706`) describe the inspector's input and output panels and are **not** persisted to any table. See [./ui-runs](./ui-runs) for how they are populated.
+The NDV editor-only shapes `NodeIoSource`, `NodeIoOutput`, `NodeIoData`, and `SchemaRow` (`packages/plugin-contract/src/types/workflow/visual.ts:647-706`) describe the inspector's input and output panels and are **not** persisted to any table. See [./ui-runs](./ui-runs) for how they are populated.
 
 ## Run rows and the immutable snapshot
 
-`WorkflowRunRow` (`types/workflow/visual.ts:443-470`) records a single execution: `status` (`RunStatus`, `types/workflow/visual.ts:381-388`), `triggerKind`, `lastCompletedStepId`, `triggeredBy` (`WorkflowTriggeredFrom`, `types/workflow/visual.ts:426-431`, source `im | ui | api`), and a frozen `workflowSnapshot`.
+`WorkflowRunRow` (`packages/plugin-contract/src/types/workflow/visual.ts:443-470`) records a single execution: `status` (`RunStatus`, `packages/plugin-contract/src/types/workflow/visual.ts:381-388`), `triggerKind`, `lastCompletedStepId`, `triggeredBy` (`WorkflowTriggeredFrom`, `packages/plugin-contract/src/types/workflow/visual.ts:426-431`, source `im | ui | api`), and a frozen `workflowSnapshot`.
 
 ```ts
-// types/workflow/visual.ts:456-460
+// packages/plugin-contract/src/types/workflow/visual.ts:456-460
 workflowSnapshot: VisualWorkflow
 // Frozen workflow definition at run start. Editing the live workflow doesn't
 // retroactively change this run; re-runs from history use the snapshot.
@@ -133,11 +133,11 @@ sequenceDiagram
   R->>DB: re-run from history uses snapshot
 ```
 
-`RunEventType` (`types/workflow/visual.ts:487-499`) enumerates 12 event types including `step.long_running.checkpoint` and `step.long_running.progress`, stored as `WorkflowRunEventRow` (`types/workflow/visual.ts:503-512`). Step plumbing types `StepExecutionContext` (`types/workflow/visual.ts:538-563`) and `StepExecutionResult` (`types/workflow/visual.ts:569-575`) feed [./runtime-execution](./runtime-execution). Trigger registration uses `RegisterTriggerInput` (`types/workflow/visual.ts:602-627`) with `signatureMode` `cognia | github` and an HMAC secret; see [./triggers-rust](./triggers-rust).
+`RunEventType` (`packages/plugin-contract/src/types/workflow/visual.ts:487-499`) enumerates 12 event types including `step.long_running.checkpoint` and `step.long_running.progress`, stored as `WorkflowRunEventRow` (`packages/plugin-contract/src/types/workflow/visual.ts:503-512`). Step plumbing types `StepExecutionContext` (`packages/plugin-contract/src/types/workflow/visual.ts:538-563`) and `StepExecutionResult` (`packages/plugin-contract/src/types/workflow/visual.ts:569-575`) feed [./runtime-execution](./runtime-execution). Trigger registration uses `RegisterTriggerInput` (`packages/plugin-contract/src/types/workflow/visual.ts:602-627`) with `signatureMode` `cognia | github` and an HMAC secret; see [./triggers-rust](./triggers-rust).
 
 ## Folders and the barrel
 
-`WorkflowFolder` (`types/workflow/folder.ts:16-28`) gives every workflow a tree home: `id` (`wff_` prefix), `name`, `parentFolderId`, timestamps, optional `color` and `icon`. `ROOT_FOLDER_ID` is the literal `"root"` (`types/workflow/folder.ts:14`), and `folderId` is stored as a non-null string (`types/workflow/visual.ts:259-265`) because IndexedDB cannot index or match `null` keys.
+`WorkflowFolder` (`types/workflow/folder.ts:16-28`) gives every workflow a tree home: `id` (`wff_` prefix), `name`, `parentFolderId`, timestamps, optional `color` and `icon`. `ROOT_FOLDER_ID` is the literal `"root"` (`types/workflow/folder.ts:14`), and `folderId` is stored as a non-null string (`packages/plugin-contract/src/types/workflow/visual.ts:259-265`) because IndexedDB cannot index or match `null` keys.
 
 ```mermaid
 flowchart TD
@@ -172,7 +172,7 @@ flowchart LR
 
 The Zod layer: `workflowNodeKindSchema` (`lib/workflow/definition/validate.ts:20-29`) accepts any known kind **or** a plugin-style pattern matching `/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/`; `nodeSchema` (`lib/workflow/definition/validate.ts:44-52`) requires `typeVersion` as an int >= 1; `settingsSchema` (`lib/workflow/definition/validate.ts:75-90`) bounds `timeoutMs` to 1..24h and `concurrency` to 1-100; `visualWorkflowSchema` (`lib/workflow/definition/validate.ts:110-129`) pins `schemaVersion` to `z.literal(1)` and caps `name` at 120.
 
-A known drift: `edgeSchema` (`lib/workflow/definition/validate.ts:54-66`) accepts only `["default","conditional","parallel","loop"]` and **omits** the `"error"` kind that `WorkflowEdgeKind` (`types/workflow/visual.ts:336`) permits at the TS level.
+A known drift: `edgeSchema` (`lib/workflow/definition/validate.ts:54-66`) accepts only `["default","conditional","parallel","loop"]` and **omits** the `"error"` kind that `WorkflowEdgeKind` (`packages/plugin-contract/src/types/workflow/visual.ts:336`) permits at the TS level.
 
 Graph integrity (`lib/workflow/definition/validate.ts:151-242`) flags duplicate node ids (L156-162), duplicate edge ids and dangling edges (L165-177), emits a no-trigger **warning** only (L180-183), and runs a three-color DFS cycle check (L194-228). A cycle is allowed **only** if a node on it is `flow.loop` or `flow.wait`:
 
@@ -272,13 +272,13 @@ The four advanced B-pack templates each demonstrate a distinct shape:
 
 ## Gotchas
 
-- **Immutable run snapshot** — editing a live workflow never rewrites a stored `workflowSnapshot`; history re-runs replay the frozen copy (`types/workflow/visual.ts:456-460`).
+- **Immutable run snapshot** — editing a live workflow never rewrites a stored `workflowSnapshot`; history re-runs replay the frozen copy (`packages/plugin-contract/src/types/workflow/visual.ts:456-460`).
 - **Built-ins are undeletable** — `deleteWorkflow` throws on `isBuiltIn`; duplicate strips both `isBuiltIn` and `isTemplate` (`lib/db/workflows.ts:144-187`).
 - **Stable seed timestamp** — `NOW = 1_730_000_000_000` keeps re-seeds hash-stable (`lib/workflow/definition/seed.ts:21`).
-- **IndexedDB boolean/null caveats** — `isTemplate` is filtered in memory; `folderId` uses the `"root"` sentinel because null keys are not indexable (`types/workflow/visual.ts:259-265`).
+- **IndexedDB boolean/null caveats** — `isTemplate` is filtered in memory; `folderId` uses the `"root"` sentinel because null keys are not indexable (`packages/plugin-contract/src/types/workflow/visual.ts:259-265`).
 - **Cycles need an explicit back-edge node** — only `flow.loop` or `flow.wait` legalizes a cycle (`lib/workflow/definition/validate.ts:229-239`).
 - **Edge "error" kind drift** — the TS `WorkflowEdgeKind` allows `error` but `edgeSchema` rejects it (`lib/workflow/definition/validate.ts:54-66`).
-- **Two concurrency knobs** — `concurrency` = concurrent runs, `maxConcurrency` = in-run nodes (`types/workflow/visual.ts:338-354`).
+- **Two concurrency knobs** — `concurrency` = concurrent runs, `maxConcurrency` = in-run nodes (`packages/plugin-contract/src/types/workflow/visual.ts:338-354`).
 - **`updatedAt` is owner-managed** — never pass it to `updateWorkflow` (`lib/db/workflows.ts:100-102`).
 - **Id prefixes** — `wf_` workflows, `n_` nodes, `wff_` folders, `vb_` viewport bookmarks, `wfsub:` fan-out subs.
 - **`pattern.*` is synthesizer-only** — emitted by the planner, expanded before run.

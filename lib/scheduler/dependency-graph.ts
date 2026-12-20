@@ -15,7 +15,11 @@
  */
 
 import type { ScheduledTask } from "@/types/scheduler"
-import type { DependencyEdge, DependencyGraph, DependencyNode } from "@/types/scheduler/dependency"
+import type {
+  DependencyEdge,
+  DependencyGraph,
+  DependencyNode,
+} from "@cognia/plugin-contract/types/scheduler/dependency"
 
 export interface BuildDependencyGraphOptions {
   /** When set, restrict the graph to this task + its direct upstream/downstream. */

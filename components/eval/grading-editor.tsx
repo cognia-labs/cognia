@@ -21,8 +21,8 @@ import { Input } from "@/components/ui/input"
 import { Checkbox } from "@/components/ui/checkbox"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { extractChoice, extractNumber } from "@cognia/eval-core/scorers/match"
-import { GRADING_MODES, GSM8K_ANSWER_PATTERN } from "@/types/eval/grading"
-import type { GradingMode, GradingSpec } from "@/types/eval/grading"
+import { GRADING_MODES, GSM8K_ANSWER_PATTERN } from "@cognia/eval-core/domain/grading"
+import type { GradingMode, GradingSpec } from "@cognia/eval-core/domain/grading"
 
 export interface GradingEditorProps {
   value: GradingSpec

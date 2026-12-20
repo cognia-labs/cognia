@@ -1,7 +1,7 @@
 import { registerModalMountsForPlugin } from "./modal-mount-bridge"
 import { bindPluginCallbacks } from "@/lib/plugin/core/invocation-identity"
 import { configurePersonalDispatchFence } from "@/lib/execution/personal-operation"
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 const mockRegister = jest.fn()
 jest.mock("@cognia/plugin-contract/lib/plugin/bridge/modal-mount-bridge", () => ({
   registerModalMountsForPlugin: (...args: unknown[]) => mockRegister(...args),

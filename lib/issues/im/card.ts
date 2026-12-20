@@ -24,8 +24,13 @@
  * like the workflow and help surfaces.
  */
 
-import type { A2UISegmentContent } from "@/types/connectors/segment"
-import type { Issue, IssueActor, IssueProject, IssueStatus } from "@/types/issues"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
+import type {
+  Issue,
+  IssueActor,
+  IssueProject,
+  IssueStatus,
+} from "@cognia/plugin-contract/types/issues/index"
 
 /** What one issue-card button does. Persisted as the binding payload. */
 export type IssueActionPayload =

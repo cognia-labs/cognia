@@ -1,4 +1,4 @@
-import type { VisualWorkflow } from "./visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 export type WorkflowReviewStatus =
   "draft" | "in-review" | "changes-requested" | "approved" | "superseded" | "published"

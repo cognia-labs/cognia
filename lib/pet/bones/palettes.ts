@@ -2,7 +2,7 @@
 // Built from the same `paletteFromHue` helper the genetic generator uses, so a
 // chosen swatch sits in the same colour space as a naturally-rolled palette.
 
-import type { PetPalette } from "@/types/pet"
+import type { PetPalette } from "@cognia/plugin-contract/types/pet/index"
 import { paletteFromHue } from "./generate"
 
 export interface PetPalettePreset {

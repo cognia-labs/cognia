@@ -1,5 +1,5 @@
 import type { AppendRunEventInput } from "@/lib/db/execution-runs"
-import type { WorkflowRunEventRow } from "@/types/workflow/visual"
+import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 function text(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined

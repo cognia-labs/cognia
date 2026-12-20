@@ -11,7 +11,7 @@ jest.mock("./project-inputs", () => ({
 }))
 jest.mock("@/lib/db/schema", () => ({ getDb: jest.fn() }))
 
-import type { EvalReport } from "@/types/eval/eval"
+import type { EvalReport } from "@cognia/plugin-contract/types/eval/eval"
 import type { EvalExperimentRow } from "@/lib/db/eval-lab"
 import { digestPrompt } from "@/lib/agent/composition/digest"
 import {

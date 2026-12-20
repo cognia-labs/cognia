@@ -17,10 +17,10 @@ import type { CaptureStreamEvent } from "@cognia/plugin-contract/lib/claude/run-
 import type { ApproveToolAttribution } from "@/lib/ai/agent/execution/sidecar-client"
 import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import type { ExecutionLeaseInfo } from "@/lib/execution/types"
-import type { ExternalAgentEvent } from "@/types/agent/external-agent"
+import type { ExternalAgentEvent } from "@cognia/plugin-contract/types/agent/external-agent"
 import type { ExecutionOrigin } from "@/types/execution/origin"
 import type { FileHandoffItem } from "@/types/execution/file-handoff"
-import type { A2UISegmentContent } from "@/types/connectors/segment"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
 
 export type { CaptureStreamEvent } from "@cognia/plugin-contract/lib/claude/run-and-capture"
 

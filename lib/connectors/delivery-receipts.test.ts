@@ -1,7 +1,7 @@
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { deliverWithReceipt } from "./delivery-receipts"
 import { getDb } from "@/lib/db/schema"
-import type { OutboundRequest } from "@/types/connectors/outbound"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 const fixture = createDbTestFixture()
 beforeAll(fixture.initialize)
 beforeEach(fixture.restore)

@@ -1,7 +1,7 @@
 //! Wire-shape types for the MCP HTTP server subsystem.
 //!
 //! Field names use camelCase so serde matches the TypeScript-side definitions
-//! in `types/external-bridge/index.ts` verbatim.
+//! in `packages/plugin-contract/src/types/external-bridge/index.ts` verbatim.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

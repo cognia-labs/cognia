@@ -9,7 +9,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import type { SendOptions } from "@cognia/agent-config-types"
-import type { ExternalAgentProtocol } from "@/types/agent/external-agent"
+import type { ExternalAgentProtocol } from "@cognia/plugin-contract/types/agent/external-agent"
 import { supportedPermissionModes } from "@/lib/ai/agent/external/policy/permission-modes"
 import type { PermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import { permissionRiskMarker } from "@/lib/settings/permission-mode-meta"

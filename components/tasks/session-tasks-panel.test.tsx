@@ -6,8 +6,8 @@ import { act, fireEvent, render, screen } from "@testing-library/react"
 import type { SessionTasksView } from "@/hooks/chat/use-session-tasks"
 import { summarizeTasks, type TaskViewItem } from "@/lib/tasks/task-view"
 import { usePlanDecisionStore } from "@/stores/agent/plan-decision-store"
-import type { AgentPlan } from "@/types/agent/plan"
-import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
+import { DEFAULT_PLAN_CONFIG } from "@cognia/plugin-contract/types/agent/plan"
 
 import { SessionTasksPanel } from "./session-tasks-panel"
 

@@ -9,7 +9,7 @@
  */
 
 import { intersects, validRange } from "semver"
-import type { PluginManifest, PluginCapability } from "@/types/plugin"
+import type { PluginManifest, PluginCapability } from "@cognia/plugin-contract/types/plugin/index"
 import { satisfiesConstraint } from "./dependency-resolver"
 import { slashCommandToken } from "@/lib/slash-commands/plugin-commands"
 

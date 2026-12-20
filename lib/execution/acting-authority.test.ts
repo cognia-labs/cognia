@@ -52,8 +52,8 @@ import {
   listVisibleExecutionRunEvents,
   runEventJournal,
 } from "@/lib/db/execution-runs"
-import type { ExecutionRun } from "@/types/execution/run"
-import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
+import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   authorityParentRunId,
   authorityFromPermissionCeiling,
@@ -113,7 +113,7 @@ it("treats a reservation's missing Host-known parent as no parent", async () => 
   expect(await authorityParentRunId(context)).toBeUndefined()
   expect(await authorityParentRunId({ ...context, executionRunId: undefined })).toBeUndefined()
 })
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import { assertLarkActingIdentity } from "@/lib/auth-providers/feishu/cli/acting-identity"
 import { subSessionId } from "@/lib/ai/agent/team/session-id"
 

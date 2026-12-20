@@ -17,7 +17,7 @@ import { blocksToScreenMatches } from "@/lib/automation/ocr-click"
 import type { Screenshot } from "@/lib/automation/types"
 import { loadPort } from "@/lib/modules/ports"
 import type { OcrPort } from "@/types/modules/ports/ocr"
-import type { OcrInput, OcrProvider, OcrResult } from "@/types/ocr"
+import type { OcrInput, OcrProvider, OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 import type { ScreenLine } from "./bubble-grouper"
 
 export class LocalOcrUnavailableError extends Error {

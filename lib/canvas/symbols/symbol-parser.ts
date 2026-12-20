@@ -9,7 +9,7 @@
 
 import { loggers } from "@cognia/logging"
 import type { DocumentSymbol, SymbolKind, SymbolLocation } from "@/types/canvas/symbols"
-import type { LineRange } from "@/types/canvas/collaboration"
+import type { LineRange } from "@cognia/plugin-contract/types/canvas/collaboration"
 
 export type { DocumentSymbol, SymbolKind, SymbolLocation, LineRange }
 

@@ -12,8 +12,8 @@ import {
   buildPromptOverrideSnapshot,
 } from "@/lib/prompts/snapshot"
 import { __resetPromptVerdictsForTests } from "@/lib/prompts/resolve"
-import type { AgentPlan, PlanStep } from "@/types/agent/plan"
-import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
+import type { AgentPlan, PlanStep } from "@cognia/plugin-contract/types/agent/plan"
+import { DEFAULT_PLAN_CONFIG } from "@cognia/plugin-contract/types/agent/plan"
 
 /** The shipped implementing turn; no override is published in these tests. */
 const PLAN_APPROVED_PROMPT = PLAN_APPROVED_DEFINITION.defaultBody

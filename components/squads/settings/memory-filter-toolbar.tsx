@@ -16,7 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import type { SharedMemoryEntry } from "@/types/agent/agent-team"
+import type { SharedMemoryEntry } from "@cognia/plugin-contract/types/agent/agent-team"
 
 export interface MemoryFilter {
   writerId: string | null

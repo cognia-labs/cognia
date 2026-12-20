@@ -7,7 +7,7 @@
  * hub (save/edit) and the zero-knowledge share pipeline (read-only collab).
  */
 
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 // The sources live in `types/a2ui/execution-page.ts`, which the
 // `interactive-page` port's contract shares with the modules that open a page.

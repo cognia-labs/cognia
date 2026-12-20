@@ -34,7 +34,7 @@ import {
   __setHostInvalidateDepsForTests,
   flushPendingSyncInvalidates,
 } from "@/lib/sync/host-invalidate"
-import type { PetActivityRow, PetCharacterBinding } from "@/types/pet"
+import type { PetActivityRow, PetCharacterBinding } from "@cognia/plugin-contract/types/pet/index"
 import type { Character } from "@cognia/agent-config-types"
 
 const dbFixture = createRecreatedDbTestFixture()

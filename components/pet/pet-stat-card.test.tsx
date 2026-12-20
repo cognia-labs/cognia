@@ -1,5 +1,5 @@
 import { render, screen } from "@testing-library/react"
-import type { PetBones, PetSoul } from "@/types/pet"
+import type { PetBones, PetSoul } from "@cognia/plugin-contract/types/pet/index"
 
 // Stub the renderer so the preview avatar's skin choice is observable without
 // pulling the live2d skin's stores/canvas into a stat-card unit test.

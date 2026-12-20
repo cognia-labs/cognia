@@ -27,7 +27,7 @@
 
 import type { ChatSession, SessionFolder } from "@cognia/agent-config-types"
 import type { Project } from "@/types"
-import type { SessionExecutionContext } from "@/types/execution-context"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 import { createSessionExecutionContext } from "@/lib/task-workspace/session-execution-context"
 import { DEFAULT_EXECUTION_LOCATION } from "@/lib/workspace/repo-declared"
 import { primaryRootOf } from "@/lib/workspace/roots"

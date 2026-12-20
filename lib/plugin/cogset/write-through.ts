@@ -20,7 +20,11 @@ import { loggers } from "@cognia/logging"
 
 import { stripSecretConfig } from "@/lib/plugin/core/config-secrets"
 import type { PluginIntentChange } from "@/lib/plugin/core/plugin-intent-events"
-import type { CogsetMember, CogsetRow, CogsetStateRow } from "@/types/plugin/plugin-cogset"
+import type {
+  CogsetMember,
+  CogsetRow,
+  CogsetStateRow,
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { COGSET_TOGGLE_REASON } from "./reconcile"
 

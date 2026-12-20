@@ -16,7 +16,7 @@
  */
 
 import type { UIMessage } from "ai"
-import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
+import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
 import type { FileHandoffItem, FileHandoffPermission } from "@/types/execution/file-handoff"
 import { getSessionAssetMetadata } from "@/lib/db/session-assets"
 import { findDeliverableTurnScope } from "@/lib/execution/deliverables"

@@ -1,6 +1,9 @@
 /** Durable idempotency and quota reservations for sends without a passive id. */
 import { getDb } from "@/lib/db/schema"
-import type { OutboundRequest, OutboundResult } from "@/types/connectors/outbound"
+import type {
+  OutboundRequest,
+  OutboundResult,
+} from "@cognia/plugin-contract/types/connectors/outbound"
 export interface ConnectorDeliveryQuota {
   key: string
   start: number

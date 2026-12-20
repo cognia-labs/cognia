@@ -26,7 +26,7 @@ import { enqueueIngestJob } from "@/lib/twin/ingest"
 import { removeTwinSource } from "@/lib/twin/lifecycle"
 import { twinSourceProvenance } from "@/lib/twin/ingest/source-registration"
 import { resolveKeptCopySource } from "@/lib/docs-providers/kept-copy-source"
-import type { TwinSource, TwinSourceStatus } from "@/types/twin"
+import type { TwinSource, TwinSourceStatus } from "@cognia/plugin-contract/types/twin/index"
 import { TwinAddSourceDialog } from "./add-source/add-source-dialog"
 import { TwinSourcePreviewDialog } from "./twin-source-preview-dialog"
 

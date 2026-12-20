@@ -11,7 +11,7 @@ import {
   resolveIncident,
 } from "./incidents"
 import { listOpenIncidents, getPolicyState } from "@/lib/db/notification-policy-state"
-import type { NotificationPolicyStateRow } from "@/types/notifications/decision"
+import type { NotificationPolicyStateRow } from "@cognia/plugin-contract/types/notifications/decision"
 import type { PlannerFact } from "./planner"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 

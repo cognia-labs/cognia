@@ -9,7 +9,7 @@
  * `useLiveQuery(listActiveJobsByTwin)` for real-time progress bars.
  */
 
-import type { TwinJob, TwinJobKind, TwinJobStatus } from "@/types/twin"
+import type { TwinJob, TwinJobKind, TwinJobStatus } from "@cognia/plugin-contract/types/twin/index"
 import { getDb } from "./schema"
 import { interruptActiveTwinJob } from "@/lib/twin/job-control"
 

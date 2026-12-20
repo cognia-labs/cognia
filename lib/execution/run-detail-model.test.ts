@@ -1,5 +1,5 @@
 import { changesAreComplete, projectRunDetail } from "./run-detail-model"
-import type { RunEvent, RunProjectionSnapshot } from "@/types/execution/run"
+import type { RunEvent, RunProjectionSnapshot } from "@cognia/plugin-contract/types/execution/run"
 
 let seq = 0
 function event(type: RunEvent["type"], payload: Record<string, unknown>): RunEvent {

@@ -3,7 +3,7 @@ import { whenBuiltInSkillsRegistered } from "@/lib/skills/built-in"
 import { resolveBuiltInSkillContext } from "@/lib/skills/built-in/context"
 import { runBuiltInSkill } from "@/lib/skills/built-in/dispatcher"
 import { getSharedBuiltInSkillRegistry } from "@/lib/skills/built-in/registry"
-import type { PluginSkillsAPI } from "@/types/plugin"
+import type { PluginSkillsAPI } from "@cognia/plugin-contract/types/plugin/index"
 import { createApiGuardedAPI } from "./api-permission-gate"
 
 function matchesAllowlist(skillId: string, family: string, allowlist: readonly string[]): boolean {

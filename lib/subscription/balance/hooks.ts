@@ -13,7 +13,10 @@ import { getDb } from "@/lib/db/schema"
 import { queryAccountBalanceCoalesced } from "./coalesce"
 import { recordBalanceSnapshot } from "./store"
 
-import type { ProviderId, SubscriptionBalanceRow } from "@/types/subscription"
+import type {
+  ProviderId,
+  SubscriptionBalanceRow,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export interface UseAccountBalanceResult {
   /** Latest persisted snapshot for the account, or `null` when none yet. */

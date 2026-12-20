@@ -170,7 +170,7 @@ jest.mock("./debug/callback-bindings-inspector", () => ({
 
 import { ConversationHeader } from "./conversation-header"
 import { isTauri } from "@/lib/tauri"
-import type { TriggerPolicy } from "@/types/connectors/policy"
+import type { TriggerPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 const EMPTY_POLICY: TriggerPolicy = {
   rules: [],

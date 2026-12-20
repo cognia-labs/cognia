@@ -11,7 +11,11 @@
  */
 
 import { stripSecretConfig } from "@/lib/plugin/core/config-secrets"
-import type { CogsetMember, CogsetRow, CogsetStateRow } from "@/types/plugin/plugin-cogset"
+import type {
+  CogsetMember,
+  CogsetRow,
+  CogsetStateRow,
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 /** Stored name of the bootstrapped cogset; the UI shows a localized label for it. */
 export const DEFAULT_COGSET_NAME = "Default"

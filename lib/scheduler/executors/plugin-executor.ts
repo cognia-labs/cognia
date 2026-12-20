@@ -25,7 +25,7 @@ import {
   PLUGIN_TASK_HANDLER_LOG_KIND,
   PLUGIN_TASK_METRICS_LOG_KIND,
   type PluginTaskContext,
-} from "@/types/plugin/plugin-scheduler"
+} from "@cognia/plugin-contract/types/plugin/plugin-scheduler"
 
 const log = loggers.scheduler
 

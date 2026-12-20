@@ -42,7 +42,10 @@ import {
   type ParseError,
 } from "jsonc-parser"
 
-import type { CommandSpec, LifecycleCommands } from "@/types/sandbox/environment-spec"
+import type {
+  CommandSpec,
+  LifecycleCommands,
+} from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 import {
   normalizeCommand,

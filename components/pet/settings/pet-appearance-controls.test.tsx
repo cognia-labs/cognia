@@ -20,7 +20,7 @@ jest.mock("@/lib/db/pet-sprite-packs", () => ({ getPetSpritePack: jest.fn() }))
 jest.mock("@/lib/pet/sprite-v2/install", () => ({ installNia: jest.fn() }))
 import { installNia } from "@/lib/pet/sprite-v2/install"
 import { PetAppearanceControls } from "./pet-appearance-controls"
-import { DEFAULT_PET_SETTINGS, type PetSettings } from "@/types/pet"
+import { DEFAULT_PET_SETTINGS, type PetSettings } from "@cognia/plugin-contract/types/pet/index"
 
 beforeEach(() => {
   coreAvailable = true

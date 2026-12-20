@@ -29,8 +29,8 @@
  * never verdicts), and "we cannot check this" is not "this is false".
  */
 
-import type { MemoryEvidence } from "@/types/memory/governance"
-import type { Memory } from "@/types/memory/memory"
+import type { MemoryEvidence } from "@cognia/memory/types/governance"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import {
   assessClaimSupport,
   type ClaimSupportVerdict,

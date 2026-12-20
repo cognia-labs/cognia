@@ -23,8 +23,8 @@ import type {
   PluginManifest,
   PluginThemeContribution,
   PluginManifestThemeColors,
-} from "@/types/plugin/plugin"
-import type { ThemeColors } from "@/types/plugin/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin"
+import type { ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 import {
   registerPluginTheme,
   unregisterThemesByPlugin,

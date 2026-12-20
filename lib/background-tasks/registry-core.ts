@@ -1,6 +1,6 @@
 import type { SideEffectClass } from "@cognia/agent"
 import type { ResolvedCaller } from "@/lib/ai/agent/execution/delegation/dispatch-run"
-import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
+import type { PluginSubagentDef } from "@cognia/plugin-contract/types/plugin/plugin-subagent"
 import { startLeaseHeartbeat } from "@/lib/runtime/lease-heartbeat"
 
 export type BackgroundTaskHost = "renderer" | "cli"

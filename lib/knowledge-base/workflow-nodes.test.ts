@@ -40,7 +40,7 @@ import {
 
 function context(
   params: Record<string, unknown>
-): import("@/types/workflow/visual").StepExecutionContext {
+): import("@cognia/plugin-contract/types/workflow/visual").StepExecutionContext {
   return {
     runId: "run_a",
     workflowId: "wf_a",

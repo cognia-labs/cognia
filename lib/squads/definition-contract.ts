@@ -23,11 +23,15 @@
  * blocker is a sentence the user can act on.
  */
 
-import type { AgentTeam, AgentTeamConfig, AgentTeamTemplate } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeamConfig,
+  AgentTeamTemplate,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import type {
   AgentTeamEnvironmentRef,
   AgentTeamRepositoryBinding,
-} from "@/types/agent/agent-team-runtime"
+} from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 
 /**
  * Current contract revision.

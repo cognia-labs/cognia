@@ -1,5 +1,5 @@
 /** @jest-environment node */
-import type { PlatformBinding } from "@/types/connectors/binding"
+import type { PlatformBinding } from "@cognia/plugin-contract/types/connectors/binding"
 import {
   AUTOMATED_ROOM_TURN_KEY,
   automatedRoomTurnOf,

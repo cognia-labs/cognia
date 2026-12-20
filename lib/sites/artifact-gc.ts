@@ -28,7 +28,11 @@
  * (`sweepSiteArtifacts`).
  */
 import { sweepSiteArtifacts, type SiteArtifactSweepSnapshot } from "@/lib/db/sites"
-import type { SiteDeploymentRow, SiteOperationRow, SiteVersionRow } from "@/types/sites"
+import type {
+  SiteDeploymentRow,
+  SiteOperationRow,
+  SiteVersionRow,
+} from "@cognia/plugin-contract/types/sites"
 
 /** Statuses that can still change, so their Site's artifacts are all pinned. */
 const NON_TERMINAL: ReadonlySet<SiteOperationRow["status"]> = new Set([

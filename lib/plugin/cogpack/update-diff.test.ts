@@ -1,4 +1,8 @@
-import type { CogpackManifest, CogpackMember, CogsetRow } from "@/types/plugin/plugin-cogset"
+import type {
+  CogpackManifest,
+  CogpackMember,
+  CogsetRow,
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { cogsetMemberFromCogpack, diffCogpackUpdate, mergeCogpackUpdate } from "./update-diff"
 

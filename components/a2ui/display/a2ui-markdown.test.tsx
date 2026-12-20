@@ -1,7 +1,7 @@
 import React from "react"
 import { render, screen } from "@testing-library/react"
-import type { A2UIComponentProps } from "@/types/a2ui/schema"
-import type { A2UIMarkdownComponent } from "@/types/artifact/a2ui"
+import type { A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
+import type { A2UIMarkdownComponent } from "@cognia/plugin-contract/types/artifact/a2ui"
 
 const dataModel: Record<string, unknown> = { page: { body: "# From the data model" } }
 

@@ -24,7 +24,7 @@ import {
   type MessageMotion,
   type MessagePartVisibility,
   type MessageRichControls,
-} from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/index"
 
 export interface ResolvedMessageDisplayOptions {
   preset: MessageDisplayPreset

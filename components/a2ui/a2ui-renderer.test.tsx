@@ -12,7 +12,7 @@ import {
   getRegisteredComponentTypes,
 } from "./a2ui-renderer"
 import { A2UIChildRenderer } from "./a2ui-child-renderer"
-import type { A2UIComponentProps } from "@/types/a2ui/schema"
+import type { A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
 
 // Mock the context
 const mockEmitAction = jest.fn()

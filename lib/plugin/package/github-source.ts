@@ -13,7 +13,7 @@
 // WebView — and a user behind a corporate proxy reaches GitHub only through
 // it.
 
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import {
   convertPluginBundle,

@@ -22,12 +22,16 @@ import type {
   AdapterAttachmentRef,
   AttachmentDescriptor,
   ReactionRef,
-} from "@/types/connectors/adapter"
+} from "@cognia/plugin-contract/types/connectors/adapter"
 import { createSlackRunPresentationDriver } from "@/lib/connectors/run-presentation/slack-driver"
-import type { OutboundError, OutboundRequest, OutboundResult } from "@/types/connectors/outbound"
-import { builtInConnectorRuntimeCapabilities } from "@/types/connectors/runtime-capability"
+import type {
+  OutboundError,
+  OutboundRequest,
+  OutboundResult,
+} from "@cognia/plugin-contract/types/connectors/outbound"
+import { builtInConnectorRuntimeCapabilities } from "@cognia/plugin-contract/types/connectors/runtime-capability"
 import { compositeEditRoute } from "@/lib/connectors/adapters/_shared/message-route"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import { connectorsHttpRequest, connectorsMediaUpload } from "@/lib/connectors/tauri/commands"
 import { statFile } from "@/lib/file/file-operations"
 import { SLACK_A2UI_CAPABILITY, SLACK_CAPS } from "./capability"
@@ -52,8 +56,8 @@ import {
 } from "./serialize"
 import { startSocketMode } from "./transport-socket-mode"
 import { startSlackWebhookTransport } from "./transport-webhook"
-import { parseConversationKey } from "@/types/connectors/event"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import { getBus, registerInboundAcceptanceHook } from "@/lib/connectors/bus"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
 

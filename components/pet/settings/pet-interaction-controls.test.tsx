@@ -12,7 +12,7 @@ jest.mock("@/components/settings/common/model-override-fields", () => ({
 
 import { toast } from "sonner"
 import { PetInteractionControls } from "./pet-interaction-controls"
-import { DEFAULT_PET_SETTINGS, type PetSettings } from "@/types/pet"
+import { DEFAULT_PET_SETTINGS, type PetSettings } from "@cognia/plugin-contract/types/pet/index"
 
 beforeEach(() => {
   clearPetConversation.mockReset().mockResolvedValue(undefined)

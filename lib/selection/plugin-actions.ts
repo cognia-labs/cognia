@@ -9,7 +9,7 @@ import type {
   PluginQuickActionResult,
   PluginSelectionOrigin,
   PluginSelectionReplaceCapability,
-} from "@/types/plugin"
+} from "@cognia/plugin-contract/types/plugin/index"
 import {
   getQuickAction,
   type QuickActionEntry,

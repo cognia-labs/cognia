@@ -30,7 +30,7 @@ import {
   type GlancePluginEntryId,
   type GlanceScope,
   type GlanceUsageScope,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 
 /** The modules whose slices a phone takes from the desktop. */
 export const GLANCE_HOST_MODULES = ["fleet", "usage", "quota", "agenda", "activity", "pet"] as const

@@ -403,7 +403,9 @@ function PackRow({
   packVersion: string
   packDescription?: string
   packIcon?: { emoji?: string; color?: string }
-  characters: ReadonlyArray<import("@/types/plugin/plugin-character-pack").PluginCharacterDef>
+  characters: ReadonlyArray<
+    import("@cognia/plugin-contract/types/plugin/plugin-character-pack").PluginCharacterDef
+  >
   pluginId: string | undefined
 }) {
   const t = useTranslations("settings.characters")

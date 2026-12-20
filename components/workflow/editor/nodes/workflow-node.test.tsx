@@ -6,7 +6,10 @@ import { render, screen, fireEvent } from "@testing-library/react"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { createEditorStore, type EditorStore } from "@/lib/workflow/editor/store"
 import { EditorStoreProvider } from "@/lib/workflow/editor/store-context"
-import type { VisualWorkflow, WorkflowNodeKind } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { WorkflowNodeComponent } from "./workflow-node"
 import type { LastRunSummary } from "@/lib/workflow/runtime/last-run-summary"
 import { addPluginCatalogEntry, __resetPluginCatalogForTesting } from "@/lib/workflow/nodes/catalog"

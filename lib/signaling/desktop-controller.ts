@@ -49,7 +49,7 @@ function isTauriRenderer(): boolean {
   return isTauri()
 }
 import { listPairedDevices } from "@/lib/db/paired-devices"
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 import { getSettings } from "@/lib/db/settings"
 import { resolveTurnServerCredentials } from "@/lib/credentials/turn-credentials"
 import {

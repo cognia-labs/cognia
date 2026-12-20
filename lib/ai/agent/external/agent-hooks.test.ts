@@ -4,7 +4,7 @@ jest.mock("@/lib/execution/personal-egress", () => ({
 }))
 import { invoke as invokeRaw } from "@tauri-apps/api/core"
 import { isTauri as isTauriRaw } from "@/lib/tauri"
-import type { ExternalAgentPermissionRequestEvent } from "@/types/agent/external-agent"
+import type { ExternalAgentPermissionRequestEvent } from "@cognia/plugin-contract/types/agent/external-agent"
 import { setAgentTraceWriter } from "@cognia/agent-trace/emitter"
 
 jest.mock("@tauri-apps/api/core", () => ({ invoke: jest.fn() }))

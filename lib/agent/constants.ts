@@ -11,7 +11,7 @@ import {
   AlertTriangle,
   type LucideIcon,
 } from "lucide-react"
-import type { SubAgentStatus } from "@/types/agent/sub-agent"
+import type { SubAgentStatus } from "@cognia/plugin-contract/types/agent/sub-agent"
 import type { BackgroundAgentStatus } from "@/types/agent/background-agent"
 
 /**

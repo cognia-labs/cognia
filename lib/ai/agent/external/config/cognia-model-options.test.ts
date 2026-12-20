@@ -1,5 +1,5 @@
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
-import type { SubscriptionProviderDefinition } from "@/types/subscription/provider-definition"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
+import type { SubscriptionProviderDefinition } from "@cognia/plugin-contract/types/subscription/provider-definition"
 
 jest.mock("@/lib/subscription/core/provider-registry", () => ({
   listSubscriptionProviders: jest.fn(() => []),

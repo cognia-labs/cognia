@@ -15,7 +15,10 @@
  */
 
 import { getDb, withDbReopenRetry } from "@/lib/db/schema"
-import type { WorkflowRunLease, WorkflowRunRow } from "@/types/workflow/visual"
+import type {
+  WorkflowRunLease,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set(["succeeded", "failed", "cancelled"])
 

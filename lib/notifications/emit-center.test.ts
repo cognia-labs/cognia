@@ -7,7 +7,7 @@
 
 import { runKindToSource, emitCenterFromDerivedFact } from "./emit-center"
 import type { DerivedNotificationFact } from "./delivery/facts"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 import type { NotificationInput } from "@/types/notifications"
 
 // The center funnel is mocked — emit-center is the translation, not the sink.

@@ -64,8 +64,8 @@ jest.mock("@dnd-kit/sortable", () => ({
 }))
 
 import { act, fireEvent, render, screen } from "@testing-library/react"
-import { ISSUE_STATUSES, statusCategoryOf } from "@/types/issues"
-import type { IssueStatus } from "@/types/issues"
+import { ISSUE_STATUSES, statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
+import type { IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { FULL_ISSUE_CAPABILITIES, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 import { IssueBoard } from "./issue-board"

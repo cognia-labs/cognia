@@ -21,12 +21,12 @@ import type {
   PluginConfigProperty,
   PluginConfigSchema,
   PluginConfigScope,
-} from "@/types/plugin/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import type {
   VsCodeConfigurationProperty,
   VsCodeConfigurationSection,
   VsCodeManifest,
-} from "@/types/plugin/plugin-vscode"
+} from "@cognia/plugin-contract/types/plugin/plugin-vscode"
 
 /** The default bundle, and one bundle per app locale. */
 export interface NlsBundles {

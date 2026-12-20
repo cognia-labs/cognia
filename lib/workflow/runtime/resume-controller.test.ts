@@ -4,8 +4,12 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { registerNodeExecutor } from "@/lib/workflow/nodes/registry"
 import { createWorkflowVersion } from "@/lib/workflow/versioning/version-snapshot"
 import { listRunEvents } from "./event-log"
-import type { VisualWorkflow, WorkflowNode, WorkflowRunRow } from "@/types/workflow/visual"
-import type { WorkflowInvocation } from "@/types/workflow/deployment"
+import type {
+  VisualWorkflow,
+  WorkflowNode,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
+import type { WorkflowInvocation } from "@cognia/plugin-contract/types/workflow/deployment"
 
 // Mock the native bridge so tests don't depend on a Tauri window. Each test
 // overrides `reloadInFlightRuns` with a fixture set of mirror rows, and says

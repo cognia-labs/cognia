@@ -29,7 +29,10 @@
 
 import { publishHostEvent } from "@/lib/companion/host-event-publisher"
 import { getDb } from "@/lib/db/schema"
-import type { PersistRunStateInput, WorkflowRunRow } from "@/types/workflow/visual"
+import type {
+  PersistRunStateInput,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 export const RUN_STATUS_CHANNEL = "workflow://run-status"
 export const RUN_TERMINAL_PUSH_CHANNEL = "workflow://run-terminal"

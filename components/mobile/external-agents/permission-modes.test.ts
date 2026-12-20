@@ -1,7 +1,7 @@
 import { supportedPermissionModes } from "@/lib/ai/agent/external/policy/permission-modes"
 import enMessages from "@/i18n/messages/en/mobile/externalAgents.json"
 import zhMessages from "@/i18n/messages/zh-CN/mobile/externalAgents.json"
-import type { AcpPermissionMode } from "@/types/agent/external-agent"
+import type { AcpPermissionMode } from "@cognia/plugin-contract/types/agent/external-agent"
 
 import {
   PERMISSION_MODE_LABEL_KEY,

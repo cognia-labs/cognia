@@ -26,7 +26,7 @@ import { isSubagentPart } from "@/lib/chat/parts-extensions"
 import { buildSubagentTree, type SubagentTreeNode } from "@/lib/chat/subagent-tree"
 import { Button } from "@/components/ui/button"
 import { MotionReveal } from "@/components/chat/motion/motion-reveal"
-import type { AgentFlowMode } from "@/types/appearance"
+import type { AgentFlowMode } from "@cognia/plugin-contract/types/appearance/index"
 import { SubagentPart } from "./subagent-part"
 
 interface Props {

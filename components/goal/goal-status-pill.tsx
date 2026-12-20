@@ -31,7 +31,7 @@ import {
 } from "lucide-react"
 import { ActivityPill, type ActivityPillAction } from "@/components/shared/activity-pill"
 import { useGoalControls } from "@/hooks/goal/use-goal-controls"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import { GoalStopConfirm } from "./goal-stop-confirm"
 import { useOpenGoal } from "./use-active-goal"
 import { goalStatusStyle } from "./goal-status-style"

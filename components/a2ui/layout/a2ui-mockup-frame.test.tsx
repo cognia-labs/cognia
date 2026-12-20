@@ -5,7 +5,10 @@
 import React from "react"
 import { render, screen } from "@testing-library/react"
 import { A2UIMockupFrame } from "./a2ui-mockup-frame"
-import type { A2UIComponentProps, A2UIMockupFrameComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIMockupFrameComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 function makeProps(
   overrides: Partial<A2UIMockupFrameComponent> = {}

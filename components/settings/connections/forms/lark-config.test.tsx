@@ -76,7 +76,7 @@ const mockToastError = toast.error as jest.Mock
 import { isTauri } from "@/lib/tauri"
 import { LarkConfigDialog } from "./lark-config"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import { defaultPrivateChatPolicy } from "@/types/connectors/policy"
+import { defaultPrivateChatPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 function makeTatOkResponse(_appId = "cli_test") {
   return {

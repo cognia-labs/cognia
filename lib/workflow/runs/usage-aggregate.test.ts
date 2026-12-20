@@ -1,5 +1,5 @@
 import { aggregateRunUsage, formatCostUsd } from "./usage-aggregate"
-import type { WorkflowRunEventRow } from "@/types/workflow/visual"
+import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 function usageEvent(stepId: string, ts: number, payload: unknown): WorkflowRunEventRow {
   return { id: `e_${stepId}_${ts}`, runId: "r1", ts, type: "step_usage", stepId, payload }

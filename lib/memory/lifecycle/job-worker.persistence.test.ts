@@ -20,7 +20,7 @@ import type {
   RunProjectMiningDeps,
   RunProjectMiningInput,
 } from "@/lib/memory/write/run-project-mining"
-import { DEFAULT_MEMORY_CONFIG, type Memory } from "@/types/memory/memory"
+import { DEFAULT_MEMORY_CONFIG, type Memory } from "@cognia/plugin-contract/types/memory/memory"
 import { drainMemoryJobs, processMemoryJob } from "./job-worker"
 import { revokeClaimsForDeletedSession } from "./claim-deletion-closure"
 

@@ -15,7 +15,7 @@
  * every consumer stays testable without Dexie or the chat store.
  */
 
-import type { AgentPlan, PlanStep, PlanStepHalt } from "@/types/agent/plan"
+import type { AgentPlan, PlanStep, PlanStepHalt } from "@cognia/plugin-contract/types/agent/plan"
 
 /**
  * Identity of THIS renderer load. Minted once per module instance, which is

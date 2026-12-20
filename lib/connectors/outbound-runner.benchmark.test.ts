@@ -6,7 +6,10 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { enqueueOutboundMany } from "@/lib/db/outbound-jobs"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import type { OutboundResult, PlatformAdapter } from "@/types/connectors"
+import type {
+  OutboundResult,
+  PlatformAdapter,
+} from "@cognia/plugin-contract/types/connectors/index"
 import { MAX_ACTIVE_PLATFORM_SENDS, startOutboundRunner } from "./outbound-runner"
 
 jest.mock("@/lib/plugin/messaging/hooks-system", () => ({

@@ -17,7 +17,10 @@ import { useSubscriptionMeterLabel } from "@/lib/subscription/core/provider-i18n
 
 import { QuotaBar } from "./quota-bar"
 
-import type { LimitsMeter, LimitsMeterStatus } from "@/types/subscription"
+import type {
+  LimitsMeter,
+  LimitsMeterStatus,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 const STATUS_TEXT: Record<LimitsMeterStatus, string> = {
   ok: "text-emerald-500",

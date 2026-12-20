@@ -2,8 +2,15 @@
 
 import { useEffect, useSyncExternalStore } from "react"
 import { useSettingsStore } from "@/stores/settings"
-import { DEFAULT_DENSITY, type DensityLevel, type DensitySettings } from "@/types/appearance"
-import { resolveStylePack, type StylePackSettings } from "@/types/appearance/style-pack"
+import {
+  DEFAULT_DENSITY,
+  type DensityLevel,
+  type DensitySettings,
+} from "@cognia/plugin-contract/types/appearance/index"
+import {
+  resolveStylePack,
+  type StylePackSettings,
+} from "@cognia/plugin-contract/types/appearance/style-pack"
 import { setDataAttr } from "./css-var"
 import {
   getDensityPreset,

@@ -1,4 +1,4 @@
-import type { Goal, GoalConfig } from "@/types/goal"
+import type { Goal, GoalConfig } from "@cognia/plugin-contract/types/goal"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import { evaluateGoal } from "./judge"
 import { GOAL_JUDGE_PROMPT } from "./prompts"

@@ -20,7 +20,7 @@ import type {
   A2UIComponent,
   A2UITableColumn,
   A2UITextVariant,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 /** Per-prefix monotonic id generator. Pure + deterministic. */
 export class IdGen {

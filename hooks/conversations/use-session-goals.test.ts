@@ -4,7 +4,7 @@
 // Dexie's liveQuery needs an IndexedDB implementation present to run at all.
 import "fake-indexeddb/auto"
 import { act, renderHook, waitFor } from "@testing-library/react"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 jest.mock("@/lib/db/goals", () => ({ listGoalsForSessions: jest.fn() }))
 

@@ -17,7 +17,7 @@
 
 import { personalEgressOptionsSource } from "@/lib/execution/personal-egress"
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import type { RunAndCaptureResult } from "@/lib/ai/agent/execution/capture-types"
 import { getGoalRuntime } from "@/lib/goal/runtime"

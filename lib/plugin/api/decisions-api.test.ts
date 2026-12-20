@@ -5,8 +5,11 @@ jest.mock("@/lib/decisions/run-decision", () => ({ runDecision: jest.fn() }))
 import { createDecisionRegistry } from "@/lib/decisions/registry"
 import { HOST_BACKGROUND, pluginExecutionContext } from "../core/invocation-identity"
 import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security/permission-guard"
-import type { DecisionProviderResponse, DecisionResult } from "@/types/decisions"
-import type { PluginDecisionProviderInput } from "@/types/plugin/plugin-decisions"
+import type {
+  DecisionProviderResponse,
+  DecisionResult,
+} from "@cognia/plugin-contract/types/decisions/index"
+import type { PluginDecisionProviderInput } from "@cognia/plugin-contract/types/plugin/plugin-decisions"
 import {
   clearDecisionProvidersForPlugin,
   createDecisionsAPI,

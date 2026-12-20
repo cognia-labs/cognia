@@ -9,7 +9,7 @@ import {
   type VisualWorkflow,
   type WorkflowEdge,
   type WorkflowNode,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import {
   workflowToReactFlow,
   type RFWorkflowEdge,

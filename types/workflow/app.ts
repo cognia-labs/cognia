@@ -2,9 +2,9 @@ import type {
   WorkflowDependencyLock,
   WorkflowExecutionBinding,
   WorkflowVersion,
-} from "./deployment"
-import type { WorkflowInterface } from "./visual"
-import type { GateThresholds } from "@/types/eval/gate"
+} from "@cognia/plugin-contract/types/workflow/deployment"
+import type { WorkflowInterface } from "@cognia/plugin-contract/types/workflow/visual"
+import type { GateThresholds } from "@cognia/eval-core/domain/gate"
 
 export type WorkflowAppKind = "workflow" | "chatflow"
 

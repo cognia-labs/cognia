@@ -1,4 +1,4 @@
-import type { Issue } from "@/types/issues"
+import type { Issue } from "@cognia/plugin-contract/types/issues/index"
 import { __resetGlobalSearchCachesForTesting } from "../cache"
 import { makeProviderInput, makeTestContext, TEST_NOW } from "../testing"
 import { createIssuesProvider, ISSUES_PROVIDER_ID, issuesProvider } from "./issues"

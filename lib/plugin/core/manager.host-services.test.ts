@@ -4,7 +4,7 @@ import { PluginManager } from "./manager"
 import { PluginServiceRegistry } from "./service-registry"
 import { registerHostAuthProviderService } from "@/lib/plugin/auth/connection-access"
 import { usePluginStore } from "@/stores/plugin-runtime"
-import type { Plugin } from "@/types/plugin"
+import type { Plugin } from "@cognia/plugin-contract/types/plugin/index"
 import calendarPlugin from "@/plugins/feishu-calendar/src/index"
 import { getPluginTaskHandler } from "@/lib/plugin/scheduler/scheduler-plugin-executor"
 

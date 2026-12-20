@@ -8,7 +8,12 @@
  * itself is then marked `accepted` and retains its provenance for audit.
  */
 
-import type { TwinDraft, TwinDraftKind, TwinDraftPayload, TwinDraftStatus } from "@/types/twin"
+import type {
+  TwinDraft,
+  TwinDraftKind,
+  TwinDraftPayload,
+  TwinDraftStatus,
+} from "@cognia/plugin-contract/types/twin/index"
 import { getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
 

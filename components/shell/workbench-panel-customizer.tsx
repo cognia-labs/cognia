@@ -27,11 +27,11 @@ import { CustomizerLists, type CustomizerItem } from "./customizer-list"
 import { useWorkbenchPanelLayout } from "./use-workbench-panel-layout"
 import { WORKBENCH_ACTIVITY_ICONS } from "@/lib/shell/workbench-rail"
 import type { WorkbenchPanelCatalogItem } from "@/lib/shell/workbench-panels"
-import type { CanonicalContextActivity } from "@/types/context-workbench"
+import type { CanonicalContextActivity } from "@cognia/plugin-contract/types/context-workbench"
 import {
   CANONICAL_CONTEXT_ACTIVITIES,
   CONTEXT_ACTIVITY_RAIL_ORDER,
-} from "@/types/context-workbench"
+} from "@cognia/plugin-contract/types/context-workbench"
 import { resolveWorkbenchPanelLabel } from "@/lib/context-workbench/panel-label"
 import { PlugIcon } from "lucide-react"
 

@@ -9,7 +9,7 @@ import type {
   A2UIInteractiveGuideComponentDef,
   A2UIGuideStep,
 } from "@/types/a2ui/interactive-guide"
-import type { A2UIComponentProps } from "@/types/a2ui/schema"
+import type { A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
 
 // Mock next-intl
 jest.mock("next-intl", () => ({

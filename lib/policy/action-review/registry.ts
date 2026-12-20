@@ -17,7 +17,7 @@
  */
 
 import type { ActionReviewChannel } from "@cognia/agent-config-types/action-review"
-import type { ExecutionRunInterrupt } from "@/types/execution/run"
+import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 
 export interface ActionReviewChannelAdapter {
   /**

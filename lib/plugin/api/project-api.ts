@@ -5,14 +5,18 @@
  */
 
 import { useProjectStore } from "@/stores/project/project-store"
-import type { PluginProjectAPI, ProjectFilter, ProjectFileInput } from "@/types/plugin/plugin"
+import type {
+  PluginProjectAPI,
+  ProjectFilter,
+  ProjectFileInput,
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import type { Project, KnowledgeFile } from "@/types"
 import {
   inferKnowledgeFileTypeFromFilename,
   buildTextDocumentStructure,
   documentContentHash,
 } from "@cognia/document"
-import type { PluginKnowledgeScope } from "@/types/plugin/plugin-knowledge"
+import type { PluginKnowledgeScope } from "@cognia/plugin-contract/types/plugin/plugin-knowledge"
 import type { KnowledgeBaseSource } from "@/types/knowledge-base"
 import type { KnowledgeReadingSettings } from "@cognia/agent-config-types"
 import { PROJECT_KNOWLEDGE_SOURCE_FORMATS } from "@/lib/project-knowledge/ingest/ingest-file"

@@ -12,7 +12,7 @@
  */
 
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
-import type { WorkflowPiiGateMode } from "@/types/workflow/visual"
+import type { WorkflowPiiGateMode } from "@cognia/plugin-contract/types/workflow/visual"
 
 export type PiiGateMode = WorkflowPiiGateMode
 

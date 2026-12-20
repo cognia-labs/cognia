@@ -42,7 +42,7 @@ import { providerIdForPreset } from "@/lib/ai/agent/external/config/preset-provi
 import { externalAgentIdFromProviderId } from "@/lib/ai/agent/external/session/session-models"
 
 import { useSettingsStore } from "@/stores/settings"
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 import {
   evaluateOfficialQuotaProtection,
   recordQuotaWindows,

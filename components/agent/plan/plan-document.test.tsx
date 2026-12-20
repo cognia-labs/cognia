@@ -9,7 +9,7 @@ import {
   HOVER_REVEAL_REQUIRED_VARIANTS,
 } from "@/lib/ui/hover-reveal"
 import { PlanDocument } from "./plan-document"
-import type { AgentPlan, PlanEditPatch } from "@/types/agent/plan"
+import type { AgentPlan, PlanEditPatch } from "@cognia/plugin-contract/types/agent/plan"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, values?: Record<string, unknown>) =>

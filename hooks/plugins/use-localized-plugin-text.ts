@@ -12,7 +12,7 @@ import { useMemo } from "react"
 import { useLocale } from "next-intl"
 
 import { localizedPluginDescription, localizedPluginName } from "@/lib/plugin/i18n/manifest-text"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 type ManifestLike = Partial<
   Pick<PluginManifest, "name" | "description" | "nameKey" | "descriptionKey" | "i18n">

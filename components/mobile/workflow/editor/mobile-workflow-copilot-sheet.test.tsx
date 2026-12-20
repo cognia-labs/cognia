@@ -32,7 +32,7 @@ jest.mock("@/components/workflow/editor/right-sidebar/chat-tab", () => ({
 
 import { MobileWorkflowCopilotSheet } from "./mobile-workflow-copilot-sheet"
 import { createEditorStore, type EditorStore } from "@/lib/workflow/editor/store"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 function wf(): VisualWorkflow {
   return {

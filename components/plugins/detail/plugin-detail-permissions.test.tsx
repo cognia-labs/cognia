@@ -5,7 +5,7 @@
 import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { PluginRow } from "@/lib/db/plugin-types"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import type {
   PermissionAuditEntry,
   PluginPermissionTier,

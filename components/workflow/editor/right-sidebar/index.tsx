@@ -60,7 +60,7 @@ import type {
   ContextPanelMode,
   ContextResource,
   ContextWorkbenchPlacement,
-} from "@/types/context-workbench"
+} from "@cognia/plugin-contract/types/context-workbench"
 import { workflowEditorRevision } from "@/lib/workflow/editor/editor-revision"
 import { useContextWorkbenchInstanceId } from "@/hooks/context-workbench/use-context-workbench-instance-id"
 import { revealProposalInChat } from "@/lib/workflow/editor/reveal-proposal"

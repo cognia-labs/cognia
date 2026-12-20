@@ -19,7 +19,11 @@
  */
 
 import { create } from "zustand"
-import type { LspServerStatus, LspHealthState, ResolvedLspServer } from "@/types/lsp/config"
+import type {
+  LspServerStatus,
+  LspHealthState,
+  ResolvedLspServer,
+} from "@cognia/plugin-contract/types/lsp/config"
 import {
   getSystemLspClient,
   type TauriLspClientAdapter,

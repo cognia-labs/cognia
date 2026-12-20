@@ -25,8 +25,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils"
 import { HOVER_REVEAL_GROUP_CLASS } from "@/lib/ui/hover-reveal"
 import { Surface } from "@/components/surface/surface"
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
-import { workflowNodeCategory } from "@/types/workflow/visual"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
+import { workflowNodeCategory } from "@cognia/plugin-contract/types/workflow/visual"
 import { Toolbar } from "@/components/ai-elements/toolbar"
 import { Position } from "@xyflow/react"
 

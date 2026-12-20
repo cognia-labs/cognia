@@ -31,8 +31,8 @@ import {
   attachWebviewPoster,
   dispatchWebviewMessage,
 } from "@/lib/plugin/registries/webview-registry"
-import type { ContextResource } from "@/types/context-workbench"
-import type { PluginManifest } from "@/types/plugin"
+import type { ContextResource } from "@cognia/plugin-contract/types/context-workbench"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import {
   registerContextPanelsForPlugin,
   unregisterContextPanelsForPlugin,

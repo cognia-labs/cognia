@@ -32,7 +32,10 @@
 
 import { sha256String } from "@/lib/utils/hash"
 import type { ApprovedEnvironmentDeclaration } from "@/lib/workspace/approvals"
-import type { ProjectEnvironmentPolicy, ProjectRuntimeSelection } from "@/types/project-environment"
+import type {
+  ProjectEnvironmentPolicy,
+  ProjectRuntimeSelection,
+} from "@cognia/plugin-contract/types/project-environment"
 import type {
   EnvironmentCatalogEntryView,
   EnvironmentCatalogView,
@@ -50,7 +53,7 @@ import {
   type PinnedImage,
   type SpecBundle,
   type SpecImage,
-} from "@/types/sandbox/environment-spec"
+} from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 import { isValidEgressDomainPattern, isValidUserName } from "./environment-declaration"
 import { sealEnvironmentSpec } from "./environment-spec-digest"
@@ -69,7 +72,7 @@ export interface EnvironmentApprovalView {
   file: DeclarationFile
   path: string
   resolvedImage?: PinnedImage
-  builtImage?: import("@/types/sandbox/environment-spec").BuiltSpecImage
+  builtImage?: import("@cognia/plugin-contract/types/sandbox/environment-spec").BuiltSpecImage
   buildCommitSha?: string
   runtimeDeclaration?: import("./environment-declaration").EnvironmentDeclaration
 }

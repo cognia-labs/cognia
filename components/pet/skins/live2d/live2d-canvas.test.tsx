@@ -1,6 +1,6 @@
 import { render, waitFor, act } from "@testing-library/react"
 import { useLiveQuery } from "dexie-react-hooks"
-import type { PetBones, PetStage } from "@/types/pet"
+import type { PetBones, PetStage } from "@cognia/plugin-contract/types/pet/index"
 
 jest.mock("dexie-react-hooks", () => ({ useLiveQuery: jest.fn() }))
 jest.mock("@/lib/db/pet-models", () => ({ getPetModel: jest.fn() }))

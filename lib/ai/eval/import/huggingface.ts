@@ -23,7 +23,7 @@
  * happen to use those two column names imported zero rows without an error.
  */
 
-import type { FieldSpec, ImportPreview, ParsedRows } from "@/types/eval/import"
+import type { FieldSpec, ImportPreview, ParsedRows } from "@cognia/eval-core/domain/import"
 import type { MappingDeps } from "./field-mapping"
 import { mapRowsToCases } from "./field-mapping"
 

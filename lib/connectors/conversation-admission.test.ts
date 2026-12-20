@@ -16,7 +16,7 @@ import { createPlatformSession } from "./session-bindings"
 import { updateSession } from "@/lib/db/sessions"
 import { shouldRespondToMessage } from "./at-gate"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import { parseSlackEventCallback } from "./adapters/slack/parse"
 import { parseQQDispatch } from "./adapters/qq-official/parse"
 

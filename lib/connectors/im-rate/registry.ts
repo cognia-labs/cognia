@@ -11,7 +11,7 @@
  */
 
 import { listImRateSourceEntries } from "@/lib/plugin/registries/im-rate-source-registry"
-import type { ImRateSource } from "@/types/connectors/im-rate-source"
+import type { ImRateSource } from "@cognia/plugin-contract/types/connectors/im-rate-source"
 
 /** Resolve the ordered IM rate sources matching a query (plugin overlay only). */
 export function resolveImRateSources(q: { adapterId: string; platform: string }): ImRateSource[] {

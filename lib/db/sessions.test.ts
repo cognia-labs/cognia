@@ -64,7 +64,7 @@ import {
   recordSidecarConversation,
 } from "./sessions"
 import { saveSettings } from "./settings"
-import { DEFAULT_AUTO_ROUTING } from "@/types/routing/tool-route"
+import { DEFAULT_AUTO_ROUTING } from "@cognia/plugin-contract/types/routing/tool-route"
 import { createPreset, setDefaultPreset } from "./prompt-presets"
 import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "./schema"
 import { AccountContentCipher, activateAccountContentCipher } from "@/lib/accounts/content-cipher"
@@ -3248,7 +3248,7 @@ it("publishes session facts after commit and suppresses aborted outer transactio
 
 it("deletes the conversation's plans and their trail with it", async () => {
   const { createPlan, appendPlanEvent, getPlan, listPlanEvents } = await import("./plans")
-  const { DEFAULT_PLAN_CONFIG } = await import("@/types/agent/plan")
+  const { DEFAULT_PLAN_CONFIG } = await import("@cognia/plugin-contract/types/agent/plan")
   const doomed = await createSession({ title: "Planned" })
   const kept = await createSession({ title: "Other" })
   const plan = (id: string, sessionId: string) => ({

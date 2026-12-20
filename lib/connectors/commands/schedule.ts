@@ -18,8 +18,8 @@ import {
   a2uiComponent,
   buildA2UIMessageSegment,
 } from "@/lib/connectors/a2ui-bridge/surface-builder"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import type { CreateScheduledTaskInput, ScheduledTask, TaskExecution } from "@/types/scheduler"
 
 export const MAX_SCHEDULES_PER_CONVERSATION = 8

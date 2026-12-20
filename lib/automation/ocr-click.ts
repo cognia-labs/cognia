@@ -22,7 +22,7 @@ import { OcrError } from "@cognia/ocr/errors"
 import { desktop, type CallContext } from "./client"
 import { extractWithOcrPort } from "./ocr-screen"
 import type { Point, Screenshot, ScreenshotOpts } from "./types"
-import type { OcrInput, OcrResult } from "@/types/ocr"
+import type { OcrInput, OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 import {
   publishComputerUseActivity,
   publishComputerUsePipFrame,

@@ -9,7 +9,11 @@
 "use client"
 
 import { useEffect, useRef } from "react"
-import type { Live2dMotionOverrides, PetOneShot, PetVisualState } from "@/types/pet"
+import type {
+  Live2dMotionOverrides,
+  PetOneShot,
+  PetVisualState,
+} from "@cognia/plugin-contract/types/pet/index"
 import { resolveLive2dPlan, resolveLive2dWalkPlan } from "@/lib/pet/live2d/state-mapping"
 import type { Live2dCapabilities, MotionPlan } from "@/lib/pet/live2d/types"
 

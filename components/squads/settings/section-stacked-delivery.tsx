@@ -31,8 +31,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import type { AgentTeam } from "@/types/agent/agent-team"
-import type { AgentTeamGithubDeliveryPolicy } from "@/types/agent/agent-team-runtime"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { AgentTeamGithubDeliveryPolicy } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import {
   consentedRepositoryPaths,

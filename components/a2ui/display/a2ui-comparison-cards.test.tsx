@@ -7,7 +7,10 @@ import { fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import enMessages from "@/i18n/messages/en.json"
 import { A2UIComparisonCards } from "./a2ui-comparison-cards"
-import type { A2UIComparisonCardsComponent, A2UIComponentProps } from "@/types/a2ui/schema"
+import type {
+  A2UIComparisonCardsComponent,
+  A2UIComponentProps,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 function withIntl(node: React.ReactNode) {
   return (

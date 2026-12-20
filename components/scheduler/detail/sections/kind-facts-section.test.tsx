@@ -31,7 +31,7 @@ jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
 import { toast } from "sonner"
 import { KindFactsSection, kindHasFacts } from "./kind-facts-section"
 import type { ScheduledTask } from "@/types/scheduler"
-import type { SystemTask } from "@/types/scheduler/system-scheduler"
+import type { SystemTask } from "@cognia/plugin-contract/types/scheduler/system-scheduler"
 import type { UnifiedScheduledItem } from "@/types/scheduler/unified"
 
 function item(kind: UnifiedScheduledItem["kind"], sourceId = "x"): UnifiedScheduledItem {

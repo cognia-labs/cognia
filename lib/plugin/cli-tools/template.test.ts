@@ -1,5 +1,5 @@
 import { buildArgv, parseOutput, resolveCwd, CliTemplateError } from "./template"
-import type { PluginCliArgvToken } from "@/types/plugin"
+import type { PluginCliArgvToken } from "@cognia/plugin-contract/types/plugin/index"
 
 describe("buildArgv", () => {
   it("substitutes params as discrete argv elements", () => {

@@ -24,7 +24,7 @@ import type {
   AgentRuntimeDescriptor,
   AgentRuntimePlacement,
 } from "@/lib/ai/agent/runtime-catalog/types"
-import type { ExternalAgentConnectionStatus } from "@/types/agent/external-agent"
+import type { ExternalAgentConnectionStatus } from "@cognia/plugin-contract/types/agent/external-agent"
 
 /**
  * One row's state. The ids match `externalAgent.readiness.states.*`, which is

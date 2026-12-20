@@ -15,7 +15,10 @@
  * `planAutoOrchestration` before any model call.
  */
 
-import type { StepExecutionContext, StepExecutionResult } from "@/types/workflow/visual"
+import type {
+  StepExecutionContext,
+  StepExecutionResult,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import type { TeamNodeParams } from "@/lib/workflow/nodes/teams/team-runtime-port"
 import { preparePersonalDerivedHistory } from "@/lib/execution/personal-visibility"
 import { getTeamRunContext } from "../team-run-context"
@@ -268,8 +271,10 @@ export async function runTeamDelegate(ctx: StepExecutionContext): Promise<StepEx
       (consumingTeam ? `execution:team:${consumingTeam.runId}` : `execution:workflow:${ctx.runId}`),
   }
   let launched: {
-    delegation: import("@/types/agent/agent-team").TeamDelegationRecord
-    completionPromise: Promise<import("@/types/agent/agent-team").TeamDelegationRecord>
+    delegation: import("@cognia/plugin-contract/types/agent/agent-team").TeamDelegationRecord
+    completionPromise: Promise<
+      import("@cognia/plugin-contract/types/agent/agent-team").TeamDelegationRecord
+    >
   }
   switch (target) {
     case "twin": {

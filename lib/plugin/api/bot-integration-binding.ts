@@ -9,7 +9,7 @@ import { getRegisteredIntegration } from "@/lib/integrations/registry"
 import { readJsonPointer } from "@/lib/integrations/events"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import { defaultsFromConfigSchema } from "@/lib/bot/config/resolve-effective"
-import type { IntegrationBotBindingRef } from "@/types/plugin/plugin-integration"
+import type { IntegrationBotBindingRef } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 
 export async function resolveBotIntegrationBinding(
   pluginId: string,

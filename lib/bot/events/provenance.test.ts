@@ -1,4 +1,7 @@
-import type { BotEventEnvelopeV1, BotEventProvenanceV1 } from "@/types/bot/event"
+import type {
+  BotEventEnvelopeV1,
+  BotEventProvenanceV1,
+} from "@cognia/plugin-contract/types/bot/event"
 
 import {
   MAX_BOT_EVENT_DEPTH,

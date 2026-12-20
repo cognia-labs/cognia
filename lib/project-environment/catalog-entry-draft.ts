@@ -18,7 +18,7 @@
  */
 
 import type { CatalogEntryRecord } from "@/lib/project-environment/environment-client"
-import type { IsolationTier } from "@/types/sandbox/environment-spec"
+import type { IsolationTier } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 import { isValidCatalogEntryId } from "./runtime-selection"
 

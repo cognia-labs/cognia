@@ -36,7 +36,7 @@ import type {
   ChatMiddlewareRequest,
   ChatMiddlewareResponse,
   ChatMiddleware,
-} from "@/types/plugin/plugin-chat-middleware"
+} from "@cognia/plugin-contract/types/plugin/plugin-chat-middleware"
 import {
   dispatchAround,
   dispatchTransform,

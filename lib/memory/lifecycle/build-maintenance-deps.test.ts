@@ -1,4 +1,7 @@
-import { DEFAULT_MEMORY_CONFIG, type MemoryConfig } from "@/types/memory/memory"
+import {
+  DEFAULT_MEMORY_CONFIG,
+  type MemoryConfig,
+} from "@cognia/plugin-contract/types/memory/memory"
 
 const mockBuildClient = jest.fn()
 const mockBuildAutoDeps = jest.fn()

@@ -42,7 +42,7 @@ import {
 import { getCommandDescriptor } from "@/lib/tauri/command-descriptors"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import type { AppSettings } from "@cognia/agent-config-types"
-import { DEFAULT_GIT_SETTINGS } from "@/types/git"
+import { DEFAULT_GIT_SETTINGS } from "@cognia/plugin-contract/types/git/index"
 
 import { bindScmHostToOrigin, type ScmHost } from "./host"
 import {

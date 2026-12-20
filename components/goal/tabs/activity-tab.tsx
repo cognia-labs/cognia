@@ -6,7 +6,7 @@ import { useLiveQuery } from "dexie-react-hooks"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { countGoalEvents, listGoalEvents } from "@/lib/db/goals"
-import type { Goal, GoalEvent } from "@/types/goal"
+import type { Goal, GoalEvent } from "@cognia/plugin-contract/types/goal"
 import { cn } from "@/lib/utils"
 
 interface Props {

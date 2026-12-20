@@ -46,7 +46,7 @@ flowchart TB
 
 ## 共识编排器
 
-在 `ConsensusRequest` 记录（`types/agent/agent-team.ts:750`）之上进行投票收集、法定人数评估，以及自动/手动解析。每个条目通过 store 的 `upsertConsensus` 动作持久化。
+在 `ConsensusRequest` 记录（`packages/plugin-contract/src/types/agent/agent-team.ts:750`）之上进行投票收集、法定人数评估，以及自动/手动解析。每个条目通过 store 的 `upsertConsensus` 动作持久化。
 
 | 符号 | 位置 | 用途 |
 |---|---|---|
@@ -90,7 +90,7 @@ switch (type) {
 
 ## 委派编排器
 
-把一个团队任务桥接进后台 agent 运行时或外部 agent 运行时，通过 `upsertDelegation` / `updateDelegationStatus` 持久化一个 `TeamDelegationRecord`（`types/agent/agent-team.ts:828`）。
+把一个团队任务桥接进后台 agent 运行时或外部 agent 运行时，通过 `upsertDelegation` / `updateDelegationStatus` 持久化一个 `TeamDelegationRecord`（`packages/plugin-contract/src/types/agent/agent-team.ts:828`）。
 
 | 符号 | 位置 | 用途 |
 |---|---|---|
@@ -113,7 +113,7 @@ function isDelegationQuietGated(sourceTeamId: string, nowMs: number = Date.now()
 }
 ```
 
-`isInQuietHours` 从 `lib/connectors/outbound-runner` 导入，`quietHours` 位于 `TeamGovernancePolicy.delivery` 上（`types/agent/agent-team.ts:135`）。
+`isInQuietHours` 从 `lib/connectors/outbound-runner` 导入，`quietHours` 位于 `TeamGovernancePolicy.delivery` 上（`packages/plugin-contract/src/types/agent/agent-team.ts:135`）。
 
 ### 后台生命周期与状态机
 
@@ -125,7 +125,7 @@ function isDelegationQuietGated(sourceTeamId: string, nowMs: number = Date.now()
 
 ## 共享记忆编排器
 
-一个团队知识 store，在写入时带深度 PII 门、一个单调递增的版本计数器、ACL 感知的读取，以及一个可选的双向插件适配器镜像。条目是 `SharedMemoryEntry` 记录（`types/agent/agent-team.ts:678`），在 `writeSharedMemory` / `deleteSharedMemory` 下持久化。
+一个团队知识 store，在写入时带深度 PII 门、一个单调递增的版本计数器、ACL 感知的读取，以及一个可选的双向插件适配器镜像。条目是 `SharedMemoryEntry` 记录（`packages/plugin-contract/src/types/agent/agent-team.ts:678`），在 `writeSharedMemory` / `deleteSharedMemory` 下持久化。
 
 | 符号 | 位置 | 用途 |
 |---|---|---|
@@ -199,7 +199,7 @@ useAgentTeamStore.getState().setAdapterSyncVersion(teamId, adapterId, cursor)
 插件通过实现此接口来注册一个镜像：
 
 ```typescript
-// types/plugin/plugin-shared-memory-adapter.ts:26-47
+// packages/plugin-contract/src/types/plugin/plugin-shared-memory-adapter.ts:26-47
 export interface PluginSharedMemoryAdapterDef {
   id: string
   name: string

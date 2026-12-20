@@ -9,7 +9,7 @@ import userEvent from "@testing-library/user-event"
 import { AgentEditorDialog, isApprovalEntryValid } from "./agent-editor-dialog"
 import { __resetRoutingForTests, setActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import type { Transport } from "@/lib/tauri/transport-types"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 import messages from "@/i18n/messages/en.json"
 import externalAgentManage from "@/i18n/messages/en/externalAgentManage.json"
 

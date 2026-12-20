@@ -8,7 +8,11 @@ import { extractJson, type LlmClient } from "../llm"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { SYNTHESIZER_PROMPT } from "../prompts"
-import type { TwinChunk, TwinDraftPayload, TwinProfile } from "@/types/twin"
+import type {
+  TwinChunk,
+  TwinDraftPayload,
+  TwinProfile,
+} from "@cognia/plugin-contract/types/twin/index"
 
 export interface SynthesizerInput {
   profile: TwinProfile

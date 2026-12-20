@@ -7,7 +7,7 @@ import { getDb } from "@/lib/db/schema"
 import { appendEvents } from "@/lib/workflow/runtime/event-log"
 import { WorkflowAdmissionError } from "@/lib/workflow/runtime/execution-authority"
 import type { RunWorkflowResult } from "@/lib/workflow/runtime/orchestrator"
-import type { VisualWorkflow, WorkflowRunRow } from "@/types/workflow/visual"
+import type { VisualWorkflow, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import {
   WORKFLOW_RUN_REJECTED_SENTINEL,

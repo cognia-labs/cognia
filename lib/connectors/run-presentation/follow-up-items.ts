@@ -11,7 +11,10 @@
  * Rendering is a capability; control is not.
  */
 
-import type { RunControlAction, RunProjectionSnapshot } from "@/types/execution/run"
+import type {
+  RunControlAction,
+  RunProjectionSnapshot,
+} from "@cognia/plugin-contract/types/execution/run"
 import { safeStableActivityId } from "@/lib/execution/run-activity"
 import { IM_STEER_PREFIX_EN, IM_STEER_PREFIX_ZH, IM_STEER_PREFIX_ZH_ASCII } from "@/lib/chat/steer"
 import type { FollowUpControlItem } from "@/lib/connectors/follow-up-control"

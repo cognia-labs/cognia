@@ -131,8 +131,8 @@ import {
   type ContextResource,
   type ContextWorkbenchMode,
   type ContextWorkbenchPlacement,
-} from "@/types/context-workbench"
-import { WORKBENCH_RAIL_WIDTH_PX } from "@/types/shell/workbench-rail"
+} from "@cognia/plugin-contract/types/context-workbench"
+import { WORKBENCH_RAIL_WIDTH_PX } from "@cognia/plugin-contract/types/shell/workbench-rail"
 import { PANEL_SNAP_MAGNET_PX, snapPanelSize } from "@/lib/ui/panel-snap"
 import { ShellLayoutDialog } from "@/components/shell/shell-layout-dialog"
 import { measureWorkbenchHeaderMinimumWidth } from "./header-minimum-width"

@@ -1,4 +1,4 @@
-import type { OutboundRequest } from "@/types/connectors/outbound"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 import {
   serializeOutbound,
   serializeOutboundAsync,

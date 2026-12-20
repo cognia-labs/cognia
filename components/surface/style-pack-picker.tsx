@@ -15,7 +15,7 @@ import {
   STYLE_PACK_IDS,
   resolveStylePack,
   type StylePackId,
-} from "@/types/appearance/style-pack"
+} from "@cognia/plugin-contract/types/appearance/style-pack"
 import { cn } from "@/lib/utils"
 import { Surface } from "./surface"
 

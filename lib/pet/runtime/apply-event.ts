@@ -13,8 +13,12 @@ import type {
   PetStatKey,
   PetStatProgress,
   PetStreak,
-} from "@/types/pet"
-import { normalizeCoins, normalizeStatProgress, normalizeStreak } from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
+import {
+  normalizeCoins,
+  normalizeStatProgress,
+  normalizeStreak,
+} from "@cognia/plugin-contract/types/pet/index"
 import {
   applyDecay,
   applyInteraction,

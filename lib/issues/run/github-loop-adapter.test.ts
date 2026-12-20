@@ -3,8 +3,11 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
  * @jest-environment jsdom
  */
 
-import type { Issue, IssueProject, IssueRun } from "@/types/issues"
-import type { IntegrationAccount, IntegrationActionJob } from "@/types/plugin/plugin-integration"
+import type { Issue, IssueProject, IssueRun } from "@cognia/plugin-contract/types/issues/index"
+import type {
+  IntegrationAccount,
+  IntegrationActionJob,
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import {
   DEFAULT_GITHUB_LOOP_BASE,
   GITHUB_LOOP_BASE_OPTION,

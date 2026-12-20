@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { A2UIDialog } from "./a2ui-dialog"
-import type { A2UIDialogComponent } from "@/types/a2ui/schema"
+import type { A2UIDialogComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
 import { childStub, withA2UISurface } from "@/lib/storybook/fixtures/a2ui-surface"
 

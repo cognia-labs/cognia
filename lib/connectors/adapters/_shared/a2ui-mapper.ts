@@ -27,10 +27,10 @@ import { getDb } from "@/lib/db/schema"
 import type {
   CallbackActorScope,
   ConnectorCallbackBindingRow,
-} from "@/types/connectors/interaction"
-import type { A2UIComponentKind } from "@/types/connectors/capability"
-import type { A2UISegmentContent } from "@/types/connectors/segment"
-import type { A2UIComponent } from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/connectors/interaction"
+import type { A2UIComponentKind } from "@cognia/plugin-contract/types/connectors/capability"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
+import type { A2UIComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import { getComponentChildReferences } from "@cognia/a2ui-core/component-tree"
 import { getValueByPath } from "@cognia/a2ui-core/data-model"
 import { escapeMarkdown, markdownLinkDestination } from "./inbound-markdown"

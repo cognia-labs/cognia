@@ -1,7 +1,7 @@
 import { parseStructured, mapRowsToCases } from "./import"
 import { toJsonl, toCsv } from "./export"
 import { parseCsv } from "./import/parse-tabular"
-import type { EvalCase } from "@/types/eval/eval"
+import type { EvalCase } from "@cognia/plugin-contract/types/eval/eval"
 
 function caseRow(over: Partial<EvalCase>): EvalCase {
   return {

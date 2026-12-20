@@ -13,7 +13,7 @@ import {
   GLANCE_WIDTH_PX,
   type GlanceActivityRange,
   type GlanceModuleSize,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 import { cn } from "@/lib/utils"
 
 import { useGlance } from "../glance-context"

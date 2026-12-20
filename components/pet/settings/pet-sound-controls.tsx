@@ -19,7 +19,11 @@ import {
 } from "@/components/ui/select"
 import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
-import { DEFAULT_PET_SOUND, type PetSettings, type PetSoundSettings } from "@/types/pet"
+import {
+  DEFAULT_PET_SOUND,
+  type PetSettings,
+  type PetSoundSettings,
+} from "@cognia/plugin-contract/types/pet/index"
 
 import type { PetControlsProps } from "./pet-appearance-controls"
 

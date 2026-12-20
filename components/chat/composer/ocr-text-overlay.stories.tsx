@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { OcrTextOverlay } from "./ocr-text-overlay"
-import type { OcrDocumentPage } from "@/types/ocr"
+import type { OcrDocumentPage } from "@cognia/plugin-contract/types/ocr/index"
 
 // Live-Text-style selectable overlay: the source image with transparent,
 // user-selectable text spans positioned over each block's bbox.

@@ -13,7 +13,7 @@
 import type { PendingApproval } from "@cognia/agent-config-types"
 import type { PendingGate } from "@/stores/agent/pending-gates-store"
 import type { FleetSession } from "@/lib/fleet/types"
-import type { ExecutionRunInterrupt } from "@/types/execution/run"
+import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 
 /**
  * `run` is the durable fourth source: `executionRunInterrupts`, the per-run

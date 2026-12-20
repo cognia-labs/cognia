@@ -18,7 +18,7 @@ import {
   isContextMenuItemDisabled,
   usePluginContextMenuItems,
 } from "@/hooks/plugins/use-plugin-context-menu-items"
-import type { ContextMenuClickContext } from "@/types/plugin"
+import type { ContextMenuClickContext } from "@cognia/plugin-contract/types/plugin/index"
 
 export interface MessagePluginItemTarget {
   messageId: string

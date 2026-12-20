@@ -11,7 +11,10 @@
 
 import type { StoredMessage } from "@cognia/agent-config-types"
 import type { SubagentPart } from "@/lib/chat/parts-extensions"
-import type { SubAgentToolCall, SubAgentTokenUsage } from "@/types/agent/sub-agent"
+import type {
+  SubAgentToolCall,
+  SubAgentTokenUsage,
+} from "@cognia/plugin-contract/types/agent/sub-agent"
 
 type PartRecord = Record<string, unknown>
 

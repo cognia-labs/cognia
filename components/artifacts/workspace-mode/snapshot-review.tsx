@@ -53,7 +53,7 @@ import {
   type UnavailableReviewRoot,
 } from "@/lib/review/scope"
 import { cn } from "@/lib/utils"
-import type { GitDiff } from "@/types/git"
+import type { GitDiff } from "@cognia/plugin-contract/types/git/index"
 import type { ReviewScopeSelection } from "@/types/review"
 
 export type SnapshotSelection = Extract<

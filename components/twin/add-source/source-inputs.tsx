@@ -41,7 +41,7 @@ import {
 } from "@/lib/twin/ingest/stage"
 import { parseLarkDocUrl } from "@cognia/feishu-protocol"
 import { LarkAccountPicker } from "../lark-account-picker"
-import type { TwinSourceFormat } from "@/types/twin"
+import type { TwinSourceFormat } from "@cognia/plugin-contract/types/twin/index"
 
 // `isTauri()` reads `window.__TAURI_INTERNALS__`. Use `useSyncExternalStore`
 // so SSR returns `false` and the client reads the real value on first paint.

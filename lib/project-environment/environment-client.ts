@@ -36,7 +36,7 @@ import type {
   IsolationTier,
   PinnedImage,
   TaskDeliveryRecord,
-} from "@/types/sandbox/environment-spec"
+} from "@cognia/plugin-contract/types/sandbox/environment-spec"
 import type {
   SandboxProviderView,
   SandboxSnapshotCapabilities,

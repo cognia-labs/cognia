@@ -46,7 +46,7 @@ import {
   getAmbientEffect,
   __resetAmbientEffectsForTesting,
 } from "@/lib/appearance/ambient-effect-registry"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { getLinkMatcher, registerLinkMatcher } from "@/lib/plugin/api/link-matchers"
 
 function makeManifest(overrides: Partial<PluginManifest> = {}): PluginManifest {

@@ -14,7 +14,7 @@ import {
   type GlanceQuotaWindow,
   type GlanceSnapshotV1,
 } from "@/lib/glance/snapshot"
-import type { GlanceScope } from "@/types/glance/layout"
+import type { GlanceScope } from "@cognia/plugin-contract/types/glance/layout"
 
 import { GlanceProvider, type GlanceContextValue } from "../glance-context"
 import { GlanceQuotaModule } from "./glance-quota-module"

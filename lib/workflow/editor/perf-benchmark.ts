@@ -17,7 +17,7 @@ import {
   type WorkflowEdge,
   type WorkflowNode,
   type WorkflowRunEventRow,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { autoLayout } from "./auto-layout"
 import { resolveNodeIo } from "./node-io-data"
 import { createEditorStore } from "./store"

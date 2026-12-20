@@ -26,7 +26,7 @@ import { useAllConfiguredLimits } from "@/lib/subscription/limits/hooks"
 import { useTrayUsage } from "./usage"
 import { requestTrayUsageRefresh } from "./usage-refresh-bus"
 
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 const useAllConfiguredLimitsMock = useAllConfiguredLimits as jest.Mock
 const subscribeSubscriptionChangedMock = subscribeSubscriptionChanged as jest.Mock

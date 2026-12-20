@@ -13,7 +13,7 @@
 import { cn } from "@/lib/utils"
 import { Progress } from "@/components/ui/progress"
 
-import type { LimitsMeterStatus } from "@/types/subscription"
+import type { LimitsMeterStatus } from "@cognia/plugin-contract/types/subscription/index"
 
 const STATUS_BAR: Record<LimitsMeterStatus, string> = {
   ok: "bg-emerald-500",

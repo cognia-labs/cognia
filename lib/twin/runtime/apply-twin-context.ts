@@ -19,8 +19,13 @@ import { generateSafeEmbedding } from "@/lib/retrieval/safe-embedding"
 import { generateEmbedding as generateVectorEmbedding } from "@cognia/vector/embedding"
 import { backfillStyleSampleEmbeddings, getTwinProfile } from "@/lib/db/twin-profile"
 import type { Character } from "@cognia/agent-config-types"
-import type { RetrievedTwinChunk, StyleSample, TwinSettings, VectorBackend } from "@/types/twin"
-import { DEFAULT_TWIN_SETTINGS } from "@/types/twin"
+import type {
+  RetrievedTwinChunk,
+  StyleSample,
+  TwinSettings,
+  VectorBackend,
+} from "@cognia/plugin-contract/types/twin/index"
+import { DEFAULT_TWIN_SETTINGS } from "@cognia/plugin-contract/types/twin/index"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { formatCitations, type Citation } from "@cognia/rag/citation-formatter"
 import {

@@ -7,7 +7,7 @@ import type { AppSettings } from "@cognia/agent-config-types"
 import {
   DEFAULT_CODEX_SUBSCRIPTION_SETTINGS,
   type CodexSubscriptionSettings,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 
 // `ProviderTabCodex` composes the (keyring-backed, empty-in-browser) account
 // list + preset picker with two collapsible settings cards driven by

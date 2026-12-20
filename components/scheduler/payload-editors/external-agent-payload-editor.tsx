@@ -21,7 +21,10 @@ import {
 import { cn } from "@/lib/utils"
 import { getExternalAgentManager } from "@/lib/ai/agent/external/manager"
 import { adaptPermissionMode } from "@/lib/ai/agent/external/policy/permission-modes"
-import type { ExternalAgentInstance, ExternalAgentProtocol } from "@/types/agent/external-agent"
+import type {
+  ExternalAgentInstance,
+  ExternalAgentProtocol,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import { PermissionModeSelect } from "./permission-mode-select"
 import type { ExternalAgentDraft } from "./types"
 

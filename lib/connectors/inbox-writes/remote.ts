@@ -22,7 +22,7 @@ import { DraftExpiredError, isDraftExpired } from "@/lib/db/connector-drafts"
 import { getDb } from "@/lib/db/schema"
 import { sha256Uuid } from "@/lib/share/hash"
 import type { StoredMessage } from "@cognia/agent-config-types"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import { draftApprovalIdempotencyKey, segmentsToMessageParts, type ManualReplyInput } from "./local"
 import {
   applyOptimisticOverrideMutation,

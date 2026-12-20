@@ -1,4 +1,4 @@
-import type { BotEventEnvelopeV1 } from "@/types/bot/event"
+import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
 
 import { BotExecutorUnavailableError, type BotExecutorContext } from "./types"
 import { botTriggeredFrom, createWorkflowBotExecutor } from "./workflow"

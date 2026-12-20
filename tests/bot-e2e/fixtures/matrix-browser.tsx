@@ -25,7 +25,7 @@ import {
 import { createMatrixAdapter } from "@/lib/connectors/adapters/matrix"
 import { connectorsHttpRequest, setConnectorCommandInvoker } from "@/lib/connectors/tauri/commands"
 import type { MatrixTimelineEvent } from "@/lib/connectors/adapters/matrix/parse"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 import {
   browserVaultExists,

@@ -41,7 +41,7 @@ import {
 } from "@/lib/files/workspace-walk"
 import { searchWorkspace } from "@/lib/files/workspace-search"
 import type { WorkspaceEntry } from "@/lib/files/types"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { registerNodeExecutor } from "../registry"
 import { nonRetryable } from "../shared/executor-support"
 import { optionalRelPath, requireRelPath, resolveFsRoot } from "./root"

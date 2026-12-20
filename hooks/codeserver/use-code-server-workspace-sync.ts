@@ -20,7 +20,7 @@ import { primaryFileReference } from "@/lib/issues/editor-links"
 import { listIssues } from "@/lib/db/issues"
 import { listAllPlans } from "@/lib/db/plans"
 import { listIssueRuns } from "@/lib/db/issue-runs"
-import { statusCategoryOf } from "@/types/issues"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
 import {
   getActiveRemoteTransport,
   subscribeActiveRemoteTransport,

@@ -8,7 +8,7 @@ import {
   personalEvalCaseForRun,
 } from "./service"
 import type { RunConfiguredDeps } from "./run-config"
-import type { EvalCase, EvalDataset, Scorer } from "@/types/eval/eval"
+import type { EvalCase, EvalDataset, Scorer } from "@cognia/plugin-contract/types/eval/eval"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import {

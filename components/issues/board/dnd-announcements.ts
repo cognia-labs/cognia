@@ -15,7 +15,7 @@
 import type { Announcements } from "@dnd-kit/core"
 
 import type { IssueDropPreview } from "@/lib/issues/board-model"
-import type { IssueStatus } from "@/types/issues"
+import type { IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 
 export interface IssueDndAnnouncementContext {

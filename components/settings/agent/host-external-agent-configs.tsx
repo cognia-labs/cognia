@@ -98,7 +98,10 @@ import {
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { hydrateAgentConfig, selectAgents } from "@/stores/agent/external-agent-store/selectors"
 import type { ExternalAgentConfigRecord } from "@/types/agent/external-agent-config-store"
-import type { AcpPermissionMode, ExternalAgentConfig } from "@/types/agent/external-agent"
+import type {
+  AcpPermissionMode,
+  ExternalAgentConfig,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { HostConfigsUnavailableReason } from "@/lib/ai/agent/external/runtimes/remote/remote-host-configs"
 
 const UNAVAILABLE_KEY: Record<HostConfigsUnavailableReason, string> = {

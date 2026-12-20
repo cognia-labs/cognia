@@ -25,7 +25,11 @@ import { commitUsageRow } from "@/lib/usage/usage-ledger"
 import type { OutboxAppliers } from "./outbox"
 import { applySessionMessage } from "./session-transcript"
 import type { FusionOutboxRow, FusionRunOrigin } from "./types"
-import type { ExecutionRunInterrupt, ExecutionRunOrigin, RunEventType } from "@/types/execution/run"
+import type {
+  ExecutionRunInterrupt,
+  ExecutionRunOrigin,
+  RunEventType,
+} from "@cognia/plugin-contract/types/execution/run"
 
 const SURFACE_BY_ORIGIN: Record<FusionRunOrigin, UsageSurface> = {
   chat: "chat",

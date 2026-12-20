@@ -3,7 +3,10 @@ import { loadJSZip } from "@/lib/packaging/signed-zip"
 
 import { encodeBase64 } from "@/lib/share/encoding"
 import { cogpackSignaturePayload } from "./manifest"
-import { COGPACK_SCHEMA_VERSION, type CogpackAgentPackage } from "@/types/plugin/plugin-cogset"
+import {
+  COGPACK_SCHEMA_VERSION,
+  type CogpackAgentPackage,
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import {
   exportCogpack,

@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { OcrResultBubble } from "./ocr-result-bubble"
-import type { OcrResult } from "@/types/ocr"
+import type { OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 
 // Side sheet that displays per-page OCR Markdown. Controlled via open /
 // onOpenChange. Shows a per-page copy button and a combined-markdown copy.

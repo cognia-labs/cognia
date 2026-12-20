@@ -16,7 +16,7 @@ import type {
   TeamDelegationRecord,
   AgentTeamTemplate,
   SharedMemoryEntry,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 jest.mock("@cognia/logging", () => {
   // Namespace-agnostic on purpose. These mocks used to list the handful of

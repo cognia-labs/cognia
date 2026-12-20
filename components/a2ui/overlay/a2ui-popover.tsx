@@ -3,7 +3,10 @@
 import React, { memo } from "react"
 import { A2UITrigger } from "../a2ui-child-renderer"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import type { A2UIComponentProps, A2UIBaseComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIBaseComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 export interface A2UIPopoverComponent extends A2UIBaseComponent {
   component: "Popover"

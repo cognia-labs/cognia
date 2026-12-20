@@ -5,7 +5,7 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import type { ConnectorsHealth } from "@/lib/connectors/tauri/commands"
 import type { AdapterInstanceRow, ConnectorHeartbeatRow } from "@/lib/db/connector-types"
-import type { AuditEntry } from "@/types/connectors/audit"
+import type { AuditEntry } from "@cognia/plugin-contract/types/connectors/audit"
 
 // ---------------------------------------------------------------------------
 // Shared mocks

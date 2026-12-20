@@ -3,7 +3,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { LspEffectivePreview } from "./lsp-effective-preview"
 import { resetStore } from "@/lib/storybook/seed-stores"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { LspServerConfig } from "@/types/lsp/config"
+import type { LspServerConfig } from "@cognia/plugin-contract/types/lsp/config"
 
 // `LspEffectivePreview` shows the EFFECTIVE server list the resolver produces
 // after layering builtin defaults ← user settings ← the active project's

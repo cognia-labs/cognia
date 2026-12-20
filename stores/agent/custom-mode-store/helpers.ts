@@ -1,4 +1,4 @@
-import type { A2UIComponent } from "@/types/artifact/a2ui"
+import type { A2UIComponent } from "@cognia/plugin-contract/types/artifact/a2ui"
 import { nanoid } from "nanoid"
 import { scoreTaskAwareToolCandidate } from "@/lib/ai/tools/task-aware-selection"
 import {

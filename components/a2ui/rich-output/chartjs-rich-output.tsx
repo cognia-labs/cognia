@@ -16,7 +16,7 @@ import {
 } from "chart.js"
 import { Bar, Doughnut, Line } from "react-chartjs-2"
 import { cn } from "@/lib/utils"
-import type { A2UIRichOutputChartData } from "@/types/a2ui/schema"
+import type { A2UIRichOutputChartData } from "@cognia/plugin-contract/types/a2ui/schema"
 
 ChartJS.register(
   CategoryScale,

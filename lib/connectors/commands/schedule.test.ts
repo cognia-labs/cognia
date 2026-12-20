@@ -7,7 +7,7 @@ import {
   parseScheduleAction,
   type ScheduleCommandScheduler,
 } from "./schedule"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { ScheduledTask } from "@/types/scheduler"
 
 function task(

@@ -44,7 +44,7 @@ import type {
   AcpPermissionResponse,
   ExternalAgentExecutionOptions,
   ExternalAgentResult,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 import { engineOfDeployment, engineTurnPrompt } from "../engine/engine-lane"
 import { jsonSystemInstruction } from "./role-call-executor"

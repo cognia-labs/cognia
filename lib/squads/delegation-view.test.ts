@@ -1,5 +1,5 @@
-import type { TeamDelegationRecord } from "@/types/agent/agent-team"
-import type { ExecutionRun, ExecutionRunStatus } from "@/types/execution/run"
+import type { TeamDelegationRecord } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { ExecutionRun, ExecutionRunStatus } from "@cognia/plugin-contract/types/execution/run"
 import { delegationExecutionRunId, projectDelegation } from "./delegation-view"
 
 const RUN_ID = "execution:job:bg_1"

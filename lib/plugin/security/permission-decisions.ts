@@ -23,7 +23,7 @@ import {
   replacePermissionDecisions,
 } from "@/lib/db/plugin-permissions"
 import type { PluginPermissionDecision, PluginPermissionRow } from "@/lib/db/plugin-types"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import {
   getPermissionGuard,
   type DurablePermissionDecisions,

@@ -23,7 +23,7 @@
  */
 
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
-import type { SubAgent, SubAgentStatus } from "@/types/agent/sub-agent"
+import type { SubAgent, SubAgentStatus } from "@cognia/plugin-contract/types/agent/sub-agent"
 import { createSubAgentNode } from "@/lib/ai/agent/execution/delegation/subagent-projection"
 import {
   registerSubagentCancellation,

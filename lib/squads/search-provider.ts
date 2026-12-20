@@ -39,7 +39,7 @@ import { AgentTeamIcon } from "@/components/mobile/mobile-spot-icon"
 import { PauseIcon, PlayIcon } from "lucide-react"
 
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 
 import { createListProvider } from "@/lib/global-search/providers/list-provider"
 import { byProjectId } from "@/lib/global-search/workspace-scope"

@@ -14,8 +14,8 @@
  * that one shape. Pure, no React, no I/O.
  */
 
-import type { AgentPlan, PlanStepStatus } from "@/types/agent/plan"
-import type { AcpPlanEntry } from "@/types/agent/external-agent"
+import type { AgentPlan, PlanStepStatus } from "@cognia/plugin-contract/types/agent/plan"
+import type { AcpPlanEntry } from "@cognia/plugin-contract/types/agent/external-agent"
 
 /**
  * Display status. A superset of every producer's vocabulary, plus `stopped`:

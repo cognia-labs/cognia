@@ -36,7 +36,7 @@ import {
   type BrowserAnnotationSeverity,
   type BrowserAnnotationStatus,
 } from "@/lib/db/browser-annotations"
-import type { ElementSelectionCore } from "@/types/element-selection"
+import type { ElementSelectionCore } from "@cognia/plugin-contract/types/element-selection"
 
 const EMPTY: never[] = []
 

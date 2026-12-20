@@ -2,7 +2,11 @@
 
 import React, { memo } from "react"
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar"
-import type { A2UIComponentProps, A2UIBaseComponent, A2UIStringOrPath } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIBaseComponent,
+  A2UIStringOrPath,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { safeA2UIMediaSrc } from "@/lib/a2ui/url-policy"
 import { useA2UIData } from "../a2ui-context"
 

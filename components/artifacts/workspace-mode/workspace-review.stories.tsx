@@ -4,7 +4,7 @@ import { fn } from "storybook/test"
 import { WorkspaceReview } from "./workspace-review"
 import { resetStore, seedStore } from "@/lib/storybook/seed-stores"
 import { useGitStore } from "@/stores/git/git-store"
-import { fileDiffKey } from "@/types/git"
+import { fileDiffKey } from "@cognia/plugin-contract/types/git/index"
 import { makeDiff, makeDirtyStatus, makeGitActions } from "@/lib/storybook/fixtures/source-control"
 
 const status = makeDirtyStatus()

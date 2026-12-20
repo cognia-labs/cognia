@@ -11,7 +11,7 @@ import {
   DEFAULT_TITLE_BAR_LAYOUT,
   STATUS_BAR_ITEMS,
   TITLE_BAR_ITEMS,
-} from "@/types/shell/bars"
+} from "@cognia/plugin-contract/types/shell/bars"
 
 const ids = (items: { id: string }[]) => items.map((i) => i.id)
 

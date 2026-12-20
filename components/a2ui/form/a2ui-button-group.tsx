@@ -2,7 +2,10 @@
 
 import React, { memo } from "react"
 import { ButtonGroup } from "@/components/ui/button-group"
-import type { A2UIComponentProps, A2UIBaseComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIBaseComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 export interface A2UIButtonGroupComponent extends A2UIBaseComponent {
   component: "ButtonGroup"

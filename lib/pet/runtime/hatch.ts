@@ -10,7 +10,7 @@
 
 import type { AppSettings } from "@cognia/agent-config-types"
 import type { LlmClient } from "@/lib/twin/distill/llm"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
 import { getPetProfile } from "@/lib/db/pet"
 import { emitPetEvent } from "@/lib/pet/events/pet-event-bus"

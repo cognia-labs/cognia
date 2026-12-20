@@ -20,8 +20,8 @@ jest.mock("@/components/ui/hover-card", () => ({
 import { fireEvent, render, screen } from "@testing-library/react"
 
 import type { KanbanCollapsedContext } from "@/components/board/kanban-board"
-import { statusCategoryOf } from "@/types/issues"
-import type { IssueStatus } from "@/types/issues"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
+import type { IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { FULL_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 import { issueCollapsedRail } from "./issue-collapsed-rail"

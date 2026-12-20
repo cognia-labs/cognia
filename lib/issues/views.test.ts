@@ -1,5 +1,5 @@
-import { statusCategoryOf } from "@/types/issues"
-import type { IssueActor } from "@/types/issues"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
+import type { IssueActor } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { FULL_ISSUE_CAPABILITIES, makeUnifiedIssueId } from "@/types/issues/unified"
 import {

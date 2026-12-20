@@ -2,7 +2,7 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { getDb } from "@/lib/db/schema"
-import type { ExecutionRunInterrupt } from "@/types/execution/run"
+import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 import {
   listPendingSquadReviews,
   projectPendingSquadReviews,

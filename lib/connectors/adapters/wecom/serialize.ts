@@ -11,9 +11,13 @@
  * orchestrated by `index.ts`, which consumes this split.
  */
 
-import type { A2UIMessageSegment, MessageSegment, PlatformCard } from "@/types/connectors/segment"
-import { isA2UISegment } from "@/types/connectors/segment"
-import type { SegmentDowngrade } from "@/types/connectors/outbound"
+import type {
+  A2UIMessageSegment,
+  MessageSegment,
+  PlatformCard,
+} from "@cognia/plugin-contract/types/connectors/segment"
+import { isA2UISegment } from "@cognia/plugin-contract/types/connectors/segment"
+import type { SegmentDowngrade } from "@cognia/plugin-contract/types/connectors/outbound"
 import { WECOM_MARKDOWN_MAX_BYTES, type WeComTemplateCard } from "./protocol"
 
 export interface WeComMediaSegment {

@@ -50,7 +50,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { useGoalControls } from "@/hooks/goal/use-goal-controls"
 import { cn } from "@/lib/utils"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 import { goalConversationHref } from "./goal-conversation-link"
 import { GoalQuickCreateDialog } from "./goal-quick-create-dialog"

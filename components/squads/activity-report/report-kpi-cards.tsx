@@ -11,7 +11,7 @@ import { useTranslations } from "next-intl"
 import { Card } from "@/components/ui/card"
 import { formatNumber } from "@/components/squads/token-usage-line"
 import { formatDuration } from "@/lib/agent/utils"
-import type { TeamExecutionReport } from "@/types/agent/agent-team"
+import type { TeamExecutionReport } from "@cognia/plugin-contract/types/agent/agent-team"
 
 export interface ReportKpiCardsProps {
   report: TeamExecutionReport

@@ -19,8 +19,11 @@ import type {
   AcpToolInfo,
   AcpPermissionRequest,
   ExternalAgentTokenUsage,
-} from "@/types/agent/external-agent"
-import type { SubAgentResult, SubAgentTokenUsage } from "@/types/agent/sub-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
+import type {
+  SubAgentResult,
+  SubAgentTokenUsage,
+} from "@cognia/plugin-contract/types/agent/sub-agent"
 
 // ============================================================================
 // Message Translators

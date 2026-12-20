@@ -14,10 +14,10 @@ import {
   type HookGroup,
   type HooksConfig,
 } from "@/lib/ai/agent/execution/hooks/types"
-import type { PluginManifest } from "@/types/plugin/plugin"
-import type { PluginMcpServerPresetDef } from "@/types/plugin/plugin-mcp-preset"
-import type { PluginSkillDef } from "@/types/plugin/plugin-skill"
-import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { PluginMcpServerPresetDef } from "@cognia/plugin-contract/types/plugin/plugin-mcp-preset"
+import type { PluginSkillDef } from "@cognia/plugin-contract/types/plugin/plugin-skill"
+import type { PluginSubagentDef } from "@cognia/plugin-contract/types/plugin/plugin-subagent"
 import type { McpServer } from "@cognia/agent-config-types"
 import { parse as parseToml } from "smol-toml"
 import { slugify } from "./identity"
@@ -53,7 +53,7 @@ import {
 } from "./hook-dialects"
 import { detectPluginBundle, VENDOR_MANIFEST_PATHS } from "./bundle-detection"
 import { classifySkillsForPiPackage, planPiExport, planPiImport } from "./pi-package"
-import type { PluginPiPackageDef } from "@/types/plugin/plugin-pi-package"
+import type { PluginPiPackageDef } from "@cognia/plugin-contract/types/plugin/plugin-pi-package"
 import matter from "gray-matter"
 
 export type PluginEcosystem = import("./delivery").PluginDeliveryTarget

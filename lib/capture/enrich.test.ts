@@ -15,7 +15,7 @@ jest.mock("@/lib/modules/ports", () => ({
 }))
 
 import { buildEnrichDeps, enrichCandidate, type EnrichDeps } from "./enrich"
-import type { CaptureCandidate } from "@/types/capture"
+import type { CaptureCandidate } from "@cognia/plugin-contract/types/capture/index"
 
 const urlCandidate: CaptureCandidate = {
   kind: "url",

@@ -4,7 +4,7 @@ import {
   piSubagentSupport,
   piModelBinding,
 } from "./pi-subagents"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 import { agentInvoke, agentReadTextFile, agentListFiles } from "../agent-transport"
 import { ProtocolAdapterRegistry } from "../protocol-adapter"
 import { registerBuiltinProtocolAdapters } from "../integrations/register"

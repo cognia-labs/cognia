@@ -5,7 +5,7 @@
 // the desktop, its paired mirror and the tray all agree without a timer.
 
 import type { PetCarePauseWindow, PetProfileHostFields } from "@/types/pet/host-profile"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 
 /** Longest pause a person can set in one go. */
 export const MAX_CARE_PAUSE_MS = 90 * 24 * 3_600_000

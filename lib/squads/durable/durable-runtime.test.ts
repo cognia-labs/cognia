@@ -2,7 +2,7 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { getDb } from "@/lib/db/schema"
 import { runEventJournal } from "@/lib/db/execution-runs"
-import type { AgentTeam, AgentTeamConfig } from "@/types/agent/agent-team"
+import type { AgentTeam, AgentTeamConfig } from "@cognia/plugin-contract/types/agent/agent-team"
 import {
   __resetDurableTeamCoordinatorForTesting,
   appTeamPathPolicy,

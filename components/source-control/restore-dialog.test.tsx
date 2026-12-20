@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { RestoreDialog } from "./restore-dialog"
-import type { GitRef } from "@/types/git"
+import type { GitRef } from "@cognia/plugin-contract/types/git/index"
 
 const gitRefs = jest.fn<Promise<GitRef[]>, [string]>()
 jest.mock("@/lib/git/commands", () => ({

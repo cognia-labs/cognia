@@ -41,8 +41,11 @@ import {
 } from "@/lib/db/agent-team-runtime"
 import { getExecutionRun, runEventJournal, semanticRunEvent } from "@/lib/db/execution-runs"
 import { agentTeamExecutionRunId } from "@/lib/execution/agent-team-bridge"
-import { isTerminalRunStatus } from "@/types/execution/run"
-import type { AgentTeamRunStatus, AgentTeamSteeringStatus } from "@/types/agent/agent-team-runtime"
+import { isTerminalRunStatus } from "@cognia/plugin-contract/types/execution/run"
+import type {
+  AgentTeamRunStatus,
+  AgentTeamSteeringStatus,
+} from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import { getDurableTeamCoordinator, type DurableTeamCoordinator } from "./durable-runtime"
 import { redactTeamTextForPersistence } from "../persisted-text"
 import { isTerminalTeamStatus } from "@cognia/agent-orchestration/rules"

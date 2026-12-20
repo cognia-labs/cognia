@@ -45,7 +45,7 @@ import type {
   SiteProjectRow,
   SiteResourceRow,
   SiteVersionRow,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 import type { SiteGate } from "@/hooks/sites/use-site-action-gate"
 import { SiteHeroStats } from "./site-hero-stats"
 import { SITE_DEPLOYMENT_FACE, SITE_LIFECYCLE_FACE, SiteStatusPill } from "./site-status"

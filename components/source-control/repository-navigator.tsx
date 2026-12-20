@@ -33,7 +33,7 @@ import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { NewWorktreeForm } from "@/components/workspace/new-worktree-form"
 import { WorkspaceEnvironmentList } from "@/components/workspace/workspace-environment-list"
-import type { GitBranch } from "@/types/git"
+import type { GitBranch } from "@cognia/plugin-contract/types/git/index"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
 
 import { BranchPicker } from "./branch-picker"

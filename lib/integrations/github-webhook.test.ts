@@ -1,4 +1,4 @@
-import type { IntegrationAccount } from "@/types/plugin/plugin-integration"
+import type { IntegrationAccount } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import { rotateGithubWebhookSecret, type GithubWebhookDependencies } from "./github-webhook"
 
 const account: IntegrationAccount = {

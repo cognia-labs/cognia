@@ -29,7 +29,12 @@ import {
 import { listTwinSourcesByTwin } from "@/lib/db/twin-sources"
 import type { IVectorStore } from "@cognia/vector/store"
 import { loggers } from "@cognia/logging"
-import type { TwinJob, TwinJobKind, TwinSource, VectorBackend } from "@/types/twin"
+import type {
+  TwinJob,
+  TwinJobKind,
+  TwinSource,
+  VectorBackend,
+} from "@cognia/plugin-contract/types/twin/index"
 import { type EmbeddingConfig } from "@/lib/retrieval/ingest/embed"
 import { type RawSource } from "@/lib/retrieval/ingest/parse"
 import { runIngestJob } from "./ingest/job-runner"

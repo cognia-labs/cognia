@@ -9,7 +9,10 @@
  * come and go without re-rendering on every read.
  */
 
-import type { DecisionProvider, DecisionProviderInfo } from "@/types/decisions"
+import type {
+  DecisionProvider,
+  DecisionProviderInfo,
+} from "@cognia/plugin-contract/types/decisions/index"
 
 export interface DecisionRegistry {
   /** Throws when the id is already taken. */

@@ -9,7 +9,7 @@ import {
   resolveDeliveryReadiness,
   resolveInboundActivationPolicy,
 } from "@/lib/connectors/conversation-admission"
-import { connectorRuntimeCapabilitiesForScope } from "@/types/connectors/runtime-capability"
+import { connectorRuntimeCapabilitiesForScope } from "@cognia/plugin-contract/types/connectors/runtime-capability"
 
 interface TopicRuntimeChipProps {
   adapterId: string

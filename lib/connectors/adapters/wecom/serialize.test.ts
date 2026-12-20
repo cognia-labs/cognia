@@ -1,5 +1,8 @@
 import { serializeSegments, clampUtf8, chunkUtf8 } from "./serialize"
-import type { A2UIMessageSegment, MessageSegment } from "@/types/connectors/segment"
+import type {
+  A2UIMessageSegment,
+  MessageSegment,
+} from "@cognia/plugin-contract/types/connectors/segment"
 
 describe("serializeSegments", () => {
   it("joins text + markdown segments into one markdown body", () => {

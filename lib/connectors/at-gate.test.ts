@@ -9,7 +9,7 @@ import {
   DEFAULT_BOT_INTERPLAY_BUDGET,
   __resetSiblingInterplayBudgetForTesting,
 } from "./at-gate"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 
 // ---------------------------------------------------------------------------

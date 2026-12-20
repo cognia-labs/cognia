@@ -5,7 +5,7 @@ import {
   getWorkflowApiRun,
   listWorkflowApiEvents,
 } from "@/lib/workflow/api/workflow-api-service"
-import type { WorkflowInvocation } from "@/types/workflow/deployment"
+import type { WorkflowInvocation } from "@cognia/plugin-contract/types/workflow/deployment"
 import {
   authorizeWorkflowAppRequest,
   executePublishedWorkflowApp,

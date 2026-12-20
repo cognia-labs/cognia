@@ -8,7 +8,7 @@ import {
 } from "./snapshot-publisher"
 import type { GatewayRoutingSnapshot } from "@/types/gateway"
 import type { ModelMapping } from "@cognia/provider-types/model-mapping"
-import type { AccountSummary } from "@/types/subscription"
+import type { AccountSummary } from "@cognia/plugin-contract/types/subscription/index"
 import * as profiles from "@/lib/db/provider-profiles"
 
 jest.mock("@/lib/db/provider-profiles", () => ({

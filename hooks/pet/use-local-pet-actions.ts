@@ -33,7 +33,10 @@ import { toggleDesktopPetWindow } from "@/lib/pet/commands"
 import { updatePetSettings } from "@/lib/pet/settings-sync"
 import { clearPetConversation } from "@/lib/db/pet-conversation"
 import { usePetSettingsView } from "@/lib/pet/settings"
-import { DEFAULT_PET_DESKTOP_OVERLAY, DEFAULT_PET_SETTINGS } from "@/types/pet"
+import {
+  DEFAULT_PET_DESKTOP_OVERLAY,
+  DEFAULT_PET_SETTINGS,
+} from "@cognia/plugin-contract/types/pet/index"
 import { createLocalPetItemOps, toastPetFailure, type PetTranslate } from "./pet-item-ops"
 
 /**

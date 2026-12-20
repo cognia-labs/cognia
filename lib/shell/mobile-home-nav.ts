@@ -27,7 +27,10 @@ import type { LucideIcon } from "lucide-react"
 import type { MobileSpotIconName } from "@/components/mobile/mobile-spot-icon"
 import { resolveLucideIcon } from "@/lib/icons/lucide-catalog"
 import { navCatalog, type NavCatalogEntry } from "@/lib/shell/nav-catalog"
-import { MOBILE_QUICK_ACTION_CATALOG, type MobileQuickActionMeta } from "@/types/shell/mobile-home"
+import {
+  MOBILE_QUICK_ACTION_CATALOG,
+  type MobileQuickActionMeta,
+} from "@cognia/plugin-contract/types/shell/mobile-home"
 
 /**
  * id → grid icon. Must cover every id in `MOBILE_QUICK_ACTION_CATALOG`; a

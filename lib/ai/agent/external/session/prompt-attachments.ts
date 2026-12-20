@@ -20,7 +20,7 @@
 import type {
   ExternalAgentImageContent,
   ExternalAgentPromptAttachmentResolution,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { ExternalAgentCapabilityLevel } from "@cognia/agent-config-types/external-agent-capability"
 import type { ExternalAgentModelSurface } from "./session-models"
 

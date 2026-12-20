@@ -11,7 +11,10 @@ jest.mock("@/lib/pet/events/pet-event-bus", () => ({
 
 import "./workflow-nodes"
 import { getExecutor } from "@/lib/workflow/nodes/registry"
-import type { StepExecutionContext, TriggerEvent } from "@/types/workflow/visual"
+import type {
+  StepExecutionContext,
+  TriggerEvent,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 function makeCtx(
   params: Record<string, unknown> = {},

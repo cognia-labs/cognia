@@ -7,7 +7,7 @@
 "use client"
 
 import { useEffect, useMemo, useState } from "react"
-import type { PetOneShot, PetVisualState } from "@/types/pet"
+import type { PetOneShot, PetVisualState } from "@cognia/plugin-contract/types/pet/index"
 import { quiescenceDelay } from "@/lib/pet/animation/idle-quiescence"
 
 export function useIdleQuiescence(

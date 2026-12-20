@@ -12,7 +12,10 @@
  * what they mean.
  */
 
-import type { AcpAvailableCommand, AcpCapabilities } from "@/types/agent/external-agent"
+import type {
+  AcpAvailableCommand,
+  AcpCapabilities,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type {
   ExternalAgentCapabilityMatrix,
   ExternalAgentCapabilityCell,

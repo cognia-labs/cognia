@@ -1,4 +1,4 @@
-import { GLANCE_MAX_PLUGIN_ENTRIES } from "@/types/glance/layout"
+import { GLANCE_MAX_PLUGIN_ENTRIES } from "@cognia/plugin-contract/types/glance/layout"
 
 import {
   GLANCE_HOST_MODULES,

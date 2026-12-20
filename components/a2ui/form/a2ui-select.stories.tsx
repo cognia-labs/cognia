@@ -4,7 +4,10 @@ import { fn } from "storybook/test"
 import { A2UISelect } from "./a2ui-select"
 import { A2UIProvider } from "@/components/a2ui/a2ui-context"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
-import type { A2UISelectComponent, A2UISelectOption } from "@/types/a2ui/schema"
+import type {
+  A2UISelectComponent,
+  A2UISelectOption,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 const COUNTRIES: A2UISelectOption[] = [
   { value: "us", label: "United States" },

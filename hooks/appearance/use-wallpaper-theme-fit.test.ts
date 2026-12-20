@@ -8,7 +8,7 @@ import {
   writeCachedAnalysis,
 } from "@/lib/appearance/wallpaper-analysis-cache"
 import type { WallpaperThemeAnalysis } from "@/lib/appearance/wallpaper-theme-generator"
-import type { Wallpaper } from "@/types/appearance"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 
 import { useWallpaperThemeFit } from "./use-wallpaper-theme-fit"
 

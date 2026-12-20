@@ -38,13 +38,13 @@ import type { TeamTwinSummary } from "@/lib/squads/team-run-context"
 import { columnDropId } from "@/lib/board/dnd"
 import { Badge } from "@/components/ui/badge"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { TASK_STATUS_CONFIG } from "@/types/agent/agent-team"
+import { TASK_STATUS_CONFIG } from "@cognia/plugin-contract/types/agent/agent-team"
 import type {
   AgentTeam,
   AgentTeammate,
   AgentTeamTask,
   TeamTaskStatus,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { BoardToolbar } from "./board-toolbar"
 import { OriginIssueChips } from "./origin-issue-chip"
 import { TaskBoardCard } from "./task-card"

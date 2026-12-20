@@ -25,7 +25,7 @@
 import { generateDiffReview } from "@/lib/git/ai-review"
 import { isSensitiveResourcePath } from "@/lib/task-workspace/run-changes"
 import type { LlmClient } from "@/lib/twin/distill/llm"
-import type { GitDiff, HunkFindingSeverity } from "@/types/git"
+import type { GitDiff, HunkFindingSeverity } from "@cognia/plugin-contract/types/git/index"
 
 import type { ChangeRiskFile } from "./assess-change-risk"
 import { gateTextForModel } from "@cognia/redact"

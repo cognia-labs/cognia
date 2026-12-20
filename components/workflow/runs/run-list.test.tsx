@@ -17,7 +17,7 @@ import {
   DEFAULT_WORKFLOW_SETTINGS,
   type RunStatus,
   type VisualWorkflow,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { RunList } from "./run-list"
 
 const retryWorkflowRunMock = jest.fn(async (..._args: unknown[]) => ({

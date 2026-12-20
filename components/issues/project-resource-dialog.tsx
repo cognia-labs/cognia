@@ -72,9 +72,13 @@ import {
   type LarkTasklistSummary,
 } from "@/lib/issues/sync/providers/lark-api"
 import { parseLarkResourceUrl } from "@cognia/feishu-protocol"
-import type { IssueProjectResource, IssueStatus, LarkBitableFieldMap } from "@/types/issues"
-import { ISSUE_STATUSES } from "@/types/issues"
-import type { WorkspaceRoot } from "@/types/workspace"
+import type {
+  IssueProjectResource,
+  IssueStatus,
+  LarkBitableFieldMap,
+} from "@cognia/plugin-contract/types/issues/index"
+import { ISSUE_STATUSES } from "@cognia/plugin-contract/types/issues/index"
+import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 
 /** `owner/name`, the only form the GitHub API accepts for a repo path. */
 export const REPO_FULL_NAME_PATTERN = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/

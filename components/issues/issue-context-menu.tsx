@@ -42,7 +42,7 @@ import {
   buildIssueMenuSections,
   canDeleteIssue,
 } from "@/lib/issues/menu-model"
-import type { IssueCycle, IssueProject } from "@/types/issues"
+import type { IssueCycle, IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import type { LabelRow } from "@/types/labels"
 import type { AssigneeOption } from "./assignee-picker"

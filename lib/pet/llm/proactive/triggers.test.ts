@@ -4,7 +4,7 @@ import {
   evaluateGreeting,
   evaluateIdle,
 } from "./triggers"
-import type { PetEvent, PetNeeds } from "@/types/pet"
+import type { PetEvent, PetNeeds } from "@cognia/plugin-contract/types/pet/index"
 
 const NOW = 1_000_000_000
 

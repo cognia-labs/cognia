@@ -12,7 +12,10 @@ import {
 } from "@/components/ui/breadcrumb"
 import { ExternalLink } from "@/components/shared/external-link"
 import { a2uiActionTarget, isWebHref, safeA2UIHref } from "@/lib/a2ui/url-policy"
-import type { A2UIComponentProps, A2UIBaseComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIBaseComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 export interface A2UIBreadcrumbItem {
   label: string

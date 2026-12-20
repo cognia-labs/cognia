@@ -30,7 +30,7 @@ import {
 } from "@/lib/automation/managed-desktop-client"
 import { watchManagedDesktopBindings } from "@/lib/sandbox/managed-desktop-binding"
 import { useComputerUseTargets } from "./use-computer-use-targets"
-import type { SandboxConnectionRow } from "@/types/sandbox"
+import type { SandboxConnectionRow } from "@cognia/plugin-contract/types/sandbox/index"
 
 const api = jest.mocked(managedDesktopClient)
 beforeEach(() => {

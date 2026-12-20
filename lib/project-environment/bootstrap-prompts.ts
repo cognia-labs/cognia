@@ -15,7 +15,7 @@
  * the user, never by the app, so its persona is not a slot here.
  */
 
-import type { ProjectEnvironmentBootstrapAgent } from "@/types/project-environment"
+import type { ProjectEnvironmentBootstrapAgent } from "@cognia/plugin-contract/types/project-environment"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { definePrompt, type PromptDefinitionV1 } from "@/lib/prompts/types"
 

@@ -40,7 +40,7 @@ jest.mock("sonner", () => ({
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 
-import type { CogsetRow } from "@/types/plugin/plugin-cogset"
+import type { CogsetRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { CogpackExportDialog } from "./cogpack-export-dialog"
 

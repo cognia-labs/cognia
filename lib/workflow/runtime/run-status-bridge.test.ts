@@ -6,7 +6,10 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { deriveRunStatusFromEvents, startRunStatusBridge } from "./run-status-bridge"
 import type { NodeRunStatus, EditorState, EditorStore } from "@/lib/workflow/editor/store"
-import type { WorkflowRunEventRow, WorkflowRunRow } from "@/types/workflow/visual"
+import type {
+  WorkflowRunEventRow,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 // ---------------------------------------------------------------------------
 // deriveRunStatusFromEvents — pure logic, exhaustive branch coverage.

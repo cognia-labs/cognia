@@ -226,7 +226,7 @@ sequenceDiagram
 
 ## 评论锚定到字符
 
-针对文本范围的 canvas 评论会存储它的绝对偏移量；存在实时会话时，还会存储一个 `crdt` 锚点（`CanvasCrdtAnchor`：base64 的 `anchor` 和 `head`，`types/canvas/collaboration.ts`）。
+针对文本范围的 canvas 评论会存储它的绝对偏移量；存在实时会话时，还会存储一个 `crdt` 锚点（`CanvasCrdtAnchor`：base64 的 `anchor` 和 `head`，`packages/plugin-contract/src/types/canvas/collaboration.ts`）。
 
 - `encodeCrdtAnchor(text, start, end)` 创建两个 Yjs 相对位置。起点使用关联值 `0`，终点使用 `-1`，所以两端都向外粘附：贴着任一边界输入的文字都落在评论之外。越界输入返回 `null`。
 - `resolveCrdtAnchor(doc, anchor)` 返回绝对偏移量；任一端无法再解析时返回 `null`。

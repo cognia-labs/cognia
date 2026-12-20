@@ -5,7 +5,7 @@
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 
 // Resolve the querier the way dexie-react-hooks does: undefined until the
 // first read settles, then its value.

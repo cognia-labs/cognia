@@ -62,8 +62,8 @@ import type { ConnectorDraftRow } from "@/lib/db/connector-types"
 import { getDb } from "@/lib/db/schema"
 import { STAGGER_CHILD, STAGGER_CONTAINER } from "@/lib/ui/motion"
 import { cn } from "@/lib/utils"
-import { parseConversationKey } from "@/types/connectors/event"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 export interface DraftApprovalPanelProps {

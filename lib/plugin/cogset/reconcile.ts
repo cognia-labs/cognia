@@ -26,7 +26,7 @@ import type {
   CogsetPluginOutcome,
   CogsetRow,
   CogsetStateRow,
-} from "@/types/plugin/plugin-cogset"
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { planCogsetActivation, type CogsetPlan, type InstalledPluginView } from "./plan"
 

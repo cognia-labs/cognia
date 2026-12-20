@@ -28,9 +28,12 @@ import { getAdapterInstance } from "@/lib/db/adapter-instances"
 import { readForResolution } from "@/lib/db/conversation-overrides"
 import { getRuntimeTranslator } from "@/lib/i18n/runtime-translator"
 import { resolveBuiltInSkillSessionBinding } from "@/lib/skills/built-in/context"
-import type { ConversationDeliveryTarget, ConversationReference } from "@/types/connectors/event"
-import { parseConversationKey } from "@/types/connectors/event"
-import type { CallbackActorScope } from "@/types/connectors/interaction"
+import type {
+  ConversationDeliveryTarget,
+  ConversationReference,
+} from "@cognia/plugin-contract/types/connectors/event"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
+import type { CallbackActorScope } from "@cognia/plugin-contract/types/connectors/interaction"
 import type {
   ConversationWorkflowApproval,
   ConversationWorkflowOrigin,

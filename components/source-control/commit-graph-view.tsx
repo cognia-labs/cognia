@@ -17,7 +17,7 @@ import { resolveGraphPalette } from "@/lib/git/lane-palette"
 import { assignLanes } from "@/lib/git/commit-graph"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
-import type { GitCommit, GitRef } from "@/types/git"
+import type { GitCommit, GitRef } from "@cognia/plugin-contract/types/git/index"
 
 const ROW_H = 30
 const LANE_W = 14

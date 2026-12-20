@@ -9,7 +9,7 @@
  */
 
 import type { MachineBoundReason } from "@/lib/placement/machine-bound"
-import type { OwnedItemKind } from "@/types/placement/item-owner"
+import type { OwnedItemKind } from "@cognia/plugin-contract/types/placement/item-owner"
 
 export interface MigrationItemRef {
   kind: OwnedItemKind

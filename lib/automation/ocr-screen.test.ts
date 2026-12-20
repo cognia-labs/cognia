@@ -10,7 +10,7 @@ jest.mock("@/lib/modules/ports", () => ({
 
 import { OcrError } from "@cognia/ocr/errors"
 import { extractWithOcrPort, ocrScreen, ocrScreenWith, type OcrScreenDeps } from "./ocr-screen"
-import type { OcrResult } from "@/types/ocr"
+import type { OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 
 function ocrResult(text: string): OcrResult {
   return {

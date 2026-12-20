@@ -11,7 +11,10 @@
  * `segmentsToOneBotPayload`.
  */
 
-import type { A2UISegmentContent, MessageSegment } from "@/types/connectors/segment"
+import type {
+  A2UISegmentContent,
+  MessageSegment,
+} from "@cognia/plugin-contract/types/connectors/segment"
 import { walkA2UISurface, type A2UIWalkNode } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
 
 /**

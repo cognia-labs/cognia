@@ -19,9 +19,9 @@
  */
 
 import type { AgentTaskPriority, AgentTaskStatus } from "@/types/agent/agent-task"
-import type { TeamTaskStatus } from "@/types/agent/agent-team"
-import type { SubAgentPriority } from "@/types/agent/sub-agent"
-import type { IssuePriority, IssueStatus } from "@/types/issues"
+import type { TeamTaskStatus } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { SubAgentPriority } from "@cognia/plugin-contract/types/agent/sub-agent"
+import type { IssuePriority, IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 
 export function agentTaskStatusToIssueStatus(status: AgentTaskStatus): IssueStatus {
   switch (status) {

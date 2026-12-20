@@ -5,7 +5,7 @@
 // a deterministic name/personality so the pet always hatches with an identity.
 
 import type { LlmClient } from "@/lib/twin/distill/llm"
-import type { PetBones, PetSoul } from "@/types/pet"
+import type { PetBones, PetSoul } from "@cognia/plugin-contract/types/pet/index"
 import { seededRng, pick } from "@/lib/pet/bones/prng"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { definePrompt } from "@/lib/prompts/types"

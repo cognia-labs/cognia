@@ -10,7 +10,7 @@ import {
   pluginEgressContextResolver,
   withPluginExecutionContext,
 } from "@/lib/plugin/core/invocation-identity"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import { CANONICAL_PLUGIN_PERMISSION_IDS } from "@cognia/plugin-contract/contracts/generated"
 
 import { getPluginConsentBroker } from "./consent-broker"

@@ -17,7 +17,7 @@ import { useMemo } from "react"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import { evaluateSquadReadiness, type SquadReadiness } from "@/lib/squads/squad-readiness"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
+import type { SessionSshWorkspaceBinding } from "@cognia/plugin-contract/types/execution-context"
 
 const PENDING: SquadReadiness = { ready: false, blockers: [], evaluatedAt: 0 }
 

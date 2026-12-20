@@ -22,7 +22,7 @@
 import { decryptRedactionMap } from "@/lib/twin/ingest/redaction-key"
 import { PII_PLACEHOLDER_SOURCE, type RedactionRecord } from "@cognia/redact"
 import { listTwinSourcesByTwin } from "@/lib/db/twin-sources"
-import type { TwinDraft } from "@/types/twin"
+import type { TwinDraft } from "@cognia/plugin-contract/types/twin/index"
 
 export interface UnredactPlaceholder {
   /** The `<KIND_NNN>` token as it appears in the draft. */

@@ -5,7 +5,10 @@
 import React from "react"
 import { render, screen } from "@testing-library/react"
 import { A2UIDivider } from "./a2ui-divider"
-import type { A2UIDividerComponent, A2UIComponentProps } from "@/types/a2ui/schema"
+import type {
+  A2UIDividerComponent,
+  A2UIComponentProps,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 describe("A2UIDivider", () => {
   const mockOnAction = jest.fn()

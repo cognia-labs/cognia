@@ -11,7 +11,7 @@ import {
 } from "@/lib/artifacts/element-pick-registry"
 import { useChatStore } from "@/stores/chat"
 import type { Artifact } from "@/types"
-import type { ElementSelectionCore } from "@/types/element-selection"
+import type { ElementSelectionCore } from "@cognia/plugin-contract/types/element-selection"
 
 import {
   ARTIFACT_PICK_ORIGIN,

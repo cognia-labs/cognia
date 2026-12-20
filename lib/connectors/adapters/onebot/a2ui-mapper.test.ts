@@ -3,7 +3,7 @@
  */
 
 import { buildOneBotA2UISegments } from "./a2ui-mapper"
-import type { A2UISegmentContent } from "@/types/connectors/segment"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
 
 describe("buildOneBotA2UISegments", () => {
   it("emits a single text segment for a Card + Text surface", () => {

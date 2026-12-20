@@ -74,7 +74,7 @@ async function queueRechecks(
       const [{ getSettings }, { resolveMemoryConfig }, { tryBuildMemoryVectorSink }] =
         await Promise.all([
           import("@/lib/db/settings"),
-          import("@/types/memory/memory"),
+          import("@cognia/plugin-contract/types/memory/memory"),
           import("@/lib/memory/runtime/build-deps"),
         ])
       const config = resolveMemoryConfig((await getSettings().catch(() => undefined))?.memory)

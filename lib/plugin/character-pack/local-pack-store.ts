@@ -24,7 +24,7 @@
  * never see a broken affordance.
  */
 
-import type { PluginCharacterPackDef } from "@/types/plugin/plugin-character-pack"
+import type { PluginCharacterPackDef } from "@cognia/plugin-contract/types/plugin/plugin-character-pack"
 import {
   __resetCharacterPacksForTesting,
   getCharacterPack,

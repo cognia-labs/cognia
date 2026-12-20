@@ -1,5 +1,5 @@
 import { buildReviewEvidence, MAX_REVIEW_DIFF_BYTES, type ReviewGitOps } from "./review-evidence"
-import type { GitDiff, GitFileChange, GitStatus } from "@/types/git"
+import type { GitDiff, GitFileChange, GitStatus } from "@cognia/plugin-contract/types/git/index"
 import type { PromotionWorkspaceHandle } from "../workspace/promotion"
 
 const handle: PromotionWorkspaceHandle = {

@@ -36,7 +36,7 @@
  * at the one place a step starts, so a retry is visible as attempt 2.
  */
 
-import type { PlanStatus } from "@/types/agent/plan"
+import type { PlanStatus } from "@cognia/plugin-contract/types/agent/plan"
 import { appendPlanEvent, commitPlanStepDispatch, getPlan, updatePlan } from "@/lib/db/plans"
 import {
   defaultLifecycleFirer,

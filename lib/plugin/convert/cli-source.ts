@@ -18,7 +18,7 @@
  * reference and points at `plugins/ripgrep-tools`.
  */
 
-import type { PluginCliToolDef } from "@/types/plugin/plugin-cli-tool"
+import type { PluginCliToolDef } from "@cognia/plugin-contract/types/plugin/plugin-cli-tool"
 import type { ConvertCandidate } from "./types"
 
 /** Permission the host requires before any declarative CLI tool may run. */

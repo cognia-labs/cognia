@@ -7,7 +7,7 @@
 
 import { NEUTRAL_MOOD_CEILING, UNWELL_NEED_THRESHOLD } from "@/lib/pet/care/condition"
 import { computePetView } from "@/lib/pet/runtime/pet-view"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 import type { PetNeedsBand, PetStatusTopic, PetStatusView } from "@/types/pet/events"
 
 /** The band of the lower of energy and mood. */

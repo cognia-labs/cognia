@@ -9,8 +9,8 @@
 // `ResolvedThemeColors` / `ThemeColors` exactly so the result can be merged
 // into the normal apply path with no special-casing in `CustomThemeApplier`.
 
-import type { ResolvedThemeColors, ThemeColors } from "@/types/plugin/plugin"
-import type { HighContrastMode } from "@/types/appearance"
+import type { ResolvedThemeColors, ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { HighContrastMode } from "@cognia/plugin-contract/types/appearance/index"
 
 export const HIGH_CONTRAST_LIGHT: ResolvedThemeColors = {
   background: "oklch(1 0 0)",

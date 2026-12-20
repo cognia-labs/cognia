@@ -9,7 +9,7 @@ import {
   subscribeNavBadges,
   sumNavBadges,
 } from "./nav-badges"
-import { SIDEBAR_NAV_META } from "@/types/shell/sidebar"
+import { SIDEBAR_NAV_META } from "@cognia/plugin-contract/types/shell/sidebar"
 
 beforeEach(() => __resetNavBadgesForTests())
 

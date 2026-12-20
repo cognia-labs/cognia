@@ -37,7 +37,7 @@ import {
   statusCategoryOf,
   type Issue,
   type IssueActor,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 
 export interface IssueCommandResult {
   system: string

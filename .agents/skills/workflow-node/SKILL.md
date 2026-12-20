@@ -14,7 +14,7 @@ left gaps in node-config-registry).
 ## Checklist (do every step; verify with the named test)
 
 1. **Kind + types** — add the union member and `WORKFLOW_NODE_KINDS` entry in
-   `types/workflow/visual.ts`. Parameter types are inferred from
+   `packages/plugin-contract/src/types/workflow/visual.ts`. Parameter types are inferred from
    `lib/workflow/nodes/params-schemas.ts` through `typed-params.ts`; extend the
    schema rather than hand-writing a duplicate params interface.
 2. **Catalog entry** — `lib/workflow/nodes/catalog.ts`: label, category,

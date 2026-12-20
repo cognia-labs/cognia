@@ -17,7 +17,7 @@ import {
   pruneCarePauses,
 } from "@/lib/pet/care/pause"
 import { assertPetScopeCurrent, capturePetScope, enqueuePetWork } from "@/lib/pet/runtime/pet-scope"
-import { normalizeStreak } from "@/types/pet"
+import { normalizeStreak } from "@cognia/plugin-contract/types/pet/index"
 
 export type CarePauseResult =
   | { ok: true; active: PetCarePauseWindow | null }

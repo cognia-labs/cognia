@@ -5,7 +5,7 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { LEGACY_GRACE_MS, cleanupExpiredCallbackBindings } from "./callback-binding-cleanup"
-import type { ConnectorCallbackBindingRow } from "@/types/connectors/interaction"
+import type { ConnectorCallbackBindingRow } from "@cognia/plugin-contract/types/connectors/interaction"
 
 const NOW = 1_750_000_000_000
 

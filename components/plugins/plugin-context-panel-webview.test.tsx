@@ -9,7 +9,7 @@ import {
   dispatchWebviewMessage,
   registerWebview,
 } from "@/lib/plugin/registries/webview-registry"
-import type { ContextResource } from "@/types/context-workbench"
+import type { ContextResource } from "@cognia/plugin-contract/types/context-workbench"
 import { createContextPanelWebviewRenderer } from "./plugin-context-panel-webview"
 
 const messages = {

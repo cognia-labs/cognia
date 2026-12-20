@@ -42,7 +42,7 @@ import {
   type DeliveryDecisionOutcome,
   type ExecutionRunInitiator,
   type ExecutionRunInterrupt,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 
 /** Due time when the requester names none: two days, then it reads as overdue. */
 export const DELIVERY_DECISION_DUE_MS = 2 * 24 * 60 * 60_000

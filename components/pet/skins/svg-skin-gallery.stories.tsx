@@ -4,7 +4,7 @@ import { svgSkin } from "./svg-skin"
 import { makePetBones } from "@/lib/storybook/fixtures/pet-core"
 import { ALL_PET_SPECIES } from "@/lib/pet/skins/species-traits"
 import { paletteFromHue } from "@/lib/pet/bones/generate"
-import type { PetEyes, PetHat } from "@/types/pet"
+import type { PetEyes, PetHat } from "@cognia/plugin-contract/types/pet/index"
 
 // Every species of the vector mascot side by side, still, across the three
 // body types and a spread of rolled palettes: the one place to judge the

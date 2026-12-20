@@ -1,6 +1,6 @@
 import { getTwinSource } from "@/lib/db/twin-sources"
 import { readTwinSourceOriginal } from "@/lib/db/twin-source-originals"
-import { DEFAULT_TWIN_RUNTIME_SETTINGS } from "@/types/twin"
+import { DEFAULT_TWIN_RUNTIME_SETTINGS } from "@cognia/plugin-contract/types/twin/index"
 import type { RetrievalRuntime } from "@/lib/retrieval/runtime"
 import { DEFAULT_RETRIEVAL_SETTINGS } from "@/types/retrieval/settings"
 import {

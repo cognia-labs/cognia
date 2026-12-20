@@ -2,7 +2,10 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { CollaborationPanel } from "./collaboration-panel"
-import type { CanvasCollaborationSessionState, Participant } from "@/types/canvas/collaboration"
+import type {
+  CanvasCollaborationSessionState,
+  Participant,
+} from "@cognia/plugin-contract/types/canvas/collaboration"
 
 // CollaborationPanel renders a trigger button (with a participant-count badge)
 // that opens a Sheet for starting / joining a real-time session. It accepts an

@@ -1,9 +1,12 @@
 /** Per-capture ownership for QQ previews; final delivery stays in the outbound queue. */
-import type { PlatformAdapter, StreamReplyRequest } from "@/types/connectors/adapter"
-import type { ConversationReference } from "@/types/connectors/event"
+import type {
+  PlatformAdapter,
+  StreamReplyRequest,
+} from "@cognia/plugin-contract/types/connectors/adapter"
+import type { ConversationReference } from "@cognia/plugin-contract/types/connectors/event"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { DIGITAL_TWIN_DISCLOSURE, twinShareProvenance } from "@/lib/twin/outbound-disclosure"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import type { PersonalSinkContext } from "@/lib/execution/personal-sink"
 import { checkConnectorPersonalSink, personalDeliveryNotice } from "./personal-delivery"
 

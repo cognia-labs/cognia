@@ -22,7 +22,7 @@ import type {
   DelegateReview,
   DelegateReviewState,
 } from "@/components/router-fusion/delegate-review-model"
-import type { ExecutionRunInterrupt } from "@/types/execution/run"
+import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 
 function approvalView(over: Partial<DelegateApprovalView> = {}): DelegateApprovalView {
   return {

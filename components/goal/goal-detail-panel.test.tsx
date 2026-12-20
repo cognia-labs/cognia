@@ -7,7 +7,7 @@ import { appendGoalEvent, updateGoal } from "@/lib/db/goals"
 import { getDb } from "@/lib/db/schema"
 import { createSession } from "@/lib/db/sessions"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 jest.mock("@/lib/data-hooks/context", () => ({
   useCharacter: jest.fn(() => undefined),

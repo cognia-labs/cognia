@@ -30,8 +30,11 @@ import type {
   ResolutionNotice,
   SandboxFallbackCode,
 } from "@/lib/project-environment/resolve-environment-spec"
-import type { ProjectEnvironmentPolicy, ProjectRuntimeSelection } from "@/types/project-environment"
-import type { SandboxPlacement } from "@/types/sandbox/environment-spec"
+import type {
+  ProjectEnvironmentPolicy,
+  ProjectRuntimeSelection,
+} from "@cognia/plugin-contract/types/project-environment"
+import type { SandboxPlacement } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 /** What the run should do about its environment. */
 export type SandboxPlacementOutcome =

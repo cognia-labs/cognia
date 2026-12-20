@@ -33,7 +33,7 @@ import type {
   BuiltInSkillContext,
   BuiltInSkillResult,
 } from "@/lib/skills/built-in/types"
-import type { CallbackActorScope } from "@/types/connectors/interaction"
+import type { CallbackActorScope } from "@cognia/plugin-contract/types/connectors/interaction"
 import { buildA2UISegment } from "../a2ui-bridge/a2ui-to-segments"
 import { recordCallbackBinding } from "../adapters/_shared/a2ui-mapper"
 import { enqueueGoverned } from "../delivery-gateway"

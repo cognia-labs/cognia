@@ -34,8 +34,8 @@ import {
   MAX_DAILY_IMAGE_BYTES,
   type DailyWallpaperErrorCode,
   type DailyWallpaperSettings,
-} from "@/types/appearance/daily-wallpaper"
-import type { Wallpaper, WallpaperSource } from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/daily-wallpaper"
+import type { Wallpaper, WallpaperSource } from "@cognia/plugin-contract/types/appearance/index"
 
 /** Prefix on every wallpaper id this module mints, so retention can find them. */
 export const DAILY_WALLPAPER_ID_PREFIX = "daily_"

@@ -43,7 +43,7 @@ import type {
   ModuleToolFamily,
   ToolSurfaceContext,
 } from "@/lib/modules/manifest-types"
-import type { PetOneShot } from "@/types/pet"
+import type { PetOneShot } from "@cognia/plugin-contract/types/pet/index"
 import type { PetAvailability } from "./access/availability"
 import { PET_CONSOLE_DESTINATIONS, isPetConsoleTab, type PetConsoleTab } from "./console-tabs"
 import { focusUntilOf, isPetFocusing } from "./focus/focus"
@@ -196,8 +196,13 @@ export interface PetToolContext {
 }
 
 export interface PetToolDeps {
-  getProfile: () => Promise<import("@/types/pet").PetProfile | undefined>
-  summarize: (profile: import("@/types/pet").PetProfile, now: number) => unknown
+  getProfile: () => Promise<
+    import("@cognia/plugin-contract/types/pet/index").PetProfile | undefined
+  >
+  summarize: (
+    profile: import("@cognia/plugin-contract/types/pet/index").PetProfile,
+    now: number
+  ) => unknown
   interact: (
     kind: string,
     opts: { itemId?: string }
@@ -228,7 +233,11 @@ export interface PetToolDeps {
    * state lets `pet_care` refuse honestly instead of reporting a success (and
    * spending the daily ledger) the controller is about to reject.
    */
-  cooldownMs: (profile: import("@/types/pet").PetProfile, kind: string, now: number) => number
+  cooldownMs: (
+    profile: import("@cognia/plugin-contract/types/pet/index").PetProfile,
+    kind: string,
+    now: number
+  ) => number
   now: () => number
 }
 
@@ -276,7 +285,11 @@ export async function resolvePetToolDeps(): Promise<PetToolDeps> {
     summarize: (profile, now) => summary.projectPetSummary(profile, now),
     interact: (kind, opts) => gate.requestPetInteraction(subject, kind, opts),
     reward: (kind, opts) =>
-      gate.requestPetReward(subject, kind as import("@/types/pet").PetEventKind, opts),
+      gate.requestPetReward(
+        subject,
+        kind as import("@cognia/plugin-contract/types/pet/index").PetEventKind,
+        opts
+      ),
     say: (text, opts) => say.sayAsPet(text, { ...opts, origin: "llm" }),
     openOverlay: () => commands.openDesktopPetWindow(),
     openConsole: (tab) => consoleRequest.requestPetConsole(tab ? { tab } : {}),

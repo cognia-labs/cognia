@@ -325,7 +325,7 @@ interface ArtifactStoreState {
 
 | 目标                             | 文件                                                                                                             |
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| 加一个新的 artifact 类型         | `types/artifact/artifact.ts:ArtifactType` → `lib/artifacts/constants.ts` → `runtime-adapters.ts` → 实现 renderer |
+| 加一个新的 artifact 类型         | `packages/plugin-contract/src/types/artifact/artifact.ts:ArtifactType` → `lib/artifacts/constants.ts` → `runtime-adapters.ts` → 实现 renderer |
 | 调整脚本化框架的 CSP             | `lib/artifacts/preview-utils.ts:buildArtifactFrameCsp`（React 与交互式 HTML 共用）                               |
 | 重建离线 React 运行时            | `scripts/build/build-artifact-runtime.mjs` → `pnpm artifact-runtime:build`                                       |
 | 把 HTML/SVG 改成 `allow-scripts` | `runtime-adapters.ts`（强烈不推荐——会拆掉一道防线）                                                              |

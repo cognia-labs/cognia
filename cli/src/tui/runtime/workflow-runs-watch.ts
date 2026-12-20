@@ -9,7 +9,7 @@
  * simply shows its first (static) snapshot.
  */
 import { listWorkflowRuns } from "@/lib/db/workflows"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { createDexieLiveWatch, dexieLiveQuerySubscribe } from "./shared"
 
 export type RunsWatchSubscribe = (

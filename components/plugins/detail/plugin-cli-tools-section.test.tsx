@@ -25,7 +25,7 @@ jest.mock("@tauri-apps/api/core", () => ({
 
 import { useLocale } from "next-intl"
 import { PluginCliToolsSection } from "./plugin-cli-tools-section"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 const MANIFEST = {
   id: "ripgrep-tools",

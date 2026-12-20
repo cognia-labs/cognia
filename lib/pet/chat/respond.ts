@@ -12,7 +12,7 @@
 import type { AppSettings } from "@cognia/agent-config-types"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import type { MemoryRetrieverDeps } from "@/lib/memory/retrieve/retriever"
-import type { PetOneShot, PetProfile } from "@/types/pet"
+import type { PetOneShot, PetProfile } from "@cognia/plugin-contract/types/pet/index"
 import type { PetView } from "@/lib/pet/runtime/pet-view"
 
 import { hasNoLeakingPii } from "@cognia/redact"
@@ -36,7 +36,7 @@ import {
 } from "@/lib/pet/runtime/pet-scope"
 import { recallAboutUser } from "@/lib/pet/llm/recall"
 import { EMOTION_TO_ONESHOT, parseEmotion } from "@/lib/pet/llm/emotion-tags"
-import { resolveMemoryConfig } from "@/types/memory/memory"
+import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 
 /** Why a chat turn did not produce a real reply (surfaced in the panel). */
 export type PetChatDegradeReason =

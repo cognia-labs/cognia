@@ -13,7 +13,7 @@
 //  - a problem stages "location — diagnostic + the offending line", so the
 //    agent sees both the complaint and the code it complains about.
 
-import type { FileSelectionRef } from "@/types/artifact/artifact"
+import type { FileSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { WorkspaceEntry } from "@/lib/files/types"
 import type { readWorkspaceFile } from "@/lib/files/workspace-fs"
 

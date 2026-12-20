@@ -4,7 +4,7 @@
 // the renderer never calls Math.random. Returns null for kinds that should stay
 // silent. Zero LLM cost — the opt-in LLM path lives in `bubbles/speak.ts`.
 
-import type { PetEventKind, PetMood } from "@/types/pet"
+import type { PetEventKind, PetMood } from "@cognia/plugin-contract/types/pet/index"
 
 /** Number of phrase variants authored per kind (must match the i18n bundle). */
 const VARIANTS: Partial<Record<PetEventKind, number>> = {

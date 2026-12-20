@@ -3,7 +3,10 @@ import { renderHook } from "@testing-library/react"
 import type { SessionUsageRow } from "@/lib/db/session-usage"
 import { activityRangeStart, GLANCE_ACTIVITY_DAYS } from "@/lib/glance/build-activity"
 import { localDay } from "@/lib/usage/session-analytics"
-import type { GlanceActivityRange, GlanceUsageScope } from "@/types/glance/layout"
+import type {
+  GlanceActivityRange,
+  GlanceUsageScope,
+} from "@cognia/plugin-contract/types/glance/layout"
 
 jest.mock("dexie-react-hooks", () => ({ useLiveQuery: jest.fn() }))
 jest.mock("@/lib/db/schema", () => ({ getDb: jest.fn() }))

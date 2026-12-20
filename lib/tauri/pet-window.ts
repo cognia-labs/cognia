@@ -12,7 +12,7 @@
 import { invoke } from "@tauri-apps/api/core"
 import { isTauri } from "@/lib/tauri"
 import { OVERLAY_CHROME_H } from "@/lib/pet/overlay-geometry"
-import type { PetPositionSpace } from "@/types/pet"
+import type { PetPositionSpace } from "@cognia/plugin-contract/types/pet/index"
 import { safeUnlisten } from "./safe-unlisten"
 import { loggers } from "@cognia/logging"
 

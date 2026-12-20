@@ -15,7 +15,10 @@
  * a device resuming a run must also hold the required capabilities.
  */
 
-import type { VisualWorkflow, WorkflowNodeKind } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { detectLocalCapabilities, type CapabilityId } from "@/lib/platform/capabilities"
 import { missingCapabilities, nodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
 

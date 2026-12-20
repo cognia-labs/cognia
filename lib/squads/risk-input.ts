@@ -11,7 +11,11 @@
  * pre-run risk assessment costs nothing and is trivially testable. Per ADR-0070.
  */
 
-import type { AgentTeam, AgentTeammate, AgentTeamTask } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  AgentTeamTask,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import type { RiskInput } from "@/lib/policy/risk/classify-risk"
 import { resolveTeammateCapabilities } from "./teammate/capability-resolver"
 

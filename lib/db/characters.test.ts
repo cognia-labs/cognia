@@ -37,7 +37,7 @@ import {
 import type {
   PluginCharacterDef,
   PluginCharacterPackDef,
-} from "@/types/plugin/plugin-character-pack"
+} from "@cognia/plugin-contract/types/plugin/plugin-character-pack"
 import {
   BUILTIN_CHARACTERS_PLUGIN_ID as BUILTIN_PLUGIN_ID,
   BUILTIN_LEGACY_ID_TO_LOCAL_ID,

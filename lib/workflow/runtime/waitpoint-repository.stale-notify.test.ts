@@ -16,7 +16,7 @@ import type {
   WorkflowWaitpoint,
   WorkflowWaitpointDecisionResult,
   WorkflowWaitpointRepository,
-} from "@/types/workflow/waitpoint"
+} from "@cognia/plugin-contract/types/workflow/waitpoint"
 
 interface Store {
   rows: Map<string, WorkflowWaitpoint>

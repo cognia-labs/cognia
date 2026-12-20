@@ -13,7 +13,7 @@ import { runRadarReport, NoRadarModelError } from "@/lib/radar/radar-runner"
 import { syncRadarCronToScheduler } from "@/lib/radar/radar-cron-bridge"
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import { toast } from "sonner"
-import type { RadarReport } from "@/types/radar"
+import type { RadarReport } from "@cognia/plugin-contract/types/radar/index"
 
 jest.mock("@/lib/db/radar-reports", () => ({
   getLatestRadarReport: jest.fn(),

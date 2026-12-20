@@ -1,7 +1,7 @@
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createTwin, getTwin, setTwinEmbeddingIndex } from "@/lib/db/twins"
 import { createTwinChunk } from "@/lib/db/twin-chunks"
-import type { Twin } from "@/types/twin"
+import type { Twin } from "@cognia/plugin-contract/types/twin/index"
 import { buildTwinEmbeddingIndexRecord } from "./twin-embedding"
 import {
   TwinEmbeddingRebuildRequiredError,

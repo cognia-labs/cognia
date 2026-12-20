@@ -1,4 +1,4 @@
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 import type { AppSettings } from "@cognia/agent-config-types"
 import type { ToolCallContext, ToolSurfaceContext } from "@/lib/modules/manifest-types"
 import { makePetProfile } from "@/lib/storybook/fixtures/pet-core"

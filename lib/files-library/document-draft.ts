@@ -5,7 +5,7 @@
  * way: prose (`document`) becomes Markdown text, anything else code.
  */
 
-import type { ArtifactLanguage } from "@/types/artifact/artifact"
+import type { ArtifactLanguage } from "@cognia/plugin-contract/types/artifact/artifact"
 
 import type { FilesEntry } from "./types"
 

@@ -40,7 +40,10 @@
  * See ADR-0026 (plugin extension-point expansion).
  */
 
-import type { PluginManifest, PluginScheduledTaskDef } from "@/types/plugin/plugin"
+import type {
+  PluginManifest,
+  PluginScheduledTaskDef,
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import type {
   CreateScheduledTaskInput,
   ScheduledTask,

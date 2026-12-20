@@ -14,7 +14,7 @@
  * and the guard skips fields whose only "leak" is a placeholder.
  */
 
-import type { TwinDraftPayload } from "@/types/twin"
+import type { TwinDraftPayload } from "@cognia/plugin-contract/types/twin/index"
 import { hasNoLeakingPii, hasNoLeakingPiiDeep } from "@cognia/redact"
 
 /**

@@ -9,7 +9,10 @@ import {
   isCommandAllowed,
   type ControlCommandDeps,
 } from "./dispatch"
-import type { NormalizedInboundEvent, ChannelKind } from "@/types/connectors/event"
+import type {
+  NormalizedInboundEvent,
+  ChannelKind,
+} from "@cognia/plugin-contract/types/connectors/event"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
 import type { ResolvedBinding } from "../policy-resolve"
 import type { ChatSession } from "@cognia/agent-config-types"

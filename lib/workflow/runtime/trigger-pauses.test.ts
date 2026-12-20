@@ -10,7 +10,7 @@ import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { updateWorkflowWithPublication } from "@/lib/workflow/publish/publication-lifecycle"
 import { createWorkflowVersion } from "@/lib/workflow/versioning/version-snapshot"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   isWorkflowTriggerPaused,
   pausedTriggerIdsOf,

@@ -42,7 +42,7 @@ import {
 import { teammateToCharacter } from "@/lib/squads/teammate/teammate-character"
 import type { Character } from "@cognia/agent-config-types"
 import type { MessageRunRouteStamp } from "@/lib/chat/message-run-metadata"
-import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { RouteLane, TurnRoute, TurnRouteTarget } from "./types"
 
 // The preset-family rule lives beside the external-agent config code so the

@@ -1,6 +1,6 @@
 import { createLedgerCheckpoint } from "./progress-ledger-checkpoint"
 import type { TeamRunContext } from "../team-run-context"
-import type { AgentTeamTask } from "@/types/agent/agent-team"
+import type { AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { ReplanCheckpointOutcome } from "../durable/replan-checkpoint"
 import type { ProgressLedgerVerdict } from "./progress-ledger"
 

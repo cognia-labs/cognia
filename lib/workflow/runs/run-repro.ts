@@ -13,7 +13,7 @@ import type {
   VisualWorkflow,
   WorkflowRunEventRow,
   WorkflowRunRow,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 const SENSITIVE_KEY_PATTERN =
   /(pass(word|phrase)?|secret|token|api[-_]?key|auth(orization)?|cookie|session[-_]?id|private[-_]?key|client[-_]?secret|access[-_]?key|refresh[-_]?token|bearer|ssn|credit[-_]?card|phone|mobile|email)/i

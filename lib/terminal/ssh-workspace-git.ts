@@ -18,7 +18,7 @@
  * unset or empty.
  */
 
-import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
+import type { SessionSshWorkspaceBinding } from "@cognia/plugin-contract/types/execution-context"
 
 import {
   LightweightSshTrustError,

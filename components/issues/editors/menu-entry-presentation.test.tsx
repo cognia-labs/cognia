@@ -4,7 +4,7 @@ jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
 
 import { render, renderHook, screen } from "@testing-library/react"
 import type { IssueMenuEntry } from "@/lib/issues/menu-model"
-import type { IssueProject } from "@/types/issues"
+import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import type { LabelRow } from "@/types/labels"
 import type { AssigneeOption } from "../assignee-picker"
 import { EntryHint, useMenuEntryPresentation } from "./menu-entry-presentation"

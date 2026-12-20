@@ -10,9 +10,9 @@ import { createExecutionRun, createExecutionRunBinding } from "@/lib/db/executio
 import { upsertNotificationTarget } from "@/lib/db/notification-targets"
 import { upsertNotificationSubscription } from "@/lib/db/notification-subscriptions"
 import { resolveNotificationPlan, resolveOriginConversationKeys } from "./resolver"
-import type { NotificationPolicyContext } from "@/types/notifications/decision"
-import type { NotificationScope } from "@/types/notifications/scope"
-import { scopeKeyOf } from "@/types/notifications/scope"
+import type { NotificationPolicyContext } from "@cognia/plugin-contract/types/notifications/decision"
+import type { NotificationScope } from "@cognia/plugin-contract/types/notifications/scope"
+import { scopeKeyOf } from "@cognia/plugin-contract/types/notifications/scope"
 import type { PlannerFact } from "./planner"
 
 const dbFixture = createDbTestFixture()

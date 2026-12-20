@@ -28,7 +28,7 @@ import {
   PLAN_STEP_SILENCE_TIMEOUT_MS,
   PLAN_STEP_START_TIMEOUT_MS,
 } from "@/lib/agent/plan/step-watchdog"
-import type { AgentPlan, PlanStepHalt } from "@/types/agent/plan"
+import type { AgentPlan, PlanStepHalt } from "@cognia/plugin-contract/types/agent/plan"
 
 export interface PlanStepFailureCardProps {
   plan: AgentPlan

@@ -3,7 +3,7 @@ import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layo
 import { useChatStore } from "@/stores/chat"
 import { useUIStore } from "@/stores/ui"
 import type { Artifact, CanvasDocument } from "@/types"
-import type { ContextPanelMode } from "@/types/context-workbench"
+import type { ContextPanelMode } from "@cognia/plugin-contract/types/context-workbench"
 
 export function revealArtifactInWorkspace(id: string): Artifact | null {
   const store = useArtifactStore.getState()

@@ -19,7 +19,7 @@ import type {
   TwinChunkMetadata,
   TwinPageMapEntry,
   TwinSourceFormat,
-} from "@/types/twin"
+} from "@cognia/plugin-contract/types/twin/index"
 import { estimateFallbackTokens } from "@/lib/ai/tokens/fallback-estimator"
 
 export interface PreparedChunk {

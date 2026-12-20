@@ -16,7 +16,7 @@ import { useNotificationStore } from "@/stores/notifications/notification-store"
 import type { NotificationRecord } from "@/types/notifications"
 import "."
 import { getExecutor } from "../registry"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 function run(kind: string, params: Record<string, unknown>, extra: Record<string, unknown> = {}) {
   const executor = getExecutor(kind as never, 1)!

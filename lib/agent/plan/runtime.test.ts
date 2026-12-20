@@ -1,7 +1,7 @@
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { listPlanEvents } from "@/lib/db/plans"
-import type { CreatePlanInput } from "@/types/agent/plan"
+import type { CreatePlanInput } from "@cognia/plugin-contract/types/agent/plan"
 import * as detect from "@/lib/platform/detect"
 import {
   __resetPlanRuntimeForTesting,
@@ -11,9 +11,9 @@ import {
   readWorkflowExports,
 } from "./runtime"
 import { PlanApprovalBlockedError, type SubWorkflowBindingDeps } from "./sub-workflow-binding"
-import type { WorkflowDependencyBinding } from "@/types/workflow/deployment"
-import type { VisualWorkflow, WorkflowRunRow } from "@/types/workflow/visual"
-import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
+import type { WorkflowDependencyBinding } from "@cognia/plugin-contract/types/workflow/deployment"
+import type { VisualWorkflow, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
+import { DEFAULT_PLAN_CONFIG } from "@cognia/plugin-contract/types/agent/plan"
 import { readChatHandoff } from "./chat-handoff"
 
 // Partial mock of the platform leaf so `isTauri` is controllable while every

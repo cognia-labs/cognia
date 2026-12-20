@@ -14,7 +14,11 @@
  * same field in circulation.
  */
 
-import type { Artifact, ArtifactMetadata, ArtifactVersion } from "@/types/artifact/artifact"
+import type {
+  Artifact,
+  ArtifactMetadata,
+  ArtifactVersion,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 import type {
   ArtifactMetadataRow,
   ArtifactRow,

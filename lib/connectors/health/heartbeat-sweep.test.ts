@@ -8,7 +8,7 @@
  */
 
 import { startHeartbeatSweep, PASSIVE_EVERY_N } from "./heartbeat-sweep"
-import type { PlatformAdapter } from "@/types/connectors/adapter"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 
 function fakeAdapter(id: string, type = "telegram"): PlatformAdapter {

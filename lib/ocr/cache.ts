@@ -14,7 +14,7 @@ import {
   putOcrCacheRow,
   type OcrResultRow,
 } from "@/lib/db/ocr-results"
-import type { OcrPage, OcrResult } from "@/types/ocr"
+import type { OcrPage, OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 import type {
   CacheLookupKey,
   CacheWriteInput,

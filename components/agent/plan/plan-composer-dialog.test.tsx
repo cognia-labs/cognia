@@ -11,8 +11,8 @@ import {
   parseStepLines,
   stepDraftFromStep,
 } from "./plan-composer-dialog"
-import type { AgentPlan, CreatePlanInput } from "@/types/agent/plan"
-import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
+import type { AgentPlan, CreatePlanInput } from "@cognia/plugin-contract/types/agent/plan"
+import { DEFAULT_PLAN_CONFIG } from "@cognia/plugin-contract/types/agent/plan"
 
 // Keys come back bare, except the shared `plan.approvalBlocked` messages, which
 // keep their namespace so a test can tell them from the composer's own.

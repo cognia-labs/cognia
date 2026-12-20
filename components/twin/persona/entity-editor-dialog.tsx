@@ -30,7 +30,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { assertFieldsClean, DraftPiiError } from "@/lib/twin/distill/draft-pii-guard"
-import type { EntityRole, ProfileEntity } from "@/types/twin"
+import type { EntityRole, ProfileEntity } from "@cognia/plugin-contract/types/twin/index"
 
 const ROLES: EntityRole[] = ["person", "team", "project", "system", "concept"]
 

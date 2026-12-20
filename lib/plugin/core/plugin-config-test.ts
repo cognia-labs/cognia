@@ -20,7 +20,10 @@
 
 import { getPlugin } from "@/lib/db/plugins"
 import { usePluginStore } from "@/stores/plugin-runtime"
-import type { PluginCommandResult, PluginManifest } from "@/types/plugin"
+import type {
+  PluginCommandResult,
+  PluginManifest,
+} from "@cognia/plugin-contract/types/plugin/index"
 
 import { CONFIG_TEST_TIMEOUT_MS, validatePluginConfig } from "./basic-validation"
 import { resolvePluginConfigCandidate } from "./config-references"

@@ -9,7 +9,7 @@ import { GOVERNANCE_CONTRACT_VERSION } from "@cognia/agent-config-types/governan
 import { sha256Hex } from "@/lib/data/crypto"
 import type { PolicyEvalResult } from "@/lib/connectors/policy-eval"
 import type { RouteDecision } from "@/lib/connectors/mode-router"
-import type { ConnectorMode } from "@/types/connectors/policy"
+import type { ConnectorMode } from "@cognia/plugin-contract/types/connectors/policy"
 import {
   appendDecisionEvent,
   recordDecision,

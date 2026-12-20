@@ -9,7 +9,7 @@ import { createExecutionRun } from "@/lib/db/execution-runs"
 import { getActionReviewReceipt } from "@/lib/db/action-review-receipts"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 import {
   actionReviewInterruptId,
   projectActionReviewOpened,

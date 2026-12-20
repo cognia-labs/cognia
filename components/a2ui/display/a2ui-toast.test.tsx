@@ -2,7 +2,7 @@ import React from "react"
 import { render } from "@testing-library/react"
 import { toast } from "sonner"
 import { A2UIToast, type A2UIToastComponent } from "./a2ui-toast"
-import type { A2UIComponentProps } from "@/types/a2ui/schema"
+import type { A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
 
 jest.mock("sonner", () => {
   const m = Object.assign(jest.fn(), {

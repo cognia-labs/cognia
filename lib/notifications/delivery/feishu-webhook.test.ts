@@ -13,9 +13,9 @@ import {
   deliverFeishuWebhook,
   type FeishuWebhookDeps,
 } from "./feishu-webhook"
-import type { NotificationTarget } from "@/types/notifications/target"
-import type { NotificationRenderedPayload } from "@/types/notifications/result"
-import type { TauriHttpResponse } from "@/types/connectors/adapter"
+import type { NotificationTarget } from "@cognia/plugin-contract/types/notifications/target"
+import type { NotificationRenderedPayload } from "@cognia/plugin-contract/types/notifications/result"
+import type { TauriHttpResponse } from "@cognia/plugin-contract/types/connectors/adapter"
 
 const payload: NotificationRenderedPayload = {
   title: "Deploy failed",

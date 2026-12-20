@@ -7,7 +7,7 @@
 // read the same state, and it ends on its own.
 
 import type { PetProfileHostFields } from "@/types/pet/host-profile"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 
 const MINUTE = 60_000
 

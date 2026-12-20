@@ -31,7 +31,7 @@ import { cn } from "@/lib/utils"
 import { clearTerminalRunsForWorkflow, queryWorkflowRunListPage } from "@/lib/db/workflows"
 import { transport } from "@/lib/tauri/transport-instance"
 import { DEFAULT_RUN_FILTERS } from "@/lib/workflow/runs/run-list-filter"
-import type { RunStatus, WorkflowRunRow } from "@/types/workflow/visual"
+import type { RunStatus, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import { RunVerticalGantt } from "./run-vertical-gantt"
 

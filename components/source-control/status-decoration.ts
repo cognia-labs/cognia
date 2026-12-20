@@ -3,7 +3,7 @@
  * a single letter, a Tailwind color class, and the i18n label key.
  */
 
-import type { GitFileStatus } from "@/types/git"
+import type { GitFileStatus } from "@cognia/plugin-contract/types/git/index"
 
 export interface StatusDecoration {
   letter: string

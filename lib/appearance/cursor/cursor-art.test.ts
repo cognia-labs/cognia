@@ -7,7 +7,11 @@ import {
   roleMarkup,
   scaledHotspot,
 } from "./cursor-art"
-import { CURSOR_ROLES, CURSOR_SHAPES, type CursorPalette } from "@/types/appearance"
+import {
+  CURSOR_ROLES,
+  CURSOR_SHAPES,
+  type CursorPalette,
+} from "@cognia/plugin-contract/types/appearance/index"
 
 const PALETTE: CursorPalette = {
   fill: "#ffffff",

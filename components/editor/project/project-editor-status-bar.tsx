@@ -37,7 +37,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useMonacoMarkers, type EditorLike, type MonacoLike } from "@/hooks/use-monaco-markers"
-import type { TextSelectionCoordinates } from "@/types/context-workbench"
+import type { TextSelectionCoordinates } from "@cognia/plugin-contract/types/context-workbench"
 import { cn } from "@/lib/utils"
 import type { OpenFile } from "./use-project-editor"
 

@@ -19,7 +19,7 @@
 import { hasNoLeakingPii } from "@cognia/redact"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import { extractJson } from "@/lib/twin/distill/llm"
-import type { Goal, GoalSubgoal } from "@/types/goal"
+import type { Goal, GoalSubgoal } from "@cognia/plugin-contract/types/goal"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import {
   GOAL_SUBGOALS_PROMPT,

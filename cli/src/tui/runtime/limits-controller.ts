@@ -19,7 +19,7 @@ import { backendModelMetaTarget } from "./backend-identity"
 import { isBuiltinBackend } from "./backend-capabilities"
 import { analyzeSession } from "../format/usage-analysis"
 import type { ResolvedConfig } from "../../config/schema"
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 import type { RateLimitSnapshot } from "../format/rate-limits"
 import type { ToolStat, TuiAction } from "../state/types"
 

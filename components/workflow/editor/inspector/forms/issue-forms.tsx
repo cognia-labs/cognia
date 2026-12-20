@@ -19,7 +19,12 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
-import { ISSUE_PRIORITIES, ISSUE_STAGE_MAX, ISSUE_STATUSES, isIssueStage } from "@/types/issues"
+import {
+  ISSUE_PRIORITIES,
+  ISSUE_STAGE_MAX,
+  ISSUE_STATUSES,
+  isIssueStage,
+} from "@cognia/plugin-contract/types/issues/index"
 import type { ConfigProps } from "./form-support"
 import { Field, FieldGroup, FieldRow, patchParam, readNumber, readString } from "./shared"
 

@@ -18,7 +18,7 @@ import {
   type GlanceModuleSize,
   type GlancePanelSettings,
   type GlancePresetId,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import {
   DEFAULT_GLANCE_PANEL_SETTINGS,

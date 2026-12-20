@@ -43,10 +43,10 @@ import { MessageImageCollectionProvider } from "@/components/chat/renderers/mess
 import { readmeRepositoryBase, resolveReadmeImage } from "@/lib/plugin/utils/readme-assets"
 import { PluginMediaGallery } from "../_shared/plugin-media-gallery"
 import { PluginReadme } from "../_shared/plugin-readme"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { DANGEROUS_PERMISSIONS } from "@/lib/plugin/security/permission-guard"
 import { usePermissionDescription } from "@/hooks/plugins/use-permission-description"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import { PluginSignatureBadge, type SignatureState } from "../plugin-signature-badge"
 import { PluginSourceBadge } from "../plugin-source-badge"
 import type {

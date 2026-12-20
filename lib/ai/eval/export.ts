@@ -4,7 +4,7 @@
  * full case shape; CSV is a flat projection of the common columns.
  */
 
-import type { EvalCase } from "@/types/eval/eval"
+import type { EvalCase } from "@cognia/plugin-contract/types/eval/eval"
 
 /** Full-fidelity JSONL: one JSON case per line. */
 export function toJsonl(cases: EvalCase[]): string {

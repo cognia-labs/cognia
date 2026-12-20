@@ -9,8 +9,8 @@ import {
   DEFAULT_DAILY_WALLPAPER,
   MAX_DAILY_IMAGE_BYTES,
   type DailyWallpaperSettings,
-} from "@/types/appearance/daily-wallpaper"
-import type { Wallpaper } from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/daily-wallpaper"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 
 function settings(patch: Partial<DailyWallpaperSettings> = {}): DailyWallpaperSettings {
   return { ...DEFAULT_DAILY_WALLPAPER, enabled: true, ...patch }

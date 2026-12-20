@@ -14,7 +14,7 @@
  * weighed four times a turn without; they remain for drill-down.
  */
 
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 import { accountingSpans } from "@cognia/agent-trace/accounting"
 import { TURN_INTERRUPTED_REASON } from "@cognia/agent-config-types/turn-outcome"
 import { bucketBoundaries, bucketIndex, bucketWidthMs, type TimeRange } from "./time-range"

@@ -47,7 +47,7 @@ import {
   type UsagePresenceConfig,
   type UsagePresenceMode,
   type UsagePresenceWindow,
-} from "@/types/connectors/presence"
+} from "@cognia/plugin-contract/types/connectors/presence"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 
 export interface UsagePresenceProps {

@@ -43,8 +43,12 @@ import {
   type IssueImportParse,
 } from "@/lib/issues/import/parse"
 import { IssuePriorityIcon, IssueStatusIcon } from "@/components/issues/issue-glyphs"
-import type { IssueCycle, IssueProject, IssueStatus } from "@/types/issues"
-import { ISSUE_STATUSES } from "@/types/issues"
+import type {
+  IssueCycle,
+  IssueProject,
+  IssueStatus,
+} from "@cognia/plugin-contract/types/issues/index"
+import { ISSUE_STATUSES } from "@cognia/plugin-contract/types/issues/index"
 
 const PREVIEW_ROWS = 8
 

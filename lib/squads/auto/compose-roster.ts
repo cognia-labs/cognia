@@ -14,7 +14,7 @@ import type {
   CapabilityListOverlay,
   TeamRoutingAssessment,
   TeammateCapabilityOverlay,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import type { CapabilityCatalog, ProposedTeammate, TwinRosterEntry } from "./types"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import type { PromptOverrideSnapshot } from "@/lib/prompts/snapshot"

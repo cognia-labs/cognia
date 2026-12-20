@@ -29,8 +29,12 @@ import type {
 import type { OcrRegistry } from "./registry"
 import { shellAllows } from "./registry"
 import { hasNativeTextRecognition } from "./providers/mlkit-android"
-import { DEFAULT_OCR_SETTINGS, type OcrResult, type UserOcrSettings } from "@/types/ocr"
-import type { OcrProvider } from "@/types/ocr"
+import {
+  DEFAULT_OCR_SETTINGS,
+  type OcrResult,
+  type UserOcrSettings,
+} from "@cognia/plugin-contract/types/ocr/index"
+import type { OcrProvider } from "@cognia/plugin-contract/types/ocr/index"
 import type { OcrRuntimeStatus, OcrRuntimeStatusResolver } from "@cognia/ocr/runtime-status"
 
 /** Sub-OS tag consumed by the auto-router's local-engine preference table. */

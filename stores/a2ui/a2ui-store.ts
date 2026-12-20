@@ -16,7 +16,7 @@ import type {
   A2UIWidgetMetadata,
   A2UIComputedFields,
   A2UIComputedFieldsUpdate,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import {
   parseA2UIDispatchMessage,
   isCreateSurfaceMessage,

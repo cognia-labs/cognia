@@ -29,7 +29,7 @@
 
 import { isUserId } from "@/types/identity"
 
-import type { IssueActor, IssueActorKind } from "./index"
+import type { IssueActor, IssueActorKind } from "@cognia/plugin-contract/types/issues/index"
 
 /** An actor that can be named on a shared board. `id` is not optional. */
 export interface CollabIssueActor {

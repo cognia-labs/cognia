@@ -14,7 +14,7 @@
  * machine's; off the desktop, the paired Host, which checks `host.admin`.
  */
 
-import type { WorkspaceRoot } from "@/types/workspace"
+import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 import type { WorkspaceRoot as HostRoot } from "@/lib/files/types"
 import { hostWorkspaceRegistrations } from "@/lib/files/allowed-roots-sync"
 import { isTauri, transport } from "@/lib/tauri"

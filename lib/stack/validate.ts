@@ -10,7 +10,7 @@
  * instead of printing "invalid stack".
  */
 
-import type { GitStackLayerState } from "@/types/git"
+import type { GitStackLayerState } from "@cognia/plugin-contract/types/git/index"
 
 import type { Stack } from "./model"
 import { baseBranches } from "./model"

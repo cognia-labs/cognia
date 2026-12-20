@@ -32,7 +32,7 @@ import {
   type CogpackFileRecord,
   type CogpackManifest,
   type CogpackMember,
-} from "@/types/plugin/plugin-cogset"
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import {
   COGPACK_LABEL,

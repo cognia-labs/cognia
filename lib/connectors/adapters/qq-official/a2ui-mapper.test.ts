@@ -2,7 +2,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { prepareQQKeyboards, recordQQKeyboardReceipts } from "./a2ui-mapper"
 import { resolveCallbackBinding, recordCallbackBinding } from "../_shared/a2ui-mapper"
-import type { OutboundRequest } from "@/types/connectors/outbound"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 import { buildHelpSurface } from "@/lib/connectors/help/build-help-surface"
 import { buildA2UISegment } from "@/lib/connectors/a2ui-bridge/a2ui-to-segments"
 import {

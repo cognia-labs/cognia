@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react"
 import { LspEffectivePreview } from "./lsp-effective-preview"
-import type { LspServerConfig } from "@/types/lsp/config"
+import type { LspServerConfig } from "@cognia/plugin-contract/types/lsp/config"
 
 // next-intl → echo keys (repo-standard test pattern).
 jest.mock("next-intl", () => ({

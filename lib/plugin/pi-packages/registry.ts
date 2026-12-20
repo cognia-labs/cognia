@@ -21,7 +21,7 @@ import {
   parsePiPackageRef,
   type PluginPiPackageDef,
   type PluginPiPackageRef,
-} from "@/types/plugin/plugin-pi-package"
+} from "@cognia/plugin-contract/types/plugin/plugin-pi-package"
 
 /** One registered package: the manifest def plus where its plugin lives. */
 export interface ContributedPiPackageEntry {

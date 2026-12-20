@@ -9,7 +9,7 @@ import {
   memoryShow,
   searchMemoriesOffline,
 } from "./memory-controller"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import type { TuiAction } from "../state/types"
 
 function recorder() {

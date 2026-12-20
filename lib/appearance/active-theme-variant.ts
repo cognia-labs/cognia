@@ -32,7 +32,7 @@
  * opinion; the test cross-checks the two so they cannot drift.
  */
 
-import type { CustomTheme } from "@/types/plugin/plugin"
+import type { CustomTheme } from "@cognia/plugin-contract/types/plugin/plugin"
 
 export type ThemeMode = "light" | "dark"
 

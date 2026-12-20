@@ -31,7 +31,7 @@ import type {
   GlanceMobileSettings,
   GlanceModuleSize,
   GlancePluginEntryId,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import { useMobileGlanceContext, useRegisterGlanceEditor } from "./mobile-glance-provider"
 import { MobileShortcutsEditor } from "./mobile-shortcuts-editor"

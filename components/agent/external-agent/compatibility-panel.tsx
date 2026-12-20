@@ -22,7 +22,7 @@ import type {
   ExternalAgentBenchmarkAdaptationStatus,
   ExternalAgentBenchmarkCapabilityEntry,
   ExternalAgentBenchmarkGapGrade,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 export interface ExternalAgentCompatibilityPanelProps {
   entries: readonly ExternalAgentBenchmarkCapabilityEntry[]

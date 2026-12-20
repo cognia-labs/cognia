@@ -4,7 +4,7 @@ import { WallpaperTab } from "./wallpaper-tab"
 import { resetStore, seedStore } from "@/lib/storybook/seed-stores"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { makeAppSettings } from "@/lib/storybook/fixtures/settings-system"
-import { DEFAULT_BACKGROUND_SETTINGS } from "@/types/appearance"
+import { DEFAULT_BACKGROUND_SETTINGS } from "@cognia/plugin-contract/types/appearance/index"
 
 // Appearance → Wallpaper tab: gallery + uploader + gradient builder + the
 // placement / readability adjustments and the wallpaper sampler. Reads

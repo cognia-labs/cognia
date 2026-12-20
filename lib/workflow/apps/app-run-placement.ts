@@ -57,8 +57,8 @@ import type {
   WorkflowDependencyBinding,
   WorkflowInvocation,
   WorkflowInvocationPlacement,
-} from "@/types/workflow/deployment"
-import type { RunStatus } from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/deployment"
+import type { RunStatus } from "@cognia/plugin-contract/types/workflow/visual"
 import type { PrincipalRefV1 } from "@cognia/plugin-contract/types/execution/acting-identity"
 import { emitWorkflowAppQuotaAlert } from "./alert-service"
 import {

@@ -1,6 +1,6 @@
 import { render } from "@testing-library/react"
 import { PetBody } from "./pet-body"
-import type { PetBones } from "@/types/pet"
+import type { PetBones } from "@cognia/plugin-contract/types/pet/index"
 
 const species = ["duck", "owl", "penguin", "turtle", "axolotl", "octopus"] as const
 

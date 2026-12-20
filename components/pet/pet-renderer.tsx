@@ -18,7 +18,7 @@ import type {
   PetSkinSelection,
   PetStage,
   PetVisualState,
-} from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
 import { getSkin } from "./skins/registry"
 import { svgSkin } from "./skins/svg-skin"
 import {

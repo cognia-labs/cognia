@@ -31,7 +31,7 @@
  * ledger CRUD in `lib/db/approved-binaries.ts`; adds no primitives of its own.
  */
 
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import type { BinaryConsentOutcome } from "./consent-broker"
 
 export type { BinaryConsentOutcome }

@@ -18,7 +18,7 @@ import {
 import { fetchPrObservation } from "@/lib/github/pr-observe/fetch"
 import type { OctokitLike, PrObservation } from "@/lib/github/pr-observe/types"
 import { buildPrStatusCardMeta } from "@/lib/notifications/forge-card-meta"
-import type { AgentTeamConfig } from "@/types/agent/agent-team"
+import type { AgentTeamConfig } from "@cognia/plugin-contract/types/agent/agent-team"
 import { bindingRef, teammateIdentity, type TeammatePrBinding } from "./binding"
 import {
   createRealPrFeedbackTimers,

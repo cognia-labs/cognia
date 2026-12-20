@@ -44,7 +44,10 @@ import {
 } from "@/lib/sites/console-model"
 import { cn } from "@/lib/utils"
 import type { SiteGate } from "@/hooks/sites/use-site-action-gate"
-import type { SiteEnvironmentRevisionRow, SiteSecretEdit } from "@/types/sites"
+import type {
+  SiteEnvironmentRevisionRow,
+  SiteSecretEdit,
+} from "@cognia/plugin-contract/types/sites"
 
 export interface SiteEnvironmentTabProps {
   environments: readonly SiteEnvironmentRevisionRow[]

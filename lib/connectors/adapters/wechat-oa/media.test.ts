@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core"
 import { prepareWechatMessages } from "./media"
-import type { OutboundRequest } from "@/types/connectors/outbound"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 
 const mockInvoke = invoke as jest.Mock
 const token = jest.fn(async () => "token")

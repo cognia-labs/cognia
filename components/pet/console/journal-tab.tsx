@@ -67,7 +67,7 @@ import { getAttentionSnapshot, subscribeAttention } from "@/lib/attention/attent
 import type { AttentionItem } from "@/lib/attention/types"
 import { listPetActivityPage, listPetActivitySince } from "@/lib/db/pet"
 import { localDayKey } from "@/lib/pet/economy/streak"
-import type { PetActivityRow } from "@/types/pet"
+import type { PetActivityRow } from "@cognia/plugin-contract/types/pet/index"
 import { PetTabSkeleton } from "./pet-console-skeleton"
 
 /** Rows per page — the live head and each "Load older" step. */

@@ -62,7 +62,7 @@ import {
   groupByProvider,
   type ModelProviderGroup,
 } from "@/components/shared/model-select"
-import { DEFAULT_AUTO_ROUTING } from "@/types/routing/tool-route"
+import { DEFAULT_AUTO_ROUTING } from "@cognia/plugin-contract/types/routing/tool-route"
 import {
   EXTERNAL_AGENT_PROVIDER_ID,
   cogniaGatewayGroupId,

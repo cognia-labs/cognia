@@ -26,7 +26,7 @@ import {
   getComputerUsePipCaptureSuppressed,
 } from "./computer-use-pip"
 import type { Screenshot } from "./types"
-import type { OcrResult } from "@/types/ocr"
+import type { OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 
 const mockedScreenshot = desktop.screenshot as jest.Mock
 const mockedClick = desktop.click as jest.Mock

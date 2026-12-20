@@ -7,7 +7,7 @@ import {
   addAgentFormForPreset,
   addAgentFormFromConfig,
 } from "@/lib/ai/agent/external/config/add-agent-form"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 import { getPresetConfig } from "@/lib/ai/agent/external/config/presets"
 
 import { useAddAgentForm } from "./use-add-agent-form"

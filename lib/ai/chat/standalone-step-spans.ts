@@ -20,7 +20,7 @@
 // any other renderer span.
 
 import { emitFinishedSpan, providerNameFromId } from "@cognia/agent-trace"
-import type { SpanUsage } from "@/types/agent-trace/span"
+import type { SpanUsage } from "@cognia/plugin-contract/types/agent-trace/span"
 
 import { normalizeUsageBlock, type RawProviderUsage } from "./usage-normalize"
 

@@ -42,7 +42,7 @@ import {
   REPO_FULL_NAME_PATTERN,
   parseBitableAppToken,
 } from "./project-resource-dialog"
-import type { WorkspaceRoot } from "@/types/workspace"
+import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 import { registerIssueSyncProvider, resetIssueSyncRegistry } from "@/lib/issues/sync/registry"
 import { createGithubSyncProvider } from "@/lib/issues/sync/providers/github"
 import { createLarkTaskSyncProvider } from "@/lib/issues/sync/providers/lark-task"

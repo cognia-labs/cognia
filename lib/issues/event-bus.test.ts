@@ -1,4 +1,4 @@
-import type { IssueEvent } from "@/types/issues"
+import type { IssueEvent } from "@cognia/plugin-contract/types/issues/index"
 import { emitIssueEvent, onIssueEvent } from "./event-bus"
 
 function event(over: Partial<IssueEvent> = {}): IssueEvent {

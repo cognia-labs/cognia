@@ -27,7 +27,7 @@ import {
   type EnrichableSegment,
   type InboundMediaDeps,
 } from "@/lib/connectors/adapters/_shared/inbound-media"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 /** The only host this pass will send the bot token to. */
 const FILE_HOST = "files.slack.com"

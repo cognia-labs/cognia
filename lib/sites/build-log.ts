@@ -25,7 +25,7 @@
  */
 import { redactCredentialText } from "@/lib/security/redact-credentials"
 import type { ConfinedSiteBuildResult } from "./confined-build"
-import type { SiteBuildLogRow, SiteBuildPhase } from "@/types/sites"
+import type { SiteBuildLogRow, SiteBuildPhase } from "@cognia/plugin-contract/types/sites"
 
 /** Per stream, per phase. */
 export const SITE_BUILD_LOG_MAX_BYTES = 256 * 1024

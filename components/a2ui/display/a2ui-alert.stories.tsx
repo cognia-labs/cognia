@@ -2,7 +2,7 @@ import type { Meta, StoryObj, Decorator } from "@storybook/nextjs"
 
 import { A2UIAlert } from "./a2ui-alert"
 import { A2UIProvider } from "@/components/a2ui/a2ui-context"
-import type { A2UIAlertComponent } from "@/types/a2ui/schema"
+import type { A2UIAlertComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
 
 const alert = (over: Partial<A2UIAlertComponent> = {}): A2UIAlertComponent => ({

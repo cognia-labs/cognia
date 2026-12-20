@@ -30,8 +30,11 @@ import { updateAdapterInstance } from "@/lib/db/adapter-instances"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { DEFAULT_BOT_INTERPLAY_BUDGET } from "@/lib/connectors/adapters/lark/at-gate"
 import { resolveInboundActivationPolicy } from "@/lib/connectors/conversation-admission"
-import type { ActiveRunDispatchMode, InboundActivationPolicy } from "@/types/connectors/policy"
-import { builtInConnectorRuntimeCapabilities } from "@/types/connectors/runtime-capability"
+import type {
+  ActiveRunDispatchMode,
+  InboundActivationPolicy,
+} from "@cognia/plugin-contract/types/connectors/policy"
+import { builtInConnectorRuntimeCapabilities } from "@cognia/plugin-contract/types/connectors/runtime-capability"
 
 const STRATEGIES: InboundActivationPolicy[] = [
   "mention_activates",

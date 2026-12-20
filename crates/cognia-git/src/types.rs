@@ -1,4 +1,4 @@
-//! Wire DTOs shared with the renderer-side seam (`types/git/index.ts`).
+//! Wire DTOs shared with the renderer-side seam (`packages/plugin-contract/src/types/git/index.ts`).
 //!
 //! Every struct is `#[serde(rename_all = "camelCase")]` so the TypeScript
 //! types mirror these 1:1. None of these carry logic — they are pure data

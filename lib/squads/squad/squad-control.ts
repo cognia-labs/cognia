@@ -15,7 +15,7 @@
  */
 
 import { dexieTeamRunStore } from "@/lib/db/agent-team-runtime"
-import type { AgentTeamRunRecord } from "@/types/agent/agent-team-runtime"
+import type { AgentTeamRunRecord } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import { assessStoredRunRecovery } from "@cognia/agent-orchestration/coordinator"
 import type { RunRecoveryAssessment } from "@cognia/agent-orchestration/replay"
 

@@ -22,7 +22,7 @@
  */
 
 import type { ContextContribution, ContextTurnContext } from "@/lib/modules/manifest-types"
-import { resolveMemoryConfig } from "@/types/memory/memory"
+import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import type { MemoryRecallSources, ProjectContinuitySources } from "@/types/memory/context-sources"
 import { readProjectMemoryPolicy, resolveAgentMemoryPolicy } from "./agent-policy"
 import { resolveMemoryAgentNamespace } from "./twin-namespace"

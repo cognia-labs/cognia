@@ -12,7 +12,7 @@ import { loadBuiltinArtifactExports } from "@/lib/plugin/core/builtin-artifact-f
 import type {
   IntegrationEventEnvelope,
   PluginIntegrationDef,
-} from "@/types/plugin/plugin-integration"
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import type { RegisterIntegrationDefinitionsInput } from "./registry"
 
 /** GitHub Delivery's entry exports, from the built-in chunk the app ships. */

@@ -24,7 +24,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { GoalQuickCreateDialog } from "@/components/goal/goal-quick-create-dialog"
 import { cn } from "@/lib/utils"
-import type { GoalTemplate } from "@/types/goal"
+import type { GoalTemplate } from "@cognia/plugin-contract/types/goal"
 import {
   deleteGoalTemplate,
   listGoalTemplates,

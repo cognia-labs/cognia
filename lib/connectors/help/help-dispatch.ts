@@ -22,8 +22,11 @@
  */
 
 import * as personalSinkHost from "@/lib/execution/personal-sink"
-import { parseConversationKey, deliveryTargetFromEvent } from "@/types/connectors/event"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import {
+  parseConversationKey,
+  deliveryTargetFromEvent,
+} from "@cognia/plugin-contract/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
 import { enqueueGoverned as enqueueOutbound } from "@/lib/connectors/delivery-gateway"
 import { recordAndCheckInbound } from "@/lib/connectors/dedup"
@@ -31,7 +34,7 @@ import { appendAudit } from "@/lib/connectors/audit"
 import { buildA2UISegment } from "@/lib/connectors/a2ui-bridge/a2ui-to-segments"
 import { resolveInboundActivationPolicy } from "@/lib/connectors/conversation-admission"
 import { normalizeQuickCommandList } from "@/lib/connectors/quick-commands"
-import { newIdempotencyKey } from "@/types/connectors/outbound"
+import { newIdempotencyKey } from "@cognia/plugin-contract/types/connectors/outbound"
 import { imModePresetFor } from "@/lib/connectors/composition/im-mode-presets"
 import { projectStoredMode, type ImTargetKind } from "@/lib/connectors/composition/mode-projection"
 import { matchDispatchRule } from "@/lib/connectors/dispatch-rules"

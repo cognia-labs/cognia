@@ -56,7 +56,7 @@ import type {
   ApprovalResponseOptions,
   PendingApproval,
 } from "@cognia/agent-config-types"
-import type { AcpElicitationResponse } from "@/types/agent/external-agent"
+import type { AcpElicitationResponse } from "@cognia/plugin-contract/types/agent/external-agent"
 
 export interface SessionDecisionDockProps {
   sessionId: string

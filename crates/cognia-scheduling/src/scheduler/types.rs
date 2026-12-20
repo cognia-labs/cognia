@@ -19,7 +19,7 @@ pub struct ArmTaskInput {
 }
 
 /// Payload emitted over the `scheduler:task-due` event when an armed task's
-/// instant elapses. Mirrors `DaemonTaskDueEvent` in `types/scheduler/daemon.ts`.
+/// instant elapses. Mirrors `DaemonTaskDueEvent` in `packages/plugin-contract/src/types/scheduler/daemon.ts`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskDueEvent {

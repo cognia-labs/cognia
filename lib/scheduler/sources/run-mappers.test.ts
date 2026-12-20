@@ -1,5 +1,5 @@
 import type { TaskExecution } from "@/types/scheduler"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   filterRunsByKind,
   taskExecutionKind,

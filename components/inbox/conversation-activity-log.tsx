@@ -15,7 +15,7 @@
 
 import { useFormatter, useNow, useTranslations } from "next-intl"
 import { ActivityIcon } from "lucide-react"
-import type { AuditEntry, AuditKind } from "@/types/connectors/audit"
+import type { AuditEntry, AuditKind } from "@cognia/plugin-contract/types/connectors/audit"
 import type { AssignmentEventKind } from "@/lib/db/crm-types"
 import type { ConversationAssignmentEventRow } from "@/lib/db/crm-types"
 import { NoticeItem } from "./notices/notice-item"

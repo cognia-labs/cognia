@@ -19,7 +19,7 @@ import { useFormatter, useLocale, useNow, useTranslations } from "next-intl"
 import { listGoalEvents } from "@/lib/db/goals"
 import { formatGoalDuration, formatGoalTokens, goalBudgetPercent } from "@/lib/goal/format"
 import { cn } from "@/lib/utils"
-import { isTerminalGoalStatus, type Goal } from "@/types/goal"
+import { isTerminalGoalStatus, type Goal } from "@cognia/plugin-contract/types/goal"
 
 import { goalStatusStyle } from "../goal-status-style"
 

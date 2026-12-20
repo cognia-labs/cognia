@@ -28,7 +28,7 @@ jest.mock("@/lib/automation/client", () => ({
 
 import { getDb } from "@/lib/db/schema"
 import type { EventFilter } from "@/lib/automation/types"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import { disposeDesktopEventTrigger, initDesktopEventTrigger } from "./desktop-event-trigger"
 

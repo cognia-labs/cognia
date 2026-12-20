@@ -16,8 +16,8 @@
 
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { loggers } from "@cognia/logging"
-import type { SubAgentPriority } from "@/types/agent/sub-agent"
-import type { TeamTaskStatus } from "@/types/agent/agent-team"
+import type { SubAgentPriority } from "@cognia/plugin-contract/types/agent/sub-agent"
+import type { TeamTaskStatus } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { StartSquadRunResult } from "@/lib/squads/squad/start-squad-run"
 import { sha256Hex } from "@/lib/share/hash"
 

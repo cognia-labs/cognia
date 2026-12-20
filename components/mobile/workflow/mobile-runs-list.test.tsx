@@ -6,7 +6,7 @@ import "@testing-library/jest-dom"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 import { getDb } from "@/lib/db/schema"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 jest.mock("@/components/mobile/me/sub-page-shell", () => ({
   SubPageShell: ({

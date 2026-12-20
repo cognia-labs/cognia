@@ -14,7 +14,7 @@ import {
 import type { RunProjectMiningDeps, RunProjectMiningInput } from "./run-project-mining"
 import type { ProjectClaimCandidate } from "@cognia/memory/extract/project-extractor"
 import type { ConsolidateInput, ConsolidationOp } from "@/lib/memory/consolidate/consolidator"
-import { DEFAULT_MEMORY_CONFIG } from "@/types/memory/memory"
+import { DEFAULT_MEMORY_CONFIG } from "@cognia/plugin-contract/types/memory/memory"
 
 const LEARNING_CONFIG = { ...DEFAULT_MEMORY_CONFIG, learnFromChats: true }
 

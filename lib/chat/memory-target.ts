@@ -12,7 +12,7 @@
 
 import type { InstructionMemoryScope as FileMemoryScope } from "@/lib/agents/instructions/append-memory"
 import type { TaskWorkspaceOrigin } from "@/lib/task-workspace/types"
-import type { MemoryScope as StoreMemoryScope } from "@/types/memory/memory"
+import type { MemoryScope as StoreMemoryScope } from "@cognia/plugin-contract/types/memory/memory"
 
 /** Long-term-store scopes the `#` picker offers. The remaining store scopes
  * (`character`, `agent`) are derived from session context, never picked by

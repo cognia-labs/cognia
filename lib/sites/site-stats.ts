@@ -13,7 +13,7 @@ import type {
   SiteOperationRow,
   SiteResourceRow,
   SiteVersionRow,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 
 export interface SiteStat {
   /** i18n key suffix under `sites.stats.*`. */

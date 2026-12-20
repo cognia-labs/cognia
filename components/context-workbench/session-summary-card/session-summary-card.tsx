@@ -41,7 +41,7 @@ import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useChatStore, useSessionMessages, useSessionStatus } from "@/stores/chat"
 import { useGitStore } from "@/stores/git/git-store"
 import { useProjectStore } from "@/stores/project/project-store"
-import { isSummaryCardRowShown } from "@/types/shell/session-summary-card"
+import { isSummaryCardRowShown } from "@cognia/plugin-contract/types/shell/session-summary-card"
 import type { Artifact } from "@/types"
 
 import { useSessionSummaryCardPrefs } from "@/components/shell/use-session-summary-card-prefs"

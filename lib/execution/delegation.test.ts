@@ -75,7 +75,7 @@ describe("delegation runs", () => {
 
   it("does not infer attempt replacement from timestamps or unrelated obligations", () => {
     const base = { kind: "workflow", currentRevision: 0, startedAt: 1, updatedAt: 1 } as const
-    const children: import("@/types/execution/run").ExecutionRun[] = [
+    const children: import("@cognia/plugin-contract/types/execution/run").ExecutionRun[] = [
       { ...base, id: "a", sourceId: "a", title: "a", status: "failed" as const },
       {
         ...base,

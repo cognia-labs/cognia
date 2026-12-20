@@ -25,7 +25,7 @@ import type {
   ArtifactExportFormat,
   ArtifactLanguage,
   CanvasDocument,
-} from "@/types/artifact/artifact"
+} from "@cognia/plugin-contract/types/artifact/artifact"
 import type { ArtifactExportFailure } from "@/lib/artifacts/export"
 import type { DocumentLoss } from "@/lib/files/document-writer/blocks"
 import { getArtifactExportFormats } from "@/components/artifacts/runtime-adapters"

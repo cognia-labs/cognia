@@ -2,8 +2,11 @@ import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { getDb } from "@/lib/db/schema"
 import { getWorkflow } from "@/lib/db/workflows"
 import { updateWorkflowWithPublication } from "@/lib/workflow/publish/publication-lifecycle"
-import type { WorkflowDependencyLock, WorkflowVersion } from "@/types/workflow/deployment"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type {
+  WorkflowDependencyLock,
+  WorkflowVersion,
+} from "@cognia/plugin-contract/types/workflow/deployment"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 export interface WorkflowVersionReferences {
   deployments: number

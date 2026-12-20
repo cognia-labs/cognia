@@ -6,7 +6,7 @@ import {
   teammateParameterSupport,
   type TeammateModelCatalog,
 } from "./teammate-model-selection"
-import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const member = (config: AgentTeammate["config"], role: AgentTeammate["role"] = "teammate") =>
   ({ role, config }) as Pick<AgentTeammate, "config" | "role">

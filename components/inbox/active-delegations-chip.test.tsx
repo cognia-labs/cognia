@@ -3,7 +3,7 @@
  */
 import "fake-indexeddb/auto"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>

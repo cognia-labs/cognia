@@ -13,7 +13,7 @@ import {
 } from "./use-unified-recent-runs"
 import { act, renderHook } from "@testing-library/react"
 import type { TaskExecution } from "@/types/scheduler"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import type { BackupHistoryRow } from "@/lib/db/backup-history"
 import type { ConnectorAuditRow } from "@/lib/db/connector-types"
 import { createSchedulerSourceRegistry } from "@/lib/scheduler/sources/registry"

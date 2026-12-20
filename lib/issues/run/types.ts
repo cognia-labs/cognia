@@ -21,7 +21,7 @@ import type {
   IssueRun,
   IssueRunKind,
   IssueRunWakeup,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 import type { IssueRunDispatch, SettleIssueRunInput } from "@/lib/db/issue-runs"
 import type { SteerTarget } from "@/lib/execution/steer"
 export type { IssueRunDispatch } from "@/lib/db/issue-runs"

@@ -47,7 +47,7 @@ import type {
   ExternalAgentPermissionRequestEvent,
   ExternalAgentPermissionResponseEvent,
   ExternalAgentSession,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { useExternalElicitationStore } from "@/stores/agent/external-elicitation-store"
 import { useChatStore } from "@/stores/chat/chat-store"

@@ -15,7 +15,7 @@ import {
   type CircuitBreaker,
   type CircuitBreakerOptions,
 } from "@cognia/plugin-contract/lib/connectors/circuit-breaker"
-import type { AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 
 export type TeammateFailureKind =
   "ordinary" | "rate_limited" | "catastrophic" | "empty_output" | "refusal"

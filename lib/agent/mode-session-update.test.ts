@@ -1,5 +1,5 @@
 import { buildAgentModeSessionUpdate, type AgentModeSessionFields } from "./mode-session-update"
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 
 const builtIn: AgentModeConfig = {
   id: "general",

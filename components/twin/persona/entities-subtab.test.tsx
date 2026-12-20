@@ -101,7 +101,7 @@ jest.mock("@/components/ui/select", () => {
 
 import { EntitiesSubtab } from "./entities-subtab"
 import { getTwinProfile } from "@/lib/db/twin-profile"
-import type { ProfileEntity } from "@/types/twin"
+import type { ProfileEntity } from "@cognia/plugin-contract/types/twin/index"
 
 const TWIN_ID = "twin_x"
 

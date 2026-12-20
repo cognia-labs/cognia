@@ -9,7 +9,7 @@ import type {
   ExternalAgentRecommendedAction,
   ExternalAgentSessionExtensionSupport,
   ExternalAgentValiditySnapshot,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 export const EXTERNAL_AGENT_CANONICAL_CONTRACT_VERSION = 1
 

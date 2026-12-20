@@ -8,7 +8,10 @@
  */
 
 import { detectCli, satisfiesMinVersion } from "@/lib/cli-bridge/detect-cli"
-import type { PluginBinaryRequirement, PluginManifest } from "@/types/plugin"
+import type {
+  PluginBinaryRequirement,
+  PluginManifest,
+} from "@cognia/plugin-contract/types/plugin/index"
 
 export interface PluginBinaryStatus {
   name: string

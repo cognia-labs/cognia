@@ -21,7 +21,7 @@ import type { RewindFilesResult } from "@/lib/ai/agent/execution/sidecar-client"
 import type { MessageActionCommandId } from "@/lib/chat/message-action-commands"
 import type { ResolvedMessageDisplayOptions } from "@/lib/chat/message-display"
 import type { RegenerateOptions } from "@/hooks/chat/agent-chat-edit-regenerate"
-import type { MessageMotion } from "@/types/appearance"
+import type { MessageMotion } from "@cognia/plugin-contract/types/appearance/index"
 
 /**
  * What a shell's long-press sheet is drawn with. The surface decides which

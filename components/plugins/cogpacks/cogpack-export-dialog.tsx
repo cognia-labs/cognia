@@ -30,7 +30,7 @@ import {
 import { isTauri } from "@/lib/tauri"
 import { createPublisherSigner, getPublisherIdentity } from "@/lib/templates/publisher-identity"
 import { PACKAGE_ID, SEMVER } from "@/lib/templates/package-manifest"
-import { COGPACK_FILE_EXTENSION, type CogsetRow } from "@/types/plugin/plugin-cogset"
+import { COGPACK_FILE_EXTENSION, type CogsetRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 export interface CogpackExportDialogProps {
   cogset: CogsetRow | null

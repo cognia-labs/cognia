@@ -26,7 +26,7 @@
 
 import { listWorkspaceRoots } from "@/lib/files/workspace-fs"
 import { nonRetryable } from "../shared/executor-support"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 export type FsRootMode = "project" | "host-default" | "explicit"
 

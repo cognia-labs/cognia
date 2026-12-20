@@ -34,7 +34,7 @@ import { Surface } from "@/components/surface/surface"
 import { useEdgePanelTransition } from "@/hooks/shell/use-edge-panel-transition"
 import { SHELL_DOCK_TIMING_CLASS } from "@/lib/ui/shell-dock-motion"
 import { cn } from "@/lib/utils"
-import type { SidebarSide } from "@/types/shell/sidebar"
+import type { SidebarSide } from "@cognia/plugin-contract/types/shell/sidebar"
 
 /** Width of the invisible hover target, in px. Wide enough to hit, narrow enough to cross. */
 export const SIDEBAR_PEEK_STRIP_PX = 12

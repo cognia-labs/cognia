@@ -83,7 +83,7 @@ import type {
   FusionRunOrigin,
   FusionRunRow,
 } from "./types"
-import type { ExecutionRunOrigin } from "@/types/execution/run"
+import type { ExecutionRunOrigin } from "@cognia/plugin-contract/types/execution/run"
 
 /**
  * Which fusion-run origins arrive with no execution run of their own, and what

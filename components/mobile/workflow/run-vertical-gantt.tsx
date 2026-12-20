@@ -6,7 +6,7 @@ import { motion, useReducedMotion } from "motion/react"
 import { XIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { STAGGER_CHILD, STAGGER_CONTAINER } from "@/lib/ui/motion"
 import { cn } from "@/lib/utils"
 

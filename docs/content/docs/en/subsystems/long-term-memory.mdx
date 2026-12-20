@@ -78,7 +78,7 @@ components/mobile/memory/       # the phone shell over the same hook
 app/(app)/memory/                     # the management route
 ```
 
-The core was extracted into `@cognia/memory` so it builds standalone; `types/memory/memory.ts` is a
+The core was extracted into `@cognia/memory` so it builds standalone; `packages/plugin-contract/src/types/memory/memory.ts` is a
 boundary shim re-exporting `@cognia/memory/types/memory`, which keeps ~80 existing importers unchanged.
 
 ## The type model

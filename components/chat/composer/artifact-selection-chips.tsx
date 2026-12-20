@@ -73,7 +73,10 @@ import {
   rebuildMessageSetReference,
   withoutMessageSetMember,
 } from "@/lib/chat/selection/message-set-reference"
-import type { ContextSelectionRef, EntitySelectionRef } from "@/types/artifact/artifact"
+import type {
+  ContextSelectionRef,
+  EntitySelectionRef,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 import { useComposerSessionId } from "./composer-session-context"
 import { ContextPreviewDialogContent, ContextPreviewDialogHeader } from "./context-preview-dialog"
 

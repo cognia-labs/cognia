@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 
-import type { GitRef } from "@/types/git"
+import type { GitRef } from "@cognia/plugin-contract/types/git/index"
 
 import { GitRefSelect } from "./git-ref-select"
 

@@ -1,5 +1,5 @@
 import { emitPlanEvent, onPlanEvent } from "./plan-event-bus"
-import type { PlanEvent } from "@/types/agent/plan"
+import type { PlanEvent } from "@cognia/plugin-contract/types/agent/plan"
 
 function event(over: Partial<PlanEvent> = {}): PlanEvent {
   return {

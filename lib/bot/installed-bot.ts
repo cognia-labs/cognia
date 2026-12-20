@@ -19,7 +19,7 @@ import {
   type BotPolicyLayer,
   type ResolvedBotPolicy,
 } from "@/lib/bot/policy/ceilings"
-import type { BotHandlerV1 } from "@/types/bot/run"
+import type { BotHandlerV1 } from "@cognia/plugin-contract/types/bot/run"
 import type {
   PluginBotCompositionRequestV1,
   PluginBotCredentialSlot,
@@ -27,7 +27,7 @@ import type {
   PluginBotPolicyV1,
   PluginBotRequirementsV1,
   PluginBotTriggerDef,
-} from "@/types/plugin/plugin-bot"
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 /** One definition shape, whichever world it came from. */
 export interface ResolvedBotDefinition {

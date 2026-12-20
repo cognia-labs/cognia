@@ -6,7 +6,7 @@
 // `types/twin/index.ts` (TwinDraft) for the canonical shapes.
 import type { Character, Skill, Team } from "@cognia/agent-config-types"
 import type { DiscoverItem } from "@/hooks/discover/use-discover-query"
-import type { TwinDraft } from "@/types/twin"
+import type { TwinDraft } from "@cognia/plugin-contract/types/twin/index"
 
 let charSeq = 0
 let skillSeq = 0

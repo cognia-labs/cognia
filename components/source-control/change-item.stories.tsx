@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs-vite"
 import { fn } from "storybook/test"
 
 import { ChangeItem } from "./change-item"
-import type { GitFileChange, GitFileStatus } from "@/types/git"
+import type { GitFileChange, GitFileStatus } from "@cognia/plugin-contract/types/git/index"
 
 const change = (status: GitFileStatus, over: Partial<GitFileChange> = {}): GitFileChange => ({
   path: "src/components/chat/composer.tsx",

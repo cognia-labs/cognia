@@ -37,7 +37,7 @@ import type {
   WorkflowCronMissedSummary,
   WorkflowCronTriggerRuntimeState,
   WorkflowNode,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 const MAX_MISSED_COUNT_WALK = 1_000
 const DEFAULT_WORKFLOW_MAX_MISSED_RUNS = 5

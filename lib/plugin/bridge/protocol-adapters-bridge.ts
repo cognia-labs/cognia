@@ -16,11 +16,11 @@
  *     never loads it — execution round-trips back to the renderer.
  */
 
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import type {
   CodeProtocolAdapterFactory,
   PluginProtocolAdapterDef,
-} from "@/types/plugin/plugin-protocol-adapter"
+} from "@cognia/plugin-contract/types/plugin/plugin-protocol-adapter"
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
 import {

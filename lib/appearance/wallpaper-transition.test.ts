@@ -12,7 +12,7 @@ import {
   transitionNeedsTwoLayers,
   WALLPAPER_TRANSITIONS,
   type WallpaperTransition,
-} from "@/types/appearance/wallpaper-rotation"
+} from "@cognia/plugin-contract/types/appearance/wallpaper-rotation"
 
 function input(patch: Partial<TransitionPlanInput> = {}): TransitionPlanInput {
   return {

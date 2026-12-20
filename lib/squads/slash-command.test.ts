@@ -28,7 +28,11 @@ import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { useProjectStore } from "@/stores/project/project-store"
 import { dispatchSquadSubcommand, run } from "./slash-command"
 import type { SlashContext } from "@cognia/plugin-contract/lib/slash-commands/builtin"
-import type { AgentTeam, AgentTeamTask, AgentTeammate } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeamTask,
+  AgentTeammate,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 const getSessionMock = getSession as jest.Mock
 const teamStateMock = useAgentTeamStore.getState as jest.Mock

@@ -31,7 +31,11 @@ import { useSettingDraft } from "@/hooks/settings/use-setting-draft"
 import { ensureBootCapability } from "@/lib/boot/capabilities"
 import { useSettingsStore } from "@/stores/settings"
 import type { AppTheme } from "@cognia/agent-config-types"
-import type { ColorThemePreset, CustomTheme, ThemeColors } from "@/types/plugin/plugin"
+import type {
+  ColorThemePreset,
+  CustomTheme,
+  ThemeColors,
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import { COLOR_PRESETS } from "@/lib/themes"
 import { PRESET_SWATCHES } from "@/lib/themes/preset-meta"
 import { BUILT_IN_VSCODE_THEMES } from "@/lib/appearance/built-in-vscode-themes"

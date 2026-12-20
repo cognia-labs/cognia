@@ -23,7 +23,7 @@ import {
   restoreOffsetsThroughRedaction,
   translateOffsetsThroughRedaction,
 } from "@cognia/redact"
-import type { TwinSourceFormat } from "@/types/twin"
+import type { TwinSourceFormat } from "@cognia/plugin-contract/types/twin/index"
 import { getIndexedContentHash } from "@/lib/db/project-chunks"
 import { persistProjectChunks } from "./persist"
 

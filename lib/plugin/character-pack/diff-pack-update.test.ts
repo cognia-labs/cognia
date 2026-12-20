@@ -5,7 +5,7 @@
  */
 
 import type { Character, PackPristineSnapshot } from "@cognia/agent-config-types"
-import type { PluginCharacterDef } from "@/types/plugin/plugin-character-pack"
+import type { PluginCharacterDef } from "@cognia/plugin-contract/types/plugin/plugin-character-pack"
 import { buildPristineSnapshot, diffPackUpdate, PACK_MANAGED_FIELD_LIST } from "./diff-pack-update"
 
 function makeOverlay(overrides: Partial<PluginCharacterDef> = {}): PluginCharacterDef {

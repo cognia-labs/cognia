@@ -17,7 +17,7 @@ import {
   __resetDurableTeamCoordinatorForTesting,
   getDurableTeamCoordinator,
 } from "@/lib/squads/durable/durable-runtime"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { TeamRunContext } from "@/lib/squads/team-run-context"
 import { createLocalTauriExecutionEnvironment } from "@/lib/ai/agent/execution/local-tauri-environment"
 
@@ -29,7 +29,7 @@ import type {
   StepExecutionResult,
   TriggerEvent,
   WorkflowNodeKind,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 // Mock only the webhook-delivery hop; keep the rest of the bridge real
 // (no-ops in jsdom). The inline jest.fn avoids the const-TDZ hoist trap.

@@ -7,7 +7,7 @@
  * `builtinSeeds`), and the data layer's boot seeder (`lib/db/seed.ts`) runs it.
  */
 
-import type { GoalTemplate } from "@/types/goal"
+import type { GoalTemplate } from "@cognia/plugin-contract/types/goal"
 import type { BuiltInSeed } from "@/lib/modules/manifest-types"
 import { getDb } from "@/lib/db/schema"
 

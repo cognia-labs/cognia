@@ -12,7 +12,7 @@
  * feeds it measured widths from `useShellColumnsStore` and its own refs.
  */
 
-import type { SidebarSide } from "@/types/shell/sidebar"
+import type { SidebarSide } from "@cognia/plugin-contract/types/shell/sidebar"
 
 /**
  * Smallest share of the bar the centre zone may be squeezed to by the column

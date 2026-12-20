@@ -8,8 +8,8 @@ import {
   readAccountTheme,
   writeAccountTheme,
 } from "./lock-screen-preferences"
-import { DEFAULT_LOCK_SCREEN } from "@/types/appearance/lock-screen"
-import type { Wallpaper } from "@/types/appearance"
+import { DEFAULT_LOCK_SCREEN } from "@cognia/plugin-contract/types/appearance/lock-screen"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 
 const ACCOUNT_A = "acct-alpha"
 const ACCOUNT_B = "acct-beta"

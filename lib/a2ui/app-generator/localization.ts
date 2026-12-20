@@ -1,7 +1,7 @@
 import enCatalog from "@/i18n/messages/en/a2uiGenerator.json"
 import zhCatalog from "@/i18n/messages/zh-CN/a2uiGenerator.json"
 import { applyComponentLocalization, mergeLocalizationOverlay } from "@/lib/a2ui/templates"
-import type { A2UIComponent } from "@/types/a2ui/schema"
+import type { A2UIComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 
 export type GeneratorFactoryKind = keyof typeof enCatalog.factories
 

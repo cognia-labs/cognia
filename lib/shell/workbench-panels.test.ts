@@ -24,7 +24,7 @@ import {
   workbenchPanelIndex,
   workbenchPanelLayoutOf,
 } from "./workbench-panels"
-import { DEFAULT_WORKBENCH_PANEL_LAYOUT } from "@/types/shell/workbench-panels"
+import { DEFAULT_WORKBENCH_PANEL_LAYOUT } from "@cognia/plugin-contract/types/shell/workbench-panels"
 
 /**
  * Panel identities declared by the chat dock, scraped from source.

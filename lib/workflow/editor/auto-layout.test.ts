@@ -33,7 +33,10 @@ import {
   runAutoLayoutForStore,
 } from "./auto-layout"
 import { createEditorStore } from "./store"
-import { DEFAULT_WORKFLOW_SETTINGS, type VisualWorkflow } from "@/types/workflow/visual"
+import {
+  DEFAULT_WORKFLOW_SETTINGS,
+  type VisualWorkflow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import type { RFWorkflowEdge, RFWorkflowNode } from "./react-flow-converter"
 
 const node = (id: string): RFWorkflowNode =>

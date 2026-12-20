@@ -24,7 +24,7 @@
 
 import { hasNoLeakingPii } from "@cognia/redact"
 import { extractJson, type LlmClient } from "@/lib/twin/distill/llm"
-import { ISSUE_PRIORITIES, type IssuePriority } from "@/types/issues"
+import { ISSUE_PRIORITIES, type IssuePriority } from "@cognia/plugin-contract/types/issues/index"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import {
   definePrompt,

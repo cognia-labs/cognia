@@ -21,7 +21,7 @@
  * so a running turn steers or queues it exactly as typed text would.
  */
 
-import type { A2UISurfaceState, A2UIUserAction } from "@/types/a2ui/schema"
+import type { A2UISurfaceState, A2UIUserAction } from "@cognia/plugin-contract/types/a2ui/schema"
 
 export interface A2UIChatSurfaceBinding {
   sessionId: string

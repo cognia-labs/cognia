@@ -3,7 +3,11 @@
  * Types for the InteractiveGuide component
  */
 
-import type { A2UIBaseComponent, A2UIStringOrPath, A2UINumberOrPath } from "@/types/artifact/a2ui"
+import type {
+  A2UIBaseComponent,
+  A2UIStringOrPath,
+  A2UINumberOrPath,
+} from "@cognia/plugin-contract/types/artifact/a2ui"
 
 /**
  * A single guide step definition

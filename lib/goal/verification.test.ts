@@ -4,7 +4,7 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { createGoal, getGoal } from "@/lib/db/goals"
 import { getDb } from "@/lib/db/schema"
-import type { Goal, GoalConfig } from "@/types/goal"
+import type { Goal, GoalConfig } from "@cognia/plugin-contract/types/goal"
 import type { ExecuteDeployedWorkflowResult } from "@/lib/workflow/runtime/execution-authority"
 import {
   GOAL_VERIFICATION_INPUT_SCHEMA,

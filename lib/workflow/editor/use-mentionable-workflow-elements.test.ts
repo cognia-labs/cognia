@@ -7,7 +7,7 @@ import {
   buildMentionableWorkflowElements,
   useMentionableWorkflowElements,
 } from "./use-mentionable-workflow-elements"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 function emptyWorkflow(): VisualWorkflow {
   return {

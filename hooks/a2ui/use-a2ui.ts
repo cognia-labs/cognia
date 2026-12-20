@@ -15,7 +15,7 @@ import type {
   A2UIComputedFields,
   A2UISurfaceType,
   A2UIWidgetMetadata,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 interface UseA2UIOptions {
   onAction?: (action: A2UIUserAction) => void

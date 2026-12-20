@@ -6,7 +6,7 @@ import type {
   A2UIRichOutputComponent,
   A2UIRichOutputItem,
   A2UIRichOutputStep,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 const richOutput = (over: Partial<A2UIRichOutputComponent> = {}): A2UIRichOutputComponent => ({
   id: "rich-output",

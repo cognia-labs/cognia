@@ -1,6 +1,6 @@
 import { anyTeamActive, wireAgentTeamSource } from "./agent-team-source"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { PetEvent } from "@/types/pet"
+import type { PetEvent } from "@cognia/plugin-contract/types/pet/index"
 
 function team(status: string) {
   return { status } as never

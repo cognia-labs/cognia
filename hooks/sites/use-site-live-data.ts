@@ -46,7 +46,7 @@ import type {
   SiteProjectRow,
   SiteResourceRow,
   SiteVersionRow,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 
 export type SiteStepKey = "connect" | "manifest" | "environment" | "build" | "preview" | "publish"
 export type SiteStepState = "idle" | "running" | "done" | "failed"

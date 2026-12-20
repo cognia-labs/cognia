@@ -36,7 +36,7 @@ import {
   type RequestDeliveryDecisionInput,
 } from "./delivery-decision"
 import { executeRunControlCommand, recoverPendingRunInterrupts } from "./run-control"
-import type { DeliveryDecisionAnswer } from "@/types/execution/run"
+import type { DeliveryDecisionAnswer } from "@cognia/plugin-contract/types/execution/run"
 
 const NOTIFY = {
   installationId: "boti_1",

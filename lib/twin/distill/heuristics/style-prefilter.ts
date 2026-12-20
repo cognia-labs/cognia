@@ -17,7 +17,7 @@
  * (sorting + tie-breaking are stable).
  */
 
-import type { TwinChunk } from "@/types/twin"
+import type { TwinChunk } from "@cognia/plugin-contract/types/twin/index"
 
 const DEFAULT_TARGET = 30
 const MIN_TOKEN_COUNT = 30

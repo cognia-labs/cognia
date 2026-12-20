@@ -52,8 +52,18 @@ import { listLabels } from "@/lib/db/labels"
 import { getDb } from "@/lib/db/schema"
 import { getIntegrationAccount } from "@/lib/db/integrations"
 import { appendIssueEvent } from "@/lib/db/issue-events"
-import type { Issue, IssueExternalRef, IssueStatus, IssueSyncField } from "@/types/issues"
-import { externalKeyOf, ISSUE_SYNC_FIELDS, statusCategoryOf, syncActorFor } from "@/types/issues"
+import type {
+  Issue,
+  IssueExternalRef,
+  IssueStatus,
+  IssueSyncField,
+} from "@cognia/plugin-contract/types/issues/index"
+import {
+  externalKeyOf,
+  ISSUE_SYNC_FIELDS,
+  statusCategoryOf,
+  syncActorFor,
+} from "@cognia/plugin-contract/types/issues/index"
 import { HOST_BACKGROUND } from "@/lib/plugin/core/invocation-identity"
 import { runExternalSync } from "@/lib/external-services/sync/core"
 import type { ExternalSyncTarget, ExternalSyncDriver } from "@/lib/external-services/sync/types"

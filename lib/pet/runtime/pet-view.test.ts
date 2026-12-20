@@ -1,7 +1,7 @@
 import { computePetView, profileBones } from "./pet-view"
 import { createDefaultProfile } from "@/lib/pet/defaults"
 import { generateBones } from "@/lib/pet/bones/generate"
-import type { PetCharacterBinding, PetProfile } from "@/types/pet"
+import type { PetCharacterBinding, PetProfile } from "@cognia/plugin-contract/types/pet/index"
 
 function profile(overrides: Partial<PetProfile> = {}): PetProfile {
   return { ...createDefaultProfile("acct-1", 0), ...overrides }

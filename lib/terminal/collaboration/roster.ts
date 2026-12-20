@@ -19,7 +19,7 @@
  * could not enforce; the enforceable roles are the host's two lease roles.
  */
 
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 import type { SessionInfo, TerminalParticipant, TerminalParticipantRole } from "../types"
 
 /** Client id the desktop app attaches with (`ClientIdentity::local`). */

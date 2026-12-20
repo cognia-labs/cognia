@@ -19,7 +19,10 @@ import { TaskProgressBar } from "@/components/tasks/task-progress-bar"
 import { TaskStatusIcon } from "@/components/shared/task-status-icon"
 import { acpStatusToTask } from "@/lib/tasks/task-view"
 import { cn } from "@/lib/utils"
-import type { AcpPlanEntry, ExternalAgentPlanDocument } from "@/types/agent/external-agent"
+import type {
+  AcpPlanEntry,
+  ExternalAgentPlanDocument,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 export interface ExternalAgentPlanProps {
   entries: AcpPlanEntry[]

@@ -14,7 +14,7 @@ import { encryptRedactionMap, __resetRedactionKey } from "@/lib/twin/ingest/reda
 import { redactText } from "@cognia/redact"
 import { createTwinSource } from "@/lib/db/twin-sources"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import type { TwinDraft } from "@/types/twin"
+import type { TwinDraft } from "@cognia/plugin-contract/types/twin/index"
 
 const dbFixture = createDbTestFixture()
 

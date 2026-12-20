@@ -28,7 +28,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { PinIcon, PinOffIcon } from "lucide-react"
 import { addEntity, removeEntity, setEntityPinned, updateEntity } from "@/lib/db/twin-profile"
-import type { ProfileEntity } from "@/types/twin"
+import type { ProfileEntity } from "@cognia/plugin-contract/types/twin/index"
 import { EntityEditorDialog } from "./entity-editor-dialog"
 
 export interface EntitiesSubtabProps {

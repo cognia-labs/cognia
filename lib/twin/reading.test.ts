@@ -1,4 +1,4 @@
-import type { TwinChunk } from "@/types/twin"
+import type { TwinChunk } from "@cognia/plugin-contract/types/twin/index"
 import { createReadingBudget } from "@/lib/retrieval/reading/budget"
 import { createTwinFragmentReader } from "./reading"
 

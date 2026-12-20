@@ -10,7 +10,7 @@ import {
   DEFAULT_SOURCE_CONTROL_PANEL_PREFS,
   type PartialSourceControlPanelPrefs,
 } from "@/lib/git/panel-prefs"
-import type { GitCommitAiSettings } from "@/types/git"
+import type { GitCommitAiSettings } from "@cognia/plugin-contract/types/git/index"
 
 // Apply the patch back into the store (as the real `save` does) so `prefs`
 // re-resolves between sequential setter calls and accumulation is exercised.

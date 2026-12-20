@@ -1,7 +1,7 @@
 import type { AgentTaskStatus } from "@/types/agent/agent-task"
-import type { TeamTaskStatus } from "@/types/agent/agent-team"
-import { ISSUE_PRIORITIES } from "@/types/issues"
-import { statusCategoryOf } from "@/types/issues"
+import type { TeamTaskStatus } from "@cognia/plugin-contract/types/agent/agent-team"
+import { ISSUE_PRIORITIES } from "@cognia/plugin-contract/types/issues/index"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
 import {
   agentTaskPriorityToIssuePriority,
   agentTaskStatusToIssueStatus,

@@ -23,7 +23,7 @@ jest.mock("@/components/plugins/plugin-extension-slot", () => ({
 }))
 
 import { ReportPluginSlot } from "./report-plugin-slot"
-import type { TeamExecutionReport } from "@/types/agent/agent-team"
+import type { TeamExecutionReport } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const baseReport = {
   id: "r1",

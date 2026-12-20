@@ -7,7 +7,7 @@
 // discovery re-projects the row on every launch. An origin written beside the
 // row survives both.
 
-import type { PluginInstallOriginRecord } from "@/types/plugin/plugin-cogset"
+import type { PluginInstallOriginRecord } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { getDb } from "./schema"
 

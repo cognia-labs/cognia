@@ -1,4 +1,4 @@
-import type { ContextSelectionRef } from "@/types/artifact/artifact"
+import type { ContextSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 import { citationsForSelections, entityCitation } from "./selection-citations"
 
 const base = { snapshot: "body", comment: "", capturedAt: 1 }

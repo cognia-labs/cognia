@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { WasmCapabilityGrantSheet } from "./wasm-capability-grant-sheet"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 // Capability-grant sheet shown before a WASM plugin install completes. Groups
 // the manifest's declared permissions by domain (filesystem / network /

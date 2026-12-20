@@ -9,7 +9,10 @@ import {
   UNSUPPORTED_VSCODE_ACTIVATION_PREFIXES,
   vscodeUnsupportedContributions,
 } from "./manifest-adapter"
-import type { VsCodeManifest, VsCodePermissionInference } from "@/types/plugin/plugin-vscode"
+import type {
+  VsCodeManifest,
+  VsCodePermissionInference,
+} from "@cognia/plugin-contract/types/plugin/plugin-vscode"
 import type { VsixInstallResult } from "./vsix-installer"
 
 function makeVsixResult(

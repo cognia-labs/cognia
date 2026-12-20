@@ -21,7 +21,7 @@
  * is what this surface did before the helper existed.
  */
 
-import { resolveMemoryConfig } from "@/types/memory/memory"
+import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import type { ApplyMemoryContextDeps } from "@/lib/memory/runtime/apply-memory-context"
 import type { TwinRuntimeDepsForBuild } from "@/lib/claude/build-options"
 

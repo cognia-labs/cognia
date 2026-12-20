@@ -15,7 +15,7 @@
  */
 
 import { providerOperationHandlerRegistry } from "@/lib/ai/operations/registry"
-import type { PluginProviderOperationAdapterDef } from "@/types/plugin/plugin-provider-operation-adapter"
+import type { PluginProviderOperationAdapterDef } from "@cognia/plugin-contract/types/plugin/plugin-provider-operation-adapter"
 
 import { createOverlayRegistry } from "./createOverlayRegistry"
 

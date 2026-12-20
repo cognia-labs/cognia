@@ -1,4 +1,7 @@
-import type { AcpPermissionMode, ExternalAgentProtocol } from "@/types/agent/external-agent"
+import type {
+  AcpPermissionMode,
+  ExternalAgentProtocol,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import {
   ALL_PERMISSION_MODES,
   PROTOCOL_PERMISSION_MODE_SUPPORT,

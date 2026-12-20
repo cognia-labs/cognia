@@ -28,7 +28,7 @@ import {
   type VscodeWindowPresenter,
 } from "@/lib/plugin/vscode-shim/window-handlers"
 import { usePluginModalStore } from "@/stores/plugin-runtime/plugin-modal-store"
-import type { ExtensionProps } from "@/types/plugin"
+import type { ExtensionProps } from "@cognia/plugin-contract/types/plugin/index"
 
 import {
   VscodeMessageDialog,

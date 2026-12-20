@@ -6,7 +6,12 @@ import { extractJson, type LlmClient } from "../llm"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { PLAYBOOK_AGENT_PROMPT } from "../prompts"
-import type { Playbook, PlaybookExample, PlaybookStep, TwinChunk } from "@/types/twin"
+import type {
+  Playbook,
+  PlaybookExample,
+  PlaybookStep,
+  TwinChunk,
+} from "@cognia/plugin-contract/types/twin/index"
 
 export interface PlaybookAgentInput {
   chunks: TwinChunk[]

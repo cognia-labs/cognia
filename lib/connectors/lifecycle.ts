@@ -13,7 +13,7 @@
  * block a restart attempt.
  */
 
-import type { PlatformAdapter } from "@/types/connectors/adapter"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
 import { onCredentialsRotated } from "@/lib/connectors/credentials-events"
 import { appendAudit } from "@/lib/connectors/audit"
 import { getConnectorRuntimeSupervisor } from "@/lib/connectors/runtime-supervisor"

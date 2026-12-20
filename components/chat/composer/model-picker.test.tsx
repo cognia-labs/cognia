@@ -16,7 +16,7 @@ import {
 import { PROVIDERS } from "@cognia/provider-types/provider"
 import type { UserProviderSettings, CustomProviderSettings } from "@cognia/provider-types/provider"
 import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
-import { DEFAULT_AUTO_ROUTING } from "@/types/routing/tool-route"
+import { DEFAULT_AUTO_ROUTING } from "@cognia/plugin-contract/types/routing/tool-route"
 import { getSession, updateSession, updateSessionAgentModel } from "@/lib/db/sessions"
 import { waitForModelSelection } from "@/lib/chat/model-selection"
 import { detectHostProfile } from "@/lib/platform/capabilities"

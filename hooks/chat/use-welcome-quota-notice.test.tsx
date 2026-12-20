@@ -2,7 +2,7 @@
 import { act, renderHook } from "@testing-library/react"
 
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { LimitsMeter } from "@/types/subscription"
+import type { LimitsMeter } from "@cognia/plugin-contract/types/subscription/index"
 
 let mockRuntime: { kind: string; agentId?: string } = { kind: "builtin" }
 jest.mock("@/stores/agent/agent-runtime-store", () => ({

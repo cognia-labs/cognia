@@ -44,7 +44,7 @@ import {
 } from "@/components/router-fusion/delegate-review-model"
 import { saveFileAs } from "@/lib/files/file-bridge"
 import { cn } from "@/lib/utils"
-import type { ExecutionRunInterrupt } from "@/types/execution/run"
+import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 
 const warnText = "text-amber-600 dark:text-amber-400"
 

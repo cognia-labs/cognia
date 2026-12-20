@@ -3,7 +3,7 @@
  * Types for the Animation component
  */
 
-import type { A2UIBaseComponent } from "@/types/artifact/a2ui"
+import type { A2UIBaseComponent } from "@cognia/plugin-contract/types/artifact/a2ui"
 
 /**
  * Animation types supported by A2UI

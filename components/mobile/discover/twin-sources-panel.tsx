@@ -59,7 +59,7 @@ import { transport } from "@/lib/tauri"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { useCameraRecovery } from "@/hooks/use-camera-recovery"
 import { hasNoLeakingPii } from "@cognia/redact"
-import type { TwinSource } from "@/types/twin"
+import type { TwinSource } from "@cognia/plugin-contract/types/twin/index"
 import { cn } from "@/lib/utils"
 
 const STATUS_KEY: Record<TwinSource["status"], string> = {

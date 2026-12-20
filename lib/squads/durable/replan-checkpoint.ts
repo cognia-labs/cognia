@@ -15,7 +15,7 @@
  * Fail-open everywhere: any lead/dispatch failure resolves to "continue", so an
  * LLM hiccup never blocks or corrupts a run.
  */
-import type { AgentTeamTask } from "@/types/agent/agent-team"
+import type { AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { TeamRunContext } from "../team-run-context"
 import { readDependencyResultsForRun } from "../memory/shared-memory-orchestrator"
 import { dispatchStructured } from "../teammate/structured-dispatch"

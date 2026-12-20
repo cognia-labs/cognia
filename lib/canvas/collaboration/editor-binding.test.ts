@@ -12,7 +12,7 @@ import {
   MIN_PRESENCE_TIMEOUT_MS,
   type CanvasPresenceSettings,
 } from "./editor-binding"
-import type { Participant } from "@/types/canvas/collaboration"
+import type { Participant } from "@cognia/plugin-contract/types/canvas/collaboration"
 
 // Defined inside the factories and re-imported: a variable referenced from a
 // `jest.mock` factory hits the temporal dead zone, and wrapping a constructor

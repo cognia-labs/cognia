@@ -17,7 +17,7 @@ import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { z } from "zod"
 
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { ConversationReference } from "@/types/connectors/event"
+import type { ConversationReference } from "@cognia/plugin-contract/types/connectors/event"
 import type { ConnectorDraftPostApprovalAction } from "@/lib/db/connector-types"
 import { registerBuiltInSkill } from "../registry"
 import type { BuiltInSkill, BuiltInSkillContext } from "../types"
@@ -140,7 +140,7 @@ async function resolveTarget(
   messageText: string
 ): Promise<ResolvedTarget & { pendingChat?: ConnectorDraftPostApprovalAction["pendingChat"] }> {
   if (args.existingConversationKey) {
-    const { parseConversationKey } = await import("@/types/connectors/event")
+    const { parseConversationKey } = await import("@cognia/plugin-contract/types/connectors/event")
     const parsed = parseConversationKey(args.existingConversationKey)
     const { findSessionByConversationKey } = await import("@/lib/connectors/session-bindings")
     const session = await findSessionByConversationKey(args.existingConversationKey)

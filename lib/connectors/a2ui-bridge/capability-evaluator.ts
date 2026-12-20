@@ -11,9 +11,9 @@
  * mappers — and was removed on 2026-08-18.)
  */
 
-import type { A2UICapabilityMatrix } from "@/types/connectors/capability"
-import { componentKindsByLevel } from "@/types/connectors/capability"
-import type { PlatformSkillCapability } from "@/types/connectors/skill-capability"
+import type { A2UICapabilityMatrix } from "@cognia/plugin-contract/types/connectors/capability"
+import { componentKindsByLevel } from "@cognia/plugin-contract/types/connectors/capability"
+import type { PlatformSkillCapability } from "@cognia/plugin-contract/types/connectors/skill-capability"
 import { resolvePrompt } from "@/lib/prompts/resolve"
 import type { PromptOverrideSnapshot } from "@/lib/prompts/snapshot"
 import { definePrompt } from "@/lib/prompts/types"

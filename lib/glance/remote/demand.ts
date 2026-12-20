@@ -11,7 +11,7 @@ import {
   type GlanceLayoutEntry,
   type GlanceMobileSettings,
   type GlancePanelSettings,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import { isGlanceHostEntry, type GlanceHostEntryId, type GlanceRemoteDemand } from "./types"
 

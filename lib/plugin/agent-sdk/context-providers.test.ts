@@ -232,7 +232,10 @@ describe("readSharedMemory", () => {
 
   it("maps proven live publications with their fields and filters by tag", async () => {
     const { autoPublishTaskResult } = await import("@/lib/squads/memory/shared-memory-orchestrator")
-    const memory: Record<string, import("@/types/agent/agent-team").SharedMemoryEntry> = {}
+    const memory: Record<
+      string,
+      import("@cognia/plugin-contract/types/agent/agent-team").SharedMemoryEntry
+    > = {}
     getStateMock.mockReturnValue({
       sharedMemory: { "team-1": memory },
       teams: {},

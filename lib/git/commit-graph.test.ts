@@ -1,5 +1,5 @@
 import { assignLanes } from "./commit-graph"
-import type { GitCommit, GitRef } from "@/types/git"
+import type { GitCommit, GitRef } from "@cognia/plugin-contract/types/git/index"
 
 function c(hash: string, parents: string[]): GitCommit {
   return {

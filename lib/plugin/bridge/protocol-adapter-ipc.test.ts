@@ -4,7 +4,7 @@ jest.mock("@cognia/redact", () => ({
 }))
 
 import { dispatchProtocolAdapterExec } from "./protocol-adapter-ipc"
-import type { CodeProtocolAdapterFactory } from "@/types/plugin/plugin-protocol-adapter"
+import type { CodeProtocolAdapterFactory } from "@cognia/plugin-contract/types/plugin/plugin-protocol-adapter"
 
 const event = {
   sessionId: "s1",

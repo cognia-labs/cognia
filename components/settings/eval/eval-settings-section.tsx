@@ -65,8 +65,8 @@ import {
 } from "@/components/eval/scorer-picker"
 import { ALL_SCORER_IDS } from "@cognia/eval-core/scorers/catalog"
 import { resolveEvalSettings, EVAL_K_RANGE } from "@/lib/ai/eval/settings"
-import { MAX_STORED_OUTPUT_CHARS, type EvalSettings } from "@/types/eval/settings"
-import type { GateThresholds } from "@/types/eval/gate"
+import { MAX_STORED_OUTPUT_CHARS, type EvalSettings } from "@cognia/eval-core/domain/settings"
+import type { GateThresholds } from "@cognia/eval-core/domain/gate"
 
 /** Parse a bounded numeric field; empty string → undefined (clears the field). */
 function parseOptionalNumber(raw: string, min: number, max: number): number | undefined {

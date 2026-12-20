@@ -23,7 +23,10 @@
  */
 
 import { normalizePinnedConfigId } from "@/lib/ai/agent/external/config/agent-binding"
-import type { AgentTeammate, ResolvedCapabilities } from "@/types/agent/agent-team"
+import type {
+  AgentTeammate,
+  ResolvedCapabilities,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import type { TeamRunContext } from "../team-run-context"
 import { holdPersonSpawn } from "@/lib/sandbox/spawn-placement-registry"
 

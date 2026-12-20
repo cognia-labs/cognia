@@ -17,7 +17,7 @@ jest.mock("@/lib/plugin/core/apply-plugin-config", () => ({
 }))
 
 import { usePluginStore } from "@/stores/plugin-runtime"
-import type { PluginConfigSchema } from "@/types/plugin/plugin"
+import type { PluginConfigSchema } from "@cognia/plugin-contract/types/plugin/plugin"
 
 import {
   __resetVscodeConfigurationForTesting,

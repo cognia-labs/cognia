@@ -3,7 +3,7 @@ import type {
   WorkflowEgressSink,
   WorkflowPiiGateMode,
   WorkflowRunSecurityContext,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 export class WorkflowPiiBlockedError extends Error {
   readonly code = "pii_blocked" as const

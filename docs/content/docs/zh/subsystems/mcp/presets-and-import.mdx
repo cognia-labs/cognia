@@ -115,9 +115,9 @@ const playwright = defineMcpServerPreset({
 })
 ```
 
-插件预设类型（`types/plugin/plugin-mcp-preset.ts:15`）镜像内置的 `McpPreset`，并新增一个 `runtime` 判别符，使预设可以面向特定的 agent runtime：
+插件预设类型（`packages/plugin-contract/src/types/plugin/plugin-mcp-preset.ts:15`）镜像内置的 `McpPreset`，并新增一个 `runtime` 判别符，使预设可以面向特定的 agent runtime：
 
-```typescript title="types/plugin/plugin-mcp-preset.ts:15"
+```typescript title="packages/plugin-contract/src/types/plugin/plugin-mcp-preset.ts:15"
 export interface PluginMcpServerPresetDef {
   id: string
   name: string

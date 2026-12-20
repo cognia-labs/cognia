@@ -10,7 +10,7 @@ import type {
   A2UIComponentCatalog,
   A2UIComponentProps,
   A2UIWidgetMetadata,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { Validator, type Schema } from "jsonschema"
 import { routeRichOutputProfile } from "./output-profiles"
 

@@ -18,7 +18,7 @@
  */
 
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
-import type { ExternalAgentConnectionStatus } from "@/types/agent/external-agent"
+import type { ExternalAgentConnectionStatus } from "@cognia/plugin-contract/types/agent/external-agent"
 
 /**
  * The map answers whenever it has heard of the agent at all.

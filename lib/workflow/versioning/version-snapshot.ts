@@ -2,8 +2,11 @@ import type {
   WorkflowConfigDefinition,
   WorkflowDependencyManifest,
   WorkflowVersion,
-} from "@/types/workflow/deployment"
-import type { VisualWorkflow, WorkflowInterface } from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/deployment"
+import type {
+  VisualWorkflow,
+  WorkflowInterface,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 const FNV_PRIME_32 = 0x01000193
 const DIGEST_SEEDS = [0x811c9dc5, 0x9e3779b9, 0x85ebca6b, 0xc2b2ae35] as const

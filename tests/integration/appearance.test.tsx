@@ -86,7 +86,7 @@ import { CSS_VAR_KEYS } from "@/lib/appearance/css-var"
 import { BUILT_IN_VSCODE_THEMES } from "@/lib/appearance/built-in-vscode-themes"
 import { importVscodeThemeJson } from "@/lib/appearance/vscode-theme/parse-json"
 import { deriveOppositeVariant } from "@/lib/appearance/derive-variant"
-import { DEFAULT_BACKGROUND_SETTINGS } from "@/types/appearance"
+import { DEFAULT_BACKGROUND_SETTINGS } from "@cognia/plugin-contract/types/appearance/index"
 import fs from "node:fs"
 import path from "node:path"
 

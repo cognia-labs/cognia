@@ -22,7 +22,7 @@ import {
   resolveSummaryCardRows,
   type SummaryCardRowId,
   type SummaryCardRowVisibility,
-} from "@/types/shell/session-summary-card"
+} from "@cognia/plugin-contract/types/shell/session-summary-card"
 
 export type ExtraSummaryCardRowId = "context" | "subagents" | "environment"
 

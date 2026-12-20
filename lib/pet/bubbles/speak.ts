@@ -5,7 +5,7 @@
 // quiet — the user's real conversation is never affected.
 
 import type { LlmClient } from "@/lib/twin/distill/llm"
-import type { PetBones, PetSoul } from "@/types/pet"
+import type { PetBones, PetSoul } from "@cognia/plugin-contract/types/pet/index"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { buildPetSystemPrompt, type PetPromptState } from "@/lib/pet/llm/persona"
 import { loadPromptOverrideSnapshot } from "@/lib/prompts/snapshot"

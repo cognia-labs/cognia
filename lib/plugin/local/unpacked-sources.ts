@@ -18,8 +18,8 @@
  */
 
 import { loggers } from "@cognia/logging"
-import type { PluginManifest } from "@/types/plugin"
-import type { PluginInstallOriginRecord } from "@/types/plugin/plugin-cogset"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
+import type { PluginInstallOriginRecord } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import type { LocalPluginInspection } from "./convert-local-source"
 import type {
   InstallFromDirectoryOptions,

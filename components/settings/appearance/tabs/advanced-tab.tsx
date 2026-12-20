@@ -21,7 +21,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { responsiveSelectClass } from "@/lib/utils"
 import { useSettingsStore } from "@/stores/settings"
 import { sanitizeUserCss } from "@/lib/appearance"
-import type { CustomCssScope } from "@/types/appearance"
+import type { CustomCssScope } from "@cognia/plugin-contract/types/appearance/index"
 import { MonacoLinkCard } from "../components/monaco-link-card"
 import { useAppearanceDirtyGuard } from "../preview-draft-context"
 

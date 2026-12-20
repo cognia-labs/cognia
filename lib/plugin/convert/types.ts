@@ -19,7 +19,7 @@
  *   the generated `plugin.json`; they become user-filled preset fields.
  */
 
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 
 /** Which kind of artifact is being converted. */
 export type ConvertSourceKind = "mcp" | "skill" | "cli"

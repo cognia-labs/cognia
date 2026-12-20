@@ -42,7 +42,10 @@ import {
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
-import { DEFAULT_WORKFLOW_SETTINGS, type VisualWorkflow } from "@/types/workflow/visual"
+import {
+  DEFAULT_WORKFLOW_SETTINGS,
+  type VisualWorkflow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
 
 jest.mock("@/lib/workflow/runtime/webhook-bridge", () => ({
@@ -821,7 +824,7 @@ describe("schemaVersion 2 funnel", () => {
   describe("dead-letter queue (A3)", () => {
     async function seedRun(
       id: string,
-      patch: Partial<import("@/types/workflow/visual").WorkflowRunRow> = {}
+      patch: Partial<import("@cognia/plugin-contract/types/workflow/visual").WorkflowRunRow> = {}
     ): Promise<void> {
       const snapshot: VisualWorkflow = {
         id: "wf_dl",
@@ -924,7 +927,7 @@ describe("schemaVersion 2 funnel", () => {
     async function seedRun(
       id: string,
       workflowId = "wf_run",
-      patch: Partial<import("@/types/workflow/visual").WorkflowRunRow> = {}
+      patch: Partial<import("@cognia/plugin-contract/types/workflow/visual").WorkflowRunRow> = {}
     ): Promise<void> {
       const snapshot: VisualWorkflow = {
         id: workflowId,
@@ -1236,7 +1239,7 @@ describe("schemaVersion 2 funnel", () => {
       id: string,
       workflowId: string,
       startedAt: number,
-      status: import("@/types/workflow/visual").RunStatus
+      status: import("@cognia/plugin-contract/types/workflow/visual").RunStatus
     ): Promise<void> {
       const snapshot: VisualWorkflow = {
         id: workflowId,

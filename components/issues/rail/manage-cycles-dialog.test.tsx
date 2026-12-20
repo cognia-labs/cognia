@@ -19,7 +19,7 @@ jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
 
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import type { IssueCycle } from "@/types/issues"
+import type { IssueCycle } from "@cognia/plugin-contract/types/issues/index"
 import { ManageCyclesDialog } from "./manage-cycles-dialog"
 
 const cycle: IssueCycle = {

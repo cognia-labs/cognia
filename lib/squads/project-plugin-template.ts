@@ -9,8 +9,8 @@
  * built-in / user template ids.
  */
 
-import type { AgentTeamTemplate } from "@/types/agent/agent-team"
-import type { PluginAgentTeamTemplateDef } from "@/types/plugin/plugin-agent-team-template"
+import type { AgentTeamTemplate } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { PluginAgentTeamTemplateDef } from "@cognia/plugin-contract/types/plugin/plugin-agent-team-template"
 
 export interface PluginTemplateOverlayEntry {
   id: string

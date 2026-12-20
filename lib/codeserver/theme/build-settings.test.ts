@@ -1,7 +1,7 @@
 import { DEFAULT_FALLBACKS } from "@/lib/appearance/vscode-theme/token-mapping"
 import { VSCODE_CHROME_KEYS, VSCODE_CHROME_MAP } from "@/lib/codeserver/theme/vscode-chrome-map"
 import { DEFAULT_CANVAS_SETTINGS } from "@/types/canvas/settings"
-import type { ThemeColors } from "@/types/plugin/plugin"
+import type { ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 
 import {
   CODESERVER_MANAGED_SETTING_KEYS,

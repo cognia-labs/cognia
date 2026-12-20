@@ -7,7 +7,7 @@ import {
   type ModelStatus,
   type OcrModelBridge,
 } from "./ocr-section"
-import { DEFAULT_OCR_SETTINGS, type UserOcrSettings } from "@/types/ocr"
+import { DEFAULT_OCR_SETTINGS, type UserOcrSettings } from "@cognia/plugin-contract/types/ocr/index"
 
 function renderSection(
   overrides: Partial<UserOcrSettings> = {},

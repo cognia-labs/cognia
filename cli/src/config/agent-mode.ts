@@ -31,7 +31,7 @@ import {
   modeParameters,
   modeOverrides,
 } from "@/lib/agent/modes/custom-mode-parameters"
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 
 export type { AgentModeConfig }
 

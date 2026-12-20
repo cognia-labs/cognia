@@ -32,7 +32,7 @@ import { AsideTargetProvider } from "./aside-target"
 import { AsideSwitcher } from "./aside-switcher"
 import { AsideInheritance } from "./aside-inheritance"
 import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
-import { getContextResourceKey } from "@/types/context-workbench"
+import { getContextResourceKey } from "@cognia/plugin-contract/types/context-workbench"
 import {
   resourceWorkbenchSessionId,
   isPrimaryResourceWorkbenchSessionId,

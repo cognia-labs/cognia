@@ -3,7 +3,7 @@
  * Functions that create A2UIComponent arrays for each app template type
  */
 
-import type { A2UIComponent } from "@/types/a2ui/schema"
+import type { A2UIComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 
 export function createBasicCalculatorComponents(): A2UIComponent[] {
   return [

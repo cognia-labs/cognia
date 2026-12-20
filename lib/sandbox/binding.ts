@@ -19,7 +19,7 @@ import type {
   SandboxComputerTarget,
   SandboxSessionBinding,
   SandboxShellTier,
-} from "@/types/sandbox"
+} from "@cognia/plugin-contract/types/sandbox/index"
 import type { ComputerUseTargetSetting } from "@/lib/automation/sandbox-target"
 import { resolveComputerUseTarget } from "@/lib/automation/sandbox-target"
 

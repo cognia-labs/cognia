@@ -3,7 +3,7 @@
  */
 import { render, screen, fireEvent, within, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import type { ManageMemoryResult } from "@/lib/memory/control-plane/manage"
 
 let mockData: Memory[] | undefined = []

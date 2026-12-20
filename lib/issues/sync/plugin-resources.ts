@@ -1,5 +1,5 @@
 /** Host binding resolution. Migration is a working copy, never an implicit persisted write. */
-import type { IssueProject, IssueProjectResource } from "@/types/issues"
+import type { IssueProject, IssueProjectResource } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueSyncBinding } from "./types"
 import { getIssueSyncRegistry, type IssueSyncRegistry } from "./registry"
 import {

@@ -22,7 +22,7 @@ import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
 import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { useEffectiveSubscriptionAccount } from "@/lib/subscription/core/hooks"
 import { useSettingsStore } from "@/stores/settings"
-import type { AccountSummary } from "@/types/subscription"
+import type { AccountSummary } from "@cognia/plugin-contract/types/subscription/index"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 type DisplayAccount = Pick<AccountSummary, "id" | "label" | "email">

@@ -7,7 +7,7 @@ import { render, screen, fireEvent, act } from "@testing-library/react"
 import { WorkbenchPanelCustomizer } from "./workbench-panel-customizer"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import type { WorkbenchPanelLayout } from "@/types/shell/workbench-panels"
+import type { WorkbenchPanelLayout } from "@cognia/plugin-contract/types/shell/workbench-panels"
 import { contextPanelRegistry } from "@/lib/context-workbench/panel-registry"
 
 jest.mock("next-intl", () => ({

@@ -1,4 +1,4 @@
-import type { ExecutionRunStatus } from "@/types/execution/run"
+import type { ExecutionRunStatus } from "@cognia/plugin-contract/types/execution/run"
 
 import { browserStatusForRun } from "./run-status"
 

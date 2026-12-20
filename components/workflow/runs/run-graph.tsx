@@ -5,7 +5,10 @@ import { useMemo } from "react"
 import { Background, Controls, MarkerType, Position, ReactFlow } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
 import { useTranslations } from "next-intl"
-import type { VisualWorkflow, WorkflowRunEventRow } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowRunEventRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { workflowToReactFlow } from "@/lib/workflow/editor/react-flow-converter"
 import { buildSpans, formatDurationMs } from "./format"
 

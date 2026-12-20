@@ -10,7 +10,7 @@
 import { buildBotEventEnvelope } from "@/lib/bot/events/envelope"
 import { dispatchBotEvent, type DispatchBotEventResult } from "@/lib/bot/events/dispatch"
 import { externalProvenance } from "@/lib/bot/events/provenance"
-import type { BotEventProvenanceV1 } from "@/types/bot/event"
+import type { BotEventProvenanceV1 } from "@cognia/plugin-contract/types/bot/event"
 
 /** Dotted type a `source: "workflow"` trigger matches. */
 export function workflowEventType(status: "succeeded" | "failed"): string {

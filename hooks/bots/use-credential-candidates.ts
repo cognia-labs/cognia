@@ -22,7 +22,7 @@ import {
 } from "@/lib/bot/console/credential-candidates"
 import { listAdapterInstances } from "@/lib/db/adapter-instances"
 import { listAllIntegrationAccounts } from "@/lib/db/integrations"
-import type { PluginBotCredentialSlot } from "@/types/plugin/plugin-bot"
+import type { PluginBotCredentialSlot } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 export interface UseCredentialCandidatesResult {
   /** Candidates for one slot. Stable across renders for the same sources. */

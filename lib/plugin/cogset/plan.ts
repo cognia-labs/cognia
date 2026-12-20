@@ -14,7 +14,10 @@
 import { canonicalizeJson } from "@/lib/plugin/character-pack/canonical-json"
 import { mergeKeepingSecrets } from "@/lib/plugin/core/config-secrets"
 import { resolveLoadOrder, type LoadOrderBlockReason } from "@/lib/plugin/core/load-order"
-import type { CogsetMember, CogsetPluginOutcome } from "@/types/plugin/plugin-cogset"
+import type {
+  CogsetMember,
+  CogsetPluginOutcome,
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 /** The slice of an installed plugin the planner reads. */
 export interface InstalledPluginView {

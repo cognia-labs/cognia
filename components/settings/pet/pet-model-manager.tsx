@@ -37,7 +37,7 @@ import {
 import { SAMPLE_MODEL_CATALOG } from "@/lib/pet/live2d/constants"
 import { discoverLive2dModels, type DiscoveredModel } from "@/lib/pet/live2d/discover-models"
 import { formatBytes } from "@/lib/agent/utils"
-import type { PetAssetDiagnostic, PetSettings } from "@/types/pet"
+import type { PetAssetDiagnostic, PetSettings } from "@cognia/plugin-contract/types/pet/index"
 import { toPetAssetDiagnostics } from "@/lib/pet/live2d/compatibility-diagnostics"
 import { PetSkinStatus } from "@/components/pet/settings/pet-skin-status"
 import {

@@ -10,7 +10,7 @@
  * Settings UI surfaces.
  */
 
-import type { PluginWorkflowTemplateDef } from "@/types/plugin/plugin-workflow-template"
+import type { PluginWorkflowTemplateDef } from "@cognia/plugin-contract/types/plugin/plugin-workflow-template"
 import { createValidatingOverlayRegistry } from "./createValidatingOverlayRegistry"
 import { listSkillIds } from "./skill-registry"
 import { listMcpServerPresetIds } from "./mcp-server-preset-registry"

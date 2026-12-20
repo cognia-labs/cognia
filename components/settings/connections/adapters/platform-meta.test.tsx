@@ -5,7 +5,7 @@
 import { render } from "@testing-library/react"
 import { getAdapterTransportLabelKey, getPlatformMeta } from "./platform-meta"
 import { getPlatformIcon } from "@/components/connectors/platform-icons"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 
 describe("getPlatformMeta", () => {
   it.each<[PlatformKind, string]>([

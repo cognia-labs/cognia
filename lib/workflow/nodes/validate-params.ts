@@ -8,7 +8,7 @@
 
 import type { z, ZodError, ZodIssue } from "zod"
 import { paramsSchemaFor } from "./params-schemas"
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 import type {
   FieldError,
   NodeValidationResult,

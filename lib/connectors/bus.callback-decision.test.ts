@@ -5,7 +5,7 @@ import type {
   ConnectorCallbackBindingRow,
   ConnectorCallbackDecision,
   ConnectorCallbackEvent,
-} from "@/types/connectors/interaction"
+} from "@cognia/plugin-contract/types/connectors/interaction"
 import { getDb } from "@/lib/db/schema"
 import { getAdapterInstance } from "@/lib/db/adapter-instances"
 import { getBus, __resetBusForTesting } from "./bus"

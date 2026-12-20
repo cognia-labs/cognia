@@ -5,7 +5,7 @@ import { useTranslations } from "next-intl"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
-import type { ProjectEnvironmentSetupReuse } from "@/types/project-environment"
+import type { ProjectEnvironmentSetupReuse } from "@cognia/plugin-contract/types/project-environment"
 
 const EMPTY_REUSE: ProjectEnvironmentSetupReuse = { enabled: false, inputs: [], outputs: [] }
 

@@ -2,7 +2,7 @@
 
 import { act, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 let liveValue: unknown = null
 jest.mock("dexie-react-hooks", () => ({ useLiveQuery: () => liveValue }))

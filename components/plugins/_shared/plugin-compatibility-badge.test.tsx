@@ -18,7 +18,7 @@ jest.mock("@/lib/plugin/core/set-plugin-enabled-for-host", () => ({
 
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 import { PluginCompatibilityBadge } from "./plugin-compatibility-badge"
 

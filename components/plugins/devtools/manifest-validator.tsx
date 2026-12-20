@@ -33,7 +33,7 @@ import { validatePluginManifest } from "@/lib/plugin/core/validation"
 import { previewLocalManifest } from "@/lib/plugin/local/install-from-directory"
 import { cn } from "@/lib/utils"
 import { CapabilityChips } from "@/components/plugins/_shared/capability-chips"
-import type { PluginManifest, PluginPermission } from "@/types/plugin"
+import type { PluginManifest, PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 
 interface ValidatorState {
   status: "idle" | "validating" | "done"

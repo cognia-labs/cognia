@@ -1,6 +1,6 @@
 import { nanoid } from "nanoid"
 import type { Project } from "@/types"
-import type { WorkspaceRoot } from "@/types/workspace"
+import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 
 /**
  * Pure helpers over `Project.roots` — the single source of truth for a

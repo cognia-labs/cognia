@@ -2,7 +2,10 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { RunTimeline } from "./run-timeline"
-import type { VisualWorkflow, WorkflowRunEventRow } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowRunEventRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 const startedAt = 1_700_000_000_000
 

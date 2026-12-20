@@ -31,7 +31,7 @@ import type {
   TwinDraftEvaluation,
   TwinDraftPayload,
   TwinProfile,
-} from "@/types/twin"
+} from "@cognia/plugin-contract/types/twin/index"
 import { runStyleAgent } from "./agents/style-agent"
 import { runPlaybookAgent } from "./agents/playbook-agent"
 import { runKnowledgeAgent } from "./agents/knowledge-agent"

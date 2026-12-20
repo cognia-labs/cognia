@@ -5,7 +5,10 @@
 import React from "react"
 import { render, screen, fireEvent } from "@testing-library/react"
 import { A2UIAccordion } from "./a2ui-accordion"
-import type { A2UIAccordionComponent, A2UIComponentProps } from "@/types/a2ui/schema"
+import type {
+  A2UIAccordionComponent,
+  A2UIComponentProps,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 // Mock useA2UIKeyboard hook
 const mockUseA2UIKeyboard = jest.fn()

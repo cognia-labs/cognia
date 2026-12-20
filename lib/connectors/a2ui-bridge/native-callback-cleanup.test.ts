@@ -1,9 +1,9 @@
 /** @jest-environment jsdom */
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
-import type { MessageSegment } from "@/types/connectors/segment"
-import type { OutboundRequest } from "@/types/connectors/outbound"
-import type { ConnectorCallbackEvent } from "@/types/connectors/interaction"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
+import type { ConnectorCallbackEvent } from "@cognia/plugin-contract/types/connectors/interaction"
 import { sanitizeOutboundSegments } from "@cognia/a2ui-core/segment-sanitize"
 import { buildA2UISegment } from "./a2ui-to-segments"
 import { recordCallbackBinding } from "../adapters/_shared/a2ui-mapper"

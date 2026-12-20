@@ -4,10 +4,10 @@
 //   structured reasonCode; the outcome is the best route kind by severity.
 
 import { planNotification, type PlannerFact, type PlannerInput } from "./planner"
-import type { NotificationSubscription } from "@/types/notifications/subscription"
-import type { NotificationTarget } from "@/types/notifications/target"
-import type { NotificationPolicyContext } from "@/types/notifications/decision"
-import type { NotificationDeliveryIntent } from "@/types/notifications/delivery"
+import type { NotificationSubscription } from "@cognia/plugin-contract/types/notifications/subscription"
+import type { NotificationTarget } from "@cognia/plugin-contract/types/notifications/target"
+import type { NotificationPolicyContext } from "@cognia/plugin-contract/types/notifications/decision"
+import type { NotificationDeliveryIntent } from "@cognia/plugin-contract/types/notifications/delivery"
 
 const SCOPE = { namespaceId: "n", accountId: "acct", authorityHostId: "h" }
 

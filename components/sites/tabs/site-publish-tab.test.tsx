@@ -27,7 +27,11 @@ jest.mock("@/hooks/sites/use-site-operation-events", () => ({
 
 import type { SiteHostingManifestController } from "@/hooks/sites/use-site-hosting-manifest"
 import type { SiteStepKey, SiteStepState } from "@/hooks/sites/use-site-live-data"
-import type { SiteOperationRow, SiteProjectRow, SiteVersionRow } from "@/types/sites"
+import type {
+  SiteOperationRow,
+  SiteProjectRow,
+  SiteVersionRow,
+} from "@cognia/plugin-contract/types/sites"
 import { SitePublishTab } from "./site-publish-tab"
 
 function site(): SiteProjectRow {

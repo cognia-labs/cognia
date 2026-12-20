@@ -8,7 +8,7 @@
  */
 
 import { getDb } from "./schema"
-import type { OcrResult } from "@/types/ocr"
+import type { OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 
 export interface OcrResultRow {
   /** `${fileSha}|${providerId}|${langs}`. */

@@ -10,7 +10,7 @@ import type {
   ExternalCapability,
   ExternalServiceSurface,
   ServiceConnection,
-} from "@/types/external-service"
+} from "@cognia/plugin-contract/types/external-service"
 
 /** Runtime context supplied when evaluating whether a capability invocation is authorized. */
 export interface CapabilityAuthorizationContext {

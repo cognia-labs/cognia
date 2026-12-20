@@ -6,7 +6,7 @@ import type {
   RunPresentationRef,
   RunPresentationTarget,
   RunProjectionSnapshot,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 
 const topicTarget = {
   adapterId: "lark-1",

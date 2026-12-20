@@ -20,7 +20,7 @@ import {
   fusionApprovalRunIdOf,
   type ExecutionRun,
   type RunControlCommand,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 // Type-only: erased at build time, so the gate boundary is untouched and no
 // Router + Fusion code is loaded on the off path.
 import type { ControlledRunSurface } from "@/lib/router-fusion/gate/run-control"

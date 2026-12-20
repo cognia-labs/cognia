@@ -7,7 +7,7 @@ import en from "@/i18n/messages/en.json"
 import type {
   ExternalAgentConfig,
   ExternalAgentValiditySnapshot,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import { ExternalAgentDiagnosticsPanel } from "./diagnostics-panel"
 
 jest.mock("./capability-matrix", () => ({

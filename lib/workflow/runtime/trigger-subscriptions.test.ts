@@ -1,4 +1,4 @@
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   _peekTriggerSubscriptions,
   _seedTriggerSubscriptionsForTest,

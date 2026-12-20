@@ -5,8 +5,8 @@
  * Each selected trace becomes a `real-trace` case carrying `sourceTraceId`.
  */
 
-import type { EvalCase } from "@/types/eval/eval"
-import type { ImportPreview } from "@/types/eval/import"
+import type { EvalCase } from "@cognia/plugin-contract/types/eval/eval"
+import type { ImportPreview } from "@cognia/eval-core/domain/import"
 import type { TraceSummary } from "../trace-summary"
 import type { MappingDeps } from "./field-mapping"
 

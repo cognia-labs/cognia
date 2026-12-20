@@ -1,4 +1,4 @@
-import type { ConnectorCallbackDecision } from "@/types/connectors/interaction"
+import type { ConnectorCallbackDecision } from "@cognia/plugin-contract/types/connectors/interaction"
 import { larkCallbackToast } from "./callback-toast"
 
 describe("larkCallbackToast", () => {

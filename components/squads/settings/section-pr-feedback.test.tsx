@@ -19,7 +19,7 @@ jest.mock("@/stores/squads/agent-team-store/store", () => ({
 }))
 
 import { PrFeedbackSection } from "./section-pr-feedback"
-import type { AgentTeam, AgentTeamConfig } from "@/types/agent/agent-team"
+import type { AgentTeam, AgentTeamConfig } from "@cognia/plugin-contract/types/agent/agent-team"
 
 function makeTeam(prFeedback?: AgentTeamConfig["prFeedback"]): AgentTeam {
   return {

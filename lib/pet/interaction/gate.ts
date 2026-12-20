@@ -11,7 +11,11 @@
 // Pure, with the clock and the persisted state injected, exactly like
 // `lib/pet/llm/proactive/gate.ts`.
 
-import type { PetEventKind, PetEventSource, PetInteractionGateState } from "@/types/pet"
+import type {
+  PetEventKind,
+  PetEventSource,
+  PetInteractionGateState,
+} from "@cognia/plugin-contract/types/pet/index"
 
 /**
  * How long each nurture is on cooldown, in ms.

@@ -37,7 +37,7 @@ import {
   setIssueWakeupEnabled,
 } from "@/lib/issues/wakeups/service"
 import { formatNextRun } from "@/lib/scheduler/format-utils"
-import { wakeupPauseReasonOf } from "@/types/issues"
+import { wakeupPauseReasonOf } from "@cognia/plugin-contract/types/issues/index"
 import type { ScheduledTask } from "@/types/scheduler"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 

@@ -33,8 +33,12 @@ import {
   CODEX_CHATGPT_BASE_URL,
   CODEX_DEFAULT_API_BASE_URL,
   isCodexChatProviderId,
-} from "@/types/subscription"
-import type { Account, CodexCredentialData, ProviderPreset } from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
+import type {
+  Account,
+  CodexCredentialData,
+  ProviderPreset,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export interface CodexVaultCredential {
   apiKey: string

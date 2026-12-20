@@ -8,7 +8,7 @@
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
-import type { PluginSource } from "@/types/plugin"
+import type { PluginSource } from "@cognia/plugin-contract/types/plugin/index"
 import type {
   InstallProgressInfo,
   InstallStage,

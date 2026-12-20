@@ -57,8 +57,9 @@ jest.mock("@/lib/desktop/menu-actions", () => {
   ]
   // The real Go ids are derived from the navigation catalog; mirror that
   // derivation so the router is exercised against every destination.
-  const { SIDEBAR_NAV_META } =
-    jest.requireActual<typeof import("@/types/shell/sidebar")>("@/types/shell/sidebar")
+  const { SIDEBAR_NAV_META } = jest.requireActual<
+    typeof import("@cognia/plugin-contract/types/shell/sidebar")
+  >("@cognia/plugin-contract/types/shell/sidebar")
   const goIds = [
     ...SIDEBAR_NAV_META.map((meta) => `go-${meta.id}`),
     "go-dms",

@@ -6,7 +6,7 @@
  */
 
 import { useSettingsStore } from "@/stores/settings"
-import { DEFAULT_CAPTURE_SETTINGS } from "@/types/capture"
+import { DEFAULT_CAPTURE_SETTINGS } from "@cognia/plugin-contract/types/capture/index"
 import { useClipboardCapture } from "@/hooks/capture/use-clipboard-capture"
 import { CaptureBubble } from "./capture-bubble"
 

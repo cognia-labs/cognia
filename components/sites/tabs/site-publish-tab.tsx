@@ -42,7 +42,11 @@ import { cn } from "@/lib/utils"
 import type { SiteHostingManifestController } from "@/hooks/sites/use-site-hosting-manifest"
 import type { SiteGate } from "@/hooks/sites/use-site-action-gate"
 import type { SiteScaffoldFile } from "@/lib/sites/manifest-scaffold"
-import type { SiteOperationRow, SiteProjectRow, SiteVersionRow } from "@/types/sites"
+import type {
+  SiteOperationRow,
+  SiteProjectRow,
+  SiteVersionRow,
+} from "@cognia/plugin-contract/types/sites"
 import type { WranglerDetection } from "@/lib/sites/wrangler-detect"
 import { SitePublishStep } from "../site-publish-step"
 import { SiteManifestEditor } from "../site-manifest-editor"

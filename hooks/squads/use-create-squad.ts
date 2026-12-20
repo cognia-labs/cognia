@@ -20,7 +20,7 @@ import { useCallback } from "react"
 import { createSquad } from "@/lib/squads/create-squad"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 export interface CreateSquadNames {
   /** Display name for the new Squad. */

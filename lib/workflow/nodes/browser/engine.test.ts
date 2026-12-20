@@ -57,7 +57,7 @@ import {
   getRunBrowserSession,
 } from "./session-registry"
 import { gateBrowserEngine } from "@/lib/browser/submission-gate"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 function ctx(runId = "run1"): StepExecutionContext {
   return { runId, projectId: "proj1" } as unknown as StepExecutionContext

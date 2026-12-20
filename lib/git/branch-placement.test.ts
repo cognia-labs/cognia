@@ -7,7 +7,7 @@ import {
   stackParentIndex,
   worktreeLabel,
 } from "./branch-placement"
-import type { GitBranch } from "@/types/git"
+import type { GitBranch } from "@cognia/plugin-contract/types/git/index"
 
 function branch(overrides: Partial<GitBranch> = {}): GitBranch {
   return {

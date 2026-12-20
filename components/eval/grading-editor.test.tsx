@@ -10,8 +10,8 @@ jest.mock("next-intl", () => ({
 }))
 
 import { GradingEditor, previewExtraction } from "./grading-editor"
-import type { GradingSpec } from "@/types/eval/grading"
-import { GSM8K_ANSWER_PATTERN } from "@/types/eval/grading"
+import type { GradingSpec } from "@cognia/eval-core/domain/grading"
+import { GSM8K_ANSWER_PATTERN } from "@cognia/eval-core/domain/grading"
 
 describe("previewExtraction", () => {
   it("shows what a numeric rule pulls out of a marked golden answer", () => {

@@ -13,7 +13,7 @@ import {
   parseGatewaySessionId,
 } from "./gateway-task"
 import { getPresetConfig } from "./presets"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 import { canonicalHash } from "@cognia/router-fusion/util/sha256"
 import { compileTaskModelPlan, type TaskModelPlan } from "./model-plan"
 import { gatewayModelSlots } from "./model-slots"

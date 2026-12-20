@@ -8,7 +8,7 @@ jest.mock("next-intl", () => ({
 }))
 
 import { render, screen } from "@testing-library/react"
-import type { AgentTeamTask } from "@/types/agent/agent-team"
+import type { AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
 import { OriginIssueChips } from "./origin-issue-chip"
 
 const task = (id: string, metadata?: Record<string, unknown>): AgentTeamTask =>

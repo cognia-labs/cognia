@@ -2,9 +2,12 @@
  * @jest-environment jsdom
  */
 import { renderHook, waitFor, act } from "@testing-library/react"
-import { MEMORY_JOB_KINDS } from "@/types/memory/governance"
-import { DEFAULT_MEMORY_CONFIG, type MemoryConfig } from "@/types/memory/memory"
-import type { Memory } from "@/types/memory/memory"
+import { MEMORY_JOB_KINDS } from "@cognia/memory/types/governance"
+import {
+  DEFAULT_MEMORY_CONFIG,
+  type MemoryConfig,
+} from "@cognia/plugin-contract/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 
 const mockListMemories = jest.fn()
 const mockListJobs = jest.fn()

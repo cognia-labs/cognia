@@ -77,7 +77,11 @@ import {
 } from "@/lib/stack/model"
 import { canRestack, type StackProblem } from "@/lib/stack/validate"
 import { cn } from "@/lib/utils"
-import { asGitError, type GitBranch, type GitIdentity } from "@/types/git"
+import {
+  asGitError,
+  type GitBranch,
+  type GitIdentity,
+} from "@cognia/plugin-contract/types/git/index"
 
 export interface StackListProps {
   /**

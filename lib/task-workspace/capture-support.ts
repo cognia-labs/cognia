@@ -4,7 +4,7 @@
  * catalogs do not establish that the execution Host observes those files.
  * A remote placement receipt can further restrict an otherwise local adapter.
  */
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 
 export type WorkspaceCaptureSupport =
   { available: true } | { available: false; reason: "remote-filesystem" | "unsupported-runtime" }

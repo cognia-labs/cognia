@@ -17,7 +17,7 @@
 
 import { parseJsonc } from "@/lib/jsonc"
 import { MCP_AGENT_ADAPTERS, type McpAgentAdapter } from "@/lib/mcp/config-adapters"
-import type { PluginMcpServerPresetDef } from "@/types/plugin/plugin-mcp-preset"
+import type { PluginMcpServerPresetDef } from "@cognia/plugin-contract/types/plugin/plugin-mcp-preset"
 import type { McpImportDraft } from "@/lib/db/mcp-servers"
 import { parse as parseToml } from "smol-toml"
 import { sanitizeMcpConfig } from "./secrets"

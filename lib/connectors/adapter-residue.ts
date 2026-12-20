@@ -44,7 +44,7 @@ import Dexie from "dexie"
 
 import { getDb } from "@/lib/db/schema"
 import { deleteOutboundJobs } from "@/lib/db/outbound-jobs"
-import { CONVERSATION_KEY_SEP } from "@/types/connectors/event"
+import { CONVERSATION_KEY_SEP } from "@cognia/plugin-contract/types/connectors/event"
 
 /** The identifying fields the reaper needs; a full row satisfies it. */
 export interface AdapterResidueTarget {

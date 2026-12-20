@@ -4,7 +4,7 @@ import { fn } from "storybook/test"
 import { A2UIToggle } from "./a2ui-toggle"
 import { A2UIProvider } from "@/components/a2ui/a2ui-context"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
-import type { A2UIToggleComponent } from "@/types/a2ui/schema"
+import type { A2UIToggleComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 
 const toggle = (over: Partial<A2UIToggleComponent> = {}): A2UIToggleComponent => ({
   id: "toggle",

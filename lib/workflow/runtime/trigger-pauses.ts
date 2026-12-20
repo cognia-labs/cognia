@@ -16,7 +16,7 @@
  */
 
 import { getDb } from "@/lib/db/schema"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import type { WorkflowTriggerProjectionResult } from "./reconcile-trigger-registrations"
 
 /** Trigger ids paused on this workflow row. */

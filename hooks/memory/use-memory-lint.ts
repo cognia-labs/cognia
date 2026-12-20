@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 
 import { runMemoryLint, type MemoryLintReport } from "@/lib/memory/lint/run-memory-lint"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 
 export interface UseMemoryLintResult {
   report: MemoryLintReport | undefined

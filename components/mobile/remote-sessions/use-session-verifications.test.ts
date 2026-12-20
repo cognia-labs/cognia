@@ -3,7 +3,7 @@
 import { renderHook } from "@testing-library/react"
 
 import { SESSION_VERIFICATION_RUN_LIMIT, useSessionVerifications } from "./use-session-verifications"
-import type { ExecutionRun, RunArtifactSnapshot } from "@/types/execution/run"
+import type { ExecutionRun, RunArtifactSnapshot } from "@cognia/plugin-contract/types/execution/run"
 
 const listExecutionRuns = jest.fn()
 let liveResult: unknown

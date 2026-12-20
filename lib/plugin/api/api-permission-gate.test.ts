@@ -78,7 +78,7 @@ describe("createApiGuardedAPI", () => {
 
   it("passes through when the PermissionGuard grants the same string", () => {
     getPermissionGuard().registerPlugin(pluginId, [
-      "vector:write" as unknown as import("@/types/plugin").PluginPermission,
+      "vector:write" as unknown as import("@cognia/plugin-contract/types/plugin/index").PluginPermission,
     ])
     expect(guarded.write()).toBe("write-ok")
   })

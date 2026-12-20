@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs-vite"
 
 import { RunStatusPill } from "./run-status-pill"
-import type { RunStatus } from "@/types/workflow/visual"
+import type { RunStatus } from "@cognia/plugin-contract/types/workflow/visual"
 
 const STATUSES: RunStatus[] = [
   "pending",

@@ -23,7 +23,7 @@
 import { loggers } from "@cognia/logging"
 import { glancePluginModules, type GlancePluginModuleRegistry } from "@/lib/glance/plugin-registry"
 import { usePluginStore } from "@/stores/plugin-runtime"
-import type { PluginGlanceVisibilityEvent } from "@/types/plugin/plugin-glance"
+import type { PluginGlanceVisibilityEvent } from "@cognia/plugin-contract/types/plugin/plugin-glance"
 import { getPluginEventHooks } from "./hooks-system"
 
 const log = loggers.plugin

@@ -2,7 +2,7 @@ import userEvent from "@testing-library/user-event"
 import React from "react"
 import { render, screen, waitFor } from "@testing-library/react"
 import { A2UIHoverCard, type A2UIHoverCardComponent } from "./a2ui-hover-card"
-import type { A2UIComponentProps } from "@/types/a2ui/schema"
+import type { A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
 
 jest.mock("../a2ui-context", () => ({
   useA2UIData: () => ({

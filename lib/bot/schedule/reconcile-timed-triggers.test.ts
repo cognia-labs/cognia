@@ -4,7 +4,7 @@ import "fake-indexeddb/auto"
 
 import type { InstalledBot } from "@/lib/bot/installed-bot"
 import type { BotInstallationRow } from "@/lib/db/bot-types"
-import type { PluginBotTriggerDef } from "@/types/plugin/plugin-bot"
+import type { PluginBotTriggerDef } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 import type { ScheduledTask } from "@/types/scheduler"
 
 const tasks = new Map<string, ScheduledTask>()

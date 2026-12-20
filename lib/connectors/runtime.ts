@@ -32,10 +32,13 @@ import { isViewingConversation } from "@/stores/inbox/active-conversation-store"
 import { isNotifiableInboundEvent } from "@/lib/connectors/inbound-notifiability"
 import { isMediaSegment, resolveMediaModelPolicy } from "./media-model-gate"
 import { findArchivedWorkspace, WORKSPACE_ARCHIVED_CODE } from "@/lib/workspace/archived-workspace"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import { buildConversationKey } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import { buildConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import { getAdapterInstance } from "@/lib/db/adapter-instances"
-import type { A2UISegmentContent, MessageSegment } from "@/types/connectors/segment"
+import type {
+  A2UISegmentContent,
+  MessageSegment,
+} from "@cognia/plugin-contract/types/connectors/segment"
 import { projectInboundToA2UI } from "@/lib/connectors/adapters/_shared/inbound-a2ui-dispatch"
 import {
   inboundEventToStoredParts,
@@ -93,7 +96,7 @@ import {
 } from "./room/im-room-member"
 import { memberVoiceAdapterId, voiceNeedsSignature } from "./room/persona-voices"
 import type { AgentExecutionSendSpec } from "@cognia/agent-config-types/agent-execution"
-import type { AuditKind } from "@/types/connectors/audit"
+import type { AuditKind } from "@cognia/plugin-contract/types/connectors/audit"
 import type { InboxSendPolicy } from "@/lib/claude/build-options"
 import { getDb } from "@/lib/db/schema"
 import { assertLocalMutationAllowed } from "@/lib/collab/shared-session-access"
@@ -123,7 +126,7 @@ import {
   recordedRunMetadata,
 } from "@/lib/execution/acting-authority"
 import { tryBuildMemoryDeps } from "@/lib/memory/runtime/build-deps"
-import { resolveMemoryConfig } from "@/types/memory/memory"
+import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import { assistantReplyToSegments } from "@/lib/connectors/a2ui-bridge/a2ui-to-segments"
 import { persistInboundFileOriginals } from "@/lib/connectors/inbound-file-inputs"
 import {
@@ -134,7 +137,7 @@ import { connectorVendor } from "@/lib/connectors/vendor-contribution"
 import { connectorTurnLane } from "./credential-lane"
 import { buildSteerPayload, steerBlocksOf } from "@/lib/chat/steer"
 import { withRoomRecord } from "@/lib/chat/team-transcript"
-import { deliveryTargetFromEvent } from "@/types/connectors/event"
+import { deliveryTargetFromEvent } from "@cognia/plugin-contract/types/connectors/event"
 import { automatedTurnMetadata } from "@cognia/agent-config-types/automated-turn"
 import { automatedRoomTurnOf } from "./room/automated-room-turn"
 import {
@@ -163,7 +166,7 @@ import {
 import { stampSlaDeadline } from "./sla"
 import type { startWorkflowFromIM } from "@/lib/workflow/runtime/start-from-im"
 import { buildImPermissionCeiling } from "@/lib/connectors/im-permission-ceiling"
-import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
+import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
 import { evaluateImRate } from "@/lib/connectors/im-rate/registry"
 import { getRunningAdapter } from "./lifecycle"
 import { CONNECTOR_TURN_TIMEOUT_MS, makeImPermissionResponder } from "./hitl/tool-approval"
@@ -511,7 +514,7 @@ export interface RespondViaTarget {
   adapterId: string
   conversationKey: string
   conversationRef: NormalizedInboundEvent["conversationRef"]
-  deliveryTarget: import("@/types/connectors/event").ConversationDeliveryTarget
+  deliveryTarget: import("@cognia/plugin-contract/types/connectors/event").ConversationDeliveryTarget
 }
 
 /**
@@ -2568,7 +2571,8 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           // `delegation` root BEFORE creating the `agent-turn` child so the
           // child inherits the delegation's fixed acting identity cleanly.
           let delegationRunId: string | undefined
-          let delegationParent: import("@/types/execution/run").ExecutionRun | undefined
+          let delegationParent:
+            import("@cognia/plugin-contract/types/execution/run").ExecutionRun | undefined
           if (
             !member &&
             !requireAcceptance &&

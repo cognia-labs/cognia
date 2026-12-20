@@ -28,8 +28,8 @@
 
 import type { StructuredLogEntry, Transport, TransportHealthSnapshot } from "@/types/logging"
 import { recordDrop, type LogDropCounts, type LogDropReason } from "@cognia/logging/types/transport"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
-import { AGENT_TRACE_SPAN_KIND } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
+import { AGENT_TRACE_SPAN_KIND } from "@cognia/plugin-contract/types/agent-trace/span"
 import { bulkInsertSpans } from "@/lib/db/agent-traces"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { projectSpanContent } from "@cognia/agent-trace/content-projection"

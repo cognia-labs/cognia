@@ -8,10 +8,13 @@ import {
   writeCachedAnalysis,
 } from "./wallpaper-analysis-cache"
 import type { WallpaperThemeAnalysis } from "./wallpaper-theme-generator"
-import { DEFAULT_BACKGROUND_SETTINGS, type Wallpaper } from "@/types/appearance"
+import {
+  DEFAULT_BACKGROUND_SETTINGS,
+  type Wallpaper,
+} from "@cognia/plugin-contract/types/appearance/index"
 import { useSettingsStore } from "@/stores/settings"
-import { DEFAULT_AUTOMODE } from "@/types/appearance"
-import type { AutoModeSettings } from "@/types/appearance"
+import { DEFAULT_AUTOMODE } from "@cognia/plugin-contract/types/appearance/index"
+import type { AutoModeSettings } from "@cognia/plugin-contract/types/appearance/index"
 
 const mockSetThemeCalls = jest.fn()
 let liveThemeState = "system"

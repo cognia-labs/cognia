@@ -8,7 +8,7 @@
  */
 
 import type { UnifiedIssueItem } from "@/types/issues/unified"
-import type { IssueSlotContext } from "@/types/plugin/plugin"
+import type { IssueSlotContext } from "@cognia/plugin-contract/types/plugin/plugin"
 
 export function issueSlotContext(
   item: Pick<UnifiedIssueItem, "sourceId" | "kind" | "identifier" | "status">

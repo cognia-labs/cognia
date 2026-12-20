@@ -3,7 +3,7 @@
  */
 
 import type { AgentTask } from "@/types/agent/agent-task"
-import type { IssueRun } from "@/types/issues"
+import type { IssueRun } from "@cognia/plugin-contract/types/issues/index"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createAgentTask } from "@/lib/db/agent-tasks"
 import { createIssueProject } from "@/lib/db/issue-projects"

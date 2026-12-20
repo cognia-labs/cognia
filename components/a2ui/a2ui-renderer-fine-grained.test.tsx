@@ -13,7 +13,7 @@ import { A2UIProvider } from "./a2ui-context"
 import { A2UIRenderer, registerBuiltInComponent } from "./a2ui-renderer"
 import { useA2UIStore } from "@/stores/a2ui"
 import { getValueByPath } from "@cognia/a2ui-core/data-model"
-import type { A2UIComponent, A2UIComponentProps } from "@/types/a2ui/schema"
+import type { A2UIComponent, A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
 
 const renderCounts: Record<string, number> = {}
 

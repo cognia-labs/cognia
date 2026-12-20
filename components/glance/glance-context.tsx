@@ -15,7 +15,7 @@ import type { GlancePlatform } from "@/lib/glance/registry"
 import type { GlanceModuleOrigin } from "@/lib/glance/remote/phone-view"
 import type { GlanceRequestBody } from "@/lib/glance/requests"
 import type { GlanceSnapshotV1 } from "@/lib/glance/snapshot"
-import type { GlanceEntryId, GlanceWidthStep } from "@/types/glance/layout"
+import type { GlanceEntryId, GlanceWidthStep } from "@cognia/plugin-contract/types/glance/layout"
 
 export type { GlancePlatform, GlanceModuleOrigin }
 

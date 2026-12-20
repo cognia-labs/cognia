@@ -13,7 +13,7 @@
  * Browser mode is a hard error — the Rust host owns crypto + filesystem.
  */
 
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { loggers } from "@/lib/plugin/core/logger"
 import { canUseTauriInvoke } from "@/lib/native/utils"
 import {

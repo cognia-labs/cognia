@@ -1,7 +1,7 @@
 /**
  * @jest-environment node
  */
-import type { WorkflowRunEventRow } from "@/types/workflow/visual"
+import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   UNATTRIBUTED_EXECUTION_KEY,
   groupStepExecutions,

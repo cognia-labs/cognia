@@ -33,7 +33,7 @@ import {
   deliveryTargetFromEvent,
   parseConversationKey,
   type NormalizedInboundEvent,
-} from "@/types/connectors/event"
+} from "@cognia/plugin-contract/types/connectors/event"
 
 type VoiceOverride = Pick<ConversationOverrideRow, "characterTeamId" | "memberBotAdapterIds">
 

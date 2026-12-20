@@ -38,13 +38,13 @@ import { agentTeamExecutionRunId } from "@/lib/execution/agent-team-bridge"
 import { getExecutionRun } from "@/lib/db/execution-runs"
 import { isTerminalTeamStatus } from "@cognia/agent-orchestration/rules"
 import { parkActiveSquadRun } from "../squad/squad-run-records"
-import type { AgentTeamRunRecord } from "@/types/agent/agent-team-runtime"
+import type { AgentTeamRunRecord } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import type {
   ExecutionRunInterrupt,
   RunControlCommand,
   SquadReviewDecision,
   TeamRecoveryChoice,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 
 export const ALL_RECOVERY_CHOICES: readonly TeamRecoveryChoice[] = [
   "retry_same_host",

@@ -4,7 +4,7 @@ import type {
   ExternalAgentEcosystemSupportTier,
   ExternalAgentProtocol,
   ExternalAgentTransport,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 export interface ExternalAgentEcosystemSurfaceProcessConfig {
   command: string

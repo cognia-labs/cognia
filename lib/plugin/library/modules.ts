@@ -1,5 +1,5 @@
-import type { Plugin } from "@/types/plugin"
-import type { PluginContext } from "@/types/plugin"
+import type { Plugin } from "@cognia/plugin-contract/types/plugin/index"
+import type { PluginContext } from "@cognia/plugin-contract/types/plugin/index"
 import { PluginDisposableScope, withPluginDisposableScope } from "../core/disposable-scope"
 import { PLUGIN_RESOURCE_EFFECTS } from "../core/resource-effects"
 import { loggers } from "../core/logger"

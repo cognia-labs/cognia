@@ -50,7 +50,7 @@ import {
   type GitDiff,
   type GitFileChange,
   type GitResetMode,
-} from "@/types/git"
+} from "@cognia/plugin-contract/types/git/index"
 import { useGitStore } from "@/stores/git/git-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { HOVER_REVEAL_CONTROL_CLASS } from "@/lib/ui/hover-reveal"

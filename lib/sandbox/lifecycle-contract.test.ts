@@ -1,4 +1,7 @@
-import type { SandboxCapabilities, SandboxLifecycleState } from "@/types/sandbox"
+import type {
+  SandboxCapabilities,
+  SandboxLifecycleState,
+} from "@cognia/plugin-contract/types/sandbox/index"
 import { SANDBOX_LIFECYCLE_OPERATIONS, defaultSandboxCapabilities } from "./connection-capabilities"
 import {
   SandboxCapabilityError,
@@ -7,7 +10,7 @@ import {
   type SandboxOperationContext,
   type SandboxProviderAdapter,
 } from "./lifecycle-contract"
-import type { SandboxLifecycleOperation } from "@/types/sandbox"
+import type { SandboxLifecycleOperation } from "@cognia/plugin-contract/types/sandbox/index"
 
 /**
  * An explicit capability fixture, everything supported unless overridden.

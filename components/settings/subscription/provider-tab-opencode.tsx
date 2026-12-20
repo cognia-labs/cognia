@@ -21,7 +21,7 @@ import { ProviderQuotaPanel } from "./provider-quota-panel"
 
 import { useOpencodeDiscovery } from "@/lib/subscription/opencode/discovery"
 import { opencodeAdoptDiscovered } from "@/lib/subscription/core/transport"
-import { OPENCODE_WHITELIST } from "@/types/subscription"
+import { OPENCODE_WHITELIST } from "@cognia/plugin-contract/types/subscription/index"
 import { toast } from "@/components/ui/sonner"
 
 export function ProviderTabOpencode() {

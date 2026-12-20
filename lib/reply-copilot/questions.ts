@@ -23,7 +23,10 @@
  * criteria are the options a calibrated provider scores.
  */
 
-import type { DecisionProviderLimits, DecisionQuestions } from "@/types/decisions"
+import type {
+  DecisionProviderLimits,
+  DecisionQuestions,
+} from "@cognia/plugin-contract/types/decisions/index"
 import { resolvePrompt } from "@/lib/prompts/resolve"
 import type { PromptOverrideSnapshot } from "@/lib/prompts/snapshot"
 import { definePrompt, type PromptDefinitionV1 } from "@/lib/prompts/types"

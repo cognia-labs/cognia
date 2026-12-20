@@ -7,7 +7,7 @@ import { PinIcon } from "lucide-react"
 import { motion, useReducedMotion } from "motion/react"
 
 import { Card } from "@/components/ui/card"
-import type { WorkflowRow, WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRow, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { getDb } from "@/lib/db/schema"
 import { STAGGER_CHILD, STAGGER_CONTAINER } from "@/lib/ui/motion"
 import { cn } from "@/lib/utils"

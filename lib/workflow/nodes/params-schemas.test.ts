@@ -6,8 +6,8 @@ import {
   paramsSchemaFor,
   paramsJsonSchemaFor,
 } from "./params-schemas"
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
-import type { PlanEventKind, PlanStatus } from "@/types/agent/plan"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
+import type { PlanEventKind, PlanStatus } from "@cognia/plugin-contract/types/agent/plan"
 
 it("admits common interaction and receipt filters without inventing provider kinds", () => {
   const schema = paramsSchemaFor("trigger.connector.system")!

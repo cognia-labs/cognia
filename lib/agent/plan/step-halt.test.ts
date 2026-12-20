@@ -1,4 +1,4 @@
-import type { AgentPlan, PlanStep } from "@/types/agent/plan"
+import type { AgentPlan, PlanStep } from "@cognia/plugin-contract/types/agent/plan"
 import {
   PLAN_RENDERER_BOOT_ID,
   __resetPlanRendererLockForTesting,

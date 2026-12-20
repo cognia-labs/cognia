@@ -9,7 +9,7 @@
 
 import { z } from "zod"
 
-import { isActiveIssueRunStatus } from "@/types/issues"
+import { isActiveIssueRunStatus } from "@cognia/plugin-contract/types/issues/index"
 import { registerBuiltInSkill } from "../registry"
 import type { BuiltInSkill } from "../types"
 import { buildConfirmSurface } from "../_shared/confirm-surface"

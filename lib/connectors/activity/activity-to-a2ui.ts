@@ -10,13 +10,13 @@
  * which `a2ui-to-segments.ts:buildA2UISegment` bakes into the segment's
  * `plainTextMirror` — so every adapter gets a readable card either way.
  */
-import type { A2UISegmentContent } from "@/types/connectors/segment"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
 import type {
   RunActivityCategory,
   RunActivitySnapshot,
   RunProjectionSnapshot,
   RunStepSnapshot,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 import type { ActivityI18n } from "./i18n"
 import { bareToolName } from "@/lib/chat/tool-summary"
 import {

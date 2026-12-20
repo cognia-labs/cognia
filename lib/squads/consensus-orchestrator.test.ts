@@ -10,7 +10,7 @@
  */
 
 import "fake-indexeddb/auto"
-import type { ConsensusVote } from "@/types/agent/agent-team"
+import type { ConsensusVote } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const dispatchOnConsensusOpened = jest.fn()
 const dispatchOnConsensusVoted = jest.fn()

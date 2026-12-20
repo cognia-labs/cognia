@@ -4,7 +4,7 @@ import { __fireInput, __resetInk } from "ink"
 
 import { LimitsPanel, QuotaBarRow } from "./LimitsPanel"
 import type { SessionAnalysis } from "../../format/usage-analysis"
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 const NOW = 1_700_000_000_000
 

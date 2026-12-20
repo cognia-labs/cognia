@@ -15,15 +15,18 @@
 
 import { ConnectorDeliveryDeniedError } from "@/lib/connectors/delivery-gateway"
 import * as personalSinkHost from "@/lib/execution/personal-sink"
-import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
-import type { ConnectorCallbackBindingRow } from "@/types/connectors/interaction"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
+import type { ConnectorCallbackBindingRow } from "@cognia/plugin-contract/types/connectors/interaction"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import { getDb } from "@/lib/db/schema"
 import { enqueueGoverned as enqueueOutbound } from "@/lib/connectors/delivery-gateway"
-import { type ConversationDeliveryTarget, parseConversationKey } from "@/types/connectors/event"
+import {
+  type ConversationDeliveryTarget,
+  parseConversationKey,
+} from "@cognia/plugin-contract/types/connectors/event"
 import { startWorkflowFromIM } from "@/lib/workflow/runtime/start-from-im"
-import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
-import type { WorkflowDependencyBinding } from "@/types/workflow/deployment"
+import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
+import type { WorkflowDependencyBinding } from "@cognia/plugin-contract/types/workflow/deployment"
 import { consumeCallbackBindingAtomically } from "@/lib/connectors/callback-authorization"
 import type { CallbackAuthorizationMode } from "@/lib/connectors/callback-authorization"
 import { settleApprovalCard, type ApprovalCardState } from "./approval-card-state"

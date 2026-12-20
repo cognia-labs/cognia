@@ -8,7 +8,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { GOAL_NOW, makeGoal } from "@/lib/storybook/fixtures/goal"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 // next-intl is globally mocked in jest.setup.ts (resolves keys against en.json).
 

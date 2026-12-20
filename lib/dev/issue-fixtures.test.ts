@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import type { IssueActor } from "@/types/issues"
+import type { IssueActor } from "@cognia/plugin-contract/types/issues/index"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getAgentTask } from "@/lib/db/agent-tasks"
 import { createIssueProject } from "@/lib/db/issue-projects"

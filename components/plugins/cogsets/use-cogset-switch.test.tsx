@@ -26,7 +26,7 @@ jest.mock("sonner", () => ({
 import { useEffect } from "react"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
-import type { CogsetRow } from "@/types/plugin/plugin-cogset"
+import type { CogsetRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { useCogsetSwitch, type CogsetSwitchController } from "./use-cogset-switch"
 

@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { PetCareControls } from "./pet-care-controls"
-import { DEFAULT_PET_SETTINGS } from "@/types/pet"
+import { DEFAULT_PET_SETTINGS } from "@cognia/plugin-contract/types/pet/index"
 
 // Care + performance controls: low-power rendering and the unwell care alert.
 // Pure props over the shared `{ pet, patch }` interface.

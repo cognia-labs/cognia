@@ -20,7 +20,7 @@ import type {
   MigrationNote,
   MigrationReferenceKind,
 } from "@/lib/remote-host/migration/types"
-import type { OwnedItemKind } from "@/types/placement/item-owner"
+import type { OwnedItemKind } from "@cognia/plugin-contract/types/placement/item-owner"
 
 /** The translator, narrowed to what these tables call. */
 type T = (key: string, values?: Record<string, string | number>) => string

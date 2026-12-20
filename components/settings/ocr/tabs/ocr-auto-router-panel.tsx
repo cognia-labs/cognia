@@ -25,7 +25,7 @@ import {
 import { Separator } from "@/components/ui/separator"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import type { OcrOutputFormat, UserOcrSettings } from "@/types/ocr"
+import type { OcrOutputFormat, UserOcrSettings } from "@cognia/plugin-contract/types/ocr/index"
 import { OcrPlatformOverridesTab } from "./ocr-platform-overrides-tab"
 import { OcrCacheTab } from "./ocr-cache-tab"
 

@@ -4,7 +4,7 @@
  * malformed plugin contribution fails loudly rather than at runtime mid-sync.
  */
 
-import type { PluginSharedMemoryAdapterDef } from "@/types/plugin/plugin-shared-memory-adapter"
+import type { PluginSharedMemoryAdapterDef } from "@cognia/plugin-contract/types/plugin/plugin-shared-memory-adapter"
 
 const REQUIRED_METHODS = ["write", "read", "listChanges", "delete"] as const
 

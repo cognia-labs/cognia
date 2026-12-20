@@ -85,7 +85,7 @@ import {
   type IssueProjectResource,
   type IssueStatus,
   type IssueTriageState,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 import { makeUnifiedIssueId } from "@/types/issues/unified"
 import type {
   CreateIssueRequest,
@@ -381,7 +381,7 @@ async function verifyAcceptedCompletionHoldForAutomation(issue: Issue): Promise<
 
   const [{ getExecutionRun }, { isTerminalRunStatus }] = await Promise.all([
     import("@/lib/db/execution-runs"),
-    import("@/types/execution/run"),
+    import("@cognia/plugin-contract/types/execution/run"),
   ])
   const holdingRoot = await getExecutionRun(hold.rootRunId)
   if (

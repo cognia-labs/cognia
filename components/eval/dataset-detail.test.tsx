@@ -25,7 +25,7 @@ jest.mock("@/components/ui/dropdown-menu", () => {
     ),
   }
 })
-import type { EvalDataset } from "@/types/eval/eval"
+import type { EvalDataset } from "@cognia/plugin-contract/types/eval/eval"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vals?: Record<string, unknown>) =>

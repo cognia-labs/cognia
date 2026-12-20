@@ -4,7 +4,7 @@ import { fn } from "storybook/test"
 import { A2UITimePicker } from "./a2ui-timepicker"
 import { A2UIProvider } from "@/components/a2ui/a2ui-context"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
-import type { A2UITimePickerComponent } from "@/types/a2ui/schema"
+import type { A2UITimePickerComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 
 const timePicker = (over: Partial<A2UITimePickerComponent> = {}): A2UITimePickerComponent => ({
   id: "time",

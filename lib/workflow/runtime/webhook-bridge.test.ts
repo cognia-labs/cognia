@@ -5,7 +5,7 @@ import {
   getWorkflowTriggerHealth,
   resetWorkflowTriggerHealthForTest,
 } from "./trigger-registration-health"
-import type { VisualWorkflow, WorkflowNode } from "@/types/workflow/visual"
+import type { VisualWorkflow, WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 
 // Mock the tauri-bridge module at hoist time so the bridge under test
 // dispatches into our spies instead of the real `safeInvoke` path.

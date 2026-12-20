@@ -15,7 +15,7 @@ import type {
   EventSource,
   EventFilter,
   PluginEventAPI,
-} from "@/types/plugin/plugin-messaging"
+} from "@cognia/plugin-contract/types/plugin/plugin-messaging"
 import type { EventSubscription } from "@cognia/plugin-contract/lib/plugin/messaging/message-bus"
 export type { EventSubscription } from "@cognia/plugin-contract/lib/plugin/messaging/message-bus"
 

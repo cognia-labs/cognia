@@ -7,7 +7,7 @@ import { render, screen } from "@testing-library/react"
 
 import { WindowGaugeCard } from "./window-gauge-card"
 
-import type { LimitsMeter } from "@/types/subscription"
+import type { LimitsMeter } from "@cognia/plugin-contract/types/subscription/index"
 
 const NOW = 1_700_000_000_000
 

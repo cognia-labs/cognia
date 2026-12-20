@@ -26,7 +26,7 @@ import {
 } from "@/components/ui/table"
 import { getPluginIPC, type LibraryCallAudit } from "@/lib/plugin/messaging/ipc"
 import { getMessageBus } from "@/lib/plugin/messaging/message-bus"
-import type { IpcExposedMethodInfo } from "@/types/plugin/plugin-messaging"
+import type { IpcExposedMethodInfo } from "@cognia/plugin-contract/types/plugin/plugin-messaging"
 
 interface MessagingSnapshot {
   libraryCalls: LibraryCallAudit[]

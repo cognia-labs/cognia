@@ -34,7 +34,7 @@ import {
   isWholeIntent,
   type CompactedNotificationDeliveryIntent,
   type WholeNotificationDeliveryIntent,
-} from "@/types/notifications/delivery"
+} from "@cognia/plugin-contract/types/notifications/delivery"
 import { getDb } from "./schema"
 
 /** Rows handled per transaction — keeps one sweep from holding the store. */

@@ -40,7 +40,7 @@ import type {
   WorkflowRetryMode,
   WorkflowRunEventRow,
   WorkflowRunRow,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { RunStatusPill } from "./run-status-pill"
 import { RunTimeline } from "./run-timeline"
 import { RunStepDetail } from "./run-step-detail"

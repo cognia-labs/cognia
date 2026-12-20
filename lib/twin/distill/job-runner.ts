@@ -20,7 +20,7 @@ import {
   upsertDecisions,
 } from "@/lib/db/twin-profile"
 import { generateEmbedding } from "@cognia/vector/embedding"
-import type { TwinDraft, TwinJob } from "@/types/twin"
+import type { TwinDraft, TwinJob } from "@cognia/plugin-contract/types/twin/index"
 import type { EmbeddingConfig } from "@/lib/retrieval/ingest/embed"
 import type { LlmClient, LlmUsageSnapshot } from "./llm"
 import { runOrchestrator } from "./orchestrator"

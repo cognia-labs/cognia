@@ -16,7 +16,7 @@
  * so the caller falls back rather than rendering a broken image.
  */
 
-import type { PluginResolvedIcon } from "@/types/plugin"
+import type { PluginResolvedIcon } from "@cognia/plugin-contract/types/plugin/index"
 
 /**
  * The `convertFileSrc` implementation, injected so the pure mapping stays

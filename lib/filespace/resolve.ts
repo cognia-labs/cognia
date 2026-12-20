@@ -22,15 +22,15 @@
 import { containerPathFor } from "@/lib/sandbox/docker-policy-attestation"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import { resolveExecutionRoot } from "@/lib/workspace/session-root"
-import type { SessionExecutionContext } from "@/types/execution-context"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 import type {
   ConversationFileSpace,
   FileSpaceMount,
   FileSpaceMountStatus,
   FileSpaceMountStatusReason,
 } from "@/types/filespace"
-import type { DockerSandboxConfig } from "@/types/sandbox"
-import type { WorkspaceRoot } from "@/types/workspace"
+import type { DockerSandboxConfig } from "@cognia/plugin-contract/types/sandbox/index"
+import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 
 export const WORKSPACE_MOUNT_PATH = "/workspace"
 export const UPLOADS_MOUNT_PATH = "/uploads"

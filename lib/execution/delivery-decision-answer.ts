@@ -13,7 +13,7 @@ import type {
   DeliveryDecisionOutcome,
   ExecutionRunInterrupt,
   RunControlAction,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 
 /** The longest answer text a decision keeps. */
 export const DELIVERY_DECISION_TEXT_MAX = 4_000

@@ -3,7 +3,7 @@ import { fn } from "storybook/test"
 
 import { DraftEditor } from "./draft-editor"
 import { makeConnectorDraft } from "@/lib/storybook/fixtures/inbox"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 // Prop-driven: `useDraftApproval` seeds its editable state from `draft.segments`,
 // so the editor renders fully from the passed draft without any DB seeding.

@@ -16,7 +16,7 @@ import {
   type MediaPackImportErrorCode,
 } from "@/lib/pet/media-packs/import"
 import { prepareMediaPackForDesktop } from "@/lib/pet/media-packs/prepare"
-import type { PetSettings } from "@/types/pet"
+import type { PetSettings } from "@cognia/plugin-contract/types/pet/index"
 
 export function PetMediaPackManager({
   settings,

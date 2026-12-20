@@ -9,7 +9,10 @@ import {
   getCanvasExportFormats,
 } from "./document-export"
 import { PdfUnsupportedCharactersError } from "@/lib/files/document-writer/pdf-text"
-import type { ArtifactLanguage, CanvasDocument } from "@/types/artifact/artifact"
+import type {
+  ArtifactLanguage,
+  CanvasDocument,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 jest.mock("@cognia/logging", () => ({
   loggers: { canvas: { warn: jest.fn(), error: jest.fn(), info: jest.fn(), debug: jest.fn() } },

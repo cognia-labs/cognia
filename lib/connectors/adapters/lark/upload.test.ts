@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core"
 import { resolveLarkMediaKeys } from "./upload"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 const mockInvoke = invoke as jest.Mock
 

@@ -2,7 +2,11 @@ import { createDecisionsHttpProvider, BUILTIN_HTTP_PROVIDER_ID } from "./provide
 jest.mock("@/lib/decisions/host-registry", () => ({ getDecisionRegistry: jest.fn() }))
 jest.mock("@/lib/decisions/config", () => ({ loadDecisionSettings: jest.fn() }))
 
-import type { DecisionProvider, DecisionProviderResponse, DecisionRequest } from "@/types/decisions"
+import type {
+  DecisionProvider,
+  DecisionProviderResponse,
+  DecisionRequest,
+} from "@cognia/plugin-contract/types/decisions/index"
 import { createDecisionRegistry } from "./registry"
 import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import { redactDecisionRequest, runDecision, type RunDecisionDeps } from "./run-decision"

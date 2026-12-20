@@ -42,8 +42,8 @@ import {
 import { attachPersonalDisclosure, finishPersonalDisclosureDelivery } from "./personal-disclosure"
 import { validateOutboundFeatures } from "./outbound-features"
 import { resolveOutboundAssetSegments } from "./outbound-deliverables"
-import type { AdapterSendOptions } from "@/types/connectors/adapter"
-import type { PlatformAdapter } from "@/types/connectors"
+import type { AdapterSendOptions } from "@cognia/plugin-contract/types/connectors/adapter"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/index"
 import { createMutex, computeBackoffDelay } from "@cognia/primitives"
 import { isInQuietRange, msUntilQuietRangeEnd } from "@/lib/notifications/policy/quiet-hours"
 import { placeMessage } from "./message-placement"
@@ -107,9 +107,12 @@ import { trackInboxEvent } from "@/lib/telemetry/inbox-events"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
-import { parseConversationKey, buildConversationKey } from "@/types/connectors/event"
-import { isReauthCode } from "@/types/connectors/outbound"
-import type { MessageSegment } from "@/types/connectors/segment"
+import {
+  parseConversationKey,
+  buildConversationKey,
+} from "@cognia/plugin-contract/types/connectors/event"
+import { isReauthCode } from "@cognia/plugin-contract/types/connectors/outbound"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import {
   createCircuitBreaker,
   type CircuitBreaker,

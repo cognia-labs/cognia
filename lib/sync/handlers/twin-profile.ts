@@ -1,6 +1,6 @@
 import { getDb } from "@/lib/db/schema"
 import type { Transport } from "@/lib/tauri/transport-types"
-import type { TwinProfile } from "@/types/twin"
+import type { TwinProfile } from "@cognia/plugin-contract/types/twin/index"
 
 import type { SyncCursor, SyncOutcome } from "../types"
 import { runSyncHandler } from "./base"

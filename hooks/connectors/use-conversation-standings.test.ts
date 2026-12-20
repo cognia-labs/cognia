@@ -7,7 +7,7 @@ import { renderHook, waitFor } from "@testing-library/react"
 
 import { getDb } from "@/lib/db/schema"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
-import { defaultTriggerPolicyFor } from "@/types/connectors/policy"
+import { defaultTriggerPolicyFor } from "@cognia/plugin-contract/types/connectors/policy"
 
 import { conversationStanding, useConversationStandings } from "./use-conversation-standings"
 

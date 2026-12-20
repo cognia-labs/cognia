@@ -25,7 +25,11 @@ import {
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { getSettings, saveSettings } from "@/lib/db/settings"
-import { DEFAULT_CAPTURE_SETTINGS, type CaptureMode, type CaptureSettings } from "@/types/capture"
+import {
+  DEFAULT_CAPTURE_SETTINGS,
+  type CaptureMode,
+  type CaptureSettings,
+} from "@cognia/plugin-contract/types/capture/index"
 
 export function CaptureSettingsPanel() {
   const t = useTranslations("capture.settings")

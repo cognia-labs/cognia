@@ -47,7 +47,7 @@ import type {
   ExecutionRun,
   RunControlAction,
   SquadReviewDecision,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 
 /**
  * Everything a surface needs to explain what happened.

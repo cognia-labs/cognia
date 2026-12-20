@@ -8,7 +8,10 @@ import {
   type DiscoveredCodexAuth,
   type DiscoveredCodexTokens,
 } from "../core/transport"
-import type { CodexCredentialData, ProviderCredential } from "@/types/subscription"
+import type {
+  CodexCredentialData,
+  ProviderCredential,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export type { DiscoveredCodexAuth, DiscoveredCodexTokens }
 

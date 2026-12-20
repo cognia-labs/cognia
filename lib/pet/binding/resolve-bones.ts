@@ -3,7 +3,11 @@
 // fields (rarity, stars, shiny, stats) always come from the global bones so the
 // pet you "own" keeps its earned rarity even when wearing a persona's look.
 
-import type { PetBones, PetCharacterBinding, PetCosmeticOverride } from "@/types/pet"
+import type {
+  PetBones,
+  PetCharacterBinding,
+  PetCosmeticOverride,
+} from "@cognia/plugin-contract/types/pet/index"
 
 export function resolveEffectiveBones(
   globalBones: PetBones,

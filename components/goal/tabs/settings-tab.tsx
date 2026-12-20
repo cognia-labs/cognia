@@ -21,9 +21,9 @@ import {
   SettingsField,
   SettingsStack,
 } from "@/components/settings/common/settings-block"
-import type { Goal, GoalConfig } from "@/types/goal"
+import type { Goal, GoalConfig } from "@cognia/plugin-contract/types/goal"
 import { useGoalControls } from "@/hooks/goal/use-goal-controls"
-import { isTerminalGoalStatus } from "@/types/goal"
+import { isTerminalGoalStatus } from "@cognia/plugin-contract/types/goal"
 import { toast } from "sonner"
 
 interface Props {

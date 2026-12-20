@@ -51,7 +51,7 @@ cognia-next 内置十一个平台适配器：Telegram、Discord、Slack、Lark�
 
 ```ts
 // dist/index.ts (plugin main entry)
-import type { PlatformAdapter } from "@/types/connectors"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors"
 import type { PluginAdapterContext } from "@/lib/connectors/plugin-api/adapters-bridge"
 
 export function createMastodonAdapter(ctx: PluginAdapterContext): PlatformAdapter {
@@ -148,8 +148,8 @@ const token = await connectorsKeyringGet(adapterId, "accessToken")
 
 ## 参考
 
-- `types/plugin/plugin.ts` —— `PluginConnectorDef`、`PluginCapability`
+- `packages/plugin-contract/src/types/plugin/plugin.ts` —— `PluginConnectorDef`、`PluginCapability`
 - `lib/connectors/plugin-api/adapters-bridge.ts` —— `registerPluginAdapters`、`unregisterPluginAdapters`
-- `types/connectors/adapter.ts` —— `PlatformAdapter` 接口
+- `packages/plugin-contract/src/types/connectors/adapter.ts` —— `PlatformAdapter` 接口
 - `lib/connectors/bus.ts` —— `ConnectorBus`（单例）
 - ADR-0009（`docs/content/docs/adr/0009-platform-connectors.md`）—— 完整的架构决策

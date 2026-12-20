@@ -4,7 +4,7 @@
 
 import en from "@/i18n/messages/en/settings/connections.json"
 import zh from "@/i18n/messages/zh-CN/settings/connections.json"
-import { ALL_PLATFORM_KINDS } from "@/types/connectors/platform-kind"
+import { ALL_PLATFORM_KINDS } from "@cognia/plugin-contract/types/connectors/platform-kind"
 
 import {
   SINGLE_TRANSPORT_PLATFORMS,

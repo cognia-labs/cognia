@@ -29,7 +29,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import { getPlatformMeta } from "./platform-meta"
 
 export interface AddConnectorGridProps {

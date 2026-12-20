@@ -20,7 +20,11 @@ import {
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { ChevronUp, ChevronDown, ChevronsUpDown } from "lucide-react"
-import type { A2UIComponentProps, A2UITableComponent, A2UITableColumn } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UITableComponent,
+  A2UITableColumn,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { A2UIDataCtx } from "@/hooks/a2ui/use-a2ui-context"
 import {
   resolveArrayOrPath,

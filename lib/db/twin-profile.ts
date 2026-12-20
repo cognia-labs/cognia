@@ -14,7 +14,7 @@ import type {
   ProfileEntity,
   StyleSample,
   TwinProfile,
-} from "@/types/twin"
+} from "@cognia/plugin-contract/types/twin/index"
 import { getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
 import { recordTwinDecisionsGovernance } from "@/lib/governance/producers/twin"

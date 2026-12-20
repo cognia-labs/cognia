@@ -35,8 +35,8 @@ import {
   projectMiningMessageText,
 } from "@/lib/memory/write/project-transcript-text"
 import { withConsolidationTarget } from "@/lib/memory/write/guarded-consolidation-write"
-import { resolveMemoryConfig, type MemoryConfig } from "@/types/memory/memory"
-import type { MemoryEvidence, MemoryJob } from "@/types/memory/governance"
+import { resolveMemoryConfig, type MemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
+import type { MemoryEvidence, MemoryJob } from "@cognia/memory/types/governance"
 import { startMemoryJobHeartbeat } from "@/lib/memory/lifecycle/job-heartbeat"
 import { recordMemoryJobOutcome } from "@/lib/memory/lifecycle/record-memory-outcome"
 import { resolveJobTranscriptWindow } from "@/lib/memory/lifecycle/transcript-window"
@@ -1132,10 +1132,10 @@ async function processLifecycleSweep(
   const retentionParams = retentionParamsFor(config)
   const threshold = config.coldRetentionThreshold ?? 0.2
   const isStillColdSnapshot = (
-    live: import("@/types/memory/memory").Memory | undefined,
-    snapshot: import("@/types/memory/memory").Memory,
+    live: import("@cognia/plugin-contract/types/memory/memory").Memory | undefined,
+    snapshot: import("@cognia/plugin-contract/types/memory/memory").Memory,
     now: number
-  ): live is import("@/types/memory/memory").Memory =>
+  ): live is import("@cognia/plugin-contract/types/memory/memory").Memory =>
     Boolean(
       live &&
       live.status === "active" &&
@@ -1150,7 +1150,7 @@ async function processLifecycleSweep(
     )
 
   const syncRevisedVector = async (
-    memory: import("@/types/memory/memory").Memory,
+    memory: import("@cognia/plugin-contract/types/memory/memory").Memory,
     text: string
   ) => {
     if (!sink) return

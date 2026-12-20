@@ -12,8 +12,8 @@ import {
   ENVIRONMENT_SPEC_LIMITS,
   ISOLATION_TIERS,
   type SandboxLifecycleKind,
-} from "@/types/sandbox/environment-spec"
-import type { ProjectRuntimeSelection } from "@/types/project-environment"
+} from "@cognia/plugin-contract/types/sandbox/environment-spec"
+import type { ProjectRuntimeSelection } from "@cognia/plugin-contract/types/project-environment"
 
 import { isValidImageDigest } from "./image-reference"
 

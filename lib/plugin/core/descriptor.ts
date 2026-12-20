@@ -5,7 +5,7 @@ import type {
   PluginInstallRootKind,
   PluginManifest,
   PluginSource,
-} from "@/types/plugin"
+} from "@cognia/plugin-contract/types/plugin/index"
 
 export interface BuildExtensionDescriptorOptions {
   manifest: PluginManifest

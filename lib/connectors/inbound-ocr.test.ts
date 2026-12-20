@@ -21,8 +21,8 @@ import {
   runInboundOcr,
   type InboundOcrDeps,
 } from "./inbound-ocr"
-import type { MessageSegment } from "@/types/connectors/segment"
-import { DEFAULT_OCR_SETTINGS, type OcrResult } from "@/types/ocr"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import { DEFAULT_OCR_SETTINGS, type OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 
 function ocrResult(text: string): OcrResult {
   return {

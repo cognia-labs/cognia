@@ -11,9 +11,9 @@
  * since OneBot has no typing indicator API.
  */
 
-import type { OutboundRequest } from "@/types/connectors/outbound"
-import type { ForwardMessageInput } from "@/types/connectors/adapter"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
+import type { ForwardMessageInput } from "@cognia/plugin-contract/types/connectors/adapter"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import { toOneBotSegments } from "./segments"
 import { buildOneBotA2UISegments } from "./a2ui-mapper"
 import type { OneBotTransport } from "./transport"

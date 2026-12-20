@@ -153,8 +153,8 @@ import { UsageDisplayToggle } from "@/components/settings/subscription/usage-dis
 import { useUsageDisplayMode } from "@/hooks/usage/use-usage-display-mode"
 import { useCountUp } from "@/hooks/usage/use-count-up"
 import { MotionCollapse, MotionReveal, useFlowMotion } from "@/components/chat/motion/motion-reveal"
-import type { UsageDisplayMode } from "@/types/appearance"
-import type { LimitsMeter, ProviderId } from "@/types/subscription"
+import type { UsageDisplayMode } from "@cognia/plugin-contract/types/appearance/index"
+import type { LimitsMeter, ProviderId } from "@cognia/plugin-contract/types/subscription/index"
 import {
   buildUtilizationSeries,
   fallbackPercentWhole,
@@ -202,7 +202,7 @@ import {
   type UsageSpendTotals,
 } from "@/lib/usage/usage-report"
 import { USAGE_SURFACES, type SessionUsageRow, type UsageSurface } from "@/lib/db/session-usage"
-import type { SubscriptionUsageRow } from "@/types/subscription"
+import type { SubscriptionUsageRow } from "@cognia/plugin-contract/types/subscription/index"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { buildSessionHref } from "@/lib/chat/message-permalink"
 

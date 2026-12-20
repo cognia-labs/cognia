@@ -48,7 +48,7 @@ import {
   DEFAULT_PET_SETTINGS,
   type PetAssetDiagnostic,
   type PetSettings,
-} from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
 
 import { PetRenderer } from "../pet-renderer"
 import { resolveEffectiveSkinSelection } from "../skins/resolve-effective-skin"

@@ -4,7 +4,10 @@ import React, { memo } from "react"
 import { cn } from "@/lib/utils"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useLoadingI18n } from "@/hooks/ui/use-loading-i18n"
-import type { A2UIComponentProps, A2UIBaseComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIBaseComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 export interface A2UISkeletonComponent extends A2UIBaseComponent {
   component: "Skeleton"

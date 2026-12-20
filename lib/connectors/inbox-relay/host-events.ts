@@ -31,7 +31,7 @@
 import { isNotifiableInboundEvent } from "@/lib/connectors/inbound-notifiability"
 import { publishHostEvent } from "@/lib/companion/host-event-publisher"
 import { isViewingConversation } from "@/stores/inbox/active-conversation-store"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 export const CONNECTOR_MESSAGE_ADDED_TOPIC = "connector://message-added"
 

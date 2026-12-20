@@ -11,7 +11,7 @@ import { useTranslations } from "next-intl"
 
 import { Button } from "@/components/ui/button"
 import type { GlancePetCommand } from "@/lib/glance/requests"
-import type { GlanceModuleSize } from "@/types/glance/layout"
+import type { GlanceModuleSize } from "@cognia/plugin-contract/types/glance/layout"
 
 import { useGlance } from "../glance-context"
 import {

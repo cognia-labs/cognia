@@ -7,7 +7,7 @@
 
 import { usePetNow } from "@/hooks/pet/use-pet-now"
 import { focusUntilOf } from "@/lib/pet/focus/focus"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 
 export interface PetFocusState {
   focusing: boolean

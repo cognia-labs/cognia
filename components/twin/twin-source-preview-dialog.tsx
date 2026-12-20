@@ -16,7 +16,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { SourceContentPreview } from "./source-content-preview"
-import type { TwinSource } from "@/types/twin"
+import type { TwinSource } from "@cognia/plugin-contract/types/twin/index"
 
 export interface TwinSourcePreviewDialogProps {
   source: Pick<TwinSource, "title" | "source">

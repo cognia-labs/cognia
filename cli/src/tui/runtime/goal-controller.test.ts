@@ -11,7 +11,7 @@ import {
   goalStop,
 } from "./goal-controller"
 import { DEFAULT_RESOLVED_CONFIG } from "../../config/schema"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import type { TuiAction } from "../state/types"
 
 function recorder() {

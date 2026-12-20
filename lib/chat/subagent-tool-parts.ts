@@ -9,7 +9,7 @@
  */
 
 import type { ToolUIPart } from "ai"
-import type { SubAgentToolCall } from "@/types/agent/sub-agent"
+import type { SubAgentToolCall } from "@cognia/plugin-contract/types/agent/sub-agent"
 import type { ToolActivityGroupEntry } from "@/components/chat/message-parts/tool-activity-group"
 
 function stateFor(call: SubAgentToolCall): ToolUIPart["state"] {

@@ -13,7 +13,7 @@
  */
 
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { PromptSlotTargetSpec } from "@/types/eval/run-config"
+import type { PromptSlotTargetSpec } from "@cognia/eval-core/domain/run-config"
 import type { EvalTarget } from "@cognia/eval-core"
 import type { ProviderSettingsEntry, RichCustomProviderEntry } from "@/lib/ai/provider-consumption"
 import { renderPromptSlotCase } from "../prompt-slot-params"

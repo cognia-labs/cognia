@@ -8,7 +8,7 @@ import { createEditorStore, type EditorStore } from "@/lib/workflow/editor/store
 import { EditorStoreProvider } from "@/lib/workflow/editor/store-context"
 import { flagsForTier, resolveEffectiveTier } from "@/lib/workflow/editor/performance-tier"
 import type { EffectivePerfTier } from "@/hooks/workflow/use-effective-perf-tier"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { FlowCanvas } from "./flow-canvas"
 
 // Capture the props ReactFlow is handed so tests can drive its callbacks and

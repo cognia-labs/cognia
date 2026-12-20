@@ -48,14 +48,14 @@ import type {
   ExternalAgentImageContent,
   ExternalAgentImageWithheldReason,
   ExternalAgentTokenUsage,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type {
   ExternalAgentConfigRecord,
   ExternalAgentConfigStamp,
 } from "@/types/agent/external-agent-config-store"
 import type { ApprovalDecision } from "@cognia/agent-config-types"
 import type { ResourceChange } from "@/lib/task-workspace/types"
-import type { SessionWorkspaceBaseSpec } from "@/types/execution-context"
+import type { SessionWorkspaceBaseSpec } from "@cognia/plugin-contract/types/execution-context"
 import { externalAgentWorkspaceCaptureSupport } from "@/lib/task-workspace/capture-support"
 
 import { mountHostConfigAgent, resetHostConfigMountsForTests } from "../../config/host-config-mount"
@@ -2896,7 +2896,7 @@ export async function executeRemoteSessionOperation(
         const execution = call("executeSessionShell", action.command, {
           excludeFromContext: action.excludeFromContext,
           onPermissionRequest: (
-            permission: import("@/types/agent/external-agent").AcpPermissionRequest
+            permission: import("@cognia/plugin-contract/types/agent/external-agent").AcpPermissionRequest
           ) =>
             new Promise<AcpPermissionResponse>((resolve) => {
               const event: ExternalAgentEvent = {

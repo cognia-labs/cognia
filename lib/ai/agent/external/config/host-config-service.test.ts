@@ -41,7 +41,7 @@ import type { KeyringStore } from "@/lib/credentials/keyring-store"
 import { ExternalAgentConfigConflictError } from "@/lib/db/external-agent-configs"
 import { prepareExternalAgentLaunch } from "../lifecycle/launch-preparation"
 import { hostConfigLaunchConfig } from "./host-config-mount"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 
 function config(overrides: Partial<StoredExternalAgentConfig> = {}): StoredExternalAgentConfig {
   return {

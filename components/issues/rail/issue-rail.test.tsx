@@ -15,7 +15,7 @@ jest.mock("next/link", () => ({
 
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import { EMPTY_ISSUE_PROJECT_PROGRESS } from "@/lib/issues/project-progress"
-import type { IssueProject } from "@/types/issues"
+import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import type { LabelRow } from "@/types/labels"
 import { IssueRail } from "./issue-rail"
 

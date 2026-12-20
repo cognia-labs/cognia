@@ -1,4 +1,4 @@
-import type { ChildProcess, SpawnOptions } from "@/types/plugin"
+import type { ChildProcess, SpawnOptions } from "@cognia/plugin-contract/types/plugin/index"
 import {
   runPersonalEgressOperation,
   trackPersonalEgressProcess,

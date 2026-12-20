@@ -6,7 +6,7 @@
 
 import { runOrchestrator, SynthesizerError } from "./orchestrator"
 import type { LlmClient } from "./llm"
-import type { TwinChunk, TwinProfile } from "@/types/twin"
+import type { TwinChunk, TwinProfile } from "@cognia/plugin-contract/types/twin/index"
 
 function makeChunk(id: string, content = "lorem ipsum"): TwinChunk {
   return {

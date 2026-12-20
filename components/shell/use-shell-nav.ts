@@ -53,7 +53,10 @@ import {
   type SidebarCatalogItem,
 } from "@/lib/shell/sidebar-nav"
 import type { ResolvedOrderedCatalog } from "@/lib/shell/layout-partition"
-import { CANVAS_MODE_ID, type SidebarModesLayout } from "@/types/shell/sidebar"
+import {
+  CANVAS_MODE_ID,
+  type SidebarModesLayout,
+} from "@cognia/plugin-contract/types/shell/sidebar"
 import { useSidebarLayout, type UseSidebarLayout } from "./use-sidebar-layout"
 import type { SelectedGuild } from "@/stores/ui"
 

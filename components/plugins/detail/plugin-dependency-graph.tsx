@@ -31,8 +31,8 @@ import {
 } from "@/lib/plugin/package/dependency-resolver"
 import { cn } from "@/lib/utils"
 import { pluginServiceRegistry } from "@/lib/plugin/core/service-registry"
-import type { PluginManifest } from "@/types/plugin"
-import type { PluginLibraryContract } from "@/types/plugin/plugin-library"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
+import type { PluginLibraryContract } from "@cognia/plugin-contract/types/plugin/plugin-library"
 import {
   buildDependencyGraph,
   type DependencyGraphModel,

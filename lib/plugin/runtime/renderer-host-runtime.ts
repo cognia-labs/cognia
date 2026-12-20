@@ -30,11 +30,16 @@ import {
   type RagEmbeddingProvider,
 } from "@cognia/provider-embedding/embedding-catalog"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import type { AIChatChunk, AIChatMessage, AIChatOptions, AIEmbedOptions } from "@/types/plugin"
+import type {
+  AIChatChunk,
+  AIChatMessage,
+  AIChatOptions,
+  AIEmbedOptions,
+} from "@cognia/plugin-contract/types/plugin/index"
 import type {
   PluginAuthorCallableHostTool,
   PluginWebCloneEnvelope,
-} from "@/types/plugin/plugin-host-tools"
+} from "@cognia/plugin-contract/types/plugin/plugin-host-tools"
 import { isTauri } from "@/lib/platform/detect"
 
 import { getActiveWorkspaceRoot } from "@/lib/plugin/api/workspace-root"

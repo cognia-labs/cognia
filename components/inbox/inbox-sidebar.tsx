@@ -68,7 +68,7 @@ import {
   isInboxGrouping,
   type InboxGrouping,
 } from "@/lib/inbox/inbox-url-state"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import { PlatformBadge } from "./platform-badge"
 import { StateCard } from "./state/state-card"
 

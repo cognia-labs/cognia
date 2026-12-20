@@ -7,7 +7,7 @@
 // flips X for a left facing. XP accounting is unaffected — callers still send the
 // existing "petted" interaction; only the local flourish differs.
 
-import type { PetFacing, PetOneShot } from "@/types/pet"
+import type { PetFacing, PetOneShot } from "@cognia/plugin-contract/types/pet/index"
 
 export type PetHitZone = "head" | "body" | "belly" | "tail"
 

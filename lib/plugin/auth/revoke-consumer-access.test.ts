@@ -4,7 +4,10 @@ import { getDb } from "@/lib/db/schema"
 import { getConnectionBinding, putConnectionBinding } from "@/lib/db/connection-bindings"
 import { revokeConsumerAccess } from "./revoke-consumer-access"
 import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
-import type { ServiceConnection, CapabilityGrant } from "@/types/external-service"
+import type {
+  ServiceConnection,
+  CapabilityGrant,
+} from "@cognia/plugin-contract/types/external-service"
 
 const fixture = createDbTestFixture()
 beforeAll(fixture.initialize)

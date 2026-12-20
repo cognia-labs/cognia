@@ -1,4 +1,8 @@
-import type { PetCharacterBinding, PetSettings, PetSkinSelection } from "@/types/pet"
+import type {
+  PetCharacterBinding,
+  PetSettings,
+  PetSkinSelection,
+} from "@cognia/plugin-contract/types/pet/index"
 
 export function migrateLegacyPetBinding(
   binding: PetCharacterBinding,

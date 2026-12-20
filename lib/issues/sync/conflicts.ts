@@ -12,7 +12,12 @@
 
 import { getDb } from "@/lib/db/schema"
 import { appendIssueEvent } from "@/lib/db/issue-events"
-import type { Issue, IssueActor, IssueEvent, IssueSyncField } from "@/types/issues"
+import type {
+  Issue,
+  IssueActor,
+  IssueEvent,
+  IssueSyncField,
+} from "@cognia/plugin-contract/types/issues/index"
 import { applyRemoteField, type RemoteFieldRefusal, type RemoteFieldValue } from "./apply"
 
 export interface OpenSyncConflict {

@@ -2,12 +2,15 @@
 
 import { act, renderHook } from "@testing-library/react"
 
-import { DEFAULT_BACKGROUND_SETTINGS, type BackgroundSettings } from "@/types/appearance"
+import {
+  DEFAULT_BACKGROUND_SETTINGS,
+  type BackgroundSettings,
+} from "@cognia/plugin-contract/types/appearance/index"
 import {
   DEFAULT_DAILY_WALLPAPER,
   type DailyWallpaperSettings,
-} from "@/types/appearance/daily-wallpaper"
-import type { Wallpaper } from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/daily-wallpaper"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 
 const setBackground = jest.fn(async (_patch: Partial<BackgroundSettings>) => {})
 const addWallpaper = jest.fn(async () => {})

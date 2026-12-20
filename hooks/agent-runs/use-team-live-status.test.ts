@@ -5,8 +5,11 @@ import {
   runRecordStatusToTeamStatus,
   useTeamLiveStatus,
 } from "./use-team-live-status"
-import type { AgentTeam, TeamStatus } from "@/types/agent/agent-team"
-import type { AgentTeamRunRecord, AgentTeamRunStatus } from "@/types/agent/agent-team-runtime"
+import type { AgentTeam, TeamStatus } from "@cognia/plugin-contract/types/agent/agent-team"
+import type {
+  AgentTeamRunRecord,
+  AgentTeamRunStatus,
+} from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 
 // useTeamLiveStatus calls useLiveQuery once (the newest run record's status).
 let liveRunStatus: AgentTeamRunStatus | undefined

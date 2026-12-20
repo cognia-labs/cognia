@@ -1,4 +1,4 @@
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 import {
   extractInlineVoicePayload,

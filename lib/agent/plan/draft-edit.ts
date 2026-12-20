@@ -13,7 +13,12 @@
  * transcript's original wording.
  */
 
-import type { AgentPlan, CreatePlanStepInput, PlanEditPatch, PlanStep } from "@/types/agent/plan"
+import type {
+  AgentPlan,
+  CreatePlanStepInput,
+  PlanEditPatch,
+  PlanStep,
+} from "@cognia/plugin-contract/types/agent/plan"
 import { projectStepTitles, rebuildPlanText } from "./plan-doc"
 import { linearAgentTurnSteps, materializeSteps } from "./steps"
 import { validatePlanStepParams } from "./step-params"

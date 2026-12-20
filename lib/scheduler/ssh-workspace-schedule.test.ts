@@ -1,4 +1,4 @@
-import type { SessionExecutionContext } from "@/types/execution-context"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 
 const getSession = jest.fn()
 jest.mock("@/lib/db/sessions", () => ({

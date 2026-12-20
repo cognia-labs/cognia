@@ -1,6 +1,6 @@
 import * as personalSinkHost from "@/lib/execution/personal-sink"
-import type { ConversationReference } from "@/types/connectors/event"
-import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
+import type { ConversationReference } from "@cognia/plugin-contract/types/connectors/event"
+import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
 
 import {
   buildWorkflowHoldSummary,

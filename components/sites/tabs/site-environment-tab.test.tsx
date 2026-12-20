@@ -41,7 +41,7 @@ jest.mock("@/components/settings/mcp/kv-editor", () => ({
   ),
 }))
 
-import type { SiteEnvironmentRevisionRow } from "@/types/sites"
+import type { SiteEnvironmentRevisionRow } from "@cognia/plugin-contract/types/sites"
 import { SiteEnvironmentTab } from "./site-environment-tab"
 
 function revision(

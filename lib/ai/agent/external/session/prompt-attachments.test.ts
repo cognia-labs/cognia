@@ -1,4 +1,4 @@
-import type { ExternalAgentImageContent } from "@/types/agent/external-agent"
+import type { ExternalAgentImageContent } from "@cognia/plugin-contract/types/agent/external-agent"
 import { agentModelVision, decidePromptImages } from "./prompt-attachments"
 import type { ExternalAgentModelSurface } from "./session-models"
 

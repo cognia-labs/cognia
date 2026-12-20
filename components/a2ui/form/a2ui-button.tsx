@@ -10,7 +10,10 @@ import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { resolveIcon } from "@/lib/icons/resolve-icon"
 import { Loader2 } from "lucide-react"
-import type { A2UIComponentProps, A2UIButtonComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIButtonComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { useA2UIData } from "../a2ui-context"
 import { useConfirmDialog } from "@/components/shared/confirm-dialog"
 

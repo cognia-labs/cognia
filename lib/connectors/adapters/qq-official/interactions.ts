@@ -2,8 +2,8 @@
 import type {
   ConnectorCallbackDecision,
   ConnectorCallbackEvent,
-} from "@/types/connectors/interaction"
-import { buildConversationKey } from "@/types/connectors/event"
+} from "@cognia/plugin-contract/types/connectors/interaction"
+import { buildConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import { resolveCallbackBinding } from "../_shared/a2ui-mapper"
 import { getAdapterInstance } from "@/lib/db/adapter-instances"
 import { qqResourceUrl, type QQKeyboardReceipt } from "./a2ui-mapper"

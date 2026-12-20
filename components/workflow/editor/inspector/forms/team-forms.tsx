@@ -41,7 +41,7 @@ import {
   TwinPicker,
 } from "./shared/entity-picker"
 import { StructuredJsonField, parseJsonRows } from "./shared/structured-json-field"
-import { TEAM_EXECUTION_PATTERNS } from "@/types/agent/agent-team"
+import { TEAM_EXECUTION_PATTERNS } from "@cognia/plugin-contract/types/agent/agent-team"
 
 /** One row of `action.team.create`'s `members` array. */
 interface TeamMemberRow {

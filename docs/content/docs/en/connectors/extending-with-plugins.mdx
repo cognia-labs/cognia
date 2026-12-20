@@ -56,7 +56,7 @@ Email, KOOK, LINE, and Mattermost remain planned and are not available adapters.
 
 ```ts
 // dist/index.ts (plugin main entry)
-import type { PlatformAdapter } from "@/types/connectors"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors"
 import type { PluginAdapterContext } from "@/lib/connectors/plugin-api/adapters-bridge"
 
 export function createMastodonAdapter(ctx: PluginAdapterContext): PlatformAdapter {
@@ -158,8 +158,8 @@ convention.
 
 ## Reference
 
-- `types/plugin/plugin.ts` — `PluginConnectorDef`, `PluginCapability`
+- `packages/plugin-contract/src/types/plugin/plugin.ts` — `PluginConnectorDef`, `PluginCapability`
 - `lib/connectors/plugin-api/adapters-bridge.ts` — `registerPluginAdapters`, `unregisterPluginAdapters`
-- `types/connectors/adapter.ts` — `PlatformAdapter` interface
+- `packages/plugin-contract/src/types/connectors/adapter.ts` — `PlatformAdapter` interface
 - `lib/connectors/bus.ts` — `ConnectorBus` (singleton)
 - ADR-0009 (`docs/content/docs/adr/0009-platform-connectors.md`) — full architecture decision

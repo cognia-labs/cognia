@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import type { ExecutionRun } from "@/types/execution/run"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 import { getDb } from "@/lib/db/schema"
 import { getExecutionRun, listExecutionRunEvents } from "@/lib/db/execution-runs"
 import { startToolExecutionRun } from "./acting-authority"

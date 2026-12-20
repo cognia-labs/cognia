@@ -17,7 +17,7 @@
 
 import { useState, type FormEvent } from "react"
 import { useTranslations } from "next-intl"
-import type { LspServerConfig } from "@/types/lsp/config"
+import type { LspServerConfig } from "@cognia/plugin-contract/types/lsp/config"
 import {
   Dialog,
   DialogContent,

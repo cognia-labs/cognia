@@ -33,7 +33,7 @@ import {
   ExternalAgentLifecycleError,
   type ExternalAgentRuntimeCatalogEntry,
   type ExternalAgentRuntimeReceipt,
-} from "@/types/agent/external-agent-lifecycle"
+} from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 
 import { agentInvoke, supportsExternalAgents } from "../agent-transport"
 import type { RuntimeProbeObservation } from "../config/runtime-version"

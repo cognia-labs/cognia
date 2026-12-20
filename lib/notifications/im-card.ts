@@ -17,7 +17,7 @@
  * headless connector runtime where `next-intl` does not exist.
  */
 
-import type { A2UISegmentContent } from "@/types/connectors/segment"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
 import type { NotificationAction, NotificationRecord } from "@/types/notifications"
 
 /** What one notification button does. Persisted as the binding payload. */

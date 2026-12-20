@@ -13,7 +13,10 @@
 // credentials).
 
 import type { AgentExecutionPolicy } from "@cognia/agent-config-types/agent-execution"
-import type { TeammateConfig, TeammateExecutionBinding } from "@/types/agent/agent-team"
+import type {
+  TeammateConfig,
+  TeammateExecutionBinding,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 export type ExecutionBindingSource = "managed" | "member" | "run" | "team-default" | "app-default"
 

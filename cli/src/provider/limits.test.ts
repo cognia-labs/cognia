@@ -3,7 +3,7 @@
  */
 import { DEFAULT_BUILTIN_TOOLS } from "@cognia/agent-config-types"
 
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 import type { ResolvedConfig } from "../config/schema"
 import { formatMeterLine, metersForVerb, readProviderLimits } from "./limits"

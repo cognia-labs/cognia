@@ -1,7 +1,14 @@
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { AutoModeTab } from "./auto-mode-tab"
-import { DEFAULT_AUTOMODE, DEFAULT_BACKGROUND_SETTINGS } from "@/types/appearance"
-import type { AutoModeSettings, BackgroundSettings, Wallpaper } from "@/types/appearance"
+import {
+  DEFAULT_AUTOMODE,
+  DEFAULT_BACKGROUND_SETTINGS,
+} from "@cognia/plugin-contract/types/appearance/index"
+import type {
+  AutoModeSettings,
+  BackgroundSettings,
+  Wallpaper,
+} from "@cognia/plugin-contract/types/appearance/index"
 import {
   __INTERNALS__ as CACHE,
   analysisCacheKey,

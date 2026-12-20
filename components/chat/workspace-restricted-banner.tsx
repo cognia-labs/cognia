@@ -3,7 +3,7 @@
 import { useTranslations } from "next-intl"
 import { ShieldAlertIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import type { WorkspaceRoot } from "@/types/workspace"
+import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 
 interface Props {
   untrustedRoots: WorkspaceRoot[]

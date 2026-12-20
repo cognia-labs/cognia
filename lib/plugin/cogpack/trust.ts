@@ -14,7 +14,10 @@ import { trustPublisher } from "@/lib/db/trusted-publishers"
 import { readPolicy } from "@/lib/plugin/core/plugins-policy-storage"
 import { isPublisherKeyTrusted } from "@/lib/plugin/package/http-installer"
 import { publisherFingerprint } from "@/lib/templates/publisher-identity"
-import type { CogpackSignature, CogpackTrust } from "@/types/plugin/plugin-cogset"
+import type {
+  CogpackSignature,
+  CogpackTrust,
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 export type CogpackTrustRefusal = "signature-required" | "trusted-publishers-only"
 

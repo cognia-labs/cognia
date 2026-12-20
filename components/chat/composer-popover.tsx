@@ -155,7 +155,7 @@ import {
 
 import type { ComposerTrigger, MentionableWorkflowElement, TriggerKind } from "./composer-trigger"
 import type { OfferedChatTemplate } from "@/lib/chat/template/template"
-import type { EntitySelectionKind } from "@/types/artifact/artifact"
+import type { EntitySelectionKind } from "@cognia/plugin-contract/types/artifact/artifact"
 
 export type PopoverItem =
   | {

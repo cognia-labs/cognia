@@ -12,9 +12,9 @@
  *   - connector    → `getDb().connectorAudit` (AuditEntry)
  */
 
-import type { RunStatus } from "@/types/workflow/visual"
+import type { RunStatus } from "@cognia/plugin-contract/types/workflow/visual"
 import type { TaskExecutionDeliverySummary } from "@/types/scheduler"
-import type { TaskExecutionPhase } from "./execution-phases"
+import type { TaskExecutionPhase } from "@cognia/plugin-contract/types/scheduler/execution-phases"
 import type { ScheduledItemKind } from "./unified"
 
 /**

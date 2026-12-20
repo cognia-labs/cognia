@@ -49,7 +49,7 @@ import {
 } from "./discover-agents"
 import { withBuiltinAgents } from "./builtin-agents"
 import { loadAgentMode } from "../config/agent-mode"
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 import { buildCliSubagentToolManifest } from "./subagent-dispatch"
 import {
   DISPATCH_AGENT_TOOL_NAME,

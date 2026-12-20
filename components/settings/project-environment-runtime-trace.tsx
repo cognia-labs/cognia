@@ -25,7 +25,7 @@ import {
 import type { SandboxPlacementOutcome } from "@/lib/sandbox/environment-placement"
 import { cn } from "@/lib/utils"
 import type { EnvironmentCatalogView } from "@/types/sandbox/environment-catalog"
-import type { EnvironmentResolutionStep } from "@/types/sandbox/environment-spec"
+import type { EnvironmentResolutionStep } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 /** Step codes this build has a sentence for; anything else prints its code. */
 const STEP_CODES = new Set([

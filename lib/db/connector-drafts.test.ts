@@ -11,7 +11,7 @@ import {
 } from "./connector-drafts"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 const dbFixture = createDbTestFixture()
 

@@ -28,7 +28,10 @@ import {
   unregisterPluginConnectorKindsByPlugin,
 } from "@/lib/connectors/known-kinds"
 import { refreshAllPackWarnings } from "@/lib/plugin/registries/character-pack-registry"
-import type { PluginManifest, PluginConnectorDef } from "@/types/plugin/plugin"
+import type {
+  PluginManifest,
+  PluginConnectorDef,
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import type {
   A2UICapabilityMatrix,
   AdapterContext,
@@ -38,7 +41,7 @@ import type {
   OutboundRequest,
   OutboundResult,
   PlatformAdapter,
-} from "@/types/connectors"
+} from "@cognia/plugin-contract/types/connectors/index"
 import { getBus } from "@/lib/connectors/bus"
 import {
   createPythonBackedProxy,
@@ -46,7 +49,7 @@ import {
   subscribePythonContributionPush,
 } from "@/lib/plugin/bridge/_shared/python-backed-proxy"
 import { canRunPythonBackedContribution } from "@/lib/plugin/python/experimental-flag"
-import type { PluginAdapterFactory } from "@/types/connectors/plugin-adapter"
+import type { PluginAdapterFactory } from "@cognia/plugin-contract/types/connectors/plugin-adapter"
 import { unregisterRunningAdapter } from "@/lib/connectors/lifecycle"
 import { getConnectorRuntimeSupervisor } from "@/lib/connectors/runtime-supervisor"
 import {
@@ -57,8 +60,8 @@ import {
   type PluginConnectorRegistration,
   type PluginConnectorRejection,
 } from "@/lib/connectors/plugin-connector-registry"
-import { defaultPrivateChatPolicy } from "@/types/connectors/policy"
-import type { TransportMode, TriggerPolicy } from "@/types/connectors"
+import { defaultPrivateChatPolicy } from "@cognia/plugin-contract/types/connectors/policy"
+import type { TransportMode, TriggerPolicy } from "@cognia/plugin-contract/types/connectors/index"
 
 /** Outcome of wiring one plugin's connector contributions. */
 export interface PluginConnectorRegistrationReport {
@@ -78,7 +81,7 @@ export interface PluginConnectorRegistrationReport {
  * (the full type lives in types/connectors/adapter.ts; we use a structural
  * subset here so the bridge stays decoupled from internal adapter details).
  */
-export type { PluginAdapterContext } from "@/types/connectors/plugin-adapter"
+export type { PluginAdapterContext } from "@cognia/plugin-contract/types/connectors/plugin-adapter"
 
 /** A plugin's exported module — keys are function names. */
 export type PluginExports = Record<string, unknown>

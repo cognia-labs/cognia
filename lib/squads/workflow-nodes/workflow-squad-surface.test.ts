@@ -1,5 +1,8 @@
 /** @jest-environment node */
-import type { StepExecutionContext, WorkflowTriggerBinding } from "@/types/workflow/visual"
+import type {
+  StepExecutionContext,
+  WorkflowTriggerBinding,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { workflowSquadSurface } from "./workflow-squad-surface"
 
 function ctx(binding?: WorkflowTriggerBinding, payload: Record<string, unknown> = {}) {

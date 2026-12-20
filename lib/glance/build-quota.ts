@@ -19,7 +19,11 @@ import { redactText } from "@cognia/redact"
 
 import { truncateLine } from "@/lib/fleet/format"
 import { LIMITS_READING_STALE_MS } from "@/lib/subscription/limits/exhaustion"
-import type { LimitsMeter, LimitsMeterStatus, ProviderLimits } from "@/types/subscription"
+import type {
+  LimitsMeter,
+  LimitsMeterStatus,
+  ProviderLimits,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 import type {
   GlanceQuotaSlice,

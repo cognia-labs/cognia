@@ -4,7 +4,7 @@ import { fn } from "storybook/test"
 import { A2UILink } from "./a2ui-link"
 import { A2UIProvider } from "@/components/a2ui/a2ui-context"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
-import type { A2UILinkComponent } from "@/types/a2ui/schema"
+import type { A2UILinkComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 
 const link = (over: Partial<A2UILinkComponent> = {}): A2UILinkComponent => ({
   id: "link",

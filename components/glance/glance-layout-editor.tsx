@@ -59,7 +59,7 @@ import {
   type GlanceModuleId,
   type GlanceModuleSize,
   type GlancePluginEntryId,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 
 export interface GlanceLayoutEditorProps<E extends GlanceLayoutEntry = GlanceLayoutEntry> {
   entries: readonly E[]

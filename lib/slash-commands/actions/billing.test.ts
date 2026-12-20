@@ -1,5 +1,8 @@
 import type { SlashContext } from "../builtin"
-import type { ProviderLimitsRow, SubscriptionUsageRow } from "@/types/subscription"
+import type {
+  ProviderLimitsRow,
+  SubscriptionUsageRow,
+} from "@cognia/plugin-contract/types/subscription/index"
 import type { SessionUsageRow } from "@/lib/db/session-usage"
 import { useSettingsStore } from "@/stores/settings"
 import { isTauri } from "@/lib/tauri"

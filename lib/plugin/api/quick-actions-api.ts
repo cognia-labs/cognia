@@ -20,7 +20,7 @@ import type {
   PluginCapability,
   PluginQuickActionInput,
   PluginQuickActionsAPI,
-} from "@/types/plugin"
+} from "@cognia/plugin-contract/types/plugin/index"
 import { registerQuickAction } from "@/lib/plugin/registries/quick-action-registry"
 
 interface CreateQuickActionsAPIArgs {

@@ -40,7 +40,7 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { getDb } from "@/lib/db/schema"
 import { getBus } from "@/lib/connectors/bus"
 import { cn } from "@/lib/utils"
-import type { ConnectorCallbackBindingRow } from "@/types/connectors/interaction"
+import type { ConnectorCallbackBindingRow } from "@cognia/plugin-contract/types/connectors/interaction"
 import type { ConnectorAuditRow } from "@/lib/db/connector-types"
 
 const MAX_ROWS = 50

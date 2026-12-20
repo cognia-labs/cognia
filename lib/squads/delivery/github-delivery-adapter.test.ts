@@ -1,6 +1,6 @@
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-import type { AgentTeamDeliveryNode } from "@/types/agent/agent-team-runtime"
-import type { GitStackLayerState } from "@/types/git"
+import type { AgentTeamDeliveryNode } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
+import type { GitStackLayerState } from "@cognia/plugin-contract/types/git/index"
 import type { Stack } from "@/lib/stack/model"
 import { repositoryTarget } from "@/lib/policy/action-review/outbound-targets"
 import {
@@ -367,7 +367,7 @@ import "fake-indexeddb/auto"
 import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { createDeliveryGraphService } from "./delivery-graph"
 import { STACKED_DELIVERY_DEFAULTS } from "@/lib/stack/team-policy"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 describe("outbound authorization of the stack publish (ADR-0239 phase 2)", () => {
   const enforce = {

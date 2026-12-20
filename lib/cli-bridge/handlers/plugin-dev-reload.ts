@@ -3,7 +3,7 @@ import { getPluginManager } from "@/lib/plugin/core/manager"
 import type { PluginLifecycleCoordinatorSnapshot } from "@/lib/plugin/core/lifecycle-coordinator"
 import { isDeveloperModeEnabled } from "@/lib/plugin/devtools/developer-mode"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
-import type { PluginStatus, PluginType } from "@/types/plugin"
+import type { PluginStatus, PluginType } from "@cognia/plugin-contract/types/plugin/index"
 
 const SUPPORTED_PLUGIN_TYPES = new Set<PluginType>([
   "frontend",

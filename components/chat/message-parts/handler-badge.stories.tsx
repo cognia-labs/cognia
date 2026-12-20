@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { HandlerBadge } from "./handler-badge"
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
-import type { SubAgent } from "@/types/agent/sub-agent"
+import type { SubAgent } from "@cognia/plugin-contract/types/agent/sub-agent"
 
 // HandlerBadge reads only `name` + `lastActivityAt` off each runtime SubAgent.
 // Seed a minimal record (cast to SubAgent) so the badge picks the tracked one.

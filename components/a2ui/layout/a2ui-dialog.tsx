@@ -16,7 +16,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import type { A2UIComponentProps, A2UIDialogComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIDialogComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { useA2UIData, useA2UIActions } from "../a2ui-context"
 import { A2UIChildRenderer } from "../a2ui-child-renderer"
 import { useA2UIFocusTrap } from "@/hooks/a2ui/use-a2ui-keyboard"

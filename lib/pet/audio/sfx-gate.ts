@@ -3,7 +3,7 @@
 // thin WebAudio edge in `sfx.ts` stays trivial. Default OFF — `shouldPlaySfx`
 // returns false unless the user explicitly enabled sound.
 
-import type { PetSoundSettings } from "@/types/pet"
+import type { PetSoundSettings } from "@cognia/plugin-contract/types/pet/index"
 
 export type PetSfxEvent = "touch" | "reaction" | "levelUp"
 

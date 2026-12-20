@@ -66,7 +66,7 @@ jest.mock("./project-secrets", () => ({
 import { executeProjectEnvironment, resolveEnvironmentScript } from "./executor"
 import { createHash } from "node:crypto"
 import { MISE_STEP_FALLBACK, miseStepId, readMiseFiles } from "@/lib/workspace/mise-step"
-import type { ProjectEnvironment } from "@/types/project-environment"
+import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
 import {
   __setPromptOverrideSnapshotForTests,
   buildPromptOverrideSnapshot,

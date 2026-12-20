@@ -1,5 +1,5 @@
 import { convert, listCandidates } from "./index"
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 
 const MCP_CONFIG = JSON.stringify({
   mcpServers: {

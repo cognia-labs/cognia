@@ -24,7 +24,7 @@ jest.mock("@/lib/issues/service", () => ({
 }))
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import type { IssueRun, IssueRunArtifact } from "@/types/issues"
+import type { IssueRun, IssueRunArtifact } from "@cognia/plugin-contract/types/issues/index"
 import { IssueDeliverablesSection } from "./issue-deliverables-section"
 import { createDeliveryReceipt } from "@/lib/issues/deliverables"
 

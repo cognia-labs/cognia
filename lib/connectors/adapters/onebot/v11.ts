@@ -7,9 +7,12 @@
  * audit-only system events; heartbeats and unknown notices return null.
  */
 
-import type { NormalizedInboundEvent, PlatformIdentity } from "@/types/connectors/event"
-import { buildConversationKey } from "@/types/connectors/event"
-import { segmentsToPlainText } from "@/types/connectors/segment"
+import type {
+  NormalizedInboundEvent,
+  PlatformIdentity,
+} from "@cognia/plugin-contract/types/connectors/event"
+import { buildConversationKey } from "@cognia/plugin-contract/types/connectors/event"
+import { segmentsToPlainText } from "@cognia/plugin-contract/types/connectors/segment"
 import { fromOneBotSegments, parseCqCodeString, type OneBotSegment } from "./segments"
 
 // ---------------------------------------------------------------------------

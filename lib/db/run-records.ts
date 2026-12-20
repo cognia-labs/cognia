@@ -9,7 +9,7 @@
  */
 import type { TodoEntry } from "@/lib/chat/todos"
 import type { RunRecordStatus, RunRecordView } from "@/lib/chat/run-record"
-import type { SubAgentStatus } from "@/types/agent/sub-agent"
+import type { SubAgentStatus } from "@cognia/plugin-contract/types/agent/sub-agent"
 import { getDb } from "./schema"
 
 /** Serializable per-tool snapshot (the live `ToolUIPart` is never persisted). */

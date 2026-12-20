@@ -1,4 +1,4 @@
-import type { ItemOwner } from "@/types/placement/item-owner"
+import type { ItemOwner } from "@cognia/plugin-contract/types/placement/item-owner"
 
 import type { AuthorityDecision } from "./authority"
 import {

@@ -6,7 +6,7 @@ import { render, screen } from "@testing-library/react"
 
 import { TwinProfileCard } from "./twin-profile-card"
 import { useLiveQuery } from "dexie-react-hooks"
-import type { TwinProfile } from "@/types/twin"
+import type { TwinProfile } from "@cognia/plugin-contract/types/twin/index"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, params?: Record<string, unknown>) =>

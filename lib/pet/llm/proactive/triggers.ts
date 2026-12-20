@@ -5,7 +5,7 @@
 // Topic seeds are English instructions for the utility LLM; the persona layer
 // (lib/pet/llm/persona.ts) tells the model to answer in the user's language.
 
-import type { PetEvent, PetEventKind, PetNeeds } from "@/types/pet"
+import type { PetEvent, PetEventKind, PetNeeds } from "@cognia/plugin-contract/types/pet/index"
 
 export type ProactiveTrigger = "event" | "idle" | "greeting"
 

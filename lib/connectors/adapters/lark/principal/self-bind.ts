@@ -37,7 +37,7 @@
 
 import type { FeishuPrincipalRow } from "@/lib/db/connector-types"
 import type { UserBindingRow } from "@/lib/accounts/account-db"
-import type { TransportMode } from "@/types/connectors/adapter"
+import type { TransportMode } from "@cognia/plugin-contract/types/connectors/adapter"
 import { appendAudit } from "@/lib/connectors/audit"
 import { connectorsKeyringGet } from "@/lib/connectors/tauri/commands"
 import {

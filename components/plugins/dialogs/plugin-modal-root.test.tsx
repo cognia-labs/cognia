@@ -9,7 +9,7 @@ import { NextIntlClientProvider } from "next-intl"
 import enMessages from "@/i18n/messages/en.json"
 import { PluginModalRoot } from "./plugin-modal-root"
 import { usePluginModalStore } from "@/stores/plugin-runtime/plugin-modal-store"
-import type { PluginModalComponent, PluginModalOptions } from "@/types/plugin/plugin-modal"
+import type { PluginModalComponent, PluginModalOptions } from "@cognia/plugin-contract/types/plugin/plugin-modal"
 
 function renderRoot() {
   return render(

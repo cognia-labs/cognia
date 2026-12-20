@@ -13,7 +13,7 @@
  * Gated by `agent:control`, like `ctx.executionRoots`.
  */
 
-import type { ExecutionRunInterrupt } from "@/types/execution/run"
+import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 import type {
   PluginDeliveryDecision,
   PluginDeliveryDecisionNotify,

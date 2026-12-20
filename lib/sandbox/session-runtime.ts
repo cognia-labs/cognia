@@ -18,7 +18,10 @@ import { localTransport } from "@/lib/tauri/transport-instance"
 import { decodeBase64, encodeBase64 } from "@/lib/share/encoding"
 import type { SandboxFileDownload, SandboxFileInfo } from "@/lib/automation/sandbox-client"
 import { getOsSandboxExec, prewarmOsSandbox, releaseOsSandbox } from "@/lib/sandbox/os-exec-bridge"
-import type { SandboxConnectionRow, SandboxSessionBinding } from "@/types/sandbox"
+import type {
+  SandboxConnectionRow,
+  SandboxSessionBinding,
+} from "@cognia/plugin-contract/types/sandbox/index"
 
 import { validateSandboxSessionBinding } from "./binding"
 import { runSandboxConnectionOperation } from "./connection-lifecycle"

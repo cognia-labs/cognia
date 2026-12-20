@@ -9,7 +9,7 @@ import {
   getCompletions,
   listProviders,
 } from "@/lib/terminal/completion/registry"
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import type { TerminalCompletionContext } from "@/lib/terminal/completion/types"
 import {
   __resetExperimentalPythonFlagForTesting,

@@ -14,9 +14,9 @@
  * board, and the card deep-links there.
  */
 
-import type { AgentTeam, AgentTeamTask } from "@/types/agent/agent-team"
-import type { IssueRun } from "@/types/issues"
-import { statusCategoryOf } from "@/types/issues"
+import type { AgentTeam, AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { IssueRun } from "@cognia/plugin-contract/types/issues/index"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueSourceAdapter, IssueSourceQuery, UnifiedIssueItem } from "@/types/issues/unified"
 import { makeUnifiedIssueId, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 import { mapIssueRunsByTarget } from "@/lib/db/issue-runs"

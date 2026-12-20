@@ -11,11 +11,15 @@ import type {
   AdapterHealthState,
   ReactionRef,
   TransportMode,
-} from "@/types/connectors/adapter"
-import type { OutboundError, OutboundRequest, OutboundResult } from "@/types/connectors/outbound"
-import { builtInConnectorRuntimeCapabilities } from "@/types/connectors/runtime-capability"
+} from "@cognia/plugin-contract/types/connectors/adapter"
+import type {
+  OutboundError,
+  OutboundRequest,
+  OutboundResult,
+} from "@cognia/plugin-contract/types/connectors/outbound"
+import { builtInConnectorRuntimeCapabilities } from "@cognia/plugin-contract/types/connectors/runtime-capability"
 import { compositeEditRoute } from "@/lib/connectors/adapters/_shared/message-route"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import { connectorsHttpRequest, connectorsDiscordUpload } from "@/lib/connectors/tauri/commands"
 import { DISCORD_A2UI_CAPABILITY, DISCORD_CAPS } from "./capability"
 import { readDiscordRoomMembers } from "./room-members"
@@ -31,7 +35,7 @@ import {
   type DiscordInteraction,
   type DiscordMessage,
 } from "./parse"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import {
   discordNonce,
   serializeOutboundAsync,

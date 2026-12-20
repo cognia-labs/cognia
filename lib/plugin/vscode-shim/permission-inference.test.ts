@@ -6,7 +6,7 @@
 import { UNAVAILABLE_VSCODE_MEMBERS } from "./engine-compat"
 import { inferPermissions } from "./permission-inference"
 import type { VsixInstallResult } from "./vsix-installer"
-import type { VsCodeManifest } from "@/types/plugin/plugin-vscode"
+import type { VsCodeManifest } from "@cognia/plugin-contract/types/plugin/plugin-vscode"
 
 function makeVsix(
   pkgJson: VsCodeManifest,

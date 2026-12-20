@@ -14,7 +14,7 @@ import { RECENTLY_ACTIVE_WINDOW_MS } from "@/lib/companion/device-presence-regis
 import { DEFAULT_LIVENESS_TTL_MS } from "@/lib/placement/liveness"
 import type { HostFeatureManifest } from "@/lib/platform/host-feature-manifest"
 import { selectSignalingDevices } from "@/lib/signaling/desktop-controller"
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 import type {
   BuildDeviceRowsInput,
   DeviceRow,

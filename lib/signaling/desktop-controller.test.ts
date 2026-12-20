@@ -22,7 +22,7 @@ import {
   notifyProvisionedTurnRenewed,
   selectSignalingDevices,
 } from "./desktop-controller"
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 import { localTransport } from "@/lib/tauri/transport-instance"
 import { __resetRoutingForTests, setActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import {

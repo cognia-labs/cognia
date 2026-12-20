@@ -1,5 +1,5 @@
-import type { ExternalCapability } from "@/types/external-service"
-import type { PluginServiceDef } from "@/types/plugin/plugin-service"
+import type { ExternalCapability } from "@cognia/plugin-contract/types/external-service"
+import type { PluginServiceDef } from "@cognia/plugin-contract/types/plugin/plugin-service"
 
 import {
   __resetExternalServiceCatalogForTesting,

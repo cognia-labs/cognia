@@ -15,8 +15,11 @@
 
 import { nanoid } from "nanoid"
 import { getDb } from "./schema"
-import { scopeKeyOf } from "@/types/notifications/scope"
-import type { NotificationTarget, NotificationTargetAddress } from "@/types/notifications/target"
+import { scopeKeyOf } from "@cognia/plugin-contract/types/notifications/scope"
+import type {
+  NotificationTarget,
+  NotificationTargetAddress,
+} from "@cognia/plugin-contract/types/notifications/target"
 import { cancelTimersFor } from "./notification-timers"
 import { deleteOutboundJob } from "./outbound-jobs"
 

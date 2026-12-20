@@ -4,7 +4,7 @@ import { fn } from "storybook/test"
 import { A2UITextArea } from "./a2ui-textarea"
 import { A2UIProvider } from "@/components/a2ui/a2ui-context"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
-import type { A2UITextAreaComponent } from "@/types/a2ui/schema"
+import type { A2UITextAreaComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 
 const textarea = (over: Partial<A2UITextAreaComponent> = {}): A2UITextAreaComponent => ({
   id: "textarea",

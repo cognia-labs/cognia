@@ -15,7 +15,10 @@
  * palette invocation.
  */
 
-import { parsePluginEntryId, type GlancePluginEntryId } from "@/types/glance/layout"
+import {
+  parsePluginEntryId,
+  type GlancePluginEntryId,
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import { glancePluginCommandId } from "./plugin-data"
 import { glancePluginModules, type GlancePluginModuleRegistry } from "./plugin-registry"

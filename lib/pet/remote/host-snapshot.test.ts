@@ -4,7 +4,11 @@ jest.mock("@/stores/settings", () => ({
 jest.mock("@/lib/db/pet", () => ({ getPetProfile: jest.fn(async () => undefined) }))
 
 import { createDefaultProfile } from "@/lib/pet/defaults"
-import { DEFAULT_PET_SETTINGS, type PetProfile, type PetSettings } from "@/types/pet"
+import {
+  DEFAULT_PET_SETTINGS,
+  type PetProfile,
+  type PetSettings,
+} from "@cognia/plugin-contract/types/pet/index"
 import {
   buildPetRemoteSnapshot,
   projectPetPresentation,

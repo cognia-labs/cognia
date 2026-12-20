@@ -31,7 +31,8 @@ export const slackContribution: ConnectorVendorContribution = {
       if (!adapter.personalDirectConversation) return undefined
       const target = await adapter.personalDirectConversation(person.remoteUserId)
       if (!target) return undefined
-      const { parseConversationKey } = await import("@/types/connectors/event")
+      const { parseConversationKey } =
+        await import("@cognia/plugin-contract/types/connectors/event")
       const chat = parseConversationKey(target)
       if (chat.platform !== "slack" || chat.adapterId !== adapter.id) return undefined
       return {

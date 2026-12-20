@@ -13,7 +13,7 @@
  * cannot half-remember it.
  */
 
-import type { EntitySelectionKind } from "@/types/artifact/artifact"
+import type { EntitySelectionKind } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { ContextRefKind } from "./types"
 
 export interface BacklinkTarget {

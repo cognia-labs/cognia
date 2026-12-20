@@ -19,15 +19,18 @@
 
 import { namespacedCallbackAction } from "@/lib/ai/agent/execution/hitl/callback-prefixes"
 import { discordAvatarUrl } from "./avatar"
-import type { NormalizedInboundEvent, PlatformIdentity } from "@/types/connectors/event"
-import { buildConversationKey } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
-import { segmentsToPlainText } from "@/types/connectors/segment"
+import type {
+  NormalizedInboundEvent,
+  PlatformIdentity,
+} from "@cognia/plugin-contract/types/connectors/event"
+import { buildConversationKey } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import { segmentsToPlainText } from "@cognia/plugin-contract/types/connectors/segment"
 import { MentionAccumulator } from "@/lib/connectors/adapters/_shared/mention-extractor"
 import type {
   ConnectorCallbackActionType,
   ConnectorCallbackEvent,
-} from "@/types/connectors/interaction"
+} from "@cognia/plugin-contract/types/connectors/interaction"
 
 // ---------------------------------------------------------------------------
 // Minimal Discord Gateway types (only the fields we consume)

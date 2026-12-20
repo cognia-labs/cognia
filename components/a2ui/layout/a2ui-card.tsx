@@ -15,7 +15,10 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
-import type { A2UIComponentProps, A2UICardComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UICardComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { safeA2UIMediaSrc } from "@/lib/a2ui/url-policy"
 import { useA2UIData } from "../a2ui-context"
 import { A2UIChildRenderer } from "../a2ui-child-renderer"

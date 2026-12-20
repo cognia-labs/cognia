@@ -15,7 +15,10 @@ import type { SessionUsageRow } from "@/lib/db/session-usage"
 import { getDb } from "@/lib/db/schema"
 import { activityRangeStart, buildActivitySlice } from "@/lib/glance/build-activity"
 import type { GlanceActivitySlice } from "@/lib/glance/snapshot"
-import type { GlanceActivityRange, GlanceUsageScope } from "@/types/glance/layout"
+import type {
+  GlanceActivityRange,
+  GlanceUsageScope,
+} from "@cognia/plugin-contract/types/glance/layout"
 
 const EMPTY: SessionUsageRow[] = []
 

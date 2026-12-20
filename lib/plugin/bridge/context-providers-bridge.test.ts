@@ -7,7 +7,7 @@ import {
   listContextProviderEntries,
   __resetContextProvidersForTesting,
 } from "@/lib/plugin/registries/context-provider-registry"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import {
   bindPythonRuntimeGeneration,
   __resetPythonRuntimeGenerationsForTesting,

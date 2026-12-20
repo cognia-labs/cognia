@@ -4,7 +4,7 @@ import {
   type ContentSource,
 } from "@cognia/content-safety"
 import { getAdapterInstance } from "@/lib/db/adapter-instances"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 /** Read the actual execution host's row; old/missing rows keep the safe default. */
 export async function connectorInjectionProtection(adapterId: string): Promise<boolean> {

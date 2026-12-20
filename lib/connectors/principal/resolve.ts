@@ -15,7 +15,7 @@
 
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import type { FeishuPrincipalRow, FeishuTenantRow } from "@/lib/db/connector-types"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { connectorVendor } from "../vendor-contribution"
 

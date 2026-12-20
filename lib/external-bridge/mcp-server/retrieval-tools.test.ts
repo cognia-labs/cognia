@@ -1,6 +1,6 @@
 import { z } from "zod"
 
-import type { BridgeScope } from "@/types/external-bridge"
+import type { BridgeScope } from "@cognia/plugin-contract/types/external-bridge/index"
 import { RETRIEVAL_TOOL_NAMES } from "@/lib/retrieval/agent-tools"
 import {
   BRIDGE_RETRIEVAL_TOOL_NAMES,

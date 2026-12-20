@@ -20,7 +20,7 @@ import type {
   ActiveSnapshot,
   ProviderId,
   ProviderLimits,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 
 function summary(id: string, provider: ProviderId): AccountSummary {
   return {

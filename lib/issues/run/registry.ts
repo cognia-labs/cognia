@@ -31,8 +31,8 @@ import type {
   IssueRunKind,
   IssueRunWakeup,
   IssueStatus,
-} from "@/types/issues"
-import { isActiveIssueRunStatus } from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
+import { isActiveIssueRunStatus } from "@cognia/plugin-contract/types/issues/index"
 import {
   applyRuntimeIssueStatus,
   getIssue,
@@ -328,7 +328,7 @@ async function runTreeVerdict(
   if (parentRunId) {
     const [{ getExecutionRun }, { isTerminalRunStatus }] = await Promise.all([
       import("@/lib/db/execution-runs"),
-      import("@/types/execution/run"),
+      import("@cognia/plugin-contract/types/execution/run"),
     ])
     const parent = await getExecutionRun(parentRunId)
     if (!parent || isTerminalRunStatus(parent.status)) {

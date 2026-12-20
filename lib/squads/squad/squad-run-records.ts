@@ -30,12 +30,15 @@ import { appendRunEventInsideTransaction, appendRunObservation } from "@/lib/db/
 import { getDb } from "@/lib/db/schema"
 import { dexieTeamRunStore } from "@/lib/db/agent-team-runtime"
 import { agentTeamExecutionRunId, teamIdForExecutionRun } from "@/lib/execution/agent-team-bridge"
-import type { AgentTeamRunRecord, AgentTeamRunStatus } from "@/types/agent/agent-team-runtime"
+import type {
+  AgentTeamRunRecord,
+  AgentTeamRunStatus,
+} from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import {
   isTerminalRunStatus,
   type ExecutionRun,
   type ExecutionRunInitiator,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 
 export interface SquadRunSeed {
   localAuthorization?: LocalPersonRun

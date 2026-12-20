@@ -16,7 +16,7 @@
  */
 
 import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 
 export interface InboxComposerActionsHostProps {
   conversationKey: string

@@ -2,7 +2,11 @@ import { act, render, screen } from "@testing-library/react"
 import { DEFAULT_BUILTIN_TOOLS } from "@cognia/agent-config-types"
 import { CursorEffectLayer, resolveEffectColor } from "./cursor-effect-layer"
 import { useSettingsStore } from "@/stores/settings"
-import { DEFAULT_CURSOR, type CursorEffectKind, type CursorSettings } from "@/types/appearance"
+import {
+  DEFAULT_CURSOR,
+  type CursorEffectKind,
+  type CursorSettings,
+} from "@cognia/plugin-contract/types/appearance/index"
 
 jest.mock("@/lib/appearance/cursor/use-cursor-accent", () => ({
   useCursorAccentColor: jest.fn(() => "#7c3aed"),

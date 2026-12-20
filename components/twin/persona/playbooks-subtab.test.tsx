@@ -39,7 +39,7 @@ jest.mock("@/components/ui/dialog", () => ({
 
 import { PlaybooksSubtab } from "./playbooks-subtab"
 import { appendPlaybooks, getTwinProfile } from "@/lib/db/twin-profile"
-import type { Playbook } from "@/types/twin"
+import type { Playbook } from "@cognia/plugin-contract/types/twin/index"
 
 const TWIN_ID = "twin_pb"
 

@@ -21,7 +21,7 @@ import { compileCloudflareAccessPolicy } from "@/lib/sites/cloudflare/access-pol
 import { CloudflareSitesService } from "@/lib/sites/cloudflare/service"
 import { materializeSiteArtifact } from "@/lib/sites/artifact-package"
 import { ensureWranglerApproved, type WranglerDetection } from "@/lib/sites/wrangler-detect"
-import type { SiteDeploymentRow, SiteVersionRow } from "@/types/sites"
+import type { SiteDeploymentRow, SiteVersionRow } from "@cognia/plugin-contract/types/sites"
 
 export interface PublishSiteVersionInput {
   signal?: AbortSignal

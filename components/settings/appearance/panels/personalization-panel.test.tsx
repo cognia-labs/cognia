@@ -3,7 +3,7 @@
 import { render, screen } from "@testing-library/react"
 
 import { PersonalizationPanel } from "./personalization-panel"
-import { DEFAULT_LOCK_SCREEN } from "@/types/appearance/lock-screen"
+import { DEFAULT_LOCK_SCREEN } from "@cognia/plugin-contract/types/appearance/lock-screen"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,

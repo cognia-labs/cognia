@@ -44,7 +44,10 @@ import {
   sessionWorkbenchScopeKey,
 } from "@/lib/artifacts/session-workbench-scope-key"
 import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
-import type { ContextPanelMode, ContextResource } from "@/types/context-workbench"
+import type {
+  ContextPanelMode,
+  ContextResource,
+} from "@cognia/plugin-contract/types/context-workbench"
 import { useContextWorkbenchInstanceId } from "@/hooks/context-workbench/use-context-workbench-instance-id"
 import { resolveContextCapabilities } from "@/lib/context-workbench/capabilities"
 import { useContextCommentBadge } from "@/hooks/context-workbench/use-context-comment-badge"

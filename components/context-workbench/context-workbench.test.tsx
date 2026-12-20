@@ -10,12 +10,15 @@ import { join } from "node:path"
 import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { Activity, useEffect, useState } from "react"
 import { NextIntlClientProvider } from "next-intl"
-import type { ContextPanelDefinition, ContextResource } from "@/types/context-workbench"
+import type {
+  ContextPanelDefinition,
+  ContextResource,
+} from "@cognia/plugin-contract/types/context-workbench"
 import type {
   ContextPanelUnavailability,
   HostContextPanelDefinition,
 } from "@/lib/context-workbench/panel-availability"
-import { CONTEXT_WORKBENCH_DRAWER_DEFAULT_SNAP } from "@/types/context-workbench"
+import { CONTEXT_WORKBENCH_DRAWER_DEFAULT_SNAP } from "@cognia/plugin-contract/types/context-workbench"
 import { RadarIcon } from "lucide-react"
 import { contextPanelRegistry } from "@/lib/context-workbench/panel-registry"
 import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"

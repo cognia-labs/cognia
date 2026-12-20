@@ -27,7 +27,7 @@ import {
   MAX_CARE_PAUSE_MS,
 } from "@/lib/pet/care/pause"
 import { pausePetCare, resumePetCare, type CarePauseResult } from "@/lib/pet/care/set-care-pause"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 
 const DAY_MS = 86_400_000
 

@@ -43,7 +43,7 @@
  * before runtime environments existed.
  */
 
-import type { SandboxPlacement } from "@/types/sandbox/environment-spec"
+import type { SandboxPlacement } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 import type { ExecutionOrigin } from "@/types/execution/origin"
 
 /**

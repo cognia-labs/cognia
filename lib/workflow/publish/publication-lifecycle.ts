@@ -25,7 +25,10 @@ import {
   createWorkflowVersion,
   workflowDeploymentId,
 } from "@/lib/workflow/versioning/version-snapshot"
-import type { VisualWorkflow, WorkflowInterface } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowInterface,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 /** Canonical id of the skill-catalog entry backing a published workflow. */
 export function workflowSkillCanonicalId(workflowId: string): string {

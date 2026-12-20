@@ -19,7 +19,7 @@ import {
   clearAllPluginPointDiagnostics,
   getPluginPointDiagnostics,
 } from "@/lib/plugin/contracts/diagnostics-store"
-import type { Plugin } from "@/types/plugin"
+import type { Plugin } from "@cognia/plugin-contract/types/plugin/index"
 
 import {
   activateTemporaryManagedIdeProxy,

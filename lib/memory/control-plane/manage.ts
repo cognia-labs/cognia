@@ -37,7 +37,7 @@ import {
   type MemorySensitivity,
   type MemoryTrustState,
   type MemoryType,
-} from "@/types/memory/memory"
+} from "@cognia/plugin-contract/types/memory/memory"
 import { recordMemoryConflictGovernance } from "@/lib/governance/producers/memory"
 import { reportGovernanceProjectionFailure } from "@/lib/db/governance-ledger"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"

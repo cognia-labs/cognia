@@ -54,7 +54,7 @@ import {
 } from "./runtime-support"
 import { currentExternalServiceRuntimeContext } from "./runtime-profile"
 import type { AuthMethod } from "@cognia/plugin-contract/types/plugin/plugin-auth"
-import type { Plugin, PluginRuntimeProfile } from "@/types/plugin"
+import type { Plugin, PluginRuntimeProfile } from "@cognia/plugin-contract/types/plugin/index"
 import type { PluginManager } from "@/lib/plugin/core/manager"
 
 jest.mock("@/lib/platform/detect", () => ({

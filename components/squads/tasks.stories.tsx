@@ -4,7 +4,7 @@ import { AgentTeamTasks } from "./tasks"
 import { resetStore } from "@/lib/storybook/seed-stores"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { buildTeammate } from "@/lib/storybook/fixtures/agent-team"
-import type { AgentTeamTask } from "@/types/agent/agent-team"
+import type { AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const teammates = [buildTeammate({ id: "tm-coder", name: "Coder", role: "teammate" })]
 

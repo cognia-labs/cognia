@@ -32,7 +32,7 @@ import {
   initPlanEventTrigger,
   notePlanCreatedByWorkflow,
 } from "./plan-event-trigger"
-import type { PlanEvent } from "@/types/agent/plan"
+import type { PlanEvent } from "@cognia/plugin-contract/types/agent/plan"
 
 const EVENT = {
   id: "e1",

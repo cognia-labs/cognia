@@ -60,14 +60,21 @@ import {
 import { registerIssueSyncProvider } from "@/lib/issues/sync/registry"
 import { ensureIssueLabels } from "@/lib/issues/sync/apply"
 import { createGuardedAPI, getPermissionGuard } from "@/lib/plugin/security/permission-guard"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import type { PluginIssueSyncProviderDef, IssueSyncProvider } from "@/lib/issues/sync/types"
 import {
   assertPortableIssueSyncConfig,
   validatePluginIssueSyncProviderDef,
 } from "@cognia/plugin-contract/lib/issues/sync/resources"
-import { ISSUE_STAGE_MAX, type IssueActor, type IssueRun } from "@/types/issues"
-import { isTerminalRunStatus, type ExecutionRunInitiator } from "@/types/execution/run"
+import {
+  ISSUE_STAGE_MAX,
+  type IssueActor,
+  type IssueRun,
+} from "@cognia/plugin-contract/types/issues/index"
+import {
+  isTerminalRunStatus,
+  type ExecutionRunInitiator,
+} from "@cognia/plugin-contract/types/execution/run"
 import type {
   PluginIssueRun,
   PluginIssuesAPI,

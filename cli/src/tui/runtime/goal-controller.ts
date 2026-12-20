@@ -10,7 +10,7 @@
  * summary rather than live transcript turns.
  */
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import { getActiveGoalForSession, getOpenGoalForSession, listGoalsBySession } from "@/lib/db/goals"
 import { getGoalRuntime } from "@/lib/goal/runtime"
 import {

@@ -12,7 +12,7 @@ import type {
   DevicePlatform,
   PairedDeviceRow,
   TerminalHostDescriptor,
-} from "@/types/mobile/paired-device"
+} from "@cognia/plugin-contract/types/mobile/paired-device"
 import type { RoomDescriptor } from "@/lib/signaling/crypto"
 import { getDb } from "./schema"
 

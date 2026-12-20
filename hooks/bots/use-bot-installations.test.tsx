@@ -10,7 +10,7 @@ jest.mock("./use-bot-host-read", () => ({ useBotHostRead: () => mockHost }))
 import { renderHook } from "@testing-library/react"
 
 import type { BotInstallationRow } from "@/lib/db/bot-types"
-import type { Plugin } from "@/types/plugin"
+import type { Plugin } from "@cognia/plugin-contract/types/plugin/index"
 
 let liveDeps: unknown[] = []
 let liveValue: unknown

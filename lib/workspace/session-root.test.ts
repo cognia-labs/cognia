@@ -1,4 +1,4 @@
-import type { SessionExecutionContext } from "@/types/execution-context"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 import type { Project } from "@/types"
 
 import {

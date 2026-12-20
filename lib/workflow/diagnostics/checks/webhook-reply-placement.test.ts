@@ -2,7 +2,7 @@ import {
   DEFAULT_WORKFLOW_SETTINGS,
   type VisualWorkflow,
   type WorkflowNode,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { collectWorkflowPublishProblems } from "@/lib/workflow/publish/publish-validation"
 import { runDiagnostics } from "../engine"
 import { checkWebhookReplyPlacement } from "./webhook-reply-placement"

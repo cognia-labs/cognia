@@ -33,7 +33,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store"
 import {
   DEFAULT_WORKBENCH_PANEL_LAYOUT,
   type WorkbenchPanelLayout,
-} from "@/types/shell/workbench-panels"
+} from "@cognia/plugin-contract/types/shell/workbench-panels"
 
 export interface UseWorkbenchPanelLayout {
   catalog: WorkbenchPanelCatalogItem[]

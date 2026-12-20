@@ -18,8 +18,8 @@
 import { loadPort } from "@/lib/modules/ports"
 import { registerNodeExecutor } from "../registry"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
-import type { StepExecutionContext } from "@/types/workflow/visual"
-import type { OcrInput, OcrOutputFormat, OcrResult } from "@/types/ocr"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
+import type { OcrInput, OcrOutputFormat, OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 
 function strParam(params: Record<string, unknown>, key: string): string | undefined {
   const v = params[key]

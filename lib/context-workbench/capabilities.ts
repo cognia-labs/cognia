@@ -1,4 +1,4 @@
-import type { ContextCapability } from "@/types/context-workbench"
+import type { ContextCapability } from "@cognia/plugin-contract/types/context-workbench"
 import { extensionOf } from "@/lib/file-viewer/probe"
 import { resolveFileViewer } from "@/lib/file-viewer/registry"
 

@@ -40,7 +40,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 import { extract, type ExtractDeps } from "@/lib/ocr/index"
 import { estimateOcrCost, OCR_PROVIDER_CAPABILITIES } from "@/lib/ocr/capabilities"
-import type { OcrResult } from "@/types/ocr"
+import type { OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 import { OcrCapabilityCostCell, OcrCapabilityValueCell } from "./ocr-capability-cell"
 import { OcrResultInline } from "./ocr-result-inline"
 

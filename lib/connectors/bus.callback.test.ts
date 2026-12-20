@@ -14,8 +14,8 @@ jest.mock("./hitl/approval-card-state", () => ({
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { __resetBusForTesting, getBus, type CallbackHandler } from "./bus"
-import type { ConnectorCallbackEvent } from "@/types/connectors/interaction"
-import type { PlatformIdentity } from "@/types/connectors/event"
+import type { ConnectorCallbackEvent } from "@cognia/plugin-contract/types/connectors/interaction"
+import type { PlatformIdentity } from "@cognia/plugin-contract/types/connectors/event"
 import { recordCallbackBinding } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
 import { handlePersonalDisclosureCallback } from "./personal-disclosure"
 jest.mock("./personal-disclosure", () => ({

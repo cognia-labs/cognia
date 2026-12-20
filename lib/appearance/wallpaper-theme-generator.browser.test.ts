@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import type { WallpaperSource } from "@/types/appearance"
+import type { WallpaperSource } from "@cognia/plugin-contract/types/appearance/index"
 
 jest.mock("./wallpaper-storage", () => ({
   resolveSourceToCss: jest.fn(),

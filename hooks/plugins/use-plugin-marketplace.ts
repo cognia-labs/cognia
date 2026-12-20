@@ -5,7 +5,7 @@
 // ergonomic shape of hooks/skills/use-skill-marketplace.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import type { PluginResolvedIcon, PluginSource } from "@/types/plugin"
+import type { PluginResolvedIcon, PluginSource } from "@cognia/plugin-contract/types/plugin/index"
 import {
   usePluginMarketplaceStore,
   type MarketplaceErrorCategory,
@@ -74,7 +74,7 @@ export interface MarketplaceClient {
    * we don't pull in the full client type tree at this layer.
    */
   getPlugin: (id: string) => Promise<{
-    manifest: import("@/types/plugin").PluginManifest
+    manifest: import("@cognia/plugin-contract/types/plugin/index").PluginManifest
     name?: string
   } | null>
   /**

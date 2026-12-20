@@ -38,7 +38,7 @@ import type { PluginInfo, PluginToolInfo } from "../../plugin/discover-plugins"
 
 const SHA = "0123456789abcdef0123456789abcdef01234567"
 const PINNED = `owner/repo@${SHA}`
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import type { TuiAction } from "../state/types"
 
 function recorder() {

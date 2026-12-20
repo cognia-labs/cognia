@@ -1,7 +1,7 @@
 // Storybook-only fixtures for the long-term memory subsystem
 // (`components/memory/**`). Dependency-free (types only) so importing it never
 // drags a store or Dexie.
-import type { Memory, MemoryType } from "@/types/memory/memory"
+import type { Memory, MemoryType } from "@cognia/plugin-contract/types/memory/memory"
 
 /** Fixed clock so "accessed x ago" labels render deterministically-ish. */
 export const MEMORY_NOW = 1_700_000_000_000

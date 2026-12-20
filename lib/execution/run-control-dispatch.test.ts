@@ -3,7 +3,7 @@
 import { dispatchRunControl, type RunControlDispatch } from "./run-control-dispatch"
 import { LOCAL_CONSOLE_ACTOR_ID } from "@/lib/execution/local-operator"
 import { HostConsentRequiredError, issueHostAdminLease } from "@/lib/tauri/admin-lease"
-import type { ExecutionRun, RunControlAction } from "@/types/execution/run"
+import type { ExecutionRun, RunControlAction } from "@cognia/plugin-contract/types/execution/run"
 
 jest.mock("@/lib/tauri/admin-lease", () => ({
   ...jest.requireActual("@/lib/tauri/admin-lease"),

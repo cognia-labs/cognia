@@ -50,7 +50,7 @@ import type {
 import type { RowDecorations } from "@/components/desktop/channel-list/row-decorations"
 import type { SessionUsageSummary } from "@/lib/usage/session-analytics"
 import type { ChatStatus } from "@/stores/chat/chat-store"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import {
   ConversationManagerList,
   type ConversationManagerListProps,

@@ -13,7 +13,7 @@ import {
 } from "@/lib/connectors/session-bindings"
 import { appendAudit } from "@/lib/connectors/audit"
 import { bootstrapConversation } from "./conversation-bootstrap"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 const mFind = findSessionByConversationKey as jest.Mock
 const mCreate = createPlatformSession as jest.Mock

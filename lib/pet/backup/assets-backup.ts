@@ -18,7 +18,11 @@ import type {
   PetAssetKind,
   PetAssetRestoreResult,
 } from "@/types/modules/ports/pet-assets-backup"
-import type { PetCharacterBinding, PetSettings, PetSkinSelection } from "@/types/pet"
+import type {
+  PetCharacterBinding,
+  PetSettings,
+  PetSkinSelection,
+} from "@cognia/plugin-contract/types/pet/index"
 import { encodeSourceChunks } from "@/lib/data/session-assets-backup"
 import { getDb } from "@/lib/db/schema"
 import { hashSessionAssetSource } from "@/lib/db/session-assets"

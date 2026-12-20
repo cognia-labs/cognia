@@ -3,7 +3,7 @@
  */
 import { buildStepInspectorDoc } from "./workflow-step-doc"
 import type { RunStepView } from "./workflow-run-fold"
-import type { WorkflowRunEventRow } from "@/types/workflow/visual"
+import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 function evt(
   p: Partial<WorkflowRunEventRow> & { type: WorkflowRunEventRow["type"]; ts: number }

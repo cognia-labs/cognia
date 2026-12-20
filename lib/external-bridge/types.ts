@@ -7,10 +7,14 @@
  * UI all import.
  *
  * The `BridgeScope` / `ExternalBridgeSettings` types live in
- * `types/external-bridge/` and are re-exported here for ergonomic imports.
+ * `@cognia/plugin-contract/types/external-bridge` and are re-exported here for
+ * ergonomic imports.
  */
 
-export type { BridgeScope, ExternalBridgeSettings } from "@/types/external-bridge"
+export type {
+  BridgeScope,
+  ExternalBridgeSettings,
+} from "@cognia/plugin-contract/types/external-bridge/index"
 export {
   ALL_BRIDGE_SCOPES,
   DEFAULT_ENABLED_SCOPES,
@@ -18,10 +22,10 @@ export {
   RETRIEVAL_BRIDGE_DOMAINS,
   RETRIEVAL_SCOPE_BY_DOMAIN,
   WORKFLOW_MCP_LIFECYCLE_TOOL_NAMES,
-} from "@/types/external-bridge"
-export type { RetrievalBridgeDomain } from "@/types/external-bridge"
+} from "@cognia/plugin-contract/types/external-bridge/index"
+export type { RetrievalBridgeDomain } from "@cognia/plugin-contract/types/external-bridge/index"
 
-import type { BridgeScope } from "@/types/external-bridge"
+import type { BridgeScope } from "@cognia/plugin-contract/types/external-bridge/index"
 import { BROWSER_TOOL_NAMES } from "@cognia/plugin-sdk/api/browser"
 import { WORKSPACE_TOOL_SCOPES } from "./workspace/tool-names"
 

@@ -1,7 +1,7 @@
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createPlan as insertPlan, getPlan, listPlanEvents } from "@/lib/db/plans"
-import type { AgentPlan, PlanStep } from "@/types/agent/plan"
-import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
+import type { AgentPlan, PlanStep } from "@cognia/plugin-contract/types/agent/plan"
+import { DEFAULT_PLAN_CONFIG } from "@cognia/plugin-contract/types/agent/plan"
 import { __resetPlanRuntimeForTesting } from "./runtime"
 import { PLAN_RENDERER_BOOT_ID } from "./step-halt"
 import {

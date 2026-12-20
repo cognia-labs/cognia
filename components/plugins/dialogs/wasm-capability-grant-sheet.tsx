@@ -31,7 +31,7 @@ import {
 import { defaultWasmGrantDecision } from "@/lib/plugin/security/wasm-grant"
 import { usePermissionDescription } from "@/hooks/plugins/use-permission-description"
 import { cn } from "@/lib/utils"
-import type { PluginManifest, PluginPermission } from "@/types/plugin"
+import type { PluginManifest, PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 
 export interface WasmCapabilityGrantSheetProps {
   /** The manifest of the plugin about to be installed. Must be `type: "wasm"`. */

@@ -1,4 +1,4 @@
-import type { ExecutionRun } from "@/types/execution/run"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 const runs = new Map<string, ExecutionRun>()
 const mockSteerSession = jest.fn(async (..._args: unknown[]) => ({ accepted: true as const }))

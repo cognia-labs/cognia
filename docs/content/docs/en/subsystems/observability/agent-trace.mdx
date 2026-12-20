@@ -30,10 +30,10 @@ description: The lib/agent-trace span pipeline — the OTel-GenAI-aligned AgentT
 
 ## The Span Model
 
-`AgentTraceSpan` (`types/agent-trace/span.ts:65`) is the persisted row — short JS-friendly field names,
+`AgentTraceSpan` (`packages/plugin-contract/src/types/agent-trace/span.ts:65`) is the persisted row — short JS-friendly field names,
 with the OTel mapping deferred to the OTLP converter:
 
-```ts title="types/agent-trace/span.ts:65"
+```ts title="packages/plugin-contract/src/types/agent-trace/span.ts:65"
 export interface AgentTraceSpan {
   id: string                 // primary key — same as spanId
   traceId: string            // 32-hex (16 bytes)
@@ -290,6 +290,6 @@ via `queryByTrace`).
 | Goal | File |
 | --- | --- |
 | Instrument a new boundary | call `startSpan`/`endSpan` (or `emitFinishedSpan`) from `lib/agent-trace/emitter` |
-| Add a span field | `types/agent-trace/span.ts` + map it in `span-to-otlp.ts` + surface in the dashboard |
+| Add a span field | `packages/plugin-contract/src/types/agent-trace/span.ts` + map it in `span-to-otlp.ts` + surface in the dashboard |
 | Add an OTLP attribute | `buildSpanAttributes` in `lib/agent-trace/span-to-otlp.ts:182` |
 | Persist/aggregate differently | `lib/db/agent-traces.ts` |

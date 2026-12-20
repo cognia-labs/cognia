@@ -6,7 +6,7 @@ import {
   BUILTIN_GLACIER_AMBIENT_ID,
   BUILTIN_GLACIER_DECORATION_ID,
   DEFAULT_SEASONAL_EFFECTS,
-} from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/index"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,

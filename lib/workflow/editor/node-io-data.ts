@@ -15,7 +15,7 @@ import type {
   NodeIoSource,
   SchemaRow,
   SchemaRowType,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { formatPath, type PathSegment } from "./expr-ref"
 
 /** Minimal node shape this module needs — satisfied by editor RF nodes. */

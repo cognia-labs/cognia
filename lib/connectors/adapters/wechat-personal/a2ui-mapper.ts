@@ -43,7 +43,7 @@ import {
   recordCallbackBinding,
   walkA2UISurface,
 } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
-import type { A2UIMessageSegment } from "@/types/connectors/segment"
+import type { A2UIMessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import { clearNumericActions, setNumericAction } from "./numeric-action-registry"
 
 interface NumberedInteractive {

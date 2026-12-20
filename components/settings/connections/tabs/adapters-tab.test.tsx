@@ -143,7 +143,7 @@ import { useLiveQuery } from "dexie-react-hooks"
 const mockUseLiveQuery = useLiveQuery as jest.MockedFunction<typeof useLiveQuery>
 
 import { AdaptersTab } from "./adapters-tab"
-import { defaultPrivateChatPolicy } from "@/types/connectors/policy"
+import { defaultPrivateChatPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 import type { OutboundJobRow } from "@/lib/db/connector-types"
 
 const baseAdapter: AdapterInstanceRow = {

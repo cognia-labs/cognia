@@ -37,7 +37,7 @@ import {
   SITE_OPERATION_FACE,
   SiteStatusPill,
 } from "./site-status"
-import type { SiteDeploymentRow, SiteProjectRow } from "@/types/sites"
+import type { SiteDeploymentRow, SiteProjectRow } from "@cognia/plugin-contract/types/sites"
 
 export interface SiteMobileOverviewProps {
   sites: readonly SiteProjectRow[]

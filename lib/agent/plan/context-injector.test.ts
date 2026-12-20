@@ -1,5 +1,5 @@
-import type { AgentPlan } from "@/types/agent/plan"
-import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
+import { DEFAULT_PLAN_CONFIG } from "@cognia/plugin-contract/types/agent/plan"
 import { appendPlanContext } from "./context-injector"
 import { PLAN_SECTION_MARKER, PLAN_SYSTEM_SECTION_PROMPT } from "./prompts"
 import { buildPromptOverrideSnapshot } from "@/lib/prompts/snapshot"

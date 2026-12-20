@@ -6,7 +6,7 @@ import {
   type ExternalAgentDistribution,
   type ExternalAgentJsDistribution,
   type ExternalAgentUvxDistribution,
-} from "@/types/agent/external-agent-lifecycle"
+} from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 
 import {
   allProviderAdapters,

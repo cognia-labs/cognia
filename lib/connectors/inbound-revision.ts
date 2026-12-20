@@ -1,5 +1,5 @@
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import { parseConversationKey } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import { bareMatrixEventId } from "./adapters/matrix/ids"
 
 /** A threadless mutation may address a thread, never another chat or homeserver. */

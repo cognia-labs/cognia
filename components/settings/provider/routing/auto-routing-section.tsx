@@ -34,7 +34,10 @@ import { collectOptions, groupByProvider } from "@cognia/provider-routing/model-
 import { TASK_CATEGORIES, type TaskCategory } from "@cognia/provider-types/auto-router"
 import type { ModelTier } from "@cognia/provider-types/auto-router"
 import type { ProviderName } from "@cognia/provider-types/provider"
-import { DEFAULT_AUTO_ROUTING, type AutoRoutingSettings } from "@/types/routing/tool-route"
+import {
+  DEFAULT_AUTO_ROUTING,
+  type AutoRoutingSettings,
+} from "@cognia/plugin-contract/types/routing/tool-route"
 
 // Radix Select items cannot carry an empty-string value, so the two
 // "unset" choices use sentinel values that never collide with an alias

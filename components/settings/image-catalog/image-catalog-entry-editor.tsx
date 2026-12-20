@@ -49,7 +49,7 @@ import {
   type ResolvedCatalogImage,
 } from "@/lib/project-environment/catalog-entry-draft"
 import type { CatalogEntryRecord, CatalogRows } from "@/lib/project-environment/environment-client"
-import type { IsolationTier } from "@/types/sandbox/environment-spec"
+import type { IsolationTier } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 const TIERS: readonly IsolationTier[] = ["container", "gvisor", "vm"]
 

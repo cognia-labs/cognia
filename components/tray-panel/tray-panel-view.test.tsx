@@ -45,7 +45,7 @@ import {
   sendTrayPanelRequest,
 } from "@/lib/tauri/tray-panel"
 import type { TrayPanelAction } from "@/lib/tray-panel/types"
-import { GLANCE_MAX_HEIGHT_MAX, GLANCE_WIDTH_PX } from "@/types/glance/layout"
+import { GLANCE_MAX_HEIGHT_MAX, GLANCE_WIDTH_PX } from "@cognia/plugin-contract/types/glance/layout"
 
 import { seedValues } from "./tray-panel-runner"
 import {

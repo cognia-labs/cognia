@@ -43,8 +43,11 @@ import {
   type CapturedSearchHit,
   type ExternalRetrievalSelection,
 } from "@/lib/retrieval/external"
-import type { StepExecutionContext, StepExecutionResult } from "@/types/workflow/visual"
-import type { MemoryType } from "@/types/memory/memory"
+import type {
+  StepExecutionContext,
+  StepExecutionResult,
+} from "@cognia/plugin-contract/types/workflow/visual"
+import type { MemoryType } from "@cognia/plugin-contract/types/memory/memory"
 import type { RetrievalDomainId } from "@/types/retrieval/domain"
 import { registerNodeExecutor } from "../registry"
 import { nonRetryable } from "../shared/executor-support"

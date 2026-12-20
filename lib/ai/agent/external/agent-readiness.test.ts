@@ -12,7 +12,7 @@ import type {
   ExternalAgentConfig,
   ExternalAgentConnectionStatus,
   ExternalAgentValiditySnapshot,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 import type { ExternalAgentExecutionBlockAssessment } from "./config/config-normalizer"
 import { computeAgentReadiness } from "./agent-readiness"

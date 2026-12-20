@@ -22,7 +22,7 @@ import {
   bumpPetConversationGeneration,
   type PetScopeToken,
 } from "./pet-scope"
-import type { PetConversationRow } from "@/types/pet"
+import type { PetConversationRow } from "@cognia/plugin-contract/types/pet/index"
 
 /** Newest-N turns kept. Older rows are pruned on append. */
 export const PET_CONVERSATION_CAP = 200

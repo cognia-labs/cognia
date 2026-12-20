@@ -2,7 +2,7 @@ import {
   pluginExecutionContext,
   withHostCommandExecution,
 } from "@/lib/plugin/core/invocation-identity"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 /**
  * Plugin Hooks System Tests
@@ -32,7 +32,7 @@ import {
   registerInterceptor,
   __resetInterceptorRegistryForTesting,
 } from "@/lib/plugin/interceptors"
-import type { PluginTeamStartPayload } from "@/types/plugin"
+import type { PluginTeamStartPayload } from "@cognia/plugin-contract/types/plugin/index"
 import type {
   PromptSubmitContext,
   PromptSubmitResult,
@@ -42,7 +42,7 @@ import type {
   PreCompactResult,
   ChatResponseData,
   PostChatReceiveResult,
-} from "@/types/plugin/plugin-hooks"
+} from "@cognia/plugin-contract/types/plugin/plugin-hooks"
 
 jest.mock("@/lib/plugin/telemetry/recorder", () => ({ recordPluginTelemetry: jest.fn() }))
 import { recordPluginTelemetry } from "@/lib/plugin/telemetry/recorder"

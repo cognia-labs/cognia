@@ -22,7 +22,7 @@
 
 import { FileIcon, PenLineIcon, ShapesIcon } from "lucide-react"
 
-import type { Artifact, CanvasDocument } from "@/types/artifact/artifact"
+import type { Artifact, CanvasDocument } from "@cognia/plugin-contract/types/artifact/artifact"
 import { listLibraryItems } from "@/lib/db/files-library-items"
 import {
   isLibraryItemKept,

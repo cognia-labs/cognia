@@ -11,7 +11,7 @@
  * source and no fetch: the canvas renders what the graph already carries.
  */
 
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 
 export interface AgentNodeSummary {
   /** Short model id, with the provider prefix dropped. */

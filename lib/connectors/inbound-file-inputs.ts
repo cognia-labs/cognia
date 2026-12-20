@@ -28,7 +28,7 @@ import {
 } from "@/lib/execution/run-file-inputs"
 import { listInboundOriginalRefs } from "@/lib/connectors/inbound-original-refs"
 import { connectorsAttachmentRead } from "@/lib/connectors/tauri/commands"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { FileHandoffItem } from "@/types/execution/file-handoff"
 
 export interface InboundOriginalFailure {

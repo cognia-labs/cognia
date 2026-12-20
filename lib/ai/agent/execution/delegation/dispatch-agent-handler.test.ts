@@ -33,7 +33,7 @@ import {
   requestCancelSubagentRun,
   __liveSubagentRunCountForTesting,
 } from "./subagent-cancel-registry"
-import type { PluginSubagentDispatchResult } from "@/types/plugin/plugin-agent-sdk"
+import type { PluginSubagentDispatchResult } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 import { startToolExecutionRun } from "@/lib/execution/acting-authority"
 import { getExecutionRun } from "@/lib/db/execution-runs"
 

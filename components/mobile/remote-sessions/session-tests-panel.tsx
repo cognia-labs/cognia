@@ -26,7 +26,7 @@ import {
 } from "@/components/ai-elements/test-results"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
-import type { RunVerificationConclusion } from "@/types/execution/run"
+import type { RunVerificationConclusion } from "@cognia/plugin-contract/types/execution/run"
 import { useSessionVerifications } from "./use-session-verifications"
 
 const CONCLUSION_TONE: Record<RunVerificationConclusion, string> = {

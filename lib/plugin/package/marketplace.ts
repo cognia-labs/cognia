@@ -9,14 +9,14 @@ import type {
   PluginManifest,
   PluginResolvedIcon,
   PluginSource,
-} from "@/types/plugin"
+} from "@cognia/plugin-contract/types/plugin/index"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { isTauri } from "@/lib/native/utils"
 import { loggers } from "../core/logger"
 import { buildExtensionDescriptor } from "../core/descriptor"
 import { validatePluginManifest } from "../core/validation"
 import { recordInstallOrigin } from "@/lib/plugin/origin/install-origin"
-import type { CogpackProvenance } from "@/types/plugin/plugin-cogset"
+import type { CogpackProvenance } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import { compareVersions, satisfiesConstraint } from "./dependency-resolver"
 import { resolvePluginIcon } from "../utils/icon"
 

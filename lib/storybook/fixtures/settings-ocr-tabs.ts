@@ -1,7 +1,7 @@
 // Storybook fixtures for the `components/settings/ocr/tabs/*` stories.
 // Kept framework-agnostic (no JSX) so it can be imported from any *.stories.tsx.
 
-import { DEFAULT_OCR_SETTINGS, type UserOcrSettings } from "@/types/ocr"
+import { DEFAULT_OCR_SETTINGS, type UserOcrSettings } from "@cognia/plugin-contract/types/ocr/index"
 import type { OcrResultRow } from "@/lib/db/ocr-results"
 import type { AutoRouterProviderOption } from "@/components/settings/ocr/tabs/ocr-auto-router-panel"
 import type { ModelStatus, OcrModelBridge } from "@/components/settings/ocr/tabs/ocr-models-tab"

@@ -24,7 +24,10 @@ import {
 } from "@/lib/plugin/bridge/context-panel-webview-protocol"
 import { onWebviewMessage, postMessageToWebview } from "@/lib/plugin/registries/webview-registry"
 import { loggers } from "@/lib/plugin/core/logger"
-import type { ContextPanelMode, ContextWorkbenchMode } from "@/types/context-workbench"
+import type {
+  ContextPanelMode,
+  ContextWorkbenchMode,
+} from "@cognia/plugin-contract/types/context-workbench"
 import type { ContextPanelWebviewRpcRegistration } from "@cognia/plugin-contract/lib/plugin/bridge/context-panel-webview-rpc"
 export type { ContextPanelWebviewRpcRegistration } from "@cognia/plugin-contract/lib/plugin/bridge/context-panel-webview-rpc"
 

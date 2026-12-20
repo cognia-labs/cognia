@@ -4,8 +4,8 @@ import { getBotRunStep } from "@/lib/db/bot-run-steps"
 import { getExecutionRun } from "@/lib/db/execution-runs"
 import { getBotInstallation } from "@/lib/db/bot-installations"
 import { getBotEntry } from "@/lib/plugin/registries/bot-registry"
-import type { PluginBotPolicyV1 } from "@/types/plugin/plugin-bot"
-import type { ExecutionRunInterrupt } from "@/types/execution/run"
+import type { PluginBotPolicyV1 } from "@cognia/plugin-contract/types/plugin/plugin-bot"
+import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 jest.mock("@/lib/bot/runtime/owned-run", () => ({ requireOwnedBotRun: jest.fn() }))
 jest.mock("@/lib/db/bot-run-steps", () => ({ getBotRunStep: jest.fn() }))
 jest.mock("@/lib/db/execution-runs", () => ({ getExecutionRun: jest.fn() }))

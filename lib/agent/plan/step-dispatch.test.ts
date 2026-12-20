@@ -17,8 +17,8 @@ jest.mock("@/lib/execution/personal-visibility", () => ({
 import { preparePersonalDerivedHistory } from "@/lib/execution/personal-visibility"
 import { getSession } from "@/lib/db/sessions"
 
-import type { AgentPlan, PlanStep, PlanStepStatus } from "@/types/agent/plan"
-import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
+import type { AgentPlan, PlanStep, PlanStepStatus } from "@cognia/plugin-contract/types/agent/plan"
+import { DEFAULT_PLAN_CONFIG } from "@cognia/plugin-contract/types/agent/plan"
 import { PluginToolInvocationError } from "@/lib/plugin/core/invoke-plugin-tool"
 import type { PlanRunContext } from "./plan-run-context"
 import { PLAN_APPROVAL_SCOPE, dispatchPlanStepNode, planApprovalKey } from "./step-dispatch"

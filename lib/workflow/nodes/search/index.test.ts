@@ -29,7 +29,7 @@ jest.mock("@/lib/chat/search/engine", () => ({
 
 import "."
 import { getExecutor } from "../registry"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 const logs: Array<[string, string]> = []
 

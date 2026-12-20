@@ -13,8 +13,11 @@ import { useMemo } from "react"
 import { CheckCircle2Icon, CircleAlertIcon, CircleSlashIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { cn } from "@/lib/utils"
-import type { VisualWorkflow, WorkflowRunEventRow } from "@/types/workflow/visual"
-import { workflowNodeCategory } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowRunEventRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
+import { workflowNodeCategory } from "@cognia/plugin-contract/types/workflow/visual"
 import { formatDurationMs, buildSpans } from "./format"
 export { buildSpans, type StepSpan } from "./format"
 

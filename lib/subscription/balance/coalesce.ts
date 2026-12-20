@@ -18,7 +18,7 @@ import { classifyThrownFailure } from "@/lib/subscription/retry/failure-class"
 
 import { queryAccountBalance } from "./runner"
 
-import type { BalanceSnapshot, ProviderId } from "@/types/subscription"
+import type { BalanceSnapshot, ProviderId } from "@cognia/plugin-contract/types/subscription/index"
 
 /** Minimum spacing between automatic balance queries for one account. */
 export const BALANCE_QUERY_MIN_INTERVAL_MS = 5 * 60_000

@@ -5,7 +5,7 @@ import {
   type ConsolidationMutationResult,
   type ConsolidationTargetGuard,
 } from "@/lib/memory/consolidate/consolidator"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 
 /** Shared by both write factories; DB CRUD stays policy-free. No vector I/O here. */
 export async function withConsolidationTarget(

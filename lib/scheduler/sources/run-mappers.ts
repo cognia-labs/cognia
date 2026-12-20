@@ -11,7 +11,7 @@ import type {
   UnifiedRunLog,
   UnifiedRunStatus,
 } from "@/types/scheduler/unified-runs"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { workflowScheduleSourceId } from "./workflow-schedule-id"
 
 /** A run is listed under its task's kind: the one ownership rule, not a copy of it. */

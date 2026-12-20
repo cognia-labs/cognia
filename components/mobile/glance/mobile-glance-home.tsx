@@ -21,7 +21,7 @@ import { GlanceStack } from "@/components/glance/glance-stack"
 import { speaksOnHome } from "@/lib/glance/home-view"
 import { homeEntries } from "@/lib/glance/mobile-layout"
 import { cn } from "@/lib/utils"
-import type { GlanceModuleId } from "@/types/glance/layout"
+import type { GlanceModuleId } from "@cognia/plugin-contract/types/glance/layout"
 
 import { useMobileGlanceContext, useRegisterGlanceHome } from "./mobile-glance-provider"
 import { MobileGlanceQuickModule } from "./mobile-glance-quick-module"

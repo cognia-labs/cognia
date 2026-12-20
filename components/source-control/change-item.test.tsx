@@ -4,7 +4,7 @@ import {
   HOVER_REVEAL_REQUIRED_VARIANTS,
 } from "@/lib/ui/hover-reveal"
 import { ChangeItem } from "./change-item"
-import type { GitFileChange } from "@/types/git"
+import type { GitFileChange } from "@cognia/plugin-contract/types/git/index"
 
 const change: GitFileChange = {
   path: "src/app/page.tsx",

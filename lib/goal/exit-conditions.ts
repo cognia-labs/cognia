@@ -21,8 +21,8 @@
  * judge; the other five are terminal.
  */
 
-import type { ExitReason, Goal, GoalStatus } from "@/types/goal"
-import { statusForExit } from "@/types/goal"
+import type { ExitReason, Goal, GoalStatus } from "@cognia/plugin-contract/types/goal"
+import { statusForExit } from "@cognia/plugin-contract/types/goal"
 
 /**
  * Discriminated outcome of `evaluateExitConditions`. `null` means the

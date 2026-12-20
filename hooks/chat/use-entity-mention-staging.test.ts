@@ -28,7 +28,7 @@ import {
   type EntityMentionCandidate,
 } from "@/lib/chat/mentions/entity-sources"
 import { selectComposerContextSelections, useChatStore } from "@/stores/chat"
-import type { EntitySelectionKind } from "@/types/artifact/artifact"
+import type { EntitySelectionKind } from "@cognia/plugin-contract/types/artifact/artifact"
 import { useEntityMentionStaging } from "./use-entity-mention-staging"
 
 const CUSTOM = "custom" as EntitySelectionKind

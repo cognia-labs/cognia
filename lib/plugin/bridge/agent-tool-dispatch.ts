@@ -31,7 +31,7 @@ import type {
   PluginToolExecResponse,
   PluginToolResolver,
 } from "./agent-tool-types"
-import type { PluginToolContext } from "@/types/plugin"
+import type { PluginToolContext } from "@cognia/plugin-contract/types/plugin/index"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import {
   beginOutboundToolExecution,

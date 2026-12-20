@@ -66,8 +66,12 @@ import {
 import { Surface } from "@/components/surface/surface"
 import { SearchIcon, Trash2Icon } from "lucide-react"
 import { useSettingsStore } from "@/stores/settings"
-import { DEFAULT_A11Y } from "@/types/appearance"
-import type { CustomTheme, ResolvedThemeColors, ThemeColors } from "@/types/plugin/plugin"
+import { DEFAULT_A11Y } from "@cognia/plugin-contract/types/appearance/index"
+import type {
+  CustomTheme,
+  ResolvedThemeColors,
+  ThemeColors,
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import {
   ADVANCED_THEME_COLOR_KEYS,
   BASE_THEME_COLOR_KEYS,

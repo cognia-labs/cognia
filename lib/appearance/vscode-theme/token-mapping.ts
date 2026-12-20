@@ -14,7 +14,7 @@
 // Behavior tests live in `parse-json.test.ts` so they exercise the full
 // pipeline at once.
 
-import type { ThemeColors } from "@/types/plugin/plugin"
+import type { ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 import { THEME_COLOR_KEYS, THEME_TOKEN_CATALOG } from "../theme-token-catalog"
 
 export { THEME_COLOR_KEYS }

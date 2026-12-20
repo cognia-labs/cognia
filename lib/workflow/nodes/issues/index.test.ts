@@ -41,7 +41,7 @@ jest.mock("@/lib/db/labels", () => ({
 
 import "."
 import { getExecutor } from "../registry"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 const issue = {
   id: "i1",

@@ -30,8 +30,8 @@ import type {
   PluginCharacterDef,
   PluginCharacterPersona,
   PluginCharacterVoiceProfile,
-} from "@/types/plugin/plugin-character-pack"
-import type { PluginRuntimeProfile } from "@/types/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin-character-pack"
+import type { PluginRuntimeProfile } from "@cognia/plugin-contract/types/plugin/index"
 
 /**
  * Fields that belong to the user and never get overwritten by Apply Update.

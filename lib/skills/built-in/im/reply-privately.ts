@@ -32,7 +32,7 @@ import {
   parseConversationKey,
   type ConversationDeliveryTarget,
   type ConversationReference,
-} from "@/types/connectors/event"
+} from "@cognia/plugin-contract/types/connectors/event"
 
 const schema = z
   .object({

@@ -11,9 +11,9 @@ import { getDb } from "@/lib/db/schema"
 import { persistDeliveryIntent, getDeliveryIntent } from "@/lib/db/notification-delivery"
 import { armNotificationTimer } from "@/lib/db/notification-timers"
 import { reconcileNotifications } from "./reconciler"
-import type { NotificationPolicyContext } from "@/types/notifications/decision"
-import type { NotificationRenderedPayload } from "@/types/notifications/result"
-import type { NotificationScope } from "@/types/notifications/scope"
+import type { NotificationPolicyContext } from "@cognia/plugin-contract/types/notifications/decision"
+import type { NotificationRenderedPayload } from "@cognia/plugin-contract/types/notifications/result"
+import type { NotificationScope } from "@cognia/plugin-contract/types/notifications/scope"
 import type { OutboundJobRow } from "@/lib/db/connector-types"
 
 const dbFixture = createDbTestFixture()
@@ -284,7 +284,7 @@ describe("reconcileNotifications — due timers", () => {
     const { upsertNotificationTarget } = await import("@/lib/db/notification-targets")
     const { upsertNotificationSubscription } = await import("@/lib/db/notification-subscriptions")
     const { foldIntoDigest } = await import("../policy/aggregation")
-    const { scopeKeyOf } = await import("@/types/notifications/scope")
+    const { scopeKeyOf } = await import("@cognia/plugin-contract/types/notifications/scope")
     const realKey = scopeKeyOf(scope)
     const target = await upsertNotificationTarget({
       scope,

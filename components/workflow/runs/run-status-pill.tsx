@@ -12,7 +12,7 @@ import {
 import { useTranslations } from "next-intl"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
-import type { RunStatus } from "@/types/workflow/visual"
+import type { RunStatus } from "@cognia/plugin-contract/types/workflow/visual"
 
 const STATUS_META: Record<RunStatus, { className: string; icon: typeof CheckCircle2Icon }> = {
   pending: {

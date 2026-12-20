@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { TagPanel } from "./tag-panel"
-import type { GitTag } from "@/types/git"
+import type { GitTag } from "@cognia/plugin-contract/types/git/index"
 
 const gitTags = jest.fn<Promise<GitTag[]>, [string]>()
 jest.mock("@/lib/git/commands", () => ({

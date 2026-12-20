@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { LspServerHint } from "./lsp-server-hint"
 import { useLspStatusStore } from "@/lib/lsp/lsp-status-store"
-import type { LspServerStatus } from "@/types/lsp/config"
+import type { LspServerStatus } from "@cognia/plugin-contract/types/lsp/config"
 
 function seedStatus(over: Partial<LspServerStatus>) {
   useLspStatusStore.setState({

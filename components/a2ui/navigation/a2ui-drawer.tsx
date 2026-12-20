@@ -17,7 +17,7 @@ import type {
   A2UIBaseComponent,
   A2UIStringOrPath,
   A2UIBooleanOrPath,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { useA2UIData } from "../a2ui-context"
 
 export interface A2UIDrawerComponent extends A2UIBaseComponent {

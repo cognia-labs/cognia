@@ -40,7 +40,7 @@ import { Progress } from "@/components/ui/progress"
 import { useGoalControls } from "@/hooks/goal/use-goal-controls"
 import { getGoal } from "@/lib/db/goals"
 import { STAGGER_CHILD, STAGGER_CONTAINER, useReducedMotionVariants } from "@/lib/ui/motion"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 interface Props {
   goal: Goal

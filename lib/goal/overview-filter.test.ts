@@ -1,4 +1,4 @@
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import {
   OPEN_GOAL_SCOPES,
   countOpenGoalScopes,

@@ -11,7 +11,7 @@ import {
 import {
   DEFAULT_DAILY_WALLPAPER,
   type DailyWallpaperSettings,
-} from "@/types/appearance/daily-wallpaper"
+} from "@cognia/plugin-contract/types/appearance/daily-wallpaper"
 
 function settings(patch: Partial<DailyWallpaperSettings> = {}): DailyWallpaperSettings {
   return { ...DEFAULT_DAILY_WALLPAPER, ...patch }

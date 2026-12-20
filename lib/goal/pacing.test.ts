@@ -1,4 +1,4 @@
-import type { Goal, GoalConfig } from "@/types/goal"
+import type { Goal, GoalConfig } from "@cognia/plugin-contract/types/goal"
 import { gateContinuation } from "./pacing"
 
 const BASE_CONFIG: GoalConfig = {

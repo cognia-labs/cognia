@@ -18,7 +18,10 @@
  * Pure: every filesystem read is injected.
  */
 import type { McpServer } from "@cognia/agent-config-types"
-import type { AcpMcpServerConfig, CodexAgentOptions } from "@/types/agent/external-agent"
+import type {
+  AcpMcpServerConfig,
+  CodexAgentOptions,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import { mcpServerToAcpConfig } from "@/lib/ai/agent/external/runtimes/acp/resolve-acp-mcp-servers"
 
 import type { ResolvedConfig, ThinkingLevel } from "../../config/schema"

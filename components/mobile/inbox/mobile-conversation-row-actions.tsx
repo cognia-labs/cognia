@@ -62,7 +62,7 @@ import {
   type TriageAction,
 } from "@/lib/inbox/bulk-triage"
 import type { ConversationRowItem } from "@/lib/inbox/conversation-grouping"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 
 /**
  * The sheet kit plus a plain group heading: the triage lists head their

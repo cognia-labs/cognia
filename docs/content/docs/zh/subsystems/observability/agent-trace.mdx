@@ -30,9 +30,9 @@ description: lib/agent-trace span 流水线 —— 对齐 OTel-GenAI 的 AgentTr
 
 ## Span 模型
 
-`AgentTraceSpan`（`types/agent-trace/span.ts:65`）是被持久化的行 —— 字段名简短、对 JS 友好，OTel 映射则推迟到 OTLP 转换器中处理：
+`AgentTraceSpan`（`packages/plugin-contract/src/types/agent-trace/span.ts:65`）是被持久化的行 —— 字段名简短、对 JS 友好，OTel 映射则推迟到 OTLP 转换器中处理：
 
-```ts title="types/agent-trace/span.ts:65"
+```ts title="packages/plugin-contract/src/types/agent-trace/span.ts:65"
 export interface AgentTraceSpan {
   id: string                 // primary key — same as spanId
   traceId: string            // 32-hex (16 bytes)
@@ -216,6 +216,6 @@ eval 子系统也会读取 span（`lib/ai/eval/targets/{chat,team,workflow}.ts` 
 | 目标 | 文件 |
 | --- | --- |
 | 为一个新边界插桩 | 从 `lib/agent-trace/emitter` 调用 `startSpan`/`endSpan`（或 `emitFinishedSpan`） |
-| 新增一个 span 字段 | `types/agent-trace/span.ts` + 在 `span-to-otlp.ts` 中映射 + 在仪表盘中呈现 |
+| 新增一个 span 字段 | `packages/plugin-contract/src/types/agent-trace/span.ts` + 在 `span-to-otlp.ts` 中映射 + 在仪表盘中呈现 |
 | 新增一个 OTLP 属性 | `lib/agent-trace/span-to-otlp.ts:182` 中的 `buildSpanAttributes` |
 | 以不同方式持久化/聚合 | `lib/db/agent-traces.ts` |

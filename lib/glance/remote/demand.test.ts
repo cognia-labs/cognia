@@ -5,7 +5,7 @@ import {
   type GlanceLayoutEntry,
   type GlanceMobileSettings,
   type GlanceModuleId,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import { DEFAULT_GLANCE_MOBILE_SETTINGS } from "../mobile-layout"
 

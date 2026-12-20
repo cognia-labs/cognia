@@ -86,7 +86,7 @@ import { createWechatPersonalAdapter } from "./adapters/wechat-personal"
 import { createDingTalkAdapter } from "./adapters/dingtalk"
 import { createQQOfficialAdapter } from "./adapters/qq-official"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import { defaultPrivateChatPolicy } from "@/types/connectors/policy"
+import { defaultPrivateChatPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 const mockCreateTelegramAdapter = createTelegramAdapter as jest.Mock
 const mockCreateDiscordAdapter = createDiscordAdapter as jest.Mock

@@ -1,7 +1,7 @@
 import type {
   ProjectEnvironment,
   ProjectEnvironmentInitialization,
-} from "@/types/project-environment"
+} from "@cognia/plugin-contract/types/project-environment"
 
 import {
   MAX_SETUP_REUSE_PATHS,

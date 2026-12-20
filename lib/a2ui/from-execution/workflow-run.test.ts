@@ -1,4 +1,8 @@
-import type { VisualWorkflow, WorkflowRunEventRow, WorkflowRunRow } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowRunEventRow,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 import type { ExecutionPageLabels } from "./types"
 import { buildWorkflowRunPage, formatDurationMs, stringifyOutput } from "./workflow-run"

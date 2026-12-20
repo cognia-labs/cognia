@@ -26,7 +26,10 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
 import { cn } from "@/lib/utils"
-import type { RunStatus, WorkflowRow as WorkflowRowType } from "@/types/workflow/visual"
+import type {
+  RunStatus,
+  WorkflowRow as WorkflowRowType,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { useWorkflowLibraryStore } from "@/stores/workflow"
 import { WorkflowActionItems } from "./workflow-action-items"
 import { WorkflowRenameDialog } from "./workflow-rename-dialog"

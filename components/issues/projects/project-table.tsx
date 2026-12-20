@@ -24,7 +24,7 @@ import {
 } from "@/components/ui/table"
 import type { IssueProjectProgress } from "@/lib/issues/project-progress"
 import { cn } from "@/lib/utils"
-import type { IssueProject } from "@/types/issues"
+import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
 
 export interface ProjectTableProps {
   projects: readonly IssueProject[]

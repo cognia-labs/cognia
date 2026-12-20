@@ -14,7 +14,7 @@ import {
 import { runHeadlessExec } from "@/lib/terminal/headless-exec"
 import { resolveGithubReadToken } from "@/lib/integrations/github-read-credential"
 import { GITHUB_DOT_COM, parseGithubHost, type GithubHost } from "./host"
-import type { GitDefaultBranch, GitRemote } from "@/types/git"
+import type { GitDefaultBranch, GitRemote } from "@cognia/plugin-contract/types/git/index"
 
 const mockAccountToken = resolveGithubReadToken as jest.Mock
 const GHES = parseGithubHost("https://ghe.acme.io") as GithubHost

@@ -11,7 +11,7 @@ import { ChevronRightIcon, RotateCcwIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
-import type { ResolvedThemeColors, ThemeColors } from "@/types/plugin/plugin"
+import type { ResolvedThemeColors, ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 import {
   DEFAULT_GROUP_OPEN,
   THEME_COLOR_KEYS,

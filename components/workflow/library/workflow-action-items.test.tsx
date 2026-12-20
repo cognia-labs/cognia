@@ -12,7 +12,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { WorkflowActionItems } from "./workflow-action-items"
 import { createWorkflow, listWorkflows } from "@/lib/db/workflows"
 import { getDb } from "@/lib/db/schema"

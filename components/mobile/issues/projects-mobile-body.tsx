@@ -27,7 +27,7 @@ import { listIssueProjects } from "@/lib/db/issue-projects"
 import { computeProgressFromIssues } from "@/lib/issues/project-progress"
 import { cn } from "@/lib/utils"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { IssueProject } from "@/types/issues"
+import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
 
 export interface ProjectsMobileBodyProps {
   /** Deep-linked container id from `/projects?id=…`. */

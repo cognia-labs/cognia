@@ -21,8 +21,8 @@
 import { getPluginEventHooks, getPluginLifecycleHooks } from "@/lib/plugin/messaging/hooks-system"
 import { hasInterceptors } from "@/lib/plugin/interceptors"
 import { emitSystemBusEvent, SystemEvents } from "@/lib/plugin/messaging/message-bus"
-import type { PluginHooks, PluginMessage } from "@/types/plugin"
-import type { PluginHooksAll } from "@/types/plugin/plugin-hooks"
+import type { PluginHooks, PluginMessage } from "@cognia/plugin-contract/types/plugin/index"
+import type { PluginHooksAll } from "@cognia/plugin-contract/types/plugin/plugin-hooks"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 
 function hasListeners(hookName: keyof PluginHooks): boolean {

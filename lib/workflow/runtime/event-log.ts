@@ -18,7 +18,7 @@ import type {
   StepUsage,
   WorkflowRunEventRow,
   WorkflowRunRow,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 export interface AppendEventInput {
   runId: string

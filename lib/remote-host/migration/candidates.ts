@@ -17,7 +17,7 @@ import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import type { BotInstallationRow } from "@/lib/db/bot-types"
 import { managedTaskOwner } from "@/lib/placement/machine-bound"
 import { isOwnedElsewhere } from "@/lib/placement/ownership"
-import type { ItemOwner } from "@/types/placement/item-owner"
+import type { ItemOwner } from "@cognia/plugin-contract/types/placement/item-owner"
 import type { ScheduledTask } from "@/types/scheduler"
 
 import { MIGRATION_ORDER } from "./preflight"

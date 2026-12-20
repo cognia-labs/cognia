@@ -2,7 +2,7 @@ import type { Meta, StoryObj, Decorator } from "@storybook/nextjs"
 
 import { A2UIImage } from "./a2ui-image"
 import { A2UIProvider } from "@/components/a2ui/a2ui-context"
-import type { A2UIImageComponent } from "@/types/a2ui/schema"
+import type { A2UIImageComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
 
 // Inline SVG data URI so next/image renders unoptimized without remote-domain config.

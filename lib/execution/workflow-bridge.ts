@@ -12,15 +12,18 @@ import { listForWorkflow } from "@/lib/db/workflow-fanout-subscriptions"
 import { topoSort } from "@/lib/workflow/runtime/topo-sort"
 import { mapWorkflowRunEvent } from "@/lib/execution/sources/workflow"
 import type { WorkflowFanoutSubscriptionRow } from "@/lib/db/connector-types"
-import type { WorkflowRunEventRow, WorkflowRunRow } from "@/types/workflow/visual"
+import type {
+  WorkflowRunEventRow,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { getConnectorConversationState } from "@/lib/db/connector-conversation-state"
 import {
   isTerminalRunStatus,
   type ExecutionRunKind,
   type PrincipalRefV1,
   type RunTriggerV1,
-} from "@/types/execution/run"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+} from "@cognia/plugin-contract/types/execution/run"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import { startAgentStateExecutionBridge } from "./agent-state-bridge"
 import { RunAuthorityError } from "./run-authority"
 import {

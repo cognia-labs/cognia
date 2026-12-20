@@ -10,7 +10,7 @@ import { surfaceTimers } from "@/lib/a2ui/surface-timer"
 import { appTemplates } from "@/lib/a2ui/templates"
 import { A2UI_LOCAL_ACTION_NAMES } from "@/lib/a2ui/chat-action-routing"
 import { generateAppFromDescription } from "@/lib/a2ui/app-generator"
-import type { A2UIComponent } from "@/types/a2ui/schema"
+import type { A2UIComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 
 // ========== Helper ==========
 

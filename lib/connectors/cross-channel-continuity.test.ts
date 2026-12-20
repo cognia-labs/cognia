@@ -2,7 +2,7 @@
 import "fake-indexeddb/auto"
 
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createExecutionRun, putExecutionRunBinding } from "@/lib/db/execution-runs"

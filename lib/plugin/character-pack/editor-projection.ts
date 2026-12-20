@@ -12,7 +12,7 @@ import type {
   PluginCharacterDef,
   PluginCharacterPersona,
   PluginCharacterVoiceProfile,
-} from "@/types/plugin/plugin-character-pack"
+} from "@cognia/plugin-contract/types/plugin/plugin-character-pack"
 
 export type CharacterSource = "builtin" | "plugin" | "user"
 

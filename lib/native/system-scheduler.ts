@@ -16,7 +16,7 @@ import type {
   TaskOperationResponse,
   TaskRunResult,
   ValidationResult,
-} from "@/types/scheduler/system-scheduler"
+} from "@cognia/plugin-contract/types/scheduler/system-scheduler"
 
 export async function getSchedulerCapabilities(): Promise<SchedulerCapabilities> {
   return transport

@@ -9,7 +9,11 @@ import {
   registerLimitsSource,
 } from "@/lib/plugin/registries/limits-source-registry"
 
-import type { Account, LimitsSourceContext, ProviderPreset } from "@/types/subscription"
+import type {
+  Account,
+  LimitsSourceContext,
+  ProviderPreset,
+} from "@cognia/plugin-contract/types/subscription/index"
 import { authedRequest } from "@/lib/subscription/core/transport"
 import {
   AnthropicReauthenticationRequiredError,

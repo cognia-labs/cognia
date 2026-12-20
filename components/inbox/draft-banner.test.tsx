@@ -49,7 +49,7 @@ import { DraftNotice } from "./draft-banner"
 import { enqueueOutbound } from "@/lib/db/outbound-jobs"
 import { approveDraft, rejectDraft } from "@/lib/db/connector-drafts"
 import type { ConnectorDraftRow } from "@/lib/db/connector-types"
-import type { OutboundRequest } from "@/types/connectors/outbound"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 
 const mockEnqueue = enqueueOutbound as jest.Mock
 const mockApprove = approveDraft as jest.Mock

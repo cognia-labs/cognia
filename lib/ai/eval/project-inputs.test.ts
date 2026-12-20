@@ -1,6 +1,6 @@
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { EvalCase, EvalDataset } from "@/types/eval/eval"
-import type { EvalDatasetVersion } from "@/types/eval/version"
+import type { EvalCase, EvalDataset } from "@cognia/plugin-contract/types/eval/eval"
+import type { EvalDatasetVersion } from "@cognia/eval-core/domain/version"
 import { loadEvalDatasetSelection, resolveEvalVariantReadiness } from "./project-inputs"
 
 const dataset: EvalDataset = {

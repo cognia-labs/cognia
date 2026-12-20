@@ -10,7 +10,7 @@
  * rather than allowed to break the write path or its siblings.
  */
 
-import type { PlanEvent, PlanEventKind } from "@/types/agent/plan"
+import type { PlanEvent, PlanEventKind } from "@cognia/plugin-contract/types/agent/plan"
 
 const EVENT_NAME = "plans:event"
 const bus: EventTarget = new EventTarget()

@@ -9,7 +9,7 @@ import { sameCredentialRef, sameDeploymentRef } from "@cognia/provider-types/pro
 import { isPlaceable } from "@/lib/placement/liveness"
 import { selectPlacement } from "@/lib/placement/select"
 import { PlacementWaitingError, type PlacementCandidate } from "@/lib/placement/types"
-import type { TeammateExecutionTarget } from "@/types/agent/agent-team"
+import type { TeammateExecutionTarget } from "@cognia/plugin-contract/types/agent/agent-team"
 
 export interface RemoteWorkerDescriptor {
   connectionId: string

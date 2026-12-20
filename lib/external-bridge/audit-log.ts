@@ -10,7 +10,10 @@
  * failure can't ever break a successful MCP response.
  */
 
-import type { BridgeScope, McpAuditLogRow } from "@/types/external-bridge"
+import type {
+  BridgeScope,
+  McpAuditLogRow,
+} from "@cognia/plugin-contract/types/external-bridge/index"
 import { appendMcpAuditLog } from "@/lib/db/mcp-audit-log"
 import type { AuditProjection } from "./audit-projection"
 import type { ScopeCheckResult } from "./types"

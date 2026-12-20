@@ -23,7 +23,7 @@ import {
 } from "./agent-traces"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 
 const dbFixture = createDbTestFixture()
 

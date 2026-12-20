@@ -15,7 +15,7 @@
 
 import { appendIssueEvent } from "@/lib/db/issue-events"
 import { getIssue } from "@/lib/db/issues"
-import type { IssueActor } from "@/types/issues"
+import type { IssueActor } from "@cognia/plugin-contract/types/issues/index"
 
 export interface WorkStartedInput {
   issueId: string

@@ -5,7 +5,7 @@ import ZH from "@/i18n/messages/zh-CN/externalAgent.json"
 import {
   EXTERNAL_AGENT_LIFECYCLE_ERROR_CODES,
   ExternalAgentLifecycleError,
-} from "@/types/agent/external-agent-lifecycle"
+} from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 
 import {
   ALL_LIFECYCLE_ERROR_KEYS,

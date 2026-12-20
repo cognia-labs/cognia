@@ -18,13 +18,16 @@
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
-import { deliveryTargetFromEvent, type NormalizedInboundEvent } from "@/types/connectors/event"
+import {
+  deliveryTargetFromEvent,
+  type NormalizedInboundEvent,
+} from "@cognia/plugin-contract/types/connectors/event"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import {
   buildConversationKey,
   CONVERSATION_KEY_SEP,
   parseConversationKey,
-} from "@/types/connectors/event"
+} from "@cognia/plugin-contract/types/connectors/event"
 import { getDb } from "@/lib/db/schema"
 import { roomKindOf } from "@/lib/chat/room/kind"
 import { initialRoomMemoryFields } from "@/lib/chat/room/settings"

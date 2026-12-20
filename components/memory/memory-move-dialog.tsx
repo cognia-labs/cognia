@@ -31,7 +31,7 @@ import {
 } from "@/components/ui/select"
 import { MemoryNamespacePicker } from "@/components/memory/memory-namespace-picker"
 import type { MemoryNamespaceTarget } from "@/lib/db/memories"
-import type { Memory, MemoryScope } from "@/types/memory/memory"
+import type { Memory, MemoryScope } from "@cognia/plugin-contract/types/memory/memory"
 
 const SCOPES: readonly MemoryScope[] = ["global", "workspace", "character", "agent"]
 

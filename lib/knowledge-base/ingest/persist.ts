@@ -9,7 +9,11 @@ import type {
   KnowledgeBaseDocumentSnapshot,
   KnowledgeBaseSource,
 } from "@/types/knowledge-base"
-import type { ChunkingStrategyId, TwinChunkMetadata, VectorBackend } from "@/types/twin"
+import type {
+  ChunkingStrategyId,
+  TwinChunkMetadata,
+  VectorBackend,
+} from "@cognia/plugin-contract/types/twin/index"
 
 export interface PersistKnowledgeBaseChunksInput {
   knowledgeBaseId: string

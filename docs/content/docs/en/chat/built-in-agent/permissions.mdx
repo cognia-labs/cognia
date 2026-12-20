@@ -168,7 +168,7 @@ Plugins extend Layer B with their own command rules through `ctx.terminal`:
 | Registry merge | `registries/command-safety-registry.ts:30` | — |
 | `getPluginCommandRulesets()` → `Ruleset[]` | `:48` (low→high; below user rules) | — |
 
-`terminal:safety` is **not** a dangerous permission (it only classifies, it cannot execute). It is wired in the standard five places — type union (`types/plugin/plugin.ts:292`), validation whitelist (`core/validation.ts:88`), guard catalog + description (`security/permission-guard.ts:102/152`), unregister-on-disable (`core/manager.ts:2789`) — plus **Rust parity** in `cmd_lint`'s `VALID_PERMISSIONS` (`crates/cognia-cli/src/cmd_lint.rs:51`), so a manifest using it passes the CLI linter.
+`terminal:safety` is **not** a dangerous permission (it only classifies, it cannot execute). It is wired in the standard five places — type union (`packages/plugin-contract/src/types/plugin/plugin.ts:292`), validation whitelist (`core/validation.ts:88`), guard catalog + description (`security/permission-guard.ts:102/152`), unregister-on-disable (`core/manager.ts:2789`) — plus **Rust parity** in `cmd_lint`'s `VALID_PERMISSIONS` (`crates/cognia-cli/src/cmd_lint.rs:51`), so a manifest using it passes the CLI linter.
 
 ## Invariants & Gotchas
 

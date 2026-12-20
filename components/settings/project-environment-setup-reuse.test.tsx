@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 
-import type { ProjectEnvironmentSetupReuse } from "@/types/project-environment"
+import type { ProjectEnvironmentSetupReuse } from "@cognia/plugin-contract/types/project-environment"
 
 import {
   ProjectEnvironmentSetupReuseFields,

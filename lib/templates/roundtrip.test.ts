@@ -1,4 +1,8 @@
-import type { AgentTeam, AgentTeammate, AgentTeamTask } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  AgentTeamTask,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { createFullDomainAdapters, type FullDomainTemplatePorts } from "./adapters"
 import { TemplateCatalog } from "./catalog"
 import type { TemplateDomain, TemplateJson } from "./contracts"

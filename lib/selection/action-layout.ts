@@ -6,7 +6,7 @@ import type {
   PluginSelectionContentType,
   PluginSelectionOrigin,
   PluginSelectionActionSpec,
-} from "@/types/plugin"
+} from "@cognia/plugin-contract/types/plugin/index"
 import type { SelectionActionLayout } from "./preferences"
 
 /** Host-level descriptor for a built-in or plugin action shown in the selection toolbar. */

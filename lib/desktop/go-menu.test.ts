@@ -3,7 +3,7 @@ import { join } from "path"
 
 import { buildNavCatalog, navCatalog } from "@/lib/shell/nav-catalog"
 import { navEntryIcon } from "@/lib/shell/sidebar-nav"
-import { SIDEBAR_NAV_META } from "@/types/shell/sidebar"
+import { SIDEBAR_NAV_META } from "@cognia/plugin-contract/types/shell/sidebar"
 
 import {
   GO_MENU_IDS,

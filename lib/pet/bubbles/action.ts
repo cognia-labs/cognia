@@ -7,7 +7,7 @@
 // React or the event bus.
 
 import { isPetConsoleTab, type PetConsoleTab } from "@/lib/pet/console-tabs"
-import type { PetEventKind } from "@/types/pet"
+import type { PetEventKind } from "@cognia/plugin-contract/types/pet/index"
 
 /**
  * What clicking a bubble's action does:

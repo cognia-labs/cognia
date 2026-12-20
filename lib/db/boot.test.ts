@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto"
 import Dexie from "dexie"
 import { ensureSessionListReady } from "./session-list"
-import type { PluginManifestDexieBlock } from "@/types/plugin"
+import type { PluginManifestDexieBlock } from "@cognia/plugin-contract/types/plugin/index"
 
 import {
   assertPluginSchemaReady,

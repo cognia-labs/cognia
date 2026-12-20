@@ -21,7 +21,7 @@ import { useCallback, useSyncExternalStore } from "react"
 
 import { getPluginI18nSnapshot, subscribeToPluginI18n } from "@/lib/i18n/plugin-i18n-registry"
 import { useSettingsLanguage } from "@/stores/settings/view"
-import type { TranslationParams } from "@/types/plugin/plugin"
+import type { TranslationParams } from "@cognia/plugin-contract/types/plugin/plugin"
 
 import { translatePluginMessage } from "./i18n-api"
 import type { PluginTranslate } from "@cognia/plugin-contract/lib/plugin/api/use-plugin-translations"

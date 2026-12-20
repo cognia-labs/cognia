@@ -16,7 +16,10 @@
  * surface `reason` to the user via toast / inline warning.
  */
 
-import type { WorkflowNodeErrorHandling, WorkflowNodeKind } from "@/types/workflow/visual"
+import type {
+  WorkflowNodeErrorHandling,
+  WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { hasErrorHandle, outputHandlesFor } from "./node-handles"
 
 export interface ConnectionParams {

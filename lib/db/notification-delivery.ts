@@ -16,7 +16,7 @@ import {
   type NotificationDeliveryIntent,
   type NotificationAttemptOutcome,
   type WholeNotificationDeliveryIntent,
-} from "@/types/notifications/delivery"
+} from "@cognia/plugin-contract/types/notifications/delivery"
 
 export type {
   NotificationDeliveryAttempt,

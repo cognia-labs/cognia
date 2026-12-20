@@ -2,7 +2,7 @@ import { withPluginExecutionContext } from "@/lib/plugin/core/invocation-identit
 import { executeAgent } from "@/lib/ai/agent/agent-executor"
 import { __resetBackgroundAgentManagerForTesting } from "@/lib/ai/agent/background-agent-manager"
 import { runPluginAgent, runPluginAgentStreamed } from "./run"
-import type { PluginAgentStreamEvent } from "@/types/plugin/plugin-agent-sdk"
+import type { PluginAgentStreamEvent } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 import {
   __resetContextProvidersForTesting,
   registerContextProvider,

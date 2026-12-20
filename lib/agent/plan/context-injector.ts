@@ -7,7 +7,7 @@
  * bridge until they became the goal module's capability contribution.)
  */
 
-import type { AgentPlan } from "@/types/agent/plan"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 import type { PromptOverrideSnapshot } from "@/lib/prompts/snapshot"
 import { renderPlanSystemSection } from "./prompts"
 import { findPlanPiiLeak } from "./pii-gate"

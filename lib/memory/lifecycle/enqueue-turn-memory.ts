@@ -17,7 +17,7 @@ import type { AppSettings } from "@cognia/agent-config-types"
 import { getSettings } from "@/lib/db/settings"
 import { getSession } from "@/lib/db/sessions"
 import { resolveCharacterById } from "@/lib/db/characters"
-import { resolveMemoryConfig } from "@/types/memory/memory"
+import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import { appendMemoryAuditEvent, enqueueMemoryJob } from "@/lib/db/memory-governance"
 import {
   hasUntrustedMemoryContext,

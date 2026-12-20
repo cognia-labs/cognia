@@ -5,7 +5,7 @@ import type {
   SessionWorkspaceBaseSpec,
   SessionExecutionContext,
   SessionExecutionLocation,
-} from "@/types/execution-context"
+} from "@cognia/plugin-contract/types/execution-context"
 
 export interface CreateSessionExecutionContextInput {
   sessionId: string

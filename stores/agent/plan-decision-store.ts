@@ -15,7 +15,7 @@
 import { create } from "zustand"
 
 import type { PlanResumeMode } from "@/components/agent/plan/plan-approval-card"
-import type { PlanEditPatch, PlanRefinementType } from "@/types/agent/plan"
+import type { PlanEditPatch, PlanRefinementType } from "@cognia/plugin-contract/types/agent/plan"
 
 export interface PlanDecisionHandlers {
   /** The plan these handlers decide; a panel showing another plan must not call them. */

@@ -12,7 +12,7 @@ import { listMcpAuditLog } from "@/lib/db/mcp-audit-log"
 import {
   ALL_BRIDGE_SCOPES as ALL_SCOPES,
   type ExternalBridgeSettings,
-} from "@/types/external-bridge"
+} from "@cognia/plugin-contract/types/external-bridge/index"
 import type { WorkflowMcpDeploymentDescriptor, WorkflowMcpHost } from "../handlers/workflow"
 import { buildMcpServer, startWorkflowToolRefresh, __TESTING__ } from "./server"
 import { pluginToolInvoke } from "../handlers/orchestration"

@@ -12,7 +12,7 @@ jest.mock("next-intl", () => ({
 }))
 
 import { LspEditDialog } from "./lsp-edit-dialog"
-import type { LspServerConfig } from "@/types/lsp/config"
+import type { LspServerConfig } from "@cognia/plugin-contract/types/lsp/config"
 
 const fill = (label: string, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } })

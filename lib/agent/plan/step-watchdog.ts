@@ -51,7 +51,7 @@
  * already apply to a single turn.
  */
 
-import type { PlanStepHaltCause } from "@/types/agent/plan"
+import type { PlanStepHaltCause } from "@cognia/plugin-contract/types/agent/plan"
 import { DEFAULT_SILENCE_TIMEOUT_MS } from "@/lib/chat/silence-watchdog"
 
 /** A step whose turn never begins is reported after this long. */

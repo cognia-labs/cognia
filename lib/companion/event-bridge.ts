@@ -22,7 +22,7 @@ import { loadCompanionConfig } from "@/lib/tauri/transport-companion"
 import { getRuntimeTranslator } from "@/lib/i18n/runtime-translator"
 import { notify } from "@/lib/notifications/runtime"
 import { useAccountStore } from "@/stores/account/account-store"
-import type { DevicePlatform } from "@/types/mobile/paired-device"
+import type { DevicePlatform } from "@cognia/plugin-contract/types/mobile/paired-device"
 import type { RoomDescriptor } from "@/lib/signaling/crypto"
 
 // ---------------------------------------------------------------------------

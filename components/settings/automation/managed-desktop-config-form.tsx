@@ -22,7 +22,7 @@ import {
   providerCredentialSecretId,
   remoteSandboxesGet,
 } from "@/lib/sandbox/remote-sandboxes-client"
-import type { IsolationTier } from "@/types/sandbox/environment-spec"
+import type { IsolationTier } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 /** v1 upper bounds (ADR-0233 §3); a configuration may only tighten them. */
 export const MANAGED_DESKTOP_LIMITS = Object.freeze({

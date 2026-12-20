@@ -21,7 +21,7 @@
  * The Dexie imports are lazy, like `./scheduler-tasks`: a plugin that never
  * touches Sites should not drag the subsystem into its module graph.
  */
-import type { SiteDeploymentRow } from "@/types/sites"
+import type { SiteDeploymentRow } from "@cognia/plugin-contract/types/sites"
 import type {
   PluginSiteDeployment,
   PluginSiteOperation,

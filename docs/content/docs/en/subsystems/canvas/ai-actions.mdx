@@ -104,7 +104,7 @@ sequenceDiagram
   SP->>ST: onReject → updateSuggestionStatus(...,"rejected") (:54 / :1060)
 ```
 
-The `CanvasSuggestion` type (`types/artifact/artifact.ts:324`) carries `{ id, type, range,
+The `CanvasSuggestion` type (`packages/plugin-contract/src/types/artifact/artifact.ts:324`) carries `{ id, type, range,
 originalText, suggestedText, explanation, status }`. Accept (`applySuggestion`, `artifact-store.ts:1079`)
 splices `suggestedText` into `doc.content` over `[range.startLine .. range.endLine+1]`; reject sets
 `status:"rejected"`.

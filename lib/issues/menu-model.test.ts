@@ -1,6 +1,6 @@
 import type { AssigneeOption } from "@/components/issues/assignee-picker"
-import { statusCategoryOf } from "@/types/issues"
-import type { IssueProject } from "@/types/issues"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
+import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { FULL_ISSUE_CAPABILITIES, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 import type { LabelRow } from "@/types/labels"

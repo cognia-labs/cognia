@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
-import type { RunEvent } from "@/types/execution/run"
+import type { RunEvent } from "@cognia/plugin-contract/types/execution/run"
 import { createExecutionRun, runEventJournal, semanticRunEvent } from "@/lib/db/execution-runs"
 import type { WorkSubmissionRow } from "@/lib/db/work-submissions"
 import { CanonicalLogCorruptionError } from "@/lib/ai/agent/recovery/canonical-log"

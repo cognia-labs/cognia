@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import { CommitGraphView } from "./commit-graph-view"
-import type { GitCommit, GitRef } from "@/types/git"
+import type { GitCommit, GitRef } from "@cognia/plugin-contract/types/git/index"
 
 function c(hash: string, parents: string[]): GitCommit {
   return {

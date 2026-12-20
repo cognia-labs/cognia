@@ -1,6 +1,6 @@
 import { anyTerminalRunning, wireTerminalSource } from "./terminal-source"
 import { useTerminalStore } from "@/stores/terminal/terminal-store"
-import type { PetEvent } from "@/types/pet"
+import type { PetEvent } from "@cognia/plugin-contract/types/pet/index"
 
 function session(
   status: string,

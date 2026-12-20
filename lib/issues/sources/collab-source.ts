@@ -26,7 +26,7 @@
 import { getCollabIssue, listCollabIssues } from "@/lib/db/collab-issue-mirror"
 import { enqueueCollabMutation } from "@/lib/db/mobile-outbound-queue"
 import type { CollabIssueMirrorRow } from "@/lib/db/collab-issue-mirror-types"
-import { statusCategoryOf } from "@/types/issues"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueSourceAdapter, IssueSourceQuery, UnifiedIssueItem } from "@/types/issues/unified"
 import { makeUnifiedIssueId, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 

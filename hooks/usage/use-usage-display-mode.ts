@@ -25,7 +25,7 @@ import {
   type UsageDisplayMode,
   DEFAULT_USAGE_DISPLAY,
   isUsageDisplayMode,
-} from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/index"
 
 /** Pure resolver — exported for unit tests. */
 export function resolveUsageDisplayMode(value: unknown): UsageDisplayMode {

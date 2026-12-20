@@ -18,7 +18,7 @@ import type {
   SendOptions,
 } from "@cognia/agent-config-types"
 import type { CogniaDiagnostic } from "@cognia/diagnostics"
-import type { ContextSelectionRef } from "@/types/artifact/artifact"
+import type { ContextSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 import { contextSelectionIdentity } from "@/lib/chat/mentions/selection-identity"
 import type { ContextRef } from "@/lib/chat/mentions/types"
 import type { CarriedPromptPreamble, PromptPreambleSummary } from "@/lib/chat/prompt-preamble"

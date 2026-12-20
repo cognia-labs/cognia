@@ -3,7 +3,7 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { getDb } from "@/lib/db/schema"
 import { createExecutionRun, runEventJournal } from "@/lib/db/execution-runs"
-import type { ExecutionRun, RunControlCommand } from "@/types/execution/run"
+import type { ExecutionRun, RunControlCommand } from "@cognia/plugin-contract/types/execution/run"
 import {
   createRunInterrupt,
   executeRunControlCommand,

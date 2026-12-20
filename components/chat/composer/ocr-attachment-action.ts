@@ -7,7 +7,7 @@
  * the "run OCR, then append-to-input or show-the-sheet" behaviour.
  */
 
-import type { OcrInput, OcrResult } from "@/types/ocr"
+import type { OcrInput, OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 
 export type OcrAttachmentAction = "extract-to-input" | "view-result"
 

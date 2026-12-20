@@ -15,7 +15,11 @@ import { runGenerationSwap } from "@/lib/retrieval/ingest/generation-ingest"
 import type { IVectorStore } from "@cognia/vector/store"
 import { ensureCollectionDimensionCompatible } from "@cognia/vector/dimension-guard"
 import type { ProjectChunk } from "@/types/project-knowledge"
-import type { ChunkingStrategyId, TwinChunkMetadata, VectorBackend } from "@/types/twin"
+import type {
+  ChunkingStrategyId,
+  TwinChunkMetadata,
+  VectorBackend,
+} from "@cognia/plugin-contract/types/twin/index"
 import type { KnowledgeFile } from "@/types"
 
 const COLLECTION_PREFIX = "cognia_project_"

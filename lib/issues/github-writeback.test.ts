@@ -11,7 +11,10 @@ import {
   stopGithubWritebackTracking,
   toIntegrationAction,
 } from "./github-writeback"
-import type { IntegrationAccount, IntegrationActionJob } from "@/types/plugin/plugin-integration"
+import type {
+  IntegrationAccount,
+  IntegrationActionJob,
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
 
 const mockListAccounts = jest.fn()
 const mockHostForSession = jest.fn()

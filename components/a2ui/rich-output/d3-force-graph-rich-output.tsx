@@ -3,7 +3,10 @@
 import { memo, useEffect, useRef } from "react"
 import * as d3 from "d3"
 import { cn } from "@/lib/utils"
-import type { A2UIRichOutputGraphEdge, A2UIRichOutputGraphNode } from "@/types/a2ui/schema"
+import type {
+  A2UIRichOutputGraphEdge,
+  A2UIRichOutputGraphNode,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 type ForceNode = A2UIRichOutputGraphNode & d3.SimulationNodeDatum
 type ForceLink = A2UIRichOutputGraphEdge & d3.SimulationLinkDatum<ForceNode>

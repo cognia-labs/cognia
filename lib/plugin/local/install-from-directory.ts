@@ -20,12 +20,15 @@ import { invoke } from "@tauri-apps/api/core"
 import { dispatchPluginError } from "@/lib/plugin/error-bus"
 import { isTauri } from "@/lib/tauri"
 import { loggers } from "@cognia/logging"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { packageOwnerOf, replacePluginPackage } from "@/lib/plugin/lifecycle/replace-package"
 import { runtimeResumeStateOf } from "@/lib/plugin/lifecycle/runtime-state"
 import { recordInstallOrigin } from "@/lib/plugin/origin/install-origin"
 import { forgetUnpackedSource, recordUnpackedSource } from "./unpacked-sources"
-import type { CogpackProvenance, PluginInstallOrigin } from "@/types/plugin/plugin-cogset"
+import type {
+  CogpackProvenance,
+  PluginInstallOrigin,
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 export interface InstallFromDirectoryReceipt {
   pluginId: string

@@ -28,8 +28,8 @@ import { useProjectStore } from "@/stores/project/project-store"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import type { ConversationFileSpace } from "@/types/filespace"
-import type { DockerSandboxConfig } from "@/types/sandbox"
-import type { WorkspaceRoot } from "@/types/workspace"
+import type { DockerSandboxConfig } from "@cognia/plugin-contract/types/sandbox/index"
+import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 
 import {
   LOCAL_FILESPACE_HOST_ID,

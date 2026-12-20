@@ -76,7 +76,7 @@ flowchart TD
 - **chatId resolution** — `event.channel.platformChannelId ?? event.channel.id` (`at-gate.ts:53`), because operators paste platform-native ids verbatim into the lists.
 - **Blocklist then allowlist** — blocklist hit denies (`at-gate.ts:72`); a non-empty allowlist that omits the chat denies (`at-gate.ts:76`). An empty / undefined allowlist means "any chat is fine".
 - **at-strategy** — `AtResponseStrategy = "always" | "mention_only" | "direct_only"` (`at-gate.ts:32`). The default for fresh adapters is `DEFAULT_AT_RESPONSE_STRATEGY = "mention_only"` (`at-gate.ts:35`) — safer than `always`. DMs always bypass the mention requirement since they have no mention surface.
-- **A reply to the bot counts as addressing it** — `isReplyToSelf(event)` (`types/connectors/event.ts`) satisfies the mention requirement wherever `selfMentioned` does, in this gate and in conversation admission alike. Without it the `reply-to-bot` trigger rule below could never fire in a group: admission drops an unmentioned group message before the rule is ever evaluated. The match is strict — the parent author must equal `event.selfId`, so an unknown parent never over-matches.
+- **A reply to the bot counts as addressing it** — `isReplyToSelf(event)` (`packages/plugin-contract/src/types/connectors/event.ts`) satisfies the mention requirement wherever `selfMentioned` does, in this gate and in conversation admission alike. Without it the `reply-to-bot` trigger rule below could never fire in a group: admission drops an unmentioned group message before the rule is ever evaluated. The match is strict — the parent author must equal `event.selfId`, so an unknown parent never over-matches.
 
 ```ts
 // lib/connectors/at-gate.ts:90 — mention_only branch
@@ -167,7 +167,7 @@ deliberately omits `private-default`: auto-answering every direct message sent
 to someone's own account is not a default anyone should acquire by connecting
 an account. Unmatched messages are kept, so nothing is lost while it is narrow.
 
-`defaultTriggerPolicyFor(kind)` (`types/connectors/policy.ts`) maps each
+`defaultTriggerPolicyFor(kind)` (`packages/plugin-contract/src/types/connectors/policy.ts`) maps each
 platform to its profile; plugin-contributed kinds fall through to the private
 profile. The eleven create dialogs call it instead of choosing for themselves.
 

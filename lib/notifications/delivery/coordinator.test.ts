@@ -19,10 +19,13 @@ import { listIntentsForLogicalKey } from "@/lib/db/notification-delivery"
 import { coordinateProjectionWork, operationKeyFor } from "./coordinator"
 import { runFactLogicalKey } from "./facts"
 import { __setNotificationIdentityForTesting } from "../scope"
-import { scopeKeyOf, type NotificationScope } from "@/types/notifications/scope"
-import type { NotificationPolicyContext } from "@/types/notifications/decision"
-import type { ConversationDeliveryTarget } from "@/types/connectors/event"
-import type { ExecutionRun } from "@/types/execution/run"
+import {
+  scopeKeyOf,
+  type NotificationScope,
+} from "@cognia/plugin-contract/types/notifications/scope"
+import type { NotificationPolicyContext } from "@cognia/plugin-contract/types/notifications/decision"
+import type { ConversationDeliveryTarget } from "@cognia/plugin-contract/types/connectors/event"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 const dbFixture = createDbTestFixture()
 beforeAll(dbFixture.initialize)

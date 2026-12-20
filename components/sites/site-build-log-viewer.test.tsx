@@ -18,7 +18,7 @@ jest.mock("@/hooks/sites/use-site-build-logs", () => ({
 const onHost = jest.fn(() => false)
 jest.mock("@/hooks/sites/use-site-action-gate", () => ({ useSitesHostMirror: () => onHost() }))
 
-import type { SiteBuildLogRow } from "@/types/sites"
+import type { SiteBuildLogRow } from "@cognia/plugin-contract/types/sites"
 import { SiteBuildLogViewer } from "./site-build-log-viewer"
 
 function log(overrides: Partial<SiteBuildLogRow> = {}): SiteBuildLogRow {

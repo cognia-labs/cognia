@@ -13,7 +13,7 @@
  */
 
 import Dexie from "dexie"
-import type { McpAuditLogRow } from "@/types/external-bridge"
+import type { McpAuditLogRow } from "@cognia/plugin-contract/types/external-bridge/index"
 import { getDb } from "./schema"
 
 const AUDIT_CAP = 10_000

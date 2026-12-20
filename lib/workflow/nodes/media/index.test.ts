@@ -33,7 +33,7 @@ jest.mock("@/lib/accounts/active-account-id", () => ({
 import "."
 import { decodeFrameResponse } from "."
 import { getExecutor } from "../registry"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 const INFO = {
   durationMs: 12_000,

@@ -48,7 +48,7 @@ import { Card, CardContent } from "@/components/ui/card"
 
 import { useProviderPresets } from "@/lib/subscription/core/hooks"
 import { uuidv7 } from "@/lib/subscription/core/uuidv7"
-import type { ProviderId, ProviderPreset } from "@/types/subscription"
+import type { ProviderId, ProviderPreset } from "@cognia/plugin-contract/types/subscription/index"
 import { useSubscriptionProviders } from "@/lib/subscription/core/hooks"
 import { buildPresetTemplates, type PresetTemplate } from "@/types/subscription/preset-templates"
 import { SelectablePresetCard } from "@/components/settings/presets/selectable-preset-card"

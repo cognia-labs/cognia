@@ -2,8 +2,8 @@ import { escapeMdV2 } from "./markdown-v2"
 import { serializeOutbound, serializeOutboundAsync, serializeReaction } from "./serialize"
 import { buildTelegramA2UICalls } from "./a2ui-mapper"
 jest.mock("./a2ui-mapper", () => ({ buildTelegramA2UICalls: jest.fn() }))
-import type { OutboundRequest } from "@/types/connectors/outbound"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 function makeReq(
   segments: MessageSegment[],

@@ -4253,7 +4253,7 @@ it("refreshes workspace rows after removing an additional root", () => {
 
 it("applies extension UI without transcript noise, preserves editor undo and deduplicates notifications", () => {
   const emit = (
-    update: import("@/types/agent/external-agent").ExternalAgentUiUpdate,
+    update: import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentUiUpdate,
     id = "ui"
   ) => ({
     type: "EXTENSION_UI_UPDATE" as const,

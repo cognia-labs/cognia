@@ -5,7 +5,10 @@ import type {
   HumanInputField,
   WorkflowHumanInputRequest,
 } from "@/types/workflow/human-input"
-import type { StepExecutionContext, StepExecutionResult } from "@/types/workflow/visual"
+import type {
+  StepExecutionContext,
+  StepExecutionResult,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { getDb } from "@/lib/db/schema"
 import {

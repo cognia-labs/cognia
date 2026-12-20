@@ -3,7 +3,7 @@ import { render, screen, within } from "@testing-library/react"
 import { ProjectEnvironmentRuntimeTrace } from "./project-environment-runtime-trace"
 import type { SandboxPlacementOutcome } from "@/lib/sandbox/environment-placement"
 import type { EnvironmentCatalogView } from "@/types/sandbox/environment-catalog"
-import type { EnvironmentSpec } from "@/types/sandbox/environment-spec"
+import type { EnvironmentSpec } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 import en from "@/i18n/messages/en/projectEnvironment.json"
 
 const DIGEST = `sha256:${"a".repeat(64)}`

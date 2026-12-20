@@ -5,7 +5,7 @@
  * each model call (ADR-0243 3B). Pure.
  */
 
-import type { StepUsage } from "@/types/workflow/visual"
+import type { StepUsage } from "@cognia/plugin-contract/types/workflow/visual"
 import { estimateCostFromTotals } from "@/lib/usage/session-analytics"
 
 /**

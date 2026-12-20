@@ -10,7 +10,7 @@ import type {
   PetPalette,
   PetRarity,
   PetStats,
-} from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
 import { ALL_PET_SPECIES } from "@/lib/pet/skins/species-traits"
 import { pick, randInt, seededRng, shuffle } from "./prng"
 

@@ -1,6 +1,10 @@
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
-import type { CogpackInstallRow, CogsetRow, CogsetStateRow } from "@/types/plugin/plugin-cogset"
+import type {
+  CogpackInstallRow,
+  CogsetRow,
+  CogsetStateRow,
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { applyCogsetBackup, portableCogset, portableCogsetState } from "./apply-cogsets"
 import type { ImportSummary } from "./types"

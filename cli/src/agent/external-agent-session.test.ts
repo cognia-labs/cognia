@@ -58,7 +58,7 @@ import type {
   ExternalAgentConfig,
   ExternalAgentExecutionOptions,
   ExternalAgentResult,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 import {
   applySessionMcpStatus,
@@ -2970,7 +2970,10 @@ it("keeps stale native rows unknown and reports failed inventory refresh", async
 it("delivers idle UI events only from its own native session and unsubscribes", async () => {
   const { manager } = fakeManager()
   let listener:
-    ((event: import("@/types/agent/external-agent").ExternalAgentEvent) => void) | undefined
+    | ((
+        event: import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentEvent
+      ) => void)
+    | undefined
   const detach = jest.fn()
   manager.addEventListener = jest.fn((_id, callback) => {
     listener = callback
@@ -3052,7 +3055,10 @@ it("hydrates startup extension UI once when the first turn creates a native sess
 it("persists and renders an autonomous user, assistant and tool turn without replaying owned events", async () => {
   const { manager } = fakeManager()
   let listener:
-    ((event: import("@/types/agent/external-agent").ExternalAgentEvent) => void) | undefined
+    | ((
+        event: import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentEvent
+      ) => void)
+    | undefined
   const detach = jest.fn()
   manager.addEventListener = (_id, callback) => {
     listener = callback
@@ -3139,7 +3145,10 @@ it("persists and renders an autonomous user, assistant and tool turn without rep
 it("answers an autonomous elicitation through the manager's response contract", async () => {
   const { manager } = fakeManager()
   let listener:
-    ((event: import("@/types/agent/external-agent").ExternalAgentEvent) => void) | undefined
+    | ((
+        event: import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentEvent
+      ) => void)
+    | undefined
   manager.addEventListener = (_id, callback) => {
     listener = callback
     return () => undefined
@@ -3236,7 +3245,10 @@ it.each([true, false])(
 it("buffers immediate autonomous output until the owned command commits and supports Stop", async () => {
   const { manager } = fakeManager()
   let listener:
-    ((event: import("@/types/agent/external-agent").ExternalAgentEvent) => void) | undefined
+    | ((
+        event: import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentEvent
+      ) => void)
+    | undefined
   manager.addEventListener = (_id, callback) => {
     listener = callback
     return () => undefined

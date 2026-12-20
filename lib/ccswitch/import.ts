@@ -20,7 +20,7 @@ import type {
   CcswitchProvider,
   CcswitchSkill,
 } from "@/types/ccswitch"
-import type { CustomLimitsSource } from "@/types/subscription"
+import type { CustomLimitsSource } from "@cognia/plugin-contract/types/subscription/index"
 
 /* ---- Provider usage metadata ------------------------------------------ */
 

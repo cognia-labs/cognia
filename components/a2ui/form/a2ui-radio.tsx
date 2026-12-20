@@ -13,7 +13,7 @@ import type {
   A2UIComponentProps,
   A2UIRadioComponent,
   A2UIRadioGroupComponent,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { useA2UIData } from "../a2ui-context"
 import { getBindingPath } from "@cognia/a2ui-core/data-model"
 

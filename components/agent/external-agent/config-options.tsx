@@ -24,7 +24,10 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
-import type { AcpConfigOption, AcpConfigOptionCategory } from "@/types/agent/external-agent"
+import type {
+  AcpConfigOption,
+  AcpConfigOptionCategory,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 // ============================================================================
 // Types

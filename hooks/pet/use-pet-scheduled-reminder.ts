@@ -37,7 +37,7 @@ import {
 } from "@/lib/scheduler/notification-commands"
 import { usePetStore } from "@/stores/pet/pet-store"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { PetEvent } from "@/types/pet"
+import type { PetEvent } from "@cognia/plugin-contract/types/pet/index"
 import type { ScheduledTask } from "@/types/scheduler"
 import { makeUnifiedId } from "@/types/scheduler/unified"
 

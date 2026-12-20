@@ -27,7 +27,7 @@ import { observeRetrievalSettings } from "@/lib/retrieval/settings-store"
 import { buildRetrievalRuntime } from "@/lib/retrieval/runtime"
 import { startJobWorker } from "@/lib/twin/job-worker"
 import { buildTwinWorkerConfig, isTwinDistillConfigComplete } from "@/lib/twin/worker-runtime"
-import { DEFAULT_TWIN_RUNTIME_SETTINGS } from "@/types/twin"
+import { DEFAULT_TWIN_RUNTIME_SETTINGS } from "@cognia/plugin-contract/types/twin/index"
 import { DEFAULT_RETRIEVAL_SETTINGS } from "@/types/retrieval/settings"
 
 export { buildTwinWorkerConfig, isTwinDistillConfigComplete } from "@/lib/twin/worker-runtime"

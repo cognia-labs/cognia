@@ -10,7 +10,7 @@ import {
   attachWebviewPoster,
   dispatchWebviewMessage,
 } from "@/lib/plugin/registries/webview-registry"
-import type { PluginProjectAPI } from "@/types/plugin/plugin"
+import type { PluginProjectAPI } from "@cognia/plugin-contract/types/plugin/plugin"
 
 jest.mock("@/lib/plugin/api/project-api", () => ({ createProjectAPI: jest.fn() }))
 

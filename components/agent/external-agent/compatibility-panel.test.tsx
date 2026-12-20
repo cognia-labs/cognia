@@ -4,7 +4,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react"
 
 import en from "@/i18n/messages/en.json"
-import type { ExternalAgentBenchmarkCapabilityEntry } from "@/types/agent/external-agent"
+import type { ExternalAgentBenchmarkCapabilityEntry } from "@cognia/plugin-contract/types/agent/external-agent"
 import { ExternalAgentCompatibilityPanel } from "./compatibility-panel"
 
 const diag = en.externalAgent.manager.diagnostics

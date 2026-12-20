@@ -22,7 +22,7 @@ import { CalendarPlusIcon, CheckCircle2Icon, FolderOpenIcon, UsersIcon } from "l
 import { nextStartStep, startProgress } from "@/lib/glance/build-start"
 import type { GlanceStartStep, GlanceStartStepId } from "@/lib/glance/snapshot"
 import { cn } from "@/lib/utils"
-import type { GlanceModuleSize } from "@/types/glance/layout"
+import type { GlanceModuleSize } from "@cognia/plugin-contract/types/glance/layout"
 
 import { useGlance } from "../glance-context"
 import {

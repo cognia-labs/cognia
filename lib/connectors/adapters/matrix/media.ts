@@ -16,8 +16,8 @@ import {
   connectorsAttachmentRead,
   connectorsMatrixEncryptedMediaFetch,
 } from "@/lib/connectors/tauri/commands"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 const INLINE_IMAGE_LIMIT_BYTES = 6 * 1024 * 1024
 

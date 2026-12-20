@@ -26,7 +26,7 @@ import {
 import type {
   PluginCharacterDef,
   PluginCharacterPackDef,
-} from "@/types/plugin/plugin-character-pack"
+} from "@cognia/plugin-contract/types/plugin/plugin-character-pack"
 
 const PLUGIN_ID = "demo-plugin"
 const PACK_ID = "workplace"

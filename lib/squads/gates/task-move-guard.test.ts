@@ -5,7 +5,7 @@ import {
   sortColumn,
   type TaskMoveDenial,
 } from "./task-move-guard"
-import type { TeamStatus, TeamTaskStatus } from "@/types/agent/agent-team"
+import type { TeamStatus, TeamTaskStatus } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const ALL: TeamTaskStatus[] = [
   "pending",

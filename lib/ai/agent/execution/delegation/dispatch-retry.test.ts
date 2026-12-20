@@ -4,7 +4,7 @@ import {
   waitForRetry,
   type DispatchRetryPolicy,
 } from "./dispatch-retry"
-import type { PluginDispatchErrorEnvelope } from "@/types/plugin/plugin-agent-sdk"
+import type { PluginDispatchErrorEnvelope } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 
 const policy: DispatchRetryPolicy = { maxRetries: 2, baseDelayMs: 1_000, maxDelayMs: 8_000 }
 

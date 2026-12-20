@@ -12,7 +12,7 @@ import {
   type StartSquadRunDeps,
 } from "./start-squad-run"
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
+import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
 import type { SquadReadiness } from "@/lib/squads/squad-readiness"
 
 interface Harness {

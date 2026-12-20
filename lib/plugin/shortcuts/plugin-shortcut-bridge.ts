@@ -22,7 +22,7 @@
 
 import { loggers } from "@cognia/logging"
 import { isTauri } from "@/lib/tauri"
-import type { ShortcutOptions } from "@/types/plugin"
+import type { ShortcutOptions } from "@cognia/plugin-contract/types/plugin/index"
 import { executeCommand, registerCommand } from "@/lib/plugin/commands/registry"
 import { useShortcutStore } from "@/lib/shortcuts/registry"
 import { normalizeKeyCombo, parseKeyEvent } from "@/lib/shortcuts/utils"

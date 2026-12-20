@@ -4,7 +4,7 @@
 // reaches it through `lib/chat/team-file-inputs.ts`.
 
 import { getExecutionRun } from "@/lib/db/execution-runs"
-import { isTerminalRunStatus } from "@/types/execution/run"
+import { isTerminalRunStatus } from "@cognia/plugin-contract/types/execution/run"
 import type { TeamFileRunInputsPort } from "@/types/modules/ports/team-file-run-inputs"
 
 import { prepareRunInputs } from "../run-inputs"

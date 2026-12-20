@@ -5,8 +5,12 @@ import {
   resolveRetryPolicy,
   TEAM_RECONCILE_NODE_ID,
 } from "./synthesize-workflow"
-import { DEFAULT_RETRY_POLICY } from "@/types/workflow/visual"
-import type { AgentTeam, AgentTeamConfig, AgentTeamTask } from "@/types/agent/agent-team"
+import { DEFAULT_RETRY_POLICY } from "@cognia/plugin-contract/types/workflow/visual"
+import type {
+  AgentTeam,
+  AgentTeamConfig,
+  AgentTeamTask,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 const team: AgentTeam = {
   id: "team-1",

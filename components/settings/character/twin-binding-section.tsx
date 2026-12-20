@@ -58,7 +58,7 @@ import { observeTwins } from "@/lib/db/twins"
 import { countTwinChunksByTwin } from "@/lib/db/twin-chunks"
 import { getTwinProfile } from "@/lib/db/twin-profile"
 import { listTwinSourcesByTwin } from "@/lib/db/twin-sources"
-import { DEFAULT_TWIN_SETTINGS, type TwinSettings } from "@/types/twin"
+import { DEFAULT_TWIN_SETTINGS, type TwinSettings } from "@cognia/plugin-contract/types/twin/index"
 
 export interface TwinBindingValue {
   twinId?: string

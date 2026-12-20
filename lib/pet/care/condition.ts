@@ -6,8 +6,8 @@
 // hysteresis gap (enter at 25, clear at 45) prevents flapping. A rolling
 // care-quality EMA tracks how well-kept the pet has been over its lifetime.
 
-import type { PetCareState, PetCondition, PetNeeds } from "@/types/pet"
-import { normalizeCareState } from "@/types/pet"
+import type { PetCareState, PetCondition, PetNeeds } from "@cognia/plugin-contract/types/pet/index"
+import { normalizeCareState } from "@cognia/plugin-contract/types/pet/index"
 import type { PetCarePauseWindow } from "@/types/pet/host-profile"
 import { activeCarePause, pausedOverlapMs } from "./pause"
 

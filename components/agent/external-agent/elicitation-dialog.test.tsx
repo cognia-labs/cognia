@@ -7,7 +7,7 @@ import { NextIntlClientProvider } from "next-intl"
 
 import en from "@/i18n/messages/en.json"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import type { AcpElicitationRequest } from "@/types/agent/external-agent"
+import type { AcpElicitationRequest } from "@cognia/plugin-contract/types/agent/external-agent"
 
 import { ExternalAgentElicitationDialog } from "./elicitation-dialog"
 

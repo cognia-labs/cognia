@@ -1,5 +1,5 @@
 import { goalStatusChartColor, goalStatusStyle } from "./goal-status-style"
-import type { GoalStatus } from "@/types/goal"
+import type { GoalStatus } from "@cognia/plugin-contract/types/goal"
 
 describe("goalStatusStyle", () => {
   it("maps active to the success tone with a pulsing dot", () => {

@@ -17,7 +17,10 @@
 
 import { loggers } from "@cognia/logging"
 import { evaluateContextWhen } from "@/lib/plugin/context-keys/context-key-store"
-import type { ContextMenuContext, ContextMenuItem } from "@/types/plugin"
+import type {
+  ContextMenuContext,
+  ContextMenuItem,
+} from "@cognia/plugin-contract/types/plugin/index"
 
 export interface PluginContextMenuEntry {
   /** Namespaced id: `<pluginId>:<localId>` (matches the CustomEvent name). */

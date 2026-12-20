@@ -5,7 +5,10 @@ import { renderHook, waitFor } from "@testing-library/react"
 
 jest.mock("@/lib/tauri/transport-instance", () => ({ transport: { call: jest.fn() } }))
 
-import type { WorkflowRunEventRow, WorkflowRunRow } from "@/types/workflow/visual"
+import type {
+  WorkflowRunEventRow,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 import { useHostRunEvents, type HostRunEventsPage } from "./use-host-run-events"
 

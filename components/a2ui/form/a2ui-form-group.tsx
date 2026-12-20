@@ -8,7 +8,10 @@
 import React, { memo, useMemo, useState, useContext } from "react"
 import { spacing } from "../layout/spacing"
 import { cn } from "@/lib/utils"
-import type { A2UIComponentProps, A2UIBaseComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIBaseComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { A2UIChildRenderer } from "../a2ui-child-renderer"
 import type { ValidationRule } from "@/hooks/a2ui/use-a2ui-form"
 import { A2UIDataCtx } from "@/hooks/a2ui/use-a2ui-context"

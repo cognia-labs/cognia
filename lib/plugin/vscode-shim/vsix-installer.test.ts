@@ -5,7 +5,7 @@
 
 import JSZip from "jszip"
 import { installVsix, MAX_FULL_VSIX_BYTES } from "./vsix-installer"
-import type { VsCodeManifest } from "@/types/plugin/plugin-vscode"
+import type { VsCodeManifest } from "@cognia/plugin-contract/types/plugin/plugin-vscode"
 
 interface FixtureBuilder {
   pkgJson: VsCodeManifest

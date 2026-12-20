@@ -7,7 +7,7 @@
  */
 
 import type { ScheduledTask } from "@/types/scheduler"
-import type { Issue } from "@/types/issues"
+import type { Issue } from "@cognia/plugin-contract/types/issues/index"
 import type { BuiltInSkillContext } from "../types"
 import { resolveWorkspaceId } from "./_core"
 

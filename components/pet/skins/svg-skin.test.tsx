@@ -1,7 +1,7 @@
 import { render } from "@testing-library/react"
 import { ALL_PET_SPECIES } from "@/lib/pet/skins/species-traits"
 import { svgSkin } from "./svg-skin"
-import type { PetBones, PetSkinRenderProps } from "@/types/pet"
+import type { PetBones, PetSkinRenderProps } from "@cognia/plugin-contract/types/pet/index"
 
 function makeBones(overrides: Partial<PetBones> = {}): PetBones {
   return {

@@ -1,7 +1,10 @@
 /** Pinned public research tasks and rubric protocol; no network or model calls. */
 import type { AppSettings } from "@cognia/agent-config-types"
 import type { ProviderName } from "@cognia/provider-types/provider"
-import { DEFAULT_TEAM_CONFIG, type AgentTeamTask } from "@/types/agent/agent-team"
+import {
+  DEFAULT_TEAM_CONFIG,
+  type AgentTeamTask,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import type { TeamEvalDefinition } from "./team-execution"
 
 export const MULTIAGENTBENCH_PROFILE = "multiagentbench-research-text-v1" as const

@@ -21,7 +21,11 @@
  * the way in and rebuilding on the way out means only this module has to know.
  */
 
-import type { AgentTeam, AgentTeammate, AgentTeamTask } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  AgentTeamTask,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { recordTombstones } from "./tombstones"
 import { getDb, withDbReopenRetry } from "./schema"
 

@@ -1,4 +1,4 @@
-import type { PetInteractionGateState } from "@/types/pet"
+import type { PetInteractionGateState } from "@cognia/plugin-contract/types/pet/index"
 import {
   INTERACTION_COOLDOWN_MS,
   canInteract,

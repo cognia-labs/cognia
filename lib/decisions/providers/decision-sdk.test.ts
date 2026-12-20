@@ -2,7 +2,11 @@
 jest.unmock("ai")
 
 import type { PlatformFetch } from "@/lib/network/platform-fetch"
-import type { DecisionHttpPresetId, DecisionRequest, DecisionSettings } from "@/types/decisions"
+import type {
+  DecisionHttpPresetId,
+  DecisionRequest,
+  DecisionSettings,
+} from "@cognia/plugin-contract/types/decisions/index"
 import { decideWithSdk } from "./decision-sdk"
 import { DECISION_HTTP_PRESETS, resolveDecisionEndpoint } from "../presets"
 

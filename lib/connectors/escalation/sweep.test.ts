@@ -18,7 +18,10 @@ import {
   upsertByConversationKey,
 } from "@/lib/db/conversation-overrides"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import type { EscalationAction, EscalationPolicy } from "@/types/connectors/escalation"
+import type {
+  EscalationAction,
+  EscalationPolicy,
+} from "@cognia/plugin-contract/types/connectors/escalation"
 import type { EscalationActionContext } from "./actions"
 
 const mockNotify = jest.fn(async () => "n1")

@@ -10,7 +10,11 @@ import type { PendingSquadReview } from "@/hooks/squads/use-pending-squad-review
 import type { SquadRouteState } from "@/hooks/squads/use-squad-route-state"
 import type { SquadRunControl } from "@/hooks/squads/use-squad-run-control"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { AgentTeam, AgentTeamTask, AgentTeammate } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeamTask,
+  AgentTeammate,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 let mockReviews: PendingSquadReview[] = []
 jest.mock("@/hooks/squads/use-pending-squad-reviews", () => ({

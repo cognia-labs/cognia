@@ -2,7 +2,7 @@
 
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import type { NotificationDeliveryIntent } from "@/types/notifications/delivery"
+import type { NotificationDeliveryIntent } from "@cognia/plugin-contract/types/notifications/delivery"
 import type { UnifiedExecutionRow } from "@/lib/execution/monitor-model"
 
 jest.mock("next-intl", () => ({

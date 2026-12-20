@@ -14,8 +14,11 @@ import { listRecentMessages } from "@/lib/db/messages"
 import { getByPlatformUser } from "@/lib/db/platform-identities"
 import type { PlatformIdentityRow } from "@/lib/db/connector-types"
 import { buildCopilotTranscript, type TranscriptRow } from "@/lib/reply-copilot/build-state"
-import { parseConversationKey, type PlatformIdentity } from "@/types/connectors/event"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import {
+  parseConversationKey,
+  type PlatformIdentity,
+} from "@cognia/plugin-contract/types/connectors/event"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 
 /** The adapter's own account / bot ids, so its echoed sends read as "me". */
 export async function selfPlatformIdsForAdapter(adapterId: string): Promise<Set<string>> {

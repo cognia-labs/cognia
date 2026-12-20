@@ -3,14 +3,14 @@ import type {
   AcpPermissionMode,
   ExternalAgentConfig,
   ExternalAgentResult,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { LifecycleAgentConfig } from "@/lib/ai/agent/external/lifecycle/credentials"
 import { assertOwnedBotWorkspace, digestBotArtifact } from "../workspace/bot-run"
 import { getBotRunStep, completeBotRunStep } from "@/lib/db/bot-run-steps"
 import { pluginHasApiPermission } from "./permission-api"
 import { redactText } from "@cognia/redact"
 import { assertNoLeakingPii } from "./plugin-pii-gate"
-import { DEFAULT_EXTERNAL_AGENT_RETRY_CONFIG } from "@/types/agent/external-agent"
+import { DEFAULT_EXTERNAL_AGENT_RETRY_CONFIG } from "@cognia/plugin-contract/types/agent/external-agent"
 import {
   ENGINE_PROFILE_ENV,
   engineLaunchProfileEnv,
@@ -552,7 +552,7 @@ async function dispatchPluginExternalAgent(
   let unexpectedPermissionRequest = false
   const handlePermission = async (
     request: Extract<
-      import("@/types/agent/external-agent").ExternalAgentEvent,
+      import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentEvent,
       { type: "permission_request" }
     >["request"]
   ) => {

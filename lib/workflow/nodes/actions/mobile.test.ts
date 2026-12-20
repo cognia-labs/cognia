@@ -3,8 +3,8 @@
  */
 import "fake-indexeddb/auto"
 import { runMobileCamera, runMobileStep, selectTargetDevice, selectTargetDevices } from "./mobile"
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { RemoteStepExecutionError } from "@/lib/workflow/runtime/remote-step-broker"
 
 const NOW = 1_000_000

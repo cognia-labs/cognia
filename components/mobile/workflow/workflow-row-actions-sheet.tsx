@@ -11,7 +11,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { WorkflowGraphViewer, type WorkflowGraph } from "./workflow-graph-viewer"
 import { enqueue as enqueueOutbound } from "@/lib/db/mobile-outbound-queue"
 import { useSettingsStore } from "@/stores/settings"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 /**
  * Project the persisted React Flow graph into the read-only viewer's shape.

@@ -13,7 +13,10 @@ import {
   updateDocumentTemplate,
   type DocumentTemplateRow,
 } from "@/lib/db/document-templates"
-import type { ArtifactLanguage, CanvasDocumentCreator } from "@/types/artifact/artifact"
+import type {
+  ArtifactLanguage,
+  CanvasDocumentCreator,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 import {
   BUILTIN_DOCUMENT_TEMPLATE_FORMAT,

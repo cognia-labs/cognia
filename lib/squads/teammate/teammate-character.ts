@@ -24,7 +24,11 @@
 
 import type { Character } from "@cognia/agent-config-types"
 import { materializeVariantProfile } from "@cognia/agent-config-types/agent-variant"
-import type { AgentTeam, AgentTeammate, ResolvedCapabilities } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  ResolvedCapabilities,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { clampSandboxPolicy } from "@/lib/sandbox/policy-bridge"
 import { resolvePrompt } from "@/lib/prompts/resolve"
 import { definePrompt } from "@/lib/prompts/types"

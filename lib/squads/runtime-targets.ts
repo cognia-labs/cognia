@@ -21,13 +21,17 @@
  *      construction.
  */
 
-import type { AgentTeam, AgentTeammate, TeammateRuntime } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  TeammateRuntime,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import {
   DEFAULT_TEAMMATE_RUNTIME,
   RESERVED_MENTION_NAMES,
   VIRTUAL_AGENT_IDS,
   type VirtualAgentId,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 export type MentionTarget =
   | {

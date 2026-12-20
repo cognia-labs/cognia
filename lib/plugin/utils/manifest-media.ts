@@ -13,7 +13,7 @@
  * the same check the media reader applies.
  */
 
-import type { PluginManifestMediaItem } from "@/types/plugin"
+import type { PluginManifestMediaItem } from "@cognia/plugin-contract/types/plugin/index"
 
 export type PluginGalleryItemKind = PluginManifestMediaItem["type"]
 

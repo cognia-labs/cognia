@@ -23,7 +23,7 @@
 
 import { create } from "zustand"
 
-import type { AcpElicitationRequest } from "@/types/agent/external-agent"
+import type { AcpElicitationRequest } from "@cognia/plugin-contract/types/agent/external-agent"
 
 export interface PendingExternalElicitation {
   /** The chat session whose pane shows the dialog. */

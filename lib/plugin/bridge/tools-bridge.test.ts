@@ -7,7 +7,7 @@ import { z } from "zod"
 import { PluginToolsBridge, createPluginToolsBridge } from "./tools-bridge"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import type { PluginRegistry } from "../core/registry"
-import type { PluginTool, PluginToolDef } from "@/types/plugin"
+import type { PluginTool, PluginToolDef } from "@cognia/plugin-contract/types/plugin/index"
 
 // Mock plugin store
 jest.mock("@/stores/plugin-runtime", () => ({

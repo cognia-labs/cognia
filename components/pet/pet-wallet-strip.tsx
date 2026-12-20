@@ -11,7 +11,11 @@ import { cn } from "@/lib/utils"
 import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { normalizeCoins, normalizeStreak, type PetStreak } from "@/types/pet"
+import {
+  normalizeCoins,
+  normalizeStreak,
+  type PetStreak,
+} from "@cognia/plugin-contract/types/pet/index"
 import { coinMultiplier } from "@/lib/pet/economy/streak"
 
 export interface PetWalletStripProps {

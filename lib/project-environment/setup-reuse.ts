@@ -11,7 +11,7 @@ import type {
   ProjectEnvironment,
   ProjectEnvironmentInitialization,
   ProjectEnvironmentSetupReuse,
-} from "@/types/project-environment"
+} from "@cognia/plugin-contract/types/project-environment"
 import { BootstrapAgentValidationError } from "./bootstrap-agent"
 import type { ProjectSecretPreflightItem } from "./project-secrets"
 

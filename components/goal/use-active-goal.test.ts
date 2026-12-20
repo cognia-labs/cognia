@@ -2,7 +2,7 @@ import "fake-indexeddb/auto"
 import { renderHook, waitFor } from "@testing-library/react"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createGoal } from "@/lib/db/goals"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import { useOpenGoal } from "./use-active-goal"
 
 const CONFIG: Goal["config"] = {

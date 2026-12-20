@@ -47,7 +47,7 @@ lib/twin/
 
 lib/retrieval/ingest/ # 共享 dispatch / parse / chunk / embed + importers/（聊天/代码/邮件导出 → RawSource）
 
-types/twin/index.ts   # 完整类型模型（Twin, Source, Chunk, Profile, Draft, Job, Settings）
+packages/plugin-contract/src/types/twin/index.ts   # 完整类型模型（Twin, Source, Chunk, Profile, Draft, Job, Settings）
 lib/db/twin-*.ts      # 6 张 Dexie 表 + twin-runtime 设置行
 components/twin/       # 5 tab 工作台 UI + persona 子 tab + 对话框
 app/(app)/twin/page.tsx     # 工作台路由
@@ -88,7 +88,7 @@ flowchart LR
 
 ## 多孪生是设计前提
 
-"孪生"是一等的 registry 行（`Twin`，`types/twin/index.ts:480`），但绑定是 **软** 的：角色通过 `Character.twinId` 启用，并通过 `Character.twinSettings` 调参。
+"孪生"是一等的 registry 行（`Twin`，`packages/plugin-contract/src/types/twin/index.ts:480`），但绑定是 **软** 的：角色通过 `Character.twinId` 启用，并通过 `Character.twinSettings` 调参。
 
 <TypeTable
   type={{

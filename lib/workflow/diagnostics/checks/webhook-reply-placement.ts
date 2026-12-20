@@ -13,7 +13,7 @@
  * check is an error, so the publish gate refuses it on publish and on rollback.
  */
 
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { isLocalWorkflowHostRef } from "@/lib/workflow/runtime/local-host-ref"
 import { makeDiagnostic } from "../diagnostic-id"
 import type { Diagnostic } from "../types"

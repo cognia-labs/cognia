@@ -18,7 +18,7 @@ import {
   expectedEmbeddingDimension,
   type RagEmbeddingProvider,
 } from "@cognia/provider-embedding/embedding-catalog"
-import type { TwinEmbeddingIndexRecord } from "@/types/twin"
+import type { TwinEmbeddingIndexRecord } from "@cognia/plugin-contract/types/twin/index"
 
 /** Machine-readable degradation / failure code for a stale twin index. */
 export const TWIN_EMBEDDING_REBUILD_REQUIRED = "rebuild-required"

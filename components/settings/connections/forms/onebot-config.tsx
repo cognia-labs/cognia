@@ -38,7 +38,7 @@ import {
 import { emitCredentialsRotated } from "@/lib/connectors/credentials-events"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { CONNECTORS_SERVER_PORT } from "@/lib/connectors/server-transport"
-import { defaultTriggerPolicyFor } from "@/types/connectors/policy"
+import { defaultTriggerPolicyFor } from "@cognia/plugin-contract/types/connectors/policy"
 import { useAdapterCredentials } from "@/hooks/connectors/use-adapter-credentials"
 import { AdapterFormSections, type FormSection } from "./_shared/adapter-form-sections"
 import { CredentialInput } from "./_shared/credential-input"

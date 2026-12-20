@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event"
 import { SessionSummaryCardMenu } from "./session-summary-card-menu"
 import { useSessionSummaryCardPrefs } from "@/components/shell/use-session-summary-card-prefs"
 import { revealSessionPanel } from "@/lib/artifacts/reveal"
-import { DEFAULT_SUMMARY_CARD_ROWS } from "@/types/shell/session-summary-card"
+import { DEFAULT_SUMMARY_CARD_ROWS } from "@cognia/plugin-contract/types/shell/session-summary-card"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,

@@ -33,8 +33,8 @@ import type {
   PluginGlanceAPI,
   PluginGlanceModuleData,
   PluginGlanceModuleInput,
-} from "@/types/plugin"
-import { pluginEntryId } from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/plugin/index"
+import { pluginEntryId } from "@cognia/plugin-contract/types/glance/layout"
 import { isGlancePluginLocalId, type GlancePluginModuleDef } from "@/lib/glance/plugin-data"
 import { GlancePluginModuleError, glancePluginModules } from "@/lib/glance/plugin-registry"
 import { recordSilentFailure } from "../contracts/diagnostics-store"

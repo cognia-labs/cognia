@@ -24,7 +24,7 @@ jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 import type { CogsetsView } from "@/hooks/plugins/use-cogsets"
-import type { CogsetRow } from "@/types/plugin/plugin-cogset"
+import type { CogsetRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { CogsetManagerDialog, type CogsetManagerDialogProps } from "./cogset-manager-dialog"
 

@@ -26,7 +26,7 @@ import {
   type HostFeatureManifest,
 } from "@/lib/platform/host-feature-manifest"
 import type { Platform } from "@/lib/platform/detect"
-import type { DevicePlatform } from "@/types/mobile/paired-device"
+import type { DevicePlatform } from "@cognia/plugin-contract/types/mobile/paired-device"
 import type { DeviceCapabilityCell } from "./types"
 
 /**

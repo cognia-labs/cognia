@@ -17,7 +17,7 @@
 // The pure helpers (shouldFold, foldKey) are testable; the DB glue writes the
 // `incident` policy-state row the planner reads.
 
-import type { NotificationPolicyStateRow } from "@/types/notifications/decision"
+import type { NotificationPolicyStateRow } from "@cognia/plugin-contract/types/notifications/decision"
 import type { PlannerFact } from "./planner"
 import { stableHash } from "../result/materiality"
 import {

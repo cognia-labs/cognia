@@ -1,6 +1,6 @@
-import type { ResolvedThemeColors, ThemeColors } from "@/types/plugin/plugin"
+import type { ResolvedThemeColors, ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 import { adjustForegroundLightnessToTarget, wcagContrast } from "./contrast"
-import type { WcagTarget } from "@/types/appearance"
+import type { WcagTarget } from "@cognia/plugin-contract/types/appearance/index"
 
 export interface AuditFailure {
   pair: [keyof ThemeColors, keyof ThemeColors]

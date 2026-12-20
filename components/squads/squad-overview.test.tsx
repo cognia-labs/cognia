@@ -40,9 +40,9 @@ import {
   type AgentTeam,
   type AgentTeamTask,
   type AgentTeammate,
-} from "@/types/agent/agent-team"
-import type { AgentTeamRunRecord } from "@/types/agent/agent-team-runtime"
-import type { ExecutionRun } from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/agent/agent-team"
+import type { AgentTeamRunRecord } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 const squad = {
   id: "a",

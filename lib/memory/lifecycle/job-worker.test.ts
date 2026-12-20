@@ -1,4 +1,4 @@
-import type { MemoryJob } from "@/types/memory/governance"
+import type { MemoryJob } from "@cognia/memory/types/governance"
 import { composeTurnText } from "@/lib/chat/prompt-preamble"
 import { attachmentEvidenceSourceId } from "@cognia/memory/extract/project-attachment-evidence"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"

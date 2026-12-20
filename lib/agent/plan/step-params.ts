@@ -15,7 +15,7 @@
  * renderer capture module, and its own unit test.
  */
 
-import type { PlanStepKind, PlanStepParams } from "@/types/agent/plan"
+import type { PlanStepKind, PlanStepParams } from "@cognia/plugin-contract/types/agent/plan"
 
 /** Why a params object cannot be used. */
 export type PlanStepParamsError = "missing"

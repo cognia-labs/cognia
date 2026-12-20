@@ -3,7 +3,7 @@ jest.mock("@/lib/decisions/config", () => ({ loadDecisionSettings: jest.fn() }))
 jest.mock("@/lib/decisions/run-decision", () => ({ runDecision: jest.fn() }))
 
 import type { LlmClient } from "@/lib/twin/distill/llm"
-import type { DecisionRequest, DecisionResult } from "@/types/decisions"
+import type { DecisionRequest, DecisionResult } from "@cognia/plugin-contract/types/decisions/index"
 import type { CopilotTranscript } from "./build-state"
 import type { CopilotKnowledge } from "./knowledge"
 import { UNSPECIFIED_RELATIONSHIP, runCopilot, type CopilotRunDeps } from "./run-copilot"

@@ -29,7 +29,10 @@
 import * as Y from "yjs"
 import { fromBase64, toBase64 } from "lib0/buffer"
 
-import type { CanvasCrdtAnchor, LineRange } from "@/types/canvas/collaboration"
+import type {
+  CanvasCrdtAnchor,
+  LineRange,
+} from "@cognia/plugin-contract/types/canvas/collaboration"
 import { loggers } from "@cognia/logging"
 
 export type { CanvasCrdtAnchor }

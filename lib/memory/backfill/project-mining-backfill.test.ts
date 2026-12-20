@@ -1,5 +1,5 @@
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { ProjectMiningRun } from "@/types/memory/governance"
+import type { ProjectMiningRun } from "@cognia/memory/types/governance"
 import {
   BACKFILL_PENDING_JOB_CEILING,
   BACKFILL_SESSION_BATCH,

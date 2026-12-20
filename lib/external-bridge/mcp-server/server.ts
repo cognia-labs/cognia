@@ -22,8 +22,14 @@ import {
 import { completable } from "@modelcontextprotocol/sdk/server/completable.js"
 import { z } from "zod"
 import { assertSafeExternalContent, ContentSafetyBlockedError } from "@cognia/content-safety"
-import type { BridgeScope, ExternalBridgeSettings } from "@/types/external-bridge"
-import { ALL_BRIDGE_SCOPES, WORKFLOW_MCP_LIFECYCLE_TOOL_NAMES } from "@/types/external-bridge"
+import type {
+  BridgeScope,
+  ExternalBridgeSettings,
+} from "@cognia/plugin-contract/types/external-bridge/index"
+import {
+  ALL_BRIDGE_SCOPES,
+  WORKFLOW_MCP_LIFECYCLE_TOOL_NAMES,
+} from "@cognia/plugin-contract/types/external-bridge/index"
 import { listSkills, getSkill } from "@/lib/db/skills"
 import { listCharacters, resolveCharacterById } from "@/lib/db/characters"
 import { recordCall } from "../audit-log"
@@ -75,7 +81,7 @@ import {
   ISSUE_STAGE_MAX,
   ISSUE_STATUSES,
   ISSUE_TRIAGE_STATES,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 import { spawnTask } from "../handlers/spawn-task"
 import { browserTool, type BrowserToolOutput } from "../handlers/browser"
 import {

@@ -6,8 +6,11 @@ import { installBot } from "@/lib/db/bot-installations"
 import { listBotDeliveries, pruneSettledBotDeliveries } from "@/lib/db/bot-event-deliveries"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { __resetBotsForTesting, registerBot } from "@/lib/plugin/registries/bot-registry"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { PluginBotDef, PluginBotTriggerDef } from "@/types/plugin/plugin-bot"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type {
+  PluginBotDef,
+  PluginBotTriggerDef,
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import { CONNECTOR_INBOUND_EVENT_TYPE, dispatchConnectorInboundToBots } from "./connector-inbound"
 

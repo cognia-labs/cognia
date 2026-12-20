@@ -19,7 +19,7 @@ import { Badge } from "@/components/ui/badge"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { countTwinChunksByTwin } from "@/lib/db/twin-chunks"
 import { listTwinSourcesByTwin } from "@/lib/db/twin-sources"
-import { DEFAULT_TWIN_SETTINGS, type TwinSettings } from "@/types/twin"
+import { DEFAULT_TWIN_SETTINGS, type TwinSettings } from "@cognia/plugin-contract/types/twin/index"
 
 interface Props {
   twinId: string

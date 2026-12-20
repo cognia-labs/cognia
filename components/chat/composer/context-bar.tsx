@@ -59,10 +59,10 @@ import { gitBranches, gitRefs } from "@/lib/git/commands"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import { useLocalCheckoutPeers } from "@/hooks/chat/use-local-checkout-peers"
 import { cn } from "@/lib/utils"
-import type { GitBranch, GitRef } from "@/types/git"
+import type { GitBranch, GitRef } from "@cognia/plugin-contract/types/git/index"
 import type { Project } from "@/types"
-import type { ProjectEnvironment } from "@/types/project-environment"
-import type { SessionWorkspaceBaseSpec } from "@/types/execution-context"
+import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
+import type { SessionWorkspaceBaseSpec } from "@cognia/plugin-contract/types/execution-context"
 import type { NewChatExecutionSelection } from "@/components/chat/new-chat-execution-picker"
 
 const NO_BRANCHES: GitBranch[] = []

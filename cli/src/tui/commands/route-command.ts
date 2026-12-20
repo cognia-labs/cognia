@@ -13,7 +13,7 @@
  * a fresh session picks up the toggle — but a single live session does not
  * re-route each turn. Pure handler; the App interprets the returned effect.
  */
-import { DEFAULT_AUTO_ROUTING } from "@/types/routing/tool-route"
+import { DEFAULT_AUTO_ROUTING } from "@cognia/plugin-contract/types/routing/tool-route"
 
 import { parseBooleanToggle } from "./command-builders"
 import type { CommandDescriptor, CommandEffect, CommandContext } from "./types"

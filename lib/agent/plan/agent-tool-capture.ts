@@ -3,7 +3,7 @@
 /** Host-side owner of the plan tools. Only explicit execution requests
  * enter the plan runtime. Assistant events can be replayed freely. */
 import type { PluginToolExecRequest } from "@/lib/plugin/bridge/agent-tool-types"
-import { isTerminalPlanStatus } from "@/types/agent/plan"
+import { isTerminalPlanStatus } from "@cognia/plugin-contract/types/agent/plan"
 import { linearAgentTurnSteps, materializeSteps } from "./steps"
 import { validatePlanStepParams } from "./step-params"
 import { findPlanCapturedFrom } from "./exit-plan-capture"
@@ -14,7 +14,7 @@ import type {
   PlanExecutionMode,
   PlanStepKind,
   PlanStepStatus,
-} from "@/types/agent/plan"
+} from "@cognia/plugin-contract/types/agent/plan"
 
 const CORE_TOOL_PREFIX = "mcp__cognia-tools__"
 const CREATE_NAMES = new Set(["create_plan"])

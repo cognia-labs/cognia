@@ -27,9 +27,9 @@
 
 import { isTerminalTeamStatus } from "@cognia/agent-orchestration/rules"
 import type { HostProfile } from "@/lib/platform/capabilities"
-import type { AgentTeamRunRecord } from "@/types/agent/agent-team-runtime"
-import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
-import type { ExecutionRunInterrupt } from "@/types/execution/run"
+import type { AgentTeamRunRecord } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
+import type { SessionSshWorkspaceBinding } from "@cognia/plugin-contract/types/execution-context"
+import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 
 import { SSH_WORKSPACE_RECOVERY_REASONS } from "../durable/team-recovery"
 import { readFrozenRemoteWorkspace } from "../workspace/ssh-workspace-controller"

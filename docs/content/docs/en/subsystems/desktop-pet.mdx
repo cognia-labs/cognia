@@ -124,7 +124,7 @@ subtracts the covered span, so the desktop, the paired mirror and the tray agree
 
 ## Four governed renderers
 
-`types/pet/skin.ts` defines the common contract for built-in **SVG**, **Live2D Cubism 3–5**, **Sprite v2**,
+`packages/plugin-contract/src/types/pet/skin.ts` defines the common contract for built-in **SVG**, **Live2D Cubism 3–5**, **Sprite v2**,
 and **Media** (DSH WebM video packs and WebP/PNG frame-animation packs): typed asset selection, capabilities,
 render mode, gaze target, and structured diagnostics. Unknown or deleted selections normalize to SVG with a
 diagnostic; they never produce an empty render or a silent permanent fallback.

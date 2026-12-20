@@ -22,7 +22,7 @@ import {
   whenPetEventsSettled,
 } from "@/lib/pet/runtime/pet-controller"
 import { PetScopeInvalidatedError } from "@/lib/pet/runtime/pet-scope"
-import type { PetEvent, PetProfile } from "@/types/pet"
+import type { PetEvent, PetProfile } from "@cognia/plugin-contract/types/pet/index"
 
 afterEach(() => {
   __resetPetEventBusForTesting()

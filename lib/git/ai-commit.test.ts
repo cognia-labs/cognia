@@ -20,7 +20,7 @@ import {
   type ActivePromptOverride,
 } from "@/lib/prompts/snapshot"
 import { __resetPromptVerdictsForTests } from "@/lib/prompts/resolve"
-import type { GitFileChange } from "@/types/git"
+import type { GitFileChange } from "@cognia/plugin-contract/types/git/index"
 
 afterEach(() => {
   __setPromptOverrideSnapshotForTests(null)

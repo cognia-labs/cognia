@@ -7,7 +7,10 @@ import { NextIntlClientProvider } from "next-intl"
 
 import en from "@/i18n/messages/en.json"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import type { AcpPermissionRequest, ExternalAgentInstance } from "@/types/agent/external-agent"
+import type {
+  AcpPermissionRequest,
+  ExternalAgentInstance,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 import { ExternalAgentManager } from "./manager"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
@@ -19,7 +22,7 @@ import {
   registerPluginProtocolAdapter,
   __resetPluginProtocolAdaptersForTesting,
 } from "@/lib/ai/agent/external/protocol-adapter"
-import type { ExternalAgentProtocol } from "@/types/agent/external-agent"
+import type { ExternalAgentProtocol } from "@cognia/plugin-contract/types/agent/external-agent"
 
 const mockUseExternalAgent = jest.fn()
 const mockRouterPush = jest.fn()

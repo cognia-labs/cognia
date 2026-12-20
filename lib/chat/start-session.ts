@@ -17,7 +17,7 @@ import type {
   SessionExecutionContext,
   SessionExecutionLocation,
   SessionWorkspaceBaseSpec,
-} from "@/types/execution-context"
+} from "@cognia/plugin-contract/types/execution-context"
 import { createDiagnostic } from "@cognia/diagnostics"
 import { dispatchDiagnostic } from "@/lib/diagnostics/bus"
 import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"

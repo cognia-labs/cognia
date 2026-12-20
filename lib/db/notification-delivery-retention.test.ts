@@ -17,7 +17,7 @@ import type {
   NotificationPublication,
   NotificationTimer,
   WholeNotificationDeliveryIntent,
-} from "@/types/notifications/delivery"
+} from "@cognia/plugin-contract/types/notifications/delivery"
 
 const dbFixture = createDbTestFixture()
 beforeAll(dbFixture.initialize)

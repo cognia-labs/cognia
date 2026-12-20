@@ -7,7 +7,7 @@
  * scaffolding shown in a monospace pager, and the CLI has no next-intl context.
  */
 
-import type { TeamExecutionPattern } from "@/types/agent/agent-team"
+import type { TeamExecutionPattern } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { AutoOrchestrationProposal } from "./types"
 
 const PATTERN_LABELS: Record<TeamExecutionPattern, string> = {

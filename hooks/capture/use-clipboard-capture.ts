@@ -13,7 +13,10 @@ import { useCaptureStore } from "@/stores/capture/capture-store"
 import { buildTextCandidate } from "@/lib/capture/detect"
 import { persistCapture, detectSourceApp } from "@/lib/capture/capture-manager"
 import { buildEnrichDeps } from "@/lib/capture/enrich"
-import { DEFAULT_CAPTURE_SETTINGS, type CaptureSettings } from "@/types/capture"
+import {
+  DEFAULT_CAPTURE_SETTINGS,
+  type CaptureSettings,
+} from "@cognia/plugin-contract/types/capture/index"
 
 async function readClipboardText(): Promise<string | null> {
   try {

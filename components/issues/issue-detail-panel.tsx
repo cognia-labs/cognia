@@ -69,7 +69,7 @@ import {
   type IssueProject,
   type IssueRun,
   type IssueEvent,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 import { parseUnifiedIssueId } from "@/types/issues/unified"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import type { LabelRow } from "@/types/labels"

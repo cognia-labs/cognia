@@ -1,7 +1,10 @@
 /** Native C2C stream lifecycle. The durable final send remains authoritative. */
-import type { ConversationReference } from "@/types/connectors/event"
-import type { OutboundRequest, OutboundResult } from "@/types/connectors/outbound"
-import type { StreamReplyRequest } from "@/types/connectors/adapter"
+import type { ConversationReference } from "@cognia/plugin-contract/types/connectors/event"
+import type {
+  OutboundRequest,
+  OutboundResult,
+} from "@cognia/plugin-contract/types/connectors/outbound"
+import type { StreamReplyRequest } from "@cognia/plugin-contract/types/connectors/adapter"
 import type { QQStreamCheckpoint, InboundLedgerRow } from "@/lib/db/connector-types"
 import { getDb } from "@/lib/db/schema"
 import { hasNoLeakingPii } from "@cognia/redact"

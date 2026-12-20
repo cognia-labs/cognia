@@ -24,8 +24,8 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { cn } from "@/lib/utils"
-import type { PluginModalProps } from "@/types/plugin/plugin-modal"
-import type { PluginDialog, PluginInputDialog, PluginConfirmDialog } from "@/types/plugin"
+import type { PluginModalProps } from "@cognia/plugin-contract/types/plugin/plugin-modal"
+import type { PluginDialog, PluginInputDialog, PluginConfirmDialog } from "@cognia/plugin-contract/types/plugin/index"
 
 /** Discriminated payload passed through the modal store's `args`. */
 export type PluginDataDialogArgs =

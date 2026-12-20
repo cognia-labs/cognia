@@ -4,8 +4,8 @@
  * a sensible var → `input`, and equality/contains assertions → reference.
  */
 
-import type { EvalCase, EvalReference } from "@/types/eval/eval"
-import type { ImportPreview } from "@/types/eval/import"
+import type { EvalCase, EvalReference } from "@cognia/plugin-contract/types/eval/eval"
+import type { ImportPreview } from "@cognia/eval-core/domain/import"
 import type { MappingDeps } from "../field-mapping"
 import { asArray, buildCase, str } from "./_shared"
 

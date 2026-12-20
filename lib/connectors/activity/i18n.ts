@@ -45,11 +45,15 @@ export interface ActivityI18n {
   /** Terminal one-line note for APPEND mode. `{status}` done|failed, `{seconds}` elapsed. */
   appendFinal: (status: "done" | "failed", seconds: number) => string
   /** Localized durable run status. */
-  runStatus: (status: import("@/types/execution/run").ExecutionRunStatus) => string
+  runStatus: (
+    status: import("@cognia/plugin-contract/types/execution/run").ExecutionRunStatus
+  ) => string
   /** Localized durable run kind. */
-  runKind: (kind: import("@/types/execution/run").ExecutionRunKind) => string
+  runKind: (kind: import("@cognia/plugin-contract/types/execution/run").ExecutionRunKind) => string
   /** Localized deterministic activity label; custom safe labels pass through. */
-  activityLabel: (activity: import("@/types/execution/run").RunActivitySnapshot) => string
+  activityLabel: (
+    activity: import("@cognia/plugin-contract/types/execution/run").RunActivitySnapshot
+  ) => string
   /** Trustworthy completed/total progress. */
   progress: (completed: number, total: number, percent: number) => string
   /** Dynamic-run completed activity count. */
@@ -63,7 +67,9 @@ export interface ActivityI18n {
   /** Heading of the milestone block, with completed/total. */
   milestones: (completed: number, total: number) => string
   /** One milestone line: status icon is supplied by the caller. */
-  milestoneStatus: (status: import("@/types/execution/run").RunStepStatus) => string
+  milestoneStatus: (
+    status: import("@cognia/plugin-contract/types/execution/run").RunStepStatus
+  ) => string
   /** "{count}" → milestones beyond the rendered window. */
   moreMilestones: (count: number) => string
   /** Terminal note naming where a run stopped. */
@@ -78,7 +84,9 @@ export interface ActivityI18n {
   cotProcessInline: string
   /** Plain-text Lark panel heading and compact native status tags. */
   activityHeading: (count: number) => string
-  activityStatus: (status: import("@/types/execution/run").RunActivitySnapshot["status"]) => string
+  activityStatus: (
+    status: import("@cognia/plugin-contract/types/execution/run").RunActivitySnapshot["status"]
+  ) => string
   elapsedLabel: string
   runElapsed: (seconds: number) => string
   toolSummary: (count: number, failed: number) => string

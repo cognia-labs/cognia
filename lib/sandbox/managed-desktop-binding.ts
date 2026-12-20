@@ -15,7 +15,7 @@ import {
 } from "@/lib/db/sandbox-connections"
 import { SandboxRuntimeError } from "@cognia/plugin-sdk/api/sandbox"
 import { getSession } from "@/lib/db/sessions"
-import type { SandboxConnectionRow } from "@/types/sandbox"
+import type { SandboxConnectionRow } from "@cognia/plugin-contract/types/sandbox/index"
 import { managedDesktopCapabilities } from "./connection-capabilities"
 import {
   managedDesktopHandoffClient,

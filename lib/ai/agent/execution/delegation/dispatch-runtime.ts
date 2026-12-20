@@ -18,9 +18,9 @@
  */
 
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
-import type { SubAgent, SubAgentTokenUsage } from "@/types/agent/sub-agent"
+import type { SubAgent, SubAgentTokenUsage } from "@cognia/plugin-contract/types/agent/sub-agent"
 import type { CaptureStreamEvent } from "@/lib/ai/agent/execution/capture-types"
-import type { PluginDispatchErrorEnvelope } from "@/types/plugin/plugin-agent-sdk"
+import type { PluginDispatchErrorEnvelope } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 import { createSubAgentNode } from "@/lib/ai/agent/execution/delegation/subagent-projection"
 
 export interface DispatchRunStartParams {

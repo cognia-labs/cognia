@@ -58,7 +58,7 @@ import {
   type Live2dTransform,
   type PetOneShot,
   type PetVisualState,
-} from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
 import { PetModelMotionEditor } from "./pet-model-motion-editor"
 import { PetModelTransformEditor } from "./pet-model-transform-editor"
 

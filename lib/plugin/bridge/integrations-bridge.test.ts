@@ -15,7 +15,7 @@ import {
   registerIntegrationsForPlugin,
   unregisterIntegrationsForPlugin,
 } from "./integrations-bridge"
-import type { PluginManifest, PluginTool } from "@/types/plugin"
+import type { PluginManifest, PluginTool } from "@cognia/plugin-contract/types/plugin/index"
 import {
   approveIntegrationActionJob,
   executeIntegrationAction,

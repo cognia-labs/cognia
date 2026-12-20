@@ -20,7 +20,7 @@ import {
   connectorsWechatOaInboundAck,
 } from "@/lib/connectors/tauri/commands"
 import { createWechatOaAdapter } from "@/lib/connectors/adapters/wechat-oa"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 jest.mock("@/lib/connectors/at-gate", () => ({ gateInboundEvent: jest.fn(async () => true) }))
 

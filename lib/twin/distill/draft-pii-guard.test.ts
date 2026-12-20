@@ -12,7 +12,7 @@ import {
   assertFieldsClean,
   DraftPiiError,
 } from "@/lib/twin/distill/draft-pii-guard"
-import type { TwinDraftPayload } from "@/types/twin"
+import type { TwinDraftPayload } from "@cognia/plugin-contract/types/twin/index"
 
 function characterPayload(overrides: Partial<Record<string, string>> = {}): TwinDraftPayload {
   return {

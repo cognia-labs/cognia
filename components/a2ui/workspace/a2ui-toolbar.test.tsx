@@ -7,7 +7,10 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import enMessages from "@/i18n/messages/en.json"
-import type { A2UIDispatchMessage, A2UIUpdateDataModelMessage } from "@/types/a2ui/schema"
+import type {
+  A2UIDispatchMessage,
+  A2UIUpdateDataModelMessage,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 const undo = jest.fn()
 const redo = jest.fn()

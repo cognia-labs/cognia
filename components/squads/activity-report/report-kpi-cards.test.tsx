@@ -6,7 +6,7 @@ import { render, screen } from "@testing-library/react"
 jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
 
 import { ReportKpiCards } from "./report-kpi-cards"
-import type { TeamExecutionReport } from "@/types/agent/agent-team"
+import type { TeamExecutionReport } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const baseReport = (over: Partial<TeamExecutionReport> = {}): TeamExecutionReport => ({
   id: "r1",

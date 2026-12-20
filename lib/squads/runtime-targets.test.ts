@@ -4,8 +4,8 @@ import {
   routeHandleSlug,
   type MentionTarget,
 } from "./runtime-targets"
-import { VIRTUAL_AGENT_IDS } from "@/types/agent/agent-team"
-import type { AgentTeammate } from "@/types/agent/agent-team"
+import { VIRTUAL_AGENT_IDS } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 
 function makeTeammate(overrides: Partial<AgentTeammate> = {}): AgentTeammate {
   return {

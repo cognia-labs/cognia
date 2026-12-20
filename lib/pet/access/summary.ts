@@ -12,7 +12,7 @@
 // be able to tell the same pet on a second device from a genuinely different
 // one. That is the user moving their own data, not a caller being given it.
 
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 import { computePetView } from "@/lib/pet/runtime/pet-view"
 import type { PetSummary } from "@cognia/plugin-contract/lib/pet/access/summary"
 export type { PetSummary } from "@cognia/plugin-contract/lib/pet/access/summary"

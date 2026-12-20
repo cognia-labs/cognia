@@ -4,7 +4,7 @@
 import "fake-indexeddb/auto"
 
 import type { Transport } from "@/lib/tauri/transport-types"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"

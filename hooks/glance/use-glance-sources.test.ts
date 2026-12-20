@@ -3,7 +3,7 @@ import { act, renderHook } from "@testing-library/react"
 import { NO_RUNNING_WORKFLOWS, summarizeRunningWorkflows } from "@/lib/glance/build-fleet"
 import { normalizeGlancePanelSettings } from "@/lib/glance/presets"
 import type { GlanceFleetWorkflows, GlanceQuotaSlice } from "@/lib/glance/snapshot"
-import type { GlanceModuleId } from "@/types/glance/layout"
+import type { GlanceModuleId } from "@cognia/plugin-contract/types/glance/layout"
 
 jest.mock("dexie-react-hooks", () => ({ useLiveQuery: jest.fn() }))
 jest.mock("@/hooks/usage/use-cost-budget-status", () => ({ useCostBudgetStatus: jest.fn() }))

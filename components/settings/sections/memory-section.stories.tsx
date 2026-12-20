@@ -4,7 +4,7 @@ import { MemorySection } from "./memory-section"
 import { resetStore, seedStore } from "@/lib/storybook/seed-stores"
 import { useSettingsStore } from "@/stores/settings"
 import { makeAppSettings } from "@/lib/storybook/fixtures/settings-system"
-import { type MemoryConfig } from "@/types/memory/memory"
+import { type MemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 
 // Store-reading: the long-term memory subsystem config comes from
 // `resolveMemoryConfig(settings.memory)`, so an unseeded store renders every

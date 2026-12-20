@@ -1,6 +1,6 @@
 import { planMediaMotion, mediaFrameAt } from "./playback"
 import type { MediaPackManifest } from "./manifest"
-import type { PetSkinRenderProps } from "@/types/pet"
+import type { PetSkinRenderProps } from "@cognia/plugin-contract/types/pet/index"
 const clip = {
   kind: "frames" as const,
   frames: ["0.webp", "1.webp", "2.webp"],

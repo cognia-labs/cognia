@@ -197,7 +197,7 @@ pub fn map_acp_mode_to_send(mode_id: &str) -> &str {
 /// Build the `session/new` result: the minted session id plus the advertised
 /// `modes`/`models` state so a conformant client can drive `session/set_mode`
 /// and `session/set_model`. Shapes mirror `AcpSessionModesState` /
-/// `AcpSessionModelState` (`types/agent/external-agent.ts`).
+/// `AcpSessionModelState` (`packages/plugin-contract/src/types/agent/external-agent.ts`).
 pub fn session_new_result(session_id: &str) -> Value {
     let available_modes: Vec<Value> = ACP_SESSION_MODES
         .iter()

@@ -5,7 +5,10 @@ import "fake-indexeddb/auto"
 import { installBot, updateBotInstallation, writeBotTriggerState } from "@/lib/db/bot-installations"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { __resetBotsForTesting, registerBot } from "@/lib/plugin/registries/bot-registry"
-import type { PluginBotDef, PluginBotTriggerDef } from "@/types/plugin/plugin-bot"
+import type {
+  PluginBotDef,
+  PluginBotTriggerDef,
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 
 import { dispatchBotEvent } from "@/lib/bot/events/dispatch"

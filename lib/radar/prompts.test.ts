@@ -1,6 +1,6 @@
 import radarModule from "./module"
 import { RADAR_SYSTEM_PROMPT, buildRadarUserMessage, prompts } from "./prompts"
-import type { RadarDataItem } from "@/types/radar"
+import type { RadarDataItem } from "@cognia/plugin-contract/types/radar/index"
 
 describe("RADAR_SYSTEM_PROMPT", () => {
   it("demands JSON-only output with the expected fields", () => {

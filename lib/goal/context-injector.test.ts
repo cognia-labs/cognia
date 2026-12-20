@@ -1,4 +1,4 @@
-import type { Goal, GoalConfig, GoalStatus } from "@/types/goal"
+import type { Goal, GoalConfig, GoalStatus } from "@cognia/plugin-contract/types/goal"
 import type { CapabilityContributionContext } from "@/lib/modules/manifest-types"
 import { GOAL_SECTION_MARKER } from "./prompts"
 import { contributions, goalCapabilityGrant } from "./context-injector"

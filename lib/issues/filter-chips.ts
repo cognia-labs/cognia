@@ -13,7 +13,7 @@
  * strings there.
  */
 
-import type { IssuePriority } from "@/types/issues"
+import type { IssuePriority } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueSourceKind } from "@/types/issues/unified"
 import { EMPTY_ISSUE_FILTER, type IssueBoardFilter } from "./board-model"
 

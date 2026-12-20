@@ -5,7 +5,7 @@ import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import { HunkReviewItem } from "./hunk-review-item"
-import type { GitHunk } from "@/types/git"
+import type { GitHunk } from "@cognia/plugin-contract/types/git/index"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, params?: Record<string, unknown>) =>

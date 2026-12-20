@@ -23,7 +23,12 @@
 
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import Dexie from "dexie"
-import type { Issue, IssueActor, IssueEvent, IssueEventPayload } from "@/types/issues"
+import type {
+  Issue,
+  IssueActor,
+  IssueEvent,
+  IssueEventPayload,
+} from "@cognia/plugin-contract/types/issues/index"
 import type { NotificationInput, NotificationLevel } from "@/types/notifications"
 import { getDb } from "@/lib/db/schema"
 import type { notify as notifyRuntime } from "@/lib/notifications/runtime"

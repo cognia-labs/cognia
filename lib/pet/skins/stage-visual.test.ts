@@ -1,5 +1,5 @@
 import { stageScale, isEggStage } from "./stage-visual"
-import type { PetStage } from "@/types/pet"
+import type { PetStage } from "@cognia/plugin-contract/types/pet/index"
 
 const STAGES: PetStage[] = ["egg", "baby", "juvenile", "adult", "elder"]
 

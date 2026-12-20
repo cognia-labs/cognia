@@ -5,7 +5,7 @@
 import { render, screen, fireEvent } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import { defaultPrivateChatPolicy } from "@/types/connectors/policy"
+import { defaultPrivateChatPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 // Stub the row so the sidebar test stays focused on search / filter / stats /
 // pass-through and doesn't need the row's deep dependency tree.

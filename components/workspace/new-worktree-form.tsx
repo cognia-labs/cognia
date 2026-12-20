@@ -27,7 +27,7 @@ import { useDirectoryPicker } from "@/hooks/files/use-directory-picker"
 import { gitWorktreeAdd, runGitUserAction } from "@/lib/git/commands"
 import { isRemoteGitTarget } from "@/lib/git/target"
 import { cn } from "@/lib/utils"
-import { asGitError } from "@/types/git"
+import { asGitError } from "@cognia/plugin-contract/types/git/index"
 
 export interface NewWorktreeFormProps {
   rootDir: string

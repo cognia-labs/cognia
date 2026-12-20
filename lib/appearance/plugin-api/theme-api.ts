@@ -25,7 +25,7 @@ import type {
   ThemeColors,
   CustomTheme,
   ThemeState,
-} from "@/types/plugin/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin"
 
 /**
  * Per-plugin ownership of `CustomTheme` row ids created through the API. The

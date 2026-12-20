@@ -19,7 +19,7 @@ import {
   type TauriHttpRequest,
   type TauriHttpResponse,
 } from "@/lib/connectors/tauri/commands"
-import type { AdapterContext } from "@/types/connectors/adapter"
+import type { AdapterContext } from "@cognia/plugin-contract/types/connectors/adapter"
 import { NativeConnectorBridge } from "./connector-native"
 
 /** Captured inbound HTTP request received by the loopback fixture server. */

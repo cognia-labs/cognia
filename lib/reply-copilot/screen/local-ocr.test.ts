@@ -5,7 +5,7 @@ jest.mock("@/lib/modules/ports", () => ({
 
 import type { ExtractDeps } from "@cognia/ocr"
 import type { Screenshot } from "@/lib/automation/types"
-import type { OcrInput, OcrProvider, OcrResult } from "@/types/ocr"
+import type { OcrInput, OcrProvider, OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 import { LocalOcrUnavailableError, readWindowText, type LocalOcrDeps } from "./local-ocr"
 
 const shot: Screenshot = {

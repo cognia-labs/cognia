@@ -9,7 +9,7 @@ import { enqueueHostDispatch } from "@/lib/db/host-dispatch-queue"
 import { getDb } from "@/lib/db/schema"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 import { TIMEZONE_OPTIONS } from "@/types/scheduler"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 jest.setTimeout(15_000)
 

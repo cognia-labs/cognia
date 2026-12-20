@@ -6,7 +6,7 @@ import { NextIntlClientProvider } from "next-intl"
 
 import type { ContributedPiPackageView } from "@/hooks/plugins/use-contributed-pi-packages"
 import { PiPackageResolutionError } from "@/lib/plugin/pi-packages/resolve"
-import type { PluginPiPackageDef } from "@/types/plugin/plugin-pi-package"
+import type { PluginPiPackageDef } from "@cognia/plugin-contract/types/plugin/plugin-pi-package"
 import messages from "@/i18n/messages/en.json"
 import { PiPluginPackagesField } from "./pi-plugin-packages-field"
 

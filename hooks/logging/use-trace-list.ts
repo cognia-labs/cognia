@@ -43,7 +43,7 @@ import { useMemo } from "react"
 
 import { rollupTraces, type TraceRollupRow } from "@/lib/observability/trace-rollup"
 import { matchesTraceQuery, normalizeTraceQuery } from "@/lib/observability/trace-search"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 
 const EMPTY_ROWS: TraceRollupRow[] = []
 

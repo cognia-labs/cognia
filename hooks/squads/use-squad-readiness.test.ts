@@ -26,7 +26,7 @@ jest.mock("@/hooks/data/use-client-live-query", () => ({
 }))
 
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import { useSquadReadiness } from "./use-squad-readiness"
 
 const team = {

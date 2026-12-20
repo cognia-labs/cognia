@@ -9,7 +9,7 @@ import {
   __resetPluginCatalogForTesting,
 } from "./catalog"
 import { isCapabilityId } from "@/lib/platform/capabilities"
-import { WORKFLOW_NODE_KINDS } from "@/types/workflow/visual"
+import { WORKFLOW_NODE_KINDS } from "@cognia/plugin-contract/types/workflow/visual"
 import enMessages from "@/i18n/messages/en.json"
 import zhMessages from "@/i18n/messages/zh-CN.json"
 

@@ -1,4 +1,7 @@
-import { DEFAULT_MEMORY_CONFIG, type MemoryConfig } from "@/types/memory/memory"
+import {
+  DEFAULT_MEMORY_CONFIG,
+  type MemoryConfig,
+} from "@cognia/plugin-contract/types/memory/memory"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import type { MemoryCandidate } from "@/lib/memory/extract/extractor"
 import {

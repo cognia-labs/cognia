@@ -15,7 +15,7 @@ import {
 import {
   SANDBOX_PLACEMENT_CHANNEL,
   WORKSPACE_PUBLISH_CHANNEL,
-} from "@/types/sandbox/environment-spec"
+} from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 const IMAGE_DIGEST = `sha256:${"a".repeat(64)}`
 const BUNDLE_DIGEST = `sha256:${"b".repeat(64)}`

@@ -4,7 +4,7 @@ import { fn } from "storybook/test"
 import { CallbackBindingsInspector } from "./callback-bindings-inspector"
 import { seedDb } from "@/lib/storybook/seed-db"
 import { makeAuditEntry } from "@/lib/storybook/fixtures/inbox"
-import type { ConnectorCallbackBindingRow } from "@/types/connectors/interaction"
+import type { ConnectorCallbackBindingRow } from "@cognia/plugin-contract/types/connectors/interaction"
 
 const CONVERSATION_KEY = "slack:adapter-1:C1"
 const ADAPTER_ID = "adapter-1"

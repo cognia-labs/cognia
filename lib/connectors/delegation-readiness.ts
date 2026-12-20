@@ -21,7 +21,7 @@ import {
   hasMcpSecretRefs,
   resolveMcpSecrets,
 } from "@/lib/mcp/credentials"
-import type { McpAuditLogRow } from "@/types/external-bridge"
+import type { McpAuditLogRow } from "@cognia/plugin-contract/types/external-bridge/index"
 
 import type { ImExecutionTarget } from "./effective-config"
 import { DEFAULT_HEARTBEAT_STALE_MS, type HealthCellState } from "./health/derive-history"

@@ -16,7 +16,7 @@
  *     the message names it, since re-authoring with it is the fix.
  */
 
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { retiredNodeKind } from "@/lib/workflow/nodes/retired-kinds"
 import { makeDiagnostic } from "../diagnostic-id"
 import type { Diagnostic } from "../types"

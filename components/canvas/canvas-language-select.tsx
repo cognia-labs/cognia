@@ -18,7 +18,7 @@ import {
 import { cn } from "@/lib/utils"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { CANVAS_LANGUAGE_OPTIONS, canvasTypeForLanguage } from "@/lib/canvas/languages"
-import type { ArtifactLanguage } from "@/types/artifact/artifact"
+import type { ArtifactLanguage } from "@cognia/plugin-contract/types/artifact/artifact"
 
 interface CanvasLanguageSelectProps {
   documentId: string | null

@@ -22,7 +22,7 @@ import {
   type OcrProvider,
   type OcrProviderContext,
   type OcrResult,
-} from "@/types/ocr"
+} from "@cognia/plugin-contract/types/ocr/index"
 import {
   mapNativeInvokeError,
   type NativeOcrInvoker,

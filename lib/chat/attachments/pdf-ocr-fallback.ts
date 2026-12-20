@@ -2,7 +2,7 @@
 import { OcrError } from "@cognia/ocr/errors"
 import type { PdfRouterDeps, PdfRouterInput } from "@cognia/ocr/pdf-router"
 import { loadPort } from "@/lib/modules/ports"
-import type { OcrPage, OcrResult } from "@/types/ocr"
+import type { OcrPage, OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 
 export const ATTACHMENT_OCR_MIN_TEXT_CHARS = 16
 

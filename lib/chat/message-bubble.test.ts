@@ -1,5 +1,5 @@
 import { userBubbleClass, assistantBubbleClass, messageCardClass } from "./message-bubble"
-import type { MessageDisplayLayout } from "@/types/appearance"
+import type { MessageDisplayLayout } from "@cognia/plugin-contract/types/appearance/index"
 
 const LAYOUTS: MessageDisplayLayout[] = ["hybrid", "bubbles", "cards"]
 

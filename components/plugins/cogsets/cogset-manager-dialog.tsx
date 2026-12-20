@@ -31,7 +31,7 @@ import {
   setPluginAlwaysOn,
 } from "@/lib/plugin/cogset/actions"
 import { cn } from "@/lib/utils"
-import type { CogsetRow } from "@/types/plugin/plugin-cogset"
+import type { CogsetRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { CogsetOutcomeList } from "./cogset-outcome-list"
 

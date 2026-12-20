@@ -26,14 +26,17 @@ import type {
   PluginCanvasDocument,
   CreateCanvasDocumentOptions,
   CanvasSelection,
-} from "@/types/plugin/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import type {
   ArtifactLanguage,
   CanvasDocumentVersion,
   CanvasEditorSelection,
   CanvasSuggestion,
-} from "@/types/artifact"
-import type { CanvasComment, CollaborativeSession } from "@/types/canvas/collaboration"
+} from "@cognia/plugin-contract/types/artifact/index"
+import type {
+  CanvasComment,
+  CollaborativeSession,
+} from "@cognia/plugin-contract/types/canvas/collaboration"
 import type { AddCommentInput, ReplyInput } from "@/lib/db/canvas-comments"
 import { createPluginSystemLogger } from "../core/logger"
 import { createApiGuardedAPI } from "./api-permission-gate"

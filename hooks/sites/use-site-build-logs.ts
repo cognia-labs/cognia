@@ -11,7 +11,7 @@
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 
 import { listSiteBuildLogs } from "@/lib/db/sites"
-import type { SiteBuildLogRow } from "@/types/sites"
+import type { SiteBuildLogRow } from "@cognia/plugin-contract/types/sites"
 
 const EMPTY: SiteBuildLogRow[] = []
 

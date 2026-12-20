@@ -1,6 +1,6 @@
 import { render, fireEvent } from "@testing-library/react"
 import { PetCareControls } from "./pet-care-controls"
-import { DEFAULT_PET_SETTINGS } from "@/types/pet"
+import { DEFAULT_PET_SETTINGS } from "@cognia/plugin-contract/types/pet/index"
 
 describe("PetCareControls", () => {
   it("toggles low-power and care alerts", () => {

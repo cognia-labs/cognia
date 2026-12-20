@@ -1,6 +1,6 @@
 import { buildRunReplayDoc } from "./workflow-replay-doc"
 import type { RunStepView } from "./workflow-run-fold"
-import type { WorkflowRunEventRow } from "@/types/workflow/visual"
+import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 const step = (id: string, label: string, status: RunStepView["status"]): RunStepView => ({
   id,

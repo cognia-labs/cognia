@@ -34,7 +34,7 @@ import {
 import { cn } from "@/lib/utils"
 import { getNodeIndex } from "@/lib/workflow/editor/node-index"
 import { getEdgeIndex } from "@/lib/workflow/editor/edge-index"
-import type { WorkflowEdgeKind } from "@/types/workflow/visual"
+import type { WorkflowEdgeKind } from "@cognia/plugin-contract/types/workflow/visual"
 import type { EditorState, EditorStore } from "@/lib/workflow/editor/store"
 import { Field } from "./inspector/forms/shared"
 

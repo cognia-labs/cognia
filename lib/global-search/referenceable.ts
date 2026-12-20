@@ -20,7 +20,7 @@
 
 import type { EntityMentionCandidate } from "@/lib/chat/mentions/entity-sources"
 import { messageRefId } from "@/lib/chat/mentions/message-reference"
-import type { EntitySelectionKind } from "@/types/artifact/artifact"
+import type { EntitySelectionKind } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { GlobalSearchItem, GlobalSearchKind } from "./types"
 
 /**

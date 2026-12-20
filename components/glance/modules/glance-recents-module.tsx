@@ -8,7 +8,7 @@
 import { useFormatter, useTranslations } from "next-intl"
 import { MessageSquareIcon } from "lucide-react"
 
-import type { GlanceModuleSize } from "@/types/glance/layout"
+import type { GlanceModuleSize } from "@cognia/plugin-contract/types/glance/layout"
 
 import { useGlance } from "../glance-context"
 import { GlanceCompactSection, GlanceRow, GlanceSection } from "../glance-primitives"

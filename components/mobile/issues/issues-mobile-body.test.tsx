@@ -66,8 +66,8 @@ jest.mock("@/stores/project/project-store", () => ({
 }))
 
 import { fireEvent, render, screen } from "@testing-library/react"
-import { statusCategoryOf } from "@/types/issues"
-import type { Issue } from "@/types/issues"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
+import type { Issue } from "@cognia/plugin-contract/types/issues/index"
 import { IssuesMobileBody } from "./issues-mobile-body"
 
 let seq = 0

@@ -1,4 +1,4 @@
-import type { Memory, MemoryReaderContext } from "@/types/memory/memory"
+import type { Memory, MemoryReaderContext } from "@cognia/plugin-contract/types/memory/memory"
 import { createDbTestFixture } from "./test-fixture"
 import { getDb } from "./schema"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"

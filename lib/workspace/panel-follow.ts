@@ -33,7 +33,7 @@
  * "this is a worktree alias, not your checkout".
  */
 
-import type { SessionExecutionContext } from "@/types/execution-context"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 import type { Project } from "@/types"
 
 import { resolveExecutionRoot, type ExecutionRootSource } from "./session-root"

@@ -44,7 +44,10 @@ import { getExternalAgentLifecycleService } from "@/lib/ai/agent/external/lifecy
 import { adaptPermissionMode } from "@/lib/ai/agent/external/policy/permission-modes"
 import { getReadinessRemedy } from "@/lib/ai/agent/external/readiness-remedy"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
-import type { AcpPermissionMode, UpdateExternalAgentInput } from "@/types/agent/external-agent"
+import type {
+  AcpPermissionMode,
+  UpdateExternalAgentInput,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { AgentInspector } from "./agent-inspector"
 import { declaredWebSearchOf, PERMISSION_MODE_LABEL_KEY } from "./agent-editor-dialog"
 import { AgentReadinessPipeline } from "./agent-readiness-pipeline"

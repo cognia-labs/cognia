@@ -9,10 +9,10 @@
  * Dexie queries here so the rest of the app never opens the table directly.
  */
 
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 import { accountingSpans } from "@cognia/agent-trace/accounting"
 import { isErrorSpan, isSettledToolCall } from "@/lib/observability/span-semantics"
-import type { AgentTraceSessionAnalyticsSummary } from "@/types/agent/agent-trace"
+import type { AgentTraceSessionAnalyticsSummary } from "@cognia/plugin-contract/types/agent/agent-trace"
 import Dexie from "dexie"
 import { getDb } from "./schema"
 import { uniqueIndexKeys } from "./unique-keys"

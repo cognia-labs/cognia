@@ -105,7 +105,7 @@ import userEvent from "@testing-library/user-event"
 import { gitDiffFile } from "@/lib/git/commands"
 import { DiffPane } from "./diff-pane"
 import { useGitStore } from "@/stores/git/git-store"
-import type { GitHunk } from "@/types/git"
+import type { GitHunk } from "@cognia/plugin-contract/types/git/index"
 
 const gitDiffFileMock = gitDiffFile as jest.Mock
 

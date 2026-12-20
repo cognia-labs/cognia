@@ -53,7 +53,7 @@ jest.mock("@/lib/subscription/core/managed-key-credential", () => ({
   resolveManagedSubscriptionCredential: (...args: unknown[]) => mockResolveManaged(...args),
 }))
 
-jest.mock("@/types/subscription", () => ({
+jest.mock("@cognia/plugin-contract/types/subscription/index", () => ({
   isOpencodeChatProviderId: (providerId: string) => providerId.startsWith("opencode"),
   isCodexChatProviderId: (providerId: string) => providerId.startsWith("codex"),
 }))

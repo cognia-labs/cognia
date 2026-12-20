@@ -21,7 +21,7 @@ import { dispatchTransform } from "./dispatch"
 import { requireInterceptorPoint } from "./points"
 import { setInterceptorIdentityResolver, __resetInterceptorIdentityForTesting } from "./identity"
 import { usePluginStore } from "@/stores/plugin-runtime"
-import type { PluginHooksAll } from "@/types/plugin/plugin-hooks"
+import type { PluginHooksAll } from "@cognia/plugin-contract/types/plugin/plugin-hooks"
 import type { InterceptorRegistration } from "./types"
 
 beforeEach(() => {

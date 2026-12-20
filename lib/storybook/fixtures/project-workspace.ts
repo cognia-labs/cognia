@@ -22,7 +22,7 @@ import {
   type WorkspaceWalkResult,
 } from "@/lib/files/workspace-fs"
 import type { WorkspaceFsChange } from "@/lib/files/workspace-watch"
-import type { GitFileStatus, GitStatus } from "@/types/git"
+import type { GitFileStatus, GitStatus } from "@cognia/plugin-contract/types/git/index"
 
 export const MOCK_WORKSPACE_ROOT = "/mock/sample-app"
 

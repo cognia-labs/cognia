@@ -17,7 +17,7 @@ import { persist } from "zustand/middleware"
 import { persistLocalStorage } from "@/stores/persist-storage"
 
 import type { HunkDecision, StoredHunkDecision } from "@/lib/git/hunk-review"
-import type { HunkAiFinding } from "@/types/git"
+import type { HunkAiFinding } from "@cognia/plugin-contract/types/git/index"
 
 /** Max distinct files retained before the least-recently-touched is evicted. */
 export const DIFF_REVIEW_FILE_CAP = 200

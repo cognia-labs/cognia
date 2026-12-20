@@ -8,7 +8,7 @@ import {
   sortWorkflows,
 } from "./library-filter"
 import { DEFAULT_WORKFLOW_FILTERS } from "@/stores/workflow"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 function wf(partial: Partial<WorkflowRow> & { id: string; name: string }): WorkflowRow {
   return {

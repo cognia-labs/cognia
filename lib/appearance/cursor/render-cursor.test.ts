@@ -20,7 +20,11 @@ import {
 } from "./render-cursor"
 import { CURSOR_PACKS_BY_ID } from "./cursor-packs"
 import { wcagContrast } from "@/lib/appearance/contrast"
-import { CURSOR_ROLE_CSS_KEYWORD, CURSOR_SIZE_MAX, CURSOR_SIZE_MIN } from "@/types/appearance"
+import {
+  CURSOR_ROLE_CSS_KEYWORD,
+  CURSOR_SIZE_MAX,
+  CURSOR_SIZE_MIN,
+} from "@cognia/plugin-contract/types/appearance/index"
 
 const AERO = CURSOR_PACKS_BY_ID.get("aero")!
 const GRAPHITE = CURSOR_PACKS_BY_ID.get("graphite")!

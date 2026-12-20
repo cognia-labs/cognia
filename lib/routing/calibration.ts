@@ -1,4 +1,4 @@
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 
 export interface RoutingCalibrationResult {
   status: "insufficient-total" | "insufficient-tier" | "ready"

@@ -40,7 +40,7 @@ import { SCORING_VERSION, evaluateGate } from "@cognia/eval-core"
 import { LAB_JUDGE_RUBRICS, fullyErroredScorers, isPartialRun } from "@cognia/eval-core"
 import { buildCalibrationSeed, judgeScorerIds } from "@/lib/ai/eval/calibration/seed-from-run"
 import { newCalibrationSetId, upsertCalibrationItem } from "@/lib/db/calibration-items"
-import type { GateThresholds } from "@/types/eval/gate"
+import type { GateThresholds } from "@cognia/eval-core/domain/gate"
 import type { EvalRunCaseRow } from "@/lib/db/eval-run-cases"
 
 /** Verdict for a row, tolerating legacy rows that only have `passAt1`. */

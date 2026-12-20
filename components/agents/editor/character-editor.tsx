@@ -45,7 +45,7 @@ import type {
   Skill,
 } from "@cognia/agent-config-types"
 import type { KnowledgeBase } from "@/types/knowledge-base"
-import type { PluginRuntimeProfile } from "@/types/plugin/plugin"
+import type { PluginRuntimeProfile } from "@cognia/plugin-contract/types/plugin/plugin"
 import {
   ORDERED_TTS_PROVIDERS,
   TTS_PROVIDER_SETTINGS,

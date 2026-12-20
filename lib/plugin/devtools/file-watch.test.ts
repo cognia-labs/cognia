@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import type { Plugin } from "@/types/plugin"
+import type { Plugin } from "@cognia/plugin-contract/types/plugin/index"
 import {
   APP_WATCH_SOURCE,
   FILE_CHANGE_EVENT,

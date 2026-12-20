@@ -5,7 +5,7 @@ import { toast } from "sonner"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { __resetRedactionKey } from "@/lib/twin/ingest/redaction-key"
 import { __resetGoalRuntimeForTesting, getGoalRuntime } from "@/lib/goal/runtime"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 jest.mock("@/components/goal/goal-verification-workflow-picker", () => ({
   GoalVerificationWorkflowPicker: ({

@@ -14,7 +14,7 @@
 import { createHash } from "node:crypto"
 import JSZip from "jszip"
 
-import type { Plugin } from "@/types/plugin"
+import type { Plugin } from "@cognia/plugin-contract/types/plugin/index"
 
 jest.mock("@/lib/db/plugins", () => ({
   upsertPlugin: jest.fn(async (draft) => draft),
@@ -113,7 +113,7 @@ import {
   type ReplacementScenario,
 } from "@/lib/plugin/lifecycle/contract"
 import { runtimeResumeStateOf } from "@/lib/plugin/lifecycle/runtime-state"
-import type { VsCodeExtensionBlock } from "@/types/plugin/plugin-vscode"
+import type { VsCodeExtensionBlock } from "@cognia/plugin-contract/types/plugin/plugin-vscode"
 
 const upsertPluginMock = upsertPlugin as jest.Mock
 const canUseTauriInvokeMock = canUseTauriInvoke as jest.Mock

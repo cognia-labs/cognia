@@ -23,7 +23,7 @@ import type {
   ActionReviewReceipt,
   ActionReviewRequest,
 } from "@cognia/agent-config-types/action-review"
-import type { ExecutionRunInterrupt } from "@/types/execution/run"
+import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 import { getActionReviewChannelAdapter } from "./registry"
 import type { ActionReviewReceiptRow } from "@/lib/db/action-review-receipts"
 

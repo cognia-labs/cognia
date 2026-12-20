@@ -8,7 +8,7 @@ import * as promotion from "@/lib/workflow/publish/promotion-preflight"
 import { loadPort } from "@/lib/modules/ports"
 import zhMessages from "@/i18n/messages/zh-CN.json"
 import enMessages from "@/i18n/messages/en.json"
-import type { WorkflowPublication } from "@/types/workflow/visual"
+import type { WorkflowPublication } from "@cognia/plugin-contract/types/workflow/visual"
 
 jest.mock("@/lib/workflow/publish/promotion-preflight", () => ({
   ...jest.requireActual("@/lib/workflow/publish/promotion-preflight"),

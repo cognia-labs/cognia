@@ -11,7 +11,7 @@ import {
   type ConsensusRequest,
   type SharedMemoryEntry,
   type TeamDelegationRecord,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 export const builtInTemplatesMap = BUILT_IN_TEAM_TEMPLATES.reduce(
   (acc: Record<string, AgentTeamTemplate>, template: AgentTeamTemplate) => ({

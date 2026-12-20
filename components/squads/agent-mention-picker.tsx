@@ -21,7 +21,7 @@ import type { AgentRuntimeDescriptor } from "@/lib/ai/agent/runtime-catalog/type
 import type { RouteLane } from "@/lib/chat/turn-route/types"
 import type { SubagentMentionTarget } from "@/lib/chat/mentions/agent-targets"
 import type { Character } from "@cognia/agent-config-types"
-import type { TeammateRuntime } from "@/types/agent/agent-team"
+import type { TeammateRuntime } from "@cognia/plugin-contract/types/agent/agent-team"
 
 type Translator = ReturnType<typeof useTranslations>
 

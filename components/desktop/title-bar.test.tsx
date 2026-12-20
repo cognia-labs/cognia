@@ -368,7 +368,7 @@ import { useProjectStore } from "@/stores/project/project-store"
 import { TitleBar } from "./title-bar"
 import { CHROME_BUDGET, countControls } from "@/lib/ui/chrome-budget"
 import { resetNavHistory } from "@/hooks/desktop/use-nav-history"
-import { DEFAULT_TITLE_BAR_LAYOUT, TITLE_BAR_ITEMS } from "@/types/shell/bars"
+import { DEFAULT_TITLE_BAR_LAYOUT, TITLE_BAR_ITEMS } from "@cognia/plugin-contract/types/shell/bars"
 import { createPortal } from "react-dom"
 import {
   TitleBarOutletsProvider,

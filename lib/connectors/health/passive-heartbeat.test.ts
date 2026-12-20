@@ -5,7 +5,7 @@ import {
   recordPassiveProbe,
 } from "./passive-heartbeat"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import type { PlatformAdapter } from "@/types/connectors/adapter"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
 import { connectorsOnebotProbe } from "@/lib/connectors/tauri/commands"
 import { startHeartbeatSweep } from "./heartbeat-sweep"
 

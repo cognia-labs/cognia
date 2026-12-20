@@ -33,7 +33,7 @@ import type {
   IssuePullRequestState,
   IssueStatus,
   IssueTriageState,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 import {
   ISSUE_STAGE_MAX,
   externalKeyOf,
@@ -41,7 +41,7 @@ import {
   isIssuePullRequestState,
   isIssueStage,
   statusCategoryOf,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 import { formatIssueIdentifier } from "@/lib/issues/identifier"
 import {
   canMoveIssue,

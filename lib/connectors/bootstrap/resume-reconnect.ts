@@ -24,7 +24,7 @@
 
 import { listRunningAdapters, requeueAdapter } from "@/lib/connectors/lifecycle"
 import { appendAudit } from "@/lib/connectors/audit"
-import type { AdapterHealth } from "@/types/connectors/adapter"
+import type { AdapterHealth } from "@cognia/plugin-contract/types/connectors/adapter"
 
 /** Only a wake after this much *continuous* time away heals sockets. Sized for a
  * real OS suspend / long outage — NOT an ordinary desktop focus change. A

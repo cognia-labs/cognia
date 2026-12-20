@@ -6,7 +6,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 afterEach(cleanup)
 
 import { RunVerticalGantt } from "./run-vertical-gantt"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 jest.mock("next/link", () => {
   const Link = ({

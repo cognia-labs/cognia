@@ -2,7 +2,7 @@ jest.mock("@/lib/execution/personal-sink", () => ({
   ...jest.requireActual("@/lib/execution/personal-sink"),
   assertPersonalSink: jest.fn(async () => undefined),
 }))
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 let tauri = true
 jest.mock("@/lib/tauri", () => ({ isTauri: () => tauri }))

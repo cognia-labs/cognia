@@ -8,7 +8,10 @@
  * the stable pseudonym every unnamed speaker gets.
  */
 
-import type { RoomMemberRead, RoomMemberReadOptions } from "@/types/connectors/room-members"
+import type {
+  RoomMemberRead,
+  RoomMemberReadOptions,
+} from "@cognia/plugin-contract/types/connectors/room-members"
 import { collectRoomMemberPages } from "../_shared/room-member-pages"
 
 export type SlackRosterRequest = (method: "GET", path: string) => Promise<unknown>

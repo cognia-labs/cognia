@@ -1,6 +1,6 @@
 import { balanceLimitsSource } from "./balance"
 
-import type { LimitsSourceContext } from "@/types/subscription"
+import type { LimitsSourceContext } from "@cognia/plugin-contract/types/subscription/index"
 
 function ctx(over: Partial<LimitsSourceContext> = {}): LimitsSourceContext {
   return {

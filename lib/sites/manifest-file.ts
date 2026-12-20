@@ -15,7 +15,7 @@
 import { createDir, exists, readDir, readTextFile, writeTextFile } from "@/lib/file/file-operations"
 import { parseSiteHostingManifest, type SiteHostingManifest } from "./manifest"
 import type { SiteProjectProbe, SiteScaffoldFile } from "./manifest-scaffold"
-import type { SiteProjectRow } from "@/types/sites"
+import type { SiteProjectRow } from "@cognia/plugin-contract/types/sites"
 
 export const SITE_MANIFEST_DIR = ".cognia"
 export const SITE_MANIFEST_FILE = "hosting.json"

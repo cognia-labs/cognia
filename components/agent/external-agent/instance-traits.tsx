@@ -21,7 +21,7 @@ import type {
   InstanceDifferenceKey,
   InstanceFamilyConfig,
 } from "@/lib/ai/agent/external/config/instance-family"
-import type { AcpPermissionMode } from "@/types/agent/external-agent"
+import type { AcpPermissionMode } from "@cognia/plugin-contract/types/agent/external-agent"
 
 /** One trait as `distinguishingTraits` reports it. */
 export interface InstanceTrait {

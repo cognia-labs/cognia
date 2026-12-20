@@ -65,7 +65,11 @@ import { PlanHtmlView } from "./plan-html-view"
 import type { PlanHtmlStyle } from "@/lib/agent/plan/plan-html"
 import { splitPlanDocument } from "@/lib/agent/plan/plan-doc"
 import { permissionRiskMarker } from "@/lib/settings/permission-mode-meta"
-import type { AgentPlan, PlanEditPatch, PlanRefinementType } from "@/types/agent/plan"
+import type {
+  AgentPlan,
+  PlanEditPatch,
+  PlanRefinementType,
+} from "@cognia/plugin-contract/types/agent/plan"
 
 const REFINE_TYPES: PlanRefinementType[] = ["optimize", "simplify", "expand", "reorder"]
 

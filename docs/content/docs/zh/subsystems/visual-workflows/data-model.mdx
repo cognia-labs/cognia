@@ -22,7 +22,7 @@ description: 权威的 VisualWorkflow 图类型、153 种节点 / 7 大类分类
 
 ## 图类型
 
-`VisualWorkflow`（`types/workflow/visual.ts:242-285`）是工作流定义唯一的持久化权威。它承载标识、节点与边数组、运行期设置、声明式凭据引用、变量、pin 数据、静态数据、编辑器视口以及文件夹归属。
+`VisualWorkflow`（`packages/plugin-contract/src/types/workflow/visual.ts:242-285`）是工作流定义唯一的持久化权威。它承载标识、节点与边数组、运行期设置、声明式凭据引用、变量、pin 数据、静态数据、编辑器视口以及文件夹归属。
 
 | 字段 | 来源 | 用途 |
 | --- | --- | --- |
@@ -42,7 +42,7 @@ description: 权威的 VisualWorkflow 图类型、153 种节点 / 7 大类分类
 | `isTemplate` / `isBuiltIn` | visual.ts:242-285 | 模板与内置标志 |
 
 ```ts
-// types/workflow/visual.ts:287-323 — node and node data
+// packages/plugin-contract/src/types/workflow/visual.ts:287-323 — node and node data
 export interface WorkflowNode<TParams = Record<string, unknown>> {
   // id (n_ prefix), type: WorkflowNodeKind, position, data: WorkflowNodeData<TParams>
 }
@@ -57,14 +57,14 @@ export interface WorkflowNodeData<TParams> {
 }
 ```
 
-`WorkflowNodeData`（`types/workflow/visual.ts:305-323`）刻意声明了一个开放的 `[key: string]: unknown` 索引签名，正是为了让 React Flow v12 能在不引发 TypeScript 摩擦的情况下挂载自己的数据。边是 `WorkflowEdge`（`types/workflow/visual.ts:325-334`），其 `WorkflowEdgeKind`（`types/workflow/visual.ts:336`）取值为 `default | conditional | parallel | loop | error` 之一。
+`WorkflowNodeData`（`packages/plugin-contract/src/types/workflow/visual.ts:305-323`）刻意声明了一个开放的 `[key: string]: unknown` 索引签名，正是为了让 React Flow v12 能在不引发 TypeScript 摩擦的情况下挂载自己的数据。边是 `WorkflowEdge`（`packages/plugin-contract/src/types/workflow/visual.ts:325-334`），其 `WorkflowEdgeKind`（`packages/plugin-contract/src/types/workflow/visual.ts:336`）取值为 `default | conditional | parallel | loop | error` 之一。
 
 ## 153 种节点的分类体系
 
 `WorkflowNodeKind` 是 153 个字符串字面量的联合类型，由运行期数组 `WORKFLOW_NODE_KINDS` 镜像。`workflowNodeCategory()` 将每个 kind 归入 7 个分类之一，并把 `pattern.*` 映射到 `action`。
 
 ```ts
-// types/workflow/visual.ts:130-141
+// packages/plugin-contract/src/types/workflow/visual.ts:130-141
 export function workflowNodeCategory(kind: WorkflowNodeKind): WorkflowNodeCategory {
   const head = kind.split(".")[0]
   if (head === "trigger") return "trigger"
@@ -93,10 +93,10 @@ export function workflowNodeCategory(kind: WorkflowNodeKind): WorkflowNodeCatego
 
 ## 设置、重试与默认值
 
-`WorkflowSettings`（`types/workflow/visual.ts:338-354`）持有 `errorPolicy`、`timeoutMs`、`concurrency`、可选的 `maxConcurrency`、`retryDefaults`（`WorkflowRetryPolicy`，`types/workflow/visual.ts:356-362`）以及可选的 `timezone`。这里有两个不同的并发旋钮：`concurrency` 限制工作流的并发**运行数**，而 `maxConcurrency` 限制单次运行内的并发**节点数**。
+`WorkflowSettings`（`packages/plugin-contract/src/types/workflow/visual.ts:338-354`）持有 `errorPolicy`、`timeoutMs`、`concurrency`、可选的 `maxConcurrency`、`retryDefaults`（`WorkflowRetryPolicy`，`packages/plugin-contract/src/types/workflow/visual.ts:356-362`）以及可选的 `timezone`。这里有两个不同的并发旋钮：`concurrency` 限制工作流的并发**运行数**，而 `maxConcurrency` 限制单次运行内的并发**节点数**。
 
 ```ts
-// types/workflow/visual.ts:633-638
+// packages/plugin-contract/src/types/workflow/visual.ts:633-638
 export const DEFAULT_WORKFLOW_SETTINGS = {
   errorPolicy: "stop",
   timeoutMs: 600_000,
@@ -105,16 +105,16 @@ export const DEFAULT_WORKFLOW_SETTINGS = {
 }
 ```
 
-`DEFAULT_RETRY_POLICY`（`types/workflow/visual.ts:640-645`）单独提供了相同的重试结构。`WorkflowCredentialRef`（`types/workflow/visual.ts:364-369`）仅存引用标识符 —— 密钥值绝不会进入 `VisualWorkflow`。
+`DEFAULT_RETRY_POLICY`（`packages/plugin-contract/src/types/workflow/visual.ts:640-645`）单独提供了相同的重试结构。`WorkflowCredentialRef`（`packages/plugin-contract/src/types/workflow/visual.ts:364-369`）仅存引用标识符 —— 密钥值绝不会进入 `VisualWorkflow`。
 
-NDV 仅编辑器使用的形状 `NodeIoSource`、`NodeIoOutput`、`NodeIoData` 与 `SchemaRow`（`types/workflow/visual.ts:647-706`）描述了检查器的输入与输出面板，**不会**持久化到任何表。它们如何被填充见 [./ui-runs](./ui-runs)。
+NDV 仅编辑器使用的形状 `NodeIoSource`、`NodeIoOutput`、`NodeIoData` 与 `SchemaRow`（`packages/plugin-contract/src/types/workflow/visual.ts:647-706`）描述了检查器的输入与输出面板，**不会**持久化到任何表。它们如何被填充见 [./ui-runs](./ui-runs)。
 
 ## 运行行与不可变快照
 
-`WorkflowRunRow`（`types/workflow/visual.ts:443-470`）记录一次执行：`status`（`RunStatus`，`types/workflow/visual.ts:381-388`）、`triggerKind`、`lastCompletedStepId`、`triggeredBy`（`WorkflowTriggeredFrom`，`types/workflow/visual.ts:426-431`，source 为 `im | ui | api`）以及一份冻结的 `workflowSnapshot`。
+`WorkflowRunRow`（`packages/plugin-contract/src/types/workflow/visual.ts:443-470`）记录一次执行：`status`（`RunStatus`，`packages/plugin-contract/src/types/workflow/visual.ts:381-388`）、`triggerKind`、`lastCompletedStepId`、`triggeredBy`（`WorkflowTriggeredFrom`，`packages/plugin-contract/src/types/workflow/visual.ts:426-431`，source 为 `im | ui | api`）以及一份冻结的 `workflowSnapshot`。
 
 ```ts
-// types/workflow/visual.ts:456-460
+// packages/plugin-contract/src/types/workflow/visual.ts:456-460
 workflowSnapshot: VisualWorkflow
 // Frozen workflow definition at run start. Editing the live workflow doesn't
 // retroactively change this run; re-runs from history use the snapshot.
@@ -133,11 +133,11 @@ sequenceDiagram
   R->>DB: re-run from history uses snapshot
 ```
 
-`RunEventType`（`types/workflow/visual.ts:487-499`）枚举了 12 种事件类型，包括 `step.long_running.checkpoint` 与 `step.long_running.progress`，存为 `WorkflowRunEventRow`（`types/workflow/visual.ts:503-512`）。步骤管线类型 `StepExecutionContext`（`types/workflow/visual.ts:538-563`）与 `StepExecutionResult`（`types/workflow/visual.ts:569-575`）喂给 [./runtime-execution](./runtime-execution)。触发器注册使用 `RegisterTriggerInput`（`types/workflow/visual.ts:602-627`），其 `signatureMode` 为 `cognia | github` 并带 HMAC 密钥；见 [./triggers-rust](./triggers-rust)。
+`RunEventType`（`packages/plugin-contract/src/types/workflow/visual.ts:487-499`）枚举了 12 种事件类型，包括 `step.long_running.checkpoint` 与 `step.long_running.progress`，存为 `WorkflowRunEventRow`（`packages/plugin-contract/src/types/workflow/visual.ts:503-512`）。步骤管线类型 `StepExecutionContext`（`packages/plugin-contract/src/types/workflow/visual.ts:538-563`）与 `StepExecutionResult`（`packages/plugin-contract/src/types/workflow/visual.ts:569-575`）喂给 [./runtime-execution](./runtime-execution)。触发器注册使用 `RegisterTriggerInput`（`packages/plugin-contract/src/types/workflow/visual.ts:602-627`），其 `signatureMode` 为 `cognia | github` 并带 HMAC 密钥；见 [./triggers-rust](./triggers-rust)。
 
 ## 文件夹与桶文件
 
-`WorkflowFolder`（`types/workflow/folder.ts:16-28`）为每个工作流提供树状归属：`id`（`wff_` 前缀）、`name`、`parentFolderId`、时间戳、可选的 `color` 与 `icon`。`ROOT_FOLDER_ID` 是字面量 `"root"`（`types/workflow/folder.ts:14`），`folderId` 以非空字符串存储（`types/workflow/visual.ts:259-265`），因为 IndexedDB 无法索引或匹配 `null` 键。
+`WorkflowFolder`（`types/workflow/folder.ts:16-28`）为每个工作流提供树状归属：`id`（`wff_` 前缀）、`name`、`parentFolderId`、时间戳、可选的 `color` 与 `icon`。`ROOT_FOLDER_ID` 是字面量 `"root"`（`types/workflow/folder.ts:14`），`folderId` 以非空字符串存储（`packages/plugin-contract/src/types/workflow/visual.ts:259-265`），因为 IndexedDB 无法索引或匹配 `null` 键。
 
 ```mermaid
 flowchart TD
@@ -172,7 +172,7 @@ flowchart LR
 
 Zod 层：`workflowNodeKindSchema`（`lib/workflow/definition/validate.ts:20-29`）接受任意已知种类**或**匹配 `/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/` 的插件式模式；`nodeSchema`（`lib/workflow/definition/validate.ts:44-52`）要求 `typeVersion` 为 int >= 1；`settingsSchema`（`lib/workflow/definition/validate.ts:75-90`）把 `timeoutMs` 限制在 1..24h、`concurrency` 在 1-100；`visualWorkflowSchema`（`lib/workflow/definition/validate.ts:110-129`）把 `schemaVersion` 钉为 `z.literal(1)`，并把 `name` 限制为 120。
 
-一处已知漂移：`edgeSchema`（`lib/workflow/definition/validate.ts:54-66`）只接受 `["default","conditional","parallel","loop"]`，**省略**了 `WorkflowEdgeKind`（`types/workflow/visual.ts:336`）在 TS 层允许的 `"error"` 种类。
+一处已知漂移：`edgeSchema`（`lib/workflow/definition/validate.ts:54-66`）只接受 `["default","conditional","parallel","loop"]`，**省略**了 `WorkflowEdgeKind`（`packages/plugin-contract/src/types/workflow/visual.ts:336`）在 TS 层允许的 `"error"` 种类。
 
 图完整性（`lib/workflow/definition/validate.ts:151-242`）会标记重复节点 id（L156-162）、重复边 id 与悬挂边（L165-177），仅对无触发器发出**警告**（L180-183），并运行三色 DFS 环检测（L194-228）。仅当环上某节点是 `flow.loop` 或 `flow.wait` 时才允许成环：
 
@@ -272,13 +272,13 @@ function template(partial): VisualWorkflow {
 
 ## 坑点
 
-- **不可变运行快照** —— 编辑活动工作流绝不会改写已存的 `workflowSnapshot`；历史重跑回放冻结副本（`types/workflow/visual.ts:456-460`）。
+- **不可变运行快照** —— 编辑活动工作流绝不会改写已存的 `workflowSnapshot`；历史重跑回放冻结副本（`packages/plugin-contract/src/types/workflow/visual.ts:456-460`）。
 - **内置不可删除** —— `deleteWorkflow` 对 `isBuiltIn` 抛错；复制会剥除 `isBuiltIn` 与 `isTemplate`（`lib/db/workflows.ts:144-187`）。
 - **稳定的播种时间戳** —— `NOW = 1_730_000_000_000` 使重新播种保持哈希稳定（`lib/workflow/definition/seed.ts:21`）。
-- **IndexedDB 布尔/null 注意事项** —— `isTemplate` 在内存中过滤；`folderId` 使用 `"root"` 哨兵，因为 null 键不可索引（`types/workflow/visual.ts:259-265`）。
+- **IndexedDB 布尔/null 注意事项** —— `isTemplate` 在内存中过滤；`folderId` 使用 `"root"` 哨兵，因为 null 键不可索引（`packages/plugin-contract/src/types/workflow/visual.ts:259-265`）。
 - **环需要显式回边节点** —— 仅 `flow.loop` 或 `flow.wait` 能使环合法化（`lib/workflow/definition/validate.ts:229-239`）。
 - **边 "error" 种类漂移** —— TS 的 `WorkflowEdgeKind` 允许 `error`，但 `edgeSchema` 拒绝它（`lib/workflow/definition/validate.ts:54-66`）。
-- **两个并发旋钮** —— `concurrency` = 并发运行数，`maxConcurrency` = 运行内节点数（`types/workflow/visual.ts:338-354`）。
+- **两个并发旋钮** —— `concurrency` = 并发运行数，`maxConcurrency` = 运行内节点数（`packages/plugin-contract/src/types/workflow/visual.ts:338-354`）。
 - **`updatedAt` 由属主管理** —— 切勿传给 `updateWorkflow`（`lib/db/workflows.ts:100-102`）。
 - **Id 前缀** —— `wf_` 工作流、`n_` 节点、`wff_` 文件夹、`vb_` 视口书签、`wfsub:` fan-out 订阅。
 - **`pattern.*` 仅合成器使用** —— 由规划器产出，在运行前展开。

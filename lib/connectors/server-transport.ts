@@ -14,7 +14,10 @@
  * iff at least one enabled adapter satisfies the predicate.
  */
 
-import type { PlatformAdapter, TransportMode } from "@/types/connectors/adapter"
+import type {
+  PlatformAdapter,
+  TransportMode,
+} from "@cognia/plugin-contract/types/connectors/adapter"
 
 /**
  * Loopback port the Rust axum connectors server binds. Shared with the tunnel

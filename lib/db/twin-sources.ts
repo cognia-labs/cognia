@@ -8,7 +8,11 @@
  * list with status badges.
  */
 
-import type { TwinSource, TwinSourceKind, TwinSourceStatus } from "@/types/twin"
+import type {
+  TwinSource,
+  TwinSourceKind,
+  TwinSourceStatus,
+} from "@cognia/plugin-contract/types/twin/index"
 import { getDb, withDbReopenRetry } from "./schema"
 import {
   collectReleasedTwinSourceOriginals,

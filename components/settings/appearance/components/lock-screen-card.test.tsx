@@ -3,8 +3,11 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 
 import { LockScreenCard, LOW_DIM_THRESHOLD } from "./lock-screen-card"
-import { DEFAULT_LOCK_SCREEN, type LockScreenSettings } from "@/types/appearance/lock-screen"
-import type { Wallpaper } from "@/types/appearance"
+import {
+  DEFAULT_LOCK_SCREEN,
+  type LockScreenSettings,
+} from "@cognia/plugin-contract/types/appearance/lock-screen"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,

@@ -13,7 +13,7 @@ import type {
   A2UIComponentProps,
   A2UIRichOutputStep,
   A2UIStepperShellComponent,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 export function A2UIStepperShell({
   component,

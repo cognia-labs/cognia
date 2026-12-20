@@ -1,4 +1,4 @@
-import type { IssueRun, IssueRunArtifact } from "@/types/issues"
+import type { IssueRun, IssueRunArtifact } from "@cognia/plugin-contract/types/issues/index"
 import {
   artifactDeliverableHref,
   deliverableKey,

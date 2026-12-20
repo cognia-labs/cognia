@@ -1,4 +1,7 @@
-import type { SandboxConnectionDriver, SandboxConnectionProvider } from "@/types/sandbox"
+import type {
+  SandboxConnectionDriver,
+  SandboxConnectionProvider,
+} from "@cognia/plugin-contract/types/sandbox/index"
 import {
   SANDBOX_LIFECYCLE_OPERATIONS,
   delegatedManagedDesktopGui,

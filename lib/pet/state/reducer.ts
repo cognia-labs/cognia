@@ -3,7 +3,13 @@
 // wiring layer; this reducer only decides the looping state. Kept pure so the
 // whole expression policy is exhaustively unit-tested.
 
-import type { PetCondition, PetEvent, PetMood, PetNeeds, PetVisualState } from "@/types/pet"
+import type {
+  PetCondition,
+  PetEvent,
+  PetMood,
+  PetNeeds,
+  PetVisualState,
+} from "@cognia/plugin-contract/types/pet/index"
 
 /** Coarse mood derived from needs — drives idle flavour + bubble tone. */
 export function deriveMood(needs: PetNeeds): PetMood {

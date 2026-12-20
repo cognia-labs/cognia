@@ -18,8 +18,8 @@
  */
 import type { AgentTaskStatus } from "@/types/agent/agent-task"
 import type { BrowserSubmissionStatus } from "@/types/browser-companion"
-import type { ExecutionRunStatus } from "@/types/execution/run"
-import { statusCategoryOf, type IssueStatus } from "@/types/issues"
+import type { ExecutionRunStatus } from "@cognia/plugin-contract/types/execution/run"
+import { statusCategoryOf, type IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 
 export function browserStatusForRun(status: ExecutionRunStatus): BrowserSubmissionStatus {
   switch (status) {

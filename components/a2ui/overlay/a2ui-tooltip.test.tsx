@@ -4,7 +4,7 @@ import { A2UIActionsCtx, A2UIDataCtx } from "@/hooks/a2ui/use-a2ui-context"
 import type { A2UIActionsContextValue, A2UIDataContextValue } from "@/types/a2ui/context"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { A2UITooltip, type A2UITooltipComponent } from "./a2ui-tooltip"
-import type { A2UIComponentProps } from "@/types/a2ui/schema"
+import type { A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
 
 const render = (node: React.ReactNode) => rtlRender(<TooltipProvider>{node}</TooltipProvider>)
 

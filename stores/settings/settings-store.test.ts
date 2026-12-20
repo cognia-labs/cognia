@@ -12,7 +12,7 @@ import {
 } from "@cognia/web-search/types"
 import { getProviderHealth, resetProviderHealth } from "@cognia/web-search/provider-health"
 import { defaultThemeColors } from "@/lib/appearance/theme-token-catalog"
-import { DEFAULT_BACKGROUND_SETTINGS } from "@/types/appearance"
+import { DEFAULT_BACKGROUND_SETTINGS } from "@cognia/plugin-contract/types/appearance/index"
 import { freshInstallWebReader } from "@/lib/web/reader/reader-settings"
 
 // ---- Mocks ----
@@ -2426,17 +2426,18 @@ describe("appearance setters", () => {
     }
   })
 
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { DEFAULT_BACKGROUND_SETTINGS } = require("@/types/appearance") as {
-    DEFAULT_BACKGROUND_SETTINGS: {
-      enabled: boolean
-      activeId: string | null
-      scope: "all" | "global" | "chat" | "canvas" | "sidebar"
-      blurPx: number
-      opacity: number
-      position: "cover" | "contain" | "tile" | "center"
+  const { DEFAULT_BACKGROUND_SETTINGS } =
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    require("@cognia/plugin-contract/types/appearance/index") as {
+      DEFAULT_BACKGROUND_SETTINGS: {
+        enabled: boolean
+        activeId: string | null
+        scope: "all" | "global" | "chat" | "canvas" | "sidebar"
+        blurPx: number
+        opacity: number
+        position: "cover" | "contain" | "tile" | "center"
+      }
     }
-  }
 
   type Wallpaper = {
     id: string

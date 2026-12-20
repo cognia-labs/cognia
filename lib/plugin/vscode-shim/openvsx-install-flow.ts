@@ -46,12 +46,12 @@
  * (`partial_install_never_persisted`).
  */
 
-import type { CogpackProvenance } from "@/types/plugin/plugin-cogset"
+import type { CogpackProvenance } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import { loggers } from "@cognia/logging"
 import { readBinaryFile, removeFile } from "@/lib/file/file-operations"
 import { canUseTauriInvoke } from "@/lib/native/utils"
 import type { PluginRow } from "@/lib/db/plugin-types"
-import type { PluginManifest, PluginPermission } from "@/types/plugin"
+import type { PluginManifest, PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import type { RunMarketplaceInstallOpts } from "@/lib/plugin/marketplace/install-flow"
 import {
   commitVscodeExtension,

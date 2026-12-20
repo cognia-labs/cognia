@@ -22,7 +22,7 @@
 import "fake-indexeddb/auto"
 import { effectiveRequires, nodeCatalogEntry } from "./catalog"
 import { isCapabilityId } from "@/lib/platform/capabilities"
-import { WORKFLOW_NODE_KINDS } from "@/types/workflow/visual"
+import { WORKFLOW_NODE_KINDS } from "@cognia/plugin-contract/types/workflow/visual"
 
 describe("node catalog capability declarations", () => {
   it("never lets a desktop-only entry rely on the bare-flag fallback", () => {

@@ -14,11 +14,11 @@
  * entry), and disable drops all of a plugin's strategies in one call.
  */
 
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import type {
   PluginRoutingStrategyDef,
   PluginRoutingStrategyFactory,
-} from "@/types/plugin/plugin-routing-strategy"
+} from "@cognia/plugin-contract/types/plugin/plugin-routing-strategy"
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
 import {

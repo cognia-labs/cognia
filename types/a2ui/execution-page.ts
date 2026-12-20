@@ -6,7 +6,10 @@
  */
 
 import type { ChatSession, StoredMessage } from "@cognia/agent-config-types"
-import type { WorkflowRunEventRow, WorkflowRunRow } from "@/types/workflow/visual"
+import type {
+  WorkflowRunEventRow,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 /** A completed (or terminal) workflow run plus its event log. */
 export interface WorkflowRunPageSource {

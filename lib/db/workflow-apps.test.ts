@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_SETTINGS } from "@/types/workflow/visual"
+import { DEFAULT_WORKFLOW_SETTINGS } from "@cognia/plugin-contract/types/workflow/visual"
 import Dexie from "dexie"
 import { loadPort } from "@/lib/modules/ports"
 jest.mock("@/lib/db/seed", () => ({ seedBuiltIns: jest.fn().mockResolvedValue(undefined) }))
@@ -15,7 +15,7 @@ import {
   updateWorkflowAppDraft,
   WorkflowAppConflictError,
 } from "./workflow-apps"
-import type { WorkflowVersion } from "@/types/workflow/deployment"
+import type { WorkflowVersion } from "@cognia/plugin-contract/types/workflow/deployment"
 
 const dbFixture = createDbTestFixture()
 

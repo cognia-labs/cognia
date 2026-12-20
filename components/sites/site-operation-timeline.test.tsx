@@ -40,7 +40,7 @@ jest.mock("@/hooks/sites/use-site-operation-events", () => ({
   useSiteOperationEvents: (operationId: string | null) => operationEvents(operationId),
 }))
 
-import type { SiteOperationEventRow, SiteOperationRow } from "@/types/sites"
+import type { SiteOperationEventRow, SiteOperationRow } from "@cognia/plugin-contract/types/sites"
 import { SiteOperationJournal, SiteOperationTimeline } from "./site-operation-timeline"
 
 function operation(

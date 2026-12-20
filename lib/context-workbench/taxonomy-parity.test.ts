@@ -23,7 +23,7 @@ import {
   CANONICAL_CONTEXT_ACTIVITIES,
   INTENTIONALLY_UNCONSUMED_CONTEXT_ACTIVITIES,
   type ContextCapability,
-} from "@/types/context-workbench"
+} from "@cognia/plugin-contract/types/context-workbench"
 import { resolveContextCapabilities } from "./capabilities"
 
 /** Every capability `resolveContextCapabilities` can emit, across all inputs. */

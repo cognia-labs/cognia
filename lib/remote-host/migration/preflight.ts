@@ -20,7 +20,7 @@ import {
 import type { Platform } from "@/lib/platform/detect"
 import { isOwnedElsewhere } from "@/lib/placement/ownership"
 import { latestItemMigration } from "@/lib/db/item-migrations"
-import type { OwnedItemKind } from "@/types/placement/item-owner"
+import type { OwnedItemKind } from "@cognia/plugin-contract/types/placement/item-owner"
 
 import type { HostFacts } from "./host-facts"
 import { checkItem, loadItem, type LoadedItem } from "./items"

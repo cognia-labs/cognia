@@ -59,7 +59,10 @@ import {
 import type { PetInteractionKind } from "@cognia/plugin-contract/lib/pet/access/limits"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"
-import type { GlanceEntryId, GlanceMobileSettings } from "@/types/glance/layout"
+import type {
+  GlanceEntryId,
+  GlanceMobileSettings,
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import { useGlanceSources } from "./use-glance-sources"
 

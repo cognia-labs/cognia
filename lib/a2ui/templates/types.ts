@@ -2,7 +2,7 @@
  * A2UI Template Types and Utilities
  */
 
-import type { A2UIComponent, A2UIServerMessage } from "@/types/a2ui/schema"
+import type { A2UIComponent, A2UIServerMessage } from "@cognia/plugin-contract/types/a2ui/schema"
 
 /**
  * App template definition

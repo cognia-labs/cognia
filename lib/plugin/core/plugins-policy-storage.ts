@@ -11,7 +11,7 @@
 // store (Dexie); only the four governance/signature/update flags live here.
 
 import type { PluginPointGovernanceMode } from "@/lib/plugin/contracts/plugin-points"
-import type { PluginSource } from "@/types/plugin"
+import type { PluginSource } from "@cognia/plugin-contract/types/plugin/index"
 import { isCliHost, isHeadlessHost } from "@/lib/platform/detect"
 
 export const POLICY_STORAGE_KEY = "cognia.plugins.policy"

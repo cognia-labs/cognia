@@ -9,7 +9,11 @@
  */
 
 import { extractJson, type LlmClient } from "@/lib/twin/distill/llm"
-import type { MemoryConfig, MemoryProvenance, MemoryScope } from "@/types/memory/memory"
+import type {
+  MemoryConfig,
+  MemoryProvenance,
+  MemoryScope,
+} from "@cognia/plugin-contract/types/memory/memory"
 import type { ConsolidateInput, ConsolidationOp } from "@/lib/memory/consolidate/consolidator"
 import type { MemoryCandidate } from "@/lib/memory/extract/extractor"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"

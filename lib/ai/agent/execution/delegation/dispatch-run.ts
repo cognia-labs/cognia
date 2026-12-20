@@ -34,12 +34,12 @@ import {
 } from "./subagent-approval-routes"
 import { captureBackgroundDispatchRecovery } from "@/lib/background-tasks/redispatch"
 import { admitBackgroundDispatch } from "@/lib/db/background-tasks"
-import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
-import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
+import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
+import type { SessionSshWorkspaceBinding } from "@cognia/plugin-contract/types/execution-context"
 import type {
   PluginDispatchErrorEnvelope,
   PluginSubagentDispatchResult,
-} from "@/types/plugin/plugin-agent-sdk"
+} from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 import type { SubagentDispatchResultWithPause } from "@/types/execution/child-run"
 import type { FileHandoffItem } from "@/types/execution/file-handoff"
 import { openDeliverableTurnScope } from "@/lib/execution/deliverables"

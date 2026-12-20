@@ -34,7 +34,7 @@ import type {
   PluginBotCompositionRequestV1,
   PluginBotExecutor,
   PluginBotPolicyV1,
-} from "@/types/plugin/plugin-bot"
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 /** Which layer supplied a composition axis. */
 export type BotCompositionSource =

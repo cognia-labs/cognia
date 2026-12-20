@@ -15,7 +15,7 @@ import type {
   IntegrationSubscription,
   IntegrationSubscriptionInput,
   PluginIntegrationsAPI,
-} from "@/types/plugin/plugin-integration"
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import {
   createIntegrationAccount,
   createIntegrationSubscription,

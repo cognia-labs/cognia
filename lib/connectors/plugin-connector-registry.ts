@@ -22,10 +22,10 @@
  * got would depend on plugin load order.
  */
 
-import { ALL_PLATFORM_KINDS } from "@/types/connectors/platform-kind"
-import type { PlatformAdapter } from "@/types/connectors"
-import type { PluginAdapterFactory } from "@/types/connectors/plugin-adapter"
-import type { PluginConnectorDef } from "@/types/plugin/plugin"
+import { ALL_PLATFORM_KINDS } from "@cognia/plugin-contract/types/connectors/platform-kind"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/index"
+import type { PluginAdapterFactory } from "@cognia/plugin-contract/types/connectors/plugin-adapter"
+import type { PluginConnectorDef } from "@cognia/plugin-contract/types/plugin/plugin"
 
 /** Why a contribution was refused. Every value is actionable by the author. */
 export type PluginConnectorRejection =

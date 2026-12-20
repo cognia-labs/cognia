@@ -5,7 +5,10 @@ import {
   validateWorkflow,
   visualWorkflowSchema,
 } from "./validate"
-import { DEFAULT_MAX_CONCURRENCY, type VisualWorkflow } from "@/types/workflow/visual"
+import {
+  DEFAULT_MAX_CONCURRENCY,
+  type VisualWorkflow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 function baseWorkflow(overrides: Partial<VisualWorkflow> = {}): VisualWorkflow {
   return {

@@ -17,7 +17,7 @@ import { toast } from "sonner"
 import { useTranslations } from "next-intl"
 import { useRouter } from "next/navigation"
 import { getDb } from "@/lib/db/schema"
-import type { RunStatus, WorkflowRunRow } from "@/types/workflow/visual"
+import type { RunStatus, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { decideRunToast } from "@/lib/workflow/runs/run-progress-toast"
 
 /** Sources whose runs are surfaced globally (everything except the editor "ui"). */

@@ -100,7 +100,7 @@ import type {
   ExternalAgentConfig,
   ExternalAgentConnectionStatus,
   ExternalAgentValiditySnapshot,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import {
   getExternalAgentEcosystemReadiness,
   getExternalAgentExecutionBlockReason,
@@ -137,7 +137,7 @@ import {
 } from "./add-agent/preset-guidance"
 
 import type { AddAgentFormData } from "@/types/agent/component-types"
-import type { SessionObservationSummary } from "@/types/agent/agent-trace"
+import type { SessionObservationSummary } from "@cognia/plugin-contract/types/agent/agent-trace"
 
 /**
  * Rows rendered in the Sessions section before the "show all" toggle. A busy

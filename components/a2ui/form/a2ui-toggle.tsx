@@ -8,7 +8,10 @@
 import React, { memo } from "react"
 import { cn } from "@/lib/utils"
 import { Toggle } from "@/components/ui/toggle"
-import type { A2UIComponentProps, A2UIToggleComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIToggleComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { useA2UIData } from "../a2ui-context"
 import { resolveStringOrPath, resolveBooleanOrPath } from "@cognia/a2ui-core/data-model"
 

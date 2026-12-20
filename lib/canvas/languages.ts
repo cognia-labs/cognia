@@ -8,7 +8,7 @@
  * matching the existing `TRANSLATE_LANGUAGES` convention in `constants.ts`.
  */
 
-import type { ArtifactLanguage } from "@/types/artifact/artifact"
+import type { ArtifactLanguage } from "@cognia/plugin-contract/types/artifact/artifact"
 
 /** Languages authored as prose (Markdown format toolbar, `type: "text"`). */
 export const CANVAS_TEXT_LANGUAGES: ReadonlySet<ArtifactLanguage> = new Set<ArtifactLanguage>([

@@ -4,7 +4,10 @@ import {
   isSettledTeamRunStatus,
   type SettledTeamRunStatus,
 } from "./run-status"
-import { isTerminalRunStatus, type ExecutionRunStatus } from "@/types/execution/run"
+import {
+  isTerminalRunStatus,
+  type ExecutionRunStatus,
+} from "@cognia/plugin-contract/types/execution/run"
 
 const EXECUTION_STATUSES: ExecutionRunStatus[] = [
   "queued",

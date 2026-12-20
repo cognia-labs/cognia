@@ -12,7 +12,7 @@
 
 import enMessages from "@/i18n/messages/en/documentTemplates.json"
 import zhMessages from "@/i18n/messages/zh-CN/documentTemplates.json"
-import type { ArtifactLanguage } from "@/types/artifact/artifact"
+import type { ArtifactLanguage } from "@cognia/plugin-contract/types/artifact/artifact"
 
 export const BUILTIN_DOCUMENT_TEMPLATE_IDS = [
   "guide",

@@ -8,13 +8,13 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import ts from "typescript"
 import { createSlackRunPresentationDriver } from "./run-presentation/slack-driver"
 import { parseSlackInteractivePayload } from "./adapters/slack/parse"
-import type { RunProjectionSnapshot } from "@/types/execution/run"
+import type { RunProjectionSnapshot } from "@cognia/plugin-contract/types/execution/run"
 import { getDb } from "@/lib/db/schema"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import type {
   ConnectorCallbackBindingRow,
   ConnectorCallbackEvent,
-} from "@/types/connectors/interaction"
+} from "@cognia/plugin-contract/types/connectors/interaction"
 import {
   authorizeConnectorCallback,
   resolveLarkCallbackConversation,

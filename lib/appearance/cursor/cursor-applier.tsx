@@ -16,7 +16,11 @@
 
 import { useEffect } from "react"
 import { useSettingsStore } from "@/stores/settings"
-import { CURSOR_ROLE_CSS_KEYWORD, DEFAULT_CURSOR, type CursorSettings } from "@/types/appearance"
+import {
+  CURSOR_ROLE_CSS_KEYWORD,
+  DEFAULT_CURSOR,
+  type CursorSettings,
+} from "@cognia/plugin-contract/types/appearance/index"
 import { getCursorPack } from "./cursor-packs"
 import { buildCursorCss, CURSOR_ROOT_ATTR, CURSOR_STYLE_ELEMENT_ID } from "./cursor-css"
 import {

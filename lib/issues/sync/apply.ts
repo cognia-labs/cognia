@@ -25,7 +25,13 @@ import {
 import { appendIssueEvent } from "@/lib/db/issue-events"
 import { createLabel, listLabels } from "@/lib/db/labels"
 import type { IssueMoveError } from "@/lib/issues/state-machine"
-import type { Issue, IssueActor, IssuePriority, IssueStatus, IssueSyncField } from "@/types/issues"
+import type {
+  Issue,
+  IssueActor,
+  IssuePriority,
+  IssueStatus,
+  IssueSyncField,
+} from "@cognia/plugin-contract/types/issues/index"
 import type { LabelRow } from "@/types/labels"
 import type { RemoteIssue } from "./types"
 

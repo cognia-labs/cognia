@@ -43,7 +43,7 @@ export async function enqueueOutbound(input: EnqueueInput): Promise<OutboundJobR
   }
 ```
 
-请求体是一个 `OutboundRequest`（`types/connectors/outbound.ts:4`）：`conversationRef`、`segments`、可选的 `replyTo` / `threadId` / `editTargetMessageId`（`types/connectors/outbound.ts:17`），以及一个 `metadata` 对象，其 `idempotencyKey` 是**必填**的（`types/connectors/outbound.ts:20`）。适配器以一个 `OutboundResult`（`types/connectors/outbound.ts:43`）作答：`ok`、可选的 `platformMessageId`、一个 `OutboundError`（`code`、`message`、`retryable`、`retryAfterMs?`，`types/connectors/outbound.ts:28`），以及任意段 `downgrades`。`newIdempotencyKey()`（`types/connectors/outbound.ts:54`）为不自带键的调用方包装了 `crypto.randomUUID()`。
+请求体是一个 `OutboundRequest`（`packages/plugin-contract/src/types/connectors/outbound.ts:4`）：`conversationRef`、`segments`、可选的 `replyTo` / `threadId` / `editTargetMessageId`（`packages/plugin-contract/src/types/connectors/outbound.ts:17`），以及一个 `metadata` 对象，其 `idempotencyKey` 是**必填**的（`packages/plugin-contract/src/types/connectors/outbound.ts:20`）。适配器以一个 `OutboundResult`（`packages/plugin-contract/src/types/connectors/outbound.ts:43`）作答：`ok`、可选的 `platformMessageId`、一个 `OutboundError`（`code`、`message`、`retryable`、`retryAfterMs?`，`packages/plugin-contract/src/types/connectors/outbound.ts:28`），以及任意段 `downgrades`。`newIdempotencyKey()`（`packages/plugin-contract/src/types/connectors/outbound.ts:54`）为不自带键的调用方包装了 `crypto.randomUUID()`。
 
 ### EventTarget 唤醒总线
 
@@ -118,7 +118,7 @@ const backoff = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * 2 ** job.attempts) + 
 
 ## 平台幂等
 
-内存 LRU 与行证据去重（上文关卡 4）都关不上 `adapter.send()` 成功与 `markSent` 之间的崩溃窗口 —— ack 随 runner 一起死了，本地没有任何证据。这个窗口由每个 adapter 在 `ambiguousDelivery`（`types/connectors/runtime-capability.ts`）中声明的**平台侧**契约来关闭，且每个已上线平台都必须显式声明（`hasExplicitRuntimeCapabilityOverride`，由 `runtime-capability.test.ts` 钉住）：
+内存 LRU 与行证据去重（上文关卡 4）都关不上 `adapter.send()` 成功与 `markSent` 之间的崩溃窗口 —— ack 随 runner 一起死了，本地没有任何证据。这个窗口由每个 adapter 在 `ambiguousDelivery`（`packages/plugin-contract/src/types/connectors/runtime-capability.ts`）中声明的**平台侧**契约来关闭，且每个已上线平台都必须显式声明（`hasExplicitRuntimeCapabilityOverride`，由 `runtime-capability.test.ts` 钉住）：
 
 | 平台 | `ambiguousDelivery` | adapter 透传的每消息令牌 | ack 丢失后的重试 |
 | --- | --- | --- | --- |

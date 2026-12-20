@@ -23,8 +23,8 @@ import type {
   IssueProject,
   IssueStatus,
   LarkBitableFieldMap,
-} from "@/types/issues"
-import { ISSUE_PRIORITIES, ISSUE_STATUSES } from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
+import { ISSUE_PRIORITIES, ISSUE_STATUSES } from "@cognia/plugin-contract/types/issues/index"
 import type {
   IssueSyncBinding,
   IssueSyncProvider,

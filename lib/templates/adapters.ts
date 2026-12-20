@@ -1,4 +1,8 @@
-import type { AgentTeam, AgentTeammate, AgentTeamTask } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  AgentTeamTask,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { isCredentialKey } from "./contracts"
 import { interpolateTemplatePayload, resolveTemplateInputs } from "./interpolate"
 import { diffPayload } from "./payload-diff"

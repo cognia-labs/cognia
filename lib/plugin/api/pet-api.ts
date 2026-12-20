@@ -21,7 +21,7 @@
 // so a `talked` event's meta.userText never crosses into plugin code).
 
 import { loggers } from "@cognia/logging"
-import type { PluginCapability } from "@/types/plugin/plugin"
+import type { PluginCapability } from "@cognia/plugin-contract/types/plugin/plugin"
 import { getPetProfile } from "@/lib/db/pet"
 import { getPetEventBus } from "@/lib/pet/events/pet-event-bus"
 import { resolveLivePetAvailability } from "@/lib/pet/access/availability"

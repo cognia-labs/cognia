@@ -28,7 +28,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import type { ExternalBridgeSettings } from "@/types/external-bridge"
+import type { ExternalBridgeSettings } from "@cognia/plugin-contract/types/external-bridge/index"
 
 import { DEFAULT_BRIDGE_HTTP_PORT, resolveSidecarPath } from "../bridge-runtime"
 

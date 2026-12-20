@@ -9,7 +9,7 @@
 
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { AgentTask } from "@/types/agent/agent-task"
-import type { Issue } from "@/types/issues"
+import type { Issue } from "@cognia/plugin-contract/types/issues/index"
 import type { SessionUsageRow } from "@/lib/db/session-usage"
 import { isUnpricedUsageRow } from "@/lib/usage/session-analytics"
 import type { AgentSessionSummaryRow } from "@/lib/db/agent-activity"

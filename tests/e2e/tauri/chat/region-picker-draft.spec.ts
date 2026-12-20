@@ -14,7 +14,7 @@
  * Runs under the Windows-only `tauri` Playwright project (`PLAYWRIGHT_TAURI=1`).
  */
 
-import type { DesktopElementReference } from "@/types/artifact"
+import type { DesktopElementReference } from "@cognia/plugin-contract/types/artifact/index"
 import { expect, test } from "../fixtures"
 import { resetCogniaDb, setCogniaSettings } from "../../helpers/db-reset"
 

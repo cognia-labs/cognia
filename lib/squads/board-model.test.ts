@@ -12,7 +12,7 @@ import {
   wipHint,
   originIssuesOfTasks,
 } from "./board-model"
-import type { AgentTeammate, AgentTeamTask } from "@/types/agent/agent-team"
+import type { AgentTeammate, AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const task = (id: string, overrides: Partial<AgentTeamTask> = {}): AgentTeamTask =>
   ({

@@ -25,7 +25,7 @@ import { Button } from "@/components/ui/button"
 
 import { getAccount, listPresets, saveAccount } from "@/lib/subscription/core/transport"
 import { isTauri } from "@/lib/tauri"
-import type { ProviderId, ProviderPreset } from "@/types/subscription"
+import type { ProviderId, ProviderPreset } from "@cognia/plugin-contract/types/subscription/index"
 
 /** Sentinel option value for "no explicit binding → use provider default". */
 const USE_DEFAULT = "__default__"

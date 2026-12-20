@@ -3,7 +3,7 @@ import {
   type EdgeShapeForValidation,
   type NodeShapeForValidation,
 } from "./connection-validator"
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 
 function node(id: string, kind: WorkflowNodeKind): NodeShapeForValidation {
   return { id, data: { kind } }

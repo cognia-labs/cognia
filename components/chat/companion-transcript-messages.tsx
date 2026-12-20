@@ -23,7 +23,7 @@ import { MessageSelectionToolbar } from "./message-selection-toolbar"
 import { useSessionAsideIdentity } from "@/hooks/chat/use-session-aside-identity"
 import type { RewindFilesResult } from "@/lib/ai/agent/execution/sidecar-client"
 import { useMessageDisplay } from "@/hooks/chat/use-message-display"
-import type { MessageDisplayPreferences } from "@/types/appearance"
+import type { MessageDisplayPreferences } from "@cognia/plugin-contract/types/appearance/index"
 
 type ChatStatus = "idle" | "streaming" | "awaiting_approval" | "error"
 

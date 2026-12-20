@@ -3,7 +3,7 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 import type { GlancePhoneState } from "@/lib/glance/remote/phone-store"
 import type { GlanceRequestBody } from "@/lib/glance/requests"
 import type { GlanceSnapshotV1 } from "@/lib/glance/snapshot"
-import type { GlanceMobileSettings } from "@/types/glance/layout"
+import type { GlanceMobileSettings } from "@cognia/plugin-contract/types/glance/layout"
 
 jest.mock("./use-glance-sources", () => ({ useGlanceSources: jest.fn() }))
 jest.mock("@/hooks/use-runtime-snapshot", () => ({ useRuntimeSnapshot: jest.fn() }))

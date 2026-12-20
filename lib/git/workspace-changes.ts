@@ -3,7 +3,7 @@
  * staged and also changed again in the working tree is one file, not two.
  */
 
-import type { GitFileChange, GitStatus } from "@/types/git"
+import type { GitFileChange, GitStatus } from "@cognia/plugin-contract/types/git/index"
 
 export interface WorkspaceChangedFile {
   path: string

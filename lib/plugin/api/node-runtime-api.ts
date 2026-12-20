@@ -1,9 +1,9 @@
-import type { PluginAPIPermission } from "@/types/plugin/plugin"
+import type { PluginAPIPermission } from "@cognia/plugin-contract/types/plugin/plugin"
 import type {
   PluginNodeRuntimeAPI,
   PluginNodeRuntimeDeclaration,
   PluginNodeRuntimeStatus,
-} from "@/types/plugin/plugin-node-runtime"
+} from "@cognia/plugin-contract/types/plugin/plugin-node-runtime"
 import { normalizePluginRelativePath } from "../core/plugin-path"
 import { invokePluginApi, isPluginGatewayAvailable, PluginGatewayError } from "../core/transport"
 import { hasApiOrGuardPermission, requireApiPermissionWithConsent } from "./api-permission-gate"

@@ -9,11 +9,14 @@
  * workflow orchestrator used to close through `built-ins → teams → runtime`.
  */
 
-import type { StepExecutionContext, StepExecutionResult } from "@/types/workflow/visual"
+import type {
+  StepExecutionContext,
+  StepExecutionResult,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import type { TeamWorkflowNodes } from "@/lib/workflow/nodes/teams/team-runtime-port"
 import { nonRetryable } from "@/lib/workflow/nodes/shared/executor-support"
 import { runTeamCompose, runTeamDelegate, runTeamMessage, runTeamStatus } from "./team-ops"
-import { isTerminalRunStatus } from "@/types/execution/run"
+import { isTerminalRunStatus } from "@cognia/plugin-contract/types/execution/run"
 
 /** Use the same roster, capability overlays and effective backing profiles as dispatch. */
 export async function resolveTeamKnowledgeBaseIds(teamId: string): Promise<readonly string[]> {
@@ -616,7 +619,7 @@ async function reviewBaseFor(
  */
 async function mergeAllOptions(
   ctx: StepExecutionContext,
-  team: import("@/types/agent/agent-team").AgentTeam,
+  team: import("@cognia/plugin-contract/types/agent/agent-team").AgentTeam,
   remote?: import("@/lib/squads/workspace/ssh-workspace-controller").AgentTeamSshWorkspaceController
 ): Promise<import("@/lib/squads/workspace/registry-controller").AgentTeamMergeAllOptions> {
   const [

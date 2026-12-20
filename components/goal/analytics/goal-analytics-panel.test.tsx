@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import { render, screen } from "@testing-library/react"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import { goalStatusChartColor } from "../goal-status-style"
 import { GoalAnalyticsPanel } from "./goal-analytics-panel"
 

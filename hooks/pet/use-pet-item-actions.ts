@@ -20,7 +20,7 @@ import { useOptionalPetConsoleActions } from "@/components/pet/console/pet-conso
 import { createLocalPetItemOps, type PetTranslate } from "@/hooks/pet/pet-item-ops"
 import { PET_ACTION_OK, type PetActionOutcome } from "@/lib/pet/console/outcome-messages"
 import { petItemTitle } from "@/lib/pet/plugin-display"
-import type { PetShopItem } from "@/types/pet"
+import type { PetShopItem } from "@cognia/plugin-contract/types/pet/index"
 
 export type PetItemActionKind = "buy" | "use"
 

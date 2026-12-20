@@ -13,7 +13,7 @@ Plugin-contributed characters **never persist to Dexie**. Only a user's *clone* 
 The host derives a synthetic runtime id during projection, preventing collisions with user `char_*` ids.
 
 <TLDR>
-- Manifest field `characterPacks: PluginCharacterPackDef[]` — `types/plugin/plugin.ts:572`; capability `"character-pack"` dispatched at `lib/plugin/contracts/capability-bridge-map.ts:228`.
+- Manifest field `characterPacks: PluginCharacterPackDef[]` — `packages/plugin-contract/src/types/plugin/plugin.ts:572`; capability `"character-pack"` dispatched at `lib/plugin/contracts/capability-bridge-map.ts:228`.
 - Overlay registry (in-memory, never Dexie): `lib/plugin/registries/character-pack-registry.ts:37`.
 - Runtime id `cognia-pack:<pluginId>:<packId>:<localId>` — `buildOverlayCharacterId` at `character-pack-registry.ts:162`.
 - SDK author helper `defineCharacterPack` — `lib/plugin/sdk/define-character-pack.ts:46` (soft cap 50, 64 KB avatar warn).
@@ -26,7 +26,7 @@ The host derives a synthetic runtime id during projection, preventing collisions
 A pack contains one or more characters. Each character is a strict, portable subset of the Dexie `Character` shape — host-managed identity / lifecycle / Twin-binding fields are filled in by the host at projection time, not declared by the author.
 
 ```ts
-// types/plugin/plugin-character-pack.ts:37-42
+// packages/plugin-contract/src/types/plugin/plugin-character-pack.ts:37-42
 export interface PluginCharacterAvatarImage {
   /** Filesystem-style path relative to the plugin bundle (Tauri only). */
   tauriPath?: string
@@ -36,7 +36,7 @@ export interface PluginCharacterAvatarImage {
 ```
 
 ```ts
-// types/plugin/plugin-character-pack.ts:48-57
+// packages/plugin-contract/src/types/plugin/plugin-character-pack.ts:48-57
 export interface PluginCharacterPersona {
   /** Free-form tone descriptor (e.g. "warm, encouraging"). */
   tone?: string
@@ -50,7 +50,7 @@ export interface PluginCharacterPersona {
 ```
 
 ```ts
-// types/plugin/plugin-character-pack.ts:69-76
+// packages/plugin-contract/src/types/plugin/plugin-character-pack.ts:69-76
 export interface PluginCharacterVoiceProfile {
   provider: TTSProvider
   voiceId: string
@@ -62,7 +62,7 @@ export interface PluginCharacterVoiceProfile {
 ```
 
 ```ts
-// types/plugin/plugin-character-pack.ts:88-141 (trimmed)
+// packages/plugin-contract/src/types/plugin/plugin-character-pack.ts:88-141 (trimmed)
 export interface PluginCharacterDef {
   /** Unique id within the pack. Host derives the runtime id from this. */
   localId: string
@@ -104,7 +104,7 @@ export interface PluginCharacterDef {
 ```
 
 ```ts
-// types/plugin/plugin-character-pack.ts:147-176
+// packages/plugin-contract/src/types/plugin/plugin-character-pack.ts:147-176
 export interface PluginCharacterPackDef {
   /** Pack id; must be unique within the contributing plugin's manifest. */
   id: string
@@ -238,7 +238,7 @@ export function isOverlayCharacterId(id: string): boolean {
 
 ## Manifest wiring & dispatch
 
-The manifest declares `characterPacks` (`types/plugin/plugin.ts:572`) and lists the `"character-pack"` capability. The plugin manager walks `OVERLAY_REGISTRY_CAPABILITY_KEYS` with **zero per-capability surgery** — the descriptor at `capability-bridge-map.ts:228` maps the manifest field to the registry and refreshes sibling template warnings on every register/unregister.
+The manifest declares `characterPacks` (`packages/plugin-contract/src/types/plugin/plugin.ts:572`) and lists the `"character-pack"` capability. The plugin manager walks `OVERLAY_REGISTRY_CAPABILITY_KEYS` with **zero per-capability surgery** — the descriptor at `capability-bridge-map.ts:228` maps the manifest field to the registry and refreshes sibling template warnings on every register/unregister.
 
 ```ts
 // lib/plugin/contracts/capability-bridge-map.ts:228-245

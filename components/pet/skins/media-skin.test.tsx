@@ -4,7 +4,7 @@ import { MediaCanvas, mediaSkin } from "./media-skin"
 import { getPetSkinRuntime, resetPetSkinRuntimeForTests } from "@/lib/pet/skin-runtime"
 import { loadMediaSkinAsset } from "@/lib/pet/media-packs/asset-bridge"
 import type { MediaPackAsset } from "@/lib/pet/media-packs/manifest"
-import type { PetSkinRenderProps } from "@/types/pet"
+import type { PetSkinRenderProps } from "@cognia/plugin-contract/types/pet/index"
 jest.mock("@/lib/pet/media-packs/asset-bridge", () => ({ loadMediaSkinAsset: jest.fn() }))
 jest.mock("./svg-skin", () => ({
   svgSkin: { render: () => <div role="img" aria-label="fallback" /> },

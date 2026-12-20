@@ -1,6 +1,6 @@
 import { buildLeadExecutionConfig, LeadProviderConfigurationError } from "./lead-execution"
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import { externalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 
 function makeLead(config: AgentTeammate["config"] = {}): Pick<AgentTeammate, "config"> {

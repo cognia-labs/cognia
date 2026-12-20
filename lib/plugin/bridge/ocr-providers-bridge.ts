@@ -15,9 +15,12 @@
  * See ADR-0026 §2 §A.
  */
 
-import type { PluginManifest } from "@/types/plugin/plugin"
-import type { PluginOcrProviderDef, PluginOcrProviderFactory } from "@/types/plugin/plugin-ocr"
-import type { OcrProvider } from "@/types/ocr"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
+import type {
+  PluginOcrProviderDef,
+  PluginOcrProviderFactory,
+} from "@cognia/plugin-contract/types/plugin/plugin-ocr"
+import type { OcrProvider } from "@cognia/plugin-contract/types/ocr/index"
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
 import { clearOcrProvidersForPlugin, createOcrAPI } from "@/lib/plugin/api/ocr-api"

@@ -26,7 +26,7 @@ import {
   consolidationOpMemoryId,
   type ConsolidationOp,
 } from "@/lib/memory/consolidate/consolidator"
-import type { MemoryEvidence, MemoryJob } from "@/types/memory/governance"
+import type { MemoryEvidence, MemoryJob } from "@cognia/memory/types/governance"
 
 export interface RecordMemoryJobOutcomeInput {
   job: Pick<MemoryJob, "id" | "sessionId">

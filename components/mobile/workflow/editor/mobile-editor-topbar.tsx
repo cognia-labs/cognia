@@ -60,7 +60,7 @@ import { persistEditorWorkflow } from "@/lib/workflow/editor/persist-workflow"
 import type { MobileCanvasMode } from "./mobile-canvas"
 import { downloadWorkflowJson, parseWorkflowImport } from "@/lib/workflow/editor/workflow-json"
 import type { EditorState, EditorStore } from "@/lib/workflow/editor/store"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import type { WorkflowFlowInstance } from "./mobile-canvas"
 

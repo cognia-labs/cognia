@@ -11,7 +11,10 @@
  */
 
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { AgentTeamConfig, TeamDispatchDecision } from "@/types/agent/agent-team"
+import type {
+  AgentTeamConfig,
+  TeamDispatchDecision,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { chooseExecutor } from "./dispatch-executor"
 import type { AutoOrchestrationProposal } from "./types"
 

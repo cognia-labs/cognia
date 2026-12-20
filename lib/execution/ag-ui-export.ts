@@ -1,4 +1,4 @@
-import type { RunEvent } from "@/types/execution/run"
+import type { RunEvent } from "@cognia/plugin-contract/types/execution/run"
 
 export type AgUiExportEvent =
   | { type: "RUN_STARTED"; threadId: string; runId: string; timestamp: number }

@@ -15,7 +15,11 @@ import { useMemo } from "react"
 
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import { listRecentSiteOperations, listSiteVersionsByIds } from "@/lib/db/sites"
-import type { SiteDeploymentRow, SiteOperationRow, SiteVersionRow } from "@/types/sites"
+import type {
+  SiteDeploymentRow,
+  SiteOperationRow,
+  SiteVersionRow,
+} from "@cognia/plugin-contract/types/sites"
 
 /** How many operations a phone row lists. */
 export const SITE_OVERVIEW_OPERATIONS_PER_SITE = 3

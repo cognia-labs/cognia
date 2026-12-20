@@ -2,7 +2,7 @@
 import { act, renderHook } from "@testing-library/react"
 import { usePetFocus } from "./use-pet-focus"
 import { createDefaultProfile } from "@/lib/pet/defaults"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 
 const T0 = Date.parse("2026-12-04T12:00:00.000Z")
 const HOUR = 3_600_000

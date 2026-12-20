@@ -18,7 +18,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { setWorkflowTags } from "@/lib/db/workflows"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { isImeComposing } from "@/lib/ui/ime"
 
 export interface WorkflowEditTagsDialogProps {

@@ -11,7 +11,10 @@ import {
   useSidebarLayout,
 } from "./use-sidebar-layout"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import { DEFAULT_SIDEBAR_LAYOUT, DEFAULT_SIDEBAR_SIDE } from "@/types/shell/sidebar"
+import {
+  DEFAULT_SIDEBAR_LAYOUT,
+  DEFAULT_SIDEBAR_SIDE,
+} from "@cognia/plugin-contract/types/shell/sidebar"
 import { getCommandDescriptor } from "@/lib/tauri/command-descriptors"
 import {
   __resetRuntimeSnapshotForTesting,

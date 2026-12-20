@@ -38,16 +38,16 @@ import {
 import { resolveOwnedBotAuthority } from "@/lib/bot/policy/run-authority"
 import { getActionReviewChannelAdapter } from "@/lib/policy/action-review/registry"
 import { sha256Hex, sha256Uuid } from "@/lib/share/hash"
-import type { BotEventEnvelopeV1 } from "@/types/bot/event"
+import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
 import type {
   BotApprovalDecisionV1,
   BotApprovalRequestV1,
   BotStepApiV1,
   BotStepAttemptV1,
   BotWaitForEventInput,
-} from "@/types/bot/run"
+} from "@cognia/plugin-contract/types/bot/run"
 import { announceRunApproval } from "@/lib/execution/run-approval-push"
-import type { ExecutionRunInterrupt } from "@/types/execution/run"
+import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 
 /** How often a BLOCKING wait re-reads the row it is waiting on. */
 export const BOT_WAIT_POLL_MS = 1_000

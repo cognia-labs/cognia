@@ -66,7 +66,7 @@ import type {
   VisualWorkflow,
   WorkflowInterface,
   WorkflowPublication,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 const EvalDialog = lazy(async () => ({
   default: await (await workflowEvaluation()).loadDialog(),

@@ -1,4 +1,4 @@
-import type { PluginBotPolicyV1 } from "@/types/plugin/plugin-bot"
+import type { PluginBotPolicyV1 } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import {
   BOT_POLICY_LAYERS,

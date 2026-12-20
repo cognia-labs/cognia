@@ -18,8 +18,8 @@ import {
 import { __resetInterceptorIdentityForTesting } from "./identity"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { dispatchTransform } from "./dispatch"
-import type { PluginHooks } from "@/types/plugin"
-import type { PluginInterceptorContribution } from "@/types/plugin/plugin-interceptors"
+import type { PluginHooks } from "@cognia/plugin-contract/types/plugin/index"
+import type { PluginInterceptorContribution } from "@cognia/plugin-contract/types/plugin/plugin-interceptors"
 
 const contribution = (
   overrides: Partial<PluginInterceptorContribution> = {}

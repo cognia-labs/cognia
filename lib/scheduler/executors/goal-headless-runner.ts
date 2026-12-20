@@ -45,7 +45,12 @@ import type {
   SendOptions,
   UnattendedPermissionProfileV1,
 } from "@cognia/agent-config-types"
-import { isTerminalGoalStatus, type ExitReason, type Goal, type GoalStatus } from "@/types/goal"
+import {
+  isTerminalGoalStatus,
+  type ExitReason,
+  type Goal,
+  type GoalStatus,
+} from "@cognia/plugin-contract/types/goal"
 import { getGoal } from "@/lib/db/goals"
 import { getSession } from "@/lib/db/sessions"
 import { recordGoalUsage, swallowUsageWrite } from "@/lib/db/session-usage"

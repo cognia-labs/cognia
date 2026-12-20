@@ -7,7 +7,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react"
 import { MobileShellWrapper } from "./mobile-shell-wrapper"
 import { useSettingsStore as realSettingsStore } from "@/stores/settings/settings-store"
 import { useUIStore } from "@/stores/ui/ui-store"
-import type { MobileTabLayout } from "@/types/shell/mobile-tabs"
+import type { MobileTabLayout } from "@cognia/plugin-contract/types/shell/mobile-tabs"
 
 const platformMock = jest.fn(() => "mobile")
 jest.mock("@/hooks/use-platform", () => ({

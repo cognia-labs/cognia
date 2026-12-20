@@ -25,9 +25,9 @@ import {
 } from "@/lib/workflow/runtime/placed-trigger"
 import { getDefaultSecretResolver } from "@/lib/workflow/runtime/secret-resolver-keyring"
 import type { SecretResolver } from "@/lib/workflow/runtime/secret-resolver"
-import type { WorkflowEnvironment } from "@/types/workflow/deployment"
+import type { WorkflowEnvironment } from "@cognia/plugin-contract/types/workflow/deployment"
 import type { WorkflowPromotionGatePolicy } from "@/types/workflow/host-fields"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 export type PreflightCheckStatus = "pass" | "warn" | "fail" | "skipped"
 

@@ -1,5 +1,4 @@
 import { ALL_PLATFORM_KINDS } from "./platform-kind"
-import { CONNECTOR_METADATA } from "@/lib/connectors/adapter-metadata"
 import {
   builtInConnectorRuntimeCapabilities,
   connectorRuntimeCapabilitiesForScope,
@@ -97,16 +96,6 @@ describe("connector runtime capability matrix", () => {
       unmentionedDelivery: true,
       ambiguousDelivery: "reconciliation_required",
     })
-  })
-
-  it("every shipped (non-planned) platform has an explicit override entry", () => {
-    for (const meta of CONNECTOR_METADATA) {
-      if (meta.status === "planned") continue
-      expect({
-        platform: meta.type,
-        explicit: hasExplicitRuntimeCapabilityOverride(meta.type),
-      }).toEqual({ platform: meta.type, explicit: true })
-    }
   })
 
   it("hasExplicitRuntimeCapabilityOverride is false for planned / unknown kinds", () => {

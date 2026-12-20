@@ -5,7 +5,7 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, waitFor } from "@testing-library/react"
 import { createPlan } from "@/lib/db/plans"
-import { DEFAULT_PLAN_CONFIG, type AgentPlan } from "@/types/agent/plan"
+import { DEFAULT_PLAN_CONFIG, type AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 import { usePlanById, useSessionPlan } from "./use-session-plan"
 
 function buildPlan(over: Partial<AgentPlan>): Parameters<typeof createPlan>[0] {

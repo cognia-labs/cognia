@@ -6,7 +6,7 @@ import { render, screen } from "@testing-library/react"
 
 import { DEFAULT_GLANCE_PANEL_SETTINGS } from "@/lib/glance/presets"
 import { GLANCE_SNAPSHOT_VERSION, type GlanceSnapshotV1 } from "@/lib/glance/snapshot"
-import type { GlanceEntryId, GlanceLayoutEntry } from "@/types/glance/layout"
+import type { GlanceEntryId, GlanceLayoutEntry } from "@cognia/plugin-contract/types/glance/layout"
 
 import { GlanceProvider, type GlanceContextValue, type GlanceModuleOrigin } from "./glance-context"
 import { DEFAULT_GLANCE_RENDERERS, GlanceStack, type GlanceModuleRenderer } from "./glance-stack"

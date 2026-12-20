@@ -20,7 +20,7 @@ const restoreDb = setupDbTestFixture()
 beforeEach(restoreDb)
 
 async function seedAdapter() {
-  const { defaultGroupChatPolicy } = await import("@/types/connectors/policy")
+  const { defaultGroupChatPolicy } = await import("@cognia/plugin-contract/types/connectors/policy")
   return createAdapterInstance({
     type: "lark",
     displayName: "Lark Ops Bot",

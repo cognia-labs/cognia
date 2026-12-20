@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { WallpaperCard } from "./wallpaper-card"
-import type { Wallpaper } from "@/types/appearance"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 
 // A single gallery tile that resolves its `Wallpaper.source` to a CSS
 // background. Gradient + color sources resolve synchronously (no IndexedDB),

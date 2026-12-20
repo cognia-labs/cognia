@@ -11,7 +11,10 @@
  * counts; reports without one add up.
  */
 
-import type { WorkflowRunEventRow, WorkflowRunRow } from "@/types/workflow/visual"
+import type {
+  WorkflowRunEventRow,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { stepCostUsd, stepUsageFromPayload } from "./step-cost"
 
 /** `error.code` of a run the budget stopped. */

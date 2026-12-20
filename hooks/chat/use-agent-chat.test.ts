@@ -617,7 +617,7 @@ const externalPresetMock = { value: "" }
 const externalMcpLevelMock = { value: "native" }
 const backgroundTurnsMock = { value: "unsupported" }
 const externalBackgroundListeners = new Set<
-  (event: import("@/types/agent/external-agent").ExternalAgentEvent) => void
+  (event: import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentEvent) => void
 >()
 const steerExternalSessionMock = jest.fn(async (..._args: unknown[]) => {})
 const cancelExternalSessionMock = jest.fn(async (..._args: unknown[]) => {})
@@ -655,7 +655,9 @@ jest.mock("@/lib/ai/agent/external/manager", () => ({
   getExternalAgentManager: () => ({
     addEventListener: (
       _agentId: string,
-      listener: (event: import("@/types/agent/external-agent").ExternalAgentEvent) => void
+      listener: (
+        event: import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentEvent
+      ) => void
     ) => {
       externalBackgroundListeners.add(listener)
       return () => externalBackgroundListeners.delete(listener)
@@ -1236,7 +1238,7 @@ import type { AgentRuntimeDescriptor } from "@/lib/ai/agent/runtime-catalog/type
 import type { RouteContextSnapshot } from "@/lib/chat/turn-route/snapshot"
 import type { TurnRoute } from "@/lib/chat/turn-route/types"
 import { subscribeDiagnostic } from "@/lib/diagnostics/bus"
-import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import { useAgentChat } from "./use-agent-chat-controller"
 import { persistModelSelection } from "@/lib/chat/model-selection"
 import { HELD_SESSION_APPROVAL_BACKSTOP_MS } from "./agent-chat-events"

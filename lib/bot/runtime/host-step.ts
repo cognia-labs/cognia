@@ -18,7 +18,7 @@
  * a crashed Python process cannot leak a stale park into a later run.
  */
 
-import type { BotStepApiV1 } from "@/types/bot/run"
+import type { BotStepApiV1 } from "@cognia/plugin-contract/types/bot/run"
 
 import { getLiveBotRunSignal } from "./run"
 import { BotRunParkedError, createBotStepApi, type BotStepDeps } from "./step"

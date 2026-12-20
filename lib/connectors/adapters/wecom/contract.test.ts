@@ -5,9 +5,9 @@
 // absent" case per mutation method the adapter does NOT declare.
 
 import { listen } from "@tauri-apps/api/event"
-import type { AdapterContext } from "@/types/connectors/adapter"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { OutboundRequest } from "@/types/connectors/outbound"
+import type { AdapterContext } from "@cognia/plugin-contract/types/connectors/adapter"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 import { createWeComAdapter } from "./index"
 import { buildWeComTemplateCard } from "./a2ui-mapper"
 import type { WeComConversationRef } from "./parse"

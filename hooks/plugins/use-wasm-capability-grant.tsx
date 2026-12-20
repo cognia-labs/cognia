@@ -18,7 +18,7 @@ import {
   type WasmCapabilityGrantDecision,
 } from "@/components/plugins/dialogs/wasm-capability-grant-sheet"
 import { applyWasmCapabilityGrant } from "@/lib/plugin/security/wasm-grant"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 export interface RequestGrantArgs {
   manifest: PluginManifest

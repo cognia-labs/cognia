@@ -59,7 +59,7 @@ import type {
   SiteProjectRow,
   SiteResourceRow,
   SiteVersionRow,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 
 /** The Sites tables a paired client mirrors, in the order the console needs them. */
 export const SITE_MIRROR_TABLES = [

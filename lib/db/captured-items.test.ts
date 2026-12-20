@@ -9,7 +9,7 @@ import {
   deleteCapturedItem,
 } from "./captured-items"
 import { getDb } from "./schema"
-import type { CapturedItem } from "@/types/capture"
+import type { CapturedItem } from "@cognia/plugin-contract/types/capture/index"
 
 function item(id: string, capturedAt: number, fingerprint: string): CapturedItem {
   return { id, kind: "text", text: id, capturedAt, fingerprint }

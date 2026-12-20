@@ -1,5 +1,5 @@
 import { summarizeTwinProfile } from "./profile-summary"
-import type { TwinProfile } from "@/types/twin"
+import type { TwinProfile } from "@cognia/plugin-contract/types/twin/index"
 
 function makeProfile(overrides: Partial<TwinProfile> = {}): TwinProfile {
   return {

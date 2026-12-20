@@ -32,7 +32,7 @@ import type {
   TaskStatistics,
   TaskExecutionPhase,
 } from "@/types/scheduler"
-import { isTaskExecutionPhaseName } from "@/types/scheduler/execution-phases"
+import { isTaskExecutionPhaseName } from "@cognia/plugin-contract/types/scheduler/execution-phases"
 import type { DBScheduledTask, DBTaskExecution } from "@/lib/db/scheduled-task-types"
 import { activeDatabaseEpoch, activeDatabaseName, getDb } from "@/lib/db/schema"
 import { parseStoredItemOwner } from "@/lib/placement/ownership"

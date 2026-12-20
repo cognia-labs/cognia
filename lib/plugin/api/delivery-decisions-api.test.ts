@@ -3,7 +3,7 @@
  * decisions and the view a plugin reads. The decision store itself is pinned
  * by `lib/execution/delivery-decision.test.ts`.
  */
-import type { ExecutionRunInterrupt } from "@/types/execution/run"
+import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 
 const guarded = jest.fn()
 jest.mock("@/lib/plugin/security/permission-guard", () => ({

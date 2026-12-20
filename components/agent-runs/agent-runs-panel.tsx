@@ -49,7 +49,7 @@ import {
   type ExecutionFilterKind,
   type UnifiedExecutionRow,
 } from "@/lib/execution/monitor-model"
-import type { ExecutionRunOrigin } from "@/types/execution/run"
+import type { ExecutionRunOrigin } from "@cognia/plugin-contract/types/execution/run"
 import { ResponsiveDetailSheet } from "@/components/shared/responsive-detail-sheet"
 import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 import { ExecutionStatusPill } from "./agent-run-status-pill"

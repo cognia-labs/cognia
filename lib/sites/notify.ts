@@ -21,7 +21,7 @@ import { registerNotificationCommand } from "@/lib/notifications/action-registry
 import type { notify as notifyRuntime } from "@/lib/notifications/runtime"
 import type { NotificationInput, NotificationLevel } from "@/types/notifications"
 import type { SiteConsoleTab } from "@/stores/sites/site-console-store"
-import type { SiteOperationRow, SiteProjectRow } from "@/types/sites"
+import type { SiteOperationRow, SiteProjectRow } from "@cognia/plugin-contract/types/sites"
 
 export const SITE_OPEN_COMMAND = "site.open"
 

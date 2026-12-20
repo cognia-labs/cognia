@@ -10,8 +10,8 @@
 // The subscribe transport is injectable so the pure mapping is unit-tested with
 // a plain fake; the default opens the BroadcastChannel.
 
-import type { PetEvent } from "@/types/pet"
-import { RADAR_REPORT_TASK_ID } from "@/types/radar"
+import type { PetEvent } from "@cognia/plugin-contract/types/pet/index"
+import { RADAR_REPORT_TASK_ID } from "@cognia/plugin-contract/types/radar/index"
 import type { PetEmit } from "../pet-event-bus"
 
 const CHANNEL_NAME = "cognia-scheduler-executions"

@@ -32,7 +32,7 @@
 
 import { hasNoLeakingPii } from "@cognia/redact"
 import type { MediaModelPolicy } from "@/lib/db/connector-types"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 /** Why a segment's content was withheld from the model. */
 export type MediaModelBlockReason =

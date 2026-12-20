@@ -6,7 +6,7 @@ import { SCORING_VERSION } from "@cognia/eval-core"
 import { loadEvalAppSettings, loadEvalRuntimeContext } from "@/lib/ai/eval/runtime-context"
 import { deterministicScorers } from "@cognia/eval-core"
 import { APP_VERSION } from "@/lib/app-version"
-import type { TargetSpec } from "@/types/eval/run-config"
+import type { TargetSpec } from "@cognia/eval-core/domain/run-config"
 import { capturePluginAccountGuard } from "../security/account-runtime-gate"
 import { openWorkspaceRoots } from "./workspace-api"
 import type {

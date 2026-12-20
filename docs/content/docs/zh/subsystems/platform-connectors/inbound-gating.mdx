@@ -76,7 +76,7 @@ flowchart TD
 - **chatId 解析** —— `event.channel.platformChannelId ?? event.channel.id`（`at-gate.ts:53`），因为操作者把平台原生 id 逐字粘贴进名单。
 - **先黑名单后白名单** —— 命中黑名单即拒绝（`at-gate.ts:72`）；非空白名单中缺该会话也拒绝（`at-gate.ts:76`）。空 / 未定义的白名单意味着"任何会话都行"。
 - **at-策略** —— `AtResponseStrategy = "always" | "mention_only" | "direct_only"`（`at-gate.ts:32`）。新适配器的默认值是 `DEFAULT_AT_RESPONSE_STRATEGY = "mention_only"`（`at-gate.ts:35`）——比 `always` 更安全。私聊总是绕过提及要求，因为它没有提及面。
-- **回复机器人等同于称呼它** —— `isReplyToSelf(event)`（`types/connectors/event.ts`）在本门控与会话准入里都与 `selfMentioned` 等价地满足提及要求。没有它，下文的 `reply-to-bot` 触发规则在群里永远不可能命中：准入会在规则被评估之前就丢弃未 @ 的群消息。匹配是严格的——父消息作者必须等于 `event.selfId`，父作者未知时绝不过度匹配。
+- **回复机器人等同于称呼它** —— `isReplyToSelf(event)`（`packages/plugin-contract/src/types/connectors/event.ts`）在本门控与会话准入里都与 `selfMentioned` 等价地满足提及要求。没有它，下文的 `reply-to-bot` 触发规则在群里永远不可能命中：准入会在规则被评估之前就丢弃未 @ 的群消息。匹配是严格的——父消息作者必须等于 `event.selfId`，父作者未知时绝不过度匹配。
 
 ```ts
 // lib/connectors/at-gate.ts:90 — mention_only branch
@@ -155,7 +155,7 @@ flowchart TD
 
 `addressedOnlyChatPolicy()` 是给「用真人账号说话」而非机器人身份的连接器准备的（目前是 `wechat-personal`）。它**刻意**不含 `private-default`：自动回复发给某个人自己账号的每一条私信，不该是连接账号就默认获得的行为。未命中的消息会被保留，所以策略窄的时候也不会丢东西。
 
-`defaultTriggerPolicyFor(kind)`（`types/connectors/policy.ts`）把每个平台映射到对应档位；插件贡献的 kind 落到私聊档位。11 个建号对话框调用它，而不再各自选择。
+`defaultTriggerPolicyFor(kind)`（`packages/plugin-contract/src/types/connectors/policy.ts`）把每个平台映射到对应档位；插件贡献的 kind 落到私聊档位。11 个建号对话框调用它，而不再各自选择。
 
 ### 在哪里编辑策略
 

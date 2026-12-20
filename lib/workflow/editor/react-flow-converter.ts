@@ -15,7 +15,7 @@ import type {
   WorkflowNode,
   WorkflowNodeData,
   WorkflowViewport,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import type {
   RFWorkflowEdge,
   RFWorkflowNode,

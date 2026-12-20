@@ -88,7 +88,7 @@ import {
   withCliDisabledMcpTools,
 } from "./tool-suppression"
 import { type AgentSummary } from "./discover-agents"
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 import type { TraceContext } from "@/types/agent-trace/trace-context"
 import { toTraceparent } from "@/lib/agent-trace/trace-context"
 import { clearCliSubagentContext } from "./subagent-dispatch"

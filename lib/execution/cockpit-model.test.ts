@@ -13,8 +13,12 @@ import {
 } from "./cockpit-model"
 import { EXECUTION_FILTER_KINDS, type UnifiedExecutionRow } from "./monitor-model"
 import type { ExecutionLegSnapshot } from "./types"
-import type { ExecutionRun, ExecutionRunStatus, RunControlAction } from "@/types/execution/run"
-import type { Goal } from "@/types/goal"
+import type {
+  ExecutionRun,
+  ExecutionRunStatus,
+  RunControlAction,
+} from "@cognia/plugin-contract/types/execution/run"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 function execRun(over: Partial<ExecutionRun> = {}): ExecutionRun {
   const status: ExecutionRunStatus = over.status ?? "running"

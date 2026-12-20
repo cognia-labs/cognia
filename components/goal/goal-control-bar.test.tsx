@@ -4,7 +4,7 @@ import type { ReactNode } from "react"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { useGoalControls, type GoalControls } from "@/hooks/goal/use-goal-controls"
-import type { Goal, GoalStatus } from "@/types/goal"
+import type { Goal, GoalStatus } from "@cognia/plugin-contract/types/goal"
 
 jest.mock("@/hooks/goal/use-goal-controls", () => ({
   useGoalControls: jest.fn(),

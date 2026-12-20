@@ -1,6 +1,6 @@
 import { buildDeviceRuntime, buildLocalShellTiers } from "./device-runtime"
 import type { LocalDeviceInput } from "./types"
-import type { SandboxConnectionRow } from "@/types/sandbox"
+import type { SandboxConnectionRow } from "@cognia/plugin-contract/types/sandbox/index"
 
 const LOCAL: LocalDeviceInput = {
   ref: "local",

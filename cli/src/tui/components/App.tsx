@@ -299,7 +299,9 @@ export interface AppProps {
     connection?: {
       agentId: string
       presetId: string
-      capabilities?: { negotiated?: import("@/types/agent/external-agent").AcpCapabilities }
+      capabilities?: {
+        negotiated?: import("@cognia/plugin-contract/types/agent/external-agent").AcpCapabilities
+      }
     }
     onToolHostStatus?: (snapshot: import("../../agent/tool-host/status").ToolHostSnapshot) => void
   }) => AgentSession

@@ -18,7 +18,7 @@ import {
   registerContextMenuItem,
   unregisterContextMenuItemsByPlugin,
 } from "@/lib/plugin/context-menu/registry"
-import type { ContextMenuItem } from "@/types/plugin"
+import type { ContextMenuItem } from "@cognia/plugin-contract/types/plugin/index"
 
 // Plugin-contributed context-menu items registered for the `chat:message`
 // zone, drawn after the host's own items in the message's "…" menu. They read

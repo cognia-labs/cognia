@@ -1,4 +1,7 @@
-import type { WorkflowWaitpoint, WorkflowWaitpointRepository } from "@/types/workflow/waitpoint"
+import type {
+  WorkflowWaitpoint,
+  WorkflowWaitpointRepository,
+} from "@cognia/plugin-contract/types/workflow/waitpoint"
 import {
   createDexieWorkflowWaitpointRepository,
   subscribeWorkflowWaitpointChanges,

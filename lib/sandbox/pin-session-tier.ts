@@ -29,7 +29,7 @@
  * it straight back and the button appeared to do nothing.
  */
 
-import type { SandboxShellTier } from "@/types/sandbox"
+import type { SandboxShellTier } from "@cognia/plugin-contract/types/sandbox/index"
 import type { SandboxBindingInputs, SandboxTierSource } from "@/lib/sandbox/binding"
 import { resolveSandboxSessionBinding, resolveSandboxTierSource } from "@/lib/sandbox/binding"
 

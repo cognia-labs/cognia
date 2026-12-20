@@ -16,7 +16,10 @@ import { createRunLogger, listRunEvents } from "@/lib/workflow/runtime/event-log
 import { IdempotencyCache } from "@/lib/workflow/runtime/idempotency"
 import { NoopSecretResolver } from "@/lib/workflow/runtime/secret-resolver"
 import { runStep } from "@/lib/workflow/runtime/step-executor"
-import { DEFAULT_WORKFLOW_SETTINGS, type WorkflowNode } from "@/types/workflow/visual"
+import {
+  DEFAULT_WORKFLOW_SETTINGS,
+  type WorkflowNode,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import "./desktop"
 
 const handle = {

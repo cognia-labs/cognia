@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react"
-import type { A2UISurfaceState } from "@/types/a2ui/schema"
+import type { A2UISurfaceState } from "@cognia/plugin-contract/types/a2ui/schema"
 import { A2UI_APP_EXPORT_VERSION } from "@/lib/a2ui/app-import"
 import { useAppImportExport } from "./import-export"
 

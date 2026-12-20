@@ -1,5 +1,5 @@
 import type { ScheduledTask } from "@/types/scheduler"
-import type { PluginBotTriggerDef } from "@/types/plugin/plugin-bot"
+import type { PluginBotTriggerDef } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import {
   classifyBotInstallation,

@@ -25,7 +25,7 @@ import { listCharactersByIds } from "@/lib/db/characters"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
 import { getDb } from "@/lib/db/schema"
 import { resolveRequireHitlForWrites } from "@/lib/skills/built-in/channel-ceiling"
-import { parseConversationKey } from "@/types/connectors/event"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 
 export interface ConversationStanding {
   computerUse: ComputerUseStanding

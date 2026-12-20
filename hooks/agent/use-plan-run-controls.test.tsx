@@ -3,8 +3,8 @@
  */
 import { act, renderHook, waitFor } from "@testing-library/react"
 
-import type { AgentPlan } from "@/types/agent/plan"
-import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
+import { DEFAULT_PLAN_CONFIG } from "@cognia/plugin-contract/types/agent/plan"
 
 import { usePlanRunControls } from "./use-plan-run-controls"
 

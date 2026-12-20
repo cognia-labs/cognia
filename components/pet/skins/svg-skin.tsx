@@ -4,7 +4,7 @@
 
 import { useMemo, useState } from "react"
 import { motion } from "motion/react"
-import type { PetBones, PetSkin, PetSkinRenderProps } from "@/types/pet"
+import type { PetBones, PetSkin, PetSkinRenderProps } from "@cognia/plugin-contract/types/pet/index"
 import { PET_SKIN_CAPABILITIES } from "@/lib/pet/skin-governance"
 import { resolvePetMotion } from "@/lib/pet/animation/motion-spec"
 import {

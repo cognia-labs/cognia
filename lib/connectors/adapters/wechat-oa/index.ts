@@ -18,9 +18,12 @@ import type {
   AdapterHealth,
   AdapterHealthState,
   PlatformAdapter,
-} from "@/types/connectors/adapter"
-import type { OutboundRequest, OutboundResult } from "@/types/connectors/outbound"
-import { builtInConnectorRuntimeCapabilities } from "@/types/connectors/runtime-capability"
+} from "@cognia/plugin-contract/types/connectors/adapter"
+import type {
+  OutboundRequest,
+  OutboundResult,
+} from "@cognia/plugin-contract/types/connectors/outbound"
+import { builtInConnectorRuntimeCapabilities } from "@cognia/plugin-contract/types/connectors/runtime-capability"
 import { conversationBoundRoute } from "@/lib/connectors/adapters/_shared/message-route"
 import {
   connectorsHttpRequest,
@@ -29,7 +32,7 @@ import {
   connectorsWechatOaInboundList,
 } from "@/lib/connectors/tauri/commands"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
-import { parseConversationKey } from "@/types/connectors/event"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import { WECHAT_OA_A2UI_CAPABILITY, WECHAT_OA_CAPS } from "./capability"
 import { WECHAT_API_BASE, clearWechatOaTokenCache } from "./auth"
 import { extractXmlField, parseWechatOaXml } from "./parse"

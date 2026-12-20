@@ -8,7 +8,7 @@ import {
   parseActionId,
   buildAckUpdateCard,
 } from "./a2ui-mapper"
-import type { A2UIMessageSegment } from "@/types/connectors/segment"
+import type { A2UIMessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import type { WeComInboundEventBody } from "./protocol"
 import { parseWeComMessage } from "./parse"
 import { authorizeConnectorCallback } from "@/lib/connectors/callback-authorization"

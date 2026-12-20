@@ -20,7 +20,7 @@ import type {
   DispatchRule,
   DispatchRuleAction,
 } from "@/lib/db/connector-types"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { DispatchRuleHit } from "@cognia/plugin-contract/lib/connectors/dispatch-rules"
 export type { DispatchRuleHit } from "@cognia/plugin-contract/lib/connectors/dispatch-rules"
 

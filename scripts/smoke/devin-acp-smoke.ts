@@ -23,7 +23,7 @@ import { createAgentFromPreset } from "@/lib/ai/agent/external/config/presets"
 import type {
   AcpMcpServerConfig,
   ExternalAgentExecutionOptions,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 const BOT_UNATTENDED_SMOKE = process.env.COGNIA_DEVIN_BOT_UNATTENDED_SMOKE === "1"
 const MODEL = BOT_UNATTENDED_SMOKE ? "swe-2-max" : "swe-2-medium"

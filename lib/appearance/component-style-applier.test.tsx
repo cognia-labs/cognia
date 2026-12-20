@@ -1,7 +1,7 @@
 import { render } from "@testing-library/react"
 import { useSettingsStore } from "@/stores/settings"
 import { DEFAULT_BUILTIN_TOOLS } from "@cognia/agent-config-types"
-import type { ComponentStyles } from "@/types/appearance"
+import type { ComponentStyles } from "@cognia/plugin-contract/types/appearance/index"
 import {
   ComponentStyleApplier,
   __INTERNALS__,

@@ -2,7 +2,7 @@ import type {
   AcpPermissionMode,
   ExternalAgentConfig,
   ExternalAgentProtocol,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import { resolveAcpVendorProfile, type AcpVendorProfile } from "@cognia/agent-acp/vendor-profile"
 import { ACP_VENDOR_PROFILES } from "@cognia/agent-acp/vendor-profiles"
 import { isCapabilityUsable } from "@cognia/agent-config-types/external-agent-capability"

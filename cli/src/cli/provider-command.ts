@@ -31,7 +31,7 @@ import os from "node:os"
 
 import { PROVIDER_OPERATION_IDS, isProviderOperationId } from "@cognia/provider-types"
 
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 import { connectResolvedHost, type ConnectDeps } from "../api/connect"
 import { loadConfig as defaultLoadConfig, resolveHome } from "../config/load"

@@ -7,7 +7,7 @@ import {
 } from "./markdown-io"
 import { isTauri } from "@/lib/platform/detect"
 import { readTextFile } from "@tauri-apps/plugin-fs"
-import type { PluginSkillDef } from "@/types/plugin/plugin-skill"
+import type { PluginSkillDef } from "@cognia/plugin-contract/types/plugin/plugin-skill"
 
 jest.mock("@/lib/platform/detect", () => ({
   isTauri: jest.fn(() => false),

@@ -8,7 +8,7 @@ import userEvent from "@testing-library/user-event"
 
 import { DEFAULT_GLANCE_PANEL_SETTINGS } from "@/lib/glance/presets"
 import { GLANCE_SNAPSHOT_VERSION, type GlanceSnapshotV1 } from "@/lib/glance/snapshot"
-import type { GlanceEntryId, GlanceWidthStep } from "@/types/glance/layout"
+import type { GlanceEntryId, GlanceWidthStep } from "@cognia/plugin-contract/types/glance/layout"
 
 import {
   GlanceProvider,

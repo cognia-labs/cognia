@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react"
 
 import { registerSkill, unregisterSkillsByPlugin } from "@/lib/plugin/registries/skill-registry"
-import type { PluginSkillDef } from "@/types/plugin/plugin-skill"
+import type { PluginSkillDef } from "@cognia/plugin-contract/types/plugin/plugin-skill"
 
 import { selectPluginSkills, usePluginSkills, usePluginSkillsById } from "./use-plugin-skills"
 

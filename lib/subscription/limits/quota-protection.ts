@@ -19,7 +19,11 @@
  *  - Free official utility models (`codex-auto-review`) are always admitted.
  */
 
-import type { LimitsMeter, ProviderLimits, UsageSnapshot } from "@/types/subscription"
+import type {
+  LimitsMeter,
+  ProviderLimits,
+  UsageSnapshot,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export const DEFAULT_QUOTA_PROTECTION_5H_PCT = 95
 export const DEFAULT_QUOTA_PROTECTION_7D_PCT = 98

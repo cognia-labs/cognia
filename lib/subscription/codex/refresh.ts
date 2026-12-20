@@ -38,7 +38,11 @@ import { isCodexCredentialFresh, toProviderCredential, tokenResponseToCredential
 import { discoverCodexAuth, discoveredToCredential } from "./discovery"
 
 import type { TokenResponse } from "@/lib/subscription/core/transport"
-import type { Account, CodexCredentialData, ProviderId } from "@/types/subscription"
+import type {
+  Account,
+  CodexCredentialData,
+  ProviderId,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export class CodexReauthenticationRequiredError extends Error {
   readonly code = "reauth_required"

@@ -22,8 +22,11 @@ import type {
   IssuePullRequestCiState,
   IssuePullRequestState,
   IssueRunArtifact,
-} from "@/types/issues"
-import { isIssuePullRequestCiState, isIssuePullRequestState } from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
+import {
+  isIssuePullRequestCiState,
+  isIssuePullRequestState,
+} from "@cognia/plugin-contract/types/issues/index"
 import type { OctokitLike } from "@/lib/github/issues"
 
 /** The ref provider every linked pull request is stored under. */

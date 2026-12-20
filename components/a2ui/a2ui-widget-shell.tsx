@@ -9,7 +9,7 @@ import type {
   A2UIWidgetSizing,
   A2UIWidgetStatus,
   A2UIWidgetTheme,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 const DEFAULT_FIXED_HEIGHT = 320
 

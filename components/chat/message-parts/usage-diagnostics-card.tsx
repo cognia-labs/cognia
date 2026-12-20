@@ -63,8 +63,8 @@ import { UsageAttributionRow } from "@/components/usage/usage-attribution-row"
 import { writeClipboardText } from "@/lib/tauri/clipboard"
 import { formatDuration, formatTokens } from "@/types/system/usage"
 import type { UsageDiagnosticsBlock } from "@/lib/slash-commands/system-blocks"
-import type { LimitsMeter, UsageStatus } from "@/types/subscription"
-import type { UsageDisplayMode } from "@/types/appearance"
+import type { LimitsMeter, UsageStatus } from "@cognia/plugin-contract/types/subscription/index"
+import type { UsageDisplayMode } from "@cognia/plugin-contract/types/appearance/index"
 
 /**
  * The wash both diagnostics cards sit on, inline rather than as a

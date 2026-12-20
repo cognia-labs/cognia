@@ -1,6 +1,6 @@
 import { __TESTING__, isEntrypoint, runMcpServerStdio } from "./standalone-entry"
 import { pathToFileURL } from "node:url"
-import { DEFAULT_EXTERNAL_BRIDGE_SETTINGS } from "@/types/external-bridge"
+import { DEFAULT_EXTERNAL_BRIDGE_SETTINGS } from "@cognia/plugin-contract/types/external-bridge/index"
 import fs from "node:fs/promises"
 import path from "node:path"
 import os from "node:os"

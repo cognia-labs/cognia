@@ -12,7 +12,7 @@
  * at once so the half-on state cannot be created in the first place.
  */
 
-import type { AgentTeamGithubDeliveryPolicy } from "@/types/agent/agent-team-runtime"
+import type { AgentTeamGithubDeliveryPolicy } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 
 /**
  * What the settings switch writes when stacked delivery is turned on.

@@ -23,8 +23,8 @@ import type {
   GlancePluginEntryId,
   GlancePresetId,
   GlanceUsageScope,
-} from "@/types/glance/layout"
-import type { LimitsMeterKind } from "@/types/subscription"
+} from "@cognia/plugin-contract/types/glance/layout"
+import type { LimitsMeterKind } from "@cognia/plugin-contract/types/subscription/index"
 
 import type { GlancePluginModuleData } from "./plugin-data"
 import type { GlancePlatform } from "./registry"

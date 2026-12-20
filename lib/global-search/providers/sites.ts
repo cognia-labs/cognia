@@ -15,7 +15,7 @@
 import { GlobeIcon } from "lucide-react"
 
 import { listActiveSiteDeployments, listSiteProjects, listSiteResources } from "@/lib/db/sites"
-import type { SiteLifecycle } from "@/types/sites"
+import type { SiteLifecycle } from "@cognia/plugin-contract/types/sites"
 
 import { createListProvider } from "./list-provider"
 

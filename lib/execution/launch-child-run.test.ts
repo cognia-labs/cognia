@@ -65,9 +65,9 @@ import {
   getExecutionRun,
   listExecutionRunEvents,
 } from "@/lib/db/execution-runs"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 import type { ChildRunOutcome, StartedChildEngine } from "@/types/execution/child-run"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 import type { SquadLaunchInput, SquadLaunchResult } from "@/types/modules/ports/squad-launch"
 import type { TwinAnswerInput } from "@/types/modules/ports/twin-answer"
 import {

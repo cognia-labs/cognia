@@ -4,7 +4,7 @@
 import React from "react"
 import { render, screen } from "@testing-library/react"
 
-import type { SessionObservationSummary } from "@/types/agent/agent-trace"
+import type { SessionObservationSummary } from "@cognia/plugin-contract/types/agent/agent-trace"
 import { TooltipProvider } from "@/components/ui/tooltip"
 
 import { TraceHealthBadge, deriveTraceHealthScore } from "./trace-health-badge"

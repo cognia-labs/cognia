@@ -1,4 +1,4 @@
-import type { CogpackInstallRow } from "@/types/plugin/plugin-cogset"
+import type { CogpackInstallRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { listCogpackInstallsFor, newCogpackInstallId, putCogpackInstall } from "./cogpack-installs"
 import { createDbTestFixture } from "./test-fixture"

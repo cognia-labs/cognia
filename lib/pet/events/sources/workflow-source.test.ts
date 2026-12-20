@@ -1,7 +1,7 @@
 import { runStatusToEmit, wireWorkflowSource } from "./workflow-source"
 import type { RowObserver } from "./goal-source"
-import type { RunStatus, WorkflowRunRow } from "@/types/workflow/visual"
-import type { PetEvent } from "@/types/pet"
+import type { RunStatus, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
+import type { PetEvent } from "@cognia/plugin-contract/types/pet/index"
 
 function run(id: string, status: RunStatus): WorkflowRunRow {
   return { id, status, startedAt: 1 } as WorkflowRunRow

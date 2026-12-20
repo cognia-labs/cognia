@@ -11,7 +11,7 @@
 // TYPE stays in `types/plugin/plugin.ts` (a type can't live in a value module
 // without a cycle); a test asserts the two stay in lockstep.
 
-import type { ColorThemePreset } from "@/types/plugin/plugin"
+import type { ColorThemePreset } from "@cognia/plugin-contract/types/plugin/plugin"
 
 /** The accent tokens a preset overrides over the shared neutral surface. */
 export interface PresetAccent {

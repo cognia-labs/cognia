@@ -24,7 +24,7 @@ import {
   type PermissionAuditEntry,
   type PluginPermissionTier,
 } from "@/lib/plugin/security/permission-guard"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import {
   grantPluginPermission,
   revokePluginPermission,

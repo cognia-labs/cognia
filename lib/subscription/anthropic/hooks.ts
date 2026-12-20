@@ -19,7 +19,7 @@ import type {
   AnthropicCredentialData,
   ProviderCredential,
   SubscriptionUsageRow,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 import { useAccounts } from "../core/hooks"
 
 export interface UseAnthropicUsageResult {

@@ -12,7 +12,7 @@
 
 import { createIssue, getIssueByExternalKey, setIssueParent } from "@/lib/db/issues"
 import { ensureIssueLabels } from "@/lib/issues/sync/apply"
-import type { IssueActor, IssueStatus } from "@/types/issues"
+import type { IssueActor, IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 import type { ImportedIssue, IssueImportFormat } from "./parse"
 
 export interface ImportIssuesInput {

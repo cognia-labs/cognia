@@ -11,7 +11,7 @@ jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { toast } from "sonner"
-import type { IssueRun } from "@/types/issues"
+import type { IssueRun } from "@cognia/plugin-contract/types/issues/index"
 import { IssueRunSteer } from "./issue-run-steer"
 
 function run(over: Partial<IssueRun> = {}): IssueRun {

@@ -68,7 +68,7 @@ import type {
   AccountDetail,
   AccountSummary,
   AnthropicAuthMode,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 import { openUrl } from "@/lib/native/opener"
 
 export type AnthropicLoginMode = AnthropicAuthMode | "reuse"

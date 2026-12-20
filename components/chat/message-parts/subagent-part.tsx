@@ -31,9 +31,12 @@ import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import { getExecutionRun } from "@/lib/db/execution-runs"
 import { useChatStore } from "@/stores/chat/chat-store"
 import type { SubagentPart as SubagentPartType } from "@/lib/chat/parts-extensions"
-import { SUB_AGENT_STATUS_CONFIG } from "@/types/agent/sub-agent"
-import type { SubAgentToolCall, SubAgentTokenUsage } from "@/types/agent/sub-agent"
-import type { AgentFlowMode } from "@/types/appearance"
+import { SUB_AGENT_STATUS_CONFIG } from "@cognia/plugin-contract/types/agent/sub-agent"
+import type {
+  SubAgentToolCall,
+  SubAgentTokenUsage,
+} from "@cognia/plugin-contract/types/agent/sub-agent"
+import type { AgentFlowMode } from "@cognia/plugin-contract/types/appearance/index"
 import { ChainOfThoughtStep } from "@/components/ai-elements/chain-of-thought"
 import { ToolRowShell, type ToolDotStatus } from "@/components/chat/message-parts/tool-row"
 import { BackgroundedRunControls } from "@/components/chat/message-parts/backgrounded-run-controls"

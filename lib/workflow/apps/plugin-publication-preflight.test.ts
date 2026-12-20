@@ -1,8 +1,8 @@
-import { DEFAULT_WORKFLOW_SETTINGS } from "@/types/workflow/visual"
+import { DEFAULT_WORKFLOW_SETTINGS } from "@cognia/plugin-contract/types/workflow/visual"
 import type { PluginRow } from "@/lib/db/plugin-types"
-import type { PluginManifest } from "@/types/plugin"
-import type { WorkflowVersion } from "@/types/workflow/deployment"
-import type { WorkflowNode } from "@/types/workflow/visual"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
+import type { WorkflowVersion } from "@cognia/plugin-contract/types/workflow/deployment"
+import type { WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   assertWorkflowPluginPublicationPreflight,
   WorkflowPluginPreflightError,

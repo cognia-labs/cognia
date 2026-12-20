@@ -29,7 +29,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store"
 import {
   DEFAULT_WORKBENCH_RAIL_LAYOUT,
   type WorkbenchRailLayout,
-} from "@/types/shell/workbench-rail"
+} from "@cognia/plugin-contract/types/shell/workbench-rail"
 
 export interface UseWorkbenchRailLayout {
   catalog: WorkbenchRailCatalogItem[]

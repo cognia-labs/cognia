@@ -6,8 +6,8 @@ import {
   listAllChatMiddlewares,
   __resetChatMiddlewareRegistryForTesting,
 } from "@cognia/plugin-contract/lib/claude/chat-middleware/registry"
-import type { PluginManifest } from "@/types/plugin/plugin"
-import type { ChatMiddleware } from "@/types/plugin/plugin-chat-middleware"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { ChatMiddleware } from "@cognia/plugin-contract/types/plugin/plugin-chat-middleware"
 import { createPythonBackedProxy } from "@/lib/plugin/bridge/_shared/python-backed-proxy"
 import {
   __resetExperimentalPythonFlagForTesting,

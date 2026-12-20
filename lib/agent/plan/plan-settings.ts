@@ -13,7 +13,7 @@
  * fail because settings could not be loaded.
  */
 
-import type { PlanConfig } from "@/types/agent/plan"
+import type { PlanConfig } from "@cognia/plugin-contract/types/agent/plan"
 
 /**
  * Read `AppSettings.planSettings` and project the plan-config-shaped fields.

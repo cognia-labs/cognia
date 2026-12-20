@@ -93,11 +93,15 @@ import { createTeamNotifier } from "@/lib/squads/team-notifier"
 import { createConcurrencyController } from "@/lib/workflow/runtime/concurrency-controller"
 import { createModelPreferenceController } from "@/lib/workflow/runtime/model-preference-controller"
 import type { TeamRunContext } from "@/lib/squads/team-run-context"
-import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import { resolveRunAuthority } from "./run-authority"
 import type { SendOptions, Character, ChatSession, AppSettings } from "@cognia/agent-config-types"
-import type { ExecutionRun, RunAuthorityV1 } from "@/types/execution/run"
-import type { StepExecutionContext, VisualWorkflow, WorkflowRunRow } from "@/types/workflow/visual"
+import type { ExecutionRun, RunAuthorityV1 } from "@cognia/plugin-contract/types/execution/run"
+import type {
+  StepExecutionContext,
+  VisualWorkflow,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { setTransport, transport as originalTransport } from "@/lib/tauri/transport-instance"
 import { __resetSessionExecutionRoutesForTests } from "@/lib/ai/agent/execution/execution-route"
 
@@ -428,7 +432,7 @@ async function withAcpProcessBoundary(
     permissionMode: "default",
     createdAt: new Date(),
     lastActivityAt: new Date(),
-  } as import("@/types/agent/external-agent").ExternalAgentSession
+  } as import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentSession
   const adapter = {
     protocol: "acp",
     capabilities: { permissionModes: ["default", "plan", "acceptEdits"] },
@@ -448,7 +452,7 @@ async function withAcpProcessBoundary(
     execute: async (
       _sessionId: string,
       _message: unknown,
-      options: import("@/types/agent/external-agent").ExternalAgentExecutionOptions
+      options: import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentExecutionOptions
     ) => {
       externalModelSends.push(options)
       options.onEvent?.({
@@ -1623,7 +1627,8 @@ it.each(postResolveFamilies)(
             : name === "plan step"
               ? async () => {
                   const { dispatchPlanStepNode } = await import("@/lib/agent/plan/step-dispatch")
-                  const { DEFAULT_PLAN_CONFIG } = await import("@/types/agent/plan")
+                  const { DEFAULT_PLAN_CONFIG } =
+                    await import("@cognia/plugin-contract/types/agent/plan")
                   const plan = {
                     id: "invariant-plan",
                     sessionId: session.id,
@@ -1648,7 +1653,7 @@ it.each(postResolveFamilies)(
                     generationId: "g",
                     createdAt: 1,
                     updatedAt: 1,
-                  } as import("@/types/agent/plan").AgentPlan
+                  } as import("@cognia/plugin-contract/types/agent/plan").AgentPlan
                   await dispatchPlanStepNode(
                     {
                       runId: "invariant-plan-run",
@@ -2149,7 +2154,7 @@ it("real interactive Squad start leaves teammate plugin children free to request
     tags: [],
     order: 0,
     createdAt: new Date(),
-  } as import("@/types/agent/agent-team").AgentTeamTask
+  } as import("@cognia/plugin-contract/types/agent/agent-team").AgentTeamTask
   await getDb().projectEnvironmentVersions.put({
     id: "matrix-env:1",
     environmentId: "matrix-env",
@@ -2951,7 +2956,7 @@ it.each([
       path: "/fixture",
       config: {},
       hooks: {},
-    } as unknown as import("@/types/plugin").Plugin
+    } as unknown as import("@cognia/plugin-contract/types/plugin/index").Plugin
     await preloadModulePluginApis()
     const ctx = createPluginContext(plugin, {
       createPluginServicesAPI: () => ({ isAvailable: () => false, getProvider: () => undefined }),
@@ -2975,7 +2980,7 @@ it.each([
         throw error
       }
     }
-    const hooks: import("@/types/plugin/plugin-hooks").PluginHooksAll =
+    const hooks: import("@cognia/plugin-contract/types/plugin/plugin-hooks").PluginHooksAll =
       branch === "chat-error"
         ? { onChatError: launch }
         : {

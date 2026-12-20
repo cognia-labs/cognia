@@ -1,4 +1,4 @@
-import type { ExternalAgentMessage } from "@/types/agent/external-agent"
+import type { ExternalAgentMessage } from "@cognia/plugin-contract/types/agent/external-agent"
 
 import { promptInputPassesGate } from "@cognia/agent-runtime-kit/prompt-gate"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"

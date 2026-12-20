@@ -16,7 +16,7 @@ import {
   syncWorkflowExecutionRun,
   workflowExecutionRunId,
 } from "./workflow-bridge"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { RunAuthorityError } from "./run-authority"
 
 function workflowRun(overrides: Partial<WorkflowRunRow> = {}): WorkflowRunRow {

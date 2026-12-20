@@ -3,7 +3,7 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { getDb } from "@/lib/db/schema"
 import { __resetPortsForTesting, __setPortForTesting } from "@/lib/modules/ports"
-import type { EvalReport } from "@/types/eval/eval"
+import type { EvalReport } from "@cognia/plugin-contract/types/eval/eval"
 import type { WorkflowAppDraft } from "@/types/workflow/app"
 import { assertWorkflowDeploymentQuality, WorkflowDeploymentQualityError } from "./deployment-gate"
 

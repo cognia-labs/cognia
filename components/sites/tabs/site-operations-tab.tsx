@@ -36,7 +36,7 @@ import type {
   SiteOperationRow,
   SiteProjectRow,
   SiteResourceRow,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 import { SiteOperationJournal } from "../site-operation-timeline"
 
 type Segment = "operations" | "logs" | "analytics"

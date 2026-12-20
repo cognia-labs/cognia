@@ -4,8 +4,8 @@ import {
   BIRTHDAY_CHECK_INTERVAL_MS,
 } from "./birthday-source"
 import { localDayKey } from "@/lib/pet/economy/streak"
-import type { PetActivityRow, PetProfile } from "@/types/pet"
-import type { PetEvent } from "@/types/pet"
+import type { PetActivityRow, PetProfile } from "@cognia/plugin-contract/types/pet/index"
+import type { PetEvent } from "@cognia/plugin-contract/types/pet/index"
 
 const HATCH = "2025-07-11T10:00:00"
 const BIRTHDAY_NOON = new Date("2026-07-11T12:00:00").getTime()

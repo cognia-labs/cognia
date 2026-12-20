@@ -1,4 +1,9 @@
-import type { DecisionRecord, Playbook, StyleSample, TwinProfile } from "@/types/twin"
+import type {
+  DecisionRecord,
+  Playbook,
+  StyleSample,
+  TwinProfile,
+} from "@cognia/plugin-contract/types/twin/index"
 import { bulkAddCases, createDataset, type AddCaseInput } from "@/lib/db/eval-datasets"
 import { getTwinProfile } from "@/lib/db/twin-profile"
 import { getTwinChunksByIds } from "@/lib/db/twin-chunks"

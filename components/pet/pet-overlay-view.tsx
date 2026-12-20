@@ -31,7 +31,7 @@ import {
   DEFAULT_PET_SETTINGS,
   DEFAULT_PET_WANDER,
   type PetSettings,
-} from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
 import { usePet } from "@/hooks/pet/use-pet"
 import { usePetAnimationState } from "@/hooks/pet/use-pet-animation-state"
 import { useActiveLive2dModel } from "@/hooks/pet/use-active-live2d-model"

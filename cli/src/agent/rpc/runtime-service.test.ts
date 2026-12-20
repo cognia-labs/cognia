@@ -48,7 +48,7 @@ import type {
 } from "@/lib/plugin/bridge/agent-tool-types"
 import { computeToolSchemaDigest } from "@/packages/agent/src/agent-definition"
 import { contentDigest } from "@/packages/agent/src/digest"
-import type { PluginTool } from "@/types/plugin"
+import type { PluginTool } from "@cognia/plugin-contract/types/plugin/index"
 import { sandboxSessionRuntime } from "@/lib/sandbox/session-runtime"
 import type { UnifiedTurnParams, UnifiedTurnResult } from "../runtime/unified-runtime"
 

@@ -11,7 +11,7 @@ import { loadPluginStyles, removePluginStyles } from "@/lib/plugin/styles/plugin
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { PluginLoader } from "./loader"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 async function loadExports(pluginId: string): Promise<Record<string, unknown>> {
   const entry = getBrowserBuiltinRegistryEntry(pluginId)!

@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event"
 import { MemoryConflictResolver } from "./memory-conflict-resolver"
 import { manageMemory } from "@/lib/memory/control-plane/manage"
 import { toast } from "sonner"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 
 jest.mock("@/lib/memory/control-plane/manage", () => ({
   manageMemory: jest.fn(async () => ({ ok: true })),

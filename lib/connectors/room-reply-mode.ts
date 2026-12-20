@@ -29,8 +29,8 @@
 
 import type { RoomReplyMode } from "@/lib/chat/room/types"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
-import type { ChannelKind } from "@/types/connectors/event"
-import type { InboundActivationPolicy } from "@/types/connectors/policy"
+import type { ChannelKind } from "@cognia/plugin-contract/types/connectors/event"
+import type { InboundActivationPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 import { resolveInboundActivationPolicy } from "./conversation-admission"
 
 /** The reply mode a conversation under `policy` behaves as, in a `scope` conversation. */

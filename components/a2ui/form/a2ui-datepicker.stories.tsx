@@ -4,7 +4,7 @@ import { fn } from "storybook/test"
 import { A2UIDatePicker } from "./a2ui-datepicker"
 import { A2UIProvider } from "@/components/a2ui/a2ui-context"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
-import type { A2UIDatePickerComponent } from "@/types/a2ui/schema"
+import type { A2UIDatePickerComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 
 const datePicker = (over: Partial<A2UIDatePickerComponent> = {}): A2UIDatePickerComponent => ({
   id: "date-picker",

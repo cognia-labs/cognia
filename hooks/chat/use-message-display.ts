@@ -1,7 +1,7 @@
 "use client"
 
 import { useMemo } from "react"
-import type { MessageDisplayPreferences } from "@/types/appearance"
+import type { MessageDisplayPreferences } from "@cognia/plugin-contract/types/appearance/index"
 import { resolveMessageDisplayOptions } from "@/lib/chat/message-display"
 import { useSettingsStore } from "@/stores/settings"
 

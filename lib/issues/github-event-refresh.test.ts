@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 jest.mock("@/lib/integrations/action-runner", () => ({ integrationApiBaseUrl: jest.fn() }))
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-import type { IntegrationEventEnvelope } from "@/types/plugin/plugin-integration"
+import type { IntegrationEventEnvelope } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import type { IssueSyncBinding, IssueSyncProvider } from "./sync/types"
 import { GithubEventIssueRefresher, type GithubEventRefreshDeps } from "./github-event-refresh"
 import { createDbTestFixture } from "@/lib/db/test-fixture"

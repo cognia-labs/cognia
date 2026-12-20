@@ -1,8 +1,8 @@
 import { colorblindThemeOverrides } from "@/lib/appearance/colorblind-palettes"
 import { HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT } from "@/lib/appearance/high-contrast-presets"
 import { pluginThemeColors, resolveAppPalette } from "@/lib/appearance/resolve-app-palette"
-import { DEFAULT_A11Y } from "@/types/appearance"
-import type { CustomTheme } from "@/types/plugin/plugin"
+import { DEFAULT_A11Y } from "@cognia/plugin-contract/types/appearance/index"
+import type { CustomTheme } from "@cognia/plugin-contract/types/plugin/plugin"
 
 const base = {
   colorTheme: "default" as const,

@@ -56,7 +56,7 @@ import { enqueue } from "@/lib/db/mobile-outbound-queue"
 import { setSkillStatus } from "@/lib/db/skills"
 import { observeTwins } from "@/lib/db/twins"
 import { useDexieFirstQuery } from "@/hooks/data/use-dexie-first-query"
-import type { Twin } from "@/types/twin"
+import type { Twin } from "@cognia/plugin-contract/types/twin/index"
 import { runSyncDown } from "@/lib/sync/companion-sync"
 import {
   FAVORITES_CATEGORY,

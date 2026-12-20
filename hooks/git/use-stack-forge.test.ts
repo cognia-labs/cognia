@@ -11,7 +11,7 @@ import type { StackForge } from "@/lib/stack/forge-session"
 import { createFakeForge } from "@/lib/stack/forge/fake"
 import { mergeStack } from "@/lib/stack/merge"
 import type { Stack } from "@/lib/stack/model"
-import type { GitStackPushOutcome } from "@/types/git"
+import type { GitStackPushOutcome } from "@cognia/plugin-contract/types/git/index"
 
 import { repositoryTarget } from "@/lib/policy/action-review/outbound-targets"
 

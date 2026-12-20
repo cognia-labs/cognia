@@ -6,7 +6,11 @@
  * `lib/plugin/core/module-plugin-api.ts`, so it imports no module's code.
  */
 
-import type { PluginA2UIAPI, PluginContext, PluginThemeAPI } from "@/types/plugin/plugin"
+import type {
+  PluginA2UIAPI,
+  PluginContext,
+  PluginThemeAPI,
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import type { PluginConnectorsAPI } from "@cognia/plugin-contract/lib/plugin/api/connectors-api"
 import type { PluginChangesetsAPI } from "@cognia/plugin-contract/lib/plugin/api/changesets-api"
 import type { PluginRegistry } from "@/lib/plugin/core/registry"

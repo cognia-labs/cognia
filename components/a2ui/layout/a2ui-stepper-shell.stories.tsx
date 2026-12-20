@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { A2UIStepperShell } from "./a2ui-stepper-shell"
-import type { A2UIStepperShellComponent } from "@/types/a2ui/schema"
+import type { A2UIStepperShellComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
 
 const STEPS = [

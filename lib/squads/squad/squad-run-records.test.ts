@@ -529,7 +529,7 @@ describe("createSquadRunRecords", () => {
       leadId: "lead",
       task: seed.objective,
       config: { repositories: [{ id: "primary", role: "primary", path: "/repo", writable: true }] },
-    } as import("@/types/agent/agent-team").AgentTeam
+    } as import("@cognia/plugin-contract/types/agent/agent-team").AgentTeam
     await coordinator.prepareRun(team, seed.runId)
     const dispatch = await beginDurableDispatch({
       coordinator,

@@ -20,7 +20,7 @@
 
 import { taskToolKind } from "./session-tasks"
 import { isContextFoldPart } from "./tool-summary"
-import type { AgentFlowMode } from "@/types/appearance"
+import type { AgentFlowMode } from "@cognia/plugin-contract/types/appearance/index"
 
 export const MIN_GROUP_SIZE = 2
 

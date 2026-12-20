@@ -15,7 +15,7 @@ import {
   getPluginUpdater,
   resetPluginUpdater,
 } from "./updater"
-import type { PluginInstallOrigin } from "@/types/plugin/plugin-cogset"
+import type { PluginInstallOrigin } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import {
   contractViolations,
   scenariosFor,
@@ -1002,17 +1002,20 @@ describe("PluginUpdater", () => {
       const state = mockGetStoreState() as never as {
         plugins: Record<
           string,
-          { manifest: import("@/types/plugin").PluginManifest; status: string }
+          {
+            manifest: import("@cognia/plugin-contract/types/plugin/index").PluginManifest
+            status: string
+          }
         >
       }
       state.plugins["plugin-a"].status = "enabled"
-      const prevManifest: import("@/types/plugin").PluginManifest = {
+      const prevManifest: import("@cognia/plugin-contract/types/plugin/index").PluginManifest = {
         ...state.plugins["plugin-a"].manifest,
         permissions: ["filesystem:read"],
         wasm: { apiVersion: "0.2", fs: { preopens: ["/work/a"] } },
       }
       state.plugins["plugin-a"].manifest = prevManifest
-      const nextManifest: import("@/types/plugin").PluginManifest = {
+      const nextManifest: import("@cognia/plugin-contract/types/plugin/index").PluginManifest = {
         ...prevManifest,
         version: "2.0.0",
         wasm: { apiVersion: "0.2", fs: { preopens: ["/work/a", "/extra/one", "/extra/two"] } },
@@ -1314,7 +1317,10 @@ describe("PluginUpdater", () => {
       const state = mockGetStoreState() as never as {
         plugins: Record<
           string,
-          { manifest: import("@/types/plugin").PluginManifest; status: string }
+          {
+            manifest: import("@cognia/plugin-contract/types/plugin/index").PluginManifest
+            status: string
+          }
         >
       }
       const dexie = {
@@ -1369,7 +1375,11 @@ describe("PluginUpdater", () => {
       const state = mockGetStoreState() as never as {
         plugins: Record<
           string,
-          { manifest: import("@/types/plugin").PluginManifest; status: string; error?: string }
+          {
+            manifest: import("@cognia/plugin-contract/types/plugin/index").PluginManifest
+            status: string
+            error?: string
+          }
         >
       }
       const previous = state.plugins["plugin-a"].manifest
@@ -1412,7 +1422,11 @@ describe("PluginUpdater", () => {
       const state = mockGetStoreState() as never as {
         plugins: Record<
           string,
-          { manifest: import("@/types/plugin").PluginManifest; status: string; error?: string }
+          {
+            manifest: import("@cognia/plugin-contract/types/plugin/index").PluginManifest
+            status: string
+            error?: string
+          }
         >
       }
       const previous = state.plugins["plugin-a"].manifest

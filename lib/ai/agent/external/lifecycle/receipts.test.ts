@@ -1,5 +1,5 @@
-import { ExternalAgentLifecycleError } from "@/types/agent/external-agent-lifecycle"
-import type { ExternalAgentRuntimeReceipt } from "@/types/agent/external-agent-lifecycle"
+import { ExternalAgentLifecycleError } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
+import type { ExternalAgentRuntimeReceipt } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 
 import {
   buildReceipt,

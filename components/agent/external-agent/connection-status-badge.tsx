@@ -13,7 +13,7 @@ import { Activity, AlertCircle } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
-import type { ExternalAgentConnectionStatus } from "@/types/agent/external-agent"
+import type { ExternalAgentConnectionStatus } from "@cognia/plugin-contract/types/agent/external-agent"
 
 /**
  * One outlined pill per status, separated by tint rather than by weight.

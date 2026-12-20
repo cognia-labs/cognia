@@ -1,6 +1,6 @@
 import { runMemoryStore } from "./memory-store"
 import type { StoreMemoryCoreInput, StoreMemoryCoreResult } from "@/lib/memory/api/store-memory"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 const mockStoreMemoryCore = jest.fn<Promise<StoreMemoryCoreResult>, [StoreMemoryCoreInput]>()
 jest.mock("@/lib/memory/api/store-memory", () => ({

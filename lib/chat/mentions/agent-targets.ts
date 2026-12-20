@@ -28,7 +28,7 @@ import {
 import { slugify } from "@/lib/agents/agent-id"
 import { parseMentions } from "@/lib/ai/agent/team/chat-router"
 import type { MentionResolvers } from "@/lib/chat/mentions/resolve-mentions"
-import { RESERVED_MENTION_NAMES } from "@/types/agent/agent-team"
+import { RESERVED_MENTION_NAMES } from "@cognia/plugin-contract/types/agent/agent-team"
 import { findTargetByHandle, type MentionTarget } from "@/lib/squads/runtime-targets"
 
 /**

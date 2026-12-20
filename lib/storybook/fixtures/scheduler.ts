@@ -25,7 +25,7 @@ import type {
   SystemTask,
   SystemTaskTrigger,
   SystemTaskAction,
-} from "@/types/scheduler/system-scheduler"
+} from "@cognia/plugin-contract/types/scheduler/system-scheduler"
 
 // Fixed reference instant: 2026-06-01T09:00:00Z — keeps relative-time output stable.
 const BASE = new Date("2026-06-01T09:00:00.000Z").getTime()

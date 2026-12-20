@@ -4,7 +4,7 @@
 // no flavor layer at all. The saturation shift survives reduced motion (it is
 // a static filter, not motion); the aura does not.
 
-import type { PetEvolutionFlavor } from "@/types/pet"
+import type { PetEvolutionFlavor } from "@cognia/plugin-contract/types/pet/index"
 import type { VfxOpts } from "./rarity-vfx"
 
 export interface FlavorVfxDescriptor {

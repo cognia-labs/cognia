@@ -20,7 +20,7 @@ import type {
   LimitsSource,
   LimitsSourceContext,
   ProviderLimits,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export type ProbeFn = (credential: AnthropicCredentialData) => Promise<ProbeOutcome>
 export type FetchUsageFn = (

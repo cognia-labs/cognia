@@ -7,7 +7,7 @@
 
 import { cn } from "@/lib/utils"
 import { Progress } from "@/components/ui/progress"
-import type { PetNeedKind } from "@/types/pet"
+import type { PetNeedKind } from "@cognia/plugin-contract/types/pet/index"
 
 export interface NeedBarProps {
   kind: PetNeedKind

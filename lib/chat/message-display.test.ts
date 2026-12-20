@@ -1,4 +1,4 @@
-import { DEFAULT_APPEARANCE_SLICE } from "@/types/appearance"
+import { DEFAULT_APPEARANCE_SLICE } from "@cognia/plugin-contract/types/appearance/index"
 import { DEFAULTS } from "@/lib/db/settings"
 import {
   DEFAULT_MESSAGE_DISPLAY_OPTIONS,

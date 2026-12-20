@@ -16,7 +16,7 @@ import { codexLimitsSource } from "./sources/codex"
 import { devinLimitsSource } from "./sources/devin"
 import { volcengineLimitsSource } from "./sources/volcengine"
 
-import type { LimitsSource } from "@/types/subscription"
+import type { LimitsSource } from "@cognia/plugin-contract/types/subscription/index"
 
 /**
  * Built-in sources, windowed first then the generic credit-balance fallthrough.

@@ -1,7 +1,7 @@
 import {
   EXTERNAL_AGENT_LIFECYCLE_ERROR_CODES,
   type ExternalAgentLifecycleErrorCode,
-} from "@/types/agent/external-agent-lifecycle"
+} from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 import type { AgentReadinessState } from "./agent-readiness"
 import { getReadinessRemedy, type ReadinessRemedy } from "./readiness-remedy"
 

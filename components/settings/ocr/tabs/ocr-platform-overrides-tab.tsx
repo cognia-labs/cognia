@@ -37,7 +37,10 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { DEFAULT_LOCAL_PREFERENCE } from "@/lib/ocr/auto-router"
-import type { OcrPlatformOverrideKey, UserOcrSettings } from "@/types/ocr"
+import type {
+  OcrPlatformOverrideKey,
+  UserOcrSettings,
+} from "@cognia/plugin-contract/types/ocr/index"
 import { cn } from "@/lib/utils"
 
 interface OcrPlatformOverridesTabProps {

@@ -18,14 +18,14 @@
 
 import { useEffect } from "react"
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { AgentTeamExecutionConstraints } from "@/types/agent/agent-team-runtime"
+import type { AgentTeamExecutionConstraints } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import type { OutboundJobRow, ConnectorAuditRow } from "@/lib/db/connector-types"
 import type { MobileOutboundCommand, MobileOutboundJobRow } from "@/lib/db/mobile-outbound-types"
 import type { SeededWorkflowKind } from "./workflow-fixtures"
 import type { ChatPerfMediaOptions, PerfWorkload } from "./chat-perf-fixtures"
 import type { StagedConversation, StagedConversationScript } from "./demo-stage-seed"
-import type { ExecutionRun, RunEvent } from "@/types/execution/run"
-import type { DesktopElementReference } from "@/types/artifact"
+import type { ExecutionRun, RunEvent } from "@cognia/plugin-contract/types/execution/run"
+import type { DesktopElementReference } from "@cognia/plugin-contract/types/artifact/index"
 import type { RegionDeliveryOutcome } from "@/lib/chat/desktop-region-delivery"
 import type { RegionPickerCapabilities, RegionPickerPreferences } from "@/lib/tauri/region-picker"
 import type { E2EIssueFixtures } from "./issue-fixtures"
@@ -826,7 +826,8 @@ export function ExposeTestGlobals(): null {
         const seedPlan: NonNullable<Window["__cogniaSeedPlan"]> = async (draft) => {
           const { createPlan, appendPlanEvent } = await import("@/lib/db/plans")
           const { materializeSteps, linearAgentTurnSteps } = await import("@/lib/agent/plan/steps")
-          const { computePlanCounts, DEFAULT_PLAN_CONFIG } = await import("@/types/agent/plan")
+          const { computePlanCounts, DEFAULT_PLAN_CONFIG } =
+            await import("@cognia/plugin-contract/types/agent/plan")
           const titles = draft.stepTitles ?? ["Seed the data", "Verify the result"]
           const steps = materializeSteps(linearAgentTurnSteps(titles))
           const status = draft.status ?? "awaiting_approval"
@@ -1000,7 +1001,7 @@ export function ExposeTestGlobals(): null {
             import("@/lib/db/schema"),
             import("@/lib/db/execution-runs"),
             import("@/stores/squads/agent-team-store/store"),
-            import("@/types/agent/agent-team-runtime"),
+            import("@cognia/plugin-contract/types/agent/agent-team-runtime"),
             import("@/lib/ai/agent/external/policy/permission-cascade"),
           ])
           const team = useAgentTeamStore.getState().getTeam(draft.teamId)
@@ -1110,7 +1111,8 @@ export function ExposeTestGlobals(): null {
 
         window.__cogniaSeedConnectorDraft = async (draft) => {
           const { createDraft } = await import("@/lib/db/connector-drafts")
-          const { parseConversationKey } = await import("@/types/connectors/event")
+          const { parseConversationKey } =
+            await import("@cognia/plugin-contract/types/connectors/event")
           const parsed = parseConversationKey(draft.conversationKey)
           if (parsed.adapterId !== draft.adapterId) {
             throw new Error(
@@ -1341,7 +1343,8 @@ export function ExposeTestGlobals(): null {
         window.__cogniaResetSubscriptionState = async () => {
           const { listAccounts, deleteAccount, setActiveAccount } =
             await import("@/lib/subscription/core/transport")
-          const { ALL_PROVIDER_IDS } = await import("@/types/subscription")
+          const { ALL_PROVIDER_IDS } =
+            await import("@cognia/plugin-contract/types/subscription/index")
           for (const provider of ALL_PROVIDER_IDS) {
             try {
               await setActiveAccount(provider, null)

@@ -13,7 +13,11 @@
  * can call it from anywhere without taking a Zustand subscription.
  */
 
-import type { ColorThemePreset, ThemeColors, CustomTheme } from "@/types/plugin/plugin"
+import type {
+  ColorThemePreset,
+  ThemeColors,
+  CustomTheme,
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import { PRESET_META, PRESET_IDS } from "./preset-meta"
 export { BUILTIN_GLACIER_WINTER_PACK, BUILTIN_THEME_PACKS } from "@/lib/theme/built-in-theme-packs"
 

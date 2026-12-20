@@ -14,7 +14,7 @@
  *     with the right payloads, and that activate/deactivate route to them.
  */
 
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 // jsdom always provides a `window` object that is non-configurable, so we
 // can't redefine it. The loader checks for the `__TAURI_INTERNALS__`

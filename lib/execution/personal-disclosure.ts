@@ -7,7 +7,7 @@ import type {
   PersonalMarkV1,
 } from "@cognia/plugin-contract/types/execution/acting-identity"
 import type { PersonalSinkContext } from "./personal-sink"
-import type { OutboundRequest } from "@/types/connectors"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/index"
 import type { CogniaDB } from "@/lib/db/schema"
 import type { OutboundJobRow } from "@/lib/db/connector-types"
 import { stableJson } from "@/lib/utils/stable-json"

@@ -4,7 +4,10 @@
 import "@testing-library/jest-dom"
 import { useState } from "react"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { WORKFLOW_NODE_KINDS, type WorkflowNodeKind } from "@/types/workflow/visual"
+import {
+  WORKFLOW_NODE_KINDS,
+  type WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { __resetPluginI18nForTesting, registerPluginI18n } from "@/lib/i18n/plugin-i18n-registry"
 import { nodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
 import {

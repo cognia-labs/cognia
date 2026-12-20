@@ -40,7 +40,7 @@ import { runWorkflow } from "@/lib/workflow/runtime/orchestrator"
 import { dispatchTrigger } from "@/lib/workflow/runtime/trigger-bridge"
 import type { WorkflowAdmissionReceipt } from "@/lib/workflow/runtime/placed-trigger"
 import { workflowRunHref } from "@/lib/workflow/runs/run-href"
-import type { TriggerEvent, WorkflowRow } from "@/types/workflow/visual"
+import type { TriggerEvent, WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 export interface WorkflowRunDialogProps {
   workflow: WorkflowRow

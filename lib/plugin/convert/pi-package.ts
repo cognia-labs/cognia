@@ -23,9 +23,9 @@
  */
 
 import matter from "gray-matter"
-import type { PluginManifest } from "@/types/plugin/plugin"
-import type { PluginPiPackageDef } from "@/types/plugin/plugin-pi-package"
-import type { PluginSkillDef } from "@/types/plugin/plugin-skill"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { PluginPiPackageDef } from "@cognia/plugin-contract/types/plugin/plugin-pi-package"
+import type { PluginSkillDef } from "@cognia/plugin-contract/types/plugin/plugin-skill"
 import { slugify } from "./identity"
 
 export interface PiIssue {

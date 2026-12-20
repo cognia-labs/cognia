@@ -35,7 +35,7 @@ import { isTauri } from "@/lib/tauri"
 import {
   clampPiPackagePrepareTimeout,
   type PluginPiPackageRef,
-} from "@/types/plugin/plugin-pi-package"
+} from "@cognia/plugin-contract/types/plugin/plugin-pi-package"
 import {
   isPiPackageReady,
   PiPackageResolutionError,

@@ -1,5 +1,5 @@
-import type { Plugin } from "@/types/plugin"
-import type { PluginContext } from "@/types/plugin"
+import type { Plugin } from "@cognia/plugin-contract/types/plugin/index"
+import type { PluginContext } from "@cognia/plugin-contract/types/plugin/index"
 import { PluginDisposableScope } from "../core/disposable-scope"
 import { evaluatePluginBundle } from "../core/evaluate-plugin-bundle"
 import { assertLibraryAccess, authorizeLibraryAccess, PluginLibraryError } from "./access"

@@ -18,9 +18,9 @@ import type {
   EntitySelectionKind,
   EntitySelectionRef,
   FileSelectionRef,
-} from "@/types/artifact/artifact"
-import type { ContextCommentAnchor } from "@/types/context-comment"
-import type { ElementSelectionCore } from "@/types/element-selection"
+} from "@cognia/plugin-contract/types/artifact/artifact"
+import type { ContextCommentAnchor } from "@cognia/plugin-contract/types/context-comment"
+import type { ElementSelectionCore } from "@cognia/plugin-contract/types/element-selection"
 
 /** `12-18`, or a bare `12` when the range covers a single line. */
 function rangeLabel(range: { startLine: number; endLine: number }): string {

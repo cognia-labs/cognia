@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import "fake-indexeddb/auto"
 import Dexie, { type Table } from "dexie"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 jest.mock("@/lib/db/schema", () => ({ getDb: () => mockDb }))
 jest.mock("@/lib/usage/pricing", () => ({

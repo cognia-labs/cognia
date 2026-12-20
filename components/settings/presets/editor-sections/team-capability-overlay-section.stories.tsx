@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { TeamCapabilityOverlaySection } from "./team-capability-overlay-section"
 import { emptyEditorState, type PresetEditorState } from "../preset-editor-state"
-import type { TeamCapabilityBundle } from "@/types/agent/agent-team"
+import type { TeamCapabilityBundle } from "@cognia/plugin-contract/types/agent/agent-team"
 
 // Read-only overlay that compares a teammate's effective capabilities against
 // the team-level default pool (`teamBundle`). Takes `state` (the teammate

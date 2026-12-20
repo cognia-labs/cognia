@@ -13,7 +13,7 @@ import { selectStyleCandidates } from "../heuristics/style-prefilter"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { STYLE_AGENT_PROMPT } from "../prompts"
-import type { StyleSample, TwinChunk } from "@/types/twin"
+import type { StyleSample, TwinChunk } from "@cognia/plugin-contract/types/twin/index"
 
 export interface StyleAgentInput {
   chunks: TwinChunk[]

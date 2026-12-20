@@ -8,7 +8,7 @@ jest.mock("next-intl", () => ({
 }))
 
 import { render, screen } from "@testing-library/react"
-import type { IssueRun, IssueRunStatus } from "@/types/issues"
+import type { IssueRun, IssueRunStatus } from "@cognia/plugin-contract/types/issues/index"
 import { IssueRunStrip } from "./issue-run-strip"
 
 const run = (id: string, status: IssueRunStatus, startedAt: number): IssueRun => ({

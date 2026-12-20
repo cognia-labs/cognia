@@ -83,7 +83,7 @@ jest.mock("@/lib/twin/distill/draft-pii-guard", () => {
 })
 
 import { EntityEditorDialog } from "./entity-editor-dialog"
-import type { ProfileEntity } from "@/types/twin"
+import type { ProfileEntity } from "@cognia/plugin-contract/types/twin/index"
 import { DraftPiiError } from "@/lib/twin/distill/draft-pii-guard"
 
 function makeEntity(overrides: Partial<ProfileEntity> = {}): ProfileEntity {

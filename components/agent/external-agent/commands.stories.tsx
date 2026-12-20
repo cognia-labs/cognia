@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { ExternalAgentCommands } from "./commands"
-import type { AcpAvailableCommand } from "@/types/agent/external-agent"
+import type { AcpAvailableCommand } from "@cognia/plugin-contract/types/agent/external-agent"
 
 const COMMANDS: AcpAvailableCommand[] = [
   { name: "compact", description: "Compact the conversation to reclaim context window" },

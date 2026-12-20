@@ -11,7 +11,7 @@ import { renderHook } from "@testing-library/react"
 
 import type { BotDefinitionRow, BotInstallationRow } from "@/lib/db/bot-types"
 import type { RegisteredBot } from "@/lib/plugin/registries/bot-registry"
-import type { Plugin } from "@/types/plugin"
+import type { Plugin } from "@cognia/plugin-contract/types/plugin/index"
 
 let liveDeps: unknown[] = []
 let liveValue: unknown

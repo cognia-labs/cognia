@@ -49,7 +49,7 @@ import type { ReaderPolicy } from "@/lib/web/reader/reader-settings"
 import { UNTRUSTED_CONTENT_NOTICE } from "./untrusted-content"
 import { resolvePrompt } from "@/lib/prompts/resolve"
 import { definePrompt } from "@/lib/prompts/types"
-import type { PluginHostToolErrorCode } from "@/types/plugin/plugin-host-tools"
+import type { PluginHostToolErrorCode } from "@cognia/plugin-contract/types/plugin/plugin-host-tools"
 
 export type {
   DistillationCoverage,

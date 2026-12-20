@@ -43,7 +43,7 @@ import {
   RECOMMENDATION_MAP,
   type OcrUseCase,
 } from "@/lib/ocr/provider-recommendations"
-import type { UserOcrSettings } from "@/types/ocr"
+import type { UserOcrSettings } from "@cognia/plugin-contract/types/ocr/index"
 
 interface OcrSetupWizardProps {
   open: boolean

@@ -3,7 +3,7 @@
  */
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 
-import type { IssueProject } from "@/types/issues"
+import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { patchConversationOverride } from "@/lib/db/conversation-overrides"
 import { createIssueProject } from "@/lib/db/issue-projects"

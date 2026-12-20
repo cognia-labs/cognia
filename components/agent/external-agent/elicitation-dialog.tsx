@@ -40,7 +40,10 @@ import {
   isElicitationComplete,
   type ElicitationValues,
 } from "@/components/chat/decisions/elicitation-form"
-import type { AcpElicitationRequest, AcpElicitationResponse } from "@/types/agent/external-agent"
+import type {
+  AcpElicitationRequest,
+  AcpElicitationResponse,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 export interface ExternalAgentElicitationDialogProps {
   /** The open question, or `null` when nothing is pending. */

@@ -6,7 +6,7 @@ jest.mock("next-intl", () => ({
     values ? `${key}:${JSON.stringify(values)}` : key,
 }))
 
-import type { SiteProjectRow } from "@/types/sites"
+import type { SiteProjectRow } from "@cognia/plugin-contract/types/sites"
 import { SiteAccessTab } from "./site-access-tab"
 
 const allowed = { allowed: true, reason: "ok" as const, title: undefined }

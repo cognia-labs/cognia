@@ -1,7 +1,7 @@
 import type {
   IntegrationActionHandlerContext,
   IntegrationActionJob,
-} from "@/types/plugin/plugin-integration"
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import { executeAgent, type ExecuteAgentResult } from "@/lib/ai/agent/agent-executor"
 import { agentResultUnfinished } from "@/lib/ai/agent/execution/capture-types"
 import {

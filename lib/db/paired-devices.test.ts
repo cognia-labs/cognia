@@ -18,7 +18,7 @@ import {
   touchPairedDevice,
 } from "./paired-devices"
 import { getDb } from "./schema"
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 import { createDbTestFixture } from "./test-fixture"
 
 const dbFixture = createDbTestFixture()

@@ -7,7 +7,7 @@ import {
   isTerminalStepStatus,
   type CreatePlanStepInput,
   type PlanStep,
-} from "@/types/agent/plan"
+} from "@cognia/plugin-contract/types/agent/plan"
 import {
   MAX_PLAN_STEP_TITLE_LEN,
   applyStepStatus,

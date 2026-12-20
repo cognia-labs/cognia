@@ -28,7 +28,7 @@ Cognia runs **real** VS Code extensions as plugins on the desktop. A `.vsix` fro
 | Extension host | `sidecar/vscode-ext-host/src/` | `host.ts` (JSON-RPC on stdio), `extension-runner.ts` (sandbox and lifecycle), `require-hook.ts` (module gate), `vscode-shim/` (the API, one file per namespace) |
 | Renderer | `lib/plugin/vscode-shim/` | install, manifest adaptation, the RPC dispatcher and every handler the host calls |
 | Loader | `lib/plugin/core/vscode-loader.ts` | turns an installed extension into a `PluginDefinition`, configures the dispatcher and Monaco once |
-| Types | `types/plugin/plugin-vscode.ts` | `VsCodeExtensionBlock` (the `vscodeExtension` manifest block), unsupported contributions, contributed commands |
+| Types | `packages/plugin-contract/src/types/plugin/plugin-vscode.ts` | `VsCodeExtensionBlock` (the `vscodeExtension` manifest block), unsupported contributions, contributed commands |
 | UI | `components/plugins/detail/plugin-vscode-compat-section.tsx`, `components/plugins/vscode/`, `components/extensions/` | compatibility section, window presenter (messages, quick input, progress), webview frames |
 
 ## 2. Install

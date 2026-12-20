@@ -27,7 +27,7 @@ import { MOBILE_EASE, MOBILE_DURATION, MOBILE_SPRING, STAGGER_INTERVAL } from "@
 import { cn } from "@/lib/utils"
 import { formatBadgeCount } from "@/lib/ui/badge-count"
 import { useMobileTabLayout } from "./use-mobile-tab-layout"
-import type { MobileTabId } from "@/types/shell/mobile-tabs"
+import type { MobileTabId } from "@cognia/plugin-contract/types/shell/mobile-tabs"
 
 export interface TabSpec {
   id: TabId

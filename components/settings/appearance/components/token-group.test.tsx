@@ -15,7 +15,7 @@ import {
   partitionInvariant,
   flattenedGroupTokens,
 } from "./token-group"
-import type { ThemeColors } from "@/types/plugin/plugin"
+import type { ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 import type { ContrastAudit } from "@/lib/appearance/contrast-audit"
 import { THEME_COLOR_KEYS, defaultThemeColors } from "@/lib/appearance"
 

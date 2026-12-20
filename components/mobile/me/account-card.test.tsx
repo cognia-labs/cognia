@@ -5,7 +5,7 @@ import { act, render, screen } from "@testing-library/react"
 
 import type { OrgSwitchSnapshot } from "@/lib/identity/org-switch"
 import { officialDeployment } from "@/lib/identity/official-deployment"
-import type { AnthropicCredentialData, SubscriptionUsageRow } from "@/types/subscription"
+import type { AnthropicCredentialData, SubscriptionUsageRow } from "@cognia/plugin-contract/types/subscription/index"
 
 // ---------------------------------------------------------------------------
 // Mocks

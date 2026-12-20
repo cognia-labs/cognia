@@ -1,4 +1,4 @@
-import type { RunProjectionSnapshot } from "@/types/execution/run"
+import type { RunProjectionSnapshot } from "@cognia/plugin-contract/types/execution/run"
 
 import {
   buildFollowUpItems,

@@ -10,7 +10,7 @@ import { DEFAULT_PET_SOURCES, wirePetSources } from "@/lib/pet/events/wire-sourc
 import { wireTwinActivitySource } from "@/lib/pet/events/sources/twin-activity-source"
 import { handlePetEvent, resetPetControllerRuntimeState } from "@/lib/pet/runtime/pet-controller"
 import { markPetControllerPresent } from "@/lib/pet/runtime/controller-presence"
-import type { PetTwinAwarenessSettings } from "@/types/pet"
+import type { PetTwinAwarenessSettings } from "@cognia/plugin-contract/types/pet/index"
 
 export function usePetEventBus(enabled: boolean, twinAwareness?: PetTwinAwarenessSettings): void {
   const twinId = twinAwareness?.enabled ? (twinAwareness.twinId ?? null) : null

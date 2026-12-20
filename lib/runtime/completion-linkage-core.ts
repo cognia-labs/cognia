@@ -23,7 +23,7 @@
  */
 
 import type { TriggerMatchContext } from "@/lib/workflow/runtime/trigger-subscriptions"
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 
 export interface CompletionFanoutInput {
   /** Trigger kind, e.g. `"trigger.team"` / `"trigger.goal.completed"`. */

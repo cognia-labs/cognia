@@ -33,8 +33,11 @@ import {
 } from "@/lib/workflow/editor/node-body-summary"
 import { useFormatter, useNow, useTranslations } from "next-intl"
 import { cn } from "@/lib/utils"
-import { workflowNodeCategory, type WorkflowNodeKind } from "@/types/workflow/visual"
-import type { WorkflowNodeData } from "@/types/workflow/visual"
+import {
+  workflowNodeCategory,
+  type WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
+import type { WorkflowNodeData } from "@cognia/plugin-contract/types/workflow/visual"
 import type { NodeRunStatus } from "@/lib/workflow/editor/store"
 import { defaultLabelFor } from "@/lib/workflow/editor/store"
 import { nodeCatalogEntry } from "@/lib/workflow/nodes/catalog"

@@ -36,7 +36,7 @@ import type { GlancePhoneState, GlancePhoneStatus } from "@/lib/glance/remote/ph
 import type { GlanceRequestBody } from "@/lib/glance/requests"
 import { GLANCE_SNAPSHOT_VERSION, type GlanceSnapshotV1 } from "@/lib/glance/snapshot"
 import * as projectStoreModule from "@/stores/project/project-store"
-import type { GlanceMobileEntry, GlanceMobileSettings } from "@/types/glance/layout"
+import type { GlanceMobileEntry, GlanceMobileSettings } from "@cognia/plugin-contract/types/glance/layout"
 
 import { glanceSourceKey, MobileGlanceDrawer } from "./mobile-glance-drawer"
 import { useMobileGlanceContext } from "./mobile-glance-provider"

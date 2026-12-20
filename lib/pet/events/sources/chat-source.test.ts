@@ -1,6 +1,6 @@
 import { chatStatusToEmit, wireChatSource } from "./chat-source"
 import { makeSessionSlice, useChatStore } from "@/stores/chat/chat-store"
-import type { PetEvent } from "@/types/pet"
+import type { PetEvent } from "@cognia/plugin-contract/types/pet/index"
 
 function collect() {
   const events: PetEvent[] = []

@@ -8,7 +8,7 @@ import type {
   A2UIComparisonCardItem,
   A2UIComparisonCardsComponent,
   A2UIComponentProps,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 export function A2UIComparisonCards({
   component,

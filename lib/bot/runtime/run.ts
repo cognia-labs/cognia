@@ -52,10 +52,17 @@ import { resolveBotExecutionComposition, resolveBotPolicy } from "@/lib/bot/poli
 import { projectBotComposition } from "@/lib/bot/composition/project-bot-composition"
 import { defaultsFromConfigSchema, resolveBotConfig } from "@/lib/bot/config/resolve-effective"
 import type { InstalledBot } from "@/lib/bot/installed-bot"
-import type { BotEventEnvelopeV1 } from "@/types/bot/event"
-import type { BotHandlerResultV1, BotLogLevel, BotProgressUpdateV1 } from "@/types/bot/run"
-import { isTerminalRunStatus, type ExecutionRunStatus } from "@/types/execution/run"
-import type { PluginBotExecutor } from "@/types/plugin/plugin-bot"
+import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
+import type {
+  BotHandlerResultV1,
+  BotLogLevel,
+  BotProgressUpdateV1,
+} from "@cognia/plugin-contract/types/bot/run"
+import {
+  isTerminalRunStatus,
+  type ExecutionRunStatus,
+} from "@cognia/plugin-contract/types/execution/run"
+import type { PluginBotExecutor } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import { BOT_EXECUTORS } from "./executors"
 import {
@@ -79,7 +86,7 @@ import { beginBotOutboundRun } from "@/lib/policy/action-review/configured-grant
 import { parseBotDefinitionId } from "@/lib/plugin/registries/bot-registry"
 import { recordedRunMetadata, recordRunAuthority } from "@/lib/execution/acting-authority"
 import { declareRootRunBudget } from "@/lib/execution/run-ledger"
-import type { RunAuthorityV1 } from "@/types/execution/run"
+import type { RunAuthorityV1 } from "@cognia/plugin-contract/types/execution/run"
 
 export function recordedBotRunMetadata(delivery: BotEventDeliveryRow) {
   const { envelope } = delivery

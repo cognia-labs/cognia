@@ -1,6 +1,6 @@
 /** Host-owned preview capabilities. Never persist bootstrap URLs. */
 import { transport } from "@/lib/tauri/transport-instance"
-import type { DevicePlatform } from "@/types/mobile/paired-device"
+import type { DevicePlatform } from "@cognia/plugin-contract/types/mobile/paired-device"
 import { collectPages, type Page } from "@/lib/tauri/companion-paging"
 import type { ManagedWorkspaceState, WorkspacePortLease } from "@/lib/task-workspace/types"
 import type { EnvironmentRuntimePort } from "@/lib/project-environment/environment-client"

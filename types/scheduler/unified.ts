@@ -18,7 +18,7 @@
  * and consumed by the `useUnifiedScheduledItems` hook.
  */
 
-import type { ItemOwnerRemoteHost } from "@/types/placement/item-owner"
+import type { ItemOwnerRemoteHost } from "@cognia/plugin-contract/types/placement/item-owner"
 import type { TaskMissedRunPolicy, TaskTriggerType } from "@/types/scheduler"
 
 /** Single exhaustive runtime/type authority for every unified scheduler kind. */

@@ -20,7 +20,7 @@ import {
   inspectProviderAccountReferences,
   type ProviderAccountReferences,
 } from "@/lib/subscription/core/account-lifecycle"
-import type { AccountSummary, ProviderId } from "@/types/subscription"
+import type { AccountSummary, ProviderId } from "@cognia/plugin-contract/types/subscription/index"
 
 export function RenameDialog({
   account,

@@ -18,8 +18,8 @@ import {
   type PrincipalRefV1,
 } from "@cognia/plugin-contract/types/execution/acting-identity"
 import { getAdapterInstance } from "@/lib/db/adapter-instances"
-import { parseConversationKey } from "@/types/connectors/event"
-import type { OutboundRequest } from "@/types/connectors"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/index"
 import { connectorVendor } from "./vendor-contribution"
 
 /** One link per person and adapter while the last one can still be completed. */

@@ -1,6 +1,6 @@
 import { botInputStillMatches, resolveBotInputBinding } from "./input-binding"
-import type { BotEventEnvelopeV1 } from "@/types/bot/event"
-import type { PluginBotTriggerDef } from "@/types/plugin/plugin-bot"
+import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
+import type { PluginBotTriggerDef } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 const trigger: PluginBotTriggerDef = {
   id: "in",

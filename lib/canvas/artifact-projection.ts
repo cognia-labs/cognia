@@ -13,7 +13,11 @@
  * `null` — the preview toggle hides Split/Preview for those.
  */
 
-import type { Artifact, ArtifactType, CanvasDocument } from "@/types/artifact/artifact"
+import type {
+  Artifact,
+  ArtifactType,
+  CanvasDocument,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 /**
  * Resolve the `ArtifactType` that should render a Canvas document's live

@@ -16,7 +16,7 @@ import type {
   ContextSelectionRef,
   DesktopElementReference,
   EntitySelectionKind,
-} from "@/types/artifact/artifact"
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 const ENTITY_KINDS: ReadonlySet<string> = new Set([
   "memory",

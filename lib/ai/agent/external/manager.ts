@@ -73,7 +73,7 @@ import type {
   AcpDynamicMcpConnectionState,
   AcpSessionModelState,
   AcpConfigOption,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { AgentTool } from "@/lib/ai/agent"
 import {
   enforceExternalPermissionCeiling,
@@ -183,7 +183,7 @@ import {
   projectExternalAgentReadinessMetadata,
 } from "./config/config-normalizer"
 import { adaptPermissionMode } from "./policy/permission-modes"
-import { ExternalAgentLifecycleError } from "@/types/agent/external-agent-lifecycle"
+import { ExternalAgentLifecycleError } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 import { configuredApprovalPolicy } from "./policy/tool-preapproval"
 import {
   createExternalAgentUnsupportedSessionExtensionError,
@@ -233,7 +233,7 @@ import type {
   ExternalAgentSessionShellResult,
   ExternalAgentProviderUndoCapability,
 } from "@cognia/agent-contracts/session-operations"
-import type { AcpAvailableCommand } from "@/types/agent/external-agent"
+import type { AcpAvailableCommand } from "@cognia/plugin-contract/types/agent/external-agent"
 import {
   canonicalEventFromExternalEvent,
   createEnvelopeSequencer,
@@ -446,7 +446,8 @@ export interface ExternalAgentLifecycleEvent {
  */
 
 function placementWithToolHostLeases(
-  placement: import("@/types/sandbox/environment-spec").SandboxPlacement | undefined,
+  placement:
+    import("@cognia/plugin-contract/types/sandbox/environment-spec").SandboxPlacement | undefined,
   leaseIds: unknown
 ) {
   if (leaseIds === undefined) return placement
@@ -2628,7 +2629,8 @@ export class ExternalAgentManager {
         sessionId: resumed.id,
         timestamp: new Date(),
         extensionUi: (resumed.metadata?.extensionUi as
-          import("@/types/agent/external-agent").ExternalAgentUiState | undefined) ?? {
+          | import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentUiState
+          | undefined) ?? {
           statuses: {},
           widgets: {},
           notifications: [],

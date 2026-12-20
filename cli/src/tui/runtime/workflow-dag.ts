@@ -9,7 +9,10 @@
  * and edge arrays, so it's trivially unit-testable and reusable from any
  * surface that already holds a `VisualWorkflow`-shaped graph.
  */
-import { workflowNodeCategory, type WorkflowNodeCategory } from "@/types/workflow/visual"
+import {
+  workflowNodeCategory,
+  type WorkflowNodeCategory,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 /** Minimal node shape the renderer needs (subset of `WorkflowNode`). */
 export interface DagNodeLike {

@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react"
 import { toast } from "sonner"
 import { useAiDiffReview } from "./use-ai-diff-review"
-import type { GitDiff, GitFileChange, GitHunk } from "@/types/git"
+import type { GitDiff, GitFileChange, GitHunk } from "@cognia/plugin-contract/types/git/index"
 
 let mockSettings: { gitSettings?: unknown }
 let mockPii: boolean

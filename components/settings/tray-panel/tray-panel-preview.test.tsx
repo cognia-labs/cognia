@@ -15,7 +15,7 @@ import { useGlanceSources, type GlanceSnapshotBody } from "@/hooks/glance/use-gl
 import { DEFAULT_GLANCE_PANEL_SETTINGS, layoutFromPreset } from "@/lib/glance/presets"
 import { closeTrayPanel, runNativeTrayAction, sendTrayPanelRequest } from "@/lib/tauri/tray-panel"
 import { DEFAULT_TRAY_PANEL_ACTIONS } from "@/lib/tray-panel/defaults"
-import type { GlancePanelSettings } from "@/types/glance/layout"
+import type { GlancePanelSettings } from "@cognia/plugin-contract/types/glance/layout"
 
 import { TrayPanelPreview } from "./tray-panel-preview"
 

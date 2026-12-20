@@ -35,7 +35,7 @@ import { resolveInstalledBot } from "@/lib/bot/installed-bot"
 import { listBotDeliveries } from "@/lib/db/bot-event-deliveries"
 import { listBotInstallations } from "@/lib/db/bot-installations"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
-import type { Plugin } from "@/types/plugin"
+import type { Plugin } from "@cognia/plugin-contract/types/plugin/index"
 
 /**
  * A stable string that changes exactly when the set of plugins contributing

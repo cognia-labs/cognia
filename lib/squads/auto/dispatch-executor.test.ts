@@ -1,5 +1,8 @@
 import { chooseExecutor } from "./dispatch-executor"
-import type { TeamExecutionPattern, TeamRoutingAssessment } from "@/types/agent/agent-team"
+import type {
+  TeamExecutionPattern,
+  TeamRoutingAssessment,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 const assess = (
   pattern: TeamExecutionPattern,

@@ -18,7 +18,7 @@
  */
 
 import { listWorkflows, getWorkflow } from "@/lib/db/workflows"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 import type {
   FindWorkflowByNameResult,
   WorkflowSummary,

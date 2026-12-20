@@ -14,8 +14,8 @@
  * getting a sensible glyph from `getPlatformIcon`.
  */
 
-import type { PlatformKind } from "@/types/connectors/platform-kind"
-import type { TransportMode } from "@/types/connectors/adapter"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
+import type { TransportMode } from "@cognia/plugin-contract/types/connectors/adapter"
 import { getPlatformIcon, type PlatformIconComponent } from "@/components/connectors/platform-icons"
 
 export interface PlatformMeta {

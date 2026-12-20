@@ -32,7 +32,7 @@ import type {
   ExternalAgentEvent,
   AcpToolInfo,
   AcpPermissionRequest,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 describe("text/message helpers", () => {
   it("textToExternalMessage builds a text message with default user role", () => {

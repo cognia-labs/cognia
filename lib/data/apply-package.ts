@@ -39,14 +39,18 @@ import type {
   LibrarySmartCollection,
 } from "@/lib/db/files-library-types"
 import type { BotDefinitionRow, BotInstallationRow } from "@/lib/db/bot-types"
-import type { SiteProjectRow, SiteResourceRow, SiteVersionRow } from "@/types/sites"
+import type {
+  SiteProjectRow,
+  SiteResourceRow,
+  SiteVersionRow,
+} from "@cognia/plugin-contract/types/sites"
 import { casesMissingAssets, reconcileAssetReferences } from "@/lib/db/eval-datasets"
-import type { EvalCase, EvalDataset } from "@/types/eval/eval"
-import type { EvalDatasetVersion } from "@/types/eval/version"
+import type { EvalCase, EvalDataset } from "@cognia/plugin-contract/types/eval/eval"
+import type { EvalDatasetVersion } from "@cognia/eval-core/domain/version"
 import type { TraceAnnotationRow } from "@/lib/db/trace-annotations"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import type { Loop } from "@/types/loop"
-import type { AgentPlan } from "@/types/agent/plan"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 import type { WorkflowApp } from "@/types/workflow/app"
 import {
   deepStripSecrets,
@@ -72,7 +76,11 @@ import { restoreWallpaperAssets } from "./wallpaper-assets-backup"
 import { parseInstallOriginRecord } from "@/lib/plugin/origin/install-origin"
 import { reconcileLibraryPins } from "@/lib/db/files-library-items"
 import type { DBScheduledTask } from "@/lib/db/scheduled-task-types"
-import type { PetAchievementRecord, PetCharacterBinding, PetInventoryRow } from "@/types/pet"
+import type {
+  PetAchievementRecord,
+  PetCharacterBinding,
+  PetInventoryRow,
+} from "@cognia/plugin-contract/types/pet/index"
 import type { PetModelRow } from "@/lib/db/pet-models"
 import type { TemplateDefinitionRow, TemplatePackageRow } from "@/lib/db/template-platform"
 import type { TemplateInstanceRecord } from "@/lib/templates/repository"
@@ -94,14 +102,21 @@ import type {
   PluginReviewRow,
   PluginRow,
 } from "@/lib/db/plugin-types"
-import type { Twin, TwinChunk, TwinDraft, TwinJob, TwinProfile, TwinSource } from "@/types/twin"
+import type {
+  Twin,
+  TwinChunk,
+  TwinDraft,
+  TwinJob,
+  TwinProfile,
+  TwinSource,
+} from "@cognia/plugin-contract/types/twin/index"
 import { computeBeliefInputs } from "@cognia/memory/lifecycle/belief"
 import {
   isMemoryRevisionReason,
   isMemorySourceChannel,
   isProjectMemoryKind,
   type Memory,
-} from "@/types/memory/memory"
+} from "@cognia/plugin-contract/types/memory/memory"
 import {
   MEMORY_EVIDENCE_KINDS,
   MEMORY_JOB_KINDS,
@@ -111,7 +126,7 @@ import {
   type MemoryEvidence,
   type MemoryJob,
   type MemoryJobCheckpoint,
-} from "@/types/memory/governance"
+} from "@cognia/memory/types/governance"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
 import {
   emptySummary,

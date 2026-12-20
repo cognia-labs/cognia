@@ -1,6 +1,6 @@
 import { runEntityMergeAgent, __TESTING__ } from "./entity-merge-agent"
 import type { LlmClient } from "../llm"
-import type { EntityRole, ProfileEntity } from "@/types/twin"
+import type { EntityRole, ProfileEntity } from "@cognia/plugin-contract/types/twin/index"
 import { ENTITY_MERGE_AGENT_PROMPT } from "../prompts"
 import {
   __setPromptOverrideSnapshotForTests,

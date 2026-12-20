@@ -19,7 +19,7 @@
 import type {
   ExternalAgentBranchReasonCode,
   ExternalAgentDelegationResult,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { RedactionRecord } from "@cognia/redact"
 
 export interface RouteDelegationInput {

@@ -43,7 +43,7 @@ import {
 } from "@/lib/db/files-library-folders"
 import { libraryItemKey } from "@/lib/db/files-library-types"
 import { revokeShareLink } from "@/lib/share/client"
-import type { Artifact } from "@/types/artifact/artifact"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { resolveFilesEntryAccess, type FilesEntryAccess } from "./access"
 import { downloadPayloadFor, type FilesDownloadPayload } from "./download"

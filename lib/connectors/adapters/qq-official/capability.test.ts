@@ -1,5 +1,5 @@
 import { QQ_OFFICIAL_A2UI_CAPABILITY, QQ_OFFICIAL_CAPS } from "./capability"
-import { A2UI_COMPONENT_KINDS } from "@/types/connectors/capability"
+import { A2UI_COMPONENT_KINDS } from "@cognia/plugin-contract/types/connectors/capability"
 
 describe("qq-official capability", () => {
   it("declares native Markdown, media and files and native button projection", () => {

@@ -24,7 +24,10 @@ import { NavigationIcon } from "@/components/shell/navigation-icon"
 import { resolveIcon } from "@/lib/icons/resolve-icon"
 import { cn } from "@/lib/utils"
 import type { GlancePluginAction, GlancePluginTone } from "@/lib/glance/plugin-data"
-import type { GlanceModuleSize, GlancePluginEntryId } from "@/types/glance/layout"
+import type {
+  GlanceModuleSize,
+  GlancePluginEntryId,
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import { useGlance } from "../glance-context"
 import {

@@ -48,7 +48,7 @@ import type {
 } from "@/lib/plugin/marketplace/install-flow"
 import { compareVersions, satisfiesConstraint } from "@/lib/plugin/package/dependency-resolver"
 import type { WasmCapabilityGrantDecision } from "@/lib/plugin/security/wasm-grant"
-import type { PluginManifest, PluginPermission } from "@/types/plugin"
+import type { PluginManifest, PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import type {
   CogpackAgentPackage,
   CogpackInstallRow,
@@ -57,7 +57,7 @@ import type {
   CogsetMember,
   CogsetRow,
   CogsetStateRow,
-} from "@/types/plugin/plugin-cogset"
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { cogpackAgentPackages, isAgentOnlyCogpack } from "./manifest"
 

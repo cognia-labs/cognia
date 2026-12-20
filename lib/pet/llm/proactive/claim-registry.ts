@@ -5,7 +5,7 @@
 // proactive OFF — the default — the set is empty and template bubbles behave
 // exactly as before.
 
-import type { PetEventKind } from "@/types/pet"
+import type { PetEventKind } from "@cognia/plugin-contract/types/pet/index"
 
 const claimed = new Set<PetEventKind>()
 

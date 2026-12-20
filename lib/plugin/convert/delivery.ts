@@ -1,4 +1,4 @@
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import type { PluginConversionReport } from "./ecosystem"
 
 /** One list shared by the converter, CLI, inspection tool and target picker. */

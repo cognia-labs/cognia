@@ -1,6 +1,6 @@
 import { recallAboutUser } from "./recall"
 import type { MemoryRetrieverDeps } from "@/lib/memory/retrieve/retriever"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 
 function memory(id: string, text: string): Memory {
   return {

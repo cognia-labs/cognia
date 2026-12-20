@@ -60,7 +60,7 @@ import { shouldGenerateTitle, isPlaceholderTitle } from "@/lib/ai/generation/run
 import { markTitleFailed, clearTitleRetry } from "@/lib/ai/generation/title-retry"
 import { writeAutoSessionTitle } from "@/lib/chat/session-title-writes"
 import { smartContentPreview } from "@/lib/ai/generation/smart-preview"
-import { resolveMemoryConfig } from "@/types/memory/memory"
+import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import type { ApplyMemoryContextDeps } from "@/lib/memory/runtime/apply-memory-context"
 import type { TwinRuntimeDepsForBuild as TwinDepsForBuild } from "@/lib/claude/build-options"
 import { attachInteractiveGrounding } from "@/lib/rag/chat-grounding"

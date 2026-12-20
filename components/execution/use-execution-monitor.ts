@@ -25,8 +25,8 @@ import {
   type UnifiedExecutionRow,
 } from "@/lib/execution/monitor-model"
 import type { TaskExecution } from "@/types/scheduler"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 export interface ExecutionMonitorState {
   rows: UnifiedExecutionRow[]

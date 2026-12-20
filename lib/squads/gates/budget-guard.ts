@@ -16,8 +16,11 @@
 import type { TeamNotifier } from "../team-notifier"
 import type { ConcurrencyController } from "@/lib/workflow/runtime/concurrency-controller"
 import type { ModelPreferenceController } from "@/lib/workflow/runtime/model-preference-controller"
-import type { AgentTeamConfig, TeamBudgetEscalationAction } from "@/types/agent/agent-team"
-import type { SubAgentTokenUsage } from "@/types/agent/sub-agent"
+import type {
+  AgentTeamConfig,
+  TeamBudgetEscalationAction,
+} from "@cognia/plugin-contract/types/agent/agent-team"
+import type { SubAgentTokenUsage } from "@cognia/plugin-contract/types/agent/sub-agent"
 
 export type BudgetEventName =
   "warning_crossed" | "critical_crossed" | "pause_for_review" | "entered_background_mode"

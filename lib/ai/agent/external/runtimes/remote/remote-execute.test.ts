@@ -1,4 +1,4 @@
-import type { ExternalAgentEvent } from "@/types/agent/external-agent"
+import type { ExternalAgentEvent } from "@cognia/plugin-contract/types/agent/external-agent"
 
 const started: Array<Record<string, unknown>> = []
 const cancelled: string[] = []

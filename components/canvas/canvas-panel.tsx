@@ -45,7 +45,7 @@ import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area"
 import { HOVER_REVEAL_CONTROL_CLASS } from "@/lib/ui/hover-reveal"
 import { cn } from "@/lib/utils"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
-import type { CanvasDocument } from "@/types/artifact/artifact"
+import type { CanvasDocument } from "@cognia/plugin-contract/types/artifact/artifact"
 import { useCanvasMonacoSetup } from "@/hooks/canvas/use-canvas-monaco-setup"
 import { useCanvasCollaborativeEditor } from "@/hooks/canvas/use-canvas-collaborative-editor"
 import {
@@ -82,7 +82,7 @@ import type {
   CanvasActionEntryPoint,
   CanvasActionHistoryEntry,
   CanvasWorkbenchActionType,
-} from "@/types/artifact/artifact"
+} from "@cognia/plugin-contract/types/artifact/artifact"
 import { CanvasPreviewPane } from "./canvas-preview-pane"
 import { CanvasReviewView } from "./canvas-review-view"
 import { CanvasViewModeToggle } from "./canvas-view-mode-toggle"

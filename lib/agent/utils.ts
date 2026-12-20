@@ -6,7 +6,7 @@
 
 import type { ToolState } from "@/types/core/message"
 import type { ReplayEvent } from "@/types/agent/component-types"
-import type { AgentTraceRecord } from "@/types/agent/agent-trace"
+import type { AgentTraceRecord } from "@cognia/plugin-contract/types/agent/agent-trace"
 import type { DBAgentTrace } from "@/lib/db"
 import type { LucideIcon } from "lucide-react"
 import {
@@ -24,7 +24,7 @@ import {
   Ban,
   GitBranch,
 } from "lucide-react"
-import type { TeamTaskStatus } from "@/types/agent/agent-team"
+import type { TeamTaskStatus } from "@cognia/plugin-contract/types/agent/agent-team"
 import { loggers } from "@cognia/logging"
 
 const agentUtilsLogger = loggers.agent.child("utils")

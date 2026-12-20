@@ -21,7 +21,12 @@
  * transport hiccup must never surface as a failed plan.
  */
 
-import type { AgentPlan, PlanStatus, PlanStep, PlanStepHalt } from "@/types/agent/plan"
+import type {
+  AgentPlan,
+  PlanStatus,
+  PlanStep,
+  PlanStepHalt,
+} from "@cognia/plugin-contract/types/agent/plan"
 import { isTauri } from "@/lib/platform/detect"
 import { registerNotificationCommand } from "@/lib/notifications/action-registry"
 

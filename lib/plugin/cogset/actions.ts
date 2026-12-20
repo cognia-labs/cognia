@@ -27,7 +27,11 @@ import {
 } from "@/lib/plugin/core/set-plugin-enabled-for-host"
 import { useCogsetSessionStore } from "@/stores/plugins/cogset-session-store"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { CogsetMember, CogsetRow, CogsetSource } from "@/types/plugin/plugin-cogset"
+import type {
+  CogsetMember,
+  CogsetRow,
+  CogsetSource,
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { getActiveCogsetFollower } from "./follower-registry"
 import {

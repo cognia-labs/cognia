@@ -8,7 +8,7 @@ jest.mock("./init-pet", () => ({ hatchPet: jest.fn() }))
 import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
 import { getPetProfile } from "@/lib/db/pet"
 import { emitPetEvent } from "@/lib/pet/events/pet-event-bus"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 import { __resetHatchPetForTesting, hatchPetOnce } from "./hatch"
 import { hatchPet } from "./init-pet"
 

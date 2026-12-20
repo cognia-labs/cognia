@@ -17,7 +17,7 @@ import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { updateDataset } from "@/lib/db/eval-datasets"
-import type { GateThresholds } from "@/types/eval/gate"
+import type { GateThresholds } from "@cognia/eval-core/domain/gate"
 
 const FIELDS = [
   { key: "minPassAt1", min: 0, max: 1 },

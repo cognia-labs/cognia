@@ -9,7 +9,7 @@ import {
 } from "./canonical-json"
 import vectorFile from "./__fixtures__/jcs-vectors.json"
 import rustSignedPack from "./__fixtures__/rust-signed-pack.json"
-import type { PluginCharacterPackDef } from "@/types/plugin/plugin-character-pack"
+import type { PluginCharacterPackDef } from "@cognia/plugin-contract/types/plugin/plugin-character-pack"
 
 describe("golden vectors (shared with the Rust signer)", () => {
   // This exact fixture is also `include_str!`d by

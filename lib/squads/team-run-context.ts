@@ -17,7 +17,7 @@ import type {
   ResolvedCapabilities,
   SendMessageInput,
   TeamTaskStatus,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import type { TwinRuntimeDepsForBuild } from "@/lib/claude/build-options"
 import type { ConcurrencyController } from "@/lib/workflow/runtime/concurrency-controller"
 import type { ModelPreferenceController } from "@/lib/workflow/runtime/model-preference-controller"
@@ -127,7 +127,9 @@ export interface TeamRunContext {
    */
   readonly durableEnvironment?: {
     adapter: import("@/lib/ai/agent/execution/local-tauri-environment").AgentExecutionEnvironment
-    profile: Readonly<import("@/types/project-environment").ProjectEnvironmentVersion>
+    profile: Readonly<
+      import("@cognia/plugin-contract/types/project-environment").ProjectEnvironmentVersion
+    >
     preparedByRepository: Map<
       string,
       import("@/lib/ai/agent/execution/local-tauri-environment").PreparedAgentEnvironment
@@ -156,9 +158,9 @@ export interface TeamRunContext {
    * the originating IM conversation without a store lookup. Undefined for
    * interactive/UI runs.
    */
-  readonly triggeredFrom?: import("@/types/workflow/visual").WorkflowTriggeredFrom
+  readonly triggeredFrom?: import("@cognia/plugin-contract/types/workflow/visual").WorkflowTriggeredFrom
   /** IM parent ceiling; teammate and Team policies may only narrow it. */
-  readonly parentPermissionCeiling?: import("@/types/agent/permission-ceiling").AgentPermissionCeiling
+  readonly parentPermissionCeiling?: import("@cognia/plugin-contract/types/agent/permission-ceiling").AgentPermissionCeiling
   /**
    * Every teammate runs on this Host, over any host its binding names: the
    * run works in a delivery's worktree, which exists here only (ADR-0264 §5).
@@ -238,7 +240,7 @@ export interface TeamRunContext {
    * session has the `ssh_workspace_*` tools and no local ones.
    */
   readonly remoteWorkspace?: {
-    binding: import("@/types/execution-context").SessionSshWorkspaceBinding
+    binding: import("@cognia/plugin-contract/types/execution-context").SessionSshWorkspaceBinding
     controller?: import("./workspace/ssh-workspace-controller").AgentTeamSshWorkspaceController
   }
   /** Task IDs observed cancelled before or during this run (never dispatched). */

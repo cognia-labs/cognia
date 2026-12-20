@@ -26,7 +26,7 @@
  * person at the keyboard is the one who can physically stop it.
  */
 
-import type { ExecutionRunInitiator } from "@/types/execution/run"
+import type { ExecutionRunInitiator } from "@cognia/plugin-contract/types/execution/run"
 
 /**
  * Reserved actor id for the local console.

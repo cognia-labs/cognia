@@ -10,7 +10,7 @@ import type {
   A2UIUserAction,
   A2UIDataModelChange,
   A2UIServerMessage,
-} from "@/types/artifact/a2ui"
+} from "@cognia/plugin-contract/types/artifact/a2ui"
 
 /**
  * Props for the A2UI component renderer

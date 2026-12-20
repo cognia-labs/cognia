@@ -4,8 +4,8 @@ import type {
   IssueRun,
   IssueStatus,
   IssueWakeupEvidence,
-} from "@/types/issues"
-import { ISSUE_WAKEUP_MAX_DEFERRED } from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
+import { ISSUE_WAKEUP_MAX_DEFERRED } from "@cognia/plugin-contract/types/issues/index"
 import type { ScheduledTask } from "@/types/scheduler"
 import {
   ISSUE_WAKEUP_DEFAULT_MAX_FIRES,

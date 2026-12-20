@@ -17,7 +17,7 @@
  */
 
 import { validatePluginManifest } from "@/lib/plugin/core/validation"
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 
 export interface ScaffoldHealthIssue {
   severity: "error" | "warning"

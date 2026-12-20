@@ -5,7 +5,7 @@
 // swallowed so one bad listener can't break the others). Mirrors the observer
 // shape of `lib/connectors/bus.ts`.
 
-import type { PetEvent } from "@/types/pet"
+import type { PetEvent } from "@cognia/plugin-contract/types/pet/index"
 
 export type PetEventListener = (event: PetEvent) => void
 

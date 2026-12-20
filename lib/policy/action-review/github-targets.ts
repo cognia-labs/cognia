@@ -20,7 +20,7 @@ import {
   findIntegrationActionsByToolName,
   type RegisteredIntegrationAction,
 } from "@/lib/integrations/registry"
-import type { IntegrationActionDef } from "@/types/plugin/plugin-integration"
+import type { IntegrationActionDef } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 
 import {
   commandHasGhWrite,

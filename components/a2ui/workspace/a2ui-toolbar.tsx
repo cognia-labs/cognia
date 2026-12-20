@@ -42,7 +42,7 @@ import {
   A2UIAiUnavailableError,
 } from "@/lib/a2ui/ai-generate"
 import { cn } from "@/lib/utils"
-import type { A2UIDispatchMessage } from "@/types/a2ui/schema"
+import type { A2UIDispatchMessage } from "@cognia/plugin-contract/types/a2ui/schema"
 import { toast } from "sonner"
 import { ShareLinkDialog } from "@/components/share/share-link-dialog"
 import { a2uiPayload } from "@/lib/share/payload"

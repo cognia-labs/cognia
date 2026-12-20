@@ -1,6 +1,6 @@
 import { validateOutboundFeatures } from "./outbound-features"
-import type { PlatformAdapter } from "@/types/connectors/adapter"
-import type { OutboundRequest } from "@/types/connectors/outbound"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 const req: OutboundRequest = {
   conversationRef: { platform: "matrix", adapterId: "a" },
   segments: [{ type: "text", text: "Hello" }],

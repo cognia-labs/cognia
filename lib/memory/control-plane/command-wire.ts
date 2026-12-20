@@ -13,7 +13,7 @@
  * the dispatching host) can share it.
  */
 
-import { isMemoryType, type MemoryScope } from "@/types/memory/memory"
+import { isMemoryType, type MemoryScope } from "@cognia/plugin-contract/types/memory/memory"
 import {
   RETRIEVAL_FEEDBACK_VERDICTS,
   type RetrievalFeedbackVerdict,

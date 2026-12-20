@@ -16,7 +16,7 @@
  */
 
 import type { DiagnosticCode } from "@cognia/diagnostics"
-import type { ExternalAgentBranchReasonCode } from "@/types/agent/external-agent"
+import type { ExternalAgentBranchReasonCode } from "@cognia/plugin-contract/types/agent/external-agent"
 
 export const REASON_CODE_TO_DIAGNOSTIC: Readonly<
   Record<ExternalAgentBranchReasonCode, DiagnosticCode | null>

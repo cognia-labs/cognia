@@ -3,8 +3,12 @@ import { getDb } from "@/lib/db/schema"
 import { getExecutionRun, listVisibleExecutionRunEvents } from "@/lib/db/execution-runs"
 import { BOT_RUN_RESULT_STEP, getBotRunStep } from "@/lib/db/bot-run-steps"
 import { summarizeBotRunCost, type BotRunCostSummary } from "@/lib/bot/runtime/run-cost"
-import type { ExecutionRun, ExecutionRunInterrupt, RunEvent } from "@/types/execution/run"
-import type { BotHandlerResultV1 } from "@/types/bot/run"
+import type {
+  ExecutionRun,
+  ExecutionRunInterrupt,
+  RunEvent,
+} from "@cognia/plugin-contract/types/execution/run"
+import type { BotHandlerResultV1 } from "@cognia/plugin-contract/types/bot/run"
 
 export interface ExecutionRunDetailSources {
   run?: ExecutionRun

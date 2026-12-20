@@ -3,7 +3,10 @@
 // desktop `Workflow/EditorCanvas` story uses so the authored graph renders
 // with real nodes + edges. The editor store is built from this via
 // `createEditorStore`; Dexie-backed run state resolves empty in Storybook.
-import { DEFAULT_WORKFLOW_SETTINGS, type VisualWorkflow } from "@/types/workflow/visual"
+import {
+  DEFAULT_WORKFLOW_SETTINGS,
+  type VisualWorkflow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 const CREATED_AT = 1_700_000_000_000
 

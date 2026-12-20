@@ -5,7 +5,7 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import Dexie from "dexie"
 
 import type { Transport } from "@/lib/tauri/transport-types"
-import type { ConnectorCallbackBindingRow } from "@/types/connectors/interaction"
+import type { ConnectorCallbackBindingRow } from "@cognia/plugin-contract/types/connectors/interaction"
 import { getDb } from "@/lib/db/schema"
 import { LEGACY_GRACE_MS } from "@/lib/connectors/callback-binding-cleanup"
 

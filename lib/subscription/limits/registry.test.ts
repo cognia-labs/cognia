@@ -5,7 +5,7 @@ import {
   registerLimitsSource,
 } from "@/lib/plugin/registries/limits-source-registry"
 
-import type { LimitsSource } from "@/types/subscription"
+import type { LimitsSource } from "@cognia/plugin-contract/types/subscription/index"
 
 afterEach(() => __resetLimitsSourcesForTesting())
 

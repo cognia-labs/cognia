@@ -28,7 +28,7 @@ import { AuditLogEntry } from "../audit-log-entry"
 import { PluginApprovedBinariesCard } from "./plugin-approved-binaries-card"
 import { PluginFrontendTrustCard } from "./plugin-frontend-trust-card"
 import { PluginDetailGroup } from "./plugin-detail-group"
-import type { PluginManifest, PluginSource, PluginType } from "@/types/plugin"
+import type { PluginManifest, PluginSource, PluginType } from "@cognia/plugin-contract/types/plugin/index"
 
 /** How many audit events the tab shows before "Show all". */
 export const AUDIT_PREVIEW_COUNT = 10

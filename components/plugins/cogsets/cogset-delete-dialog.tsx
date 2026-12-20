@@ -17,7 +17,7 @@ import {
 import { Checkbox } from "@/components/ui/checkbox"
 import { usePluginUninstall } from "@/hooks/plugins/use-plugin-uninstall"
 import { CogsetInUseError, listPluginsOnlyIn, removeCogset } from "@/lib/plugin/cogset/actions"
-import type { CogsetRow } from "@/types/plugin/plugin-cogset"
+import type { CogsetRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 export interface CogsetDeleteDialogProps {
   cogset: CogsetRow | null

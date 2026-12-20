@@ -6,8 +6,8 @@ import { enqueueBotDelivery } from "@/lib/db/bot-event-deliveries"
 import { getBotRunStep } from "@/lib/db/bot-run-steps"
 import { createExecutionRun, runEventJournal } from "@/lib/db/execution-runs"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
-import type { BotEventEnvelopeV1 } from "@/types/bot/event"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 import { safeStableActivityId } from "@/lib/execution/run-activity"
 import { handleExecutionRunControl } from "@/lib/companion/execution-run-control-handler"
 import { registerRunControlHandler } from "@/lib/execution/run-control"
@@ -18,7 +18,7 @@ jest.mock("@/lib/execution/run-approval-push", () => ({
   announceRunApproval: jest.fn(async () => undefined),
 }))
 
-import type { BotStepAttemptV1 } from "@/types/bot/run"
+import type { BotStepAttemptV1 } from "@cognia/plugin-contract/types/bot/run"
 
 import {
   BotRunCancelledError,

@@ -21,7 +21,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 
 import { isTauri } from "@/lib/tauri"
-import type { DesktopElementReference } from "@/types/artifact"
+import type { DesktopElementReference } from "@cognia/plugin-contract/types/artifact/index"
 
 /** To the overlay: a session started, or moved to another display. */
 export const REGION_PICKER_SESSION_EVENT = "region-picker://session"

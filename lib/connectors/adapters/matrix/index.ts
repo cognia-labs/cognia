@@ -13,10 +13,13 @@ import type {
   AdapterHealthState,
   PlatformAdapter,
   ReactionRef,
-} from "@/types/connectors/adapter"
-import { buildConversationKey } from "@/types/connectors/event"
-import type { OutboundRequest, OutboundResult } from "@/types/connectors/outbound"
-import { builtInConnectorRuntimeCapabilities } from "@/types/connectors/runtime-capability"
+} from "@cognia/plugin-contract/types/connectors/adapter"
+import { buildConversationKey } from "@cognia/plugin-contract/types/connectors/event"
+import type {
+  OutboundRequest,
+  OutboundResult,
+} from "@cognia/plugin-contract/types/connectors/outbound"
+import { builtInConnectorRuntimeCapabilities } from "@cognia/plugin-contract/types/connectors/runtime-capability"
 import { compositeEditRoute } from "@/lib/connectors/adapters/_shared/message-route"
 import {
   connectorsHttpRequest,

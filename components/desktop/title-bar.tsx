@@ -10,7 +10,7 @@ import {
 import { useEdgePanelTransition } from "@/hooks/shell/use-edge-panel-transition"
 import { SHELL_DOCK_TIMING_CLASS } from "@/lib/ui/shell-dock-motion"
 import { useShellColumnsStore } from "@/stores/ui/shell-columns-store"
-import { DEFAULT_SIDEBAR_SIDE } from "@/types/shell/sidebar"
+import { DEFAULT_SIDEBAR_SIDE } from "@cognia/plugin-contract/types/shell/sidebar"
 import { computeTitleBarGeometry } from "@/lib/desktop/title-bar-geometry"
 import { menubarFolds, navigationFolds } from "@/lib/desktop/title-bar-density"
 import { cn } from "@/lib/utils"

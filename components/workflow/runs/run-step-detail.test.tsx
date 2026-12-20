@@ -9,7 +9,10 @@ import { fireEvent, render, screen, within } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import enAggregate from "@/i18n/messages/en.json"
 import enRuns from "@/i18n/messages/en/workflows/runs.json"
-import type { VisualWorkflow, WorkflowRunEventRow } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowRunEventRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { RunStepDetail } from "./run-step-detail"
 
 const workflow: VisualWorkflow = {

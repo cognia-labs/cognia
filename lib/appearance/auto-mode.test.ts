@@ -8,8 +8,8 @@ import {
   recordLocalAutoModeManualOverride,
   resolveAutoPhase,
 } from "./auto-mode"
-import { DEFAULT_AUTOMODE } from "@/types/appearance"
-import type { AutoModeSettings } from "@/types/appearance"
+import { DEFAULT_AUTOMODE } from "@cognia/plugin-contract/types/appearance/index"
+import type { AutoModeSettings } from "@cognia/plugin-contract/types/appearance/index"
 
 function automode(patch: Partial<AutoModeSettings>): AutoModeSettings {
   return { ...DEFAULT_AUTOMODE, ...patch }

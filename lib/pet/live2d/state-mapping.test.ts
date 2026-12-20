@@ -1,4 +1,4 @@
-import type { PetOneShot, PetVisualState } from "@/types/pet"
+import type { PetOneShot, PetVisualState } from "@cognia/plugin-contract/types/pet/index"
 import { resolveLive2dPlan, resolveLive2dWalkPlan } from "./state-mapping"
 import type { Live2dCapabilities } from "./types"
 

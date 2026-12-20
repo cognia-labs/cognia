@@ -31,7 +31,7 @@ import {
   describeMemoryRetrievalMode,
   type MemoryRetrievalMode,
 } from "@/lib/memory/runtime/build-deps"
-import { resolveMemoryConfig } from "@/types/memory/memory"
+import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import { cn } from "@/lib/utils"
 
 /** Corpus namespace the memory subsystem writes its retrieval rows under. */

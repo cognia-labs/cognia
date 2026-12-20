@@ -4,7 +4,7 @@ import type {
   TransformersTask,
 } from "@cognia/transformers-runtime/types"
 import { hasNoLeakingPii } from "@cognia/redact"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { registerNodeExecutor } from "../registry"
 
 type BrowserModelOperation = "infer" | "preload" | "status" | "disposeModel" | "disposeAll"

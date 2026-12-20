@@ -13,7 +13,7 @@ import React from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { TaskComments } from "./task-comments"
-import type { AgentTaskComment } from "@/types/agent/agent-team"
+import type { AgentTaskComment } from "@cognia/plugin-contract/types/agent/agent-team"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,

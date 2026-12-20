@@ -4,7 +4,7 @@
 
 import type { Subscription } from "dexie"
 import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
-import type { SubAgent } from "@/types/agent/sub-agent"
+import type { SubAgent } from "@cognia/plugin-contract/types/agent/sub-agent"
 import { useSubagentRuntimeStore } from "./index"
 import { startSubagentRunProjection } from "./run-projection"
 

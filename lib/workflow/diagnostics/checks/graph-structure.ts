@@ -12,7 +12,7 @@
  * node as unreachable would just be noise.
  */
 
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { makeDiagnostic } from "../diagnostic-id"
 import type { Diagnostic } from "../types"
 

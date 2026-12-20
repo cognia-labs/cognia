@@ -9,7 +9,7 @@
  * the rule every other slice follows (§7).
  */
 
-import type { GlancePluginEntryId } from "@/types/glance/layout"
+import type { GlancePluginEntryId } from "@cognia/plugin-contract/types/glance/layout"
 
 import { GLANCE_PLUGIN_LIMITS, type GlancePluginModuleEntry } from "./plugin-data"
 import type { GlancePluginDataRecord } from "./plugin-registry"

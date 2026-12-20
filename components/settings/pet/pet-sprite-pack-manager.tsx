@@ -39,7 +39,7 @@ import { seedMainChat } from "@/lib/pet/chat/seed-main-chat"
 import { rememberHatchSession } from "@/lib/pet/hatch/hatch-sessions"
 import { buildHatchPetPrompt } from "@/lib/pet/hatch-prompt"
 import { isTauri } from "@/lib/platform/detect"
-import type { PetSettings } from "@/types/pet"
+import type { PetSettings } from "@cognia/plugin-contract/types/pet/index"
 
 export interface PetSpritePackManagerProps {
   settings: PetSettings

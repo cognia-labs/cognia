@@ -8,7 +8,7 @@
  * attempts = retries + 1, exponential backoff, provider Retry-After honored.
  */
 
-import type { PluginDispatchErrorEnvelope } from "@/types/plugin/plugin-agent-sdk"
+import type { PluginDispatchErrorEnvelope } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 
 export interface DispatchSideEffectInputs {
   externalPresetId?: string

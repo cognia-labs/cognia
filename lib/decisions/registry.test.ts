@@ -1,4 +1,4 @@
-import type { DecisionProvider } from "@/types/decisions"
+import type { DecisionProvider } from "@cognia/plugin-contract/types/decisions/index"
 import { createDecisionRegistry, toDecisionProviderInfo } from "./registry"
 
 function provider(id: string, pluginId?: string): DecisionProvider {

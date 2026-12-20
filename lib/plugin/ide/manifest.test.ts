@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import type { PluginManifest } from "@/types/plugin"
-import type { PluginIdeManifest } from "@/types/plugin/plugin-ide"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
+import type { PluginIdeManifest } from "@cognia/plugin-contract/types/plugin/plugin-ide"
 import {
   IdeManifestError,
   MAX_TOOL_NAME_LENGTH,

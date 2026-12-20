@@ -84,7 +84,7 @@ import { createWorkflow, getWorkflow, listWorkflows } from "@/lib/db/workflows"
 import { resolvePluginToolByName } from "@/lib/plugin/core/invoke-plugin-tool"
 import { dispatchPlanSubcommand } from "./plan"
 import type { SlashContext } from "../builtin"
-import type { AgentPlan, CreatePlanInput } from "@/types/agent/plan"
+import type { AgentPlan, CreatePlanInput } from "@cognia/plugin-contract/types/agent/plan"
 
 const getPlanRuntimeMock = getPlanRuntime as jest.Mock
 const loadPlanConfigDefaultsMock = loadPlanConfigDefaults as jest.Mock

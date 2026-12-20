@@ -18,7 +18,7 @@
 
 import { loggers } from "@cognia/logging"
 
-import type { IssueEvent } from "@/types/issues"
+import type { IssueEvent } from "@cognia/plugin-contract/types/issues/index"
 
 const log = loggers.scheduler
 

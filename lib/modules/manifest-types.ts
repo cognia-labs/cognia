@@ -66,9 +66,9 @@ import type { HeadlessHost, HeadlessRuntime } from "@/lib/headless/types"
 import type { GlobalSearchProvider } from "@/lib/global-search/types"
 import type { PromptOverrideSnapshot } from "@/lib/prompts/snapshot"
 import type { PromptDefinitionV1, PromptResolutionContext } from "@/lib/prompts/types"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import type { ModulePluginApiContribution } from "@/types/plugin/module-plugin-api"
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 import type { ScheduledTaskType } from "@/types/scheduler"
 import type { SyncableTable, SyncTableHandler } from "@/lib/sync/types"
 import type { TaskExecutor } from "@/lib/scheduler/task-scheduler"
@@ -77,8 +77,11 @@ import type { CogniaDB } from "@/lib/db/schema"
 import type { Project } from "@/types"
 import type { CapabilityId, HostProfile } from "@/lib/platform/capabilities"
 import type { CanonicalExtensionPoint } from "@/lib/plugin/contracts/plugin-points"
-import type { PluginSurfaceFormFactor } from "@/types/plugin/plugin-surface"
-import type { SidebarNavCategory, SidebarNavMeta } from "@/types/shell/sidebar"
+import type { PluginSurfaceFormFactor } from "@cognia/plugin-contract/types/plugin/plugin-surface"
+import type {
+  SidebarNavCategory,
+  SidebarNavMeta,
+} from "@cognia/plugin-contract/types/shell/sidebar"
 
 /** A lazy entry. The only kind of code a manifest may hold. */
 export type LazyModule<T = unknown> = () => Promise<T>

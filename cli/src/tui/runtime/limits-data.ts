@@ -33,7 +33,11 @@ import {
   type CodexAppServerStatus,
 } from "@cognia/agent-codex/app-server-client"
 
-import type { LimitsSourceContext, ProviderId, ProviderLimits } from "@/types/subscription"
+import type {
+  LimitsSourceContext,
+  ProviderId,
+  ProviderLimits,
+} from "@cognia/plugin-contract/types/subscription/index"
 import { DEFAULT_PROVIDER_ACCOUNT, type ResolvedConfig } from "../../config/schema"
 import { createCliTranslator, type CliLocale } from "../i18n"
 

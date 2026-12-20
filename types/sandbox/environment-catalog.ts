@@ -7,7 +7,10 @@
  * ever read, and admission re-checks every spec resolved against it.
  */
 
-import type { IsolationTier, SpecBundle } from "./environment-spec"
+import type {
+  IsolationTier,
+  SpecBundle,
+} from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 export type CatalogScope = "baseline" | "tenant"
 

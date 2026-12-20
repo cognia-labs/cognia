@@ -13,7 +13,7 @@ import type {
   ChatMiddleware,
   ChatMiddlewareRequest,
   ChatMiddlewareResponse,
-} from "@/types/plugin/plugin-chat-middleware"
+} from "@cognia/plugin-contract/types/plugin/plugin-chat-middleware"
 
 const baseRequest = (overrides: Partial<ChatMiddlewareRequest> = {}): ChatMiddlewareRequest => ({
   messages: [],

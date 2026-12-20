@@ -1,6 +1,6 @@
 import { createTeammatePool } from "./teammate-pool"
 import { getPluginLifecycleHooks } from "@/lib/plugin/messaging/hooks-system"
-import type { AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 
 jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
   getPluginLifecycleHooks: jest.fn(),

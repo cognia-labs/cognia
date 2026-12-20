@@ -15,7 +15,7 @@ import { runSingleNode, ancestorsOf } from "./run-single-node"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { listRunEvents } from "./event-log"
 import { getDb } from "@/lib/db/schema"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 const dbFixture = createDbTestFixture()
 

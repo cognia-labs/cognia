@@ -8,7 +8,7 @@
 
 import Dexie from "dexie"
 
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import { recordTombstones } from "./tombstones"
 
 import type { PlatformIdentityRow } from "./connector-types"

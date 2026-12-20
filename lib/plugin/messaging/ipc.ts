@@ -11,8 +11,8 @@
 import { markPluginSynchronousCallback } from "@/lib/plugin/core/invocation-identity"
 import { withLogEgressSource } from "@cognia/logging/context"
 import { personalLogEgressSource } from "@/lib/execution/personal-egress"
-import type { PluginManifest, PluginPermission } from "@/types/plugin"
-import type { PluginLibraryMethod } from "@/types/plugin/plugin-library"
+import type { PluginManifest, PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
+import type { PluginLibraryMethod } from "@cognia/plugin-contract/types/plugin/plugin-library"
 import {
   assertLibraryAccess,
   authorizeLibraryAccess,
@@ -41,7 +41,7 @@ import type {
   IpcExposedStreamDescriptor,
   IpcExposedStreamMethods,
   IpcStreamHandler,
-} from "@/types/plugin/plugin-messaging"
+} from "@cognia/plugin-contract/types/plugin/plugin-messaging"
 
 // Re-export the messaging type contracts (single source of truth in `types/`).
 export type {

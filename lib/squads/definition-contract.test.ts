@@ -1,5 +1,9 @@
-import type { AgentTeam, AgentTeamConfig, AgentTeamTemplate } from "@/types/agent/agent-team"
-import { DEFAULT_TEAM_CONFIG } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeamConfig,
+  AgentTeamTemplate,
+} from "@cognia/plugin-contract/types/agent/agent-team"
+import { DEFAULT_TEAM_CONFIG } from "@cognia/plugin-contract/types/agent/agent-team"
 import {
   SQUAD_DEFINITION_CONTRACT_VERSION,
   migrateSquadConfig,

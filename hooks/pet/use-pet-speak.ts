@@ -42,14 +42,14 @@ import {
   onActiveDatabaseChange,
   onPetReset,
 } from "@/lib/pet/runtime/pet-scope"
-import { resolveMemoryConfig } from "@/types/memory/memory"
+import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
 import { loadPort } from "@/lib/modules/ports"
 import { resolveCharacterById } from "@/lib/db/characters"
 import type { CharacterVoiceSource } from "@/lib/plugin/character-pack/character-voice"
 import { usePetStore, type PetBubble } from "@/stores/pet/pet-store"
 import { usePetSettingsView } from "@/lib/pet/settings"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 import type { PetView } from "@/lib/pet/runtime/pet-view"
 import type { ApplyMemoryContextDeps } from "@/lib/memory/runtime/apply-memory-context"
 

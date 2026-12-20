@@ -20,18 +20,18 @@
  * contributions.
  */
 
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import type {
   PluginDecisionProviderDef,
   PluginDecisionProviderFactory,
   PluginDecisionProviderInput,
-} from "@/types/plugin/plugin-decisions"
+} from "@cognia/plugin-contract/types/plugin/plugin-decisions"
 import type {
   DecisionProviderLimits,
   DecisionProviderResponse,
   DecisionProviderStatus,
   DecisionRequest,
-} from "@/types/decisions"
+} from "@cognia/plugin-contract/types/decisions/index"
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
 import {

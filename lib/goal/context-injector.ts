@@ -15,7 +15,7 @@
  * letting the turn run without its ceiling.
  */
 
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import type {
   CapabilityContribution,
   ContributedCapabilityGrant,

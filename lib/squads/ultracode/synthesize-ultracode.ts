@@ -16,14 +16,18 @@
  *    plan omits one.
  */
 
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 import {
   VERIFIER_LENSES,
   type UltracodePlan,
   type UltracodeStage,
   type VerifierLens,
 } from "@/types/agent/ultracode"
-import type { VisualWorkflow, WorkflowEdge, WorkflowNode } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowEdge,
+  WorkflowNode,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { resolveRetryPolicy } from "../synthesize-workflow"
 import { buildTeamWorkflowId } from "../team-workflow-id"
 

@@ -42,7 +42,7 @@
  * rendered from their definitions, so what the editor shows is what is sent.
  */
 
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import { resolvePrompt, resolvePromptAsync } from "@/lib/prompts/resolve"
 import type { PromptOverrideSnapshot } from "@/lib/prompts/snapshot"
 import type { ModulePromptsModule } from "@/lib/modules/manifest-types"

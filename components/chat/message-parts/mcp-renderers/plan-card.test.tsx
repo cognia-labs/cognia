@@ -5,7 +5,7 @@ import React from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 import type { ToolUIPart } from "ai"
 
-import { DEFAULT_PLAN_CONFIG, type AgentPlan } from "@/types/agent/plan"
+import { DEFAULT_PLAN_CONFIG, type AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 
 import { findCapturedPlan, PlanCard } from "./plan-card"
 

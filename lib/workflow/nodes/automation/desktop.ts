@@ -16,7 +16,7 @@ import type {
   GetAppStateOptions,
   Locator,
 } from "@/lib/automation/types"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { registerNodeExecutor } from "../registry"
 
 function stringParam(params: Record<string, unknown>, key: string): string | undefined {

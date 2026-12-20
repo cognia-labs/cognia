@@ -5,7 +5,7 @@ import { DailyWallpaperCard } from "./daily-wallpaper-card"
 import {
   DEFAULT_DAILY_WALLPAPER,
   type DailyWallpaperSettings,
-} from "@/types/appearance/daily-wallpaper"
+} from "@cognia/plugin-contract/types/appearance/daily-wallpaper"
 
 function Harness(props: { initial?: Partial<DailyWallpaperSettings> }) {
   const [daily, setDaily] = useState<DailyWallpaperSettings>({

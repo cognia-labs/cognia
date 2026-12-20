@@ -24,7 +24,7 @@ import type {
   DecisionProvider,
   DecisionProviderResponse,
   DecisionSettings,
-} from "@/types/decisions"
+} from "@cognia/plugin-contract/types/decisions/index"
 
 export const BUILTIN_HTTP_PROVIDER_ID = "builtin:decisions-http"
 

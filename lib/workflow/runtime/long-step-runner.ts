@@ -26,7 +26,7 @@
  */
 
 import { listRunEvents, appendEvent } from "./event-log"
-import type { WorkflowRunEventRow } from "@/types/workflow/visual"
+import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 export interface LongStepProgressEvent {
   message: string

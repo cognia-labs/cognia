@@ -1,5 +1,5 @@
-import type { AgentPlan, PlanStep } from "@/types/agent/plan"
-import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
+import type { AgentPlan, PlanStep } from "@cognia/plugin-contract/types/agent/plan"
+import { DEFAULT_PLAN_CONFIG } from "@cognia/plugin-contract/types/agent/plan"
 import { exportPlanAsWorkflow, type PlanWorkflowExportDeps } from "./workflow-export"
 import { PlanExportError, type PlanWorkflowDraft } from "./workflow-conversion"
 import { PlanSynthesizeError } from "./synthesize-workflow"

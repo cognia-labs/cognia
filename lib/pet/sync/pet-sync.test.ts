@@ -27,7 +27,7 @@ import { handlePetEvent, whenPetEventsSettled } from "@/lib/pet/runtime/pet-cont
 import { ensurePetProfile, hatchPet } from "@/lib/pet/runtime/init-pet"
 import { renamePet } from "@/lib/pet/runtime/rename-pet"
 import type { Transport } from "@/lib/tauri/transport-types"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 
 import type { SyncDelta } from "@/lib/sync/types"
 import {

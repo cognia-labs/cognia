@@ -10,8 +10,8 @@ import {
   provideHeadlessPackageRegistration,
 } from "@/lib/plugin/lifecycle/host-package-change"
 import { runtimeResumeStateOf, type RuntimeResumeState } from "@/lib/plugin/lifecycle/runtime-state"
-import type { PluginManifest } from "@/types/plugin"
-import type { VsCodeActivationEvent } from "@/types/plugin/plugin-vscode"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
+import type { VsCodeActivationEvent } from "@cognia/plugin-contract/types/plugin/plugin-vscode"
 import { createNodePluginRuntimeAdapter } from "./plugin-runtime-adapter"
 
 const withdrawRegistration = jest.fn()

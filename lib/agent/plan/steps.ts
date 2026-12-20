@@ -5,8 +5,13 @@
  * so they're unit-testable without Dexie. (ADR-0045)
  */
 
-import type { CreatePlanStepInput, PlanConfig, PlanStep, PlanStepStatus } from "@/types/agent/plan"
-import { computePlanCounts } from "@/types/agent/plan"
+import type {
+  CreatePlanStepInput,
+  PlanConfig,
+  PlanStep,
+  PlanStepStatus,
+} from "@cognia/plugin-contract/types/agent/plan"
+import { computePlanCounts } from "@cognia/plugin-contract/types/agent/plan"
 
 /** Max characters kept from a step title (Dexie row hygiene + card layout). */
 export const MAX_PLAN_STEP_TITLE_LEN = 200

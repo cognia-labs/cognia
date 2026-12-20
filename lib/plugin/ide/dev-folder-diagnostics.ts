@@ -8,7 +8,7 @@
  * catalog, executables, protocols), which stops at its first refusal.
  */
 
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 import { IdeManifestError, normalizeIdeManifest } from "./manifest"
 import { validateIdeManifestSchema } from "./manifest-schema"

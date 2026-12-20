@@ -11,7 +11,7 @@ import type { BackupStreamSection } from "./stream-format"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { createPagedTablePageIterator } from "./paged-table-reader"
 import { pluginResourceForStorage } from "@cognia/plugin-contract/lib/issues/sync/resources"
-import type { IssueProjectResource } from "@/types/issues"
+import type { IssueProjectResource } from "@cognia/plugin-contract/types/issues/index"
 
 export const AUTHORED_CONTENT_TABLES = [
   "projects",

@@ -1,7 +1,7 @@
 import { runTeamWaves } from "./team-wave-runner"
 import type { TeamRunContext } from "./team-run-context"
-import type { AgentTeamTask } from "@/types/agent/agent-team"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import type { RunWorkflowResult } from "@/lib/workflow/runtime/orchestrator"
 
 const task = (id: string, deps: string[] = []): AgentTeamTask =>

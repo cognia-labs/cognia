@@ -13,7 +13,7 @@ import {
   type GlanceSnapshotV1,
   type GlanceStartSlice,
 } from "@/lib/glance/snapshot"
-import type { GlanceModuleSize } from "@/types/glance/layout"
+import type { GlanceModuleSize } from "@cognia/plugin-contract/types/glance/layout"
 
 import { GlanceStartModule } from "./glance-start-module"
 

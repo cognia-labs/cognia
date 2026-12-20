@@ -1,5 +1,5 @@
 import { updateExternalMemory, forgetExternalMemory } from "./mutate-memory"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
 
 const mockGetSettings = jest.fn()

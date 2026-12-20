@@ -56,7 +56,7 @@ jest.mock("@/components/devices/execution-host-switcher", () => ({
 
 import { StatusBarZone } from "./status-bar-zone"
 import { getBarCatalog } from "@/lib/shell/bar-items"
-import { STATUS_BAR_ITEMS } from "@/types/shell/bars"
+import { STATUS_BAR_ITEMS } from "@cognia/plugin-contract/types/shell/bars"
 
 const catalog = getBarCatalog("status", "tauri")
 const pick = (...ids: string[]) => ids.map((id) => catalog.find((c) => c.id === id)!)

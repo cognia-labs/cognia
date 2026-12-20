@@ -1,6 +1,6 @@
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { __resetRedactionKey } from "@/lib/twin/ingest/redaction-key"
-import type { GoalTemplate } from "@/types/goal"
+import type { GoalTemplate } from "@cognia/plugin-contract/types/goal"
 import { upsertGoalTemplate } from "@/lib/db/goal-templates"
 import { __resetGoalRuntimeForTesting } from "./runtime"
 import { createGoalFromTemplate, GoalTemplateNotFound, resolveGoalTemplate } from "./templates"

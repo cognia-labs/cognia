@@ -42,7 +42,10 @@ import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { flushPendingCanvasEdits } from "@/lib/canvas/pending-edits"
 import { copyCanvasDocumentToClipboard, getCanvasExportFormats } from "@/lib/canvas/document-export"
 import { useCanvasDocumentExport } from "@/hooks/canvas/use-canvas-document-export"
-import type { ArtifactExportFormat, CanvasDocument } from "@/types/artifact/artifact"
+import type {
+  ArtifactExportFormat,
+  CanvasDocument,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 interface CanvasExportMenuProps {
   documentId: string | null

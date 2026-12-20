@@ -9,7 +9,7 @@
 // no-op replans), any change ⇒ a new version (reprojection is forced through
 // `bumpProjectionGeneration`, not by trusting a counter).
 
-import type { NotificationPolicyContext } from "@/types/notifications/decision"
+import type { NotificationPolicyContext } from "@cognia/plugin-contract/types/notifications/decision"
 import type { NotificationPreferences } from "@/types/notifications"
 import { deviceTimeZone } from "@/lib/profile/timezone"
 import { stableHash } from "../result/materiality"

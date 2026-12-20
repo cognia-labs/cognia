@@ -4,7 +4,7 @@ import {
   discloseReplyStreamText,
   discloseReplyStreamSegments,
 } from "./reply-stream"
-import type { PlatformAdapter } from "@/types/connectors/adapter"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
 import { personalDeliveryNotice } from "./personal-delivery"
 jest.mock("./personal-delivery", () => ({
   ...jest.requireActual("./personal-delivery"),

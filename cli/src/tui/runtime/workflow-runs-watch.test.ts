@@ -1,5 +1,5 @@
 import { startRunsWatch } from "./workflow-runs-watch"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 const mockUnsubscribe = jest.fn()
 const mockSubscribe = jest.fn(() => ({ unsubscribe: mockUnsubscribe }))

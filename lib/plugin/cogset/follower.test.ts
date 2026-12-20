@@ -1,6 +1,6 @@
 jest.mock("@cognia/logging", () => ({ loggers: { plugin: { warn: jest.fn() } } }))
 
-import type { CogsetStateRow } from "@/types/plugin/plugin-cogset"
+import type { CogsetStateRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { startCogsetFollower, type CogsetFollowerDeps } from "./follower"
 

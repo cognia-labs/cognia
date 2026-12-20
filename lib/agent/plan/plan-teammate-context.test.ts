@@ -1,4 +1,4 @@
-import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import { createPlanTeammateRunContext } from "./plan-teammate-context"
 
 function teammate(over: Partial<AgentTeammate> = {}): AgentTeammate {

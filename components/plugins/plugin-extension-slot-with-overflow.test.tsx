@@ -13,7 +13,7 @@ import {
   subscribeExtensionChanges,
 } from "@/lib/plugin/api/extension-api"
 import type { CanonicalExtensionPoint } from "@/lib/plugin/contracts/plugin-points"
-import type { PluginSurfaceFormFactor } from "@/types/plugin/plugin-surface"
+import type { PluginSurfaceFormFactor } from "@cognia/plugin-contract/types/plugin/plugin-surface"
 import { recordPluginPointDiagnostic } from "@/lib/plugin/contracts/diagnostics-store"
 
 jest.mock("@/lib/plugin/api/extension-api", () => ({

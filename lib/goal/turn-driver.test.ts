@@ -1,4 +1,4 @@
-import type { Goal, GoalConfig } from "@/types/goal"
+import type { Goal, GoalConfig } from "@cognia/plugin-contract/types/goal"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import { appendGoalEvent, createGoal, getGoal, listGoalEvents, updateGoal } from "@/lib/db/goals"
 import { createDbTestFixture } from "@/lib/db/test-fixture"

@@ -1,6 +1,6 @@
 import { sanitizeOutboundSegments } from "@cognia/a2ui-core/segment-sanitize"
 import { assistantReplyToSegments, buildA2UISegment, readA2UISurface } from "./a2ui-to-segments"
-import type { A2UISegmentContent } from "@/types/connectors/segment"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
 import { trackInboxEvent } from "@/lib/telemetry/inbox-events"
 import { CALLBACK_PREFIXES } from "@/lib/ai/agent/execution/hitl/callback-prefixes"
 import { buildApprovalSurface } from "@/lib/ai/agent/execution/hitl/workflow-approval-surface"

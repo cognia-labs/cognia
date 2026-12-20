@@ -9,7 +9,7 @@ import {
   recordUsageSnapshot,
   subscribeToUsageHeaders,
 } from "./usage-collector"
-import type { UsageSnapshot } from "@/types/subscription"
+import type { UsageSnapshot } from "@cognia/plugin-contract/types/subscription/index"
 
 const onClaudeMessageMock = jest.fn()
 jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({

@@ -7,7 +7,7 @@ import type {
   AuthMethod,
   PluginAuthProviderDef,
 } from "@cognia/plugin-contract/types/plugin/plugin-auth"
-import type { PluginRuntimeProfile } from "@/types/plugin"
+import type { PluginRuntimeProfile } from "@cognia/plugin-contract/types/plugin/index"
 
 /** All external service auth, secret, network, and sync capability facets tracked in the support matrix. */
 export const EXTERNAL_SERVICE_RUNTIME_FACETS = [

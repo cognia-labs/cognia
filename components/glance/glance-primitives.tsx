@@ -16,7 +16,7 @@ import { ChevronRightIcon, CloudOffIcon, MonitorIcon } from "lucide-react"
 
 import { GLANCE_MODULES } from "@/lib/glance/registry"
 import { cn } from "@/lib/utils"
-import { isPluginEntryId, type GlanceEntryId } from "@/types/glance/layout"
+import { isPluginEntryId, type GlanceEntryId } from "@cognia/plugin-contract/types/glance/layout"
 
 import { useGlance } from "./glance-context"
 

@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto"
 import { personalEgressOptionsSource } from "@/lib/execution/personal-egress"
 import { hostStateRunId } from "@/lib/work-submission/host-adapter"
-import type { ExternalAgentEvent } from "@/types/agent/external-agent"
+import type { ExternalAgentEvent } from "@cognia/plugin-contract/types/agent/external-agent"
 import type { TranscriptLiveFrame } from "@/lib/chat/transcript/live-frames"
 import { ExecutionBroker } from "@/lib/execution/broker"
 import { createPersonProcessPlane, type PersonPlaneTransport } from "./process-plane"
@@ -1016,10 +1016,11 @@ it("R10 real runner settles clean replay and refuses a marked turn before tool r
   const { ExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
   const { BaseProtocolAdapter, protocolAdapterRegistry } =
     await import("@/lib/ai/agent/external/protocol-adapter")
-  type Config = import("@/types/agent/external-agent").ExternalAgentConfig
-  type Message = import("@/types/agent/external-agent").ExternalAgentMessage
-  type Options = import("@/types/agent/external-agent").ExternalAgentExecutionOptions
-  type Session = import("@/types/agent/external-agent").ExternalAgentSession
+  type Config = import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentConfig
+  type Message = import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentMessage
+  type Options =
+    import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentExecutionOptions
+  type Session = import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentSession
   type CreateOptions = import("@/lib/ai/agent/external/protocol-adapter").SessionCreateOptions
   class RecordingAdapter extends BaseProtocolAdapter {
     readonly protocol = "test"

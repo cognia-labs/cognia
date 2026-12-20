@@ -24,7 +24,7 @@ import { listIssueProjects } from "@/lib/db/issue-projects"
 import { listIssues } from "@/lib/db/issues"
 import { cycleProgress } from "@/lib/issues/project-progress"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { IssueCycle, IssueProject } from "@/types/issues"
+import type { IssueCycle, IssueProject } from "@cognia/plugin-contract/types/issues/index"
 
 export function CycleConsole() {
   const t = useTranslations("issues")

@@ -4,7 +4,7 @@
  * Each (mode × matched × blocked × storeUnmatched) cell is asserted.
  */
 
-import type { ConnectorMode } from "@/types/connectors/policy"
+import type { ConnectorMode } from "@cognia/plugin-contract/types/connectors/policy"
 import type { PolicyEvalResult } from "./policy-eval"
 import { projectStoredMode } from "./composition/mode-projection"
 import { routeInboundFromComposition, toRouteDecision, type RouteDecision } from "./mode-router"

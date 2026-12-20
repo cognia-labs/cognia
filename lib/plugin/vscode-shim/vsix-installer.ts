@@ -27,7 +27,10 @@
 import JSZip from "jszip"
 import { importVscodeThemeJson, type ParsedTheme } from "@/lib/appearance/vscode-theme/parse-json"
 import { normalizeRelPath, uiThemeToVariant } from "@/lib/appearance/vscode-theme/parse-vsix"
-import type { VsCodeLspBinaryCandidate, VsCodeManifest } from "@/types/plugin/plugin-vscode"
+import type {
+  VsCodeLspBinaryCandidate,
+  VsCodeManifest,
+} from "@cognia/plugin-contract/types/plugin/plugin-vscode"
 
 /** Hard cap on the source `.vsix` size: 200 MB. */
 export const MAX_FULL_VSIX_BYTES = 200 * 1024 * 1024

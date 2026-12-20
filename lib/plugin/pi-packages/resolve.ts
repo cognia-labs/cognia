@@ -33,7 +33,7 @@ import {
   PI_PACKAGE_ENV_PREFIX,
   type PluginPiPackageDef,
   type PluginPiPackageRef,
-} from "@/types/plugin/plugin-pi-package"
+} from "@cognia/plugin-contract/types/plugin/plugin-pi-package"
 import { getContributedPiPackage, type ContributedPiPackage } from "./registry"
 
 export type PiPackageResolutionErrorCode =

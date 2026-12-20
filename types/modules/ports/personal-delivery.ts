@@ -13,7 +13,7 @@
 
 import type { HostPersonalSinkDecision } from "@/lib/execution/personal-sink"
 import type { OutboundTarget } from "@/lib/policy/action-review/outbound-targets"
-import type { OutboundRequest } from "@/types/connectors"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/index"
 import type { PrincipalRefV1 } from "@cognia/plugin-contract/types/execution/acting-identity"
 import type {
   PersonalSinkContext,

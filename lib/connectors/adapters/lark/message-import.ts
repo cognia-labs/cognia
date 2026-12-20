@@ -17,7 +17,7 @@
  *      PII gate is unchanged.
  */
 
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { StoredMessage } from "@cognia/agent-config-types"
 import { appendAudit } from "@/lib/connectors/audit"
 import { isLarkFeatureEnabled } from "@/lib/connectors/feature-flags"

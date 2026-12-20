@@ -9,7 +9,11 @@ import { getExecutionRun, listVisibleExecutionRunEvents } from "@/lib/db/executi
 import { resolvePrompt, resolvePromptAsync } from "@/lib/prompts/resolve"
 import { definePrompt } from "@/lib/prompts/types"
 import { sha256Hex } from "@/lib/share/hash"
-import { isTerminalRunStatus, type ExecutionRun, type RunEvent } from "@/types/execution/run"
+import {
+  isTerminalRunStatus,
+  type ExecutionRun,
+  type RunEvent,
+} from "@cognia/plugin-contract/types/execution/run"
 import {
   RUN_RETROSPECTIVE_ANALYSIS_VERSION,
   type RunLearningTargetKind,

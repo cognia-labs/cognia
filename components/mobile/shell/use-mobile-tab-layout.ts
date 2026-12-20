@@ -22,7 +22,7 @@ import {
   type MobileTabId,
   type MobileTabLayout,
   type ResolvedMobileTabs,
-} from "@/types/shell/mobile-tabs"
+} from "@cognia/plugin-contract/types/shell/mobile-tabs"
 
 export interface UseMobileTabLayout {
   layout: MobileTabLayout

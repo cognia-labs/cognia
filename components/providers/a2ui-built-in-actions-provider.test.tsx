@@ -9,7 +9,7 @@ import {
   bindA2UISurfaceToChat,
 } from "@/lib/a2ui/chat-action-routing"
 import { useA2UIStore } from "@/stores/a2ui"
-import type { A2UIUserAction } from "@/types/a2ui/schema"
+import type { A2UIUserAction } from "@cognia/plugin-contract/types/a2ui/schema"
 
 jest.mock("@/hooks/a2ui/use-app-builder", () => ({
   useA2UIAppBuilder: jest.fn(() => ({})),

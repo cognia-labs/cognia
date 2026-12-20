@@ -15,9 +15,9 @@
  * card pushed by the runner, not as a tool response.
  */
 
-import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
-import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
-import type { WorkflowDependencyBinding } from "@/types/workflow/deployment"
+import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
+import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
+import type { WorkflowDependencyBinding } from "@cognia/plugin-contract/types/workflow/deployment"
 import Dexie from "dexie"
 import {
   executeDeployedWorkflow,

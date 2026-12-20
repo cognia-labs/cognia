@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import { applyMemoryFilter, EMPTY_MEMORY_FILTER, type MemoryFilter } from "./memory-filter-toolbar"
-import type { SharedMemoryEntry } from "@/types/agent/agent-team"
+import type { SharedMemoryEntry } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const entry = (over: Partial<SharedMemoryEntry>): SharedMemoryEntry => ({
   key: "k",

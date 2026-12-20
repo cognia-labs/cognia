@@ -1,5 +1,5 @@
 import { describeConnectedAccount } from "./connected-account"
-import type { Account, ProviderCredential } from "@/types/subscription"
+import type { Account, ProviderCredential } from "@cognia/plugin-contract/types/subscription/index"
 
 const account = (credential: ProviderCredential): Account => ({
   id: "acc-1",

@@ -1,5 +1,5 @@
-import type { BotEventEnvelopeV1 } from "@/types/bot/event"
-import type { PluginBotTriggerDef } from "@/types/plugin/plugin-bot"
+import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
+import type { PluginBotTriggerDef } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import { MAX_BOT_EVENT_DEPTH } from "./provenance"
 import { routeBotEvent, triggerMatches, type BotTriggerBinding } from "./router"

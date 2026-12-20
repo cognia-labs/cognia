@@ -4,7 +4,7 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 
 import type { Stack } from "@/lib/stack/model"
 import type { RestackStackResult } from "@/lib/stack/restack"
-import type { GitStackLayerState } from "@/types/git"
+import type { GitStackLayerState } from "@cognia/plugin-contract/types/git/index"
 
 import { useStacks, type UseStacksDeps } from "./use-stacks"
 

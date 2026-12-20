@@ -32,7 +32,7 @@ import type {
   A2UIDataModelChange,
   A2UIComputedFields,
   A2UISurfaceType,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 // Re-export types from sub-modules for backward compatibility
 export type { A2UIAppInstance, A2UIAppAuthor, A2UIAppStats } from "./app-builder/types"

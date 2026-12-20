@@ -12,7 +12,11 @@
  * validation) now throws loudly instead of degrading to a single pass.
  */
 
-import type { VisualWorkflow, WorkflowEdge, WorkflowNode } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowEdge,
+  WorkflowNode,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 export interface WorkflowGraphIndex {
   nodeById: ReadonlyMap<string, WorkflowNode>

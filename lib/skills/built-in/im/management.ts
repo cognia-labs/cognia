@@ -11,7 +11,7 @@ import {
   executeConnectorManagement,
   validateConnectorManagementRequest,
 } from "@/lib/connectors/management"
-import type { ConnectorManagementRequest } from "@/types/connectors/management"
+import type { ConnectorManagementRequest } from "@cognia/plugin-contract/types/connectors/management"
 
 for (const readOnly of [true, false]) {
   const operations = CONNECTOR_MANAGEMENT_OPERATIONS.filter(

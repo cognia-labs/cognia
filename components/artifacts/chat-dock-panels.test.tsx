@@ -17,7 +17,10 @@ import {
   type ArtifactSurfacePanelsInput,
   type SessionSurfacePanelsInput,
 } from "./chat-dock-panels"
-import type { ContextPanelDefinition, ContextResource } from "@/types/context-workbench"
+import type {
+  ContextPanelDefinition,
+  ContextResource,
+} from "@cognia/plugin-contract/types/context-workbench"
 import type {
   ContextPanelUnavailability,
   HostContextPanelDefinition,
@@ -26,8 +29,8 @@ import type { WorkspacePanelAvailability } from "@/hooks/context-workbench/use-w
 import { DOCK_SESSION_PANEL_META } from "./dock-panel-meta"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 import { useDockTabsStore } from "@/stores/artifact/dock-tabs-store"
-import type { Artifact } from "@/types/artifact/artifact"
-import type { Project, Session } from "@/types/plugin/_compat"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
+import type { Project, Session } from "@cognia/plugin-contract/types/plugin/_compat"
 
 jest.mock("./dock-document/document-panel", () => ({
   DockDocumentPanel: ({ sessionId }: { sessionId: string | null }) => (

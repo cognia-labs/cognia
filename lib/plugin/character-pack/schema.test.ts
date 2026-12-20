@@ -8,7 +8,7 @@ import {
   serializeLocalPackFile,
   SUPPORTED_SCHEMA_VERSIONS,
 } from "./schema"
-import type { PluginCharacterPackDef } from "@/types/plugin/plugin-character-pack"
+import type { PluginCharacterPackDef } from "@cognia/plugin-contract/types/plugin/plugin-character-pack"
 
 function makePack(overrides: Partial<PluginCharacterPackDef> = {}): PluginCharacterPackDef {
   return {

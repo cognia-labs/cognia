@@ -38,7 +38,7 @@
  * integer-key bug described above.
  */
 
-import type { PluginCharacterPackDef } from "@/types/plugin/plugin-character-pack"
+import type { PluginCharacterPackDef } from "@cognia/plugin-contract/types/plugin/plugin-character-pack"
 
 export class CanonicalJsonError extends Error {
   /** JSON-pointer-ish location, e.g. `/characters/2/voiceProfile/rate`. */

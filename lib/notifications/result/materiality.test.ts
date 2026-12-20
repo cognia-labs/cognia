@@ -4,8 +4,8 @@
 // nothing and can never make fresh facts immaterial. Pure — no Dexie.
 
 import { stableStringify, stableHash, materialHashOfFacts, judgeMateriality } from "./materiality"
-import type { RunResultFact } from "@/types/notifications/result"
-import type { WholeNotificationDeliveryIntent } from "@/types/notifications/delivery"
+import type { RunResultFact } from "@cognia/plugin-contract/types/notifications/result"
+import type { WholeNotificationDeliveryIntent } from "@cognia/plugin-contract/types/notifications/delivery"
 
 function fact(over: Partial<RunResultFact> = {}): RunResultFact {
   return {

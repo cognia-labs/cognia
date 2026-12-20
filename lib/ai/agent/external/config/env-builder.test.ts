@@ -13,8 +13,8 @@ jest.mock("@/lib/db/settings", () => ({
 
 import { getSettings } from "@/lib/db/settings"
 import * as transportMod from "@/lib/subscription/core/transport"
-import type { Account, ActiveSnapshot } from "@/types/subscription"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { Account, ActiveSnapshot } from "@cognia/plugin-contract/types/subscription/index"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 
 import { buildAgentEnv } from "./env-builder"
 

@@ -23,7 +23,7 @@ import {
   type PluginInstallOrigin,
   type PluginInstallOriginRecord,
   type ReproducibleInstallOrigin,
-} from "@/types/plugin/plugin-cogset"
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 /** Pseudo-path prefix every browser built-in carries. */
 export const BUILTIN_PLUGIN_PATH_PREFIX = "builtin://"

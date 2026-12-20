@@ -13,7 +13,7 @@ import {
 } from "@/cli/src/test-support/matrix-adapter-native"
 import { room, identity } from "@/cli/src/test-support/matrix-native"
 import { deferred, waitFor, type WireResponse } from "@/cli/src/test-support/connector-loopback"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 jest.mock("@/lib/connectors/at-gate", () => ({ gateInboundEvent: jest.fn(async () => true) }))
 const nativeOnly = process.env.COGNIA_IM_NATIVE === "1" ? describe : describe.skip

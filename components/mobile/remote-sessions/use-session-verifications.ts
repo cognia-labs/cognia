@@ -21,7 +21,7 @@ import { useLiveQuery } from "dexie-react-hooks"
 
 import { listExecutionRuns } from "@/lib/db/execution-runs"
 import { projectRunDetail, type VerificationArtifact } from "@/lib/execution/run-detail-model"
-import type { ExecutionRunStatus } from "@/types/execution/run"
+import type { ExecutionRunStatus } from "@cognia/plugin-contract/types/execution/run"
 
 /** How many of the session's runs are inspected for verification artifacts. */
 export const SESSION_VERIFICATION_RUN_LIMIT = 20

@@ -30,7 +30,10 @@
  * launcher instead.
  */
 
-import type { SessionExecutionContext, SessionSshWorkspaceBinding } from "@/types/execution-context"
+import type {
+  SessionExecutionContext,
+  SessionSshWorkspaceBinding,
+} from "@cognia/plugin-contract/types/execution-context"
 
 /** Anything that may carry an execution context: a session row, a frozen snapshot. */
 export type RemoteWorkspaceSubject =

@@ -4,7 +4,7 @@ import { CaptureBubble } from "./capture-bubble"
 import { useCaptureStore } from "@/stores/capture/capture-store"
 import { persistCapture } from "@/lib/capture/capture-manager"
 import { toast } from "sonner"
-import type { CaptureCandidate } from "@/types/capture"
+import type { CaptureCandidate } from "@cognia/plugin-contract/types/capture/index"
 
 jest.mock("@/lib/capture/capture-manager", () => ({ persistCapture: jest.fn() }))
 jest.mock("@/lib/capture/enrich", () => ({ buildEnrichDeps: jest.fn(() => ({})) }))

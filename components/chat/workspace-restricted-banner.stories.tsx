@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { WorkspaceRestrictedBanner } from "./workspace-restricted-banner"
-import type { WorkspaceRoot } from "@/types/workspace"
+import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 
 // Persistent banner shown above the conversation while the active workspace is
 // in Restricted Mode (any root untrusted). Renders nothing when all are trusted.

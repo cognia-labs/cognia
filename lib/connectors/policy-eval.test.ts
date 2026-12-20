@@ -5,8 +5,8 @@
  * easy to pin-point.
  */
 
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { TriggerPolicy } from "@/types/connectors/policy"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { TriggerPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 import {
   evaluatePolicy,
   type PolicyEvalState,

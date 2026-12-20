@@ -16,7 +16,7 @@ import { usePetNow } from "@/hooks/pet/use-pet-now"
 import { activeCarePause, carePauseEdges, carePausesOf } from "@/lib/pet/care/pause"
 import { petConsoleCapability, type PetConsoleMode } from "@/lib/pet/console/action-capabilities"
 import { resumePetCare } from "@/lib/pet/care/set-care-pause"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 
 export function PetCarePauseNotice({
   profile,

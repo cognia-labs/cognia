@@ -31,7 +31,7 @@ import {
   type EnrichableSegment,
   type InboundMediaDeps,
 } from "@/lib/connectors/adapters/_shared/inbound-media"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 /** Discord CDN hosts whose links this pass is willing to download. */
 const CDN_HOSTS = new Set(["cdn.discordapp.com", "media.discordapp.net"])

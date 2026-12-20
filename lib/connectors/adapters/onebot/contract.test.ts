@@ -10,9 +10,12 @@
 
 import { listen } from "@tauri-apps/api/event"
 import { createOneBotAdapter } from "./index"
-import type { AdapterContext, NormalizedInboundEvent } from "@/types/connectors"
+import type {
+  AdapterContext,
+  NormalizedInboundEvent,
+} from "@cognia/plugin-contract/types/connectors/index"
 import { __resetOneBotVariantCacheForTesting } from "./parse"
-import type { OutboundRequest } from "@/types/connectors/outbound"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 import { getAdapterInstance } from "@/lib/db/adapter-instances"
 
 jest.mock("@/lib/connectors/tauri/commands", () => ({

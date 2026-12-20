@@ -11,8 +11,8 @@ import type {
   ExternalServiceSurface,
   OpenApiImportRow,
   ServiceConnection,
-} from "@/types/external-service"
-import type { OpenApiRiskOverride } from "@/types/plugin/plugin-service"
+} from "@cognia/plugin-contract/types/external-service"
+import type { OpenApiRiskOverride } from "@cognia/plugin-contract/types/plugin/plugin-service"
 
 import { putOpenApiImportConnection } from "@/lib/db/external-services"
 import { proxyFetch } from "@/lib/network/proxy-fetch"

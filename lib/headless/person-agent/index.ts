@@ -19,8 +19,8 @@ import { publishHostEvent } from "@/lib/companion/host-event-publisher"
 import { getExecutionBroker } from "@/lib/execution/broker"
 import { TRANSCRIPT_LIVE_TOPIC } from "@/lib/chat/transcript/live-frames"
 import { pickPermissionOptionId } from "@/lib/ai/agent/external/session/chat-decision-bridge"
-import type { AcpPermissionOption } from "@/types/agent/external-agent"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { AcpPermissionOption } from "@cognia/plugin-contract/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 import { createPersonProcessPlane, type PersonPlaneTransport } from "./process-plane"
 import {
   createPersonAgentRunner,

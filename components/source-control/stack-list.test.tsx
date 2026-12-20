@@ -15,7 +15,7 @@ import { render, screen, waitFor } from "@testing-library/react"
 
 import type { Stack } from "@/lib/stack/model"
 import type { RestackStackResult } from "@/lib/stack/restack"
-import type { GitBranch, GitStackLayerState } from "@/types/git"
+import type { GitBranch, GitStackLayerState } from "@cognia/plugin-contract/types/git/index"
 
 import { StackList } from "./stack-list"
 

@@ -51,11 +51,15 @@ import {
 } from "@/types/agent-runs/agent-run"
 import { buildTree, flattenTree } from "./run-tree"
 import type { ExecutionLegSnapshot } from "./types"
-import type { ExecutionRun, ExecutionRunKind, ExecutionRunOrigin } from "@/types/execution/run"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type {
+  ExecutionRun,
+  ExecutionRunKind,
+  ExecutionRunOrigin,
+} from "@cognia/plugin-contract/types/execution/run"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import type { TaskExecution } from "@/types/scheduler"
-import type { Goal } from "@/types/goal"
-import type { AgentPlan } from "@/types/agent/plan"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 
 /**
  * The four buckets the status filter offers.

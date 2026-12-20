@@ -23,7 +23,7 @@ import "fake-indexeddb/auto"
 
 import { invoke } from "@tauri-apps/api/core"
 import { PluginManager } from "./manager"
-import type { Plugin, PluginManifest } from "@/types/plugin"
+import type { Plugin, PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { getPluginSignatureVerifier } from "@/lib/plugin/security/signature"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import { canUseTauriInvoke } from "@/lib/native/utils"

@@ -1,6 +1,6 @@
 import { applyPetEvent } from "./apply-event"
 import { createDefaultProfile } from "@/lib/pet/defaults"
-import type { PetEvent, PetProfile } from "@/types/pet"
+import type { PetEvent, PetProfile } from "@cognia/plugin-contract/types/pet/index"
 
 function profile(overrides: Partial<PetProfile> = {}): PetProfile {
   return {

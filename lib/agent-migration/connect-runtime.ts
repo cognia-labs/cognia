@@ -16,7 +16,7 @@
 
 import { primaryPresetIdForMigrationVendor } from "@/lib/agent-ecosystem/runtime-link"
 import { externalAgentPresetIdOf } from "@/lib/ai/agent/external/config/preset-identity"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 
 export interface RuntimeConnectionPlan {
   presetId: string

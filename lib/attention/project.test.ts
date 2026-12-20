@@ -1,7 +1,7 @@
 import { projectAttention, sortAttention, liveAttentionCount } from "./project"
 import { actionReviewInterruptId } from "@/lib/policy/action-review/projection"
 import type { AttentionItem } from "./types"
-import type { ExecutionRunInterrupt } from "@/types/execution/run"
+import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 import type { PendingApproval } from "@cognia/agent-config-types"
 import type { PendingGate } from "@/stores/agent/pending-gates-store"
 import type { FleetSession, FleetSnapshot } from "@/lib/fleet/types"

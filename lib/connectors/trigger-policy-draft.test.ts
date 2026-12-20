@@ -1,12 +1,12 @@
 import { readFileSync } from "node:fs"
 
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import {
   addressedOnlyChatPolicy,
   defaultGroupChatPolicy,
   defaultPrivateChatPolicy,
   type TriggerPolicy,
-} from "@/types/connectors/policy"
+} from "@cognia/plugin-contract/types/connectors/policy"
 
 import { evaluatePolicy, type PolicyEvalState } from "./policy-eval"
 import {

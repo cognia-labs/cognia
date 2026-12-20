@@ -1,7 +1,7 @@
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { serializeIlinkSegments } from "./serialize"
-import type { A2UIMessageSegment } from "@/types/connectors/segment"
+import type { A2UIMessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import {
   __peekNumericActionForTesting,
   __resetNumericActionRegistryForTesting,

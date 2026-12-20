@@ -3,8 +3,12 @@
  */
 
 import { useSubagentRuntimeStore } from "./index"
-import { BUILT_IN_SUBAGENT_TEMPLATES } from "@/types/agent/sub-agent"
-import type { SubAgent, SubAgentLog, SubAgentTemplate } from "@/types/agent/sub-agent"
+import { BUILT_IN_SUBAGENT_TEMPLATES } from "@cognia/plugin-contract/types/agent/sub-agent"
+import type {
+  SubAgent,
+  SubAgentLog,
+  SubAgentTemplate,
+} from "@cognia/plugin-contract/types/agent/sub-agent"
 
 function snapshot() {
   return useSubagentRuntimeStore.getState()

@@ -16,7 +16,7 @@ import { DraftEditor } from "./draft-editor"
 import inboxMessages from "@/i18n/messages/en/inbox.json"
 import { approveInboxDraft, rejectInboxDraft } from "@/lib/connectors/inbox-writes"
 import type { ConnectorDraftRow } from "@/lib/db/connector-types"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 const mockApprove = approveInboxDraft as jest.Mock
 const mockReject = rejectInboxDraft as jest.Mock

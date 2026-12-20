@@ -5,7 +5,7 @@
 
 import type { McpCapabilityCacheRow, McpServer } from "@cognia/agent-config-types"
 
-import type { ExternalCapability } from "@/types/external-service"
+import type { ExternalCapability } from "@cognia/plugin-contract/types/external-service"
 
 import { matchesToolPattern } from "@/lib/mcp/tool-rules"
 import { getExternalService, registerExternalCapabilities } from "../catalog"

@@ -16,7 +16,7 @@
  * platform-specific state shape (`<platform>:<adapterId>:<nonce>`).
  */
 
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import { connectorVendors } from "./vendor-contribution"
 
 /** sessionStorage/localStorage key shared by the OAuth `state` producer (connector config forms) and the deep-link validator (ConnectorDeepLinkRouter) — the two must never drift. */

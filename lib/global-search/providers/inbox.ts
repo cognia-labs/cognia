@@ -20,7 +20,7 @@ import { InboxIcon } from "lucide-react"
 
 import type { PlatformIdentityRow } from "@/lib/db/connector-types"
 import { listMergedGroups, type ContactGroup } from "@/lib/db/platform-identities"
-import { parseConversationKey } from "@/types/connectors/event"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import { matchTitles } from "./helpers"
 import { createListProvider } from "./list-provider"
 import type { GlobalSearchAction, GlobalSearchProvider } from "../types"

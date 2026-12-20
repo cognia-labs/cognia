@@ -19,7 +19,7 @@ import type {
   WallpaperAssetBackupRow,
   WallpaperAssetsBackupPort,
 } from "@/types/modules/ports/wallpaper-assets-backup"
-import type { Wallpaper, WallpaperSource } from "@/types/appearance"
+import type { Wallpaper, WallpaperSource } from "@cognia/plugin-contract/types/appearance/index"
 import {
   arrayBufferToBase64,
   base64ToArrayBuffer,

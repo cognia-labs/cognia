@@ -10,7 +10,10 @@ import {
   setActiveAccount,
   type DiscoveredAnthropicAuth,
 } from "../core/transport"
-import type { Account, AnthropicCredentialData } from "@/types/subscription"
+import type {
+  Account,
+  AnthropicCredentialData,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export type { DiscoveredAnthropicAuth }
 

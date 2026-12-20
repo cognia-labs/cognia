@@ -15,7 +15,7 @@ import {
   utf8ByteLength,
 } from "./otlp-export-core"
 import type { StructuredLogEntry, Transport, TransportHealthSnapshot } from "@/types/logging"
-import { AGENT_TRACE_SPAN_KIND } from "@/types/agent-trace/span"
+import { AGENT_TRACE_SPAN_KIND } from "@cognia/plugin-contract/types/agent-trace/span"
 
 /**
  * OTLP Logs exporter. Shares its receiver contract with the trace exporter

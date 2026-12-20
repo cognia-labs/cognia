@@ -26,7 +26,7 @@ import type {
   ResolvedCapabilities,
   TeamCapabilityBundle,
   TeammateCapabilityOverlay,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 /**
  * The 7 capability keys this resolver merges. Keeping them as a module-level
@@ -160,7 +160,7 @@ export type {
   ResolvedCapabilities,
   TeamCapabilityBundle,
   TeammateCapabilityOverlay,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 /** Re-export the key tuple in case tests want to enumerate. */
 export const RESOLVED_CAPABILITY_KEYS: ReadonlyArray<CapabilityKey> = CAPABILITY_KEYS

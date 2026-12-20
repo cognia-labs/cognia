@@ -7,7 +7,7 @@ import { useCallback, useMemo } from "react"
 import type { Locale } from "@/i18n/config"
 import { formatBuiltInRuntimeMessage } from "@/lib/a2ui/templates"
 import { formatTimerDisplay, surfaceTimers, type SurfaceTimerHost } from "@/lib/a2ui/surface-timer"
-import type { A2UIUserAction } from "@/types/a2ui/schema"
+import type { A2UIUserAction } from "@cognia/plugin-contract/types/a2ui/schema"
 import { loggers } from "@cognia/logging"
 
 const log = loggers.app

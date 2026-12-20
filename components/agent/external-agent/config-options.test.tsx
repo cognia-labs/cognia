@@ -7,7 +7,7 @@ import { NextIntlClientProvider } from "next-intl"
 import en from "@/i18n/messages/en.json"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { ExternalAgentConfigOptions } from "./config-options"
-import type { AcpConfigOption } from "@/types/agent/external-agent"
+import type { AcpConfigOption } from "@cognia/plugin-contract/types/agent/external-agent"
 
 // sonner is not needed but its toast may get triggered on error path
 jest.mock("sonner", () => ({

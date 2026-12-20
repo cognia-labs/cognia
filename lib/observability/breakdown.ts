@@ -3,7 +3,7 @@
  * filter-bar option lists.
  */
 
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 import { accountingSpans } from "@cognia/agent-trace/accounting"
 import { modelKeyOf } from "./model-key"
 import { isErrorSpan } from "./span-semantics"

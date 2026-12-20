@@ -4,7 +4,7 @@ import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
 import { collectRadarItems } from "./collect"
 import { generateRadarReport } from "./generate"
 import { getLatestRadarReport, saveRadarReport, pruneRadarReports } from "@/lib/db/radar-reports"
-import type { RadarDataItem } from "@/types/radar"
+import type { RadarDataItem } from "@cognia/plugin-contract/types/radar/index"
 
 jest.mock("@/lib/db/settings", () => ({ getSettings: jest.fn() }))
 jest.mock("@/lib/ai/generation/utility-client", () => ({ buildUtilityLlmClient: jest.fn() }))

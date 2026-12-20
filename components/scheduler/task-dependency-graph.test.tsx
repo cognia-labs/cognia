@@ -9,7 +9,7 @@ jest.mock("next-intl", () => ({
 }))
 
 import { TaskDependencyGraph } from "./task-dependency-graph"
-import type { DependencyGraph } from "@/types/scheduler/dependency"
+import type { DependencyGraph } from "@cognia/plugin-contract/types/scheduler/dependency"
 
 const chain: DependencyGraph = {
   nodes: [

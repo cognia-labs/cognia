@@ -9,7 +9,7 @@ import {
   type RecordCoalescedOptions,
 } from "./coalesce-record"
 
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 const NOW = 1_000_000
 const meter = { id: "session", kind: "window" as const, usedPct: 12, status: "ok" as const }

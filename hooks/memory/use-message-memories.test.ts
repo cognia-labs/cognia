@@ -3,7 +3,7 @@ import { renderHook } from "@testing-library/react"
 
 import { useLearnedMemories, useRecalledMemories } from "./use-message-memories"
 import { getMemory, listMemoriesBySourceMessageId } from "@/lib/db/memories"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 
 // Capture the querier so each test can drive it directly; `liveResult` stands
 // in for whatever Dexie would have resolved (undefined = still loading).

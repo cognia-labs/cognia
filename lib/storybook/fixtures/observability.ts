@@ -25,7 +25,7 @@ import {
 } from "@/lib/observability/trace-rollup"
 import { pickBucketMs, resolveRange, type TimeRange } from "@/lib/observability/time-range"
 import type { ObservabilitySeries } from "@/hooks/observability/use-observability-series"
-import type { AgentTraceSpan, SpanSurface } from "@/types/agent-trace/span"
+import type { AgentTraceSpan, SpanSurface } from "@cognia/plugin-contract/types/agent-trace/span"
 
 const MIN = 60_000
 

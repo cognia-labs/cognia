@@ -1,5 +1,9 @@
 import { defaultTypeVersionFor } from "@/lib/workflow/editor/node-handles"
-import type { VisualWorkflow, WorkflowEdge, WorkflowNode } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowEdge,
+  WorkflowNode,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { runDiagnostics } from "./engine"
 import { EMPTY_DIAGNOSTICS } from "./types"
 

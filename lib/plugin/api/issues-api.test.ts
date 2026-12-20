@@ -138,7 +138,7 @@ jest.mock("@/lib/plugin/security/permission-guard", () => ({
 }))
 
 import { emitIssueEvent } from "@/lib/issues/event-bus"
-import type { IssueEvent } from "@/types/issues"
+import type { IssueEvent } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueRunRefusalReason } from "@/lib/issues/run/types"
 import { createIssuesAPI, pluginIssueActor, type PluginIssueRunRefusalReason } from "./issues-api"
 import { assertSyncConnection } from "./sync-api"

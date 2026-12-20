@@ -12,8 +12,11 @@ import {
   listPluginWallpapers,
   subscribePluginWallpapers,
 } from "@cognia/plugin-contract/lib/plugin/bridge/wallpaper-bridge"
-import type { Wallpaper } from "@/types/appearance"
-import { DEFAULT_LOCK_SCREEN, type LockScreenSettings } from "@/types/appearance/lock-screen"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
+import {
+  DEFAULT_LOCK_SCREEN,
+  type LockScreenSettings,
+} from "@cognia/plugin-contract/types/appearance/lock-screen"
 import { PersonalizationCard } from "../../personalization-card"
 import { LockScreenCard } from "../components/lock-screen-card"
 

@@ -12,7 +12,7 @@ import { DEFAULT_BUILTIN_TOOLS } from "@cognia/agent-config-types"
 import type {
   ExternalAgentExecutionOptions,
   ExternalAgentResult,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import { namespaced } from "@/lib/settings/builtin-tools"
 
 import { DEFAULT_RESOLVED_CONFIG, type ResolvedConfig } from "../config/schema"

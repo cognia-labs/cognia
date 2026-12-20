@@ -26,7 +26,7 @@ export interface ChildRunWaitingState {
  * external pause metadata without modifying the frozen plugin contract (ADV05).
  */
 export type SubagentDispatchResultWithPause =
-  import("@/types/plugin/plugin-agent-sdk").PluginSubagentDispatchResult & {
+  import("@cognia/plugin-contract/types/plugin/plugin-agent-sdk").PluginSubagentDispatchResult & {
     taskPause?: ChildRunWaitingState
     /** Immutable files produced and registered by the child via `deliver_file`. */
     deliverables?: import("@/types/execution/file-handoff").FileHandoffItem[]

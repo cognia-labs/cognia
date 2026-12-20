@@ -1,5 +1,5 @@
 import { getSubscriptionProvider, listSubscriptionProviders } from "./provider-registry"
-import type { AccountSummary, ProviderId } from "@/types/subscription"
+import type { AccountSummary, ProviderId } from "@cognia/plugin-contract/types/subscription/index"
 
 export interface AccountCapabilities {
   activate: boolean

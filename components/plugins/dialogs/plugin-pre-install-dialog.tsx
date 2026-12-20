@@ -41,7 +41,7 @@ import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
 import { usePermissionDescription } from "@/hooks/plugins/use-permission-description"
 import { DANGEROUS_PERMISSIONS } from "@/lib/plugin/security/permission-guard"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import { openUrl } from "@/lib/native/opener"
 import type {
   PreInstallConflict,

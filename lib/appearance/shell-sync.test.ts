@@ -1,8 +1,8 @@
 /**
  * @jest-environment node
  */
-import { DEFAULT_A11Y } from "@/types/appearance"
-import type { CustomTheme, ThemeColors } from "@/types/plugin/plugin"
+import { DEFAULT_A11Y } from "@cognia/plugin-contract/types/appearance/index"
+import type { CustomTheme, ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 import { HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT } from "./high-contrast-presets"
 import { getShellColors, readPaintedShellColors } from "./shell-sync"
 

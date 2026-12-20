@@ -19,7 +19,7 @@ import {
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { listNotificationDeliveries } from "@/lib/notifications/api"
-import type { NotificationIntentStatus } from "@/types/notifications/delivery"
+import type { NotificationIntentStatus } from "@cognia/plugin-contract/types/notifications/delivery"
 
 type Aggregate = "pending" | "accepted" | "failed" | "unknown" | "mixed"
 

@@ -1,5 +1,5 @@
 import type { MicrovmRequest } from "@cognia/plugin-sdk/api/sandbox"
-import type { DockerSandboxConfig } from "@/types/sandbox"
+import type { DockerSandboxConfig } from "@cognia/plugin-contract/types/sandbox/index"
 import {
   attestDockerPolicy,
   attestManagedPolicy,

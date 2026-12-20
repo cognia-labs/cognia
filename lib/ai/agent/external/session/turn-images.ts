@@ -23,7 +23,7 @@ import type {
   ExternalAgentImageContent,
   ExternalAgentImageWithheldReason,
   ExternalAgentPromptAttachmentResolution,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 /** One image block of a turn, with the attachment it came from. */
 export interface ExternalTurnImage {

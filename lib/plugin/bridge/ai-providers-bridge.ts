@@ -19,21 +19,21 @@
  * See ADR-0026 §2 §F.
  */
 
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import type {
   PluginAiProviderDef,
   PluginAiProviderFactory,
   PluginLlmProvider,
   PluginEmbeddingProvider,
   AiMessage,
-} from "@/types/plugin/plugin-ai-provider"
+} from "@cognia/plugin-contract/types/plugin/plugin-ai-provider"
 import type { CatalogContribution } from "@cognia/provider-types/model-catalog"
 import type {
   AIProviderDefinition,
   AIChatMessage,
   AIChatChunk,
   AIChatOptions,
-} from "@/types/plugin/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
 import {

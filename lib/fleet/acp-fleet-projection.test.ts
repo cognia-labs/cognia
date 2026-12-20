@@ -2,7 +2,10 @@
 
 import type { PendingApproval } from "@cognia/agent-config-types"
 
-import type { ExternalAgentEvent, ExternalAgentSession } from "@/types/agent/external-agent"
+import type {
+  ExternalAgentEvent,
+  ExternalAgentSession,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { ExternalAgentLifecycleEvent } from "@/lib/ai/agent/external/manager"
 import type { PendingExternalElicitation } from "@/stores/agent/external-elicitation-store"
 

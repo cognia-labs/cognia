@@ -1,5 +1,5 @@
 import { serverForLanguage } from "./use-lsp-status-for-language"
-import type { LspServerConfig } from "@/types/lsp/config"
+import type { LspServerConfig } from "@cognia/plugin-contract/types/lsp/config"
 
 describe("serverForLanguage", () => {
   it("matches a builtin by Monaco language id", () => {

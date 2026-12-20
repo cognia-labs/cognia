@@ -11,7 +11,7 @@
  * Phase 6 adds the rest of the catalog. Until then, unregistered kinds
  * surface as "no executor registered" run failures.
  */
-import type { Goal, GoalConfig, GoalTemplate } from "@/types/goal"
+import type { Goal, GoalConfig, GoalTemplate } from "@cognia/plugin-contract/types/goal"
 import type {
   CreateScheduledTaskInput,
   ScheduledTask,
@@ -36,8 +36,11 @@ import type {
   PlanStepKind,
   PlanStepStatus,
   UpdatePlanInput,
-} from "@/types/agent/plan"
-import type { StepExecutionContext, WorkflowNodeKind } from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/agent/plan"
+import type {
+  StepExecutionContext,
+  WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { evaluateWorkflowScript } from "./script-runtime"
 import { resolveExpression } from "@/lib/workflow/runtime/expression"
 import { deleteSkill } from "@/lib/db/skills"

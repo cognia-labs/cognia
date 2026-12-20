@@ -6,11 +6,11 @@
 
 export * from "./agent"
 export * from "./mcp"
-export * from "./artifact"
-export * from "./workspace"
+export * from "@cognia/plugin-contract/types/artifact/index"
+export * from "@cognia/plugin-contract/types/workspace/index"
 export * from "./browser-developer"
-export * from "./execution-context"
-export * from "./project-environment"
+export * from "@cognia/plugin-contract/types/execution-context"
+export * from "@cognia/plugin-contract/types/project-environment"
 export * from "./review"
 
 // Plugin-facing chat session/message aliases. Plugin code imports these
@@ -28,7 +28,7 @@ export type {
   ProjectCoordinatorModelChoice,
   ProjectCoordinatorPreferences,
   ProjectThreadExecution,
-} from "./plugin/_compat"
+} from "@cognia/plugin-contract/types/plugin/_compat"
 
 // `Skill` is intentionally NOT re-exported here. Always import it from
 // `@cognia/agent-config-types` (cognia-next's authoritative shape) so we don't

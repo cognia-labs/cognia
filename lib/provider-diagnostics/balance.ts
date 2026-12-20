@@ -14,8 +14,11 @@ import type {
 
 import { findBalanceAdapter, BALANCE_ADAPTERS } from "@/lib/subscription/balance/registry"
 import { authedRequest as defaultAuthedRequest } from "@/lib/subscription/core/transport"
-import type { BalanceAdapter, BalanceQuery } from "@/types/subscription"
-import type { ProviderLimitsRow, SubscriptionBalanceRow } from "@/types/subscription"
+import type { BalanceAdapter, BalanceQuery } from "@cognia/plugin-contract/types/subscription/index"
+import type {
+  ProviderLimitsRow,
+  SubscriptionBalanceRow,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 import { listProviderBalanceSnapshots, recordProviderBalanceSnapshot } from "./store"
 import { runProviderBalanceScript as defaultRunProviderBalanceScript } from "./sandbox"

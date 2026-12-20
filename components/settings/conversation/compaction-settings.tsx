@@ -7,8 +7,8 @@ import type {
   CompressionSettings,
   CompressionStrategy,
   CompressionTrigger,
-} from "@/types/system/compression"
-import { DEFAULT_COMPRESSION_SETTINGS } from "@/types/system/compression"
+} from "@cognia/agent-config-types/compression"
+import { DEFAULT_COMPRESSION_SETTINGS } from "@cognia/agent-config-types/compression"
 import { SettingsCard } from "../common/settings-section"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"

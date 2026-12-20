@@ -7,7 +7,7 @@ import {
   getIntegrationAccount,
   listIntegrationSubscriptions,
 } from "@/lib/db/integrations"
-import type { IntegrationEventEnvelope } from "@/types/plugin/plugin-integration"
+import type { IntegrationEventEnvelope } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import { reconcileGithubLifecycle } from "./github-lifecycle"
 
 describe("reconcileGithubLifecycle", () => {

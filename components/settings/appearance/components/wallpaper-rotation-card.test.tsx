@@ -3,8 +3,8 @@
 import { fireEvent, render, screen, within } from "@testing-library/react"
 
 import { WallpaperRotationCard } from "./wallpaper-rotation-card"
-import { DEFAULT_WALLPAPER_ROTATION } from "@/types/appearance/wallpaper-rotation"
-import type { Wallpaper } from "@/types/appearance"
+import { DEFAULT_WALLPAPER_ROTATION } from "@cognia/plugin-contract/types/appearance/wallpaper-rotation"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 
 jest.mock("next-intl", () => ({
   // Echo the key so assertions read as the contract rather than as copy, and

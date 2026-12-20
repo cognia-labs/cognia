@@ -20,7 +20,11 @@ import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
 import { loggers } from "@cognia/logging"
-import type { AgentTeam, AgentTeammate, AgentTeamTask } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  AgentTeamTask,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import {
   boardRowFromTask,
   boardRowFromTeam,

@@ -3,7 +3,7 @@ import {
   deriveExpressionScopeHints,
   probeOutputFields,
 } from "./expression-suggestions"
-import type { WorkflowNode } from "@/types/workflow/visual"
+import type { WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 
 function n(id: string, type: WorkflowNode["type"], label?: string): WorkflowNode {
   return {

@@ -14,7 +14,7 @@
  * Any two of the three is a latent bug.
  */
 
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 
 /**
  * Why there is only one.

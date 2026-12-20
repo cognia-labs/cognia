@@ -52,7 +52,7 @@
 
 import { personChatCapability } from "@/lib/headless/person-chat"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-import type { PluginInstallOriginRecord } from "@/types/plugin/plugin-cogset"
+import type { PluginInstallOriginRecord } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import {
   dispatchRouterFusionBridgeCommand,
   isRouterFusionBridgeCommand,
@@ -154,9 +154,14 @@ import {
   updateStyleSample,
 } from "@/lib/db/twin-profile"
 import { getActiveGoalForSession, getGoal, listGoalsBySession } from "@/lib/db/goals"
-import { isTerminalGoalStatus, type GoalConfig } from "@/types/goal"
+import { isTerminalGoalStatus, type GoalConfig } from "@cognia/plugin-contract/types/goal"
 import type { GoalSubgoalsGenerateWireResult } from "@/lib/goal/subgoal-generation"
-import type { Playbook, ProfileEntity, StyleSample, TwinSource } from "@/types/twin"
+import type {
+  Playbook,
+  ProfileEntity,
+  StyleSample,
+  TwinSource,
+} from "@cognia/plugin-contract/types/twin/index"
 import {
   cancelJob,
   getTwinJob,
@@ -181,7 +186,7 @@ import {
   type ExternalAgentCogniaModelBinding,
   type ExternalAgentProtocol,
   type UpdateExternalAgentInput,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import { listen } from "@tauri-apps/api/event"
 import { createSharedInstall, type SharedInstallOptions } from "@/lib/tauri/shared-install"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"

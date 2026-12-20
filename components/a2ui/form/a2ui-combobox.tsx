@@ -20,7 +20,7 @@ import type {
   A2UIBaseComponent,
   A2UIPathValue,
   A2UIStringOrPath,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 export interface A2UIComboboxOption {
   value: string

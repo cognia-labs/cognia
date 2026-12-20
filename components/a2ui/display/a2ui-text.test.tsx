@@ -5,7 +5,10 @@
 import React from "react"
 import { render, screen } from "@testing-library/react"
 import { A2UIText } from "./a2ui-text"
-import type { A2UITextComponent, A2UIComponentProps } from "@/types/a2ui/schema"
+import type {
+  A2UITextComponent,
+  A2UIComponentProps,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 // Mock the A2UI context
 const mockDataContext = {

@@ -17,7 +17,7 @@ import { getDb } from "./schema"
 import { commitUsageRow } from "@/lib/usage/usage-ledger"
 import { isUnpricedUsageRow } from "@/lib/usage/session-analytics"
 import { externalTokenUsageToUsageInfo } from "@/lib/usage/usage-info"
-import type { ExternalAgentTokenUsage } from "@/types/agent/external-agent"
+import type { ExternalAgentTokenUsage } from "@cognia/plugin-contract/types/agent/external-agent"
 import type {
   SessionUsageRow,
   UsageBasis,

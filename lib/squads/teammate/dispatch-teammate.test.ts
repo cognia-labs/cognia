@@ -30,7 +30,7 @@ import type { TeamRunContext } from "../team-run-context"
 jest.mock("@/lib/i18n/runtime-translator", () => ({
   getRuntimeTranslator: jest.fn(async () => (key: string) => `translated:${key}`),
 }))
-import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import { emitSystemBusEvent, SystemEvents } from "@/lib/plugin/messaging/message-bus"
 import type { RoutingPlan } from "@cognia/provider-types/auto-router"
 import { RUNTIME_CAPABILITIES } from "@/lib/ai/agent/execution/resolve-agent-execution-spec"
@@ -43,7 +43,7 @@ import {
 } from "./member-execution-target"
 import { __resetFusionScopesForTesting } from "@/lib/router-fusion/gate/explicit-run"
 import { setAgentTraceWriter } from "@cognia/agent-trace/emitter"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 
 const mockedBusEmit = emitSystemBusEvent as jest.Mock
 const mockTrackEvent = jest.fn().mockResolvedValue(true)

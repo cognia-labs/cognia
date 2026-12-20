@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import { act, renderHook } from "@testing-library/react"
 import { createDecisionRegistry } from "@/lib/decisions/registry"
-import type { DecisionProvider } from "@/types/decisions"
+import type { DecisionProvider } from "@cognia/plugin-contract/types/decisions/index"
 
 jest.mock("@/lib/decisions/host-registry", () => ({ getDecisionRegistry: jest.fn() }))
 

@@ -24,16 +24,16 @@ import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
 import { observeActingAuthority, snapshotActingAuthority } from "@/lib/execution/acting-authority"
 import { normalizeAgentModelRoleOverrides } from "@cognia/agent-contracts/external-agent"
 import { mergeModelRoleLayers } from "@/lib/ai/agent/external/config/model-plan"
-import type { AgentTeam } from "@/types/agent/agent-team"
-import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
-import { normalizeCogniaModelBinding } from "@/types/agent/external-agent"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { PluginSubagentDef } from "@cognia/plugin-contract/types/plugin/plugin-subagent"
+import { normalizeCogniaModelBinding } from "@cognia/plugin-contract/types/agent/external-agent"
 import type {
   PluginDispatchSubagentOptions,
   PluginRunTeamOptions,
   PluginRunTeamResult,
   PluginSubagentDispatchResult,
   PluginSubagentDispatchRejection,
-} from "@/types/plugin/plugin-agent-sdk"
+} from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 import { assertNoLeakingPiiDeep } from "@/lib/plugin/api/plugin-pii-gate"
 import { fireAgentHook, type AgentHookContext } from "@/lib/ai/agent/external/agent-hooks"
 import { composeSubagentSystemPrompt } from "@/lib/agent/prompts/subagent-frame"
@@ -43,8 +43,8 @@ import {
   envelopeForRejection,
   normalizeDispatchBudgetResult,
 } from "@/lib/ai/agent/execution/delegation/dispatch-error"
-import type { SpanSurface } from "@/types/agent-trace/span"
-import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
+import type { SpanSurface } from "@cognia/plugin-contract/types/agent-trace/span"
+import type { SessionSshWorkspaceBinding } from "@cognia/plugin-contract/types/execution-context"
 
 /** Generate a run id (app code — Date.now/randomUUID are allowed here). */
 function newRunId(): string {
@@ -581,7 +581,8 @@ async function runExternalSubagent(
   // deny-all ceiling (`allowedTools: []`, `mcpServers: []`) enforced at the
   // engine edge via `enforceExternalPermissionCeiling`.
   const toolsDisabled = options.toolsEnabled === false || def.tools?.length === 0
-  let mcpServers: import("@/types/agent/external-agent").AcpMcpServerConfig[] = []
+  let mcpServers: import("@cognia/plugin-contract/types/agent/external-agent").AcpMcpServerConfig[] =
+    []
   if (!toolsDisabled && def.mcpServerIds && def.mcpServerIds.length > 0) {
     const { resolveAcpMcpServers } =
       await import("@/lib/ai/agent/external/runtimes/acp/resolve-acp-mcp-servers")
@@ -592,17 +593,18 @@ async function runExternalSubagent(
     await import("@/lib/ai/agent/external/policy/permission-cascade")
   const childAllowedTools = options.toolsEnabled === false ? [] : def.tools
   const ceilingMcpServers: NonNullable<
-    import("@/types/agent/permission-ceiling").AgentPermissionCeiling["mcpServers"]
+    import("@cognia/plugin-contract/types/agent/permission-ceiling").AgentPermissionCeiling["mcpServers"]
   > = mcpServers.map((server) => ({ ...server }))
-  const childCeiling: import("@/types/agent/permission-ceiling").AgentPermissionCeiling = {
-    ...(childAllowedTools !== undefined ? { allowedTools: childAllowedTools } : {}),
-    ...(def.disallowedTools?.length ? { disallowedTools: def.disallowedTools } : {}),
-    ...(toolsDisabled
-      ? { mcpServers: [] }
-      : def.mcpServerIds !== undefined
-        ? { mcpServers: ceilingMcpServers }
-        : {}),
-  }
+  const childCeiling: import("@cognia/plugin-contract/types/agent/permission-ceiling").AgentPermissionCeiling =
+    {
+      ...(childAllowedTools !== undefined ? { allowedTools: childAllowedTools } : {}),
+      ...(def.disallowedTools?.length ? { disallowedTools: def.disallowedTools } : {}),
+      ...(toolsDisabled
+        ? { mcpServers: [] }
+        : def.mcpServerIds !== undefined
+          ? { mcpServers: ceilingMcpServers }
+          : {}),
+    }
   const merged = deriveExternalSessionPermission(options._permissionCeiling ?? {}, childCeiling)
   if (merged.mcpServers !== undefined) {
     const allowedMcpNames = new Set(merged.mcpServers.map((server) => server.name))
@@ -665,7 +667,7 @@ async function runExternalSubagent(
         ...(options._canUseTool
           ? {
               onPermissionRequest: async (
-                request: import("@/types/agent/external-agent").AcpPermissionRequest
+                request: import("@cognia/plugin-contract/types/agent/external-agent").AcpPermissionRequest
               ) => {
                 const decision = await options._canUseTool!(
                   request.toolInfo.name,

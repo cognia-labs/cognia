@@ -32,7 +32,7 @@ import {
   DEFAULT_CODEX_SUBSCRIPTION_SETTINGS,
   type AccountSummary,
   type CodexSubscriptionSettings,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 
 function getCodexSettings(
   appSettings: { codexSubscriptionSettings?: CodexSubscriptionSettings } | null | undefined

@@ -20,7 +20,7 @@ import {
   type CogsetRow,
   type CogsetStateRow,
   type PluginInstallOriginRecord,
-} from "@/types/plugin/plugin-cogset"
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import { portableCogset, portableCogsetState } from "@/lib/data/apply-cogsets"
 import { DEFAULT_BUILTIN_TOOLS } from "@cognia/agent-config-types"
 import { getDb } from "@/lib/db/schema"

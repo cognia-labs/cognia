@@ -81,7 +81,7 @@ jest.mock("@/lib/ai/headless-turn-llm-client", () => ({
 import userEvent from "@testing-library/user-event"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { LabelRow } from "@/types/labels"
-import type { IssueCycle } from "@/types/issues"
+import type { IssueCycle } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import {
   applyMarkdownFormat,

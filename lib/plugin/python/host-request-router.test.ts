@@ -1,4 +1,4 @@
-import type { PluginContext } from "@/types/plugin/plugin"
+import type { PluginContext } from "@cognia/plugin-contract/types/plugin/plugin"
 import { pluginHasApiPermission } from "@/lib/plugin/api/permission-api"
 import { createIPCAPI, getPluginIPC, resetPluginIPC } from "../messaging/ipc"
 

@@ -5,7 +5,7 @@ import { join } from "node:path"
 import type {
   ProjectEnvironment,
   ProjectEnvironmentBootstrapAgent,
-} from "@/types/project-environment"
+} from "@cognia/plugin-contract/types/project-environment"
 import {
   assertBootstrapAgent,
   assertBootstrapEnvironment,

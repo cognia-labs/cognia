@@ -37,7 +37,7 @@ async function resolveChatId(
 ): Promise<string> {
   if (explicit?.trim()) return explicit.trim()
   if (ctxConversationKey) {
-    const { parseConversationKey } = await import("@/types/connectors/event")
+    const { parseConversationKey } = await import("@cognia/plugin-contract/types/connectors/event")
     return parseConversationKey(ctxConversationKey).remoteChatId
   }
   throw new Error(

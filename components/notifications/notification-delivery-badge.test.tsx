@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
 import { render, screen, waitFor } from "@testing-library/react"
-import type { NotificationDeliveryIntent } from "@/types/notifications/delivery"
+import type { NotificationDeliveryIntent } from "@cognia/plugin-contract/types/notifications/delivery"
 
 jest.mock("next-intl", () => ({
   useTranslations: (ns: string) => (key: string, vars?: Record<string, unknown>) =>

@@ -1,5 +1,5 @@
 import type { Project } from "@/types"
-import type { SessionExecutionContext } from "@/types/execution-context"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import type { WorkspaceProvisioning } from "./types"
 import { acquireWorkspaceBundle, getWorkspaceBundle } from "./client"

@@ -68,7 +68,7 @@ import {
   selectStreamdownPlugins,
   streamdownPlugins,
 } from "@/components/chat/markdown/streamdown-plugins"
-import type { MessageMarkdownOptions } from "@/types/appearance"
+import type { MessageMarkdownOptions } from "@cognia/plugin-contract/types/appearance/index"
 import { chatCodeThemeInputs } from "@/lib/shiki/chat-code-themes"
 import { clearAllLinkMatchers, registerLinkMatcher } from "@/lib/plugin/api/link-matchers"
 

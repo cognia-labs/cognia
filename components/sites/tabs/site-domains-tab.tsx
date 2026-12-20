@@ -52,7 +52,7 @@ import type {
   SiteProjectRow,
   SiteResourceRow,
   SiteVisitorPolicy,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 import { splitValues } from "../split-values"
 import { SITE_ENTRY_FACE, SITE_RESOURCE_FACE, SiteStatusPill } from "../site-status"
 

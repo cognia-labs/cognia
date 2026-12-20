@@ -55,7 +55,7 @@ import { isTauri } from "@/lib/tauri"
 import { writeClipboardText } from "@/lib/tauri/clipboard"
 import { cn } from "@/lib/utils"
 import type { LifecycleExternalAgentConfig } from "@/stores/agent/external-agent-store"
-import type { ExternalAgentStateIsolation } from "@/types/agent/external-agent"
+import type { ExternalAgentStateIsolation } from "@cognia/plugin-contract/types/agent/external-agent"
 
 type StateFolder =
   | { status: "loading" }

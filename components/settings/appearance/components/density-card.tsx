@@ -14,7 +14,11 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { useSettingsStore } from "@/stores/settings"
-import { DEFAULT_DENSITY, type DensityLevel, type DensitySettings } from "@/types/appearance"
+import {
+  DEFAULT_DENSITY,
+  type DensityLevel,
+  type DensitySettings,
+} from "@cognia/plugin-contract/types/appearance/index"
 
 const LEVELS: { value: DensityLevel; labelKey: string }[] = [
   { value: "compact", labelKey: "density.compact" },

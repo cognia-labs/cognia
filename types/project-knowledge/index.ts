@@ -13,7 +13,11 @@
  * dimension guard, and the vector store client.
  */
 
-import type { ChunkingStrategyId, TwinChunkMetadata, VectorBackend } from "@/types/twin"
+import type {
+  ChunkingStrategyId,
+  TwinChunkMetadata,
+  VectorBackend,
+} from "@cognia/plugin-contract/types/twin/index"
 
 export interface ProjectChunk {
   id: string

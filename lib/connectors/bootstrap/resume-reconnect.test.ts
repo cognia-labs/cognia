@@ -4,7 +4,7 @@ import {
   DEFAULT_MIN_AWAY_MS,
   DEFAULT_ACTIVITY_FRESH_MS,
 } from "./resume-reconnect"
-import type { AdapterHealth } from "@/types/connectors/adapter"
+import type { AdapterHealth } from "@cognia/plugin-contract/types/connectors/adapter"
 import { appendAudit } from "@/lib/connectors/audit"
 
 jest.mock("@/lib/connectors/audit", () => ({

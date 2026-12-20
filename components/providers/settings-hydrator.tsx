@@ -21,7 +21,7 @@ import { resolveRadiusVar, stylePackRadiusBase } from "@/lib/appearance/radius-a
 import { stylePackDensity } from "@/lib/appearance/density-applier"
 import { resolveStylePackDom } from "@/lib/appearance/style-pack-applier"
 import { resolveTypographyVars } from "@/lib/appearance/typography-applier"
-import { DEFAULT_DENSITY } from "@/types/appearance"
+import { DEFAULT_DENSITY } from "@cognia/plugin-contract/types/appearance/index"
 import {
   configureBehaviorTelemetrySettings,
   saveBehaviorTelemetrySettings,

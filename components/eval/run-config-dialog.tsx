@@ -28,7 +28,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { useEvalRunConfiguration, type RunConfigOptions } from "@/hooks/eval/use-run-config-options"
 import { useEvalRuns, useEvalCases } from "@/hooks/eval/use-eval-data"
 import { useEvalRunStore } from "@/stores/eval/eval-run-store"
-import type { EvalRunConfig, TargetKind, TargetSpec } from "@/types/eval/run-config"
+import type { EvalRunConfig, TargetKind, TargetSpec } from "@cognia/eval-core/domain/run-config"
 import { SCORER_CATALOG } from "@cognia/eval-core/scorers/catalog"
 import { ScorerPicker, expandScorerSelection } from "./scorer-picker"
 

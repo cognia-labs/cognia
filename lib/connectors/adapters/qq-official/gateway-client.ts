@@ -12,7 +12,7 @@
 
 import { connectorListen } from "@/lib/connectors/events"
 import { withRequestAbort } from "@/lib/network/request-abort"
-import type { AdapterHealth } from "@/types/connectors/adapter"
+import type { AdapterHealth } from "@cognia/plugin-contract/types/connectors/adapter"
 import { reconnectBackoffMs } from "../_shared/reconnect-backoff"
 import {
   connectorsWsOpen,

@@ -1,7 +1,7 @@
 import { resolveIsolatedTerminalEnv } from "./isolated-terminal-env"
 import { getExternalAgentStateRootInfo } from "./state-root"
 import { agentStateIsolationFor } from "../policy/engine-launch"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 
 jest.mock("./state-root", () => ({ getExternalAgentStateRootInfo: jest.fn() }))
 jest.mock("../policy/engine-launch", () => ({

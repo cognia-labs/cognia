@@ -30,7 +30,7 @@ import {
   type SiteScaffoldFile,
   type SiteScaffoldResult,
 } from "@/lib/sites/manifest-scaffold"
-import type { SiteProjectRow } from "@/types/sites"
+import type { SiteProjectRow } from "@cognia/plugin-contract/types/sites"
 
 export type SiteManifestState =
   /** This shell has no filesystem for the Site's source tree. */

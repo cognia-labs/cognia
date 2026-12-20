@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event"
 import { useGoalConsoleView } from "@/hooks/goal/use-goal-console-view"
 import { computeGoalAnalytics } from "@/lib/goal/analytics"
 import { GOAL_NOW, makeGoal } from "@/lib/storybook/fixtures/goal"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 import { GoalOverviewSection, type GoalOverviewSectionProps } from "./goal-overview-section"
 

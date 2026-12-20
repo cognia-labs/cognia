@@ -19,8 +19,11 @@ import {
   type UpsertNotificationTargetInput,
 } from "./notification-targets"
 import { persistDeliveryIntent, getDeliveryIntent } from "./notification-delivery"
-import { scopeKeyOf, type NotificationScope } from "@/types/notifications/scope"
-import type { ConversationDeliveryTarget } from "@/types/connectors/event"
+import {
+  scopeKeyOf,
+  type NotificationScope,
+} from "@cognia/plugin-contract/types/notifications/scope"
+import type { ConversationDeliveryTarget } from "@cognia/plugin-contract/types/connectors/event"
 
 const dbFixture = createDbTestFixture()
 beforeAll(dbFixture.initialize)

@@ -35,7 +35,7 @@ import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import { getDb } from "@/lib/db/schema"
-import type { TeamStatus } from "@/types/agent/agent-team"
+import type { TeamStatus } from "@cognia/plugin-contract/types/agent/agent-team"
 import { usePendingSquadReviews } from "./use-pending-squad-reviews"
 import type { SquadFilter } from "./use-squad-route-state"
 

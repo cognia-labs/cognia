@@ -39,7 +39,7 @@ import type {
   ExternalAgentToolResultEvent,
   ExternalAgentToolUseEndEvent,
   ExternalAgentToolUseStartEvent,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import { artifactPartFromToolResult } from "@/lib/artifacts/tool-part"
 import type { McpResultBlock } from "@/lib/chat/parts-extensions"
 

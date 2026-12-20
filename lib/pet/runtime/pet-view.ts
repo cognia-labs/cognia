@@ -11,8 +11,8 @@ import type {
   PetNeeds,
   PetProfile,
   PetStats,
-} from "@/types/pet"
-import { effectiveStats } from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
+import { effectiveStats } from "@cognia/plugin-contract/types/pet/index"
 import { generateBones } from "@/lib/pet/bones/generate"
 import { applyDecay } from "@/lib/pet/needs/decay"
 import { deriveCareState } from "@/lib/pet/care/condition"

@@ -19,7 +19,7 @@ jest.mock("@/stores/squads/agent-team-store/store", () => ({
 }))
 
 import { parseRequiredChecks, WorktreesSection } from "./section-worktrees"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 function makeTeam(iso?: Record<string, unknown>): AgentTeam {
   return {

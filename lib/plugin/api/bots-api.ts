@@ -1,5 +1,9 @@
-import type { BotDeliverySummary, BotMonitorState, PluginBotsAPI } from "@/types/bot/api"
-import type { BotHandlerResultV1 } from "@/types/bot/run"
+import type {
+  BotDeliverySummary,
+  BotMonitorState,
+  PluginBotsAPI,
+} from "@cognia/plugin-contract/types/bot/api"
+import type { BotHandlerResultV1 } from "@cognia/plugin-contract/types/bot/run"
 import { requireOwnedBotRun } from "@/lib/bot/runtime/owned-run"
 import { dispatchBotEvent, dispatchManualBotRun } from "@/lib/bot/events/dispatch"
 import {

@@ -17,7 +17,7 @@
 import type { ChatSession } from "@cognia/agent-config-types"
 import { isHeadlessHost } from "@/lib/platform/detect"
 import { isSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspace"
-import type { ProjectRuntimeSelection } from "@/types/project-environment"
+import type { ProjectRuntimeSelection } from "@cognia/plugin-contract/types/project-environment"
 
 export type HostTaskPlacement =
   /** Not an always-on Host: nothing is overridden. */

@@ -1,6 +1,6 @@
 import type { UIMessage } from "ai"
 
-import type { DesktopElementReference } from "@/types/artifact"
+import type { DesktopElementReference } from "@cognia/plugin-contract/types/artifact/index"
 
 import {
   latestDesktopElementPins,
@@ -56,9 +56,7 @@ describe("latestDesktopElementPins", () => {
   })
 
   it("keeps the newest eight", () => {
-    const messages = Array.from({ length: 10 }, (_, index) =>
-      user(`u${index}`, [pin(`p${index}`)])
-    )
+    const messages = Array.from({ length: 10 }, (_, index) => user(`u${index}`, [pin(`p${index}`)]))
     expect(ids(latestDesktopElementPins({ messages, activeBranchByGroup: {} }))).toEqual([
       "p2",
       "p3",
@@ -73,24 +71,18 @@ describe("latestDesktopElementPins", () => {
 
   it("counts a pin sent again where it was sent last", () => {
     const messages = [user("u1", [pin("a"), pin("b")]), user("u2", [pin("a")])]
-    expect(ids(latestDesktopElementPins({ messages, activeBranchByGroup: {} }))).toEqual([
-      "b",
-      "a",
-    ])
+    expect(ids(latestDesktopElementPins({ messages, activeBranchByGroup: {} }))).toEqual(["b", "a"])
   })
 
   it("reads the branch the person is looking at, not an edited-away sibling", () => {
     const branch = (index: number) => ({ branchGroupId: "g1", branchIndex: index })
-    const messages = [
-      user("u1", [pin("old")], branch(0)),
-      user("u1-edit", [pin("new")], branch(1)),
-    ]
+    const messages = [user("u1", [pin("old")], branch(0)), user("u1-edit", [pin("new")], branch(1))]
     expect(
       ids(latestDesktopElementPins({ messages, activeBranchByGroup: { g1: "u1-edit" } }))
     ).toEqual(["new"])
-    expect(ids(latestDesktopElementPins({ messages, activeBranchByGroup: { g1: "u1" } }))).toEqual(
-      ["old"]
-    )
+    expect(ids(latestDesktopElementPins({ messages, activeBranchByGroup: { g1: "u1" } }))).toEqual([
+      "old",
+    ])
   })
 })
 

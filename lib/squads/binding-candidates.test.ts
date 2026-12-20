@@ -1,5 +1,8 @@
 import type { Project } from "@/types"
-import type { ProjectEnvironment, ProjectEnvironmentVersion } from "@/types/project-environment"
+import type {
+  ProjectEnvironment,
+  ProjectEnvironmentVersion,
+} from "@cognia/plugin-contract/types/project-environment"
 import { projectRepositoryCandidate, resolveSquadBindingCandidates } from "./binding-candidates"
 
 const project = {

@@ -12,7 +12,7 @@ jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 
 import { MemorySection } from "./section-memory"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { AgentTeam, SharedMemoryEntry } from "@/types/agent/agent-team"
+import type { AgentTeam, SharedMemoryEntry } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const mkEntry = (over: Partial<SharedMemoryEntry>): SharedMemoryEntry => ({
   key: "k",

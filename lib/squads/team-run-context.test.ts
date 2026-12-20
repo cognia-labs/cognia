@@ -17,7 +17,7 @@ import {
   getTeamRunContextForTeam,
   type TeamRunContext,
 } from "./team-run-context"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const fakeCtx = (runId: string): TeamRunContext =>
   ({

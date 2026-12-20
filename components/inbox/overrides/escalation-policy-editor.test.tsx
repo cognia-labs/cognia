@@ -5,7 +5,7 @@
 import { render, screen, fireEvent } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { EscalationPolicy } from "@/types/connectors/escalation"
+import type { EscalationPolicy } from "@cognia/plugin-contract/types/connectors/escalation"
 import { EscalationPolicyEditor } from "./escalation-policy-editor"
 
 const POLICY: EscalationPolicy = {

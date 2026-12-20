@@ -9,7 +9,10 @@ import React, { useMemo, memo, useState, useRef } from "react"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { spacing } from "../layout/spacing"
 import { cn } from "@/lib/utils"
-import type { A2UIComponentProps, A2UIListComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIListComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { useA2UIData, useA2UIActions } from "@/hooks/a2ui"
 import { resolveArrayOrPath, getValueByPath } from "@cognia/a2ui-core/data-model"
 import { A2UIChildRenderer } from "../a2ui-child-renderer"

@@ -61,7 +61,7 @@ import { rollupTraces, buildWaterfall } from "@/lib/observability/trace-rollup"
 import { serializeTrace } from "@/lib/observability/trace-export"
 import { buildTraceTimeline } from "@/lib/observability/trace-timeline"
 import { agentTraceWindowSinceOrZero } from "@/lib/observability/trace-window"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 import { stripLocalScoringMetadata } from "@cognia/agent-trace/content-projection"
 import type { PluginLogsAPI, PluginTraceAPI } from "@cognia/plugin-contract/lib/plugin/api/logs-api"
 export type {

@@ -8,7 +8,7 @@ import { SortableContext } from "@dnd-kit/sortable"
 import type { Team } from "@cognia/agent-config-types"
 import type { SelectedGuild } from "@/stores/ui"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import { DEFAULT_SIDEBAR_LAYOUT } from "@/types/shell/sidebar"
+import { DEFAULT_SIDEBAR_LAYOUT } from "@cognia/plugin-contract/types/shell/sidebar"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,

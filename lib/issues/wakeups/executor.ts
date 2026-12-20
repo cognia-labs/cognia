@@ -31,12 +31,12 @@ import type {
   IssueWakeupDelivery,
   IssueWakeupEvidence,
   IssueWakeupPauseReason,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 import {
   ISSUE_WAKEUP_PAUSE_TERMINAL_REASONS,
   ISSUE_WAKEUP_TASK_TYPE,
   ISSUE_WAKEUP_MAX_CHAIN_VISITS,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 import { getIssue, listIssues } from "@/lib/db/issues"
 import { getIssueProject } from "@/lib/db/issue-projects"
 import type { IssueRunRefusalReason } from "@/lib/issues/run/types"

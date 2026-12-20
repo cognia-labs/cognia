@@ -5,7 +5,11 @@
 
 import { uuidv7 } from "@/lib/subscription/core/uuidv7"
 
-import type { CustomLimitsSource, DescriptorExtract, WindowSpec } from "@/types/subscription"
+import type {
+  CustomLimitsSource,
+  DescriptorExtract,
+  WindowSpec,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export const CUSTOM_LIMITS_MIN_REFRESH_MS = 5 * 60_000
 export const CUSTOM_LIMITS_MAX_REFRESH_MS = 24 * 60 * 60_000

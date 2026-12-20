@@ -13,7 +13,10 @@ import {
 } from "./workflow-copilot-controller"
 import type { TuiAction } from "../state/types"
 import type { ProposalOp } from "@/lib/workflow/editor/proposal-types"
-import { DEFAULT_WORKFLOW_SETTINGS, type VisualWorkflow } from "@/types/workflow/visual"
+import {
+  DEFAULT_WORKFLOW_SETTINGS,
+  type VisualWorkflow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 const fullWf: VisualWorkflow = {
   id: "w1",

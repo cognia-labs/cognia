@@ -1,5 +1,5 @@
-import type { IssueEvent } from "@/types/issues"
-import { syncActorFor } from "@/types/issues"
+import type { IssueEvent } from "@cognia/plugin-contract/types/issues/index"
+import { syncActorFor } from "@cognia/plugin-contract/types/issues/index"
 import { lastLocalChangeAt, localEditorOf } from "./field-clock"
 
 const HUMAN = { kind: "human" as const }
@@ -7,7 +7,7 @@ const HUMAN = { kind: "human" as const }
 function event(
   kind: IssueEvent["kind"],
   ts: number,
-  by: import("@/types/issues").IssueActor = HUMAN
+  by: import("@cognia/plugin-contract/types/issues/index").IssueActor = HUMAN
 ): IssueEvent {
   return {
     id: `e${ts}`,

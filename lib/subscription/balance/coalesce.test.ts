@@ -14,7 +14,7 @@ import {
   queryAccountBalanceCoalesced,
 } from "./coalesce"
 
-import type { BalanceSnapshot, ProviderId } from "@/types/subscription"
+import type { BalanceSnapshot, ProviderId } from "@cognia/plugin-contract/types/subscription/index"
 
 function snap(over: Partial<BalanceSnapshot> = {}): BalanceSnapshot {
   return {

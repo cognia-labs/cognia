@@ -116,7 +116,7 @@ jest.mock("@/components/settings/connections/tabs/outbound-tab", () => ({
 
 import { AdapterDetailPanel } from "./adapter-detail-panel"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import { defaultPrivateChatPolicy } from "@/types/connectors/policy"
+import { defaultPrivateChatPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 // ---------------------------------------------------------------------------
 // i18n messages covering every key the component renders

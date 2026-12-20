@@ -6,7 +6,7 @@ jest.mock("next-intl", () => ({
     values ? `${key}:${JSON.stringify(values)}` : key,
 }))
 
-import type { SiteSecretEdit } from "@/types/sites"
+import type { SiteSecretEdit } from "@cognia/plugin-contract/types/sites"
 import { SiteSecretEditor } from "./site-secret-editor"
 
 function renderEditor(edits: SiteSecretEdit[], storedKeys = edits.map((edit) => edit.key)) {

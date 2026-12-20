@@ -26,7 +26,11 @@ import { resolveThinkingLevel, thinkingLevelPatch } from "@/lib/ai/thinking-leve
 import { clearActiveComputerUseSettings } from "@/lib/plugin/security/computer-use-active-settings"
 import { desktop } from "@/lib/automation/client"
 import { isTauri } from "@/lib/tauri"
-import type { Session, CreateSessionInput, UpdateSessionInput } from "@/types/plugin/_compat"
+import type {
+  Session,
+  CreateSessionInput,
+  UpdateSessionInput,
+} from "@cognia/plugin-contract/types/plugin/_compat"
 
 interface SessionStoreState {
   sessions: Session[]

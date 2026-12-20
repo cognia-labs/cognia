@@ -11,7 +11,12 @@
 
 import type { AttachmentResolver, ExtractDeps, FilePathResolver } from "@cognia/ocr"
 import type { PdfRouterDeps, PdfRouterInput } from "@cognia/ocr/pdf-router"
-import type { OcrInput, OcrProvider, OcrResult, UserOcrSettings } from "@/types/ocr"
+import type {
+  OcrInput,
+  OcrProvider,
+  OcrResult,
+  UserOcrSettings,
+} from "@cognia/plugin-contract/types/ocr/index"
 
 /** What a caller may add to the host's extraction deps. */
 export interface OcrDepsOptions {

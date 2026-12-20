@@ -11,7 +11,7 @@ import {
   usePreviewDraftPublisher,
   type AppearanceDraftSnapshot,
 } from "./preview-draft-context"
-import type { ResolvedThemeColors } from "@/types/plugin/plugin"
+import type { ResolvedThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 
 const COLORS = { primary: "#ff0000" } as unknown as ResolvedThemeColors
 const OTHER = { primary: "#00ff00" } as unknown as ResolvedThemeColors

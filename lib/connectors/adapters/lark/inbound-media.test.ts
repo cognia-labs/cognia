@@ -1,6 +1,6 @@
 import { enrichLarkInboundMedia } from "./inbound-media"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 // The default (non-injected) document-text extractor dynamically imports this.
 jest.mock("@cognia/document/document-processor", () => ({

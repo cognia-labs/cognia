@@ -16,7 +16,10 @@ import {
   recordConversationCallbackBinding,
 } from "@/lib/chat/conversation-channel"
 import type { ConversationWorkflowOrigin } from "@/types/modules/ports/conversation-channel"
-import type { WorkflowTriggeredFrom, WorkflowNodeKind } from "@/types/workflow/visual"
+import type {
+  WorkflowTriggeredFrom,
+  WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import type { NodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
 
 import { getEditorStore, listEditorStores } from "@/lib/workflow/editor/store-registry"

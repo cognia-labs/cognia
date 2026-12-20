@@ -17,7 +17,7 @@
  */
 
 import { definePrompt, type PromptResolutionContext } from "@/lib/prompts/types"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 /** Live values are clipped to this; far above any goal, roster or result a run carries. */
 const LIVE_VALUE_MAX = 200_000

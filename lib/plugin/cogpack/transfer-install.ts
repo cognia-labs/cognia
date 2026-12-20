@@ -37,7 +37,10 @@ import type { HostPackageChangeDeps } from "@/lib/plugin/lifecycle/host-package-
 import { packageOwnerOf, replacePluginPackages } from "@/lib/plugin/lifecycle/replace-package"
 import { verifyEd25519PackageSignature } from "@/lib/packaging/signed-zip"
 import { canonicalJsonBytes } from "@/lib/plugin/character-pack/canonical-json"
-import type { CogpackManifest, CogpackProvenance } from "@/types/plugin/plugin-cogset"
+import type {
+  CogpackManifest,
+  CogpackProvenance,
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { COGPACK_LABEL, cogpackSignaturePayload, validateCogpackManifest } from "./manifest"
 import type { CogpackTrustResult } from "./trust"

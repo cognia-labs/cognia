@@ -21,7 +21,7 @@ import {
 import { cn } from "@/lib/utils"
 import { enqueue } from "@/lib/db/mobile-outbound-queue"
 import { deleteWorkflow } from "@/lib/db/workflows"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 export interface WorkflowDeleteConfirmProps {
   workflow: WorkflowRow | null

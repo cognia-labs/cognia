@@ -11,7 +11,7 @@
  * becomes one unnumbered hunk (`header === ""`) rather than being dropped.
  */
 
-import type { GitDiffLine, GitHunk } from "@/types/git"
+import type { GitDiffLine, GitHunk } from "@cognia/plugin-contract/types/git/index"
 
 export type PatchFileChange = "added" | "deleted" | "modified" | "renamed"
 

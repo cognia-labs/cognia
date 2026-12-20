@@ -35,7 +35,7 @@ import {
   type SecurityScanRunRecord,
 } from "@cognia/plugin-sdk/api/security-findings"
 import { recordedRunMetadata } from "./acting-authority"
-import { isTerminalRunStatus } from "@/types/execution/run"
+import { isTerminalRunStatus } from "@cognia/plugin-contract/types/execution/run"
 
 export {
   securityScanExecutionRunId,

@@ -2,7 +2,10 @@
  * @jest-environment jsdom
  */
 import { createEditorStore, EDITOR_HISTORY_LIMIT, REVALIDATE_DEBOUNCE_MS } from "./store"
-import type { VisualWorkflow, WorkflowNodeKind } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { addPluginCatalogEntry, __resetPluginCatalogForTesting } from "@/lib/workflow/nodes/catalog"
 import { workflowEditorRevision } from "./editor-revision"
 import {

@@ -11,8 +11,8 @@
  * in-memory data with zero extra DB round-trips.
  */
 
-import type { Goal, GoalStatus } from "@/types/goal"
-import { isTerminalGoalStatus } from "@/types/goal"
+import type { Goal, GoalStatus } from "@cognia/plugin-contract/types/goal"
+import { isTerminalGoalStatus } from "@cognia/plugin-contract/types/goal"
 
 const DAY_MS = 24 * 60 * 60_000
 

@@ -1,4 +1,4 @@
-import type { MemoryJob } from "@/types/memory/governance"
+import type { MemoryJob } from "@cognia/memory/types/governance"
 import {
   buildJobCheckpoint,
   legacyTranscriptCheckpoint,

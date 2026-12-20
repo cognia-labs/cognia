@@ -4,7 +4,11 @@
  */
 
 import type React from "react"
-import type { A2UISurfaceState, A2UIComponent, A2UIComponentCatalog } from "@/types/artifact/a2ui"
+import type {
+  A2UISurfaceState,
+  A2UIComponent,
+  A2UIComponentCatalog,
+} from "@cognia/plugin-contract/types/artifact/a2ui"
 
 /**
  * Stable actions context — references rarely change

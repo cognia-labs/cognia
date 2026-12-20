@@ -3,8 +3,8 @@ import { act, render, renderHook } from "@testing-library/react"
 import { CompassIcon } from "lucide-react"
 
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import { SIDEBAR_NAV_META } from "@/types/shell/sidebar"
-import { GLANCE_MODULE_IDS } from "@/types/glance/layout"
+import { SIDEBAR_NAV_META } from "@cognia/plugin-contract/types/shell/sidebar"
+import { GLANCE_MODULE_IDS } from "@cognia/plugin-contract/types/glance/layout"
 import {
   NavigationIcon,
   TeamNavigationIcon,

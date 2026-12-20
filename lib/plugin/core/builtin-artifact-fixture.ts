@@ -14,7 +14,7 @@
  */
 import { existsSync, readFileSync } from "node:fs" // static-export-exempt: Node-only fixture imported exclusively by host *.test.ts suites.
 import { join } from "node:path" // static-export-exempt: Node-only fixture imported exclusively by host *.test.ts suites.
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { getBrowserBuiltinRegistryEntry } from "./browser-builtin-registry"
 import { fetchAndVerifyBrowserBuiltinAsset } from "./browser-builtin-assets"
 import { evaluatePluginBundleAsync } from "./evaluate-plugin-bundle"

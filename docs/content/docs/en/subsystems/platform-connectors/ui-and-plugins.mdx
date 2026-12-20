@@ -334,11 +334,11 @@ because the factory lookup is by exported name, not by per-entry importer.
 ### The PluginConnectorDef contract
 
 Each entry in `manifest.connectors` (referenced from `PluginManifest.connectors`
-at `types/plugin/plugin.ts:555`) is a five-field `PluginConnectorDef`
-(`types/plugin/plugin.ts:928-942`):
+at `packages/plugin-contract/src/types/plugin/plugin.ts:555`) is a five-field `PluginConnectorDef`
+(`packages/plugin-contract/src/types/plugin/plugin.ts:928-942`):
 
 ```ts
-// types/plugin/plugin.ts:928-942
+// packages/plugin-contract/src/types/plugin/plugin.ts:928-942
 export interface PluginConnectorDef {
   /** Platform kind string (e.g. "telegram", "discord", or a custom string). */
   type: string

@@ -15,7 +15,7 @@ import {
   toProviderCredential,
 } from "./oauth"
 import type { DeviceCodeResponse, PollOutcome, TokenResponse } from "../core/transport"
-import type { CodexCredentialData } from "@/types/subscription"
+import type { CodexCredentialData } from "@cognia/plugin-contract/types/subscription/index"
 
 let unlockedAccountId: string | null = "local_acct_a"
 

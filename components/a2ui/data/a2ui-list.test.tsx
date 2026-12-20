@@ -5,7 +5,10 @@
 import React from "react"
 import { render, screen, fireEvent } from "@testing-library/react"
 import { A2UIList } from "./a2ui-list"
-import type { A2UIListComponent, A2UIComponentProps } from "@/types/a2ui/schema"
+import type {
+  A2UIListComponent,
+  A2UIComponentProps,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 // Mock useA2UIListNavigation hook
 const mockSetActiveIndex = jest.fn()

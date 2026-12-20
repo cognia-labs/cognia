@@ -7,8 +7,8 @@ import {
 } from "./effective-capabilities"
 import { getPlatformCapabilities } from "./platform-capabilities"
 import { CAPABILITY_SUPPRESSION_REASONS } from "@/types/connectors/effective-capability"
-import { ALL_CAPABILITIES } from "@/types/connectors/capability"
-import { ALL_PLATFORM_KINDS } from "@/types/connectors/platform-kind"
+import { ALL_CAPABILITIES } from "@cognia/plugin-contract/types/connectors/capability"
+import { ALL_PLATFORM_KINDS } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 
 const slackScopes = (...scopes: string[]) => ({

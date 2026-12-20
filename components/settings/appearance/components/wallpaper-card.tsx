@@ -32,7 +32,11 @@ import { resolveSourceToCss, disposeUrl } from "@/lib/appearance/wallpaper-stora
 import { wallpaperUnavailableReason } from "@/lib/appearance/wallpaper-availability"
 import { backgroundFitStyle } from "@/lib/appearance/background-fit"
 import { isTauri } from "@/lib/tauri"
-import type { Wallpaper, WallpaperPosition, WallpaperSource } from "@/types/appearance"
+import type {
+  Wallpaper,
+  WallpaperPosition,
+  WallpaperSource,
+} from "@cognia/plugin-contract/types/appearance/index"
 
 // Stable identities for `useSyncExternalStore`. The runtime a webview is
 // running in cannot change while the page is alive, so there is nothing to

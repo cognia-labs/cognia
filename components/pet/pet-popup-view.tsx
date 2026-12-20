@@ -31,7 +31,10 @@ import {
 import { Button } from "@/components/ui/button"
 import { usePetSettingsView } from "@/lib/pet/settings"
 import { usePetStore } from "@/stores/pet/pet-store"
-import { DEFAULT_PET_DESKTOP_OVERLAY, DEFAULT_PET_SETTINGS } from "@/types/pet"
+import {
+  DEFAULT_PET_DESKTOP_OVERLAY,
+  DEFAULT_PET_SETTINGS,
+} from "@cognia/plugin-contract/types/pet/index"
 import { startPetSettingsFollower, updateDesktopPetSettings } from "@/lib/pet/settings-sync"
 import { usePet } from "@/hooks/pet/use-pet"
 import { usePetFocus } from "@/hooks/pet/use-pet-focus"

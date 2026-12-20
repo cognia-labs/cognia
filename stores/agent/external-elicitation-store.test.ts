@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import { act, renderHook } from "@testing-library/react"
 
-import type { AcpElicitationRequest } from "@/types/agent/external-agent"
+import type { AcpElicitationRequest } from "@cognia/plugin-contract/types/agent/external-agent"
 
 import {
   useExternalElicitationStore,

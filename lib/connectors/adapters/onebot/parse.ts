@@ -9,7 +9,7 @@
  * detection and go straight to the correct parser.
  */
 
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import { parseV11Event, type OneBotV11Event } from "./v11"
 import { parseV12Event, type OneBotV12Event } from "./v12"
 

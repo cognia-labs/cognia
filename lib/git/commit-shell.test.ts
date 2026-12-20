@@ -1,5 +1,5 @@
 import { commitShell } from "./commit-shell"
-import type { GitCommit } from "@/types/git"
+import type { GitCommit } from "@cognia/plugin-contract/types/git/index"
 
 const commit = (hash: string, summary: string): GitCommit => ({
   hash,

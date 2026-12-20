@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { WorkflowRow } from "./workflow-row"
-import type { WorkflowRow as WorkflowRowData } from "@/types/workflow/visual"
+import type { WorkflowRow as WorkflowRowData } from "@cognia/plugin-contract/types/workflow/visual"
 
 const createdAt = 1_700_000_000_000
 

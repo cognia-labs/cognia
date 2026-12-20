@@ -9,7 +9,7 @@ import {
   type WorkflowNodeKind,
   type WorkflowRow,
   type WorkflowRunRow,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
 
 let wfSeq = 0

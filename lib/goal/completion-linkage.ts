@@ -15,8 +15,8 @@
  * only `safeObjective` (the redacted text) — never `rawObjective`.
  */
 
-import type { Goal } from "@/types/goal"
-import type { GoalHookPayload } from "@/types/plugin/plugin-hooks"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
+import type { GoalHookPayload } from "@cognia/plugin-contract/types/plugin/plugin-hooks"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { dispatchCompletionFanout } from "@/lib/runtime/completion-linkage-core"
 

@@ -17,7 +17,7 @@
 
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { definePrompt, type PromptResolutionContext } from "@/lib/prompts/types"
-import type { AgentPlan } from "@/types/agent/plan"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 
 const APPROVAL_PROMPT_CONSUMERS = ["lib/agent/plan/approval-prompts.ts"] as const
 /** A plan's text is uncapped today; far above any plan a person reviews. */

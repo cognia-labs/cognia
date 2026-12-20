@@ -9,7 +9,7 @@ import {
   type ProviderSettingsSnapshotInput,
   type ResolvedProvider,
 } from "@/lib/ai/provider-consumption"
-import type { EvalCase, EvalSample } from "@/types/eval/eval"
+import type { EvalCase, EvalSample } from "@cognia/plugin-contract/types/eval/eval"
 import { evalInputParts, type EvalTarget } from "@cognia/eval-core"
 import { isConfirmedLocalProvider } from "../provider-locality"
 import { sha256PrefixedText as digestText } from "../project-service"

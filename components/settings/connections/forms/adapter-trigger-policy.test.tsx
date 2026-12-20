@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-import { defaultTriggerPolicyFor } from "@/types/connectors/policy"
+import { defaultTriggerPolicyFor } from "@cognia/plugin-contract/types/connectors/policy"
 
 import { AdapterTriggerPolicy } from "./adapter-trigger-policy"
 

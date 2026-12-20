@@ -1,8 +1,8 @@
 import { listen } from "@tauri-apps/api/event"
 import { createWeComAdapter, type WeComAdapterOptions } from "./index"
 import { buildWeComTemplateCard } from "./a2ui-mapper"
-import type { AdapterContext } from "@/types/connectors/adapter"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { AdapterContext } from "@cognia/plugin-contract/types/connectors/adapter"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { WeComConversationRef } from "./parse"
 
 // ── mock the generic WS bridge ────────────────────────────────────────────

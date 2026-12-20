@@ -31,7 +31,7 @@ import {
 import type {
   ExternalAgentConfig,
   ExternalAgentCogniaModelBinding,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 type RuntimeConfig = Pick<
   ExternalAgentConfig,

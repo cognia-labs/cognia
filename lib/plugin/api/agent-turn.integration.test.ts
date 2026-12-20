@@ -400,7 +400,7 @@ it.each(
               { type: "tool_result", toolUseId: "call", result: "completed" },
             ])
               cap?.onExternalEvent?.(
-                event as import("@/types/agent/external-agent").ExternalAgentEvent
+                event as import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentEvent
               )
           }
           for (const event of kind === "external-tool" ? [] : sdkEvents) {

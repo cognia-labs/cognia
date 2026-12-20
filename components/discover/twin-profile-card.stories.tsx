@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { TwinProfileCard } from "./twin-profile-card"
 import { seedDb } from "@/lib/storybook/seed-db"
-import type { TwinProfile } from "@/types/twin"
+import type { TwinProfile } from "@cognia/plugin-contract/types/twin/index"
 
 const TWIN_ID = "twin-1"
 

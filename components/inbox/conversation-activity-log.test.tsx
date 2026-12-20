@@ -25,7 +25,7 @@ beforeAll(() => {
 })
 
 import { ConversationActivityNotice } from "./conversation-activity-log"
-import type { AuditEntry } from "@/types/connectors/audit"
+import type { AuditEntry } from "@cognia/plugin-contract/types/connectors/audit"
 import type { ConversationAssignmentEventRow } from "@/lib/db/crm-types"
 
 const ENTRIES = [

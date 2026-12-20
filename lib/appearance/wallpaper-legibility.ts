@@ -28,7 +28,7 @@
 
 import { converter, parse } from "culori"
 import { rgbRelativeLuminance } from "./contrast"
-import type { BackgroundSettings } from "@/types/appearance"
+import type { BackgroundSettings } from "@cognia/plugin-contract/types/appearance/index"
 import type { WallpaperThemeAnalysis } from "./wallpaper-theme-generator"
 
 const toRgb = converter("rgb")

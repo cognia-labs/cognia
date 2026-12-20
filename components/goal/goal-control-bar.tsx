@@ -28,7 +28,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useGoalControls } from "@/hooks/goal/use-goal-controls"
 import { isAwaitingAcceptance, isOpenGoal } from "@/lib/goal/overview-filter"
 import { cn } from "@/lib/utils"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 import { GoalStopConfirm } from "./goal-stop-confirm"
 

@@ -13,7 +13,7 @@
 import { gitDiffFile, gitIsRepo, gitStatus } from "./commands"
 import { clampDiff } from "./ai-commit"
 import { collectWorkspaceChanges } from "./workspace-changes"
-import type { GitDiff, GitStatus } from "@/types/git"
+import type { GitDiff, GitStatus } from "@cognia/plugin-contract/types/git/index"
 import type { CodeAdoptionTurnRow } from "@/lib/code-adoption/types"
 import { isSensitiveResourcePath } from "@/lib/task-workspace/run-changes"
 import { unlessAborted } from "@/lib/utils/abort"

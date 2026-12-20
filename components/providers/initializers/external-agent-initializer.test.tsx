@@ -4,7 +4,7 @@
 
 import { render, act, waitFor } from "@testing-library/react"
 import { StrictMode } from "react"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 import type { ProtocolAdapterRegistryChange } from "@/lib/ai/agent/external/protocol-adapter"
 
 // --------------------------------------------------------------------------

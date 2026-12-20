@@ -20,8 +20,8 @@ import type {
   IssueProject,
   IssueStatus,
   IssueSyncField,
-} from "@/types/issues"
-import { statusCategoryOf } from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
 import type {
   IssueSyncBinding,
   IssueSyncProvider,

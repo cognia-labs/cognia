@@ -55,7 +55,7 @@ import { setAgentTraceWriter, setAgentTracePendingWriter } from "@cognia/agent-t
 import { spanToLogEntry } from "@cognia/agent-trace/span-to-log-entry"
 import { isLocalOnlySpan } from "@cognia/agent-trace/span-locality"
 import { hasNoLeakingPii } from "@cognia/redact"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 import { isTauri } from "@/lib/platform/detect"
 import { hasHostRuntime } from "@/lib/platform/capabilities"
 import { ingestLangfuseTraceBatch } from "@/lib/logging/langfuse-host"

@@ -9,7 +9,7 @@ import { UsageDiagnosticsCard } from "./usage-diagnostics-card"
 import { buildUsageScope } from "@/lib/usage/usage-report"
 import type { UsageDiagnosticsBlock } from "@/lib/slash-commands/system-blocks"
 import type { SessionUsageRow } from "@/lib/db/session-usage"
-import type { LimitsMeter } from "@/types/subscription"
+import type { LimitsMeter } from "@cognia/plugin-contract/types/subscription/index"
 import { useSettingsStore } from "@/stores/settings"
 
 const NOW = new Date("2026-08-29T12:00:00Z").getTime()

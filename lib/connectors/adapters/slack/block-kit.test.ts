@@ -5,7 +5,7 @@ import {
   segmentToBlock,
   segmentsToBlocks,
 } from "./block-kit"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 describe("escapeSlackMrkdwn", () => {
   it("escapes & to &amp;", () => {

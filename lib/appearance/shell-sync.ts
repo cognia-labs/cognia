@@ -14,8 +14,8 @@
 import { formatHex, parse as parseCulori } from "culori"
 import { parseHex, toHex } from "@/lib/appearance/vscode-theme/color-utils"
 import { type PluginThemeSnapshot, resolveAppPalette } from "@/lib/appearance/resolve-app-palette"
-import type { A11ySettings } from "@/types/appearance"
-import type { ColorThemePreset, CustomTheme } from "@/types/plugin/plugin"
+import type { A11ySettings } from "@cognia/plugin-contract/types/appearance/index"
+import type { ColorThemePreset, CustomTheme } from "@cognia/plugin-contract/types/plugin/plugin"
 
 /** Minimal appearance slice the helper needs. Avoids importing the full
  *  AppSettings shape so the helper stays decoupled from store internals. */

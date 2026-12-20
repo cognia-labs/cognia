@@ -1,7 +1,7 @@
 import React from "react"
 import { clearPluginExtensions, getPluginExtensions } from "@/lib/plugin/api/extension-api"
 import { registerExtensionsForPlugin } from "./extension-bridge"
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 
 const manifest = {
   id: "declarative-extension",

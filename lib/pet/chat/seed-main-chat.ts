@@ -8,7 +8,7 @@
 
 import { useSessionStore } from "@/stores/chat/session-store"
 import { setDraft } from "@/lib/db/chat-drafts"
-import type { PetConversationRow } from "@/types/pet"
+import type { PetConversationRow } from "@cognia/plugin-contract/types/pet/index"
 
 const MAX_HANDOFF_TURNS = 5
 const MAX_HANDOFF_CHARS = 2000

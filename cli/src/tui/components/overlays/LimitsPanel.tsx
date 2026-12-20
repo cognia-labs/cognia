@@ -37,7 +37,7 @@ import {
 } from "../../format/rate-limits"
 import { useTheme } from "../../theme/context"
 import { sessionInsights, type SessionAnalysis } from "../../format/usage-analysis"
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 /** Bar width in columns. */
 const BAR_WIDTH = 32

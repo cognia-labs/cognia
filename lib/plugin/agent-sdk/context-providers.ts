@@ -26,7 +26,7 @@ import type {
   PluginSharedMemoryReadOptions,
   PluginTwinMemoryChunk,
   PluginTwinMemoryQueryOptions,
-} from "@/types/plugin/plugin-context-provider"
+} from "@cognia/plugin-contract/types/plugin/plugin-context-provider"
 import { unlessAborted } from "@/lib/utils/abort"
 
 /** How long one context provider may take before the run goes on without it. */

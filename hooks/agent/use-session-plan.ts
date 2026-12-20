@@ -11,7 +11,7 @@
 
 import { useLiveQuery } from "dexie-react-hooks"
 import { getOpenPlanForSession, getPlan } from "@/lib/db/plans"
-import type { AgentPlan } from "@/types/agent/plan"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 
 /** The session's current open plan (draft → paused), live. */
 export function useSessionPlan(sessionId: string | undefined): AgentPlan | undefined {

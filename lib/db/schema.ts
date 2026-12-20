@@ -111,7 +111,14 @@ import type { A2UIAppRow, A2UISurfaceRow, A2UITemplateRow, A2UIEventHistoryRow }
 import { dispatchDbUpgradeBlocked } from "./upgrade-blocked-signal"
 import { createDiagnostic } from "@cognia/diagnostics"
 import { dispatchHostDiagnostic } from "@/lib/diagnostics/bus"
-import type { Twin, TwinSource, TwinChunk, TwinProfile, TwinDraft, TwinJob } from "@/types/twin"
+import type {
+  Twin,
+  TwinSource,
+  TwinChunk,
+  TwinProfile,
+  TwinDraft,
+  TwinJob,
+} from "@cognia/plugin-contract/types/twin/index"
 import type { MobileOutboundJobRow } from "./mobile-outbound-types"
 import type {
   PluginRow,
@@ -126,13 +133,13 @@ import type {
   CogsetRow,
   CogsetStateRow,
   PluginInstallOriginRecord,
-} from "@/types/plugin/plugin-cogset"
-import type { McpAuditLogRow } from "@/types/external-bridge"
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
+import type { McpAuditLogRow } from "@cognia/plugin-contract/types/external-bridge/index"
 import type {
   ProviderLimitsRow,
   SubscriptionBalanceRow,
   SubscriptionUsageRow,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 import type {
   AdapterInstanceRow,
   PlatformIdentityRow,
@@ -169,7 +176,7 @@ import type {
   IssueEvent,
   IssueProject,
   IssueRun,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 import type { CollabIssueMirrorRow } from "./collab-issue-mirror-types"
 import type { CollabWorkspaceMirrorRow } from "./collab-workspace-mirror-types"
 import type { CollabPlanMirrorRow } from "./collab-plan-mirror-types"
@@ -187,8 +194,15 @@ import type { BrowserAgentBindingRow, BrowserSubmissionRow } from "./browser-sub
 import type { SftpTransferRow } from "@/lib/sftp/transfer-types"
 import type { ThreadHandoffTicket } from "@cognia/agent-config-types/thread-handoff"
 import type { GithubIssueMirrorRow } from "./github-issue-mirror-types"
-import type { WorkflowRow, WorkflowRunRow, WorkflowRunEventRow } from "@/types/workflow/visual"
-import type { WorkflowWaitEvent, WorkflowWaitpoint } from "@/types/workflow/waitpoint"
+import type {
+  WorkflowRow,
+  WorkflowRunRow,
+  WorkflowRunEventRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
+import type {
+  WorkflowWaitEvent,
+  WorkflowWaitpoint,
+} from "@cognia/plugin-contract/types/workflow/waitpoint"
 import type {
   WorkflowHumanInputFileRow,
   WorkflowHumanInputRequest,
@@ -208,18 +222,22 @@ import type {
   WorkflowDeployment,
   WorkflowInvocation,
   WorkflowVersion,
-} from "@/types/workflow/deployment"
+} from "@cognia/plugin-contract/types/workflow/deployment"
 import type { WorkflowFolder } from "@/types/workflow/folder"
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 import type { MobileStepReceiptRow } from "@/types/mobile/mobile-step-receipt"
 import type { SessionUsageRow } from "./session-usage"
 import type { ChatDraftRow } from "./chat-drafts"
 import type { SessionAttachmentUploadRow } from "./session-attachment-uploads"
-import type { CapabilityGrant, OpenApiImportRow, ServiceConnection } from "@/types/external-service"
+import type {
+  CapabilityGrant,
+  OpenApiImportRow,
+  ServiceConnection,
+} from "@cognia/plugin-contract/types/external-service"
 import type { ChatInputHistoryRow } from "./chat-input-history"
-import type { Goal, GoalEvent, GoalTemplate } from "@/types/goal"
+import type { Goal, GoalEvent, GoalTemplate } from "@cognia/plugin-contract/types/goal"
 import type { Loop, LoopEvent } from "@/types/loop"
-import type { AgentPlan, PlanEvent } from "@/types/agent/plan"
+import type { AgentPlan, PlanEvent } from "@cognia/plugin-contract/types/agent/plan"
 import type { WebhookAuditEntry } from "@/types/webhooks"
 import type { OcrResultRow } from "./ocr-results"
 import type { PluginSkillUsageRow } from "./plugin-skill-usage"
@@ -237,7 +255,7 @@ import type {
   WorkSubmissionRow,
 } from "./work-submissions"
 import type { SharedLinkRow } from "./shared-links"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 import type { PetModelRow, PetModelFileRow } from "./pet-models"
 import type { TerminalHistoryRow } from "./terminal-history"
 import type { ProviderCostDailyRow } from "./provider-cost-daily"
@@ -255,7 +273,7 @@ import type {
   ExecutionRunBinding,
   ExecutionRunInterrupt,
   RunEvent,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 // Row types relocated out of this file but still wired into the table
 // declarations below and re-exported at the bottom for `@/lib/db/schema`
 // import-site stability. See `lib/db/CONVENTIONS.md`.
@@ -282,10 +300,10 @@ import type {
 import type { ApprovedBinaryRow } from "@/types/plugin/approved-binary"
 import type { AutomationAuditLogRow } from "@/lib/automation/audit"
 import type { WorkflowViewportBookmarkRow } from "@/lib/workflow/editor/viewport-bookmarks-db"
-import type { EvalCase, EvalDataset } from "@/types/eval/eval"
+import type { EvalCase, EvalDataset } from "@cognia/plugin-contract/types/eval/eval"
 import type { EvalRunRow } from "./eval-runs"
 import type { TraceAnnotationRow } from "./trace-annotations"
-import type { EvalDatasetVersion } from "@/types/eval/version"
+import type { EvalDatasetVersion } from "@cognia/eval-core/domain/version"
 import type { EvalRunCaseRow } from "./eval-run-cases"
 import type {
   EvalAdjudicationRow,
@@ -309,7 +327,7 @@ import type {
 import type { CalibrationItemRow } from "./calibration-items"
 import type { CalibrationRunRow } from "./calibration-runs"
 import type { BackgroundTaskJournalRow } from "./background-tasks"
-import type { ContextCommentRow } from "@/types/context-comment"
+import type { ContextCommentRow } from "@cognia/plugin-contract/types/context-comment"
 import type { WorkflowReview, WorkflowReviewSuggestion } from "@/types/workflow/review"
 import type {
   WorkflowAnnotationSet,
@@ -340,14 +358,14 @@ import type {
   SiteProjectRow,
   SiteResourceRow,
   SiteVersionRow,
-} from "@/types/sites"
-import type { Memory } from "@/types/memory/memory"
+} from "@cognia/plugin-contract/types/sites"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import type {
   MemoryAuditEvent,
   MemoryEvidence,
   MemoryJob,
   MemoryOperationRow,
-} from "@/types/memory/governance"
+} from "@cognia/memory/types/governance"
 import type {
   PetProfile,
   PetActivityRow,
@@ -355,7 +373,7 @@ import type {
   PetAchievementRecord,
   PetConversationRow,
   PetInventoryRow,
-} from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
 import { encryptedAccountDatabaseName } from "@/lib/runtime/account-database-name"
 import { encryptedRuntimeTargetDatabaseName } from "@/lib/runtime/target-registry"
 import { rootsFromLegacy } from "@/lib/workspace/roots"
@@ -1782,43 +1800,55 @@ export class CogniaDB extends Dexie {
   // sync). See `lib/db/agent-team-board.ts`.
   agentTeamBoard!: Table<AgentTeamBoardRow, string>
   // v145 — durable local AgentTeam runtime. Never registered for sync/export.
-  agentTeamRuns!: Table<import("@/types/agent/agent-team-runtime").AgentTeamRunRecord, string>
+  agentTeamRuns!: Table<
+    import("@cognia/plugin-contract/types/agent/agent-team-runtime").AgentTeamRunRecord,
+    string
+  >
   agentTeams!: Table<import("./agent-team-definitions").AgentTeamRow, string>
   agentTeammates!: Table<import("./agent-team-definitions").AgentTeammateRow, string>
   agentTeamTasks!: Table<import("./agent-team-definitions").AgentTeamTaskRow, string>
-  agentTeamChildRuns!: Table<import("@/types/agent/agent-team-runtime").AgentTeamChildRun, string>
+  agentTeamChildRuns!: Table<
+    import("@cognia/plugin-contract/types/agent/agent-team-runtime").AgentTeamChildRun,
+    string
+  >
   agentTeamTrajectory!: Table<
-    import("@/types/agent/agent-team-runtime").AgentTeamTrajectoryEvent,
+    import("@cognia/plugin-contract/types/agent/agent-team-runtime").AgentTeamTrajectoryEvent,
     string
   >
   agentTeamCheckpoints!: Table<
-    import("@/types/agent/agent-team-runtime").AgentTeamCheckpoint,
+    import("@cognia/plugin-contract/types/agent/agent-team-runtime").AgentTeamCheckpoint,
     string
   >
-  agentTeamDecisions!: Table<import("@/types/agent/agent-team-runtime").AgentTeamDecision, string>
+  agentTeamDecisions!: Table<
+    import("@cognia/plugin-contract/types/agent/agent-team-runtime").AgentTeamDecision,
+    string
+  >
   agentTeamSteeringReceipts!: Table<
-    import("@/types/agent/agent-team-runtime").AgentTeamSteeringReceipt,
+    import("@cognia/plugin-contract/types/agent/agent-team-runtime").AgentTeamSteeringReceipt,
     string
   >
-  agentTeamEvidence!: Table<import("@/types/agent/agent-team-runtime").AgentTeamEvidence, string>
+  agentTeamEvidence!: Table<
+    import("@cognia/plugin-contract/types/agent/agent-team-runtime").AgentTeamEvidence,
+    string
+  >
   agentTeamDeliveryGraphs!: Table<
-    import("@/types/agent/agent-team-runtime").AgentTeamDeliveryGraph,
+    import("@cognia/plugin-contract/types/agent/agent-team-runtime").AgentTeamDeliveryGraph,
     string
   >
   agentTeamDeliveryNodes!: Table<
-    import("@/types/agent/agent-team-runtime").AgentTeamDeliveryNode,
+    import("@cognia/plugin-contract/types/agent/agent-team-runtime").AgentTeamDeliveryNode,
     string
   >
   agentTeamRetrospectives!: Table<
-    import("@/types/agent/agent-team-runtime").AgentTeamRetrospective,
+    import("@cognia/plugin-contract/types/agent/agent-team-runtime").AgentTeamRetrospective,
     string
   >
   agentTeamContentObjects!: Table<
-    import("@/types/agent/agent-team-runtime").AgentTeamContentObject,
+    import("@cognia/plugin-contract/types/agent/agent-team-runtime").AgentTeamContentObject,
     string
   >
   projectEnvironmentVersions!: Table<
-    import("@/types/project-environment").ProjectEnvironmentVersion,
+    import("@cognia/plugin-contract/types/project-environment").ProjectEnvironmentVersion,
     string
   >
   // v132 — Unified Template Platform. Definitions/packages/instance provenance
@@ -1867,35 +1897,44 @@ export class CogniaDB extends Dexie {
   // `types/notifications/{target,subscription,delivery,decision,result}.ts`;
   // the DB access modules are `lib/db/notifications*.ts` and
   // `lib/db/notification-*.ts`.
-  notificationTargets!: Table<import("@/types/notifications/target").NotificationTarget, string>
+  notificationTargets!: Table<
+    import("@cognia/plugin-contract/types/notifications/target").NotificationTarget,
+    string
+  >
   notificationSubscriptions!: Table<
-    import("@/types/notifications/subscription").NotificationSubscription,
+    import("@cognia/plugin-contract/types/notifications/subscription").NotificationSubscription,
     string
   >
   notificationProjectionWork!: Table<
-    import("@/types/notifications/delivery").NotificationProjectionWork,
+    import("@cognia/plugin-contract/types/notifications/delivery").NotificationProjectionWork,
     string
   >
-  runResultSummaries!: Table<import("@/types/notifications/result").RunResultSummary, string>
+  runResultSummaries!: Table<
+    import("@cognia/plugin-contract/types/notifications/result").RunResultSummary,
+    string
+  >
   notificationPublications!: Table<
-    import("@/types/notifications/delivery").NotificationPublication,
+    import("@cognia/plugin-contract/types/notifications/delivery").NotificationPublication,
     string
   >
   notificationDeliveryIntents!: Table<
-    import("@/types/notifications/delivery").NotificationDeliveryIntent,
+    import("@cognia/plugin-contract/types/notifications/delivery").NotificationDeliveryIntent,
     string
   >
   notificationDeliveryAttempts!: Table<
-    import("@/types/notifications/delivery").NotificationDeliveryAttempt,
+    import("@cognia/plugin-contract/types/notifications/delivery").NotificationDeliveryAttempt,
     string
   >
   notificationPolicyState!: Table<
-    import("@/types/notifications/decision").NotificationPolicyStateRow,
+    import("@cognia/plugin-contract/types/notifications/decision").NotificationPolicyStateRow,
     string
   >
-  notificationTimers!: Table<import("@/types/notifications/delivery").NotificationTimer, string>
+  notificationTimers!: Table<
+    import("@cognia/plugin-contract/types/notifications/delivery").NotificationTimer,
+    string
+  >
   notificationAggregateMembers!: Table<
-    import("@/types/notifications/delivery").NotificationAggregateMember,
+    import("@cognia/plugin-contract/types/notifications/delivery").NotificationAggregateMember,
     string
   >
 
@@ -1976,7 +2015,7 @@ export class CogniaDB extends Dexie {
   messageSyncClock!: Table<MessageSyncClock, MessageSyncClock["id"]>
 
   // v212 — user-started history backfill runs (project-context mining).
-  projectMiningRuns!: Table<import("@/types/memory/governance").ProjectMiningRun, string>
+  projectMiningRuns!: Table<import("@cognia/memory/types/governance").ProjectMiningRun, string>
 
   // v219 — the scheduler's two stores, folded in from the standalone
   // `CogniaSchedulerDB`. Reached through `lib/scheduler/scheduler-db.ts`'s
@@ -2217,13 +2256,16 @@ export class CogniaDB extends Dexie {
   // Derived + local-only. See `lib/db/usage-source-states.ts`.
   usageSourceStates!: Table<import("@/lib/db/usage-source-states").UsageSourceStateRow, string>
   // v76 — Semantic tool routes. See `lib/db/tool-routes.ts`.
-  toolRoutes!: Table<import("@/types/routing/tool-route").ToolRouteRecord, string>
+  toolRoutes!: Table<
+    import("@cognia/plugin-contract/types/routing/tool-route").ToolRouteRecord,
+    string
+  >
   // v77 — Pet conversation history. See `lib/db/pet-conversation.ts`.
   petConversationV2!: Table<PetConversationRow, string>
   // v96 — Attention Radar reports. See `lib/db/radar-reports.ts`.
-  radarReports!: Table<import("@/types/radar").RadarReport, string>
+  radarReports!: Table<import("@cognia/plugin-contract/types/radar/index").RadarReport, string>
   // v97 — Content capture store. See `lib/db/captured-items.ts`.
-  capturedItems!: Table<import("@/types/capture").CapturedItem, string>
+  capturedItems!: Table<import("@cognia/plugin-contract/types/capture/index").CapturedItem, string>
   // v105 — Fleet agent-monitor session history. See `lib/db/fleet-sessions.ts`.
   fleetSessions!: Table<import("./fleet-sessions").FleetSessionHistoryRow, string>
   // v98 — External Bridge inbound-write review queue. See `lib/db/inbound-drafts.ts`.
@@ -2255,7 +2297,10 @@ export class CogniaDB extends Dexie {
   browserProfiles!: Table<import("./browser-profiles").BrowserProfileRow, string>
   browserDomainGrants!: Table<import("./browser-profiles").BrowserDomainGrantRow, string>
   // v144 — device-local project environments and controlled CDP metadata.
-  projectEnvironments!: Table<import("@/types/project-environment").ProjectEnvironment, string>
+  projectEnvironments!: Table<
+    import("@cognia/plugin-contract/types/project-environment").ProjectEnvironment,
+    string
+  >
   cdpGrants!: Table<import("@/types/browser-developer").CdpGrant, string>
   cdpAuditEvents!: Table<import("@/types/browser-developer").CdpAuditEvent, string>
 

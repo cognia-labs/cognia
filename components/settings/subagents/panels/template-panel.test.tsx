@@ -5,7 +5,7 @@
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-import type { SubAgentTemplate } from "@/types/agent/sub-agent"
+import type { SubAgentTemplate } from "@cognia/plugin-contract/types/agent/sub-agent"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,

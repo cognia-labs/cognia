@@ -33,7 +33,7 @@
  * ledger of ordinary Agent/workflow calls — does not skip it.
  */
 
-import type { AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { CaptureStreamEvent } from "@/lib/ai/agent/execution/capture-types"
 import {
   delegateDeliveryOf,

@@ -17,7 +17,7 @@
 import type { BackgroundTaskJournalRecord, BackgroundDispatchRecovery } from "./registry-core"
 import type { ResolvedCaller } from "@/lib/ai/agent/execution/delegation/dispatch-run"
 import { classifyDispatchSideEffect } from "@/lib/ai/agent/execution/delegation/dispatch-retry"
-import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
+import type { PluginSubagentDef } from "@cognia/plugin-contract/types/plugin/plugin-subagent"
 import { computeStableDigest } from "@/lib/ai/agent/execution/fingerprint"
 import { getDb } from "@/lib/db/schema"
 import {

@@ -39,7 +39,7 @@ import {
   type CogpackSchemaVersion,
   type CogpackSignature,
   type ReproducibleInstallOrigin,
-} from "@/types/plugin/plugin-cogset"
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 export const COGPACK_LABEL = "Cogpack"
 export const COGPACK_MANIFEST_PATH = "manifest.json"

@@ -3,7 +3,7 @@ import {
   registerBalanceAdapter,
   __resetBalanceAdaptersForTesting,
 } from "@/lib/plugin/registries/balance-adapter-registry"
-import type { PluginBalanceAdapterDef } from "@/types/plugin/plugin-balance-adapter"
+import type { PluginBalanceAdapterDef } from "@cognia/plugin-contract/types/plugin/plugin-balance-adapter"
 
 function fakeAdapter(id: string, key: string, host?: string): PluginBalanceAdapterDef {
   return {

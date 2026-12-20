@@ -15,7 +15,7 @@ import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { duplicateWorkflow } from "@/lib/db/workflows"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import { workflowEditorHref } from "./playbook-workflow-opener"
 

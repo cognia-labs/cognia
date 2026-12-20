@@ -25,7 +25,7 @@ import type {
   ExternalAgentProtocol,
   ExternalAgentRecommendedAction,
   ExternalAgentTransport,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import { normalizeExternalAgentValiditySnapshot } from "../canonical-contract"
 import { resolveExternalAgentSurfaceFromMetadata } from "../ecosystem-adapters"
 import { adaptPermissionMode } from "../policy/permission-modes"

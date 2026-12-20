@@ -22,8 +22,8 @@ import {
   type IssueGroupBy,
   type IssueGroupOrder,
 } from "./board-model"
-import type { IssueStatus } from "@/types/issues"
-import { priorityRank } from "@/types/issues"
+import type { IssueStatus } from "@cognia/plugin-contract/types/issues/index"
+import { priorityRank } from "@cognia/plugin-contract/types/issues/index"
 
 /** Dynamic membership rule, resolved against the viewer. */
 export type IssueViewScope = "all" | "assigned-to-me" | "created-by-me" | "my-agents"

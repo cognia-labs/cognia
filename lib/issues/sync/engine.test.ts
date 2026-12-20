@@ -53,7 +53,7 @@ import { claimSyncLease } from "@/lib/db/sync-leases"
 import { purgePluginExternalServices } from "@/lib/external-services/lifecycle"
 import { createLarkTaskSyncProvider } from "./providers/lark-task"
 import { createGithubSyncProvider, type GithubSyncProviderDeps } from "./providers/github"
-import type { IssueActor, IssueProject } from "@/types/issues"
+import type { IssueActor, IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
 import {
   issueSyncTarget,

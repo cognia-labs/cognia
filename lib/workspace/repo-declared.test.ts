@@ -1,5 +1,5 @@
 import type { Project } from "@/types"
-import type { WorkspaceRoot } from "@/types/workspace"
+import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 
 import { parseWorkspaceConfig } from "@/lib/project-environment/workspace-config"
 import { workspaceConfigDigest } from "@/lib/project-environment/workspace-config-trust"

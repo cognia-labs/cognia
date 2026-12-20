@@ -9,9 +9,9 @@ import {
   unregisterPetAchievementsByPlugin,
 } from "./pet-achievement-registry"
 import { createDefaultProfile } from "@/lib/pet/defaults"
-import { DEFAULT_CARE_STATE, effectiveStats } from "@/types/pet"
-import type { PetAchievementContext, PetBones } from "@/types/pet"
-import type { PluginPetAchievementDef } from "@/types/plugin/plugin-pet"
+import { DEFAULT_CARE_STATE, effectiveStats } from "@cognia/plugin-contract/types/pet/index"
+import type { PetAchievementContext, PetBones } from "@cognia/plugin-contract/types/pet/index"
+import type { PluginPetAchievementDef } from "@cognia/plugin-contract/types/plugin/plugin-pet"
 
 function def(partial: Partial<PluginPetAchievementDef> = {}): PluginPetAchievementDef {
   return {

@@ -20,8 +20,8 @@
 
 import type { ExtractDeps } from "@cognia/ocr"
 import { loadPort } from "@/lib/modules/ports"
-import type { OcrInput, OcrResult } from "@/types/ocr"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { OcrInput, OcrResult } from "@cognia/plugin-contract/types/ocr/index"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import { appendAudit } from "./audit"
 
 /** Image segment widened with the inline byte fields adapters attach. */

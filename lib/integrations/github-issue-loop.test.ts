@@ -19,7 +19,7 @@ import { executeAgent } from "@/lib/ai/agent/agent-executor"
 import { getIntegrationAccount, getIntegrationActionJob } from "@/lib/db/integrations"
 import { cloneToWorkspace, commitAndPush, removeWorkspace } from "@/lib/github/workspace"
 import { getProvider } from "@/lib/plugin/auth/auth-provider-registry"
-import type { IntegrationActionHandlerContext } from "@/types/plugin/plugin-integration"
+import type { IntegrationActionHandlerContext } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import { runGithubIssueLoop, type GithubIssueLoopDependencies } from "./github-issue-loop"
 
 const context: IntegrationActionHandlerContext = {

@@ -7,7 +7,7 @@
  * dependencies such as overlay/menu trigger components.
  */
 
-import type { A2UIComponent, A2UIComponentType } from "@/types/a2ui/schema"
+import type { A2UIComponent, A2UIComponentType } from "@cognia/plugin-contract/types/a2ui/schema"
 
 export interface A2UIComponentBundle {
   rootId: string

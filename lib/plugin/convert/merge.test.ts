@@ -1,5 +1,5 @@
 import { mergeContribution, parseExistingManifest } from "./merge"
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 
 const EXISTING = {
   id: "my-plugin",

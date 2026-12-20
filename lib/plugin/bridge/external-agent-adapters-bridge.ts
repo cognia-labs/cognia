@@ -16,8 +16,8 @@
  */
 
 import { nanoid } from "nanoid"
-import type { PluginManifest } from "@/types/plugin/plugin"
-import type { PluginExternalAgentAdapterDef } from "@/types/plugin/plugin-external-agent-adapter"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { PluginExternalAgentAdapterDef } from "@cognia/plugin-contract/types/plugin/plugin-external-agent-adapter"
 import { sanitizePluginCapabilityMatrix } from "@cognia/agent-config-types/external-agent-capability"
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"

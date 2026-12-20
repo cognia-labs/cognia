@@ -16,7 +16,7 @@
  */
 import type Dexie from "dexie"
 import type { Table } from "dexie"
-import type { AgentSystemType } from "@/types/agent/agent-team"
+import type { AgentSystemType } from "@cognia/plugin-contract/types/agent/agent-team"
 
 /** What a parked delegation runs once approved, its texts redacted. */
 export interface ParkedDelegationRun {

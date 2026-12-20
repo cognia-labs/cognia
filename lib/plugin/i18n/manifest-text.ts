@@ -8,7 +8,7 @@
  * the user's locale, then English, then the literal `name` / `description`.
  */
 
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 type ManifestText = Pick<
   PluginManifest,

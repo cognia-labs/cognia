@@ -8,7 +8,7 @@ import type { AppSettings } from "@cognia/agent-config-types"
 // Off a paired client the real mirror is `null`; tests that need one say so.
 jest.mock("@/lib/settings/mirror-to-host", () => ({ prepareSettingsMirror: jest.fn(() => null) }))
 import { prepareSettingsMirror } from "@/lib/settings/mirror-to-host"
-import { DEFAULT_BACKGROUND_SETTINGS } from "@/types/appearance"
+import { DEFAULT_BACKGROUND_SETTINGS } from "@cognia/plugin-contract/types/appearance/index"
 import { DEFAULT_UPDATE_SETTINGS } from "@cognia/agent-config-types"
 import { DEFAULT_AUTO_ROUTING } from "@cognia/provider-types/auto-router"
 import { DEFAULTS, addAlwaysAllow, getSettings, removeAlwaysAllow, saveSettings } from "./settings"

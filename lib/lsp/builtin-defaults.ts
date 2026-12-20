@@ -15,7 +15,7 @@
  * `sendOptions.lsp` — it never reads this file directly.
  */
 
-import type { LspServerConfig } from "@/types/lsp/config"
+import type { LspServerConfig } from "@cognia/plugin-contract/types/lsp/config"
 
 /**
  * Default servers, mirroring the original hard-coded `SERVERS` registry. Each

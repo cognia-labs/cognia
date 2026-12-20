@@ -16,7 +16,7 @@
  * logged and never breaks the write path or its siblings.
  */
 
-import type { IssueEvent, IssueEventKind } from "@/types/issues"
+import type { IssueEvent, IssueEventKind } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueEventListener } from "@cognia/plugin-contract/lib/issues/event-bus"
 export type { IssueEventListener } from "@cognia/plugin-contract/lib/issues/event-bus"
 

@@ -17,7 +17,10 @@ import { Textarea } from "@/components/ui/textarea"
 import { MarkdownRenderer } from "@/components/chat/markdown-renderer"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { useCopy } from "@/hooks/ui/use-copy"
-import type { AgentTaskComment, TaskCommentAttachment } from "@/types/agent/agent-team"
+import type {
+  AgentTaskComment,
+  TaskCommentAttachment,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { senderColor } from "./sender-color"
 
 /** Operator-authored comments use this synthetic author id. */

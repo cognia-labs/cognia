@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import { DEFAULT_TEAM_CONFIG } from "@/types/agent/agent-team"
+import { DEFAULT_TEAM_CONFIG } from "@cognia/plugin-contract/types/agent/agent-team"
 
 jest.mock("@cognia/logging", () => {
   // Namespace-agnostic on purpose. These mocks used to list the handful of

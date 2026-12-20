@@ -13,12 +13,12 @@
  * should not, which is the failure mode with no error message.
  */
 
-import type { BotEventEnvelopeV1, BotEventSource } from "@/types/bot/event"
+import type { BotEventEnvelopeV1, BotEventSource } from "@cognia/plugin-contract/types/bot/event"
 import type {
   PluginBotPolicyV1,
   PluginBotRetryPolicy,
   PluginBotTriggerDef,
-} from "@/types/plugin/plugin-bot"
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import { botDeliveryId, interpolateEnvelopeTemplate } from "./envelope"
 import { evaluateBotLoopGuard, type BotLoopVerdict } from "./provenance"

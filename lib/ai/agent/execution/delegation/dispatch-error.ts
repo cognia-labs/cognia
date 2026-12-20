@@ -18,7 +18,7 @@ import type {
   PluginDispatchErrorEnvelope,
   PluginSubagentDispatchRejection,
   PluginSubagentDispatchResult,
-} from "@/types/plugin/plugin-agent-sdk"
+} from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 import type { ChildRunOutcome, SubagentDispatchResultWithPause } from "@/types/execution/child-run"
 
 /**

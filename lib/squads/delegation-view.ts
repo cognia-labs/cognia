@@ -15,13 +15,16 @@
  * states (`awaiting_approval`, a refusal), which have no row yet.
  */
 
-import type { TeamDelegationRecord, TeamDelegationStatus } from "@/types/agent/agent-team"
+import type {
+  TeamDelegationRecord,
+  TeamDelegationStatus,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import {
   isTerminalRunStatus,
   type ExecutionRun,
   type ExecutionRunStatus,
   type ExecutionTerminalStatus,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 
 /** A run status that is neither plainly running nor settled. */
 export type PendingRunStatus = Exclude<ExecutionRunStatus, "running" | ExecutionTerminalStatus>

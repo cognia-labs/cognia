@@ -19,7 +19,7 @@ import type {
   ProviderCredential,
   ProviderId,
   ProviderPreset,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export interface BalanceRunnerDeps {
   authedRequest: typeof defaultAuthedRequest

@@ -3,7 +3,7 @@
  * Reuses `formatRunDuration` (workflow-doc) and `stepStatusIcon` (workflow-run-fold)
  * so glyphs/durations match the rest of the `/workflow` surface — no duplication.
  */
-import type { RunStatus, WorkflowRow } from "@/types/workflow/visual"
+import type { RunStatus, WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { formatRunDuration } from "./workflow-doc"
 import { stepStatusIcon, type RunStepView, type RunUsageTotals } from "./workflow-run-fold"
 import { formatCost, formatTokens } from "../format/usage"

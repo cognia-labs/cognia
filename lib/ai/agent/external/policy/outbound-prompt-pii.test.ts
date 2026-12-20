@@ -1,4 +1,4 @@
-import type { ExternalAgentMessage } from "@/types/agent/external-agent"
+import type { ExternalAgentMessage } from "@cognia/plugin-contract/types/agent/external-agent"
 
 import {
   assertExternalAgentContentSafety,

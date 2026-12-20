@@ -2,9 +2,12 @@
 
 import { act, renderHook } from "@testing-library/react"
 
-import { DEFAULT_BACKGROUND_SETTINGS, type BackgroundSettings } from "@/types/appearance"
-import { DEFAULT_WALLPAPER_ROTATION } from "@/types/appearance/wallpaper-rotation"
-import type { Wallpaper } from "@/types/appearance"
+import {
+  DEFAULT_BACKGROUND_SETTINGS,
+  type BackgroundSettings,
+} from "@cognia/plugin-contract/types/appearance/index"
+import { DEFAULT_WALLPAPER_ROTATION } from "@cognia/plugin-contract/types/appearance/wallpaper-rotation"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 
 const setBackground = jest.fn(async (_patch: Partial<BackgroundSettings>) => {})
 

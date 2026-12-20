@@ -6,7 +6,7 @@ import "@testing-library/jest-dom"
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { createEditorStore } from "@/lib/workflow/editor/store"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 // Mock the Radix Select to a native <select> so `onValueChange` is driveable
 // deterministically in jsdom (the real portal/pointer flow is flaky here).

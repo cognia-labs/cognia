@@ -20,7 +20,7 @@
 import { gitDiffFile, gitDiffRefsFile, gitDiffRefsFiles, gitStatus } from "@/lib/git/commands"
 import { gateTextForModel } from "@cognia/redact"
 import { isSensitiveResourcePath } from "@/lib/task-workspace/run-changes"
-import type { GitDiff, GitFileChange, GitStatus } from "@/types/git"
+import type { GitDiff, GitFileChange, GitStatus } from "@cognia/plugin-contract/types/git/index"
 import type { PromotionWorkspaceHandle } from "../workspace/promotion"
 
 /**

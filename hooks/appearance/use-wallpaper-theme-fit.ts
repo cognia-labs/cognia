@@ -22,7 +22,7 @@ import {
   type ThemeFit,
 } from "@/lib/appearance/wallpaper-legibility"
 import type { WallpaperThemeAnalysis } from "@/lib/appearance/wallpaper-theme-generator"
-import type { Wallpaper } from "@/types/appearance"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 
 export interface WallpaperThemeFitState {
   /** Null while there is no wallpaper, or it has not been measured yet. */

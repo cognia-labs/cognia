@@ -9,7 +9,7 @@ import {
   stepParticles,
   type SpawnOptions,
 } from "./particle-sim"
-import { CURSOR_EFFECT_KINDS } from "@/types/appearance"
+import { CURSOR_EFFECT_KINDS } from "@cognia/plugin-contract/types/appearance/index"
 
 /** Deterministic RNG so spawn geometry is reproducible. */
 function seeded(start = 0.5): () => number {

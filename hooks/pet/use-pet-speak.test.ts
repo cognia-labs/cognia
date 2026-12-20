@@ -3,7 +3,7 @@ import { usePetSpeak } from "./use-pet-speak"
 import { emitPetEvent, __resetPetEventBusForTesting } from "@/lib/pet/events/pet-event-bus"
 import { __resetSpeakLimiterForTesting } from "@/lib/pet/bubbles/speak-limiter"
 import { usePetStore } from "@/stores/pet/pet-store"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 import type { PetView } from "@/lib/pet/runtime/pet-view"
 import type { AppSettings } from "@cognia/agent-config-types"
 

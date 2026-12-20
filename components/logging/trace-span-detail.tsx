@@ -36,7 +36,7 @@ import { useObservabilityFormatters } from "@/hooks/observability/use-observabil
 import { useSpanLabels } from "@/hooks/observability/use-span-labels"
 import { cn } from "@/lib/utils"
 import { perfDashboardHref } from "@/lib/perf/dashboard-url"
-import type { AgentTraceSpan, SpanStatus } from "@/types/agent-trace/span"
+import type { AgentTraceSpan, SpanStatus } from "@cognia/plugin-contract/types/agent-trace/span"
 
 export interface TraceSpanDetailProps {
   span: AgentTraceSpan | null

@@ -10,7 +10,7 @@
  */
 
 import { projectSearchText } from "@/lib/chat/search/project-text"
-import type { Issue } from "@/types/issues"
+import type { Issue } from "@cognia/plugin-contract/types/issues/index"
 
 /** Longest title before the first line is elided at a word boundary. */
 const TITLE_MAX = 120

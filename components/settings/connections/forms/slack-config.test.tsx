@@ -77,7 +77,7 @@ const mockToastError = toast.error as jest.Mock
 
 import { SlackConfigDialog, parseSlackHistoryMaxPages } from "./slack-config"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import { defaultPrivateChatPolicy } from "@/types/connectors/policy"
+import { defaultPrivateChatPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 function makeAuthTestOkResponse(user = "testbot", team = "Test Workspace", userId = "UABC123") {
   return {

@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { SubagentPart } from "./subagent-part"
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
-import type { SubAgent } from "@/types/agent/sub-agent"
+import type { SubAgent } from "@cognia/plugin-contract/types/agent/sub-agent"
 import type { SubagentPart as SubagentPartType } from "@/lib/chat/parts-extensions"
 
 // `SubagentPart` renders a sub-agent invocation. Static identity (id, name,

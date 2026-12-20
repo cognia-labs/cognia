@@ -24,7 +24,10 @@
 import Dexie, { type Subscription } from "dexie"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { getDb } from "@/lib/db/schema"
-import type { VisualWorkflow, WorkflowNodeKind } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { loggers } from "@cognia/logging"
 
 const log = loggers.scheduler

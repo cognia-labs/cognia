@@ -7,7 +7,7 @@ import { NextIntlClientProvider } from "next-intl"
 import enMessages from "@/i18n/messages/en.json"
 import { getDb } from "@/lib/db/schema"
 import { createEditorStore, type EditorStore } from "@/lib/workflow/editor/store"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { DataTabs } from "./data-tabs"
 
 const restoreDb = setupDbTestFixture()

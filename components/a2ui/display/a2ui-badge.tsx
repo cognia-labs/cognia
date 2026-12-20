@@ -8,7 +8,10 @@
 import React, { memo } from "react"
 import { cn } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
-import type { A2UIComponentProps, A2UIBadgeComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIBadgeComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { useA2UIData } from "../a2ui-context"
 
 const variantMap: Record<string, "default" | "secondary" | "destructive" | "outline"> = {

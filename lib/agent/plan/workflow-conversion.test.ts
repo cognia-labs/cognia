@@ -1,10 +1,13 @@
-import type { AgentPlan, PlanStep } from "@/types/agent/plan"
-import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
+import type { AgentPlan, PlanStep } from "@cognia/plugin-contract/types/agent/plan"
+import { DEFAULT_PLAN_CONFIG } from "@cognia/plugin-contract/types/agent/plan"
 import { PlanExportError, planInputFromWorkflow, planWorkflowDraft } from "./workflow-conversion"
 import { PlanSynthesizeError } from "./synthesize-workflow"
 import { validateWorkflow } from "@/lib/workflow/definition/validate"
 import { validateNodeParams } from "@/lib/workflow/nodes/validate-params"
-import type { VisualWorkflow, WorkflowNodeKind } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 function step(over: Partial<PlanStep> = {}): PlanStep {
   return {

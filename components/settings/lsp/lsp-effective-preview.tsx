@@ -13,7 +13,7 @@
 
 import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
-import type { LspServerConfig, ResolvedLspServer } from "@/types/lsp/config"
+import type { LspServerConfig, ResolvedLspServer } from "@cognia/plugin-contract/types/lsp/config"
 import { resolveLspServers } from "@/lib/lsp/resolve-config"
 import { readProjectLspFile } from "@/lib/lsp/project-file-reader"
 import { useProjectStore } from "@/stores/project/project-store"

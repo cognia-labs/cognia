@@ -63,7 +63,7 @@ async function liveAvailability(): Promise<PetAvailability> {
     await Promise.all([
       import("@/lib/pet/access/availability"),
       import("@/lib/pet/settings"),
-      import("@/types/pet"),
+      import("@cognia/plugin-contract/types/pet/index"),
     ])
   // Read exactly the way the gate's `readEnabled` does, so the two never
   // disagree about an unset setting.

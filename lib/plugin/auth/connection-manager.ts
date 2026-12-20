@@ -39,7 +39,7 @@ import {
   PersonalCredentialRefusedError,
   type PersonalCredentialContext,
 } from "@/lib/execution/personal-credential"
-import type { IntegrationBotBindingRef } from "@/types/plugin/plugin-integration"
+import type { IntegrationBotBindingRef } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 
 function callProvider<T>(
   provider: AuthenticationProvider,

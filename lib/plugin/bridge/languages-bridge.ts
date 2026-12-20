@@ -17,7 +17,7 @@
  */
 
 import { parseJsonc } from "@/lib/jsonc"
-import type { VsCodeLanguage } from "@/types/plugin/plugin-vscode"
+import type { VsCodeLanguage } from "@cognia/plugin-contract/types/plugin/plugin-vscode"
 
 export interface VsCodeLanguageContribution {
   id: string

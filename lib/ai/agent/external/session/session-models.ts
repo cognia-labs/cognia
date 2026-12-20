@@ -37,7 +37,7 @@ import type {
   AcpSessionModelState,
   ExternalAgentCogniaModelBinding,
   ExternalAgentModelCapabilities,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import { parseGatewaySessionId } from "@/lib/ai/agent/external/config/gateway-task"
 import { findModelConfigOption, flattenValues } from "@cognia/agent-runtime-kit/config-options"
 import {

@@ -7,7 +7,7 @@
  * depend on its own accessors.
  */
 
-import type { PlanStatus } from "@/types/agent/plan"
+import type { PlanStatus } from "@cognia/plugin-contract/types/agent/plan"
 import type { CollabIssueActor } from "@/types/issues/collab"
 
 /**

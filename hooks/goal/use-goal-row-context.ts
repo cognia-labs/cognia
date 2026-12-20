@@ -15,7 +15,7 @@ import type { ChatSession } from "@cognia/agent-config-types"
 
 import { useCharacters } from "@/lib/data-hooks/context"
 import { latestJudgeReasons } from "@/lib/db/goals"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 import { useGoalSessions } from "./use-goal-sessions"
 

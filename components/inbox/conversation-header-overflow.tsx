@@ -39,7 +39,7 @@ import { getSession } from "@/lib/db/sessions"
 import { decideBadge } from "./adapter-health-decision"
 import { effectiveStatus } from "@/lib/db/conversation-overrides"
 import type { ConversationOverrideRow, OutboundJobStatus } from "@/lib/db/connector-types"
-import type { TriggerPolicy } from "@/types/connectors/policy"
+import type { TriggerPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 import {
   ConversationComputerUseControl,
   ConversationHealthControls,

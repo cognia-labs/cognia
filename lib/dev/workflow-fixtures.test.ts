@@ -4,7 +4,10 @@ import {
   type SeededWorkflowKind,
 } from "./workflow-fixtures"
 import { paramsSchemaFor } from "@/lib/workflow/nodes/params-schemas"
-import { WORKFLOW_NODE_KINDS, type WorkflowNodeKind } from "@/types/workflow/visual"
+import {
+  WORKFLOW_NODE_KINDS,
+  type WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 describe("workflow-fixtures", () => {
   it("registers a factory for every advertised kind", () => {

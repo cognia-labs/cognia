@@ -71,7 +71,7 @@ jest.mock("@/lib/plugin/auth/auth-attempts", () => ({
 import { cancelAttempt } from "@/lib/plugin/auth/auth-attempts"
 
 import { generateCodeVerifier } from "@cognia/provider-core/providers/oauth"
-import type { NetworkRequestOptions } from "@/types/plugin"
+import type { NetworkRequestOptions } from "@cognia/plugin-contract/types/plugin/index"
 
 jest.mock("@cognia/provider-core/providers/oauth", () => {
   const actual = jest.requireActual("@cognia/provider-core/providers/oauth")

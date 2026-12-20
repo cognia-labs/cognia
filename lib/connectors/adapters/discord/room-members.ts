@@ -7,7 +7,10 @@
  * channel, but the API does not provide a channel membership count.
  */
 
-import type { RoomMemberRead, RoomMemberReadOptions } from "@/types/connectors/room-members"
+import type {
+  RoomMemberRead,
+  RoomMemberReadOptions,
+} from "@cognia/plugin-contract/types/connectors/room-members"
 
 export type DiscordRosterRequest = (method: "GET", path: string) => Promise<unknown>
 

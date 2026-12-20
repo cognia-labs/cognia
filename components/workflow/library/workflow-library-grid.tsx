@@ -9,7 +9,7 @@
 import { useTranslations } from "next-intl"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import type { WorkflowFolder } from "@/types/workflow/folder"
-import type { RunStatus, WorkflowRow } from "@/types/workflow/visual"
+import type { RunStatus, WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { WorkflowFolderCard } from "./workflow-folder-card"
 import { WorkflowCard } from "./workflow-card"
 import { WorkflowDraggable } from "./workflow-draggable"

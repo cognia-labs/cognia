@@ -4,7 +4,11 @@ import React, { memo } from "react"
 import { A2UITrigger } from "../a2ui-child-renderer"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useA2UIData } from "../a2ui-context"
-import type { A2UIComponentProps, A2UIBaseComponent, A2UIStringOrPath } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIBaseComponent,
+  A2UIStringOrPath,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 export interface A2UITooltipComponent extends A2UIBaseComponent {
   component: "Tooltip"

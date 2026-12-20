@@ -41,8 +41,8 @@ import {
   snapshotVaults,
   snapshotCustomSubscriptionProviders,
 } from "@/lib/subscription/core/vault-snapshot"
-import type { ProviderId } from "@/types/subscription"
-import { ALL_PROVIDER_IDS } from "@/types/subscription"
+import type { ProviderId } from "@cognia/plugin-contract/types/subscription/index"
+import { ALL_PROVIDER_IDS } from "@cognia/plugin-contract/types/subscription/index"
 
 type ExportMode = "idle" | "exporting"
 type ImportMode = "idle" | "decrypting" | "preview" | "applying"

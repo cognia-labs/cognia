@@ -1,4 +1,4 @@
-import type { ConversationDeliveryTarget } from "@/types/connectors/event"
+import type { ConversationDeliveryTarget } from "@cognia/plugin-contract/types/connectors/event"
 import type { ConnectorConversationStateRow } from "./connector-types"
 import { getDb } from "./schema"
 

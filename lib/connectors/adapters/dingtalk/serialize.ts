@@ -11,8 +11,14 @@
  * A2UI surfaces project to DingTalk markdown (see {@link a2uiToDingTalkMarkdown}).
  */
 
-import type { OutboundRequest, SegmentDowngrade } from "@/types/connectors/outbound"
-import type { A2UISegmentContent, MessageSegment } from "@/types/connectors/segment"
+import type {
+  OutboundRequest,
+  SegmentDowngrade,
+} from "@cognia/plugin-contract/types/connectors/outbound"
+import type {
+  A2UISegmentContent,
+  MessageSegment,
+} from "@cognia/plugin-contract/types/connectors/segment"
 import { walkA2UISurface } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
 
 export type DingTalkMsgKey = "sampleText" | "sampleMarkdown"

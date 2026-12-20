@@ -2,8 +2,8 @@
 // additive on top of the deterministic base stats and capped so `base + progress`
 // can always reach (but not exceed) 100.
 
-import type { PetStatKey, PetStatProgress } from "@/types/pet"
-import { STAT_KEYS, normalizeStatProgress } from "@/types/pet"
+import type { PetStatKey, PetStatProgress } from "@cognia/plugin-contract/types/pet/index"
+import { STAT_KEYS, normalizeStatProgress } from "@cognia/plugin-contract/types/pet/index"
 
 /** Cap on a single stat's earned growth (base 0 + 100 progress = max 100). */
 export const MAX_STAT_PROGRESS = 100

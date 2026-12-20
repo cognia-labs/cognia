@@ -1,5 +1,5 @@
 import type { AgentRuntimeDescriptor } from "@/lib/ai/agent/runtime-catalog/types"
-import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import {
   buildRouteStamp,
   CODEX_PRESET_FAMILY,

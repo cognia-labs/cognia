@@ -15,7 +15,7 @@
 import { buildBotEventEnvelope } from "@/lib/bot/events/envelope"
 import { dispatchBotEvent, type DispatchBotEventResult } from "@/lib/bot/events/dispatch"
 import { provenanceForBotOutput } from "@/lib/bot/events/provenance"
-import type { BotEventEnvelopeV1 } from "@/types/bot/event"
+import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
 
 /** Dotted type a `source: "bot"` trigger matches. */
 export function botRunEventType(status: "completed" | "failed"): string {

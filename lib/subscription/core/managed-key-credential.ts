@@ -2,7 +2,7 @@ import { useAccountStore } from "@/stores/account/account-store"
 import { getSubscriptionProvider } from "./provider-registry"
 import { isTauri } from "@/lib/tauri"
 import { resolveSubscriptionEndpoint, subscriptionRequestHeaders } from "./provider-policy"
-import type { SubscriptionProviderDefinition } from "@/types/subscription/provider-definition"
+import type { SubscriptionProviderDefinition } from "@cognia/plugin-contract/types/subscription/provider-definition"
 import { getAccount, getActiveAccount, getProviderPreset, listPresets } from "./transport"
 
 /** Resolve a host-owned key just before dispatch; plugins receive only provider metadata. */

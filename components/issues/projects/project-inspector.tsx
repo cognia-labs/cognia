@@ -41,7 +41,11 @@ import {
 } from "@/lib/issues/project-progress"
 import { resourceKey, resourceLabel } from "@/lib/issues/sync/bindings"
 import type { IssueProjectUpdatePatch } from "@/lib/db/issue-projects"
-import { ISSUE_PRIORITIES, ISSUE_PROJECT_STATUSES, type IssueProject } from "@/types/issues"
+import {
+  ISSUE_PRIORITIES,
+  ISSUE_PROJECT_STATUSES,
+  type IssueProject,
+} from "@cognia/plugin-contract/types/issues/index"
 import { IssueTextEditor } from "../editors/issue-text-editor"
 import { IssuePriorityIcon } from "../issue-glyphs"
 import { IssueResourceSourceState } from "../kept-copy-source-state"

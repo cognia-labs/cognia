@@ -23,8 +23,8 @@ import type {
   PluginA2UIComponent,
   PluginCommand,
   A2UITemplateDef,
-} from "@/types/plugin"
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
+} from "@cognia/plugin-contract/types/plugin/index"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 import {
   createOverlayRegistry,
   type OverlayConflictInfo,

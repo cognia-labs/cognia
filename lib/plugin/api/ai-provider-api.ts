@@ -12,13 +12,13 @@ import type {
   AIChatOptions,
   AIChatChunk,
   AIEmbedOptions,
-} from "@/types/plugin/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import {
   PluginHostRuntimeUnavailableError,
   resolvePluginHostRuntime,
   type PluginHostRuntime,
 } from "@/lib/plugin/runtime/host-runtime"
-import type { PluginInvocationOptions } from "@/types/plugin/plugin-host-tools"
+import type { PluginInvocationOptions } from "@cognia/plugin-contract/types/plugin/plugin-host-tools"
 import { createPluginSystemLogger } from "../core/logger"
 import { createApiGuardedAPI } from "./api-permission-gate"
 import { assertNoLeakingPii } from "./plugin-pii-gate"
@@ -41,7 +41,7 @@ import type {
   CodeAdapterChunk,
   CodeAdapterRequest,
   CodeProtocolAdapterFactory,
-} from "@/types/plugin/plugin-protocol-adapter"
+} from "@cognia/plugin-contract/types/plugin/plugin-protocol-adapter"
 
 function toPluginAIModel(
   providerId: string,

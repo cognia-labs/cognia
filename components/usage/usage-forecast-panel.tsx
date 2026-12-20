@@ -22,7 +22,7 @@ import { useSettingsStore } from "@/stores/settings"
 import { formatBucketCost } from "@/lib/usage/session-analytics"
 import { projectedLimitCrossing, type MonthForecast } from "@/lib/usage/usage-insights"
 import { formatCost } from "@/types/system/usage"
-import type { LimitsMeterStatus } from "@/types/subscription"
+import type { LimitsMeterStatus } from "@cognia/plugin-contract/types/subscription/index"
 
 /** A projection past this share of the limit is drawn in the warning colour. */
 const WARN_RATIO = 0.8

@@ -25,7 +25,10 @@ import { Card } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
 import { Input } from "@/components/ui/input"
 import { TeammateExecutionBindingField } from "@/components/agent/team/teammate-execution-binding-field"
-import type { AgentTeam, TeammateExecutionBinding } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  TeammateExecutionBinding,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { DEFAULT_MAX_TEAM_DELEGATION_DEPTH } from "@/lib/squads/delegation-orchestrator"
 import {

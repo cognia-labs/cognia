@@ -6,7 +6,10 @@ import React from "react"
 import { A2UIInputGroupContext } from "./a2ui-input-group"
 import { render, screen, fireEvent } from "@testing-library/react"
 import { A2UITextField } from "./a2ui-textfield"
-import type { A2UITextFieldComponent, A2UIComponentProps } from "@/types/a2ui/schema"
+import type {
+  A2UITextFieldComponent,
+  A2UIComponentProps,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 // Mock the A2UI context
 const mockDataCtx = {

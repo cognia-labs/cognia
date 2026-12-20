@@ -22,7 +22,10 @@ import { sendPendingWebhookIntents } from "./webhook-sender"
 import { splitSecretRef } from "./feishu-webhook"
 import { connectorsHttpRequest, connectorsKeyringGet } from "@/lib/connectors/tauri/commands"
 import { subscribeNotificationProjectionWake } from "@/lib/db/notification-projection-work"
-import type { TauriHttpRequest, TauriHttpResponse } from "@/types/connectors/adapter"
+import type {
+  TauriHttpRequest,
+  TauriHttpResponse,
+} from "@cognia/plugin-contract/types/connectors/adapter"
 
 /** How often the reconcile sweep runs — the design's 30s floor. */
 export const NOTIFICATION_WORKER_SWEEP_MS = 30_000

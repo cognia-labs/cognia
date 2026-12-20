@@ -7,12 +7,12 @@
  */
 
 import type { AdapterCredentialLane, AdapterInstanceRow } from "./connector-types"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import { getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
 import { assertRunsHere, isOwnedElsewhere } from "@/lib/placement/ownership"
 import { hostAdapterInstanceWriter as hostWriter } from "./adapter-instance-remote-writer"
-import type { ItemOwner } from "@/types/placement/item-owner"
+import type { ItemOwner } from "@cognia/plugin-contract/types/placement/item-owner"
 import {
   validateOutboundRecipientGrants,
   type OutboundRecipientGrant,

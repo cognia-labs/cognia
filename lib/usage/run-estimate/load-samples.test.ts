@@ -10,8 +10,8 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import type { SessionUsageRow } from "@/lib/db/session-usage"
 import { externalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
-import type { ExecutionRun } from "@/types/execution/run"
-import type { Goal } from "@/types/goal"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 import { ESTIMATE_WINDOW_MS } from "./estimate"
 import {

@@ -7,7 +7,7 @@ import {
   WORKFLOW_NODE_KINDS,
   type VisualWorkflow,
   type WorkflowNodeKind,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import type {
   WorkflowPortableBundle,
   WorkflowPortableCompatibilityIssue,

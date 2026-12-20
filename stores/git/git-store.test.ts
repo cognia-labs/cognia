@@ -11,7 +11,12 @@ import {
   useGitStatus,
   useGitStore,
 } from "./git-store"
-import type { GitConflict, GitDiff, GitStatus, GitWorktree } from "@/types/git"
+import type {
+  GitConflict,
+  GitDiff,
+  GitStatus,
+  GitWorktree,
+} from "@cognia/plugin-contract/types/git/index"
 
 function mkDiff(path: string): GitDiff {
   return { path, oldContent: "", newContent: "", hunks: [], isBinary: false }

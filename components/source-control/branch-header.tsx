@@ -17,7 +17,7 @@ import { ArrowDownIcon, ArrowUpIcon, GitBranchIcon } from "lucide-react"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
-import type { GitBranch } from "@/types/git"
+import type { GitBranch } from "@cognia/plugin-contract/types/git/index"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
 import { BranchPicker } from "./branch-picker"
 

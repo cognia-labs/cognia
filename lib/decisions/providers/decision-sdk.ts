@@ -20,7 +20,10 @@ import {
 } from "@/lib/decisions/presets"
 import type { ResolvedDecisionEndpoint } from "@/lib/decisions/presets"
 import type { PlatformFetch } from "@/lib/network/platform-fetch"
-import type { DecisionProviderResponse, DecisionRequest } from "@/types/decisions"
+import type {
+  DecisionProviderResponse,
+  DecisionRequest,
+} from "@cognia/plugin-contract/types/decisions/index"
 
 type Endpoint = Extract<ResolvedDecisionEndpoint, { ok: true }>
 

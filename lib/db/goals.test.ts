@@ -1,5 +1,5 @@
 import Dexie from "dexie"
-import type { Goal, GoalConfig } from "@/types/goal"
+import type { Goal, GoalConfig } from "@cognia/plugin-contract/types/goal"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import {

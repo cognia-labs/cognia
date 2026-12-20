@@ -4,7 +4,7 @@
 
 import { fireEvent, render, screen } from "@testing-library/react"
 
-import { DEFAULT_MEMORY_CONFIG } from "@/types/memory/memory"
+import { DEFAULT_MEMORY_CONFIG } from "@cognia/plugin-contract/types/memory/memory"
 import { LearningPanel } from "./learning-panel"
 
 jest.mock("@/components/chat/motion/motion-reveal", () => ({

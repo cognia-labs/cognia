@@ -6,7 +6,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { getDb } from "@/lib/db/schema"
 import { createEditorStore } from "@/lib/workflow/editor/store"
-import type { VisualWorkflow, WorkflowRunRow } from "@/types/workflow/visual"
+import type { VisualWorkflow, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 // Mock the heavy run sub-components (tested in their own suites). The timeline
 // stub exposes a button that selects a step so we can drive the detail flow.

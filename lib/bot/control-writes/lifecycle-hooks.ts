@@ -21,8 +21,8 @@
  * credential binding ids the plugin must not see.
  */
 
-import type { PluginBotLifecycleHookName } from "@/types/plugin/plugin-bot"
-import type { BotLifecycleContextV1 } from "@/types/bot/run"
+import type { PluginBotLifecycleHookName } from "@cognia/plugin-contract/types/plugin/plugin-bot"
+import type { BotLifecycleContextV1 } from "@cognia/plugin-contract/types/bot/run"
 import type { BotInstallationRow } from "@/lib/db/bot-types"
 import type { ResolvedBotDefinition } from "@/lib/bot/installed-bot"
 import { getBot } from "@/lib/plugin/registries/bot-registry"

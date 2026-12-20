@@ -8,8 +8,8 @@ import type {
   PluginPermissionAPI,
   PluginAPIPermission,
   IntrospectablePluginPermission,
-} from "@/types/plugin/plugin"
-import type { PluginPermission } from "@/types/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import { CANONICAL_PLUGIN_PERMISSIONS } from "@cognia/plugin-sdk/contracts"
 import { createPluginSystemLogger } from "@/lib/plugin/core/logger"
 import { expandLegacyPermissions, getPermissionGuard } from "@/lib/plugin/security/permission-guard"

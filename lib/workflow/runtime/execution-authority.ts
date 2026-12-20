@@ -32,7 +32,7 @@ import type {
   WorkflowExecutionBinding,
   WorkflowInvocation,
   WorkflowVersion,
-} from "@/types/workflow/deployment"
+} from "@cognia/plugin-contract/types/workflow/deployment"
 import type {
   TriggerEvent,
   VisualWorkflow,
@@ -42,7 +42,7 @@ import type {
   WorkflowRunRow,
   WorkflowTriggerBinding,
   WorkflowTriggeredFrom,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { runWorkflow, type RunWorkflowResult } from "./orchestrator"
 import { getRunStepOutputs } from "./run-from-step"
 import { isWorkflowDeploymentControlPlaneEnabled } from "./feature-flags"
@@ -119,7 +119,7 @@ export interface ExecuteDeployedWorkflowInput {
   securityContext?: WorkflowRunSecurityContext
   retry?: {
     retryOfRunId: string
-    retryMode: import("@/types/workflow/visual").WorkflowRetryMode
+    retryMode: import("@cognia/plugin-contract/types/workflow/visual").WorkflowRetryMode
     operatedBy: string
     startStepId?: string
     seedRunId?: string
@@ -751,7 +751,7 @@ async function executeLegacyPublishedWorkflow(
 interface DriveInvocationInput {
   invocation: WorkflowInvocation
   version: WorkflowVersion
-  workflow: import("@/types/workflow/visual").VisualWorkflow
+  workflow: import("@cognia/plugin-contract/types/workflow/visual").VisualWorkflow
   trigger: TriggerEvent
   executionBinding: WorkflowExecutionBinding
   signal?: AbortSignal
@@ -1082,7 +1082,7 @@ export function executeWorkflowVersion(
 
 export interface RetryWorkflowRunInput {
   runId: string
-  mode: import("@/types/workflow/visual").WorkflowRetryMode
+  mode: import("@cognia/plugin-contract/types/workflow/visual").WorkflowRetryMode
   operatedBy: string
   startStepId?: string
   signal?: AbortSignal

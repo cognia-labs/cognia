@@ -14,7 +14,7 @@ import type {
   ConversationAddress,
   ConversationDeliveryTarget,
   NormalizedInboundEvent,
-} from "@/types/connectors/event"
+} from "@cognia/plugin-contract/types/connectors/event"
 import type { ChatSession, SendOptions } from "@cognia/agent-config-types"
 import type { AgentCompositionSelectionV1 } from "@cognia/agent-config-types/agent-composition"
 import type {

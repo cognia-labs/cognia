@@ -14,7 +14,11 @@
  * explicitly displaced providers across the whole requested dependency tree.
  */
 
-import type { PluginBinaryRequirement, PluginManifest, PluginPermission } from "@/types/plugin"
+import type {
+  PluginBinaryRequirement,
+  PluginManifest,
+  PluginPermission,
+} from "@cognia/plugin-contract/types/plugin/index"
 import type { PluginIntentPauseLease } from "@/lib/plugin/core/lifecycle-coordinator"
 import type { PluginManager } from "@/lib/plugin/core/manager"
 import { listPlugins, getPlugin, setPluginConfig } from "@/lib/db/plugins"

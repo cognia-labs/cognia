@@ -1,5 +1,5 @@
 import { converter, formatCss, parse, type Color } from "culori"
-import type { ThemeColors } from "@/types/plugin/plugin"
+import type { ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 
 const toOklch = converter("oklch")
 

@@ -2,7 +2,7 @@ import { codeServerClient, type CodeServerProxyArtifact } from "@/lib/codeserver
 import { recordPluginPointDiagnostic } from "@/lib/plugin/contracts/diagnostics-store"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
 import { isTauri } from "@/lib/tauri"
-import type { Plugin } from "@/types/plugin"
+import type { Plugin } from "@cognia/plugin-contract/types/plugin/index"
 
 import { IDE_CAPABILITY_CATALOG } from "./catalog"
 import { hashIdeManifest } from "./broker-runtime"

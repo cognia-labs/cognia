@@ -3,7 +3,7 @@ import type {
   ExtensionCompatibilityDiagnostic,
   ExtensionOperation,
   Plugin,
-} from "@/types/plugin"
+} from "@cognia/plugin-contract/types/plugin/index"
 import type { PluginRegistryEntry } from "./marketplace"
 import { resolvePluginIcon } from "../utils/icon"
 

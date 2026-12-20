@@ -3417,7 +3417,7 @@ describe("durable local executor stop evidence", () => {
         config: {
           repositories: [{ id: "primary", role: "primary", path: "/repo", writable: true }],
         },
-      } as import("@/types/agent/agent-team").AgentTeam
+      } as import("@cognia/plugin-contract/types/agent/agent-team").AgentTeam
       const runId = `lost-response-${mode}`
       await coordinator.prepareRun(team, runId)
       const dispatch = await beginDurableDispatch({
@@ -3675,7 +3675,7 @@ describe("durable local executor stop evidence", () => {
         config: {
           repositories: [{ id: "primary", role: "primary", path: "/repo", writable: true }],
         },
-      } as import("@/types/agent/agent-team").AgentTeam
+      } as import("@cognia/plugin-contract/types/agent/agent-team").AgentTeam
       const runId = `never-started-${phase}`
       await coordinator.prepareRun(team, runId)
       const dispatch = await beginDurableDispatch({
@@ -3806,7 +3806,7 @@ describe("durable local executor stop evidence", () => {
         config: {
           repositories: [{ id: "primary", role: "primary", path: "/repo", writable: true }],
         },
-      } as import("@/types/agent/agent-team").AgentTeam
+      } as import("@cognia/plugin-contract/types/agent/agent-team").AgentTeam
       const runId = `capture-stop-${mode}`
       await coordinator.prepareRun(team, runId)
       const dispatch = await beginDurableDispatch({

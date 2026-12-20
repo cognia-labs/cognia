@@ -98,7 +98,7 @@ import {
   type ChannelListView,
 } from "@/stores/ui"
 import { useSettingsStore } from "@/stores/settings"
-import { DEFAULT_SIDEBAR_SIDE, type SidebarSide } from "@/types/shell/sidebar"
+import { DEFAULT_SIDEBAR_SIDE, type SidebarSide } from "@cognia/plugin-contract/types/shell/sidebar"
 import { createPortal } from "react-dom"
 import {
   useTitleBarProjection,

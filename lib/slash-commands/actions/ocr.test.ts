@@ -1,7 +1,7 @@
 import { createNullOcrCache, createNullOcrPageCache } from "@cognia/ocr/cache-contract"
 import { buildOcrResultPart, handleOcrSlashCommand, parseOcrArgs } from "./ocr"
 import { createOcrRegistry } from "@cognia/ocr/registry"
-import { DEFAULT_OCR_SETTINGS, type OcrResult } from "@/types/ocr"
+import { DEFAULT_OCR_SETTINGS, type OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 import { OcrError } from "@cognia/ocr/errors"
 import type { ExtractDeps } from "@cognia/ocr"
 

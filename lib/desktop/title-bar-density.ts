@@ -13,7 +13,7 @@
  * from {@link TITLE_BAR_TIER_QUERIES}.
  */
 
-import type { BarItemMinWidth } from "@/types/shell/bars"
+import type { BarItemMinWidth } from "@cognia/plugin-contract/types/shell/bars"
 
 /** Narrowest first. */
 export type TitleBarTier = "compact" | "medium" | "regular" | "wide"

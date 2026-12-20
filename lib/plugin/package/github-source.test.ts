@@ -6,7 +6,7 @@ import {
   makeGithubMarketplaceClient,
   type GithubPluginPreview,
 } from "./github-source"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import * as ecosystem from "@/lib/plugin/convert/ecosystem"
 
 jest.mock("@/lib/plugin/convert/ecosystem", () => {

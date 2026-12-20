@@ -15,12 +15,12 @@
  * `lib/plugin/messaging/chat-middleware/feature-flag.ts`.
  */
 
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import type {
   ChatMiddleware,
   ChatMiddlewareRequest,
   ChatMiddlewareResponse,
-} from "@/types/plugin/plugin-chat-middleware"
+} from "@cognia/plugin-contract/types/plugin/plugin-chat-middleware"
 import {
   createPythonBackedProxy,
   isPythonBackedContribution,

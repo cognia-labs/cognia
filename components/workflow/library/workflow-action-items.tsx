@@ -24,7 +24,7 @@ import {
 } from "lucide-react"
 import { duplicateWorkflow, saveWorkflowAsTemplate } from "@/lib/db/workflows"
 import { isWorkflowReadOnly } from "@/lib/workflow/definition/read-only"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { useWorkflowLibraryStore } from "@/stores/workflow"
 import { usePinnedWorkflows } from "./use-pinned-workflows"
 

@@ -11,8 +11,8 @@ import path from "node:path"
 import { defaultAsyncDiscoveryFs, type AsyncDiscoveryFs } from "../util/fs"
 
 import type { McpTransport } from "@cognia/agent-config-types"
-import type { PluginType } from "@/types/plugin/plugin"
-import type { PluginMcpServerPresetDef } from "@/types/plugin/plugin-mcp-preset"
+import type { PluginType } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { PluginMcpServerPresetDef } from "@cognia/plugin-contract/types/plugin/plugin-mcp-preset"
 
 import { resolveHome } from "../config/load"
 

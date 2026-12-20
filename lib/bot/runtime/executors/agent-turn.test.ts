@@ -5,11 +5,14 @@ jest.mock("@/lib/bot/events/dispatch", () => ({
 import { outboundFingerprint } from "@/lib/policy/action-review/outbound-targets"
 import { runPluginAgentTurn } from "@/lib/plugin/api/agent-turn"
 
-import type { BotEventEnvelopeV1 } from "@/types/bot/event"
+import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
 
 import { BotExecutorUnavailableError, type BotExecutorContext } from "./types"
 import { agentTurnPrompt, agentTurnUsageBooking, createAgentTurnBotExecutor } from "./agent-turn"
-import { deliveryTargetFromEvent, type NormalizedInboundEvent } from "@/types/connectors/event"
+import {
+  deliveryTargetFromEvent,
+  type NormalizedInboundEvent,
+} from "@cognia/plugin-contract/types/connectors/event"
 import { parseTelegramUpdate } from "@/lib/connectors/adapters/telegram/parse"
 import { parseSlackEventCallback } from "@/lib/connectors/adapters/slack/parse"
 import { parseLarkEventEnvelope } from "@/lib/connectors/adapters/lark/parse"

@@ -84,7 +84,10 @@ import {
   useExternalAgentStore,
   type LifecycleExternalAgentConfig,
 } from "@/stores/agent/external-agent-store"
-import type { AcpPermissionMode, UpdateExternalAgentInput } from "@/types/agent/external-agent"
+import type {
+  AcpPermissionMode,
+  UpdateExternalAgentInput,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import { AgentStatePill } from "./agent-readiness-pipeline"
 import { CodexAppServerStatusCard } from "./codex-app-server-status-card"
 import { OpencodeStatusCard } from "./opencode-status-card"

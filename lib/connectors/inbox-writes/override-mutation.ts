@@ -25,7 +25,7 @@
 
 import { migrateLegacyConversationListState } from "@/lib/connectors/session-bindings"
 import { abortConversationRunControllers } from "@/lib/connectors/live-steer"
-import { parseConversationKey } from "@/types/connectors/event"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import {
   ConversationStateConflictError,

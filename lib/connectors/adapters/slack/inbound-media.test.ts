@@ -1,6 +1,6 @@
 import { enrichSlackInboundMedia, isSlackFileUrl } from "./inbound-media"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 const PRIVATE = "https://files.slack.com/files-pri/T1-F2/screenshot.png"
 

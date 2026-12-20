@@ -19,7 +19,7 @@ import {
   projectPatchSetChanges,
   type ChangeDiffAvailability,
 } from "@/lib/task-workspace/run-changes"
-import type { GitDiff, GitFileChange, GitFileStatus } from "@/types/git"
+import type { GitDiff, GitFileChange, GitFileStatus } from "@cognia/plugin-contract/types/git/index"
 import type {
   ReviewRepositoryRefs,
   ReviewScope,

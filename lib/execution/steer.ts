@@ -35,7 +35,7 @@ import { isLiveRunStatus } from "./run-status"
 import type { ExecutionOrigin } from "@/types/execution/origin"
 import { steerDisposition, type DerivedSteerSource } from "./steer-queue"
 import type { SteerDegradedReason, SteerDeliverySummary } from "./run-control"
-import type { ExecutionRun, ExecutionRunKind } from "@/types/execution/run"
+import type { ExecutionRun, ExecutionRunKind } from "@cognia/plugin-contract/types/execution/run"
 
 /** What to steer: a run row, or the live turn of a conversation. */
 export type SteerTarget = { runId: string } | { sessionId: string }

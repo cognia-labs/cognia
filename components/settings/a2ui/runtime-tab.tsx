@@ -28,7 +28,10 @@ import {
 import { useSettingsStore } from "@/stores/settings"
 import { useA2UIStore } from "@/stores/a2ui"
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { A2UIWidgetHostStrategy, A2UIWidgetTheme } from "@/types/a2ui/schema"
+import type {
+  A2UIWidgetHostStrategy,
+  A2UIWidgetTheme,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 const HOST_STRATEGIES: A2UIWidgetHostStrategy[] = [
   "native",

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { OcrSetupWizard, hasNoCloudCredentials } from "./ocr-setup-wizard"
-import { DEFAULT_OCR_SETTINGS, type UserOcrSettings } from "@/types/ocr"
+import { DEFAULT_OCR_SETTINGS, type UserOcrSettings } from "@cognia/plugin-contract/types/ocr/index"
 
 function freshSettings(): UserOcrSettings {
   return { ...DEFAULT_OCR_SETTINGS }

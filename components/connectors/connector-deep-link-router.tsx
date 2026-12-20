@@ -33,7 +33,7 @@ import {
 } from "@/lib/capacitor/deeplink"
 import { close as closeCapacitorBrowser } from "@/lib/capacitor/browser"
 import { CONNECTOR_OAUTH_STATE_KEY } from "@/lib/connectors/oauth-state"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 
 /** Matches: cognia://connector/oauth/<adapterType>?code=…&state=… */
 const OAUTH_PATH_RE = /^cognia:\/\/connector\/oauth\/([^?#/]+)/
@@ -128,7 +128,7 @@ async function handleOAuthUrl(raw: string, t: OAuthToastT): Promise<void> {
   // ── Step 2: look up handler ────────────────────────────────────────────────
   const [{ oauthRegistry }, { isPlatformKind }] = await Promise.all([
     import("@/lib/connectors/oauth-registry"),
-    import("@/types/connectors/platform-kind"),
+    import("@cognia/plugin-contract/types/connectors/platform-kind"),
   ])
   if (!isPlatformKind(adapterType)) {
     toast.error(t("unknownPlatform", { platform: adapterType }))

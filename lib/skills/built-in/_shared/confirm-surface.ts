@@ -7,7 +7,7 @@
  * `lark/_helpers.ts` re-exports it so existing importers are untouched.
  */
 
-import type { A2UISegmentContent } from "@/types/connectors/segment"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
 
 /**
  * Two buttons (Confirm / Cancel) — the dispatcher's binding looks up

@@ -12,7 +12,7 @@ import path from "node:path"
 import { probeRuntimeVersion } from "@/cli/src/runtime/external/version-probe"
 import { findRuntimeById } from "@/lib/ai/agent/external/config/install-catalog"
 import { createAcpClientAdapter } from "@/lib/ai/agent/external/integrations/acp"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 import {
   check,
   connect,

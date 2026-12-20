@@ -15,7 +15,7 @@ import type {
   GitStashEntry,
   GitStatus,
   GitStatusGroup,
-} from "@/types/git"
+} from "@cognia/plugin-contract/types/git/index"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
 
 /**

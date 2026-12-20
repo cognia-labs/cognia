@@ -4,7 +4,7 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import type { Transport } from "@/lib/tauri/transport-types"
-import type { ExecutionRunBinding } from "@/types/execution/run"
+import type { ExecutionRunBinding } from "@cognia/plugin-contract/types/execution/run"
 import { getDb } from "@/lib/db/schema"
 
 import { syncExecutionRunBindings } from "./execution-run-bindings"

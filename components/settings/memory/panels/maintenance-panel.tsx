@@ -18,7 +18,7 @@ import { useTranslations } from "next-intl"
 
 import { Label } from "@/components/ui/label"
 import { ClampedNumberInput } from "@/components/settings/common/clamped-number-input"
-import type { MemoryConfig } from "@/types/memory/memory"
+import type { MemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import type { MemoryInsights } from "@/hooks/memory/use-memory-insights"
 import { GatedGroup, MemoryToggleRow, SliderRow } from "../memory-controls"
 

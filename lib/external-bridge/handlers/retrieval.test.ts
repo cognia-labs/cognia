@@ -2,7 +2,7 @@ jest.mock("@/lib/retrieval/external", () => ({ runExternalRetrievalTool: jest.fn
 
 import { runExternalRetrievalTool } from "@/lib/retrieval/external"
 import type { Project } from "@/types"
-import type { ExternalBridgeSettings } from "@/types/external-bridge"
+import type { ExternalBridgeSettings } from "@cognia/plugin-contract/types/external-bridge/index"
 import { retrievalToolCore, type RetrievalToolDeps, type RetrievalToolInput } from "./retrieval"
 
 const CALLER = "mcp:cursor"

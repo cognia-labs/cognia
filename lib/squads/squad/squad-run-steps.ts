@@ -14,7 +14,7 @@
  * cross-kind detail lives on `/agent-runs`, which the message links to.
  */
 
-import type { RunEvent, RunEventType } from "@/types/execution/run"
+import type { RunEvent, RunEventType } from "@cognia/plugin-contract/types/execution/run"
 
 export type SquadRunStepStatus = "running" | "completed" | "failed" | "skipped"
 

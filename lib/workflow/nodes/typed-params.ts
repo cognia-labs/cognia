@@ -21,7 +21,7 @@ import type {
   WorkflowNode,
   WorkflowNodeData,
   WorkflowNodeKind,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import type { ParamsSchemas } from "./params-schemas"
 
 /**

@@ -9,7 +9,11 @@ import { renderHook } from "@testing-library/react"
 import { useSquadFleet } from "./use-squad-fleet"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { AgentTeam, AgentTeammate, TeamStatus } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  TeamStatus,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 let mirroredCount: number | undefined = 0
 jest.mock("@/hooks/data/use-client-live-query", () => ({ useClientLiveQuery: () => mirroredCount }))

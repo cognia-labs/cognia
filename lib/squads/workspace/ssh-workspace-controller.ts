@@ -54,9 +54,9 @@ import { shellQuote, type SshWorkspaceGitChannel } from "@/lib/terminal/ssh-work
 import { isSensitiveResourcePath } from "@/lib/task-workspace/run-changes"
 import type { ChangeKind, ResourceChange } from "@/lib/task-workspace/types"
 import type { ReviewGitOps } from "../ledger/review-evidence"
-import type { AgentTeam } from "@/types/agent/agent-team"
-import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
-import type { ProjectEnvironmentVersion } from "@/types/project-environment"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { SessionSshWorkspaceBinding } from "@cognia/plugin-contract/types/execution-context"
+import type { ProjectEnvironmentVersion } from "@cognia/plugin-contract/types/project-environment"
 import { normalizeRemoteRoot } from "@/lib/workspace/remote-trust"
 
 import { integrateTeamRun, type TeamIntegrationCandidate } from "./integrate-team-run"

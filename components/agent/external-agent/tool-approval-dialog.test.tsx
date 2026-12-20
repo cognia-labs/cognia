@@ -7,7 +7,7 @@ import { NextIntlClientProvider } from "next-intl"
 
 import en from "@/i18n/messages/en.json"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import type { AcpPermissionOption } from "@/types/agent/external-agent"
+import type { AcpPermissionOption } from "@cognia/plugin-contract/types/agent/external-agent"
 
 import { ToolApprovalDialog, type ToolApprovalRequest } from "./tool-approval-dialog"
 

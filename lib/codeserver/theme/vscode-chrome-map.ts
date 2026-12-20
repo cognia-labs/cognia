@@ -34,7 +34,7 @@
  *
  * Reference: https://code.visualstudio.com/api/references/theme-color
  */
-import type { ThemeColors } from "@/types/plugin/plugin"
+import type { ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 
 /** A cognia palette slot, optionally composited at `alpha` (0..1). */
 export interface ChromeSource {

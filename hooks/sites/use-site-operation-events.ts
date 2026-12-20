@@ -11,7 +11,7 @@
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 
 import { listSiteOperationEvents } from "@/lib/db/sites"
-import type { SiteOperationEventRow } from "@/types/sites"
+import type { SiteOperationEventRow } from "@cognia/plugin-contract/types/sites"
 
 const EMPTY_EVENTS: SiteOperationEventRow[] = []
 

@@ -16,8 +16,8 @@ import type {
   WorkflowSettings,
   WorkflowEdge,
   WorkflowNode,
-} from "@/types/workflow/visual"
-import { DEFAULT_WORKFLOW_SETTINGS } from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
+import { DEFAULT_WORKFLOW_SETTINGS } from "@cognia/plugin-contract/types/workflow/visual"
 import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
 import { getDb } from "./schema"
 import { recordTombstones } from "./tombstones"

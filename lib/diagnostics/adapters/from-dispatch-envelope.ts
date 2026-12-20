@@ -13,7 +13,7 @@
 
 import { PROVIDER_CLASS_TO_CODE } from "@cognia/diagnostics/adapters/from-provider-error-class"
 import type { DiagnosticCode, DiagnosticMeta } from "@cognia/diagnostics"
-import type { PluginDispatchErrorEnvelope } from "@/types/plugin/plugin-agent-sdk"
+import type { PluginDispatchErrorEnvelope } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 
 type DispatchCode = PluginDispatchErrorEnvelope["code"]
 

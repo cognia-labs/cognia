@@ -9,7 +9,7 @@
 import { invoke } from "@tauri-apps/api/core"
 import { buildAdapterContext } from "./adapter-context"
 import type { ConnectorBus } from "./bus"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 const mockInvoke = invoke as jest.Mock
 

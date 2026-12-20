@@ -22,7 +22,7 @@
  * it receives the same run id.
  */
 
-import type { TriggerEvent } from "@/types/workflow/visual"
+import type { TriggerEvent } from "@cognia/plugin-contract/types/workflow/visual"
 import { WorkflowAdmissionError } from "./execution-authority"
 import type { WorkflowAdmissionReceipt } from "./placed-trigger"
 import { respondToWebhook } from "./tauri-bridge"

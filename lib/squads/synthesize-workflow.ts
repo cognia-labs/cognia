@@ -14,14 +14,18 @@
 
 import { isTaskReviewEnabled, resolveMaxRevisions, reviewNodeId } from "./gates/task-review-policy"
 import { buildTeamWorkflowId } from "./team-workflow-id"
-import type { AgentTeam, AgentTeamConfig, AgentTeamTask } from "@/types/agent/agent-team"
-import { DEFAULT_RETRY_POLICY } from "@/types/workflow/visual"
+import type {
+  AgentTeam,
+  AgentTeamConfig,
+  AgentTeamTask,
+} from "@cognia/plugin-contract/types/agent/agent-team"
+import { DEFAULT_RETRY_POLICY } from "@cognia/plugin-contract/types/workflow/visual"
 import type {
   VisualWorkflow,
   WorkflowEdge,
   WorkflowNode,
   WorkflowRetryPolicy,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 /**
  * Derive the per-node retry policy from a team's config. The orchestrator

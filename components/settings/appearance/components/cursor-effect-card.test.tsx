@@ -13,7 +13,10 @@ jest.mock("@/components/chat/motion/motion-reveal", () => ({
 
 import { useFlowMotion } from "@/components/chat/motion/motion-reveal"
 import { CursorEffectCard } from "./cursor-effect-card"
-import { CURSOR_EFFECT_KINDS, DEFAULT_CURSOR_EFFECT } from "@/types/appearance"
+import {
+  CURSOR_EFFECT_KINDS,
+  DEFAULT_CURSOR_EFFECT,
+} from "@cognia/plugin-contract/types/appearance/index"
 
 const flowMotionMock = useFlowMotion as jest.Mock
 

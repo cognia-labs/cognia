@@ -48,7 +48,10 @@ import {
   type ShellMode,
 } from "./use-shell-nav"
 import { useSidebarLayout } from "./use-sidebar-layout"
-import { DEFAULT_SIDEBAR_LAYOUT, type SidebarSide } from "@/types/shell/sidebar"
+import {
+  DEFAULT_SIDEBAR_LAYOUT,
+  type SidebarSide,
+} from "@cognia/plugin-contract/types/shell/sidebar"
 
 /** One labelled switch with its reason underneath. */
 function SwitchRow({

@@ -13,7 +13,7 @@ use crate::engine::contract::{
 };
 
 /// Bot executor discriminants, mirroring `PLUGIN_BOT_EXECUTORS` in
-/// `types/plugin/plugin-bot.ts`. Kept here rather than generated because the
+/// `packages/plugin-contract/src/types/plugin/plugin-bot.ts`. Kept here rather than generated because the
 /// contract catalog carries capability and permission vocabularies, not the
 /// per-contribution shape a linter needs to read.
 const BOT_EXECUTORS: [&str; 4] = ["workflow", "squad", "agent-turn", "handler"];

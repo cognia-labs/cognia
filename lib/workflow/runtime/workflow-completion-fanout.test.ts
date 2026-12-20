@@ -1,4 +1,4 @@
-import type { TriggerEvent } from "@/types/workflow/visual"
+import type { TriggerEvent } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   chainDepthOf,
   emitWorkflowCompletedFanout,

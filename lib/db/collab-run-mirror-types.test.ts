@@ -1,4 +1,4 @@
-import { ISSUE_RUN_KINDS } from "@/types/issues"
+import { ISSUE_RUN_KINDS } from "@cognia/plugin-contract/types/issues/index"
 
 import type { CollabRunKind, CollabRunMirrorRow } from "./collab-run-mirror-types"
 

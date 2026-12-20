@@ -1,6 +1,6 @@
 /** Durable approval projection shared by authored approval nodes and risk gates. */
 
-import type { WorkflowWaitpoint } from "@/types/workflow/waitpoint"
+import type { WorkflowWaitpoint } from "@cognia/plugin-contract/types/workflow/waitpoint"
 import {
   createWorkflowWaitpoint,
   decideWorkflowWaitpoint,

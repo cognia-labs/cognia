@@ -13,7 +13,7 @@
  */
 import type { SiteHostingManifest } from "./manifest"
 import type { SitePackageManager } from "./manifest-scaffold"
-import type { SiteVersionRow } from "@/types/sites"
+import type { SiteVersionRow } from "@cognia/plugin-contract/types/sites"
 
 export interface SiteBuildInputs {
   runtime: string

@@ -13,7 +13,10 @@ import {
   withSpawnOrigin,
   withSpawnPlacement,
 } from "./spawn-placement-registry"
-import type { EnvironmentSpec, SandboxPlacement } from "@/types/sandbox/environment-spec"
+import type {
+  EnvironmentSpec,
+  SandboxPlacement,
+} from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 const DIGEST = `sha256:${"a".repeat(64)}`
 

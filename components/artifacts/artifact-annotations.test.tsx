@@ -45,7 +45,7 @@ jest.mock("@/components/chat/ui/tooltip-icon-button", () => ({
   },
 }))
 
-import type { ElementSelectionCore } from "@/types/element-selection"
+import type { ElementSelectionCore } from "@cognia/plugin-contract/types/element-selection"
 
 import { ArtifactAnnotations } from "./artifact-annotations"
 

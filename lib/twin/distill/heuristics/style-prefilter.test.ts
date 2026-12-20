@@ -4,7 +4,7 @@
  */
 
 import { selectStyleCandidates, __TESTING__ } from "./style-prefilter"
-import type { TwinChunk } from "@/types/twin"
+import type { TwinChunk } from "@cognia/plugin-contract/types/twin/index"
 
 let counter = 0
 function makeChunk(opts: { text: string; sourceId?: string; tokens?: number }): TwinChunk {

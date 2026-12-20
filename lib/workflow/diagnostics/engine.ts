@@ -8,7 +8,10 @@
  * it debounced; the runtime keeps using `validateGraphIntegrity` directly.
  */
 
-import type { VisualWorkflow, WorkflowNodeKind } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { collectGraphIntegrityIssues } from "@/lib/workflow/definition/validate"
 import { validateNodeParams } from "@/lib/workflow/nodes/validate-params"
 import { diagId, makeDiagnostic } from "./diagnostic-id"

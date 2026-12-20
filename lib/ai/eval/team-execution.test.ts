@@ -1,7 +1,7 @@
 import { runIsolatedTeamEval, type TeamEvalDefinition } from "./team-execution"
 import { createPureModelEvalTarget } from "./targets/model"
-import { DEFAULT_TEAM_CONFIG } from "@/types/agent/agent-team"
-import type { EvalSample } from "@/types/eval/eval"
+import { DEFAULT_TEAM_CONFIG } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { EvalSample } from "@cognia/plugin-contract/types/eval/eval"
 
 jest.mock("./targets/model", () => ({ createPureModelEvalTarget: jest.fn() }))
 const createTargetMock = createPureModelEvalTarget as jest.MockedFunction<

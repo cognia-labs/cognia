@@ -16,7 +16,7 @@
 
 import { getTwin, setTwinEmbeddingIndex } from "@/lib/db/twins"
 import { getDb } from "@/lib/db/schema"
-import type { Twin, TwinEmbeddingIndexRecord } from "@/types/twin"
+import type { Twin, TwinEmbeddingIndexRecord } from "@cognia/plugin-contract/types/twin/index"
 import type { RagEmbeddingProvider } from "@cognia/provider-embedding/embedding-catalog"
 import {
   buildTwinEmbeddingIndexRecord,

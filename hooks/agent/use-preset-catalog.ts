@@ -18,7 +18,7 @@ import { AXIS_ONLY_LEGACY_MODE_IDS, visiblePresets } from "@/lib/agent/compositi
 import { composeAppPresetCatalog } from "@/lib/agent/composition/app-preset-catalog"
 import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 import type { AgentPresetDefinitionV1 } from "@cognia/agent-config-types/agent-composition"
 
 export function usePresetCatalog(): AgentPresetDefinitionV1[] {

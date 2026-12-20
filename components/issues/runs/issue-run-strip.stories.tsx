@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 import { expect, within } from "storybook/test"
-import type { IssueRun, IssueRunStatus } from "@/types/issues"
+import type { IssueRun, IssueRunStatus } from "@cognia/plugin-contract/types/issues/index"
 import { IssueRunStrip } from "./issue-run-strip"
 
 function runs(statuses: IssueRunStatus[]): IssueRun[] {

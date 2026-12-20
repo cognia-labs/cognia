@@ -14,7 +14,7 @@
 import { validateAllNodes, flattenSummary } from "@/lib/workflow/nodes/validate-params"
 import type { WorkflowQuickActionKind } from "@/lib/workflow/editor/workflow-editor-context"
 import type { EditorState } from "@/lib/workflow/editor/store"
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 import { resolvePrompt } from "@/lib/prompts/resolve"
 import { definePrompt, type PromptDefinitionV1 } from "@/lib/prompts/types"
 

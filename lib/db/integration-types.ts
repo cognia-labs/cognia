@@ -5,7 +5,7 @@ import type {
   IntegrationAuditEntry,
   IntegrationEventEnvelope,
   IntegrationSubscription,
-} from "@/types/plugin/plugin-integration"
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
 
 /**
  * An integration account as the host stores it: the public account, plus what

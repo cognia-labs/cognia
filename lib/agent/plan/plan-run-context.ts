@@ -14,7 +14,7 @@
  * tests can pass a plain object.
  */
 
-import type { AgentPlan, PlanStep, PlanStepStatus } from "@/types/agent/plan"
+import type { AgentPlan, PlanStep, PlanStepStatus } from "@cognia/plugin-contract/types/agent/plan"
 
 /** Minimal step-status write surface the dispatch executor needs. */
 export interface PlanRunStepWriter {

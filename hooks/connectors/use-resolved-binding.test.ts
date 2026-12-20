@@ -7,7 +7,7 @@ import { renderHook, waitFor } from "@testing-library/react"
 
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import { defaultTriggerPolicyFor } from "@/types/connectors/policy"
+import { defaultTriggerPolicyFor } from "@cognia/plugin-contract/types/connectors/policy"
 
 import { useResolvedBinding } from "./use-resolved-binding"
 

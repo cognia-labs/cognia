@@ -8,7 +8,7 @@ import { motion, useReducedMotion } from "motion/react"
 
 import { getDb } from "@/lib/db/schema"
 import { listWorkflows } from "@/lib/db/workflows"
-import type { WorkflowRow, WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRow, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { STAGGER_CHILD, STAGGER_CONTAINER } from "@/lib/ui/motion"
 import { cn } from "@/lib/utils"
 import { Surface } from "@/components/surface/surface"

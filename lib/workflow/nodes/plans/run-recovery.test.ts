@@ -1,4 +1,8 @@
-import type { InFlightRunRow, VisualWorkflow, WorkflowRunRow } from "@/types/workflow/visual"
+import type {
+  InFlightRunRow,
+  VisualWorkflow,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 const mockResumePlanRun = jest.fn(async (_row: WorkflowRunRow) => "succeeded" as const)
 jest.mock("@/lib/agent/plan/runtime", () => ({

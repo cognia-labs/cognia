@@ -134,11 +134,11 @@ import type {
   ContextPanelMode,
   ContextPanelRenderProps,
   TextSelectionCoordinates,
-} from "@/types/context-workbench"
+} from "@cognia/plugin-contract/types/context-workbench"
 import type { HostContextPanelDefinition } from "@/lib/context-workbench/panel-availability"
 import type { WorkspacePanelAvailability } from "@/hooks/context-workbench/use-workspace-panel-availability"
-import type { Artifact, CanvasPendingReview } from "@/types/artifact/artifact"
-import type { Project, Session } from "@/types/plugin/_compat"
+import type { Artifact, CanvasPendingReview } from "@cognia/plugin-contract/types/artifact/artifact"
+import type { Project, Session } from "@cognia/plugin-contract/types/plugin/_compat"
 
 /**
  * The two project surfaces need the wider sizing profile: the editor carries a

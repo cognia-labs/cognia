@@ -25,7 +25,7 @@ import {
   compactPermissionProfile,
   type UnattendedPermissionProfileV1,
 } from "@cognia/agent-config-types/unattended-permission"
-import type { AcpPermissionMode } from "@/types/agent/external-agent"
+import type { AcpPermissionMode } from "@cognia/plugin-contract/types/agent/external-agent"
 
 /**
  * MCP picker mode — "default" lets `resolveSendOptions` pick the subset

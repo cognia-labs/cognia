@@ -18,8 +18,11 @@
  */
 
 import type { AskUserAnswer, AskUserRequest } from "@/lib/ai/agent/execution/ask-user-tool"
-import type { ConversationDeliveryTarget, ConversationReference } from "@/types/connectors/event"
-import type { CallbackActorScope } from "@/types/connectors/interaction"
+import type {
+  ConversationDeliveryTarget,
+  ConversationReference,
+} from "@cognia/plugin-contract/types/connectors/event"
+import type { CallbackActorScope } from "@cognia/plugin-contract/types/connectors/interaction"
 
 /** Default time a question card waits for an answer before expiring. */
 export const DEFAULT_ASK_USER_TTL_MS = 10 * 60 * 1000

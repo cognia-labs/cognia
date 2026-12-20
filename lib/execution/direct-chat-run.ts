@@ -22,7 +22,7 @@ import {
 } from "@/lib/chat/canonical-sink"
 import { finishSharedSessionRun } from "./shared-session-access"
 import { recordedRunMetadata, LOCAL_PERSON_RUN, type LocalPersonRun } from "./acting-authority"
-import { isTerminalRunStatus } from "@/types/execution/run"
+import { isTerminalRunStatus } from "@cognia/plugin-contract/types/execution/run"
 import { loadPort } from "@/lib/modules/ports"
 
 export interface StartDirectChatExecutionRunInput {

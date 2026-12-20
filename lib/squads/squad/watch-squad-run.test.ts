@@ -5,7 +5,7 @@ import "fake-indexeddb/auto"
 
 import { getDb } from "@/lib/db/schema"
 import { createExecutionRun } from "@/lib/db/execution-runs"
-import type { ExecutionRun, ExecutionRunStatus } from "@/types/execution/run"
+import type { ExecutionRun, ExecutionRunStatus } from "@cognia/plugin-contract/types/execution/run"
 import { watchSquadRunSettlement } from "./watch-squad-run"
 
 const RUN_ID = "execution:team:run_team_abc"

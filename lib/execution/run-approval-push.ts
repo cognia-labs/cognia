@@ -18,7 +18,7 @@
 
 import type { PermissionClass } from "@cognia/agent-config-types"
 import { publishHostEvent } from "@/lib/companion/host-event-publisher"
-import type { ExecutionRunInterrupt } from "@/types/execution/run"
+import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 
 import { RUN_APPROVAL_HREFS } from "./run-approval-tap"
 

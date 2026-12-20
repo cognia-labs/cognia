@@ -3,7 +3,10 @@ import {
   integrationToolName,
   registerIntegrationDefinitions,
 } from "@/lib/integrations/registry"
-import type { IntegrationActionDef, PluginIntegrationDef } from "@/types/plugin/plugin-integration"
+import type {
+  IntegrationActionDef,
+  PluginIntegrationDef,
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
 
 import {
   githubActionTargets,

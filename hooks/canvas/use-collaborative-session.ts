@@ -10,8 +10,8 @@ import type {
   CursorPosition,
   CollaborationEvent,
   LineRange,
-} from "@/types/canvas/collaboration"
-import type { CanvasCollaborationSessionState } from "@/types/canvas/collaboration"
+} from "@cognia/plugin-contract/types/canvas/collaboration"
+import type { CanvasCollaborationSessionState } from "@cognia/plugin-contract/types/canvas/collaboration"
 import { CanvasCRDTStore, crdtStore } from "@/lib/canvas/collaboration/crdt-store"
 import {
   CanvasWebSocketProvider,

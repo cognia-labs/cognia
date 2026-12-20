@@ -9,7 +9,7 @@
  * and the shared `upstream-graph` reachability to decide scope — never `eval`.
  */
 
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { parseExpression, tokenize } from "@/lib/workflow/runtime/expression"
 import { computeUpstreamNodeIds, type GraphNodeLike } from "@/lib/workflow/editor/upstream-graph"
 import { makeDiagnostic } from "../diagnostic-id"

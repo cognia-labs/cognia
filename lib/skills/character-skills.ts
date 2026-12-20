@@ -37,7 +37,7 @@ import { listEnabledSkillsByIds } from "@/lib/db/skills"
 import type { WorkspaceCapabilityScope } from "@/lib/db/workspace-capabilities"
 import { getSkill, getSkillEntry } from "@/lib/plugin/registries/skill-registry"
 import type { Skill } from "@cognia/agent-config-types"
-import type { PluginSkillDef } from "@/types/plugin/plugin-skill"
+import type { PluginSkillDef } from "@cognia/plugin-contract/types/plugin/plugin-skill"
 import { resolveSkillMarkdown } from "./markdown-io"
 
 export interface ResolvedSkill {

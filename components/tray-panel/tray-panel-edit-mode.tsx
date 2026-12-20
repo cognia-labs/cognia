@@ -27,7 +27,7 @@ import {
   type GlanceLayoutEntry,
   type GlancePanelSettings,
   type GlanceWidthStep,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 
 const DESKTOP_MODULES = glanceModulesFor("desktop")
 

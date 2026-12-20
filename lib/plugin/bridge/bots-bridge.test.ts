@@ -1,6 +1,6 @@
-import type { PluginManifest } from "@/types/plugin/plugin"
-import type { PluginBotDef } from "@/types/plugin/plugin-bot"
-import type { BotRunContextV1 } from "@/types/bot/run"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { PluginBotDef } from "@cognia/plugin-contract/types/plugin/plugin-bot"
+import type { BotRunContextV1 } from "@cognia/plugin-contract/types/bot/run"
 
 import { createPythonBackedProxy } from "@/lib/plugin/bridge/_shared/python-backed-proxy"
 import { __resetBotsForTesting, getBot, listBotIds } from "@/lib/plugin/registries/bot-registry"

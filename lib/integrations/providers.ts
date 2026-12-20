@@ -6,7 +6,7 @@ import type {
   IntegrationProviderContext,
   IntegrationResourcePage,
   IntegrationResourceQuery,
-} from "@/types/plugin/plugin-integration"
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import {
   authenticatedIntegrationRequest,
   integrationApiBaseUrl,

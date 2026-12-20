@@ -26,9 +26,12 @@ import {
   ROOM_HANDOFF_CONFIRM_PREFIX,
   ROOM_HANDOFF_DECLINE_PREFIX,
 } from "@/lib/ai/agent/execution/hitl/callback-prefixes"
-import type { A2UISegmentContent } from "@/types/connectors/segment"
-import type { ConversationDeliveryTarget, ConversationReference } from "@/types/connectors/event"
-import type { ConnectorCallbackBindingRow } from "@/types/connectors/interaction"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
+import type {
+  ConversationDeliveryTarget,
+  ConversationReference,
+} from "@cognia/plugin-contract/types/connectors/event"
+import type { ConnectorCallbackBindingRow } from "@cognia/plugin-contract/types/connectors/interaction"
 import type {
   RoomSquadHandoffDecideResult,
   RoomSquadHandoffPort,
@@ -38,7 +41,7 @@ import { enqueueGoverned as enqueueOutbound } from "@/lib/connectors/delivery-ga
 import { recordCallbackBinding } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
 import { appendAudit } from "@/lib/connectors/audit"
 import { buildA2UISegment } from "@/lib/connectors/a2ui-bridge/a2ui-to-segments"
-import { newIdempotencyKey } from "@/types/connectors/outbound"
+import { newIdempotencyKey } from "@cognia/plugin-contract/types/connectors/outbound"
 
 /** The most Squads a card offers as buttons when the proposal names none. */
 export const ROOM_HANDOFF_CARD_SQUAD_CHOICES = 4

@@ -7,7 +7,7 @@ import {
   __resetPluginUserOverridesForTesting,
   __setPluginUserOverridesForTesting,
 } from "@/lib/plugin/core/plugin-user-overrides"
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 
 function manifest(webviews: PluginManifest["webviews"], allowedDomains?: string[]): PluginManifest {
   return {

@@ -3,7 +3,7 @@ import { useEffect } from "react"
 
 import { createExtensionAPI } from "@/lib/plugin/api"
 import { Card } from "@/components/ui/card"
-import type { ExtensionProps } from "@/types/plugin/plugin"
+import type { ExtensionProps } from "@cognia/plugin-contract/types/plugin/plugin"
 import {
   TwinHeaderPluginSlot,
   TwinPersonaPluginSlot,

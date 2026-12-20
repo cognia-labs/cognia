@@ -5,7 +5,7 @@
 
 import type { CanvasActionType } from "@/lib/ai/generation/canvas-actions"
 
-export type { CollaborationConnectionState } from "./collaboration"
+export type { CollaborationConnectionState } from "@cognia/plugin-contract/types/canvas/collaboration"
 
 export interface CanvasActionItem {
   type: Exclude<CanvasActionType, "custom">

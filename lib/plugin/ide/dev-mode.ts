@@ -18,7 +18,7 @@
  * gates the broker, the verifier and the proxy pipeline.
  */
 
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import { isTauri } from "@/lib/platform/detect"
 
 export type SimulatedDecision = "deny" | "ask" | "allow"

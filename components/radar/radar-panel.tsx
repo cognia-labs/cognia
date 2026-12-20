@@ -59,7 +59,7 @@ import {
   type RadarReport,
   type RadarScheduleMode,
   type RadarSettings,
-} from "@/types/radar"
+} from "@cognia/plugin-contract/types/radar/index"
 
 const RADAR_EXTERNAL_SOURCE_IDS: readonly RadarExternalSourceId[] = [
   "lark",

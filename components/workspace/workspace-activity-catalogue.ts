@@ -14,8 +14,12 @@
  * own key as the badge text and no gate would notice.
  */
 
-import { OPEN_PLAN_STATUSES, TERMINAL_PLAN_STATUSES, type PlanStatus } from "@/types/agent/plan"
-import { ISSUE_RUN_STATUSES, type IssueRunStatus } from "@/types/issues"
+import {
+  OPEN_PLAN_STATUSES,
+  TERMINAL_PLAN_STATUSES,
+  type PlanStatus,
+} from "@cognia/plugin-contract/types/agent/plan"
+import { ISSUE_RUN_STATUSES, type IssueRunStatus } from "@cognia/plugin-contract/types/issues/index"
 
 /** The Badge variants this module's statuses map onto. */
 type StatusVariant = "default" | "secondary" | "outline" | "destructive"

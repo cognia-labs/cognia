@@ -15,7 +15,10 @@ import {
   adaptPermissionMode,
   supportedPermissionModes,
 } from "@/lib/ai/agent/external/policy/permission-modes"
-import type { AcpPermissionMode, ExternalAgentProtocol } from "@/types/agent/external-agent"
+import type {
+  AcpPermissionMode,
+  ExternalAgentProtocol,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 export interface FieldEditorProps {
   draft: ConnectionDraft

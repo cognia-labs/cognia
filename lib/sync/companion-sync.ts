@@ -34,7 +34,7 @@ import { deleteOutboundJobs } from "@/lib/db/outbound-jobs"
 import { transport } from "@/lib/tauri"
 import { getCompanionConfigGeneration, loadCompanionConfig } from "@/lib/tauri/transport-companion"
 import type { Transport } from "@/lib/tauri/transport-types"
-import type { RunStatus } from "@/types/workflow/visual"
+import type { RunStatus } from "@cognia/plugin-contract/types/workflow/visual"
 
 import { clearCursors, loadCursors, saveCursor } from "./cursor-store"
 import { sleep, whenIdle, yieldToMain } from "./scheduling"

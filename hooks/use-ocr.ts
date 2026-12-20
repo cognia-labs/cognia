@@ -12,7 +12,11 @@ import { OcrError } from "@/lib/ocr/errors"
 import { buildOcrDeps } from "@/lib/ocr/deps"
 import { loadUserOcrSettings } from "@/lib/ocr/user-settings"
 import { extract, type ExtractDeps } from "@/lib/ocr/index"
-import { type OcrErrorCode, type OcrInput, type OcrResult } from "@/types/ocr"
+import {
+  type OcrErrorCode,
+  type OcrInput,
+  type OcrResult,
+} from "@cognia/plugin-contract/types/ocr/index"
 
 export interface UseOcrState {
   status: "idle" | "running" | "success" | "error"
@@ -82,7 +86,10 @@ export function useOcr(
             "providerId" in err &&
             (err as { name?: string }).name === "OcrError")
         if (isOcrError) {
-          const e = err as { code: import("@/types/ocr").OcrErrorCode; message: string }
+          const e = err as {
+            code: import("@cognia/plugin-contract/types/ocr/index").OcrErrorCode
+            message: string
+          }
           setError({ code: e.code, message: e.message })
         } else {
           setError({

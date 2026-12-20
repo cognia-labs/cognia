@@ -40,7 +40,7 @@ import type {
   WorkflowNode,
   WorkflowNodeKind,
   WorkflowSettings,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 import type { PlaybookFlow, PlaybookStep } from "./flow-schema"
 import { PLAYBOOK_REFERENCE, decodePlaybookReference } from "./parse-flow"

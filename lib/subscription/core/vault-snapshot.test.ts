@@ -12,7 +12,7 @@ jest.mock("@/lib/subscription/core/transport", () => ({
 }))
 
 import { applyVaults, snapshotVaults, snapshotCustomSubscriptionProviders } from "./vault-snapshot"
-import type { ProviderVault } from "@/types/subscription"
+import type { ProviderVault } from "@cognia/plugin-contract/types/subscription/index"
 
 const transportMocks = jest.requireMock("@/lib/subscription/core/transport") as Record<
   string,

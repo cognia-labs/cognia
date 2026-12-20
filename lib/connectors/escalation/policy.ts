@@ -11,7 +11,7 @@ import {
   type EscalationAction,
   type EscalationPolicy,
   type EscalationStep,
-} from "@/types/connectors/escalation"
+} from "@cognia/plugin-contract/types/connectors/escalation"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
 
 export interface DueStep {

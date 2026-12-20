@@ -4,7 +4,10 @@ import { useState } from "react"
 
 import { resolveBinding } from "@/lib/connectors/policy-resolve"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
-import { defaultGroupChatPolicy, type TriggerPolicy } from "@/types/connectors/policy"
+import {
+  defaultGroupChatPolicy,
+  type TriggerPolicy,
+} from "@cognia/plugin-contract/types/connectors/policy"
 
 import {
   ConversationTriggerOverride,

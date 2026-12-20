@@ -3,7 +3,7 @@
  */
 import { renderHook } from "@testing-library/react"
 
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 
 // The list must search through the channel's ONE matcher (shared with the
 // timeline); wrap it so the test can see what the list asks of it.

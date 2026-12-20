@@ -24,7 +24,11 @@
  * to one teammate with `teammateWarningsIn`).
  */
 
-import type { AgentTeam, AgentTeammate, TeamCapabilityBundle } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  TeamCapabilityBundle,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { listSkillIds } from "@/lib/plugin/registries/skill-registry"
 import { listMcpServerPresetIds } from "@/lib/plugin/registries/mcp-server-preset-registry"

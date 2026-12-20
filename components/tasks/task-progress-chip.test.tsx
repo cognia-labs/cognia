@@ -5,7 +5,7 @@ import { fireEvent, render, renderHook, screen } from "@testing-library/react"
 
 import type { SessionTasksView } from "@/hooks/chat/use-session-tasks"
 import { summarizeTasks, type TaskViewItem } from "@/lib/tasks/task-view"
-import type { AgentPlan } from "@/types/agent/plan"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 
 import { TaskProgressChip, useSessionTaskChip } from "./task-progress-chip"
 

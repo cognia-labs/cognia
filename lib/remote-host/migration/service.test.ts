@@ -8,7 +8,7 @@ import { withNamedLock } from "@/lib/locks/named-lock"
 import { __resetManagementChannelsForTests } from "@/lib/remote-host/management-channel"
 import type { RemoteHostTarget } from "@/lib/remote-host/target-transport"
 import type { Transport } from "@/lib/tauri/transport-types"
-import type { ItemOwner } from "@/types/placement/item-owner"
+import type { ItemOwner } from "@cognia/plugin-contract/types/placement/item-owner"
 
 import type { HostFacts } from "./host-facts"
 import type { LoadedItem } from "./items"

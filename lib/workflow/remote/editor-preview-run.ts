@@ -25,7 +25,7 @@
 import { persistEditorWorkflow } from "@/lib/workflow/editor/persist-workflow"
 import type { EditorStore } from "@/lib/workflow/editor/store"
 import { transport } from "@/lib/tauri/transport-instance"
-import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
+import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
 
 import type { startWorkflowPreviewRun, WorkflowPreviewMode } from "./host-commands"
 import { awaitWorkflowHostWritesSettled } from "./host-writes"

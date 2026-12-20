@@ -18,7 +18,10 @@ import {
 } from "@/lib/ai/agent/external/integrations/acp"
 import { createAgentFromPreset } from "@/lib/ai/agent/external/config/presets"
 import { MiniMaxAcpAdapter } from "@cognia/agent-acp/minimax-adapter"
-import type { AcpPermissionMode, ExternalAgentContent } from "@/types/agent/external-agent"
+import type {
+  AcpPermissionMode,
+  ExternalAgentContent,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 type Completion = {
   messages: Array<{ role: string; content: unknown }>

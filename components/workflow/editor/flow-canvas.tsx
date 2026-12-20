@@ -59,7 +59,7 @@ import { computeAlignmentGuides, type RectLike } from "@/lib/workflow/editor/ali
 import { useDragSnapshot } from "@/hooks/workflow/use-drag-snapshot"
 import { useRafThrottle } from "@/hooks/workflow/use-raf-throttle"
 import type { EffectivePerfTier } from "@/hooks/workflow/use-effective-perf-tier"
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 import { PerfMiniMap } from "./minimap-perf"
 import { ViewportBreadcrumb } from "./viewport-breadcrumb"
 import { LassoOverlay } from "./lasso-overlay"

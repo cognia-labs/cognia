@@ -2,7 +2,7 @@
 
 import { WorkflowEditorCanvas } from "@/components/workflow/editor/canvas"
 import { MobileWorkflowEditor } from "@/components/mobile/workflow/editor/mobile-workflow-editor"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { useIsMobile } from "@/hooks/ui/use-mobile"
 
 export interface RouteBodyProps {

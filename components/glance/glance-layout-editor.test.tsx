@@ -9,7 +9,7 @@ import type {
   GlanceLayoutEntry,
   GlanceMobileEntry,
   GlanceModuleId,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import type { GlancePluginCatalogEntry } from "@/lib/glance/snapshot"
 

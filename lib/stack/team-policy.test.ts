@@ -7,7 +7,7 @@ import {
   withDeliveryConsent,
   withoutDeliveryConsent,
 } from "./team-policy"
-import type { AgentTeamGithubDeliveryPolicy } from "@/types/agent/agent-team-runtime"
+import type { AgentTeamGithubDeliveryPolicy } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 
 function policy(over: Partial<AgentTeamGithubDeliveryPolicy> = {}): AgentTeamGithubDeliveryPolicy {
   return { ...STACKED_DELIVERY_DEFAULTS, ...over }

@@ -1,6 +1,6 @@
 import { getDb } from "@/lib/db/schema"
 import type { EvalPersistenceScope } from "@/lib/db/eval-lab"
-import type { EvalInputPart } from "@/types/eval/eval"
+import type { EvalInputPart } from "@cognia/plugin-contract/types/eval/eval"
 import {
   loadOrCreateEvalArtifactKey,
   decryptEvalArtifact,

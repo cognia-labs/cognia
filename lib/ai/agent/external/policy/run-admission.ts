@@ -45,7 +45,7 @@ import type { StoredExternalAgentConfig } from "@/stores/agent/external-agent-st
 import type {
   ExternalAgentLifecycleErrorCode,
   ExternalAgentLifecycleStatus,
-} from "@/types/agent/external-agent-lifecycle"
+} from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 import type { LifecycleAgentConfig } from "../lifecycle/credentials"
 import type { ReadinessAssessor } from "../config/host-config-service"
 import { defaultReadinessAssessor } from "../config/host-config-service"

@@ -20,7 +20,7 @@ import {
   getActiveRemoteTransport,
   subscribeActiveRemoteTransport,
 } from "@/lib/tauri/transport-routing"
-import type { TaskDeliveryRecord } from "@/types/sandbox/environment-spec"
+import type { TaskDeliveryRecord } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 import { parseInvokeError } from "@/lib/tauri/command-error"
 import { onTauriEvent } from "@/lib/tauri/events"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"

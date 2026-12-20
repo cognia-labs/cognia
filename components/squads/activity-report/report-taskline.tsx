@@ -17,7 +17,7 @@ import type {
   AgentTeammate,
   TeamExecutionCheckpoint,
   TeamExecutionReport,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 export interface ReportTasklineProps {
   report: TeamExecutionReport

@@ -1,5 +1,5 @@
 import { applyCosmeticOverlay, resolveEffectiveBones } from "./resolve-bones"
-import type { PetBones, PetCharacterBinding } from "@/types/pet"
+import type { PetBones, PetCharacterBinding } from "@cognia/plugin-contract/types/pet/index"
 
 function bones(): PetBones {
   return {

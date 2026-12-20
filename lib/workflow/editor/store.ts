@@ -30,8 +30,8 @@ import type {
   WorkflowNodeKind,
   WorkflowPublication,
   WorkflowSettings,
-} from "@/types/workflow/visual"
-import { WORKFLOW_NODE_KINDS } from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
+import { WORKFLOW_NODE_KINDS } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   reactFlowToWorkflow,
   workflowToReactFlow,

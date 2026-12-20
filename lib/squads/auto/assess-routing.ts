@@ -17,7 +17,7 @@ import {
   TEAM_EXECUTION_PATTERNS,
   type TeamExecutionPattern,
   type TeamRoutingAssessment,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import type { CapabilityCatalog } from "./types"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import type { PromptOverrideSnapshot } from "@/lib/prompts/snapshot"

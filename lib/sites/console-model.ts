@@ -30,7 +30,7 @@ import type {
   SiteVersionRow,
   SiteVersionStatus,
   SiteVisitorPolicy,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 
 /** Render order for the resource tab. Cloudflare's dependency order, roughly. */
 export const SITE_RESOURCE_KIND_ORDER: readonly SiteResourceKind[] = [

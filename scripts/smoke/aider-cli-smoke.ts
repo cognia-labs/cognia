@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto"
 import { selectCliAgentWorkspace } from "@/cli/src/runtime/external/host-branch"
 import { createAiderCliAdapter } from "@/lib/ai/agent/external/integrations/aider"
 import { createAgentFromPreset } from "@/lib/ai/agent/external/config/presets"
-import type { ExternalAgentMessage } from "@/types/agent/external-agent"
+import type { ExternalAgentMessage } from "@cognia/plugin-contract/types/agent/external-agent"
 
 function check(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message)

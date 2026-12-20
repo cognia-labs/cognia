@@ -8,7 +8,7 @@
  * detaches it, which duplicates the row without `derivedFrom` / `readOnly`.
  */
 
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 export class WorkflowReadOnlyError extends Error {
   readonly code = "workflow_read_only"

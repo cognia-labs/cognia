@@ -1,4 +1,4 @@
-import type { ThemeColors } from "@/types/plugin/plugin"
+import type { ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 import { THEME_TOKEN_CSS_VARS, themeTokenCssVar } from "./theme-token-catalog"
 
 /**

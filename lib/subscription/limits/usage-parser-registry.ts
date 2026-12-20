@@ -18,9 +18,13 @@ import {
   type SubscriptionUsageParsedMeter,
   type SubscriptionUsageParserInput,
   type SubscriptionUsageResponseParser,
-} from "@/types/subscription/provider-definition"
-import type { LimitsMeter, LimitsMeterStatus, ProviderLimits } from "@/types/subscription"
-import type { PluginManifest } from "@/types/plugin"
+} from "@cognia/plugin-contract/types/subscription/provider-definition"
+import type {
+  LimitsMeter,
+  LimitsMeterStatus,
+  ProviderLimits,
+} from "@cognia/plugin-contract/types/subscription/index"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { deriveWindowStatus, errorLimits } from "./meters"
 
 const MAX_PARSED_METERS = 16

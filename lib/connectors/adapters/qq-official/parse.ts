@@ -16,10 +16,13 @@
  */
 
 import { normalizeInboundVoice } from "../_shared/voice"
-import type { NormalizedInboundEvent, PlatformIdentity } from "@/types/connectors/event"
-import { buildConversationKey } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
-import { segmentsToPlainText } from "@/types/connectors/segment"
+import type {
+  NormalizedInboundEvent,
+  PlatformIdentity,
+} from "@cognia/plugin-contract/types/connectors/event"
+import { buildConversationKey } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import { segmentsToPlainText } from "@cognia/plugin-contract/types/connectors/segment"
 import type { InboundA2UINode } from "../_shared/inbound-a2ui-types"
 import { evaluateFetchTarget } from "@cognia/network-guard"
 

@@ -8,7 +8,10 @@
 import React, { memo } from "react"
 import { cn } from "@/lib/utils"
 import { Separator } from "@/components/ui/separator"
-import type { A2UIComponentProps, A2UIDividerComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIDividerComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 export const A2UIDivider = memo(function A2UIDivider({
   component,

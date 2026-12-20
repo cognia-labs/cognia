@@ -16,7 +16,7 @@ import { parseSlackEventCallback } from "@/lib/connectors/adapters/slack/parse"
 import { parseDiscordDispatch } from "@/lib/connectors/adapters/discord/parse"
 import { parseTelegramUpdate } from "@/lib/connectors/adapters/telegram/parse"
 import { parseLarkEventEnvelope } from "@/lib/connectors/adapters/lark/parse"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 /** The bus's own call: the parser's event, exactly as `insertInboundMessage` passes it. */
 function project(event: NormalizedInboundEvent | null) {

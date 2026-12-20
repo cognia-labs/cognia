@@ -6,7 +6,7 @@ jest.mock("@/lib/db/pet", () => ({
 }))
 
 import { renamePet, sanitizePetName, isValidPetName, MAX_PET_NAME } from "./rename-pet"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 
 const baseProfile = (name: string | null): PetProfile =>
   ({

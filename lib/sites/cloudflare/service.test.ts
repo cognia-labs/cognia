@@ -27,7 +27,11 @@ import {
 } from "@/lib/db/sites"
 import { getDb } from "@/lib/db/schema"
 import type { KeyringStore } from "@/lib/credentials/keyring-store"
-import type { SiteEntryOutcome, SiteVersionRow, SiteVisitorPolicy } from "@/types/sites"
+import type {
+  SiteEntryOutcome,
+  SiteVersionRow,
+  SiteVisitorPolicy,
+} from "@cognia/plugin-contract/types/sites"
 import {
   CloudflareSitesError,
   CloudflareSitesTransportError,

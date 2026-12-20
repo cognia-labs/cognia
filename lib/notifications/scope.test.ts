@@ -21,7 +21,7 @@ import {
   getNotificationIdentity,
   __resetNotificationIdentityForTesting,
 } from "./identity-cache"
-import { notificationScopeKey } from "@/types/notifications/scope"
+import { notificationScopeKey } from "@cognia/plugin-contract/types/notifications/scope"
 
 beforeEach(() => {
   __resetNotificationIdentityForTesting()

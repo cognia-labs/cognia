@@ -20,7 +20,7 @@ jest.mock("@/lib/terminal/headless-exec", () => ({
 import "./dock"
 
 import { getExecutor } from "@/lib/workflow/nodes/registry"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 function makeCtx(
   overrides: Partial<StepExecutionContext> & { params?: Record<string, unknown> }

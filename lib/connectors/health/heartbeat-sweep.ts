@@ -19,7 +19,7 @@
  * adapter's heartbeat — preserving the isolation the per-adapter timers had.
  */
 
-import type { PlatformAdapter } from "@/types/connectors/adapter"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { getDb } from "@/lib/db/schema"
 import { listRunningAdapters, requeueAdapter } from "@/lib/connectors/lifecycle"

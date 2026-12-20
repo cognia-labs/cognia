@@ -19,12 +19,12 @@
 
 import type { AppSettings } from "@cognia/agent-config-types"
 import type { EvalProject, EvalVariant } from "@cognia/eval-core"
-import type { EvalCase, EvalReport } from "@/types/eval/eval"
+import type { EvalCase, EvalReport } from "@cognia/plugin-contract/types/eval/eval"
 import type {
   PromptSlotTargetSpec,
   PromptSlotVariable,
   PromptSlotVersion,
-} from "@/types/eval/run-config"
+} from "@cognia/eval-core/domain/run-config"
 import { digestPrompt } from "@/lib/agent/composition/digest"
 import { getDb } from "@/lib/db/schema"
 import type { EvalExperimentRow } from "@/lib/db/eval-lab"
@@ -42,7 +42,7 @@ import {
   type PromptSlotVariantParameter,
 } from "./targets/prompt-slot"
 
-export type { PromptSlotVersion } from "@/types/eval/run-config"
+export type { PromptSlotVersion } from "@cognia/eval-core/domain/run-config"
 
 /** One of the slot's versions as the editor has it. */
 export interface PromptVersionInput {

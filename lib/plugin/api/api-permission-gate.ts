@@ -12,8 +12,8 @@
  */
 
 import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
-import type { PluginAPIPermission } from "@/types/plugin/plugin"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginAPIPermission } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import {
   getPermissionGuard,
   PermissionError,

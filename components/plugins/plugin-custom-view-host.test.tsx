@@ -4,7 +4,7 @@
 
 import { render, screen } from "@testing-library/react"
 import { PluginCustomViewHost } from "./plugin-custom-view-host"
-import type { PluginViewProps } from "@/types/plugin/plugin-view"
+import type { PluginViewProps } from "@cognia/plugin-contract/types/plugin/plugin-view"
 
 describe("PluginCustomViewHost", () => {
   it("renders the plugin's component with its props", () => {

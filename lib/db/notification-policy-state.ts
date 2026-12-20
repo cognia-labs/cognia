@@ -8,7 +8,7 @@
 
 import { nanoid } from "nanoid"
 import { getDb, type CogniaDB } from "./schema"
-import type { NotificationPolicyStateRow } from "@/types/notifications/decision"
+import type { NotificationPolicyStateRow } from "@cognia/plugin-contract/types/notifications/decision"
 import { ancestorNotificationScopeKeys } from "./notification-subscriptions"
 
 export type { NotificationPolicyStateRow }

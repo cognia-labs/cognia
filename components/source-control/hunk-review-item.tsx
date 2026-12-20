@@ -22,7 +22,11 @@ import { Check, LocateFixedIcon, MessageSquarePlus, SparklesIcon, X } from "luci
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
-import type { GitHunk, HunkAiFinding, HunkFindingSeverity } from "@/types/git"
+import type {
+  GitHunk,
+  HunkAiFinding,
+  HunkFindingSeverity,
+} from "@cognia/plugin-contract/types/git/index"
 import type { HunkDecision } from "@/lib/git/hunk-review"
 import { HUNK_ACTION_ICON, type HunkAction } from "./hunk-actions"
 

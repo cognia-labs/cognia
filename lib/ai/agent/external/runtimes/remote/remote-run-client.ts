@@ -40,7 +40,7 @@ import type {
   ExternalAgentCogniaModelBinding,
   ExternalAgentEvent,
   ExternalAgentImageContent,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { ApprovalDecision } from "@cognia/agent-config-types"
 import type { ExternalAgentConfigStamp } from "@/types/agent/external-agent-config-store"
 import type { ExecutionOrigin } from "@/types/execution/origin"
@@ -866,7 +866,7 @@ export async function applyRecoveredRemoteRunOutcome(
         state: string
         finalResponse?: string
         finalResponseTruncated?: boolean
-        tokenUsage?: import("@/types/agent/external-agent").ExternalAgentTokenUsage
+        tokenUsage?: import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentTokenUsage
         error?: string
         settledAt?: number
       }
@@ -1884,7 +1884,7 @@ export async function watchRemoteSession(
     await whenRemoteRunChannelSubscribed(watchId)
     assertTarget()
     const initial = await callRemoteSessionOperation<{
-      session: import("@/types/agent/external-agent").ExternalAgentSession
+      session: import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentSession
     }>(target, { operation: "watch", watchId, purpose }, watchId, origin)
     timer = setInterval(() => {
       if (closed) return

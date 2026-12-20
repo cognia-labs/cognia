@@ -30,7 +30,7 @@ import {
   type NetworkAllowlist,
 } from "@/lib/plugin/security/network-allowlist"
 import { getPluginSecurityPosture } from "@/lib/plugin/security/security-posture"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 import { isNodeTargetFrontend } from "./loader"
 import { isMirroredPluginClient } from "./mirrored-client"

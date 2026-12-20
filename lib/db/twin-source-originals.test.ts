@@ -1,4 +1,4 @@
-import type { TwinSource } from "@/types/twin"
+import type { TwinSource } from "@cognia/plugin-contract/types/twin/index"
 import { messageMediaRefRows, isMessageOwnedMediaRef } from "./message-media-refs"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"

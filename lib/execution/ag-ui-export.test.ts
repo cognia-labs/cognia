@@ -1,5 +1,5 @@
 import { runEventsToAgUi } from "./ag-ui-export"
-import type { RunEvent } from "@/types/execution/run"
+import type { RunEvent } from "@cognia/plugin-contract/types/execution/run"
 
 function event(seq: number, type: RunEvent["type"], payload: Record<string, unknown>): RunEvent {
   return {

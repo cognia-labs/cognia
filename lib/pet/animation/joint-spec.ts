@@ -1,6 +1,11 @@
 // Secondary motion in the SVG drawing's own coordinate system. The body
 // supplies travel and timing. Each track is local to an illustrated pivot.
-import type { PetLocomotion, PetOneShot, PetSpecies, PetVisualState } from "@/types/pet"
+import type {
+  PetLocomotion,
+  PetOneShot,
+  PetSpecies,
+  PetVisualState,
+} from "@cognia/plugin-contract/types/pet/index"
 
 export type JointName =
   | "rotor"

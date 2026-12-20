@@ -6,7 +6,11 @@
  * one-line notice. Pure + injectable time formatter ⇒ fully unit-tested; the
  * controller just fetches the rows and opens the overlay.
  */
-import type { RunStatus, WorkflowRow, WorkflowRunRow } from "@/types/workflow/visual"
+import type {
+  RunStatus,
+  WorkflowRow,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { buildDagAscii } from "./workflow-dag"
 
 /** How many recent runs the inspect view summarizes inline. */

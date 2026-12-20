@@ -3,7 +3,7 @@
  * The run-config matrix calls this once per target variant.
  */
 
-import type { TargetSpec } from "@/types/eval/run-config"
+import type { TargetSpec } from "@cognia/eval-core/domain/run-config"
 import type { EvalTarget } from "@cognia/eval-core"
 import { createChatTarget, type ChatTargetDeps } from "./chat"
 import { createTeamTarget, type TeamTargetDeps } from "./team"

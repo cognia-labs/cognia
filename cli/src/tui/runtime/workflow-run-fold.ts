@@ -11,7 +11,7 @@ import {
   type WorkflowNodeCategory,
   type WorkflowNodeKind,
   type WorkflowRunEventRow,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 import { clamp, truncate } from "./shared"
 

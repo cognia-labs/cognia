@@ -1,5 +1,5 @@
 import { checkSynthesizerOnly } from "./synthesizer-only"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 function wf(kinds: string[]): VisualWorkflow {
   return {

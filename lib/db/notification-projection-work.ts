@@ -16,7 +16,7 @@
 
 import { nanoid } from "nanoid"
 import { getDb, type CogniaDB } from "./schema"
-import type { NotificationProjectionWork } from "@/types/notifications/delivery"
+import type { NotificationProjectionWork } from "@cognia/plugin-contract/types/notifications/delivery"
 
 export type { NotificationProjectionWork }
 

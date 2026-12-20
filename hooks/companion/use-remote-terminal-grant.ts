@@ -20,7 +20,7 @@ import { setRemoteTerminalAllowed } from "@/lib/db/paired-devices"
 import { useBiometricBlockReason } from "@/hooks/use-biometric-block-reason"
 import { useBiometricGuard } from "@/hooks/use-biometric-guard"
 import { transport } from "@/lib/tauri"
-import type { TerminalHostDescriptor } from "@/types/mobile/paired-device"
+import type { TerminalHostDescriptor } from "@cognia/plugin-contract/types/mobile/paired-device"
 
 /** Which elevated grants a device holds, as reported by the host's SecurityStore. */
 export interface DeviceGrantSummary {

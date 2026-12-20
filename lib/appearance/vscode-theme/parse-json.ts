@@ -13,7 +13,7 @@
 // with the standard VSCode tooling roundtrips.
 
 import { tryParseJsonc } from "@/lib/jsonc"
-import type { ThemeColors } from "@/types/plugin/plugin"
+import type { ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 import { darken, lighten, luminance, parseHex, readableForeground, stripAlpha } from "./color-utils"
 import { DEFAULT_FALLBACKS, THEME_COLOR_KEYS, VSCODE_COLOR_MAP } from "./token-mapping"
 

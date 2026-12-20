@@ -17,7 +17,10 @@
 
 import { getDb } from "@/lib/db/schema"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
-import type { ExecutionRunInterrupt, SquadReviewKind } from "@/types/execution/run"
+import type {
+  ExecutionRunInterrupt,
+  SquadReviewKind,
+} from "@cognia/plugin-contract/types/execution/run"
 
 export interface PendingSquadReview {
   interruptId: string

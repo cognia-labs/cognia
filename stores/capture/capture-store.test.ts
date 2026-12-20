@@ -1,5 +1,5 @@
 import { useCaptureStore } from "./capture-store"
-import type { CaptureCandidate } from "@/types/capture"
+import type { CaptureCandidate } from "@cognia/plugin-contract/types/capture/index"
 
 const candidate: CaptureCandidate = { kind: "text", text: "hi", fingerprint: "fp" }
 

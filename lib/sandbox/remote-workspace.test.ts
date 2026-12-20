@@ -1,4 +1,8 @@
-import type { GitDefaultBranch, GitRemote, GitStatus } from "@/types/git"
+import type {
+  GitDefaultBranch,
+  GitRemote,
+  GitStatus,
+} from "@cognia/plugin-contract/types/git/index"
 
 import {
   httpsRemoteUrl,

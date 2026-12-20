@@ -19,7 +19,7 @@ import {
   KNOWN_INBOUND_LABEL_KEYS,
   type InboundLabel,
   type InboundLabelSeverity,
-} from "@/types/connectors/inbound-label"
+} from "@cognia/plugin-contract/types/connectors/inbound-label"
 
 const SEVERITY_CLASS: Record<InboundLabelSeverity, string> = {
   info: "text-muted-foreground",

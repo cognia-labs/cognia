@@ -21,8 +21,8 @@ import Link from "next/link"
 import { PlatformBadge } from "@/components/inbox/platform-badge"
 import { getDb } from "@/lib/db/schema"
 import { listExecutionRunBindings } from "@/lib/db/execution-runs"
-import { parseConversationKey } from "@/types/connectors/event"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 
 export interface RunImOriginProps {
   /** The run to look up. `undefined` while the caller's row is still loading. */

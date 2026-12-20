@@ -25,7 +25,7 @@ import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { canSteerIssueRun, steerIssueRun } from "@/lib/issues/run/registry"
-import type { IssueRun } from "@/types/issues"
+import type { IssueRun } from "@cognia/plugin-contract/types/issues/index"
 
 export interface IssueRunSteerProps {
   run: IssueRun

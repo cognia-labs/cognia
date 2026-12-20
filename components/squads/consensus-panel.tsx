@@ -35,7 +35,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import type { ConsensusRequest } from "@/types/agent/agent-team"
+import type { ConsensusRequest } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { AgentTeamState } from "@/stores/squads/agent-team-store/types"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import {

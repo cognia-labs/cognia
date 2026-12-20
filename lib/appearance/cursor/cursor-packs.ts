@@ -16,8 +16,12 @@
 // is composed. Packs may declare a *subset* of roles — `graphite` deliberately
 // does, see its note — and undeclared roles keep the native OS cursor.
 
-import type { CursorPack, CursorPackFamily, CursorRole } from "@/types/appearance"
-import { CURSOR_ROLES, SYSTEM_CURSOR_PACK_ID } from "@/types/appearance"
+import type {
+  CursorPack,
+  CursorPackFamily,
+  CursorRole,
+} from "@cognia/plugin-contract/types/appearance/index"
+import { CURSOR_ROLES, SYSTEM_CURSOR_PACK_ID } from "@cognia/plugin-contract/types/appearance/index"
 
 /** Every role. Most packs paint the full set. */
 const ALL_ROLES: readonly CursorRole[] = CURSOR_ROLES

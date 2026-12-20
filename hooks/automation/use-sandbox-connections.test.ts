@@ -1,6 +1,6 @@
 jest.mock("@/lib/automation/lume-client", () => ({ lumeClient: { run: jest.fn() } }))
 import { renderHook, act, waitFor } from "@testing-library/react"
-import type { SandboxConnectionRow } from "@/types/sandbox"
+import type { SandboxConnectionRow } from "@cognia/plugin-contract/types/sandbox/index"
 
 jest.mock("dexie-react-hooks", () => ({
   // Return the default (initialValue) synchronously. We exercise the action

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { DEFAULT_PET_SETTINGS } from "@/types/pet"
+import { DEFAULT_PET_SETTINGS } from "@cognia/plugin-contract/types/pet/index"
 
 const save = jest.fn()
 let mockLive2dValue: Record<string, unknown> = {
@@ -43,7 +43,7 @@ jest.mock("@/lib/db/pet", () => ({ resetPet: () => resetPet() }))
 // through the store's `save`.
 jest.mock("@/lib/pet/settings-sync", () => ({
   updatePetSettings: async (updater: (latest: unknown) => unknown) => {
-    const { DEFAULT_PET_SETTINGS } = jest.requireActual("@/types/pet")
+    const { DEFAULT_PET_SETTINGS } = jest.requireActual("@cognia/plugin-contract/types/pet/index")
     const latest =
       (settingsValue as { petSettings?: unknown } | null)?.petSettings ?? DEFAULT_PET_SETTINGS
     const next = updater(latest)

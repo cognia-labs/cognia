@@ -1,4 +1,4 @@
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const recover = jest.fn(async () => [{ runId: "run-1", status: "needs_input" as const }])
 const retryChild = jest.fn(async () => undefined)

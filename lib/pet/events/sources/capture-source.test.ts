@@ -4,7 +4,7 @@ import {
   type CapturePersistedEvent,
 } from "./capture-source"
 import { useCaptureStore } from "@/stores/capture/capture-store"
-import type { CaptureCandidate } from "@/types/capture"
+import type { CaptureCandidate } from "@cognia/plugin-contract/types/capture/index"
 
 const candidate: CaptureCandidate = {
   kind: "text",

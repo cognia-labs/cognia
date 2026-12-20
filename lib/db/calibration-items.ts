@@ -13,7 +13,7 @@
  * by id, createdAt-desc listing, in-memory group-by for set summaries.
  */
 
-import type { EvalHistoryTurn } from "@/types/eval/eval"
+import type { EvalHistoryTurn } from "@cognia/plugin-contract/types/eval/eval"
 import { getDb } from "./schema"
 
 export type CalibrationLabel = "pass" | "fail"

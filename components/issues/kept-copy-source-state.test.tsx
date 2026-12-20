@@ -6,7 +6,7 @@ import { getDb } from "@/lib/db/schema"
 import { captureKeptCopyConnection } from "@/lib/docs-providers/kept-copy-source"
 import { markRemoteDocumentSourceDeleted } from "@/lib/db/remote-document-connections"
 import { tombstoneAuthConnection, type AuthConnectionRow } from "@/lib/db/auth-connections"
-import type { IssueProject, IssueProjectResource } from "@/types/issues"
+import type { IssueProject, IssueProjectResource } from "@cognia/plugin-contract/types/issues/index"
 import { IssueResourceSourceState, useIssueSyncAvailability } from "./kept-copy-source-state"
 
 jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))

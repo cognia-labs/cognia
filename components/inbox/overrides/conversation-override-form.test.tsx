@@ -8,7 +8,7 @@ import userEvent from "@testing-library/user-event"
 import { getDb } from "@/lib/db/schema"
 import { ConversationOverrideForm } from "./conversation-override-form"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
-import { defaultTriggerPolicyFor } from "@/types/connectors/policy"
+import { defaultTriggerPolicyFor } from "@cognia/plugin-contract/types/connectors/policy"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { __setInboxWriteRouteDepsForTests } from "@/lib/connectors/inbox-writes/route"
 

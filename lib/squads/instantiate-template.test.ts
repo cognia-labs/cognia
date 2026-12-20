@@ -1,4 +1,8 @@
-import type { AgentTeam, AgentTeamTemplate, AgentTeammate } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeamTemplate,
+  AgentTeammate,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { instantiateAgentTeamTemplate } from "./instantiate-template"
 
 describe("instantiateAgentTeamTemplate", () => {

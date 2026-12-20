@@ -7,7 +7,7 @@
  * `destructive` / muted) — no new colors introduced.
  */
 
-import type { GoalStatus } from "@/types/goal"
+import type { GoalStatus } from "@cognia/plugin-contract/types/goal"
 
 export type GoalTone = "active" | "paused" | "done" | "halted" | "neutral"
 

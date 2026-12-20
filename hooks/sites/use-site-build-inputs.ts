@@ -16,7 +16,7 @@ import {
   type SiteBuildInputs,
 } from "@/lib/sites/build-inputs"
 import type { SiteHostingManifest } from "@/lib/sites/manifest"
-import type { SiteVersionRow } from "@/types/sites"
+import type { SiteVersionRow } from "@cognia/plugin-contract/types/sites"
 
 export interface SiteBuildInputsController {
   inputs: SiteBuildInputs

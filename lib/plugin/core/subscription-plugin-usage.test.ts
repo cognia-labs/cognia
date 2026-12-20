@@ -2,14 +2,14 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { PluginManifest } from "@cognia/plugin-sdk"
 import { descriptorToSource } from "@/lib/subscription/limits/descriptor/engine"
-import type { Account, LimitsSourceContext } from "@/types/subscription"
+import type { Account, LimitsSourceContext } from "@cognia/plugin-contract/types/subscription/index"
 import {
   expandPluginSubscriptionProviders,
   isDescriptorUsageDefinition,
   isVolcengineUsageDefinition,
   type SubscriptionDescriptorUsageDefinition,
   type SubscriptionUsageDefinition,
-} from "@/types/subscription/provider-definition"
+} from "@cognia/plugin-contract/types/subscription/provider-definition"
 import { OVERLAY_REGISTRY_CAPABILITIES } from "@/lib/plugin/contracts/capability-bridge-map"
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
 import { getAllProviders, getProviderConfig } from "@cognia/provider-types/provider"

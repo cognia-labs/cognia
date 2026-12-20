@@ -4,8 +4,8 @@
  * representative `input` string); `outputs` → reference `expectedOutput`.
  */
 
-import type { EvalCase } from "@/types/eval/eval"
-import type { ImportPreview } from "@/types/eval/import"
+import type { EvalCase } from "@cognia/plugin-contract/types/eval/eval"
+import type { ImportPreview } from "@cognia/eval-core/domain/import"
 import type { MappingDeps } from "../field-mapping"
 import { asArray, buildCase, str } from "./_shared"
 

@@ -12,7 +12,7 @@
  * `configSchema.properties[key].default`. A persisted value is NEVER overwritten.
  */
 
-import type { PluginConfigSchema, PluginManifest } from "@/types/plugin"
+import type { PluginConfigSchema, PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 /** Per-property `default`s from a schema (properties without a default are skipped). */
 export function computeConfigDefaults(schema?: PluginConfigSchema): Record<string, unknown> {

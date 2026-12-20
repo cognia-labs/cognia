@@ -2,8 +2,8 @@
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { PlatformAdapter } from "@/types/connectors/adapter"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
 import { recoverActiveConversationHistory } from "./history-recovery"
 
 jest.mock("./runtime", () => ({

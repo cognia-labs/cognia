@@ -6,7 +6,7 @@ import "@testing-library/jest-dom"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 import { createEditorStore } from "@/lib/workflow/editor/store"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 // Stub React Flow — we only verify the mobile-canvas wires touch props +
 // tap handlers; the real surface needs a layout engine jsdom doesn't provide.

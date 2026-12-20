@@ -8,7 +8,7 @@
  * explicit `--live`. The verbs differ only in which meters they keep.
  */
 
-import type { LimitsMeter, ProviderLimits } from "@/types/subscription"
+import type { LimitsMeter, ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 import type { ResolvedConfig } from "../config/schema"
 import { buildCliLimits, nodeAuthedGet } from "../tui/runtime/limits-data"

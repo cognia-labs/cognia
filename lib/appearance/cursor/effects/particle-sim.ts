@@ -12,7 +12,7 @@
 // when fast. Distance-based emission with a carried remainder gives an even
 // trail at any speed and any frame rate.
 
-import type { CursorEffectKind } from "@/types/appearance"
+import type { CursorEffectKind } from "@cognia/plugin-contract/types/appearance/index"
 
 /** How a particle is drawn. The renderer owns the actual geometry. */
 export type ParticleShape =

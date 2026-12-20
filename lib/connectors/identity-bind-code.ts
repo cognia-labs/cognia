@@ -15,7 +15,7 @@
 import type { PlatformIdentityRow } from "@/lib/db/connector-types"
 import { bindPlatformUserAsHostOwner } from "@/lib/db/platform-identities"
 import { sha256String } from "@/lib/utils/hash"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 
 export const HOST_OWNER_BIND_TTL_MS = 10 * 60 * 1000
 export const HOST_OWNER_BIND_MAX_ATTEMPTS = 3

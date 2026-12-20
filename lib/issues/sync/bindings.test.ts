@@ -1,4 +1,4 @@
-import type { IssueProjectResource } from "@/types/issues"
+import type { IssueProjectResource } from "@cognia/plugin-contract/types/issues/index"
 import { isGithubImportBinding, isSyncedResource, resourceKey, resourceLabel } from "./bindings"
 
 const repo: IssueProjectResource = { kind: "github-repo", repoFullName: "o/r", addedAt: 1 }

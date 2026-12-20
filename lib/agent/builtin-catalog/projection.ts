@@ -26,10 +26,10 @@ import {
 } from "@/lib/agent/builtin-catalog/catalog"
 import { listSubagentEntries } from "@/lib/plugin/registries/subagent-registry"
 import { resolvePluginSubagentPrompt } from "@/lib/prompts/plugin-subagent-prompts"
-import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
+import type { PluginSubagentDef } from "@cognia/plugin-contract/types/plugin/plugin-subagent"
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
-import type { SubAgentTemplate } from "@/types/agent/sub-agent"
-import { assertSubagentContextPolicy } from "@/types/agent/sub-agent"
+import type { SubAgentTemplate } from "@cognia/plugin-contract/types/agent/sub-agent"
+import { assertSubagentContextPolicy } from "@cognia/plugin-contract/types/agent/sub-agent"
 
 /**
  * Single map keyed by the dispatcher-agent name (lowercase-with-dashes)

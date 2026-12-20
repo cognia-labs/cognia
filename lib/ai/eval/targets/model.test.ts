@@ -1,4 +1,4 @@
-import type { EvalCase } from "@/types/eval/eval"
+import type { EvalCase } from "@cognia/plugin-contract/types/eval/eval"
 import { createPureModelEvalTarget } from "./model"
 
 const mockHasNoLeakingPiiDeep = jest.fn<boolean, [unknown]>(() => true)

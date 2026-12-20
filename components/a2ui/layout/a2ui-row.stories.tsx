@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { A2UIRow } from "./a2ui-row"
-import type { A2UIRowComponent } from "@/types/a2ui/schema"
+import type { A2UIRowComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
 import { childStub, withA2UISurface } from "@/lib/storybook/fixtures/a2ui-surface"
 

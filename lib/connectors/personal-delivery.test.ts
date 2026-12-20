@@ -8,7 +8,10 @@ import { getDb } from "@/lib/db/schema"
 import { LOCAL_PERSON_RUN, startToolExecutionRun } from "@/lib/execution/acting-authority"
 import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import type { OutboundRequest, PlatformAdapter } from "@/types/connectors"
+import type {
+  OutboundRequest,
+  PlatformAdapter,
+} from "@cognia/plugin-contract/types/connectors/index"
 import { ConnectorDeliveryGateway } from "./delivery-gateway"
 import { outboundReceipt } from "@/lib/policy/action-review/outbound-receipt"
 import {

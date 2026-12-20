@@ -19,7 +19,7 @@ import { BG_VARS } from "./background-fit"
 import {
   DEFAULT_WALLPAPER_ROTATION,
   type WallpaperTransition,
-} from "@/types/appearance/wallpaper-rotation"
+} from "@cognia/plugin-contract/types/appearance/wallpaper-rotation"
 
 function plan(transition: WallpaperTransition, patch: Record<string, unknown> = {}) {
   return planTransition({

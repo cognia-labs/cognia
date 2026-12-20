@@ -13,7 +13,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import { openArtifactInSession } from "@/lib/files-library/open"
-import type { IssueRunArtifact } from "@/types/issues"
+import type { IssueRunArtifact } from "@cognia/plugin-contract/types/issues/index"
 
 const LINK_CLASS = "inline-flex items-center gap-1 text-primary underline-offset-4 hover:underline"
 

@@ -1,5 +1,5 @@
 import { getDecisionProbabilityKind, isDecisionCopilotValidated } from "./presets"
-import { DECISION_HTTP_PRESET_IDS } from "@/types/decisions"
+import { DECISION_HTTP_PRESET_IDS } from "@cognia/plugin-contract/types/decisions/index"
 import { DECISION_HTTP_PRESETS, attributionHeaders, resolveDecisionEndpoint } from "./presets"
 
 describe("DECISION_HTTP_PRESETS", () => {

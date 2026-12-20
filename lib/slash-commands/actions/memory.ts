@@ -21,7 +21,7 @@
 
 import type { SlashContext } from "../builtin"
 import { useSettingsStore } from "@/stores/settings"
-import { resolveMemoryConfig } from "@/types/memory/memory"
+import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 
 export interface MemoryCommandResult {
   /** Markdown to push into the chat as a system message. */

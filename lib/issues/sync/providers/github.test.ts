@@ -1,5 +1,5 @@
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-import type { IssueExternalRef, IssueProject } from "@/types/issues"
+import type { IssueExternalRef, IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import type { OctokitLike } from "@/lib/github/issues"
 import { fetchGithubIssuePage } from "@/lib/github/issues"
 import type { IssueSyncBinding } from "../types"

@@ -1,7 +1,7 @@
 /** Explicit, allowlisted publication boundaries for local plans and runs. */
 
-import type { AgentPlan } from "@/types/agent/plan"
-import type { IssueRun } from "@/types/issues"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
+import type { IssueRun } from "@cognia/plugin-contract/types/issues/index"
 
 import { enqueueCollabMutation } from "@/lib/db/mobile-outbound-queue"
 

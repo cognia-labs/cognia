@@ -1,6 +1,6 @@
 /** Display-only IM portraits. Provider credentials and URLs stay out of the DOM and prompts. */
-import type { PlatformBinding } from "@/types/connectors/binding"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { PlatformBinding } from "@cognia/plugin-contract/types/connectors/binding"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import { evaluateFetchTarget } from "@cognia/network-guard"
 import { getDb } from "@/lib/db/schema"
 import { getAdapterInstance } from "@/lib/db/adapter-instances"

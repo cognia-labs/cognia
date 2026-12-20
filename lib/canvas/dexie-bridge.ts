@@ -45,14 +45,14 @@ import type {
   CanvasDocument,
   CanvasDocumentVersion,
   CanvasPendingReview,
-} from "@/types/artifact/artifact"
-import type { CanvasComment } from "@/types/canvas/collaboration"
+} from "@cognia/plugin-contract/types/artifact/artifact"
+import type { CanvasComment } from "@cognia/plugin-contract/types/canvas/collaboration"
 import { rehydrateCanvasDocument, useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useCommentStore } from "@/stores/canvas/comment-store"
 import { getDb } from "@/lib/db/schema"
 import { registerPendingAccountWriteFlusher } from "@/lib/accounts/pending-write-flush"
 import type { CanvasCommentRow, CanvasDocumentRow, CanvasVersionRow } from "@/lib/db/canvas-types"
-import type { ContextCommentRow } from "@/types/context-comment"
+import type { ContextCommentRow } from "@cognia/plugin-contract/types/context-comment"
 import { canvasCommentRowFromContext, contextCommentRowFromCanvas } from "@/lib/db/context-comments"
 import { loggers } from "@cognia/logging"
 

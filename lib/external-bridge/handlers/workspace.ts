@@ -40,7 +40,12 @@ import { proxyToRenderer } from "@/lib/external-bridge/orchestration-proxy-clien
 import type { CommandClassification } from "@cognia/plugin-contract/lib/claude/permissions/command-safety"
 import type { BackgroundJobOutput, BackgroundJobRecord } from "@/lib/jobs/background-jobs"
 import type { WorkspaceContentMatch, WorkspaceEntry, WorkspaceStat } from "@/lib/files/types"
-import type { GitCommit, GitDiff, GitFileChange, GitStatus } from "@/types/git"
+import type {
+  GitCommit,
+  GitDiff,
+  GitFileChange,
+  GitStatus,
+} from "@cognia/plugin-contract/types/git/index"
 import {
   adjustedField,
   clampInput,

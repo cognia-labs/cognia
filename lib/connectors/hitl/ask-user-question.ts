@@ -49,18 +49,18 @@ import {
   type AskUserAnswer,
   type AskUserRequest,
 } from "@/lib/ai/agent/execution/ask-user-tool"
-import type { A2UISegmentContent } from "@/types/connectors/segment"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
 import type {
   CallbackActorScope,
   ConnectorCallbackBindingRow,
   ConnectorCallbackEvent,
-} from "@/types/connectors/interaction"
+} from "@cognia/plugin-contract/types/connectors/interaction"
 import { enqueueGoverned } from "@/lib/connectors/delivery-gateway"
 import { buildActionId, recordCallbackBinding } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
 import { buildA2UISegment } from "@/lib/connectors/a2ui-bridge/a2ui-to-segments"
 import { appendAudit } from "@/lib/connectors/audit"
 import { settleOrCancelOutboundCardJob, waitForOutboundTerminal } from "@/lib/db/outbound-jobs"
-import { newIdempotencyKey } from "@/types/connectors/outbound"
+import { newIdempotencyKey } from "@cognia/plugin-contract/types/connectors/outbound"
 import {
   awaitAskUser,
   getPendingAskUser,

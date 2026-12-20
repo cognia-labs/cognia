@@ -1,4 +1,4 @@
-import type { DesktopElementReference } from "@/types/artifact"
+import type { DesktopElementReference } from "@cognia/plugin-contract/types/artifact/index"
 
 import {
   MAX_DESKTOP_ELEMENT_PINS,

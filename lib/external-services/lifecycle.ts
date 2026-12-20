@@ -28,8 +28,11 @@ import { queueAccessTeardown, runAccessTeardown } from "./access-teardown"
 import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
 import { deleteMcpCredentials } from "@/lib/mcp/credentials"
 import { sha256Hex } from "@/lib/share/hash"
-import type { ServiceConnection } from "@/types/external-service"
-import type { PluginManifest, PluginMcpServerPresetDef } from "@/types/plugin"
+import type { ServiceConnection } from "@cognia/plugin-contract/types/external-service"
+import type {
+  PluginManifest,
+  PluginMcpServerPresetDef,
+} from "@cognia/plugin-contract/types/plugin/index"
 
 interface ExternalServiceLifecycleDeps {
   listMcpServersByPlugin: typeof listMcpServersByPlugin

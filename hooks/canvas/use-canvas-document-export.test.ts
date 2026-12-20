@@ -6,7 +6,7 @@ jest.mock("sonner", () => ({ toast: { success: jest.fn(), warning: jest.fn(), er
 
 import { toast } from "sonner"
 import { exportCanvasDocument, type CanvasExportOutcome } from "@/lib/canvas/document-export"
-import type { CanvasDocument } from "@/types/artifact/artifact"
+import type { CanvasDocument } from "@cognia/plugin-contract/types/artifact/artifact"
 import { canvasExportNotice, useCanvasDocumentExport } from "./use-canvas-document-export"
 
 const exportMock = exportCanvasDocument as jest.Mock

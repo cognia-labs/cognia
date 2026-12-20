@@ -56,7 +56,7 @@ import {
   selectionTitleFor,
 } from "@/lib/chat/selection/selection-text"
 import type { SelectionAction } from "@/lib/chat/selection/run-selection-action"
-import { getContextResourceKey } from "@/types/context-workbench"
+import { getContextResourceKey } from "@cognia/plugin-contract/types/context-workbench"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"

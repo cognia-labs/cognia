@@ -14,7 +14,7 @@ import type {
   RoomMember,
   RoomMemberRead,
   RoomMemberReadOptions,
-} from "@/types/connectors/room-members"
+} from "@cognia/plugin-contract/types/connectors/room-members"
 
 export interface RoomMemberPage {
   members: readonly RoomMember[]

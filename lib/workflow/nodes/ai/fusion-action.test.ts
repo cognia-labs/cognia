@@ -2,7 +2,7 @@ import type { AppSettings } from "@cognia/agent-config-types"
 import { __resetFusionScopesForTesting } from "@/lib/router-fusion/gate/explicit-run"
 import { paramsSchemaFor } from "@/lib/workflow/nodes/params-schemas"
 import { workflowVersionDigest } from "@/lib/workflow/versioning/version-snapshot"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 import { runAiPromptFusionAction } from "./fusion-action"
 

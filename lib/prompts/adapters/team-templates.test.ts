@@ -10,7 +10,7 @@ import {
   registerAgentTeamTemplate,
 } from "@/lib/plugin/registries/agent-team-template-registry"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { AgentTeamTemplate } from "@/types/agent/agent-team"
+import type { AgentTeamTemplate } from "@cognia/plugin-contract/types/agent/agent-team"
 import { resourceKey } from "../resources"
 import { teamTemplatePromptAdapter } from "./team-templates"
 

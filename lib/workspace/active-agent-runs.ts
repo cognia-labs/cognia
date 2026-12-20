@@ -31,7 +31,7 @@ import {
   AGENT_TEAM_RUN_ADAPTER_ID,
   agentTeamWorkspaceHref,
 } from "@/lib/issues/run/agent-team-adapter"
-import type { Issue, IssueRun, IssueRunKind } from "@/types/issues"
+import type { Issue, IssueRun, IssueRunKind } from "@cognia/plugin-contract/types/issues/index"
 
 /** What an entry's primary link opens. Drives the link label. */
 export type ActiveAgentRunLinkKind = "session" | "squad" | "agent-board" | "issue"

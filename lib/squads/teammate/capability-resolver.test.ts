@@ -1,5 +1,5 @@
-import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
-import { DEFAULT_TEAM_CONFIG } from "@/types/agent/agent-team"
+import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
+import { DEFAULT_TEAM_CONFIG } from "@cognia/plugin-contract/types/agent/agent-team"
 import {
   clampCapabilitiesToRuntime,
   RESOLVED_CAPABILITY_KEYS,

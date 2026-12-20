@@ -29,7 +29,7 @@ import type {
   CreateSystemTaskInput,
   SystemTaskTrigger,
   SystemTaskAction,
-} from "@/types/scheduler/system-scheduler"
+} from "@cognia/plugin-contract/types/scheduler/system-scheduler"
 import { validateCronExpression } from "./cron-parser"
 import { isDeprecatedTaskType } from "./host-support"
 

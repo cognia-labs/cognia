@@ -19,7 +19,7 @@ import { resolvePluginLabel } from "@/lib/plugin/i18n/plugin-label"
 import { openDeclaredModal, usePluginModalStore } from "@/stores/plugin-runtime/plugin-modal-store"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { useSettingsStore } from "@/stores/settings"
-import type { ContextResource } from "@/types/context-workbench"
+import type { ContextResource } from "@cognia/plugin-contract/types/context-workbench"
 
 const PLUGIN_ID = "ui-surface-reference"
 const HARNESS_PATH = "/e2e/plugin-ui-surfaces"

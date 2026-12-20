@@ -15,7 +15,7 @@
 import { useTranslations } from "next-intl"
 
 import { ResponsiveDetailSheet } from "@/components/shared/responsive-detail-sheet"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 import { GoalDetailPanel } from "./goal-detail-panel"
 

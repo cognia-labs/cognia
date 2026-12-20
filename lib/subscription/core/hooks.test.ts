@@ -8,7 +8,10 @@ import {
   setSecretStoreReadiness,
 } from "@/lib/credentials/secret-store-readiness"
 
-import type { AccountSummary, ProviderPreset } from "@/types/subscription"
+import type {
+  AccountSummary,
+  ProviderPreset,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 // ---------------------------------------------------------------------------
 // Mocks

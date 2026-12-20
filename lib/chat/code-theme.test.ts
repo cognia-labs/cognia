@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs"
 import path from "node:path"
-import { CHAT_CODE_THEME_IDS } from "@/types/appearance"
+import { CHAT_CODE_THEME_IDS } from "@cognia/plugin-contract/types/appearance/index"
 import { CHAT_CODE_THEME, CHAT_CODE_THEMES, resolveChatCodeTheme } from "./code-theme"
 
 describe("CHAT_CODE_THEME", () => {

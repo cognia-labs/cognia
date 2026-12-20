@@ -31,19 +31,19 @@
 
 import type { ChatSession } from "@cognia/agent-config-types"
 
-import type { ExecutionRunInitiator } from "@/types/execution/run"
-import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
+import type { ExecutionRunInitiator } from "@cognia/plugin-contract/types/execution/run"
+import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
 import type { ExecutionOrigin } from "@/types/execution/origin"
-import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
-import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
-import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
-import type { AgentTeamExecutionConstraints } from "@/types/agent/agent-team-runtime"
+import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
+import type { SessionSshWorkspaceBinding } from "@cognia/plugin-contract/types/execution-context"
+import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { AgentTeamExecutionConstraints } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import {
   deliveryRunTeamConfig,
   type SquadDelivery,
   type SquadDeliveryRefusal,
 } from "./delivery-run"
-import { AGENT_TEAM_SECURITY_CONFIG_KEYS } from "@/types/agent/agent-team-runtime"
+import { AGENT_TEAM_SECURITY_CONFIG_KEYS } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import {
   deriveExternalSessionPermission,
   teamPermissionCeiling,

@@ -9,7 +9,7 @@ import {
   bumpPetConversationGeneration,
 } from "@/lib/pet/runtime/pet-scope"
 import type { LlmClient } from "@/lib/twin/distill/llm"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 import type { PetView } from "@/lib/pet/runtime/pet-view"
 import type { AppSettings } from "@cognia/agent-config-types"
 

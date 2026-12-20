@@ -8,7 +8,7 @@ const listTwins = jest.fn()
 jest.mock("@/lib/db/twins", () => ({ listTwins: () => listTwins() }))
 
 import { PetTwinAwarenessControls } from "./pet-twin-awareness-controls"
-import { DEFAULT_PET_SETTINGS, type PetSettings } from "@/types/pet"
+import { DEFAULT_PET_SETTINGS, type PetSettings } from "@cognia/plugin-contract/types/pet/index"
 
 beforeEach(() => {
   twinsValue = []

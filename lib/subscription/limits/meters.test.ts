@@ -1,6 +1,6 @@
 import { balanceMeter, deriveWindowStatus, errorLimits, windowMeter } from "./meters"
 
-import type { BalanceSnapshot } from "@/types/subscription"
+import type { BalanceSnapshot } from "@cognia/plugin-contract/types/subscription/index"
 
 function bal(over: Partial<BalanceSnapshot> = {}): BalanceSnapshot {
   return {

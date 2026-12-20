@@ -10,7 +10,7 @@
 import React, { memo, useMemo } from "react"
 import { motion, useReducedMotion } from "motion/react"
 import { cn } from "@/lib/utils"
-import type { A2UIComponentProps } from "@/types/a2ui/schema"
+import type { A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
 import type { A2UIAnimationComponentDef } from "@/types/a2ui/animation"
 import { getAnimationVariants, getTransitionConfig } from "@/lib/a2ui/animation"
 

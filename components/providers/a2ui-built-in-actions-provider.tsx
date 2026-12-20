@@ -26,7 +26,7 @@ import { useA2UIAppBuilder } from "@/hooks/a2ui/use-app-builder"
 import { sendChatMessage } from "@/hooks/chat/chat-send-bridge"
 import { createA2UIChatActionRouter } from "@/lib/a2ui/chat-action-routing"
 import { useA2UIStore } from "@/stores/a2ui"
-import type { A2UIUserAction } from "@/types/a2ui/schema"
+import type { A2UIUserAction } from "@cognia/plugin-contract/types/a2ui/schema"
 
 export function A2UIBuiltInActionsProvider() {
   const t = useTranslations("a2ui.chatAction")

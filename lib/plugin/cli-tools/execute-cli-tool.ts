@@ -33,7 +33,11 @@
  * without Tauri/Dexie.
  */
 
-import type { PluginBinaryRequirement, PluginCliToolDef, PluginPermission } from "@/types/plugin"
+import type {
+  PluginBinaryRequirement,
+  PluginCliToolDef,
+  PluginPermission,
+} from "@cognia/plugin-contract/types/plugin/index"
 import type { AutomationAuditLogRow } from "@/lib/db/schema"
 import type { BinaryDetectionResult } from "@/lib/cli-bridge/detect-cli"
 import type { BinaryConsentOutcome } from "@/lib/plugin/security/binary-consent"

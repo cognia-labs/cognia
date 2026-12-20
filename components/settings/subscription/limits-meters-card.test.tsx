@@ -4,7 +4,7 @@
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-import type { ProviderLimitsRow } from "@/types/subscription"
+import type { ProviderLimitsRow } from "@cognia/plugin-contract/types/subscription/index"
 
 // next-intl is globally mocked against en.json in jest.setup.ts.
 

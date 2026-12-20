@@ -19,8 +19,8 @@ import type {
   PlanEventPayload,
   PlanStatus,
   PlanTurnDispatch,
-} from "@/types/agent/plan"
-import { OPEN_PLAN_STATUSES, isTerminalPlanStatus } from "@/types/agent/plan"
+} from "@cognia/plugin-contract/types/agent/plan"
+import { OPEN_PLAN_STATUSES, isTerminalPlanStatus } from "@cognia/plugin-contract/types/agent/plan"
 import Dexie from "dexie"
 import { getDb, withDbReopenRetry } from "./schema"
 import { recordTombstones } from "./tombstones"

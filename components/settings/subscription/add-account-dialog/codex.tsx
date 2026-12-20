@@ -75,7 +75,7 @@ import type {
   AccountDetail,
   AccountSummary,
   CodexCredentialData,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 import { openUrl } from "@/lib/native/opener"
 
 export type CodexLoginMode = "reuse" | "oauth" | "api_key"

@@ -3,8 +3,8 @@ import {
   deriveCapabilityGuards,
   teamPermissionCeiling,
 } from "./permission-cascade"
-import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
-import type { AcpCapabilities } from "@/types/agent/external-agent"
+import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
+import type { AcpCapabilities } from "@cognia/plugin-contract/types/agent/external-agent"
 
 it("projects the team's security constraints through the shared permission cascade", () => {
   const config = {
@@ -12,7 +12,7 @@ it("projects the team's security constraints through the shared permission casca
     allowedTools: ["Read"],
     disallowedTools: ["Write"],
     sandboxPolicy: { network: "off" },
-  } as import("@/types/agent/agent-team").AgentTeamConfig
+  } as import("@cognia/plugin-contract/types/agent/agent-team").AgentTeamConfig
   expect(teamPermissionCeiling(config)).toEqual({
     permissionMode: "plan",
     allowedTools: ["Read"],

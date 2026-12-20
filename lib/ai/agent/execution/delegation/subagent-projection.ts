@@ -11,7 +11,7 @@
  * Pure — no React, no store. Both bridges import from here.
  */
 
-import type { SubAgent } from "@/types/agent/sub-agent"
+import type { SubAgent } from "@cognia/plugin-contract/types/agent/sub-agent"
 
 /** Fields a caller supplies; everything else gets the shared "fresh run" seed. */
 export interface SubAgentNodeSeed {

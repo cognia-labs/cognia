@@ -31,9 +31,15 @@
  */
 
 import { validateQQKeyboard } from "./keyboard"
-import type { ConversationReference } from "@/types/connectors/event"
-import type { OutboundRequest, SegmentDowngrade } from "@/types/connectors/outbound"
-import type { ImageTextCard, MessageSegment } from "@/types/connectors/segment"
+import type { ConversationReference } from "@cognia/plugin-contract/types/connectors/event"
+import type {
+  OutboundRequest,
+  SegmentDowngrade,
+} from "@cognia/plugin-contract/types/connectors/outbound"
+import type {
+  ImageTextCard,
+  MessageSegment,
+} from "@cognia/plugin-contract/types/connectors/segment"
 import { fnv1a32 } from "../_shared/fnv1a"
 import { isPublicHttpUrl } from "../_shared/inbound-media"
 import { escapeMarkdown } from "../_shared/inbound-markdown"

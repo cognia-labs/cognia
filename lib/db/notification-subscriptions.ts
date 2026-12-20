@@ -13,8 +13,8 @@ import {
   notificationScopeKey,
   parseNotificationScopeKey,
   scopeKeyOf,
-} from "@/types/notifications/scope"
-import type { NotificationSubscription } from "@/types/notifications/subscription"
+} from "@cognia/plugin-contract/types/notifications/scope"
+import type { NotificationSubscription } from "@cognia/plugin-contract/types/notifications/subscription"
 import { cancelTimersFor } from "./notification-timers"
 import { deleteOutboundJob } from "./outbound-jobs"
 

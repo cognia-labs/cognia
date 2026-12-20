@@ -8,7 +8,10 @@
  * connector. Desktop-only — relies on the Tauri webhook router.
  */
 
-import { DEFAULT_WORKFLOW_SETTINGS, type VisualWorkflow } from "@/types/workflow/visual"
+import {
+  DEFAULT_WORKFLOW_SETTINGS,
+  type VisualWorkflow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import type { WorkflowCopilotTemplate, CopilotSlotValues } from "./types"
 
 const NOW = 1_730_000_000_000

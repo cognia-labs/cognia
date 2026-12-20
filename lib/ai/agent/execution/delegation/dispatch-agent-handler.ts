@@ -39,7 +39,7 @@ import { resolveRootSessionId } from "@/lib/ai/agent/team/root-session"
 import { activeDirectChatExecutionRunId } from "@/lib/execution/direct-chat-run"
 import { activeToolExecutionRunId } from "@/lib/execution/acting-authority"
 import { getExecutionRun } from "@/lib/db/execution-runs"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 export { DEFAULT_NESTING_MAX_DEPTH }
 

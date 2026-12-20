@@ -6,7 +6,7 @@
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-import type { AgentTeamTemplate } from "@/types/agent/agent-team"
+import type { AgentTeamTemplate } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const createSquad = jest.fn()
 jest.mock("@/hooks/squads/use-create-squad", () => ({ useCreateSquad: () => createSquad }))

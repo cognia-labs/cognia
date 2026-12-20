@@ -15,7 +15,7 @@ import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { respondToWebhook } from "@/lib/workflow/runtime/tauri-bridge"
 import { parseWorkflowsImport } from "@/lib/workflow/editor/workflow-json"
 import { collectWorkflowPublishProblems } from "@/lib/workflow/publish/publish-validation"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 const fixture = createDbTestFixture()
 beforeAll(fixture.initialize)

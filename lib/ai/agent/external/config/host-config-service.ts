@@ -68,11 +68,14 @@ import {
   type ExternalAgentCredentialRefs,
   type ExternalAgentCredentialSlot,
   type ExternalAgentLifecycleStatus,
-} from "@/types/agent/external-agent-lifecycle"
+} from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 
-import type { ExternalAgentConfig, ExternalAgentStateIsolation } from "@/types/agent/external-agent"
+import type {
+  ExternalAgentConfig,
+  ExternalAgentStateIsolation,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { SubscriptionProviderDefinition } from "@/types/subscription/provider-definition"
+import type { SubscriptionProviderDefinition } from "@cognia/plugin-contract/types/subscription/provider-definition"
 
 import type {
   CogniaGatewayModelCatalog,

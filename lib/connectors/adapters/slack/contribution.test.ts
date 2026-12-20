@@ -13,7 +13,7 @@ jest.mock("@/lib/execution/personal-visibility", () => ({
   ),
 }))
 
-import type { PlatformAdapter } from "@/types/connectors"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/index"
 import { slackContribution } from "./contribution"
 
 const person = (remoteUserId: string) => ({

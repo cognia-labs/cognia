@@ -11,7 +11,7 @@ import {
 import { validatePromptBody } from "@/lib/prompts/template"
 import type { CapabilityCatalog, TwinRosterEntry } from "./types"
 import type { LlmClient } from "@/lib/twin/distill/llm"
-import type { TeamRoutingAssessment } from "@/types/agent/agent-team"
+import type { TeamRoutingAssessment } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const assessment: TeamRoutingAssessment = {
   recommendedPattern: "parallel_specialists",

@@ -7,7 +7,7 @@ import { render, screen, fireEvent } from "@testing-library/react"
 import { A2UISurface, A2UIInlineSurface, A2UIDialogSurface } from "./a2ui-surface"
 import { A2UIAgentCatalogProvider } from "./a2ui-agent-catalog"
 import { registerComponent } from "@/lib/a2ui/catalog"
-import type { A2UISurfaceState } from "@/types/a2ui/schema"
+import type { A2UISurfaceState } from "@cognia/plugin-contract/types/a2ui/schema"
 
 // Mock components
 const mockDeleteSurface = jest.fn()

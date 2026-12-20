@@ -1,6 +1,6 @@
 import { loggers } from "@cognia/logging"
 import type { ModuleWorkflowNodesEntry } from "@/lib/modules/manifest-types"
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 import { __setModuleWorkflowNodesForTesting, loadModuleWorkflowNodes } from "./module-nodes"
 import { __resetRegistryForTesting, getExecutor, registerNodeExecutor } from "./registry"
 

@@ -16,7 +16,7 @@
 import { useCallback, useMemo } from "react"
 
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import { DEFAULT_GIT_SETTINGS } from "@/types/git"
+import { DEFAULT_GIT_SETTINGS } from "@cognia/plugin-contract/types/git/index"
 import {
   DEFAULT_SOURCE_CONTROL_PANEL_PREFS,
   isDefaultSourceControlPanelPrefs,

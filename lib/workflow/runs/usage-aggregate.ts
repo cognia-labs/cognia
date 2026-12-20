@@ -4,7 +4,7 @@
  * Runs UI. Pure — no React, no Dexie.
  */
 
-import type { StepUsage, WorkflowRunEventRow } from "@/types/workflow/visual"
+import type { StepUsage, WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { stepCostUsd, stepUsageFromPayload, stepUsageKey } from "./step-cost"
 
 export interface RunUsageSummary {

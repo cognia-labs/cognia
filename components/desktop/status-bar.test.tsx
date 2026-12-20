@@ -220,7 +220,7 @@ jest.mock("next/navigation", () => ({
 }))
 
 import { StatusBar } from "./status-bar"
-import { STATUS_BAR_HEIGHT_PX, STATUS_BAR_ITEMS } from "@/types/shell/bars"
+import { STATUS_BAR_HEIGHT_PX, STATUS_BAR_ITEMS } from "@cognia/plugin-contract/types/shell/bars"
 
 beforeEach(() => {
   logInfo.mockReset()

@@ -18,8 +18,8 @@
  * only to satisfy the required `TeamRunContext` shape.
  */
 
-import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
-import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
+import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { SessionSshWorkspaceBinding } from "@cognia/plugin-contract/types/execution-context"
 import { createConcurrencyController } from "@/lib/workflow/runtime/concurrency-controller"
 import { createModelPreferenceController } from "@/lib/workflow/runtime/model-preference-controller"
 import { cheapModelHintFromSettings } from "@/lib/ai/routing/cheap-model-hint"

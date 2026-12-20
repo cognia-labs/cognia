@@ -4,8 +4,8 @@
  * lives in one place.
  */
 
-import type { VisualWorkflow } from "@/types/workflow/visual"
-import { DEFAULT_WORKFLOW_SETTINGS } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
+import { DEFAULT_WORKFLOW_SETTINGS } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   validateGraphIntegrity,
   validateWorkflow,

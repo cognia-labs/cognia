@@ -3,7 +3,7 @@ import {
   SQUAD_DEFINITION_CONTRACT_VERSION,
   type SquadBindingCandidates,
 } from "./definition-contract"
-import type { AgentTeam, CreateTeamInput } from "@/types/agent/agent-team"
+import type { AgentTeam, CreateTeamInput } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { Project } from "@/types"
 
 const project = { id: "ws_1", name: "Work" } as Project

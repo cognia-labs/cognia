@@ -39,8 +39,8 @@ import type {
   ContextComment,
   ContextCommentAnchor,
   ContextCommentResourceRef,
-} from "@/types/context-comment"
-import { isContextCommentAnchorStale } from "@/types/context-comment"
+} from "@cognia/plugin-contract/types/context-comment"
+import { isContextCommentAnchorStale } from "@cognia/plugin-contract/types/context-comment"
 import type { ProjectFileAnchorResolution } from "@/lib/context-workbench/project-file-comment-anchors"
 import { commentAnchorLabel } from "@/lib/artifacts/format-selection-context"
 

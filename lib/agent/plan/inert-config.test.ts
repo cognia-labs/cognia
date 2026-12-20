@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { globSync } from "glob"
 
-import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
+import { DEFAULT_PLAN_CONFIG } from "@cognia/plugin-contract/types/agent/plan"
 
 const ROOT = join(__dirname, "..", "..", "..")
 const SOURCES = [

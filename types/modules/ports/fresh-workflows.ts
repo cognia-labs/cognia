@@ -10,7 +10,7 @@
 // above. With no provider a derived row cannot be checked against its source,
 // so it is reported unavailable rather than run stale.
 
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 export type FreshWorkflowRead =
   | {

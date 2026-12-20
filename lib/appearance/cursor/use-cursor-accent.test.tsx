@@ -2,7 +2,7 @@ import { renderHook } from "@testing-library/react"
 import { useCursorAccentColor } from "./use-cursor-accent"
 import { useSettingsStore } from "@/stores/settings"
 import { BUILT_IN_DESIGNED_THEMES } from "@/lib/themes/built-in-themes"
-import type { CustomTheme } from "@/types/plugin/plugin"
+import type { CustomTheme } from "@cognia/plugin-contract/types/plugin/plugin"
 
 jest.mock("next-themes", () => ({ useTheme: jest.fn(() => ({ resolvedTheme: "dark" })) }))
 

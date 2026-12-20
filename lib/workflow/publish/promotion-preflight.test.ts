@@ -2,7 +2,10 @@ import { SCORING_VERSION } from "@cognia/eval-core"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createInMemoryResolver } from "@/lib/workflow/runtime/secret-resolver"
-import { DEFAULT_WORKFLOW_SETTINGS, type VisualWorkflow } from "@/types/workflow/visual"
+import {
+  DEFAULT_WORKFLOW_SETTINGS,
+  type VisualWorkflow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { evaluateWorkflowPromotionPreflight } from "./promotion-preflight"
 
 function makeWorkflow(overrides: Partial<VisualWorkflow> = {}): VisualWorkflow {

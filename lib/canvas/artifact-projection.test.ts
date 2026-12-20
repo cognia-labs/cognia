@@ -3,7 +3,10 @@ import {
   canvasDocumentToArtifact,
   isCanvasDocumentPreviewable,
 } from "./artifact-projection"
-import type { ArtifactLanguage, CanvasDocument } from "@/types/artifact/artifact"
+import type {
+  ArtifactLanguage,
+  CanvasDocument,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 function makeDoc(overrides: Partial<CanvasDocument> = {}): CanvasDocument {
   const now = new Date("2026-07-07T00:00:00.000Z")

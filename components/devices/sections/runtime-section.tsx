@@ -61,7 +61,10 @@ import {
 import type { DeviceRow } from "@/lib/devices/types"
 import { canOwnTiming, managementRefOf } from "@/lib/devices/section-plan"
 import { openMachineShell } from "@/lib/sandbox/machine-shell"
-import type { SandboxConnectionRow, SandboxLifecycleState } from "@/types/sandbox"
+import type {
+  SandboxConnectionRow,
+  SandboxLifecycleState,
+} from "@cognia/plugin-contract/types/sandbox/index"
 import { useTerminalStore } from "@/stores/terminal/terminal-store"
 import { cn } from "@/lib/utils"
 

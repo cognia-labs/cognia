@@ -25,7 +25,7 @@ import type {
   PetCharacterBinding,
   PetInventoryRow,
   PetProfile,
-} from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
 
 /** Newest-N kept in the ledger; older rows are pruned (never silently — see prune). */
 export const PET_ACTIVITY_CAP = 2000

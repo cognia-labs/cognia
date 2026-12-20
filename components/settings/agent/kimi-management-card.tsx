@@ -31,7 +31,7 @@ import {
   kimiManagementCommand,
   type KimiManagementAction,
 } from "@/lib/agent-ecosystem/kimi-management"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 import { useExternalAgentStore, type ExternalAgentStore } from "@/stores/agent/external-agent-store"
 
 const ACTIONS: readonly KimiManagementAction[] = [

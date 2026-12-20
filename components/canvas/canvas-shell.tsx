@@ -36,7 +36,7 @@ import {
 import { CONTEXT_WORKBENCH_SPLIT_MIN_WIDTH } from "@/stores/context-workbench/context-workbench-store"
 import { mobileTransition, useReducedMotionTransition } from "@/lib/ui/motion"
 import { magnetAsPercent, snapPanelSize, wideWorkbenchPercent } from "@/lib/ui/panel-snap"
-import { WORKBENCH_RAIL_WIDTH_PX } from "@/types/shell/workbench-rail"
+import { WORKBENCH_RAIL_WIDTH_PX } from "@cognia/plugin-contract/types/shell/workbench-rail"
 import { useEffectiveWorkbenchRailPersistent as useWorkbenchRailPersistent } from "@/components/shell/use-workbench-rail-layout"
 import { CanvasActionsProvider, CanvasCollaborationProvider } from "./canvas-actions-context"
 import { CanvasDocumentRail } from "./canvas-document-rail"

@@ -7,7 +7,7 @@
 
 import { GOVERNANCE_CONTRACT_VERSION } from "@cognia/agent-config-types/governance"
 import { redactText } from "@cognia/redact"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import { sha256Hex } from "@/lib/data/crypto"
 import { createConflictSet, type GovernanceAssertion } from "@/lib/governance/conflict"
 import {

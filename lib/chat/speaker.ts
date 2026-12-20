@@ -52,7 +52,7 @@
 
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
 import type { AuthorKind, AuthorRef } from "@cognia/agent-config-types"
-import type { PlatformIdentity } from "@/types/connectors/event"
+import type { PlatformIdentity } from "@cognia/plugin-contract/types/connectors/event"
 
 /**
  * Speaker classes. A superset of `AuthorKind` is deliberately NOT introduced:

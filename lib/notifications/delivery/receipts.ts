@@ -24,7 +24,7 @@ import type { OutboundJobRow } from "@/lib/db/connector-types"
 import type {
   NotificationAttemptOutcome,
   NotificationIntentStatus,
-} from "@/types/notifications/delivery"
+} from "@cognia/plugin-contract/types/notifications/delivery"
 import {
   appendDeliveryAttempt,
   getIntentByOperationKey,

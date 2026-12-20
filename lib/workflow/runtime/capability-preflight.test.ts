@@ -22,7 +22,11 @@ import { runWorkflow } from "./orchestrator"
 import { listRunEvents } from "./event-log"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import type { TriggerEvent, VisualWorkflow, WorkflowNode } from "@/types/workflow/visual"
+import type {
+  TriggerEvent,
+  VisualWorkflow,
+  WorkflowNode,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 const dbFixture = createDbTestFixture()
 

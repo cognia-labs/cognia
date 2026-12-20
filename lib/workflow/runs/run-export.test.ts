@@ -4,7 +4,7 @@ import {
   DEFAULT_WORKFLOW_SETTINGS,
   type WorkflowRunEventRow,
   type WorkflowRunRow,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 function run(patch: Partial<WorkflowRunRow> & Pick<WorkflowRunRow, "id">): WorkflowRunRow {
   return {

@@ -15,7 +15,10 @@ import { pathToFileURL } from "node:url"
 import { createServer } from "node:http"
 import { setTimeout as delay } from "node:timers/promises"
 import type { V2Event } from "@opencode/client"
-import type { ExternalAgentEvent, ExternalAgentMessage } from "../../types/agent/external-agent"
+import type {
+  ExternalAgentEvent,
+  ExternalAgentMessage,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import { OpenCodeV2Auth } from "../../packages/agent-opencode/src/v2-auth"
 
 async function localModelFixture() {

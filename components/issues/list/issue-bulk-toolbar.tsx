@@ -31,8 +31,8 @@ import {
   type IssueBulkAction,
 } from "@/lib/issues/bulk-actions"
 import { assigneeOptionsForItems } from "@/lib/issues/menu-model"
-import { ISSUE_PRIORITIES, ISSUE_STATUSES } from "@/types/issues"
-import type { IssueCycle, IssueProject } from "@/types/issues"
+import { ISSUE_PRIORITIES, ISSUE_STATUSES } from "@cognia/plugin-contract/types/issues/index"
+import type { IssueCycle, IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { defaultLabelColor, type LabelRow } from "@/types/labels"
 import type { AssigneeOption } from "../assignee-picker"

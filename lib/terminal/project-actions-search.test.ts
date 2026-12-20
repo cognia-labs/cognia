@@ -1,7 +1,7 @@
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { Project } from "@/types"
 import type { GlobalSearchContext, ParsedGlobalSearchQuery } from "@/lib/global-search/types"
-import type { ProjectEnvironment } from "@/types/project-environment"
+import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
 
 import { createProjectActionsProvider, paletteActionTarget } from "./project-actions-search"
 import type { ProjectAction } from "./project-actions"

@@ -36,7 +36,7 @@ import {
   type SubAgentTemplate,
   type SubAgentTokenUsage,
   type SubAgentToolCall,
-} from "@/types/agent/sub-agent"
+} from "@cognia/plugin-contract/types/agent/sub-agent"
 
 /** Cap on the live tool-call list retained per run (most recent kept). */
 const MAX_SUBAGENT_TOOL_CALLS = 100

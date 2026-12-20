@@ -23,7 +23,7 @@ import {
   startAcceptedRendererBackgroundRun,
   subscribeRendererBackgroundLifecycle,
 } from "./renderer-subagent-registry"
-import type { PluginSubagentDispatchResult } from "@/types/plugin/plugin-agent-sdk"
+import type { PluginSubagentDispatchResult } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 
 const ok = (text: string, runId = "r1"): PluginSubagentDispatchResult => ({
   text,

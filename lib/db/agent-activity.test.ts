@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { Issue } from "@/types/issues"
+import type { Issue } from "@cognia/plugin-contract/types/issues/index"
 import {
   listAgentIssues,
   listAgentSessions,

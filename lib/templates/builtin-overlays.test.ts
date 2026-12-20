@@ -2,7 +2,7 @@ import { TemplateCatalog } from "./catalog"
 import { refreshBuiltInTemplateOverlays } from "./builtin-overlays"
 import type { FullDomainTemplatePorts } from "./adapters"
 
-jest.mock("@/types/agent/agent-team", () => ({
+jest.mock("@cognia/plugin-contract/types/agent/agent-team", () => ({
   // `TEAM_EXECUTION_PATTERNS` is the runtime list `TeamExecutionPattern` is
   // derived from, and the workflow params schema builds a `z.enum` out of it
   // at module load. A partial mock of this module leaves that enum with
@@ -26,7 +26,7 @@ jest.mock("@/types/agent/agent-team", () => ({
     },
   ],
 }))
-jest.mock("@/types/agent/sub-agent", () => ({
+jest.mock("@cognia/plugin-contract/types/agent/sub-agent", () => ({
   BUILT_IN_SUBAGENT_TEMPLATES: [],
 }))
 jest.mock("@/stores/agent/custom-mode-store", () => ({ MODE_TEMPLATES: [] }))

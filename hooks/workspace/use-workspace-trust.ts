@@ -5,7 +5,10 @@ import { useProjectStore } from "@/stores/project/project-store"
 import { allRootPaths } from "@/lib/workspace/roots"
 import { hostTrustVersion, isHostTrusted, onHostTrustChange } from "@/lib/workspace/host-trust"
 import { trustWorkspaceRoot } from "@/lib/workspace/trust-actions"
-import type { WorkspaceRoot, WorkspaceTrustState } from "@/types/workspace"
+import type {
+  WorkspaceRoot,
+  WorkspaceTrustState,
+} from "@cognia/plugin-contract/types/workspace/index"
 
 export interface UseWorkspaceTrust {
   /** True when the Host restricts any root of the active workspace. */

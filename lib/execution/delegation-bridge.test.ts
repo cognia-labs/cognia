@@ -9,7 +9,7 @@ import {
   runEventJournal,
   semanticRunEvent,
 } from "@/lib/db/execution-runs"
-import type { ExecutionRunStatus } from "@/types/execution/run"
+import type { ExecutionRunStatus } from "@cognia/plugin-contract/types/execution/run"
 
 import { acceptDelegation, recordDelegationRetry } from "./delegation"
 import {

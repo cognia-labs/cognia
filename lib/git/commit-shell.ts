@@ -11,7 +11,7 @@
  * either importing the other.
  */
 
-import type { GitCommit } from "@/types/git"
+import type { GitCommit } from "@cognia/plugin-contract/types/git/index"
 
 export function commitShell(hash: string, histories: readonly (readonly GitCommit[])[]): GitCommit {
   for (const history of histories) {

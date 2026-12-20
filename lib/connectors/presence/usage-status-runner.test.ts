@@ -15,7 +15,7 @@ import { ADAPTER_DISABLED_PRESENCE_TAG } from "@/lib/scheduler/connection-task-o
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import type { PlatformAdapter } from "@/types/connectors/adapter"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
 import {
   PRESENCE_REFRESH_TASK_TYPE,
   installUsagePresenceHandlers,

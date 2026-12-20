@@ -27,7 +27,7 @@ import { getSettings, saveSettings } from "@/lib/db/settings"
 import { clearOcrCache, clearOcrCacheForProvider } from "@/lib/db/ocr-results"
 import { buildOcrDeps } from "@/lib/ocr/deps"
 import { getOcrSecret, setOcrSecret } from "@/lib/ocr/credentials"
-import { DEFAULT_OCR_SETTINGS, type UserOcrSettings } from "@/types/ocr"
+import { DEFAULT_OCR_SETTINGS, type UserOcrSettings } from "@cognia/plugin-contract/types/ocr/index"
 import type { OcrRuntimeStatus } from "@cognia/ocr/runtime-status"
 
 /** Read every stored cloud-provider secret so the form + wizard reflect reality. */

@@ -37,7 +37,7 @@ jest.mock("@/components/shared/confirm-action-dialog", () => ({
 }))
 
 import { OverviewSection } from "./section-overview"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 import { within } from "@testing-library/react"
 
 function makeTeam(overrides: Partial<AgentTeam["config"]> = {}): AgentTeam {

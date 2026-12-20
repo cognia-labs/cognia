@@ -22,7 +22,7 @@ import { TemplateCatalog } from "@/lib/templates/catalog"
 import { createTemplateDefinition } from "@/lib/templates/contracts"
 import type { TemplateRuntime } from "@/lib/templates/runtime"
 import { AgentTeamTemplatesSection } from "./agent-team-templates-section"
-import type { AgentTeamTemplate } from "@/types/agent/agent-team"
+import type { AgentTeamTemplate } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const builtIn: AgentTeamTemplate = {
   id: "parallel-review",

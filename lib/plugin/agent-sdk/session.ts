@@ -25,7 +25,7 @@ import type {
   PluginSessionMessage,
   PluginSessionSendOptions,
   PluginSessionSendResult,
-} from "@/types/plugin/plugin-agent-session"
+} from "@cognia/plugin-contract/types/plugin/plugin-agent-session"
 
 function newMessageId(): string {
   return `pm_${crypto.randomUUID()}`

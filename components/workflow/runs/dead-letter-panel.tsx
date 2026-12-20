@@ -23,7 +23,7 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { acknowledgeRun, listDeadLetters, markReplayed } from "@/lib/db/workflows"
 import { retryWorkflowRun } from "@/lib/workflow/runtime/execution-authority"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { formatRunStartedAt } from "./format"
 
 export interface DeadLetterPanelProps {

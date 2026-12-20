@@ -16,7 +16,7 @@ import { DEFAULT_GLANCE_MOBILE_SETTINGS } from "@/lib/glance/mobile-layout"
 import type { GlanceRequestBody } from "@/lib/glance/requests"
 import { GLANCE_SNAPSHOT_VERSION, type GlanceSnapshotV1 } from "@/lib/glance/snapshot"
 import { DEFAULT_GLANCE_PANEL_SETTINGS } from "@/lib/glance/presets"
-import type { GlanceModuleSize } from "@/types/glance/layout"
+import type { GlanceModuleSize } from "@cognia/plugin-contract/types/glance/layout"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 
 import { MobileGlanceQuickModule } from "./mobile-glance-quick-module"

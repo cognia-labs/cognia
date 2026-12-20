@@ -74,7 +74,7 @@ import { formatTokens } from "@/lib/observability/format-utils"
 import type { SessionUsageSummary } from "@/lib/usage/session-analytics"
 import { cn } from "@/lib/utils"
 import type { ChatStatus } from "@/stores/chat/chat-store"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 import { ConversationGoalChip } from "./conversation-goal-chip"
 import type { ConversationRowSelectEvent } from "./conversation-manager-row"

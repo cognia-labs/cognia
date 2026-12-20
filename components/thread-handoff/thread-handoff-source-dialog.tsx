@@ -35,7 +35,7 @@ import {
   startThreadHandoff,
   startRemoteThreadHandoff,
 } from "@/lib/thread-handoff/orchestrator"
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 import { SshWorkspaceHostGuidance } from "@/components/terminal/ssh-workspace/ssh-workspace-host-guidance"
 import { sshWorkspaceBindingOf } from "@/lib/terminal/ssh-workspace-binding"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"

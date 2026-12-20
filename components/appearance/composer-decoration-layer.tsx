@@ -39,7 +39,7 @@ import {
   DEFAULT_SEASONAL_EFFECTS,
   type ComposerDecorationDef,
   type SeasonalEffectsSettings,
-} from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/index"
 
 const MAX_FRAME_SEC = 0.064
 const EMPTY_DECORATIONS: ComposerDecorationDef[] = []

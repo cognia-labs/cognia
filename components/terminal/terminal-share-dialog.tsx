@@ -54,7 +54,7 @@ import { getLiveSession, subscribeLiveSessions } from "@/lib/terminal/session-re
 import { isTauri } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { useSettingsStore } from "@/stores/settings"
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 
 const ROSTER_CACHE = new Map<string, { key: string; roster: SessionRoster }>()
 

@@ -30,8 +30,12 @@
  *     person's move as an override.
  */
 
-import type { IssueActorKind, IssueCompletionHold, IssueStatus } from "@/types/issues"
-import { ISSUE_STATUSES } from "@/types/issues"
+import type {
+  IssueActorKind,
+  IssueCompletionHold,
+  IssueStatus,
+} from "@cognia/plugin-contract/types/issues/index"
+import { ISSUE_STATUSES } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueCapabilities } from "@/types/issues/unified"
 import type { IssueMoveDenial } from "@cognia/plugin-contract/lib/issues/state-machine"
 export type { IssueMoveDenial } from "@cognia/plugin-contract/lib/issues/state-machine"

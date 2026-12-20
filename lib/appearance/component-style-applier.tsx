@@ -7,7 +7,7 @@ import type {
   ComponentStyleOverride,
   ComponentStyles,
   ComponentTonality,
-} from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/index"
 import {
   COMPONENT_STYLE_REGISTRY,
   type ComponentPlacement,

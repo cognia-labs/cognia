@@ -22,7 +22,7 @@ import { templateCatalog } from "@/lib/templates/catalog"
 import type { TemplateDefinitionEnvelope } from "@/lib/templates/contracts"
 import type { TemplateDerivation } from "@/lib/templates/repository"
 import { getTemplateRuntime, type TemplateRuntime } from "@/lib/templates/runtime"
-import type { AgentTeamTemplate } from "@/types/agent/agent-team"
+import type { AgentTeamTemplate } from "@cognia/plugin-contract/types/agent/agent-team"
 
 import { platformIdForSquadTemplate } from "./publish-template-to-platform"
 

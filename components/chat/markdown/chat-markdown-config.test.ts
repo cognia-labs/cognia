@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import path from "node:path"
 
-import { MESSAGE_MATH_FONT_SCALES } from "@/types/appearance"
+import { MESSAGE_MATH_FONT_SCALES } from "@cognia/plugin-contract/types/appearance/index"
 
 import { mathScaleClass, resolveChatMarkdownConfig } from "./chat-markdown-config"
 import { preprocessLatex, rehypeMarkdownHeadingIds } from "./markdown-plugins"

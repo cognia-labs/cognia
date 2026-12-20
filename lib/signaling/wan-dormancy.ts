@@ -28,7 +28,7 @@
  * the console can state the same rule the hub is actually applying.
  */
 
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 
 /**
  * How long a device may stay silent before it loses its automatic connection.

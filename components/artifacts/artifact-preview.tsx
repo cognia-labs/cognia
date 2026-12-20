@@ -77,7 +77,7 @@ import {
   registerArtifactFrameCapturer,
   type ArtifactFrameSnapshot,
 } from "@/lib/artifacts/frame-capture-registry"
-import type { ArtifactRuntimeHealth } from "@/types/artifact/artifact"
+import type { ArtifactRuntimeHealth } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { Artifact, PreviewErrorBoundaryProps, PreviewErrorBoundaryState } from "@/types"
 import {
   ArtifactRenderer,

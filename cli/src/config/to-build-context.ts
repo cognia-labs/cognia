@@ -38,7 +38,7 @@ import {
   DEFAULT_ROUTER_FUSION_ENABLED,
   DEFAULT_ROUTER_FUSION_SURFACES,
 } from "@cognia/router-fusion/settings/switches"
-import { DEFAULT_AUTO_ROUTING } from "@/types/routing/tool-route"
+import { DEFAULT_AUTO_ROUTING } from "@cognia/plugin-contract/types/routing/tool-route"
 import type { BuildOptionsContext } from "@/lib/claude/build-options"
 import type {
   AppSettings,
@@ -47,7 +47,7 @@ import type {
   McpServer,
   SessionKind,
 } from "@cognia/agent-config-types"
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 import { freshInstallWebReader } from "@/lib/web/reader/reader-settings"
 import {
   DEFAULT_SOURCE_VERIFICATION_SETTINGS,

@@ -5,7 +5,7 @@ import type {
   IntegrationEventNormalizer,
   IntegrationResourceProvider,
   PluginIntegrationDef,
-} from "@/types/plugin/plugin-integration"
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
 
 export interface RegisterIntegrationDefinitionsInput {
   pluginId: string

@@ -10,9 +10,9 @@ import {
 import {
   CANONICAL_CONTEXT_ACTIVITIES,
   CONTEXT_ACTIVITY_RAIL_ORDER,
-} from "@/types/context-workbench"
+} from "@cognia/plugin-contract/types/context-workbench"
 import { contextPanelRegistry } from "@/lib/context-workbench/panel-registry"
-import { DEFAULT_WORKBENCH_RAIL_LAYOUT } from "@/types/shell/workbench-rail"
+import { DEFAULT_WORKBENCH_RAIL_LAYOUT } from "@cognia/plugin-contract/types/shell/workbench-rail"
 
 describe("workbench rail catalog", () => {
   it("covers exactly the canonical activities", () => {

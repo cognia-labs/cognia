@@ -5,7 +5,10 @@ import {
 } from "@cognia/plugin-sdk/api/sandbox"
 import { getContainerExec } from "@/lib/sandbox/container-exec-adapter"
 import { getMicrovmExec, subscribeMicrovmAvailability } from "@/lib/sandbox/microvm-bridge"
-import type { SandboxCapabilities, SandboxConnectionRow } from "@/types/sandbox"
+import type {
+  SandboxCapabilities,
+  SandboxConnectionRow,
+} from "@cognia/plugin-contract/types/sandbox/index"
 import { hasSandboxConnectionLifecycleAdapter } from "./connection-lifecycle"
 
 import {

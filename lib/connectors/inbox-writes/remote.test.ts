@@ -14,7 +14,7 @@ import {
   clearActiveRuntimeTargetContext,
   setActiveRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
-import type { ConversationReference } from "@/types/connectors/event"
+import type { ConversationReference } from "@cognia/plugin-contract/types/connectors/event"
 import { readForResolution, upsertByConversationKey } from "@/lib/db/conversation-overrides"
 
 import { __resetPendingOverridesForTests, hasPendingOverrideMutation } from "./pending-overrides"

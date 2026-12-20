@@ -13,7 +13,7 @@ import type {
   A2UISurfaceProps,
   A2UIUserAction,
   A2UIDataModelChange,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import type { A2UISurfaceContainerProps } from "@/types/a2ui/renderer"
 import { useA2UIStore } from "@/stores/a2ui"
 import { useSettingsStore } from "@/stores/settings"

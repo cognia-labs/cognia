@@ -23,7 +23,12 @@ import type {
   usageProviderReadInput,
   usageProviderReadOutput,
 } from "@cognia/provider-types"
-import type { BalanceQuery, BalanceSnapshot, LimitsMeter, ProviderId } from "@/types/subscription"
+import type {
+  BalanceQuery,
+  BalanceSnapshot,
+  LimitsMeter,
+  ProviderId,
+} from "@cognia/plugin-contract/types/subscription/index"
 import { getDb } from "@/lib/db/schema"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { failureForStatus } from "@/lib/provider-diagnostics/probe"
@@ -32,7 +37,7 @@ import { getSubscriptionProvider } from "@/lib/subscription/core/provider-regist
 import { descriptorToSource } from "@/lib/subscription/limits/descriptor/engine"
 import { getSubscriptionUsageParser } from "@/lib/subscription/limits/usage-parser-registry"
 import { getSettingsLanguage } from "@/stores/settings/view"
-import { isDescriptorUsageDefinition } from "@/types/subscription/provider-definition"
+import { isDescriptorUsageDefinition } from "@cognia/plugin-contract/types/subscription/provider-definition"
 import { resolveLimitsSources } from "@/lib/subscription/limits/registry"
 import { aggregateByModel } from "@/lib/usage/session-analytics"
 import type { ResolvedProvider } from "@/lib/ai/provider-consumption"

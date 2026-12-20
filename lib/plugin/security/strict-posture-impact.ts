@@ -19,7 +19,7 @@
  *   postures, so Strict changes nothing for it.
  */
 
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import type { PluginPermissionRow, PluginUserOverrides } from "@/lib/db/plugin-types"
 import { listPlugins } from "@/lib/db/plugins"
 import { listAllPermissionDecisions } from "@/lib/db/plugin-permissions"

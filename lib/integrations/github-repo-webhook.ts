@@ -23,7 +23,7 @@ import {
   PersonalCredentialRefusedError,
   type PersonalCredentialContext,
 } from "@/lib/execution/personal-credential"
-import type { IntegrationAccount } from "@/types/plugin/plugin-integration"
+import type { IntegrationAccount } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import { createKeyringStore } from "@/lib/credentials/keyring-store"
 import { updateIntegrationAccount } from "@/lib/db/integrations"
 import { proxyFetch } from "@/lib/network/proxy-fetch"

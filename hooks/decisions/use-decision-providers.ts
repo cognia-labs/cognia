@@ -10,7 +10,7 @@
 import { useMemo, useSyncExternalStore } from "react"
 import { getDecisionRegistry } from "@/lib/decisions/host-registry"
 import type { DecisionRegistry } from "@/lib/decisions/registry"
-import type { DecisionProvider } from "@/types/decisions"
+import type { DecisionProvider } from "@cognia/plugin-contract/types/decisions/index"
 
 const EMPTY: readonly DecisionProvider[] = []
 

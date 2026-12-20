@@ -1,4 +1,4 @@
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 /**
  * Thrown when a workflow save races against a newer revision.

@@ -4,7 +4,7 @@ jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
 }))
 
-import { DEFAULT_LIVE2D_TRANSFORM } from "@/types/pet"
+import { DEFAULT_LIVE2D_TRANSFORM } from "@cognia/plugin-contract/types/pet/index"
 import { PetModelTransformEditor } from "./pet-model-transform-editor"
 
 describe("PetModelTransformEditor", () => {

@@ -3,7 +3,7 @@ import {
   packageManagerFromManifest,
   seedSiteBuildInputs,
 } from "./build-inputs"
-import type { SiteVersionRow } from "@/types/sites"
+import type { SiteVersionRow } from "@cognia/plugin-contract/types/sites"
 
 function version(over: Partial<SiteVersionRow> & Pick<SiteVersionRow, "id">): SiteVersionRow {
   return {

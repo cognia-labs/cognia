@@ -28,7 +28,7 @@ import {
 import type { EditorStore } from "@/lib/workflow/editor/store"
 import { getNodeIcon } from "@/lib/workflow/editor/node-icons"
 import { useNodeSpotlight } from "@/lib/workflow/editor/use-node-spotlight"
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 
 export interface SpotlightSearchProps {
   open: boolean

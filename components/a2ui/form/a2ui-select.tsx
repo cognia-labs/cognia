@@ -16,7 +16,11 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Label } from "@/components/ui/label"
-import type { A2UIComponentProps, A2UISelectComponent, A2UISelectOption } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UISelectComponent,
+  A2UISelectOption,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { useA2UIData } from "../a2ui-context"
 import { getBindingPath, resolveArrayOrPath } from "@cognia/a2ui-core/data-model"
 

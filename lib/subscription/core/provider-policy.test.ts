@@ -1,5 +1,5 @@
 import { resolveSubscriptionEndpoint, subscriptionRequestHeaders } from "./provider-policy"
-import type { SubscriptionProviderDefinition } from "@/types/subscription/provider-definition"
+import type { SubscriptionProviderDefinition } from "@cognia/plugin-contract/types/subscription/provider-definition"
 
 const definition: SubscriptionProviderDefinition = {
   id: "test:kimi",

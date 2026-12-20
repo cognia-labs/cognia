@@ -35,7 +35,7 @@ import type {
   EntityExcerptDerivation,
   EntitySelectionKind,
   EntitySelectionRef,
-} from "@/types/artifact/artifact"
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 /** Between two sections inside the envelope — the separator the composer always used. */
 export const PROMPT_PREAMBLE_SECTION_SEPARATOR = "\n\n---\n\n"

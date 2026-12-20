@@ -6,8 +6,8 @@
 import { act, renderHook, waitFor } from "@testing-library/react"
 
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import { DEFAULT_TEAM_CONFIG, type AgentTeam } from "@/types/agent/agent-team"
-import type { ExecutionRun, RunControlAction } from "@/types/execution/run"
+import { DEFAULT_TEAM_CONFIG, type AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { ExecutionRun, RunControlAction } from "@cognia/plugin-contract/types/execution/run"
 import type { HostProfile } from "@/lib/platform/capabilities"
 import type { SquadStartOutcome } from "@/lib/execution/squad-start-dispatch"
 

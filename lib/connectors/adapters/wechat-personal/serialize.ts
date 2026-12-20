@@ -1,6 +1,6 @@
-import type { MessageSegment } from "@/types/connectors/segment"
-import { isA2UISegment } from "@/types/connectors/segment"
-import type { SegmentDowngrade } from "@/types/connectors/outbound"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import { isA2UISegment } from "@cognia/plugin-contract/types/connectors/segment"
+import type { SegmentDowngrade } from "@cognia/plugin-contract/types/connectors/outbound"
 import { buildIlinkA2UISurface } from "./a2ui-mapper"
 
 export type IlinkOutboundMedia = Extract<

@@ -25,7 +25,7 @@ import type {
   ProviderId,
   ProviderPreset,
   ProviderCredential,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 
 import { clearCredentialBlocks } from "@/lib/subscription/retry/failover"
 import type { DiscoveredOpencodeAuth } from "@cognia/plugin-contract/lib/subscription/core/transport"
@@ -461,7 +461,7 @@ export async function authedRequest(request: AuthedHttpRequest): Promise<AuthedH
   })
 }
 
-import type { VolcengineUsageProduct } from "@/types/subscription/provider-definition"
+import type { VolcengineUsageProduct } from "@cognia/plugin-contract/types/subscription/provider-definition"
 
 /** One usage window returned by `subscription_volcengine_usage`. */
 export interface VolcengineUsageTier {

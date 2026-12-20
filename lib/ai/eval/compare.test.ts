@@ -1,6 +1,6 @@
 import { SCORING_VERSION } from "@cognia/eval-core"
 import { buildComparison, defaultComparisonRuns } from "./compare"
-import type { EvalReport } from "@/types/eval/eval"
+import type { EvalReport } from "@cognia/plugin-contract/types/eval/eval"
 import type { EvalRunCaseRow } from "@/lib/db/eval-run-cases"
 
 const report = (runId: string): EvalReport =>

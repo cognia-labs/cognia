@@ -9,7 +9,7 @@
  * caller that waited for one run reads that row.
  */
 
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 /** One Squad run's report: its text and, when it failed, why. */
 export interface SquadRunReport {

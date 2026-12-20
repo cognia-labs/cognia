@@ -12,7 +12,11 @@ jest.mock("@/lib/db/sites", () => ({
 }))
 
 import * as db from "@/lib/db/sites"
-import type { SiteDeploymentRow, SiteOperationRow, SiteVersionRow } from "@/types/sites"
+import type {
+  SiteDeploymentRow,
+  SiteOperationRow,
+  SiteVersionRow,
+} from "@cognia/plugin-contract/types/sites"
 import {
   SITE_OVERVIEW_RECENT_OPERATIONS,
   groupRecentOperations,

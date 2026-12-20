@@ -1,5 +1,5 @@
 /** @jest-environment node */
-import type { InboundActivationPolicy } from "@/types/connectors/policy"
+import type { InboundActivationPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 import {
   activationPolicyForReplyMode,
   imRoomReplyMode,

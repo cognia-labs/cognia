@@ -16,7 +16,7 @@
 
 import { memo, useMemo } from "react"
 import { MiniMap } from "@xyflow/react"
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 
 export const PERF_MINIMAP_FLAT_COLOR = "#94a3b8"
 

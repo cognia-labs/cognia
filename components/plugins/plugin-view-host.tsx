@@ -6,8 +6,8 @@ import { PluginCustomViewHost } from "@/components/plugins/plugin-custom-view-ho
 import { PluginSurface } from "@/components/plugins/plugin-surface"
 import { PluginTreeViewHost } from "@/components/plugins/plugin-tree-view-host"
 import { PluginWebviewHost } from "@/components/plugins/plugin-webview-host"
-import type { ResolvedPluginView } from "@/types/plugin/plugin-view"
-import type { ResolvedPluginWebview } from "@/types/plugin/plugin-webview"
+import type { ResolvedPluginView } from "@cognia/plugin-contract/types/plugin/plugin-view"
+import type { ResolvedPluginWebview } from "@cognia/plugin-contract/types/plugin/plugin-webview"
 import { resolvePluginLabel } from "@/lib/plugin/i18n/plugin-label"
 
 interface Props {

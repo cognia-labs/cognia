@@ -12,7 +12,7 @@
  */
 
 import type { MemoryCallerNamespaces, TrustedMemoryCaller } from "@cognia/memory/types/caller"
-import type { MemoryConfig } from "@/types/memory/memory"
+import type { MemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 
 /** Stored restrictions can narrow a host binding, never widen it. */
 export function resolveMemoryCaller(

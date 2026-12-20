@@ -1,4 +1,4 @@
-import type { SiteResourceOwnership } from "@/types/sites"
+import type { SiteResourceOwnership } from "@cognia/plugin-contract/types/sites"
 
 export interface SiteHostingManifest {
   schemaVersion: 1

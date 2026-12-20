@@ -33,7 +33,7 @@
  */
 
 import { registerNodeExecutor } from "@/lib/workflow/nodes/registry"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 interface ScriptParams {
   scriptPath?: string

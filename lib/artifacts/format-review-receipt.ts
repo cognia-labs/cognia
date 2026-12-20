@@ -15,7 +15,7 @@
  * Pure + framework-free for easy testing.
  */
 
-import type { ArtifactReviewReceipt } from "@/types/artifact/artifact"
+import type { ArtifactReviewReceipt } from "@cognia/plugin-contract/types/artifact/artifact"
 
 function formatOne(receipt: ArtifactReviewReceipt): string {
   if (receipt.outcome === "rejected") {

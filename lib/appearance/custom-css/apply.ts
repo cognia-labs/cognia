@@ -1,6 +1,6 @@
 "use client"
 
-import type { CustomCssScope } from "@/types/appearance"
+import type { CustomCssScope } from "@cognia/plugin-contract/types/appearance/index"
 
 const STYLE_ELEMENT_ID = "cognia-user-css"
 

@@ -5,7 +5,7 @@ import { renderHook, act } from "@testing-library/react"
 
 import { useMobileTabLayout } from "./use-mobile-tab-layout"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import { DEFAULT_MOBILE_TAB_LAYOUT, type MobileTabLayout } from "@/types/shell/mobile-tabs"
+import { DEFAULT_MOBILE_TAB_LAYOUT, type MobileTabLayout } from "@cognia/plugin-contract/types/shell/mobile-tabs"
 
 const saveMock = jest.fn(async (_patch?: { mobileTabLayout?: MobileTabLayout }) => {})
 

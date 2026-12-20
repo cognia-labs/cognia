@@ -14,7 +14,7 @@ import {
 } from "@/lib/plugin/interceptors/registry"
 import { projectPluginSurface } from "@/lib/plugin/interceptors/consumers"
 import type { CanonicalExtensionPoint } from "@/lib/plugin/contracts/plugin-points"
-import type { ExtensionRegistration } from "@/types/plugin/plugin"
+import type { ExtensionRegistration } from "@cognia/plugin-contract/types/plugin/plugin"
 import { usePluginStore } from "@/stores/plugin-runtime"
 
 type ProjectedExtension = ExtensionRegistration & { projectionTitle?: string }

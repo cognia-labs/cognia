@@ -76,8 +76,11 @@ import type {
   ProjectEnvironment,
   ProjectRuntimeSelection,
   SandboxTarget,
-} from "@/types/project-environment"
-import { LOCAL_SANDBOX_PROVIDER_ID, type IsolationTier } from "@/types/sandbox/environment-spec"
+} from "@cognia/plugin-contract/types/project-environment"
+import {
+  LOCAL_SANDBOX_PROVIDER_ID,
+  type IsolationTier,
+} from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 const TIERS: readonly IsolationTier[] = ["container", "gvisor", "vm"]
 const AUTO = "__auto__"

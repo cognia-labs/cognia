@@ -8,7 +8,12 @@ import { createDefaultProfile } from "@/lib/pet/defaults"
 import { generateBones } from "@/lib/pet/bones/generate"
 import type { PetBubble } from "@/stores/pet/pet-store"
 import type { PetTaskList } from "@/lib/pet/tasks/task-list"
-import type { PetLookTarget, PetOneShot, PetSkinSelection, PetVisualState } from "@/types/pet"
+import type {
+  PetLookTarget,
+  PetOneShot,
+  PetSkinSelection,
+  PetVisualState,
+} from "@cognia/plugin-contract/types/pet/index"
 import { getWindowRole } from "@/lib/platform/window-role"
 import { startMainLive2dAssets } from "@/lib/pet/live2d/asset-bridge"
 import { startMainMediaAssets } from "@/lib/pet/media-packs/asset-bridge"

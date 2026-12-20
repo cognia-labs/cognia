@@ -19,7 +19,7 @@ import type {
   AcpStatelessMessageMcpNotification,
   AcpStatelessMessageMcpOutcome,
   AcpStatelessMessageMcpRequest,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 interface DynamicMcpConnection {
   sessionId: string

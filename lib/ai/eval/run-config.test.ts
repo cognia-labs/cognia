@@ -1,8 +1,14 @@
 import { runConfiguredEval, filterCases, type RunConfiguredDeps } from "./run-config"
-import type { EvalCase, EvalDataset, EvalReport, EvalSample, Scorer } from "@/types/eval/eval"
-import type { EvalDatasetVersion } from "@/types/eval/version"
+import type {
+  EvalCase,
+  EvalDataset,
+  EvalReport,
+  EvalSample,
+  Scorer,
+} from "@cognia/plugin-contract/types/eval/eval"
+import type { EvalDatasetVersion } from "@cognia/eval-core/domain/version"
 import type { SaveCaseResultInput } from "@/lib/db/eval-run-cases"
-import type { TargetSpec } from "@/types/eval/run-config"
+import type { TargetSpec } from "@cognia/eval-core/domain/run-config"
 import type { EvalTarget } from "@cognia/eval-core"
 
 function caseRow(over: Partial<EvalCase>): EvalCase {

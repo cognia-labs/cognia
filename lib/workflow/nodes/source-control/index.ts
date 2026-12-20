@@ -15,7 +15,7 @@ import {
 } from "@/lib/git/commands"
 import { registerNodeExecutor } from "../registry"
 import { boolParam, pathsParam, resolveRepo, strParam } from "./repo-target"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 registerNodeExecutor({
   kind: "action.git.stage",

@@ -1,7 +1,7 @@
 import type { StoredMessage } from "@cognia/agent-config-types"
 import type { UIMessage } from "ai"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import { segmentsToPlainText } from "@cognia/plugin-contract/types/connectors/segment"
 
 // The store publishes immutable projections. Between frame commits every

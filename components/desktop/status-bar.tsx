@@ -18,7 +18,7 @@ import { PerfCaptureShellStatus } from "@/components/performance/perf-capture-sh
 import { useEdgePanelTransition } from "@/hooks/shell/use-edge-panel-transition"
 import { SHELL_DOCK_TIMING_CLASS } from "@/lib/ui/shell-dock-motion"
 import { cn } from "@/lib/utils"
-import { STATUS_BAR_HEIGHT_PX } from "@/types/shell/bars"
+import { STATUS_BAR_HEIGHT_PX } from "@cognia/plugin-contract/types/shell/bars"
 
 /**
  * Quiet-line status bar mounted at the bottom of the desktop shell.

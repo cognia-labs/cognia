@@ -16,8 +16,12 @@
 import Dexie from "dexie"
 import { getDb, isDatabaseClosedError } from "@/lib/db/schema"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
-import type { WorkflowInvocation } from "@/types/workflow/deployment"
-import type { RunStatus, TriggerEvent, WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowInvocation } from "@cognia/plugin-contract/types/workflow/deployment"
+import type {
+  RunStatus,
+  TriggerEvent,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { enqueueRunEvent, isFormalProductionWorkflowRun, workflowRunSamplingKey } from "./event-log"
 import { countWorkflowRunCapacity } from "./run-admission"
 import { isRunLive } from "./run-cancel-registry"

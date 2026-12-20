@@ -27,13 +27,13 @@ import { Switch } from "@/components/ui/switch"
 import { TriggerPolicyEditor } from "@/components/settings/connections/forms/trigger-policy-editor"
 import { mergeConversationTrigger } from "@/components/inbox/overrides/conversation-trigger-override"
 import { fromTriggerPolicyDraft, toTriggerPolicyDraft } from "@/lib/connectors/trigger-policy-draft"
-import type { CharacterPlatformDefaults } from "@/types/connectors/binding"
+import type { CharacterPlatformDefaults } from "@cognia/plugin-contract/types/connectors/binding"
 import {
   ALL_MODES,
   defaultPrivateChatPolicy,
   type ConnectorMode,
   type TriggerPolicy,
-} from "@/types/connectors/policy"
+} from "@cognia/plugin-contract/types/connectors/policy"
 import { InheritSelect } from "./inherit-select"
 
 type TriggerPart = "rules" | "blockers" | "storeUnmatched"

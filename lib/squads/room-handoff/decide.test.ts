@@ -2,7 +2,7 @@
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { UIMessage } from "ai"
 import type { ChildRunOutcome } from "@/types/execution/child-run"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 import {
   __setRoomHandoffDecideDepsForTesting,
   decideRoomSquadHandoff,

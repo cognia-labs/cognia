@@ -26,7 +26,7 @@ import { Label } from "@/components/ui/label"
 import { siteRoleCapabilities, siteViewerRole } from "@/lib/sites/console-model"
 import { cn } from "@/lib/utils"
 import type { SiteGate } from "@/hooks/sites/use-site-action-gate"
-import type { SiteAuthoringPolicy, SiteProjectRow } from "@/types/sites"
+import type { SiteAuthoringPolicy, SiteProjectRow } from "@cognia/plugin-contract/types/sites"
 
 type AccountList = "editorAccountIds" | "deployerAccountIds"
 

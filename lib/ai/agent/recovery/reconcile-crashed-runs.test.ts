@@ -7,7 +7,7 @@ import type {
   AgentEventEnvelope,
   AgentExecutionSendSpec,
 } from "@cognia/agent-config-types/agent-execution"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 const claimLease = jest.fn()
 const releaseLease = jest.fn()

@@ -6,7 +6,13 @@
  * injected for the same reason.
  */
 
-import type { EvalCase, EvalCaseResult, EvalDataset, EvalReport, Scorer } from "@/types/eval/eval"
+import type {
+  EvalCase,
+  EvalCaseResult,
+  EvalDataset,
+  EvalReport,
+  Scorer,
+} from "@cognia/plugin-contract/types/eval/eval"
 import { runEval, type EvalTarget, type RunEvalOptions } from "@cognia/eval-core"
 import { buildReport } from "@cognia/eval-core"
 

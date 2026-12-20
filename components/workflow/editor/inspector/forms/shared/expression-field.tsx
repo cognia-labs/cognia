@@ -54,7 +54,7 @@ import { buildNodeRef, EXPR_DRAG_MIME, parseExprDrag } from "@/lib/workflow/edit
 import { resolveExpression } from "@/lib/workflow/runtime/expression"
 import { useLatestRunOutputs } from "@/hooks/workflow/use-latest-run-outputs"
 import type { EditorStore, EditorState as WfEditorState } from "@/lib/workflow/editor/store"
-import type { WorkflowNode } from "@/types/workflow/visual"
+import type { WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 import { cn } from "@/lib/utils"
 import { useInspectorExpressionCtx } from "./inspector-context"
 import { VariablePicker } from "./variable-picker"

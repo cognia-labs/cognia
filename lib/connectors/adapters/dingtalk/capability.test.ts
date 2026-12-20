@@ -1,5 +1,5 @@
 import { DINGTALK_CAPS, DINGTALK_A2UI_CAPABILITY } from "./capability"
-import { A2UI_COMPONENT_KINDS } from "@/types/connectors/capability"
+import { A2UI_COMPONENT_KINDS } from "@cognia/plugin-contract/types/connectors/capability"
 
 describe("dingtalk capability", () => {
   it("declares the markdown-first capability set and no edit/delete/typing", () => {

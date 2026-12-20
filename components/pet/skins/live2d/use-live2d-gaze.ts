@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect } from "react"
-import type { PetLookTarget } from "@/types/pet"
+import type { PetLookTarget } from "@cognia/plugin-contract/types/pet/index"
 import type { Live2dLipSyncModel } from "./use-live2d-lip-sync"
 
 export type Live2dGazeModel = Live2dLipSyncModel

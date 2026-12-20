@@ -1,4 +1,7 @@
-import type { DockerSandboxConfig, SandboxConnectionRow } from "@/types/sandbox"
+import type {
+  DockerSandboxConfig,
+  SandboxConnectionRow,
+} from "@cognia/plugin-contract/types/sandbox/index"
 import { sandboxClient } from "@/lib/automation/sandbox-client"
 import { defaultSandboxCapabilities } from "./connection-capabilities"
 import {

@@ -8,7 +8,11 @@ import { mergeStack } from "@/lib/stack/merge"
 import type { StackForge } from "@/lib/stack/forge-session"
 import type { Stack } from "@/lib/stack/model"
 import type { RestackStackResult } from "@/lib/stack/restack"
-import type { GitBranch, GitStackLayerState, GitStackPushOutcome } from "@/types/git"
+import type {
+  GitBranch,
+  GitStackLayerState,
+  GitStackPushOutcome,
+} from "@cognia/plugin-contract/types/git/index"
 
 import { StackPanel } from "./stack-panel"
 

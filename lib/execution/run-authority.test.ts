@@ -11,7 +11,7 @@ import {
   setRunAuthorityMcpServerIds,
 } from "./run-authority"
 import type { SendOptions } from "@cognia/agent-config-types"
-import type { ExecutionRun, RunAuthorityV1 } from "@/types/execution/run"
+import type { ExecutionRun, RunAuthorityV1 } from "@cognia/plugin-contract/types/execution/run"
 
 const narrow: RunAuthorityV1 = {
   schemaVersion: 1,

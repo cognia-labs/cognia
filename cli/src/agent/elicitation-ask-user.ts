@@ -27,7 +27,7 @@ import type {
   AcpElicitationRequest,
   AcpElicitationResponse,
   AcpElicitationValue,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 /** Values a boolean question offers. Stable ids so the answer maps back exactly. */
 const BOOLEAN_OPTIONS: AskUserOption[] = [

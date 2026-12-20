@@ -39,7 +39,7 @@ import { useEffectivePluginRuntimeProfile } from "@/hooks/plugins/use-plugin-ena
 import { collectPluginRuntimeProfileDiagnostics } from "@/lib/plugin/core/runtime-compatibility"
 import { isRuntimeSupportReason } from "@/lib/external-services/runtime-support"
 import { cn } from "@/lib/utils"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 import { PluginHint } from "./plugin-hint"
 

@@ -59,7 +59,7 @@ jest.mock("@/lib/router-fusion/gate/load-engine", () => ({
 
 import "@/lib/workflow/nodes/built-ins"
 import { getExecutor } from "@/lib/workflow/nodes/registry"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { __resetFusionScopesForTesting } from "@/lib/router-fusion/gate/explicit-run"
 import {
   __setPromptOverrideSnapshotForTests,

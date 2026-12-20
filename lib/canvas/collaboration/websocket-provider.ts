@@ -35,7 +35,7 @@ import type {
   LineRange,
   CollaborationEvent,
   CollaborationEventType,
-} from "@/types/canvas/collaboration"
+} from "@cognia/plugin-contract/types/canvas/collaboration"
 import type { PlatformWebSocket, PlatformWebSocketHandlers } from "@/lib/network/platform-websocket"
 import { CanvasCRDTStore, type CRDTOperation } from "./crdt-store"
 import { loggers } from "@cognia/logging"

@@ -19,7 +19,7 @@
 
 import type { PdfRouterDeps, PdfRouterInput } from "@cognia/ocr/pdf-router"
 import { loadPort } from "@/lib/modules/ports"
-import type { OcrBlock, OcrResult } from "@/types/ocr"
+import type { OcrBlock, OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 import { buildDocumentStructure } from "@cognia/document/document-structure"
 import { extractDocumentTables } from "@cognia/document/table-extractor"
 import type {

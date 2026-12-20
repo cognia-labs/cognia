@@ -22,7 +22,7 @@ import { useProviderLimits } from "@/lib/subscription/limits/hooks"
 import { usageWindowsStale } from "@/lib/subscription/anthropic/overview-windows"
 import { isTauri } from "@/lib/tauri"
 
-import type { ProviderId } from "@/types/subscription"
+import type { ProviderId } from "@cognia/plugin-contract/types/subscription/index"
 
 export interface ProviderQuotaPanelProps {
   provider: ProviderId

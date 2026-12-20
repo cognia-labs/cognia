@@ -13,9 +13,12 @@ import type {
   AdapterHealth,
   AdapterHealthState,
   PlatformAdapter,
-} from "@/types/connectors/adapter"
-import type { OutboundRequest, OutboundResult } from "@/types/connectors/outbound"
-import { builtInConnectorRuntimeCapabilities } from "@/types/connectors/runtime-capability"
+} from "@cognia/plugin-contract/types/connectors/adapter"
+import type {
+  OutboundRequest,
+  OutboundResult,
+} from "@cognia/plugin-contract/types/connectors/outbound"
+import { builtInConnectorRuntimeCapabilities } from "@cognia/plugin-contract/types/connectors/runtime-capability"
 import { conversationBoundRoute } from "@/lib/connectors/adapters/_shared/message-route"
 import { connectorsHttpRequest } from "@/lib/connectors/tauri/commands"
 import { enrichInboundMedia, isPublicHttpUrl } from "../_shared/inbound-media"

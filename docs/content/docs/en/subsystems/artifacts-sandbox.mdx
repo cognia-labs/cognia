@@ -377,7 +377,7 @@ interface ArtifactStoreState {
 
 | Goal                                  | Files                                                                                                                 |
 | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| Add a new artifact type               | `types/artifact/artifact.ts:ArtifactType` → `lib/artifacts/constants.ts` → `runtime-adapters.ts` → implement renderer |
+| Add a new artifact type               | `packages/plugin-contract/src/types/artifact/artifact.ts:ArtifactType` → `lib/artifacts/constants.ts` → `runtime-adapters.ts` → implement renderer |
 | Adjust the scripted-frame CSP         | `lib/artifacts/preview-utils.ts:buildArtifactFrameCsp` (shared by React and interactive HTML)                          |
 | Rebuild the offline React runtime     | `scripts/build/build-artifact-runtime.mjs` → `pnpm artifact-runtime:build`                                            |
 | Change HTML/SVG to `allow-scripts`    | `runtime-adapters.ts` (strongly discouraged — removes a security layer)                                               |

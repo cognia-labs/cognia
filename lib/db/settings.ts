@@ -19,13 +19,19 @@ import {
   type SearchProviderType,
 } from "@cognia/web-search/types"
 import { normalizeCustomSearchSource, SEARCH_SOURCES } from "@cognia/web-search/search-constants"
-import { DEFAULT_APPEARANCE_SLICE, DEFAULT_BACKGROUND_SETTINGS } from "@/types/appearance"
+import {
+  DEFAULT_APPEARANCE_SLICE,
+  DEFAULT_BACKGROUND_SETTINGS,
+} from "@cognia/plugin-contract/types/appearance/index"
 import { DEFAULT_RUN_STATUS_BAR } from "@/lib/chat/run-bar-defaults"
 import { DEFAULT_NETWORK_PROXY_SETTINGS } from "@/types/network/proxy"
-import { DEFAULT_OCR_SETTINGS, type UserOcrSettings } from "@/types/ocr"
-import { DEFAULT_GIT_SETTINGS } from "@/types/git"
-import { DEFAULT_SIDEBAR_LAYOUT, DEFAULT_SIDEBAR_SIDE } from "@/types/shell/sidebar"
-import { DEFAULT_EVAL_SETTINGS } from "@/types/eval/settings"
+import { DEFAULT_OCR_SETTINGS, type UserOcrSettings } from "@cognia/plugin-contract/types/ocr/index"
+import { DEFAULT_GIT_SETTINGS } from "@cognia/plugin-contract/types/git/index"
+import {
+  DEFAULT_SIDEBAR_LAYOUT,
+  DEFAULT_SIDEBAR_SIDE,
+} from "@cognia/plugin-contract/types/shell/sidebar"
+import { DEFAULT_EVAL_SETTINGS } from "@cognia/eval-core/domain/settings"
 import { DEFAULT_AUTO_ROUTING, type AutoRoutingSettings } from "@cognia/provider-types/auto-router"
 import { DEFAULT_ROUTING_CONFIG } from "@cognia/provider-types/model-mapping"
 import { DEFAULT_PROVIDER_DIAGNOSTICS_PREFERENCES } from "@cognia/provider-types"

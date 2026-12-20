@@ -30,7 +30,7 @@ import type {
   SiteSecretEdit,
   SiteVersionRow,
   SiteVisitorPolicy,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 import {
   deriveStepStates,
   type SiteLiveData,

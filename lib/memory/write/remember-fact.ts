@@ -15,7 +15,7 @@
 
 import { getSettings } from "@/lib/db/settings"
 import { getSession } from "@/lib/db/sessions"
-import { resolveMemoryConfig } from "@/types/memory/memory"
+import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import { resolvePersistedAgentMemoryPolicy } from "@/lib/memory/agent-policy"
 import { resolveMemoryAgentNamespace } from "@/lib/memory/twin-namespace"
 import {
@@ -23,7 +23,7 @@ import {
   resolveMemoryWriteTarget,
 } from "@/lib/memory/scope/resolve-write-target"
 import { storeMemoryCore } from "@/lib/memory/api/store-memory"
-import type { MemoryScope } from "@/types/memory/memory"
+import type { MemoryScope } from "@cognia/plugin-contract/types/memory/memory"
 
 /** Importance assigned to a deliberately captured fact (0-10 scale). */
 export const EXPLICIT_MEMORY_IMPORTANCE = 7

@@ -18,7 +18,7 @@ jest.mock("@/components/settings/provider/provider-readiness", () => ({
 }))
 
 import { connectSubscriptionAccount, saveBuiltInProviderKey } from "./connect-provider"
-import type { Account } from "@/types/subscription"
+import type { Account } from "@cognia/plugin-contract/types/subscription/index"
 
 /** The vault's own shape: the identity lives on the credential, not the row. */
 const ACCOUNT = {

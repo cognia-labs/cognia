@@ -36,7 +36,7 @@ jest.mock("./settings/capability-warnings-notice", () => ({
 }))
 
 import { AgentTeamSettings } from "./settings"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const baseTeam: AgentTeam = {
   id: "team_x",

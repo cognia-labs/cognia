@@ -31,7 +31,7 @@ import type {
   AcpElicitationPropertySchema,
   AcpElicitationRequest,
   AcpElicitationValue,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 export type ElicitationValues = Record<string, AcpElicitationValue>
 

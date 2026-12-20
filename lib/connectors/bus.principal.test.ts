@@ -35,8 +35,11 @@ import { UserBindingRegistry } from "@/lib/identity/user-binding"
 import { getActiveRuntimeAccountId } from "./principal/resolve"
 import { getBus, __resetBusForTesting } from "./bus"
 import { __resetPruneCounterForTesting } from "./dedup"
-import type { NormalizedInboundEvent, PlatformAdapter } from "@/types/connectors"
-import type { TriggerPolicy } from "@/types/connectors/policy"
+import type {
+  NormalizedInboundEvent,
+  PlatformAdapter,
+} from "@cognia/plugin-contract/types/connectors/index"
+import type { TriggerPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 const AUTO_TRIGGER: TriggerPolicy = {
   rules: [{ kind: "private-default" }, { kind: "self-mention" }],

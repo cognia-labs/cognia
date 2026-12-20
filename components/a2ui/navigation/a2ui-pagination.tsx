@@ -12,7 +12,11 @@ import {
 } from "@/components/ui/pagination"
 import { getBindingPath } from "@cognia/a2ui-core/data-model"
 import { useA2UIData } from "../a2ui-context"
-import type { A2UIComponentProps, A2UIBaseComponent, A2UINumberOrPath } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIBaseComponent,
+  A2UINumberOrPath,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 export interface A2UIPaginationComponent extends A2UIBaseComponent {
   component: "Pagination"

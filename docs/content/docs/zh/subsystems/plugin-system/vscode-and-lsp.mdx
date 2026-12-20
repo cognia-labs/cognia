@@ -28,7 +28,7 @@ Cognia 在桌面端把**真实**的 VS Code 扩展作为插件运行。来自 Op
 | 扩展宿主 | `sidecar/vscode-ext-host/src/` | `host.ts`（stdio 上的 JSON-RPC）、`extension-runner.ts`（沙箱与生命周期）、`require-hook.ts`（模块门控）、`vscode-shim/`（API，每个命名空间一个文件） |
 | 渲染端 | `lib/plugin/vscode-shim/` | 安装、清单适配、RPC 分发器以及宿主调用的所有处理器 |
 | 加载器 | `lib/plugin/core/vscode-loader.ts` | 把已安装的扩展变成 `PluginDefinition`，并一次性配置分发器和 Monaco |
-| 类型 | `types/plugin/plugin-vscode.ts` | `VsCodeExtensionBlock`（清单中的 `vscodeExtension` 块）、不支持的贡献点、贡献的命令 |
+| 类型 | `packages/plugin-contract/src/types/plugin/plugin-vscode.ts` | `VsCodeExtensionBlock`（清单中的 `vscodeExtension` 块）、不支持的贡献点、贡献的命令 |
 | UI | `components/plugins/detail/plugin-vscode-compat-section.tsx`、`components/plugins/vscode/`、`components/extensions/` | 兼容性区块、窗口呈现器（消息、快速输入、进度）、webview 框架 |
 
 ## 2. 安装

@@ -21,7 +21,7 @@ import type {
   RunEventType,
   RunEventVisibility,
   RunProjectionSnapshot,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 import { getDb, withDbReopenRetry } from "./schema"
 import { redactText } from "@cognia/redact"
 import {
@@ -30,7 +30,10 @@ import {
 } from "./notification-projection-work"
 import { cachedNotificationScopeKey } from "@/lib/notifications/scope"
 import { recordedRunMetadata } from "@/lib/execution/acting-authority"
-import { inheritableRunAuthority, isOverdueOnlyInterrupt } from "@/types/execution/run"
+import {
+  inheritableRunAuthority,
+  isOverdueOnlyInterrupt,
+} from "@cognia/plugin-contract/types/execution/run"
 
 export type AppendRunEventInput = Omit<RunEvent, "id" | "runId" | "seq" | "projectId"> & {
   id?: string

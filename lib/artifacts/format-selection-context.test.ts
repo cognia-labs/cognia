@@ -5,8 +5,11 @@ import {
   wholeArtifactSelection,
   wholeFileSelection,
 } from "./format-selection-context"
-import type { ArtifactSelectionRef, EntitySelectionKind } from "@/types/artifact/artifact"
-import type { ContextCommentAnchor } from "@/types/context-comment"
+import type {
+  ArtifactSelectionRef,
+  EntitySelectionKind,
+} from "@cognia/plugin-contract/types/artifact/artifact"
+import type { ContextCommentAnchor } from "@cognia/plugin-contract/types/context-comment"
 
 const sel = (over: Partial<ArtifactSelectionRef> = {}): ArtifactSelectionRef => ({
   kind: "artifact",

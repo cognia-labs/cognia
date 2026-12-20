@@ -15136,7 +15136,7 @@
         },
         "config": {
           "type": "object",
-          "x-cognia-opaque-reason": "On a remote snapshot this is the phone's own demand echoed back as normalized panel settings; GlancePanelSettings (types/glance/layout.ts) owns the shape."
+          "x-cognia-opaque-reason": "On a remote snapshot this is the phone's own demand echoed back as normalized panel settings; GlancePanelSettings (packages/plugin-contract/src/types/glance/layout.ts) owns the shape."
         },
         "when": {
           "type": "object",

@@ -56,7 +56,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store"
 import { useChatStore } from "@/stores/chat"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
-import { DEFAULT_GIT_SETTINGS } from "@/types/git"
+import { DEFAULT_GIT_SETTINGS } from "@cognia/plugin-contract/types/git/index"
 
 export interface UseAiCommitMessageResult {
   generating: boolean

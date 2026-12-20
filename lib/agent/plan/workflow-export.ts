@@ -21,7 +21,7 @@
  * written when either is thrown.
  */
 
-import type { AgentPlan } from "@/types/agent/plan"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 import { planWorkflowDraft, type PlanWorkflowDraft } from "./workflow-conversion"
 
 export interface PlanWorkflowExportDeps {

@@ -58,7 +58,7 @@ import {
 } from "@/components/ui/select"
 import { getPlugin } from "@/lib/db/plugins"
 import { cn } from "@/lib/utils"
-import type { PluginManifest, PluginPermission } from "@/types/plugin"
+import type { PluginManifest, PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import type { PluginPermissionTier } from "@/lib/plugin/security/permission-guard"
 import { usePermissionDescription, usePluginPermissions } from "@/hooks/plugins"
 import type { PluginPermissionPolicy } from "@/hooks/plugins/use-plugin-permissions"

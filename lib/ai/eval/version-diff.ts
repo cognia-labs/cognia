@@ -14,8 +14,8 @@
  * Pure over injected loaders so it is testable without Dexie.
  */
 
-import type { EvalCase } from "@/types/eval/eval"
-import type { EvalDatasetVersion } from "@/types/eval/version"
+import type { EvalCase } from "@cognia/plugin-contract/types/eval/eval"
+import type { EvalDatasetVersion } from "@cognia/eval-core/domain/version"
 
 /** The case ids a snapshot froze, tolerating the legacy full-copy shape. */
 export function versionCaseIds(version: EvalDatasetVersion): string[] {

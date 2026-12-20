@@ -3,7 +3,7 @@
  */
 import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import type { MemoryLintReport } from "@/lib/memory/lint/run-memory-lint"
 import { MemoryHealthPanel, type MemoryHealthPanelProps } from "./memory-health-panel"
 

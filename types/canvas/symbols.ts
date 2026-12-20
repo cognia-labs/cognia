@@ -8,7 +8,7 @@
  * fed to the LLM, not the full IDE outline. Don't unify them.
  */
 
-import type { LineRange } from "./collaboration"
+import type { LineRange } from "@cognia/plugin-contract/types/canvas/collaboration"
 
 export type SymbolKind =
   | "file"

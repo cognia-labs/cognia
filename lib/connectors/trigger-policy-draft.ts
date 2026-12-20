@@ -35,7 +35,11 @@
  * silently discarded.
  */
 
-import type { TriggerBlocker, TriggerPolicy, TriggerRule } from "@/types/connectors/policy"
+import type {
+  TriggerBlocker,
+  TriggerPolicy,
+  TriggerRule,
+} from "@cognia/plugin-contract/types/connectors/policy"
 import { validateSafePattern } from "@/lib/utils/safe-pattern"
 
 export interface TriggerRuleDraft {

@@ -1,7 +1,7 @@
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import Dexie from "dexie"
-import type { OutboundRequest } from "@/types/connectors/outbound"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 import { ConnectorDeliveryNotStartedError } from "@/lib/connectors/delivery-receipts"
 import { createQQStreamManager, QQ_STREAM_WINDOW_MS } from "./stream"
 import { __resetQQMsgSeqForTesting, qqPassiveReplyCount, registerQQPassiveReply } from "./serialize"

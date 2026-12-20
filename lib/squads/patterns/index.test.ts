@@ -1,6 +1,6 @@
 import "./index"
 import { getExecutor } from "@/lib/workflow/nodes/registry"
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 
 const PATTERN_KINDS: WorkflowNodeKind[] = [
   "pattern.multi-modal-sweep",

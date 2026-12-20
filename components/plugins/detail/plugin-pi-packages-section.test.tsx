@@ -4,7 +4,7 @@ import { render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 
 import type { ContributedPiPackage } from "@/lib/plugin/pi-packages/registry"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import messages from "@/i18n/messages/en.json"
 import { PluginPiPackagesSection } from "./plugin-pi-packages-section"
 

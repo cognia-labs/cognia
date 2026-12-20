@@ -6,7 +6,7 @@ import {
   runWorkspaceGithubSync,
   type WorkspaceGithubBinding,
 } from "./sync-runner"
-import type { IssueProject, IssueProjectResource } from "@/types/issues"
+import type { IssueProject, IssueProjectResource } from "@cognia/plugin-contract/types/issues/index"
 import { reconcileIssueSyncRegistrations } from "./sync/runtime"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"

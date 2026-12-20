@@ -1,5 +1,5 @@
 import { pickKnownTokens } from "./theme-token-catalog"
-import type { CustomTheme } from "@/types/plugin/plugin"
+import type { CustomTheme } from "@cognia/plugin-contract/types/plugin/plugin"
 
 const SCHEMA_URL = "https://cognia.dev/schemas/custom-theme/v1.json"
 const FORMAT_VERSION = "v1"

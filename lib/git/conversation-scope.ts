@@ -23,7 +23,7 @@ import { isPathWithinRoot, relativePathWithinRoot } from "@/lib/files/permission
 import { resolveLinkPath } from "@/lib/terminal/terminal-links"
 import { resolveToolPartName } from "@/lib/chat/tool-summary"
 import { parseUnifiedPatch } from "@/lib/git/unified-patch"
-import type { GitFileChange, GitStatus } from "@/types/git"
+import type { GitFileChange, GitStatus } from "@cognia/plugin-contract/types/git/index"
 
 /** Tool names (namespace-folded, lower-cased) that write the file they name. */
 const EDIT_TOOLS = new Set([

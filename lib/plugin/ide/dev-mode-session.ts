@@ -10,7 +10,7 @@
  * edges, since a refusal or acceptance may have depended on the switch.
  */
 
-import type { Plugin } from "@/types/plugin"
+import type { Plugin } from "@cognia/plugin-contract/types/plugin/index"
 
 import { setDevModeEnabled, type ManagedIdeDevModeStatus } from "./dev-mode"
 

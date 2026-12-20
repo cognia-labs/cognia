@@ -8,7 +8,10 @@
 import React, { memo } from "react"
 import { cn } from "@/lib/utils"
 import { Progress } from "@/components/ui/progress"
-import type { A2UIComponentProps, A2UIProgressComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIProgressComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { useA2UIData } from "../a2ui-context"
 
 export const A2UIProgress = memo(function A2UIProgress({

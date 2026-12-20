@@ -11,7 +11,10 @@ import { z } from "zod"
 import { registerBuiltInSkill } from "../registry"
 import type { BuiltInSkill } from "../types"
 import { buildConfirmSurface } from "../_shared/confirm-surface"
-import { ISSUE_PRIORITIES, ISSUE_WAKEUP_INSTRUCTION_MAX } from "@/types/issues"
+import {
+  ISSUE_PRIORITIES,
+  ISSUE_WAKEUP_INSTRUCTION_MAX,
+} from "@cognia/plugin-contract/types/issues/index"
 import { projectRefSchema, resolveWorkspaceId } from "./_core"
 
 const PROJECT_STATUS_VALUES = [

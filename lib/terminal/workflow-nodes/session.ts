@@ -23,7 +23,7 @@
 
 import { registerNodeExecutor } from "@/lib/workflow/nodes/registry"
 import { registerRunResourceReleaser } from "@/lib/workflow/runtime/run-resources"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import type { RunSessionMode } from "@/lib/terminal/headless-session-registry"
 
 interface OpenParams {

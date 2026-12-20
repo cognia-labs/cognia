@@ -12,7 +12,7 @@ import { CircleDotIcon } from "lucide-react"
 
 import { listIssues } from "@/lib/db/issues"
 import { issueHref } from "@/lib/issues/sources/local-source"
-import type { Issue } from "@/types/issues"
+import type { Issue } from "@cognia/plugin-contract/types/issues/index"
 import { createListProvider } from "./list-provider"
 
 export const ISSUES_PROVIDER_ID = "builtin.issues"

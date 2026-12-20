@@ -14,7 +14,7 @@ import {
   registerPluginTrigger,
   type TriggerRegistration,
 } from "@/lib/workflow/triggers/registry"
-import type { PluginTriggerDef } from "@/types/plugin/plugin-workflow"
+import type { PluginTriggerDef } from "@cognia/plugin-contract/types/plugin/plugin-workflow"
 import { createWorkflow } from "@/lib/db/workflows"
 import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"

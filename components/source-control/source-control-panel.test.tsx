@@ -374,7 +374,7 @@ import {
 } from "./source-control-panel"
 import { useGitStore } from "@/stores/git/git-store"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { GitStatus } from "@/types/git"
+import type { GitStatus } from "@cognia/plugin-contract/types/git/index"
 
 /** Tooltips need their provider, which the app mounts in its root layout. */
 const render = (ui: React.ReactElement) => rtlRender(ui, { wrapper: TooltipProvider })

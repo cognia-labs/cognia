@@ -2,7 +2,7 @@ import {
   platformIdForSquadTemplate,
   publishSquadTemplateToPlatform,
 } from "./publish-template-to-platform"
-import type { AgentTeamTemplate } from "@/types/agent/agent-team"
+import type { AgentTeamTemplate } from "@cognia/plugin-contract/types/agent/agent-team"
 
 function template(over: Partial<AgentTeamTemplate> = {}): AgentTeamTemplate {
   return {

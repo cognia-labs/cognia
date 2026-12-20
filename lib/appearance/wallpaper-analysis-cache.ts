@@ -16,7 +16,7 @@
  * which only costs a re-analysis.
  */
 
-import type { Wallpaper, WallpaperSource } from "@/types/appearance"
+import type { Wallpaper, WallpaperSource } from "@cognia/plugin-contract/types/appearance/index"
 import type { WallpaperThemeAnalysis } from "./wallpaper-theme-generator"
 
 const STORAGE_KEY = "cognia.wallpaper-analysis.v1"

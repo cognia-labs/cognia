@@ -1,5 +1,8 @@
 import type { LumeResource } from "@/lib/automation/lume-client"
-import type { SandboxConnectionRow, SandboxLifecycleState } from "@/types/sandbox"
+import type {
+  SandboxConnectionRow,
+  SandboxLifecycleState,
+} from "@cognia/plugin-contract/types/sandbox/index"
 import { defaultSandboxCapabilities, SANDBOX_CAPABILITY_REVISION } from "./connection-capabilities"
 
 /** Safe display projection of an authenticated local Host receipt. */

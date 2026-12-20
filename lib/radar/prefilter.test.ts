@@ -1,5 +1,5 @@
 import { computeImportance, ngrams, jaccard, dedupeSimilar, smartPreFilter } from "./prefilter"
-import type { RadarDataItem } from "@/types/radar"
+import type { RadarDataItem } from "@cognia/plugin-contract/types/radar/index"
 
 function item(id: string, text: string, over: Partial<RadarDataItem> = {}): RadarDataItem {
   return { id, text, source: "memory", at: 1000, ...over }

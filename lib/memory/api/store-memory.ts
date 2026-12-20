@@ -29,7 +29,7 @@ import type {
   MemorySourceChannel,
   MemoryTrustState,
   MemoryType,
-} from "@/types/memory/memory"
+} from "@cognia/plugin-contract/types/memory/memory"
 import { classifySensitiveMemoryTopic } from "@cognia/memory/control-plane/sensitive-topics"
 import { memoryRowWithinNamespaces, type TrustedMemoryCaller } from "@cognia/memory/types/caller"
 import { captureDatabaseScope, type DatabaseScopeSnapshot } from "@/lib/db/schema"
@@ -177,7 +177,7 @@ async function applyStoreMemory(
 
   const [{ getSettings }, { resolveMemoryConfig }] = await Promise.all([
     import("@/lib/db/settings"),
-    import("@/types/memory/memory"),
+    import("@cognia/plugin-contract/types/memory/memory"),
   ])
   const settings = await getSettings()
   dbScope.assertActive()
@@ -682,7 +682,7 @@ export async function storeExternalMemory(
   }
   const [{ getSettings }, { resolveMemoryConfig }] = await Promise.all([
     import("@/lib/db/settings"),
-    import("@/types/memory/memory"),
+    import("@cognia/plugin-contract/types/memory/memory"),
   ])
   dbScope.assertActive()
   const settings = await getSettings()

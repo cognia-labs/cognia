@@ -7,7 +7,7 @@ import {
 } from "./parse"
 import type { LarkEventEnvelope } from "./parse"
 import type { IMQuickCommand } from "@/lib/connectors/quick-commands"
-import { deliveryTargetFromEvent } from "@/types/connectors/event"
+import { deliveryTargetFromEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 import dmTextFixture from "./fixtures/dm-text.json"
 import groupMentionFixture from "./fixtures/group-mention.json"

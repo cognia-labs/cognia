@@ -17,7 +17,7 @@ import type {
   LimitsSourceContext,
   ProviderLimits,
   SourceDescriptor,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export interface CustomRunnerDeps {
   authedGet: (url: string, headers?: Record<string, string>) => Promise<string>

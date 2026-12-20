@@ -25,7 +25,7 @@ import { persist } from "zustand/middleware"
 
 import { persistLocalStorage } from "@/stores/persist-storage"
 import { useChatStore, type ChatStatus } from "@/stores/chat/chat-store"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 
 export type ImNotifyEvent = "done" | "error" | "attention"
 

@@ -43,7 +43,10 @@ jest.mock("@/stores/squads/agent-team-store/store", () => ({
 }))
 
 import { GovernanceSection } from "./section-governance"
-import type { AgentTeam, TeamGovernancePolicy } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  TeamGovernancePolicy,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { within } from "@testing-library/react"
 
 const DEFAULT_POLICY: TeamGovernancePolicy = {

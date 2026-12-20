@@ -2,7 +2,7 @@ import {
   buildA2UICapabilityMatrix,
   type A2UICapabilityMatrix,
   type Capability,
-} from "@/types/connectors/capability"
+} from "@cognia/plugin-contract/types/connectors/capability"
 
 /** Customer-service messages support text, image, voice, and video (with a thumbnail). */
 export const WECHAT_OA_CAPS: readonly Capability[] = [

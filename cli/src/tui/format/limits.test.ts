@@ -12,7 +12,7 @@ import {
   noDataHint,
 } from "./limits"
 
-import type { LimitsMeter } from "@/types/subscription"
+import type { LimitsMeter } from "@cognia/plugin-contract/types/subscription/index"
 
 const NOW = 1_000_000_000_000
 

@@ -19,7 +19,7 @@ import {
   SSH_WORKSPACE_SCHEDULE_REFUSAL,
   sshWorkspaceScheduleTarget,
 } from "@/lib/scheduler/ssh-workspace-schedule"
-import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
+import type { SessionSshWorkspaceBinding } from "@cognia/plugin-contract/types/execution-context"
 
 export type SchedulerTaskSheet = "create" | "edit"
 

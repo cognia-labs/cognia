@@ -5,8 +5,8 @@ import type {
   CreateExternalAgentInput,
   ExternalAgentProtocol,
   UpdateExternalAgentInput,
-} from "@/types/agent/external-agent"
-import { ExternalAgentLifecycleError } from "@/types/agent/external-agent-lifecycle"
+} from "@cognia/plugin-contract/types/agent/external-agent"
+import { ExternalAgentLifecycleError } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 import { resetAcpRegistryCacheForTests } from "@cognia/agent-acp/registry"
 
 import {

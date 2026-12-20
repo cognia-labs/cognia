@@ -1,6 +1,6 @@
 import type { ShareProvenance } from "@/lib/share/types"
-import type { MessageSegment } from "@/types/connectors/segment"
-import type { OutboundRequest } from "@/types/connectors/outbound"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 
 export const DIGITAL_TWIN_DISCLOSURE = "[AI-generated · Digital Twin]"
 

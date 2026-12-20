@@ -1,5 +1,5 @@
 import { createTwinJob, type TwinJobDraft } from "@/lib/db/twin-jobs"
-import type { TwinJob } from "@/types/twin"
+import type { TwinJob } from "@cognia/plugin-contract/types/twin/index"
 
 /**
  * Queue an ingest job for the worker to pick up. Returns the freshly-

@@ -71,7 +71,7 @@ import {
   formatTokens,
 } from "@/lib/agent"
 import { formatCost } from "@cognia/agent-trace/cost-formatter"
-import type { AgentTraceEventType } from "@/types/agent/agent-trace"
+import type { AgentTraceEventType } from "@cognia/plugin-contract/types/agent/agent-trace"
 import type { StructuredLogEntry } from "@cognia/logging"
 import { LEVEL_THEME } from "@cognia/logging/level-theme"
 import type { CogniaDiagnostic } from "@cognia/diagnostics"

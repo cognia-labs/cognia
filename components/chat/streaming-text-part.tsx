@@ -31,7 +31,10 @@ import { useFlowMotion } from "@/components/chat/motion/motion-reveal"
 import { ChatLink } from "@/components/chat/markdown/chat-link"
 import { cn } from "@/lib/utils"
 import { MarkdownRenderer } from "./markdown-renderer"
-import type { MessageMarkdownOptions, MessageRichControls } from "@/types/appearance"
+import type {
+  MessageMarkdownOptions,
+  MessageRichControls,
+} from "@cognia/plugin-contract/types/appearance/index"
 import type { ProjectFileReference } from "@/lib/files/project-file-reference"
 import { resolveChatStreamdownConfig } from "@/components/chat/markdown/chat-streamdown-config"
 import {

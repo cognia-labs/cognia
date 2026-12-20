@@ -1,6 +1,6 @@
 import { pickAutoAlias } from "./auto-tier"
-import { DEFAULT_AUTO_ROUTING } from "@/types/routing/tool-route"
-import type { AutoRoutingSettings } from "@/types/routing/tool-route"
+import { DEFAULT_AUTO_ROUTING } from "@cognia/plugin-contract/types/routing/tool-route"
+import type { AutoRoutingSettings } from "@cognia/plugin-contract/types/routing/tool-route"
 
 const settings = (over: Partial<AutoRoutingSettings> = {}): AutoRoutingSettings => ({
   ...DEFAULT_AUTO_ROUTING,

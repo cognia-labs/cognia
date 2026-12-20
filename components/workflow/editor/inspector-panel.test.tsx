@@ -7,7 +7,7 @@ import { Activity, useEffect, useState } from "react"
 import { act, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { createEditorStore } from "@/lib/workflow/editor/store"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 // The dedicated per-kind config form would mount heavy UI (Monaco for the
 // raw-JSON editor, scheme-form etc.); stub it with a button that just

@@ -8,7 +8,7 @@ import {
   resolveSessionProjectRoot,
 } from "./roots"
 import type { Project } from "@/types"
-import type { WorkspaceRoot } from "@/types/workspace"
+import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 
 const root = (path: string, isPrimary = false, label?: string): WorkspaceRoot => ({
   id: `root-${path}`,

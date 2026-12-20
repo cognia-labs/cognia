@@ -26,7 +26,7 @@ import {
 } from "@/lib/scheduler/host-support"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import type { BotInstallationRow } from "@/lib/db/bot-types"
-import type { PluginBotTriggerDef } from "@/types/plugin/plugin-bot"
+import type { PluginBotTriggerDef } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 import type { ScheduledTask, ScheduledTaskType } from "@/types/scheduler"
 
 export type MachineBoundReason =

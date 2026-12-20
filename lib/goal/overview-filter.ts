@@ -13,7 +13,7 @@
  */
 
 import { filterAndSortGoals, type GoalSortKey, type SortDir } from "@/lib/goal/history-filter"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 export type OpenGoalScope = "all" | "active" | "paused"
 

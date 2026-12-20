@@ -3,7 +3,7 @@ import type { Meta, StoryObj, Decorator } from "@storybook/nextjs"
 import { A2UIProgress } from "./a2ui-progress"
 import { A2UIProvider } from "@/components/a2ui/a2ui-context"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
-import type { A2UIProgressComponent } from "@/types/a2ui/schema"
+import type { A2UIProgressComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 
 const progress = (over: Partial<A2UIProgressComponent> = {}): A2UIProgressComponent => ({
   id: "progress",

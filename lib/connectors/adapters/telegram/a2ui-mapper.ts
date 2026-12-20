@@ -23,7 +23,7 @@
  * its compact wire form without creating another binding row.
  */
 
-import type { A2UISegmentContent } from "@/types/connectors/segment"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
 import {
   resolveButtonWireAction,
   recordCallbackBinding,

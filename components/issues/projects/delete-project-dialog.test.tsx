@@ -6,7 +6,7 @@ jest.mock("next-intl", () => ({
 }))
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import type { IssueProject } from "@/types/issues"
+import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import { DeleteProjectDialog } from "./delete-project-dialog"
 
 const project: IssueProject = {

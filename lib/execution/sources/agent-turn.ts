@@ -4,8 +4,8 @@ import {
   semanticRunEvent,
   type AppendRunEventInput,
 } from "@/lib/db/execution-runs"
-import type { RunEvent } from "@/types/execution/run"
-import type { RunActivityCategory } from "@/types/execution/run"
+import type { RunEvent } from "@cognia/plugin-contract/types/execution/run"
+import type { RunActivityCategory } from "@cognia/plugin-contract/types/execution/run"
 import {
   sanitizeActivityCommentary,
   sanitizeActivityLabel,

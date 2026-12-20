@@ -64,7 +64,7 @@ const DEFAULT_TWIN_SETTINGS_FIXTURE = {
   enableCitations: true,
   citationStyle: "simple",
 }
-jest.mock("@/types/twin", () => ({
+jest.mock("@cognia/plugin-contract/types/twin/index", () => ({
   DEFAULT_TWIN_SETTINGS: DEFAULT_TWIN_SETTINGS_FIXTURE,
 }))
 

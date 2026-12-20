@@ -32,7 +32,7 @@ import type { AskUserRequest } from "@/lib/ai/agent/execution/ask-user-tool"
 import type {
   AcpElicitationPropertySchema,
   AcpElicitationRequest,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 /** Field key for the choices, and for the free-text box. Stable so the answer
  *  can be read back out of the form's value map. */

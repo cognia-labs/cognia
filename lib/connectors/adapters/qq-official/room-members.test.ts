@@ -1,4 +1,4 @@
-import type { ConnectorManagementRequest } from "@/types/connectors/management"
+import type { ConnectorManagementRequest } from "@cognia/plugin-contract/types/connectors/management"
 import { QQ_ROSTER_MAX_PAGES, readQQRoomMembers } from "./room-members"
 
 describe("readQQRoomMembers", () => {

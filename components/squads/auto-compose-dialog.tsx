@@ -84,7 +84,7 @@ import {
   TEAM_EXECUTION_PATTERNS,
   type AgentTeamConfig,
   type TeamExecutionPattern,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { createLogger } from "@cognia/logging"
 
 import {

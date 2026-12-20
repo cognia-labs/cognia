@@ -36,7 +36,10 @@ import {
 import type { MediaModelPolicy } from "@/lib/db/connector-types"
 import { recordSurfaceUsage, swallowUsageWrite } from "@/lib/db/session-usage"
 import { decodeBase64 } from "@/lib/share/encoding"
-import { segmentsToPlainText, type MessageSegment } from "@/types/connectors/segment"
+import {
+  segmentsToPlainText,
+  type MessageSegment,
+} from "@cognia/plugin-contract/types/connectors/segment"
 
 import { appendAudit } from "./audit"
 

@@ -23,7 +23,7 @@ import {
   subscribeVscodeWindow,
 } from "@/lib/plugin/vscode-shim/window-ui-store"
 import { cn } from "@/lib/utils"
-import type { PluginModalProps } from "@/types/plugin/plugin-modal"
+import type { PluginModalProps } from "@cognia/plugin-contract/types/plugin/plugin-modal"
 
 import { CodiconLabel } from "./codicon-label"
 import { useExtensionName } from "./use-extension-name"

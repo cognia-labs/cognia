@@ -21,7 +21,7 @@ import {
   type InboundMediaSource,
 } from "@/lib/connectors/adapters/_shared/inbound-media"
 import { connectorsHttpRequest } from "@/lib/connectors/tauri/commands"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 const TELEGRAM_API_BASE = "https://api.telegram.org"
 

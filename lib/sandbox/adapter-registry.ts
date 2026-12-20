@@ -19,7 +19,7 @@ import type {
   SandboxConnectionProvider,
   SandboxConnectionRow,
   SandboxLifecycleOperation,
-} from "@/types/sandbox"
+} from "@cognia/plugin-contract/types/sandbox/index"
 import { buildDockerSandboxAdapter, type DockerAdapterOutcome } from "./docker-adapter"
 import { buildE2bSandboxAdapter, type ManagedDesktopAdapterOptions } from "./e2b-adapter"
 import type { SandboxProviderAdapter } from "./lifecycle-contract"

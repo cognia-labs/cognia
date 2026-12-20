@@ -2,7 +2,7 @@ import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RoutingTestPanel } from "./routing-test-panel"
 import { DEFAULT_ROUTING_CONFIG } from "@cognia/provider-types/model-mapping"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 
 const save = jest.fn().mockResolvedValue(undefined)
 let traceRows: AgentTraceSpan[] = []

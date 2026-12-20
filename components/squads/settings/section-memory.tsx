@@ -25,7 +25,7 @@ import {
   OPERATOR_READER_ID,
 } from "@/stores/squads/agent-team-store/selectors"
 import { clearTeamMemory } from "@/lib/squads/memory/shared-memory-orchestrator"
-import type { AgentTeam, SharedMemoryEntry } from "@/types/agent/agent-team"
+import type { AgentTeam, SharedMemoryEntry } from "@cognia/plugin-contract/types/agent/agent-team"
 import { MemoryComposer } from "./memory-composer"
 import { MemoryEntryDetail } from "./memory-entry-detail"
 import { MemoryAdapterStrip } from "./memory-adapter-strip"

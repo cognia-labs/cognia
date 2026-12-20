@@ -15,15 +15,15 @@
  */
 
 import * as personalSinkHost from "@/lib/execution/personal-sink"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
-import type { ConnectorMode } from "@/types/connectors/policy"
+import type { ConnectorMode } from "@cognia/plugin-contract/types/connectors/policy"
 import type { ResolvedBinding } from "./../policy-resolve"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { enqueueGoverned as enqueueOutbound } from "@/lib/connectors/delivery-gateway"
 import { appendAudit } from "@/lib/connectors/audit"
-import { newIdempotencyKey } from "@/types/connectors/outbound"
+import { newIdempotencyKey } from "@cognia/plugin-contract/types/connectors/outbound"
 import {
   ASSIGNMENT_ROUTING_MARKER_CLEAR,
   patchConversationOverride,

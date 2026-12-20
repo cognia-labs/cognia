@@ -32,7 +32,7 @@ import type {
   ProjectEnvironmentOs,
   ProjectEnvironmentPolicy,
   ProjectEnvironmentScript,
-} from "@/types/project-environment"
+} from "@cognia/plugin-contract/types/project-environment"
 import {
   MISE_STEP_FALLBACK,
   miseStepNotices,

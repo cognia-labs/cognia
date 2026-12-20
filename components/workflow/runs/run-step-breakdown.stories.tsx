@@ -1,7 +1,10 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { RunStepBreakdown } from "./run-step-breakdown"
-import type { VisualWorkflow, WorkflowRunEventRow } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowRunEventRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 // Fixed epoch so durations are stable across snapshots / locales.
 const startedAt = 1_700_000_000_000

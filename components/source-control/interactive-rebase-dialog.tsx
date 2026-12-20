@@ -35,7 +35,11 @@ import {
 } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
 import { gitRebaseCommits } from "@/lib/git/commands"
-import type { GitCommit, RebaseAction, RebaseTodoEntry } from "@/types/git"
+import type {
+  GitCommit,
+  RebaseAction,
+  RebaseTodoEntry,
+} from "@cognia/plugin-contract/types/git/index"
 import { useGitRead } from "@/hooks/git/use-git-read"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
 import { ReadError } from "./read-error"

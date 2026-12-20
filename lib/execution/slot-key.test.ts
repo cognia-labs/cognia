@@ -1,6 +1,6 @@
 import { slotKeyForPath, slotKeyForTurn } from "./slot-key"
 import { resolveSessionWorkspaceRoot } from "@/lib/task-workspace/session-execution-context"
-import type { SessionExecutionContext } from "@/types/execution-context"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 
 const ctx = (over: Record<string, unknown>) => over as unknown as SessionExecutionContext
 

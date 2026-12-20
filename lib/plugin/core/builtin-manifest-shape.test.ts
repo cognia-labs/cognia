@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 
-import type { PluginRuntimeProfile } from "@/types/plugin"
+import type { PluginRuntimeProfile } from "@cognia/plugin-contract/types/plugin/index"
 
 /**
  * Walks every built-in plugin manifest under `plugins/*\/plugin.json` and

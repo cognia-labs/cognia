@@ -1,4 +1,4 @@
-import type { ArtifactType } from "@/types/artifact"
+import type { ArtifactType } from "@cognia/plugin-contract/types/artifact/index"
 
 export type RichOutputRequestCategory =
   | "how-it-works-physical"

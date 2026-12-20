@@ -4,7 +4,10 @@ import { fn } from "storybook/test"
 import { A2UIRadio, A2UIRadioGroup } from "./a2ui-radio"
 import { A2UIProvider } from "@/components/a2ui/a2ui-context"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
-import type { A2UIRadioComponent, A2UIRadioGroupComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIRadioComponent,
+  A2UIRadioGroupComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 const group = (over: Partial<A2UIRadioGroupComponent> = {}): A2UIRadioGroupComponent => ({
   id: "radio-group",

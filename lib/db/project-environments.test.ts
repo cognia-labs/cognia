@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto"
 
-import type { ProjectEnvironment } from "@/types/project-environment"
+import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
 import {
   __enableDbRuntimeForTesting,
   __resetDbForTesting,

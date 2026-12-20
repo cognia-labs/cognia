@@ -6,7 +6,7 @@
  * tests, so it carries its own coverage.
  */
 
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 
 let seq = 0
 

@@ -12,7 +12,7 @@ import {
 import { findUserIdByExternalIdentity, linkExternalIdentity } from "@/lib/db/identity"
 import { getWebSession, touchWebSession } from "@/lib/db/lark-entry"
 import { isUserId } from "@/types/identity"
-import type { AuditEntry } from "@/types/connectors/audit"
+import type { AuditEntry } from "@cognia/plugin-contract/types/connectors/audit"
 import {
   approveFeishuBind,
   listFeishuBindRequests,

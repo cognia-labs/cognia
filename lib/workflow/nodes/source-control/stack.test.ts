@@ -1,4 +1,4 @@
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 const gitStackParents = jest.fn(
   async (..._args: Parameters<typeof import("@/lib/git/commands").gitStackParents>) =>

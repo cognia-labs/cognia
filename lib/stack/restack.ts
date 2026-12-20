@@ -21,7 +21,11 @@
  * only way this logic gets tested is if the seam is explicit.
  */
 
-import type { GitRestackOutcome, GitStackLayerState, GitStackPushOutcome } from "@/types/git"
+import type {
+  GitRestackOutcome,
+  GitStackLayerState,
+  GitStackPushOutcome,
+} from "@cognia/plugin-contract/types/git/index"
 
 import { baseBranches, type Stack } from "./model"
 import { canRestack, validateStack, type StackVerdict } from "./validate"

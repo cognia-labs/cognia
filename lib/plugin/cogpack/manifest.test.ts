@@ -1,4 +1,4 @@
-import type { CogpackManifest } from "@/types/plugin/plugin-cogset"
+import type { CogpackManifest } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import {
   COGPACK_MAX_AGENT_PACKAGES,

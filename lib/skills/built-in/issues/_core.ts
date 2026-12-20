@@ -21,7 +21,7 @@
 
 import { z } from "zod"
 
-import type { Issue, IssueActor, IssueProject } from "@/types/issues"
+import type { Issue, IssueActor, IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueBulkAction, IssueBulkOutcome } from "@/lib/issues/bulk-actions"
 import type { BuiltInSkillContext } from "../types"
 

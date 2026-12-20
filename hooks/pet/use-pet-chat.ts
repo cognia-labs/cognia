@@ -24,7 +24,7 @@ import {
 } from "@/lib/pet/runtime/pet-scope"
 import { usePetStore } from "@/stores/pet/pet-store"
 import { usePetSettingsView } from "@/lib/pet/settings"
-import type { PetConversationRow, PetProfile } from "@/types/pet"
+import type { PetConversationRow, PetProfile } from "@cognia/plugin-contract/types/pet/index"
 import type { PetView } from "@/lib/pet/runtime/pet-view"
 
 /** Newest-N turns shown in the transcript. */

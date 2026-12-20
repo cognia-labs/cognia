@@ -15,11 +15,15 @@
  * `dispatchTeammate`, adapted through `createPlanTeammateRunContext`).
  */
 
-import type { RunStatus, StepExecutionResult, WorkflowRunRow } from "@/types/workflow/visual"
-import type { PlanStep } from "@/types/agent/plan"
-import type { AgentTeammate } from "@/types/agent/agent-team"
+import type {
+  RunStatus,
+  StepExecutionResult,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
+import type { PlanStep } from "@cognia/plugin-contract/types/agent/plan"
+import type { AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { PlanRunContext } from "./plan-run-context"
-import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
+import type { SessionSshWorkspaceBinding } from "@cognia/plugin-contract/types/execution-context"
 import { planStepPrompt } from "./steps"
 import { preparePersonalDerivedHistory } from "@/lib/execution/personal-visibility"
 import { usePendingGatesStore } from "@/stores/agent/pending-gates-store"

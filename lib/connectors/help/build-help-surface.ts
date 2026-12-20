@@ -30,9 +30,9 @@
  * runtime where `next-intl` context is unavailable.
  */
 
-import type { A2UISegmentContent } from "@/types/connectors/segment"
-import type { PlatformSkillCapability } from "@/types/connectors/skill-capability"
-import type { InboundActivationPolicy } from "@/types/connectors/policy"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
+import type { PlatformSkillCapability } from "@cognia/plugin-contract/types/connectors/skill-capability"
+import type { InboundActivationPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 import type { IMQuickCommand, IMQuickCommandAction } from "@/lib/connectors/quick-commands"
 
 export type HelpSurfaceMode = "welcome" | "help"

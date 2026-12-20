@@ -25,8 +25,8 @@ import {
   DEFAULT_LOCK_SCREEN,
   isLockScreenBackdrop,
   type LockScreenSettings,
-} from "@/types/appearance/lock-screen"
-import type { Wallpaper } from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/lock-screen"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 import type { AppTheme } from "@cognia/agent-config-types"
 
 const LEGACY_STORAGE_KEY = "cognia.lock-screen.appearance.v1"

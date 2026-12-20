@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs-vite"
 
 import { TraceHealthBadge } from "./trace-health-badge"
-import type { SessionObservationSummary } from "@/types/agent/agent-trace"
+import type { SessionObservationSummary } from "@cognia/plugin-contract/types/agent/agent-trace"
 
 // deriveTraceHealthScore reads toolCallCount/errorCount/totalTokenCost/
 // latencyP50Ms/outcome; minimal casts drive each grade tier.

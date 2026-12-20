@@ -13,7 +13,7 @@
 
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
-import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 
 /** The two virtual runtimes every direct chat can address. */
 export type RouteRuntime = "claude" | "codex"

@@ -1,7 +1,7 @@
 import React from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 import { A2UIBreadcrumb, type A2UIBreadcrumbComponent } from "./a2ui-breadcrumb"
-import type { A2UIComponentProps } from "@/types/a2ui/schema"
+import type { A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
 
 jest.mock("../a2ui-context", () => ({
   useA2UIData: () => ({

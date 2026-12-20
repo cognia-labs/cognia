@@ -5,7 +5,7 @@ import {
   BOOTSTRAP_PRESETS,
 } from "./bootstrap-presets"
 import { assertBootstrapAgent } from "./bootstrap-agent"
-import type { ProjectEnvironmentBootstrapAgent } from "@/types/project-environment"
+import type { ProjectEnvironmentBootstrapAgent } from "@cognia/plugin-contract/types/project-environment"
 import en from "@/i18n/messages/en/projectEnvironment.json"
 import zh from "@/i18n/messages/zh-CN/projectEnvironment.json"
 

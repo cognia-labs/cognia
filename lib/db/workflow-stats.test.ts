@@ -14,7 +14,7 @@ import {
   activateAccountContentCipher,
 } from "@/lib/accounts/content-cipher"
 import { __resetLibraryStatsCacheForTesting, getLibraryStats } from "@/lib/db/workflow-stats"
-import type { VisualWorkflow, WorkflowRunRow } from "@/types/workflow/visual"
+import type { VisualWorkflow, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 jest.setTimeout(30_000)
 

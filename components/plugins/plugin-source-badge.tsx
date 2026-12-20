@@ -11,7 +11,7 @@ import { useTranslations } from "next-intl"
 import { PackageIcon, WrenchIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
-import type { PluginSource } from "@/types/plugin"
+import type { PluginSource } from "@cognia/plugin-contract/types/plugin/index"
 
 /** Every member of `PluginSource`, pinned so a new one cannot ship unlabelled. */
 export const PLUGIN_SOURCES: PluginSource[] = ["builtin", "local", "marketplace", "git", "dev"]

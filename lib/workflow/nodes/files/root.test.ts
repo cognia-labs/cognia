@@ -9,7 +9,7 @@ jest.mock("@/lib/files/workspace-fs", () => ({
 }))
 
 import { fsRootMode, optionalRelPath, requireRelPath, resolveFsRoot } from "./root"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 function ctxWith(params: Record<string, unknown>, projectId?: string): StepExecutionContext {
   return { params, projectId } as unknown as StepExecutionContext

@@ -18,18 +18,21 @@
  * Returns null for any other event type.
  */
 
-import type { NormalizedInboundEvent, PlatformIdentity } from "@/types/connectors/event"
+import type {
+  NormalizedInboundEvent,
+  PlatformIdentity,
+} from "@cognia/plugin-contract/types/connectors/event"
 import { LARK_PRIVATE_THREAD_REPLY } from "./private-threads"
 import { inboundA2UIBlockToPlainText } from "../_shared/inbound-a2ui-normalize"
 import { larkInboundToA2UI } from "./inbound-to-a2ui"
-import { buildConversationKey } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
-import { segmentsToPlainText } from "@/types/connectors/segment"
+import { buildConversationKey } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import { segmentsToPlainText } from "@cognia/plugin-contract/types/connectors/segment"
 import { MentionAccumulator } from "@/lib/connectors/adapters/_shared/mention-extractor"
 import type {
   ConnectorCallbackActionType,
   ConnectorCallbackEvent,
-} from "@/types/connectors/interaction"
+} from "@cognia/plugin-contract/types/connectors/interaction"
 import { resolveQuickCommand } from "./quick-commands"
 import type { IMQuickCommand } from "@/lib/connectors/quick-commands"
 

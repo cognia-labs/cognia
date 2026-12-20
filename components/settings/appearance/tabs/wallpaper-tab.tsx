@@ -62,15 +62,15 @@ import type {
   Wallpaper,
   WallpaperPosition,
   WallpaperSource,
-} from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/index"
 import {
   DEFAULT_WALLPAPER_ROTATION,
   type WallpaperRotationSettings,
-} from "@/types/appearance/wallpaper-rotation"
+} from "@cognia/plugin-contract/types/appearance/wallpaper-rotation"
 import {
   DEFAULT_DAILY_WALLPAPER,
   type DailyWallpaperSettings,
-} from "@/types/appearance/daily-wallpaper"
+} from "@cognia/plugin-contract/types/appearance/daily-wallpaper"
 import { runDailyWallpaperFetch } from "@/hooks/appearance/use-daily-wallpaper"
 import { cn, responsiveSelectClass } from "@/lib/utils"
 import { WallpaperCard } from "../components/wallpaper-card"

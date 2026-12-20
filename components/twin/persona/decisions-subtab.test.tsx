@@ -34,7 +34,7 @@ jest.mock("@/components/ui/alert-dialog", () => ({
 
 import { DecisionsSubtab } from "./decisions-subtab"
 import { addDecision, getTwinProfile } from "@/lib/db/twin-profile"
-import type { DecisionRecord } from "@/types/twin"
+import type { DecisionRecord } from "@cognia/plugin-contract/types/twin/index"
 
 const TWIN_ID = "twin-decisions"
 const decision: DecisionRecord = {

@@ -25,7 +25,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/u
 import { FactList, FactRow } from "@/components/surface/fact-list"
 import type { BotConsoleRow } from "@/lib/bot/console/bot-rows"
 import type { BotPolicyLayerName } from "@/lib/bot/policy/ceilings"
-import type { PluginBotPolicyV1 } from "@/types/plugin/plugin-bot"
+import type { PluginBotPolicyV1 } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 import {
   PERMISSION_CLASSES,
   type UnattendedPermissionProfileV1,

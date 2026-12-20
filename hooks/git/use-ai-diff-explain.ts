@@ -19,7 +19,7 @@ import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
 import { gateTextForModel } from "@cognia/redact"
 import { generateDiffExplanation } from "@/lib/git/ai-explain"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import { DEFAULT_GIT_SETTINGS } from "@/types/git"
+import { DEFAULT_GIT_SETTINGS } from "@cognia/plugin-contract/types/git/index"
 
 export interface UseAiDiffExplainResult {
   explaining: boolean

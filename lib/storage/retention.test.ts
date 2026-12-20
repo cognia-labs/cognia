@@ -16,7 +16,7 @@ import {
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { saveSettings, getSettings, DEFAULTS } from "@/lib/db/settings"
-import { DEFAULT_OCR_SETTINGS } from "@/types/ocr"
+import { DEFAULT_OCR_SETTINGS } from "@cognia/plugin-contract/types/ocr/index"
 import { DEFAULT_NOTIFICATION_PREFERENCES } from "@/types/notifications"
 import { localDayString } from "@/lib/db/provider-cost-daily"
 
@@ -64,7 +64,7 @@ function span(id: string, startTime: number, traceId = `trace-${id}`) {
     startTime,
     operationName: "noop",
     surface: "chat",
-  } as unknown as import("@/types/agent-trace/span").AgentTraceSpan
+  } as unknown as import("@cognia/plugin-contract/types/agent-trace/span").AgentTraceSpan
 }
 
 afterAll(dbFixture.dispose)

@@ -9,7 +9,7 @@
 
 import { z } from "zod"
 
-import { ISSUE_PRIORITIES, ISSUE_STATUSES } from "@/types/issues"
+import { ISSUE_PRIORITIES, ISSUE_STATUSES } from "@cognia/plugin-contract/types/issues/index"
 
 import { registerBuiltInSkill } from "../registry"
 import type { BuiltInSkill } from "../types"

@@ -4,7 +4,7 @@ import { fn } from "storybook/test"
 import { A2UITextField } from "./a2ui-textfield"
 import { A2UIProvider } from "@/components/a2ui/a2ui-context"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
-import type { A2UITextFieldComponent } from "@/types/a2ui/schema"
+import type { A2UITextFieldComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 
 const textField = (over: Partial<A2UITextFieldComponent> = {}): A2UITextFieldComponent => ({
   id: "text-field",

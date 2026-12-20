@@ -40,7 +40,7 @@ import type { ExternalAgentConfigRecord } from "@/types/agent/external-agent-con
 import type {
   ExternalAgentConfig,
   ExternalAgentStateIsolation,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 import { hostAgentName } from "./host-agent-family"
 

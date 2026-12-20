@@ -1,5 +1,5 @@
 import { shellQuote } from "@/lib/mcp/config-transfer"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 
 export const KIMI_REVIEWED_VERSION = "2.2.0"
 

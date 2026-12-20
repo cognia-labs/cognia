@@ -17,10 +17,10 @@
  * Gated by `agent:control`, like `ctx.bots`.
  */
 
-import type { ExecutionRun } from "@/types/execution/run"
-import { isTerminalRunStatus } from "@/types/execution/run"
-import type { IssueProject } from "@/types/issues"
-import type { WorkspaceRoot } from "@/types/workspace"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
+import { isTerminalRunStatus } from "@cognia/plugin-contract/types/execution/run"
+import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
+import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 import type { WorkspaceBundle } from "@/lib/task-workspace/types"
 import type {
   PluginExecutionRoot,

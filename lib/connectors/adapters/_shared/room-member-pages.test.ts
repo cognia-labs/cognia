@@ -1,4 +1,4 @@
-import type { RoomMember } from "@/types/connectors/room-members"
+import type { RoomMember } from "@cognia/plugin-contract/types/connectors/room-members"
 import { collectRoomMemberPages, type RoomMemberPage } from "./room-member-pages"
 
 const m = (id: string): RoomMember => ({ remoteUserId: id })

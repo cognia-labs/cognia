@@ -16,7 +16,13 @@
  * any color concern.
  */
 
-import type { CommitGraphLayout, GitCommit, GitRef, GraphEdge, GraphRow } from "@/types/git"
+import type {
+  CommitGraphLayout,
+  GitCommit,
+  GitRef,
+  GraphEdge,
+  GraphRow,
+} from "@cognia/plugin-contract/types/git/index"
 
 function firstFreeLane(lanes: (string | null)[]): number {
   const idx = lanes.indexOf(null)

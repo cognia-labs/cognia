@@ -14,7 +14,7 @@
 
 import type { ModuleWorkflowNodesModule } from "@/lib/modules/manifest-types"
 import { emitPetEvent } from "@/lib/pet/events/pet-event-bus"
-import type { PetEventKind } from "@/types/pet"
+import type { PetEventKind } from "@cognia/plugin-contract/types/pet/index"
 import { registerNodeExecutor } from "@/lib/workflow/nodes/registry"
 
 const INTERACTION_KINDS = new Set([

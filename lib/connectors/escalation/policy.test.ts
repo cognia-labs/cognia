@@ -1,4 +1,4 @@
-import type { EscalationPolicy } from "@/types/connectors/escalation"
+import type { EscalationPolicy } from "@cognia/plugin-contract/types/connectors/escalation"
 import {
   addedUrgentReach,
   assertNoAddedUrgentReach,

@@ -18,7 +18,7 @@ import { Empty, EmptyDescription } from "@/components/ui/empty"
 import { Item, ItemActions, ItemContent, ItemTitle } from "@/components/ui/item"
 import { useActiveLive2dModel } from "@/hooks/pet/use-active-live2d-model"
 import { PetModelConfigDialog } from "@/components/settings/pet/pet-model-config-dialog"
-import type { PetSettings } from "@/types/pet"
+import type { PetSettings } from "@cognia/plugin-contract/types/pet/index"
 
 export interface PetLive2dLookControlsProps {
   pet: PetSettings

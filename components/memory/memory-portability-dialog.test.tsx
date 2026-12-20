@@ -5,7 +5,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import { MemoryPortabilityDialog } from "./memory-portability-dialog"
 
 function makeMemory(overrides: Partial<Memory> & { id: string; text: string }): Memory {

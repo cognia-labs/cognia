@@ -3,7 +3,10 @@
 // menu schema.
 
 import type { PetNeedsBand } from "@/types/pet/events"
-import type { LimitsMeterKind, LimitsMeterStatus } from "@/types/subscription"
+import type {
+  LimitsMeterKind,
+  LimitsMeterStatus,
+} from "@cognia/plugin-contract/types/subscription/index"
 import type {
   UsageGlanceMetric,
   UsageGlancePeriod,

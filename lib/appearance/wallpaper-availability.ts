@@ -28,7 +28,7 @@
 // desktop host, because `isTauri()` is false during the static-export prerender
 // and reading it in render would hydrate into a mismatch.
 
-import type { WallpaperSource } from "@/types/appearance"
+import type { WallpaperSource } from "@cognia/plugin-contract/types/appearance/index"
 
 /** What a source needs in order to be resolvable at all. */
 export type WallpaperBinding =

@@ -9,12 +9,12 @@
  * See ADR-0026 §2 §D.
  */
 
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import type {
   PluginWorkspaceBackendDef,
   PluginWorkspaceBackendFactory,
   WorkspaceProvider,
-} from "@/types/plugin/plugin-workspace-backend"
+} from "@cognia/plugin-contract/types/plugin/plugin-workspace-backend"
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
 import {

@@ -31,7 +31,7 @@ import {
   isPlatformKind,
   type BuiltInPlatformKind,
   type PlatformKind,
-} from "@/types/connectors/platform-kind"
+} from "@cognia/plugin-contract/types/connectors/platform-kind"
 
 export type PlatformIconComponent = React.ComponentType<{ className?: string }>
 

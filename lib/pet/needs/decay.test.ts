@@ -1,5 +1,5 @@
 import { applyDecay, applyInteraction, applyNeedEffect, INTERACTION_EFFECTS } from "./decay"
-import type { PetNeeds } from "@/types/pet"
+import type { PetNeeds } from "@cognia/plugin-contract/types/pet/index"
 
 const HOUR = 3_600_000
 

@@ -12,7 +12,7 @@ import { useCallback } from "react"
 import { useTranslations } from "next-intl"
 
 import type { IssueGroupBy } from "@/lib/issues/board-model"
-import type { IssuePriority, IssueStatus } from "@/types/issues"
+import type { IssuePriority, IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 
 export interface IssueGroupLabelSources {
   /** Delivery-container id to its name, for the project grouping. */

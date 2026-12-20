@@ -62,8 +62,13 @@ import {
   isVolcengineUsageDefinition,
   volcengineUsageDestination,
   type SubscriptionCredentialFieldSpec,
-} from "@/types/subscription/provider-definition"
-import type { Account, AccountDetail, AccountSummary, UsageCredentials } from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/provider-definition"
+import type {
+  Account,
+  AccountDetail,
+  AccountSummary,
+  UsageCredentials,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export interface ManagedKeyAccountDialogProps {
   definition?: SubscriptionProviderDefinition

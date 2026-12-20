@@ -13,8 +13,15 @@
  * (a workflow-only affordance; external API surfaces are block-only).
  */
 
-import type { StepExecutionContext, StepExecutionResult } from "@/types/workflow/visual"
-import type { MemoryProvenance, MemoryScope, MemoryType } from "@/types/memory/memory"
+import type {
+  StepExecutionContext,
+  StepExecutionResult,
+} from "@cognia/plugin-contract/types/workflow/visual"
+import type {
+  MemoryProvenance,
+  MemoryScope,
+  MemoryType,
+} from "@cognia/plugin-contract/types/memory/memory"
 
 export interface MemoryStoreParams {
   text?: string

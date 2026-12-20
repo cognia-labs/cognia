@@ -3,7 +3,7 @@
  */
 
 import { createTwinJob } from "@/lib/db/twin-jobs"
-import type { TwinJob } from "@/types/twin"
+import type { TwinJob } from "@cognia/plugin-contract/types/twin/index"
 
 export type { LlmClient, LlmClientCallOptions } from "./llm"
 export { createAnthropicLlmClient, extractJson } from "./llm"

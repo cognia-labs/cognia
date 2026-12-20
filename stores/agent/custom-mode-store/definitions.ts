@@ -1,5 +1,5 @@
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
-import type { A2UIComponent } from "@/types/artifact/a2ui"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
+import type { A2UIComponent } from "@cognia/plugin-contract/types/artifact/a2ui"
 
 export interface CustomModeConfig extends AgentModeConfig {
   type: "custom"

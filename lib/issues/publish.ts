@@ -13,7 +13,12 @@
  */
 
 import { getIssue, linkIssueExternal, linkIssueToGithub, githubExternalRef } from "@/lib/db/issues"
-import type { Issue, IssueActor, IssueExternalRef, IssueProject } from "@/types/issues"
+import type {
+  Issue,
+  IssueActor,
+  IssueExternalRef,
+  IssueProject,
+} from "@cognia/plugin-contract/types/issues/index"
 import { createGithubIssue, resolveGithubWritebackAccount } from "./github-writeback"
 import { getIssueSyncRegistry, type IssueSyncRegistry } from "./sync/registry"
 import { GITHUB_SYNC_PROVIDER_ID } from "./sync/providers/github"

@@ -1,5 +1,5 @@
 import type { Character } from "@cognia/agent-config-types"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { createDbTestFixture } from "./test-fixture"
 import { getDb } from "./schema"
 import {

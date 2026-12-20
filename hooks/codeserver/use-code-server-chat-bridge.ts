@@ -15,7 +15,7 @@ import { onTauriEvent } from "@/lib/tauri/events"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
 import { useChatStore } from "@/stores/chat"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
-import type { FileSelectionRef } from "@/types/artifact/artifact"
+import type { FileSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 
 /**
  * Shape of the `chatContextRequested` event payload pushed by the companion

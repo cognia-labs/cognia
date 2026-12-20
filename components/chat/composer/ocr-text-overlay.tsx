@@ -13,7 +13,7 @@
 
 import { useTranslations } from "next-intl"
 import { cn } from "@/lib/utils"
-import type { OcrDocumentPage } from "@/types/ocr"
+import type { OcrDocumentPage } from "@cognia/plugin-contract/types/ocr/index"
 
 export interface OcrTextOverlayProps {
   imageSrc: string

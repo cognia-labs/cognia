@@ -10,7 +10,7 @@ import {
   SubscriptionPassphraseError,
   summariseSubscriptionPackage,
 } from "./encrypted-package"
-import type { ProviderVault } from "@/types/subscription"
+import type { ProviderVault } from "@cognia/plugin-contract/types/subscription/index"
 
 function vault(overrides: Partial<ProviderVault> = {}): ProviderVault {
   return {

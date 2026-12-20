@@ -33,7 +33,7 @@ import {
   updateServiceConnectionStatus,
 } from "@/lib/db/external-services"
 import { connectBrowserSite } from "@/lib/external-services/providers/browser"
-import type { ServiceConnection } from "@/types/external-service"
+import type { ServiceConnection } from "@cognia/plugin-contract/types/external-service"
 import {
   buildServiceViews,
   orphanServiceConnections,

@@ -1,4 +1,4 @@
-import { PLUGIN_BOT_EXECUTORS } from "@/types/plugin/plugin-bot"
+import { PLUGIN_BOT_EXECUTORS } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import { BOT_EXECUTORS } from "./index"
 

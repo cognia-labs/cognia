@@ -1,4 +1,4 @@
-import { statusCategoryOf } from "@/types/issues"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
 import type {
   IssueSourceAdapter,
   IssueSourceKind,

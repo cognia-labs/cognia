@@ -29,7 +29,7 @@ import {
 } from "./account-pool"
 
 import type { SubscriptionFailure } from "./failure-class"
-import type { AccountSummary, ProviderId } from "@/types/subscription"
+import type { AccountSummary, ProviderId } from "@cognia/plugin-contract/types/subscription/index"
 
 export interface FailoverDeps {
   listAccounts: (provider: ProviderId) => Promise<AccountSummary[]>

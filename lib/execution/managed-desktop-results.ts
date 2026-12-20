@@ -5,7 +5,10 @@ import { getRuntimeTranslator } from "@/lib/i18n/runtime-translator"
 import { appendRunEventInsideTransaction, semanticRunEvent } from "@/lib/db/execution-runs"
 import { isManagedDesktopResultDeletionPending } from "@/lib/automation/managed-desktop-result-deletion"
 import type { ManagedDesktopAcceptanceResult } from "@/lib/automation/managed-desktop-results-client"
-import { isTerminalRunStatus, type RunArtifactSnapshot } from "@/types/execution/run"
+import {
+  isTerminalRunStatus,
+  type RunArtifactSnapshot,
+} from "@cognia/plugin-contract/types/execution/run"
 
 export function managedDesktopAcceptanceRunId(acceptanceId: string): string {
   return `execution:managed-desktop:${acceptanceId}`

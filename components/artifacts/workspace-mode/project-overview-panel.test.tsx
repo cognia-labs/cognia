@@ -4,7 +4,7 @@
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { Project } from "@/types"
-import type { GitStatus } from "@/types/git"
+import type { GitStatus } from "@cognia/plugin-contract/types/git/index"
 import { ProjectOverviewPanel } from "./project-overview-panel"
 
 const push = jest.fn()

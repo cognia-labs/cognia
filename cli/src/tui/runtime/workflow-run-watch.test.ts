@@ -1,6 +1,6 @@
 import { startRunWatch } from "./workflow-run-watch"
 import type { RunStepView } from "./workflow-run-fold"
-import type { WorkflowRunEventRow } from "@/types/workflow/visual"
+import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 // Mock the live seams so the default (liveQuery) subscribe path is exercised
 // without a real IndexedDB. `liveQuery` returns an observable whose `subscribe`

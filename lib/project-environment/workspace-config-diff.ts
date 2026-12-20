@@ -17,7 +17,7 @@
  */
 
 import type { WorkspaceBaseSpec } from "@/lib/task-workspace/types"
-import type { ProjectEnvironmentScript } from "@/types/project-environment"
+import type { ProjectEnvironmentScript } from "@cognia/plugin-contract/types/project-environment"
 
 import type { WorkspaceRepositoryConfigV1 } from "./workspace-config"
 

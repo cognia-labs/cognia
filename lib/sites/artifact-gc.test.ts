@@ -10,7 +10,7 @@ import type {
   SiteOperationRow,
   SiteProjectRow,
   SiteVersionRow,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 
 const NOW = 1_700_000_000_000
 const DAY = 86_400_000

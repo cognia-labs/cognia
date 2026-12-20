@@ -17,7 +17,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { HOVER_REVEAL_GROUP_CLASS } from "@/lib/ui/hover-reveal"
 import { cn } from "@/lib/utils"
-import type { GitFileChange } from "@/types/git"
+import type { GitFileChange } from "@cognia/plugin-contract/types/git/index"
 import { splitPath, statusDecoration } from "./status-decoration"
 
 export interface ChangeItemProps {

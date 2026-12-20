@@ -1,5 +1,5 @@
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
-import { AGENT_TRACE_SPAN_KIND } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
+import { AGENT_TRACE_SPAN_KIND } from "@cognia/plugin-contract/types/agent-trace/span"
 import type { StructuredLogEntry } from "@/types/logging"
 import type { OnlineEvalPolicyV1 } from "@cognia/eval-core"
 interface EnqueueInput {

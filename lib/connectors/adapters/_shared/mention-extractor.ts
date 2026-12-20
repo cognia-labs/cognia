@@ -19,7 +19,7 @@
  * stateful accumulator avoids passing temporary arrays around.
  */
 
-import type { MentionDescriptor } from "@/types/connectors/event"
+import type { MentionDescriptor } from "@cognia/plugin-contract/types/connectors/event"
 
 export class MentionAccumulator {
   private readonly users: string[] = []

@@ -13,7 +13,7 @@
  */
 
 import { loggers } from "@cognia/logging"
-import type { PlanEvent } from "@/types/agent/plan"
+import type { PlanEvent } from "@cognia/plugin-contract/types/agent/plan"
 import {
   createFanOutState,
   disposeFanOut,

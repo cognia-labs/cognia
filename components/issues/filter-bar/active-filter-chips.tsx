@@ -20,7 +20,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import type { IssueFilterChip } from "@/lib/issues/filter-chips"
 import { defaultLabelColor, type LabelRow } from "@/types/labels"
-import type { IssuePriority } from "@/types/issues"
+import type { IssuePriority } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueSourceKind } from "@/types/issues/unified"
 
 export interface ActiveFilterChipsProps {

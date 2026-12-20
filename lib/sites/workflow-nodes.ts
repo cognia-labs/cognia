@@ -50,8 +50,8 @@ import {
 import { deploySiteVersion, publishSiteVersion } from "@/lib/sites/publish-version"
 import { useAccountStore } from "@/stores/account/account-store"
 import { registerNodeExecutor } from "@/lib/workflow/nodes/registry"
-import type { StepExecutionContext } from "@/types/workflow/visual"
-import type { SiteDeploymentRow, SiteVersionRow } from "@/types/sites"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
+import type { SiteDeploymentRow, SiteVersionRow } from "@cognia/plugin-contract/types/sites"
 
 /** Ten minutes past the service's own build lease, so the node never wins. */
 const BUILD_TIMEOUT_MS = 70 * 60_000

@@ -20,7 +20,7 @@ import { createTwinSource, getTwinSource, updateTwinSource } from "@/lib/db/twin
 import { ensureTwinProfile, setTwinProfile } from "@/lib/db/twin-profile"
 import { updateJobProgress } from "@/lib/db/twin-jobs"
 import type { IVectorStore } from "@cognia/vector/store"
-import type { TwinJob, TwinSource, VectorBackend } from "@/types/twin"
+import type { TwinJob, TwinSource, VectorBackend } from "@cognia/plugin-contract/types/twin/index"
 import { type EmbeddingConfig, embedRedactedChunks } from "@/lib/retrieval/ingest/embed"
 import { parseSource, type RawSource } from "@/lib/retrieval/ingest/parse"
 import { runTwinPdfOcrWithProvenance } from "@/lib/retrieval/ingest/ocr-fallback"

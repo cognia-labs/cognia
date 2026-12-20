@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event"
 import { toast } from "sonner"
 
 import { useGoalControls, type GoalControls } from "@/hooks/goal/use-goal-controls"
-import type { GoalStatus } from "@/types/goal"
+import type { GoalStatus } from "@cognia/plugin-contract/types/goal"
 
 jest.mock("@/hooks/goal/use-goal-controls", () => ({
   useGoalControls: jest.fn(),

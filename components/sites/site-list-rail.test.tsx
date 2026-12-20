@@ -8,7 +8,11 @@ jest.mock("next-intl", () => ({
   useNow: () => new Date(1_700_000_000_000),
 }))
 
-import type { SiteDeploymentRow, SiteOperationRow, SiteProjectRow } from "@/types/sites"
+import type {
+  SiteDeploymentRow,
+  SiteOperationRow,
+  SiteProjectRow,
+} from "@cognia/plugin-contract/types/sites"
 import { SiteListRail } from "./site-list-rail"
 
 function site(overrides: Partial<SiteProjectRow> & Pick<SiteProjectRow, "id">): SiteProjectRow {

@@ -20,7 +20,7 @@ import { useTranslations } from "next-intl"
 import { MeSection } from "@/components/mobile/me/me-section"
 import { transport } from "@/lib/tauri"
 import { summarizeTwinProfile, type TwinProfileSummary } from "@/lib/twin/profile-summary"
-import type { TwinProfile } from "@/types/twin"
+import type { TwinProfile } from "@cognia/plugin-contract/types/twin/index"
 
 interface TwinProfileResponse {
   profile: TwinProfile | null

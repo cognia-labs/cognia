@@ -40,7 +40,12 @@ import {
   writeWorkspaceFileChecked,
 } from "@/lib/files/workspace-fs"
 import { mobileTransition, useReducedMotionTransition } from "@/lib/ui/motion"
-import { fileDiffKey, type GitDiff, type GitFileChange, type GitHunk } from "@/types/git"
+import {
+  fileDiffKey,
+  type GitDiff,
+  type GitFileChange,
+  type GitHunk,
+} from "@cognia/plugin-contract/types/git/index"
 import { diffEditKey, useGitStore } from "@/stores/git/git-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { useResizableLayout } from "@/hooks/ui/use-resizable-layout"

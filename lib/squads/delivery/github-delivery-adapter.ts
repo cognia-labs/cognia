@@ -7,15 +7,15 @@ import {
   PullRequestMergeRefusedError,
 } from "@/lib/github/pull-request-merge"
 import { hasNoLeakingPii, normalizeForRedaction, redactText } from "@cognia/redact"
-import type { AgentTeamDeliveryNode } from "@/types/agent/agent-team-runtime"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeamDeliveryNode } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { ScmDeliveryAdapter, ScmDeliveryObservation } from "./delivery-graph"
 import { getDb } from "@/lib/db/schema"
 import type { ResolvedTeamRepo } from "@/lib/github/repository-access"
 import { stackedDeliveryOn } from "@/lib/stack/team-policy"
 import { baseBranches, type Stack } from "@/lib/stack/model"
 import { validateStack } from "@/lib/stack/validate"
-import type { GitStackLayerState } from "@/types/git"
+import type { GitStackLayerState } from "@cognia/plugin-contract/types/git/index"
 import type { HumanGithubWrite } from "@/lib/policy/action-review/human-github-write"
 import type { OutboundTarget } from "@/lib/policy/action-review/outbound-targets"
 import {

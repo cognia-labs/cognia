@@ -10,7 +10,7 @@
 import { useTranslations } from "next-intl"
 
 import { cn } from "@/lib/utils"
-import type { IssueRun, IssueRunStatus } from "@/types/issues"
+import type { IssueRun, IssueRunStatus } from "@cognia/plugin-contract/types/issues/index"
 
 const STATUS_CLASS: Readonly<Record<IssueRunStatus, string>> = {
   queued: "bg-muted-foreground/40",

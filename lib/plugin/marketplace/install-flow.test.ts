@@ -7,7 +7,7 @@ import {
 } from "./install-flow"
 import type { PluginIntent } from "../core/lifecycle-state"
 import { PluginLifecycleCoordinator } from "../core/lifecycle-coordinator"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 jest.mock("../core/manager", () => ({ getPluginManager: jest.fn() }))
 import { getPluginManager } from "../core/manager"
 import { PluginRegistry } from "../core/registry"

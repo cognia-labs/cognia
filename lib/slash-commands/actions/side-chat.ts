@@ -8,7 +8,7 @@ import {
   ensureResourceWorkbenchSession,
   isEmbeddedAside,
 } from "@/lib/context-workbench/resource-session"
-import { getContextResourceKey } from "@/types/context-workbench"
+import { getContextResourceKey } from "@cognia/plugin-contract/types/context-workbench"
 import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"

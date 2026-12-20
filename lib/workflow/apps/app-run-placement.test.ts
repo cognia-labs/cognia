@@ -5,9 +5,12 @@ import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { WorkflowAdmissionError } from "@/lib/workflow/runtime/execution-authority"
 import type { ResolvedWorkflowAppRelease } from "@/types/workflow/app"
-import type { WorkflowInvocation, WorkflowVersion } from "@/types/workflow/deployment"
+import type {
+  WorkflowInvocation,
+  WorkflowVersion,
+} from "@cognia/plugin-contract/types/workflow/deployment"
 import { PlacementWaitingError, type PlacementConstraint } from "@/lib/placement/types"
-import { DEFAULT_WORKFLOW_SETTINGS } from "@/types/workflow/visual"
+import { DEFAULT_WORKFLOW_SETTINGS } from "@cognia/plugin-contract/types/workflow/visual"
 import { emitWorkflowAppQuotaAlert } from "./alert-service"
 import {
   admitWorkflowAppRunPlacement,

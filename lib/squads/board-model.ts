@@ -12,8 +12,8 @@ import type {
   AgentTeamTask,
   TeamStatus,
   TeamTaskStatus,
-} from "@/types/agent/agent-team"
-import type { SubAgentPriority } from "@/types/agent/sub-agent"
+} from "@cognia/plugin-contract/types/agent/agent-team"
+import type { SubAgentPriority } from "@cognia/plugin-contract/types/agent/sub-agent"
 import {
   resolveBoardDrop,
   resolveBoardDropPreview,

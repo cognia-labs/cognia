@@ -23,7 +23,7 @@ import {
   type MemoryExportFormat,
 } from "@cognia/memory/portability/memory-portability"
 
-import type { Memory, MemoryScope } from "@/types/memory/memory"
+import type { Memory, MemoryScope } from "@cognia/plugin-contract/types/memory/memory"
 import type { ManageMemoryCommand } from "@/lib/memory/control-plane/manage"
 import type { MemoryCreateInput } from "@/hooks/memory/use-memory-console"
 import { Badge } from "@/components/ui/badge"

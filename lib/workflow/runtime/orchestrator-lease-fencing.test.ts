@@ -39,7 +39,7 @@ import { approvalId } from "./approval-registry"
 import { decideWorkflowWaitpoint, getWorkflowWaitpoint } from "@/lib/db/workflow-waitpoints"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 jest.setTimeout(30_000)
 

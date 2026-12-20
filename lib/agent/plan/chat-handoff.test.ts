@@ -1,4 +1,4 @@
-import type { AgentPlan } from "@/types/agent/plan"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 
 import { isChatHandoffPlan, readChatHandoff, settlePlanChatHandoffAfterTurn } from "./chat-handoff"
 

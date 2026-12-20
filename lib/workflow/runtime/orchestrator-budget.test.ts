@@ -23,7 +23,11 @@ import { readBudgetLog, summarizeRunBudget } from "@/lib/workflow/runs/budget-su
 import { beginRailBudget } from "@/lib/execution/run-budget-rail"
 import { declareRunBudget } from "@/lib/execution/run-ledger"
 import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
-import type { TriggerEvent, VisualWorkflow, WorkflowSettings } from "@/types/workflow/visual"
+import type {
+  TriggerEvent,
+  VisualWorkflow,
+  WorkflowSettings,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 jest.setTimeout(30_000)
 

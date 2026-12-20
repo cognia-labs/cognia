@@ -25,7 +25,7 @@ import {
   DEFAULT_ANTHROPIC_SUBSCRIPTION_SETTINGS,
   type AnthropicCredentialData,
   type AnthropicSubscriptionSettings,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 
 function resolveSettings(

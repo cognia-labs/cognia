@@ -36,7 +36,7 @@ import {
   type RemoteIssueAction,
 } from "@/lib/issues/remote-write"
 import { allowedIssueMoveTargets } from "@/lib/issues/state-machine"
-import { ISSUE_STAGE_MAX, isIssueStage, type IssueStatus } from "@/types/issues"
+import { ISSUE_STAGE_MAX, isIssueStage, type IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 
 export interface IssueMobileActionsProps {

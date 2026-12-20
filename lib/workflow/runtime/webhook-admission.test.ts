@@ -1,6 +1,6 @@
 jest.mock("./tauri-bridge", () => ({ respondToWebhook: jest.fn() }))
 
-import type { TriggerEvent } from "@/types/workflow/visual"
+import type { TriggerEvent } from "@cognia/plugin-contract/types/workflow/visual"
 import { WorkflowAdmissionError } from "./execution-authority"
 import {
   WEBHOOK_HANDOFF_ID_HEADER,

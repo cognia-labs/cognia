@@ -8,7 +8,7 @@
 
 import { getSettings } from "@/lib/db/settings"
 import { listMemories } from "@/lib/db/memories"
-import { resolveMemoryConfig, type Memory } from "@/types/memory/memory"
+import { resolveMemoryConfig, type Memory } from "@cognia/plugin-contract/types/memory/memory"
 import {
   CONTRADICTION_MAX_MEMORIES,
   lintMemories,

@@ -10,7 +10,7 @@ import type {
   SiteProjectRow,
   SiteResourceRow,
   SiteVersionRow,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 
 const READY: SiteVersionRow = {
   id: "v1",

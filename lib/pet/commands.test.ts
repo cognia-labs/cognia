@@ -54,7 +54,7 @@ const updateDesktopPetSettingsSpy = jest.fn()
 // and write it through `save` unless the updater changed nothing.
 jest.mock("@/lib/pet/settings-sync", () => ({
   updatePetSettings: async (updater: (latest: unknown) => unknown) => {
-    const { DEFAULT_PET_SETTINGS } = jest.requireActual("@/types/pet")
+    const { DEFAULT_PET_SETTINGS } = jest.requireActual("@cognia/plugin-contract/types/pet/index")
     const latest =
       (settingsValue as { petSettings?: unknown } | null)?.petSettings ?? DEFAULT_PET_SETTINGS
     const next = updater(latest)
@@ -70,7 +70,7 @@ jest.mock("@/lib/pet/settings-sync", () => ({
     defaults: Record<string, unknown>
   ) => {
     updateDesktopPetSettingsSpy(patch)
-    const { DEFAULT_PET_SETTINGS } = jest.requireActual("@/types/pet")
+    const { DEFAULT_PET_SETTINGS } = jest.requireActual("@cognia/plugin-contract/types/pet/index")
     const latest = ((settingsValue as { petSettings?: Record<string, unknown> } | null)
       ?.petSettings ?? DEFAULT_PET_SETTINGS) as Record<string, unknown>
     const desktop = (latest.desktopPet as Record<string, unknown> | undefined) ?? defaults

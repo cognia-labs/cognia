@@ -18,7 +18,7 @@ import type {
   PluginDefinedExtensionPointSummary,
   PluginExtensionPointContribution,
   PluginExtensionPointDefinitionOptions,
-} from "@/types/plugin/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import { nanoid } from "nanoid"
 import React from "react"
 import { createPluginSystemLogger } from "../core/logger"

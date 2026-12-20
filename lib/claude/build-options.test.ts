@@ -427,7 +427,7 @@ import { persistModelSelection } from "@/lib/chat/model-selection"
 import { AI_SDK_CODING_PROMPT, AI_SDK_MINIMAL_RUNTIME_PROMPT } from "@/lib/agent/prompts/ai-sdk"
 import { createPreset, setDefaultPreset } from "@/lib/db/prompt-presets"
 import { getSettings, saveSettings as persistSettings } from "@/lib/db/settings"
-import { DEFAULT_AUTO_ROUTING } from "@/types/routing/tool-route"
+import { DEFAULT_AUTO_ROUTING } from "@cognia/plugin-contract/types/routing/tool-route"
 import {
   listEnabledSkillsByIds,
   listSkillsByIds,
@@ -449,7 +449,7 @@ import { useAgentRuntimeStore } from "@/stores/agent"
 import { sessionComposition } from "@/lib/agent/session-runtime-choice"
 import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 
 import {
   __getActiveSpanForTesting,
@@ -10014,7 +10014,7 @@ describe("maxBudgetUsd from active goal (/goal cost ceiling)", () => {
         timeoutMs: 1,
         ...(maxBudgetUsd !== undefined ? { maxBudgetUsd } : {}),
       },
-    }) as unknown as import("@/types/goal").Goal
+    }) as unknown as import("@cognia/plugin-contract/types/goal").Goal
 
   it("forwards a positive goal budget to opts.maxBudgetUsd", async () => {
     const opts = await resolveSendOptions({

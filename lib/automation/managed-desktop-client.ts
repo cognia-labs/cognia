@@ -22,7 +22,10 @@ import {
   subscribeRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
 import { pairedHostIdOf } from "@/lib/remote-host/target-transport"
-import type { EgressTier, IsolationTier } from "@/types/sandbox/environment-spec"
+import type {
+  EgressTier,
+  IsolationTier,
+} from "@cognia/plugin-contract/types/sandbox/environment-spec"
 import type {
   SandboxControlLease,
   SandboxDesktopFrame,
@@ -31,7 +34,10 @@ import type {
 } from "./sandbox-client"
 import { useAccountStore } from "@/stores/account/account-store"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
-import type { E2bSandboxConfig, ManagedDesktopQualificationProjection } from "@/types/sandbox"
+import type {
+  E2bSandboxConfig,
+  ManagedDesktopQualificationProjection,
+} from "@cognia/plugin-contract/types/sandbox/index"
 
 export type ManagedDesktopTarget = E2bSandboxConfig["target"]
 export type ManagedDesktopTemplateState =

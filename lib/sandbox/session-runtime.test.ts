@@ -25,7 +25,7 @@ import {
 } from "./session-runtime"
 import { SandboxCapabilityError } from "./lifecycle-contract"
 import { defaultSandboxCapabilities } from "./connection-capabilities"
-import type { SandboxConnectionRow } from "@/types/sandbox"
+import type { SandboxConnectionRow } from "@cognia/plugin-contract/types/sandbox/index"
 import type { MicrovmExecPayload } from "./microvm-bridge"
 import { __resetMicrovmBridgeForTesting, setMicrovmExec } from "./microvm-bridge"
 import { __resetOsSandboxBridgeForTesting, setOsSandboxExec } from "./os-exec-bridge"

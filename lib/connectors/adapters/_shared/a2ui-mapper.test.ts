@@ -19,7 +19,7 @@ import {
   type A2UIWalkNode,
   bindingHintFields,
 } from "./a2ui-mapper"
-import type { A2UISegmentContent } from "@/types/connectors/segment"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
 import { getDb } from "@/lib/db/schema"
 import {
   assistantReplyToSegments,

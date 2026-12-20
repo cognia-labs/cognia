@@ -53,7 +53,10 @@ import {
   type RunEnvironmentSources,
 } from "@/lib/sandbox/run-environment"
 import type { EnvironmentCatalogView } from "@/types/sandbox/environment-catalog"
-import type { ProjectEnvironmentPolicy, ProjectRuntimeSelection } from "@/types/project-environment"
+import type {
+  ProjectEnvironmentPolicy,
+  ProjectRuntimeSelection,
+} from "@cognia/plugin-contract/types/project-environment"
 
 /**
  * Everything the project's "Runtime environment" panel reads and writes

@@ -14,11 +14,11 @@
  */
 
 import type React from "react"
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import type {
   PluginMessageRendererDef,
   MessagePartRendererProps,
-} from "@/types/plugin/plugin-message-renderer"
+} from "@cognia/plugin-contract/types/plugin/plugin-message-renderer"
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
 import {

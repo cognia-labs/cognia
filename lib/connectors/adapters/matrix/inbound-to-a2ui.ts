@@ -13,7 +13,7 @@
  * mapper: `m.image` → image node, other media → link nodes.
  */
 
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import type { InboundA2UIBlock, InboundA2UINode } from "../_shared/inbound-a2ui-types"
 import type { MatrixTimelineEvent, MatrixEventContent } from "./parse"
 import { matrixMediaCaption, stripReplyFallback } from "./parse"

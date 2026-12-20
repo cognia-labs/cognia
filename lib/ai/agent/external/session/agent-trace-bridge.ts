@@ -22,7 +22,7 @@ import {
 } from "@cognia/agent-trace/emitter"
 import { costFromTokensUsd, resolveModelPricingUsd } from "@/lib/usage/pricing"
 import { externalTokenUsageToUsageInfo } from "@/lib/usage/usage-info"
-import type { SpanProviderName, SpanUsage } from "@/types/agent-trace/span"
+import type { SpanProviderName, SpanUsage } from "@cognia/plugin-contract/types/agent-trace/span"
 
 export interface ExternalAgentTraceBridgeOptions {
   sessionId: string

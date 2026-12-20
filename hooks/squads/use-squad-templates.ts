@@ -27,7 +27,7 @@ import { getTemplateRuntime, type TemplateRuntime } from "@/lib/templates/runtim
 import type { TemplatePlatform } from "@/lib/templates/contracts"
 import { usePlatform } from "@/hooks/use-platform"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { AgentTeamTemplate } from "@/types/agent/agent-team"
+import type { AgentTeamTemplate } from "@cognia/plugin-contract/types/agent/agent-team"
 
 /** Where a plugin-contributed template came from, keyed by its projected id. */
 export interface PluginTemplateSource {

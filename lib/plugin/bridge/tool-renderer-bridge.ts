@@ -14,8 +14,8 @@
  */
 
 import type React from "react"
-import type { PluginManifest } from "@/types/plugin/plugin"
-import type { PluginToolRendererDef } from "@/types/plugin/plugin-tool-renderer"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { PluginToolRendererDef } from "@cognia/plugin-contract/types/plugin/plugin-tool-renderer"
 import type { ToolResultRendererProps } from "@/lib/plugin/api/tool-result-renderers"
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"

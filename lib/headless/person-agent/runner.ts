@@ -42,7 +42,7 @@ import type {
   ExternalAgentImageContent,
   ExternalAgentConfig,
   ExternalAgentTokenUsage,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { UIMessage } from "ai"
 import type { ChatSession, SendContent } from "@cognia/agent-config-types"
 import type { AgentEventEnvelope } from "@cognia/agent-config-types/agent-execution"

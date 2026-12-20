@@ -29,7 +29,10 @@ import {
   type PlaybookFlowProblem,
 } from "@/lib/skills/playbook/parse-flow"
 import { listRuntimeResources } from "@/lib/skills/runtime-loader"
-import { DEFAULT_WORKFLOW_SETTINGS, type VisualWorkflow } from "@/types/workflow/visual"
+import {
+  DEFAULT_WORKFLOW_SETTINGS,
+  type VisualWorkflow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 /** Most playbooks one compile may load, the compiled one included. Guards a runaway call graph. */
 export const MAX_PLAYBOOKS_PER_COMPILE = 32

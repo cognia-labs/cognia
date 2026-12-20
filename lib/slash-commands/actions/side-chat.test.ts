@@ -82,7 +82,7 @@ it.each(["streaming", "awaiting_approval"] as const)(
 )
 
 it("uses the switcher's override and only focuses when there is no question", async () => {
-  const { getContextResourceKey } = await import("@/types/context-workbench")
+  const { getContextResourceKey } = await import("@cognia/plugin-contract/types/context-workbench")
   mockOverrides[
     getContextResourceKey({ kind: "session", sessionId: "main", capabilities: ["ai"] })
   ] = "chosen"
@@ -94,7 +94,7 @@ it("uses the switcher's override and only focuses when there is no question", as
 })
 
 it("falls back through ensure when the selected aside no longer exists", async () => {
-  const { getContextResourceKey } = await import("@/types/context-workbench")
+  const { getContextResourceKey } = await import("@cognia/plugin-contract/types/context-workbench")
   const key = getContextResourceKey({ kind: "session", sessionId: "main", capabilities: ["ai"] })
   mockOverrides[key] = "deleted"
   await openSideChat("main", "question")

@@ -21,7 +21,7 @@ import {
 import { PLUGIN_MESSAGE_HISTORY_MAX } from "./constants"
 import { pluginHasApiPermission } from "@/lib/plugin/api/permission-api"
 import catalog from "@/packages/plugin-contract/contract/catalog.json"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { getPermissionGuard } from "../security/permission-guard"
 import { PluginServiceRegistry } from "../core/service-registry"
 

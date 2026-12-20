@@ -6,7 +6,7 @@ import { renderHook } from "@testing-library/react"
 import * as Y from "yjs"
 
 import { useCanvasCommentAnchors } from "./use-canvas-comment-anchors"
-import type { ContextCommentAnchor } from "@/types/context-comment"
+import type { ContextCommentAnchor } from "@cognia/plugin-contract/types/context-comment"
 
 let doc: Y.Doc | null = null
 let text: Y.Text | null = null

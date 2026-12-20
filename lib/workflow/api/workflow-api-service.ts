@@ -7,13 +7,13 @@ import {
   executeDeployedWorkflow,
   WorkflowAdmissionError,
 } from "@/lib/workflow/runtime/execution-authority"
-import type { WorkflowEntrypoint } from "@/types/workflow/deployment"
+import type { WorkflowEntrypoint } from "@cognia/plugin-contract/types/workflow/deployment"
 import type {
   RunStatus,
   TriggerEvent,
   WorkflowRunRow,
   WorkflowTriggeredFrom,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 const TERMINAL_STATUSES: ReadonlySet<RunStatus> = new Set(["succeeded", "failed", "cancelled"])
 const SENSITIVE_KEY = /(?:authorization|cookie|password|secret|token|api[-_]?key)/i

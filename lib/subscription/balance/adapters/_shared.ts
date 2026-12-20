@@ -1,6 +1,9 @@
 // Shared helpers for balance adapters. Pure — no I/O.
 
-import type { BalanceSnapshot, BalanceQuery } from "@/types/subscription"
+import type {
+  BalanceSnapshot,
+  BalanceQuery,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 /** Bearer auth header every documented balance API uses. */
 export function bearer(token: string): Record<string, string> {

@@ -3,7 +3,10 @@
 import React, { memo } from "react"
 import { A2UITrigger } from "../a2ui-child-renderer"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
-import type { A2UIComponentProps, A2UIBaseComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIBaseComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 export interface A2UIHoverCardComponent extends A2UIBaseComponent {
   component: "HoverCard"

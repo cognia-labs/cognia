@@ -35,7 +35,10 @@ import {
   createRemoteSessionOperationsClient,
   watchRemoteSession,
 } from "@/lib/ai/agent/external/runtimes/remote/remote-run-client"
-import type { AcpPermissionRequest, AcpPermissionResponse } from "@/types/agent/external-agent"
+import type {
+  AcpPermissionRequest,
+  AcpPermissionResponse,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { ExternalSessionLink } from "@/stores/agent/agent-runtime-store"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
@@ -105,7 +108,7 @@ function RemoteSessionPanel({
     ["streaming", "awaiting_approval"].includes(state.sessions[chatSessionId]?.status ?? "idle")
   )
   const [commands, setCommands] = useState<
-    import("@/types/agent/external-agent").AcpAvailableCommand[]
+    import("@cognia/plugin-contract/types/agent/external-agent").AcpAvailableCommand[]
   >([])
   useEffect(() => {
     let disposed = false

@@ -18,8 +18,8 @@
 
 import { escapeMarkdown, markdownLinkDestination } from "./inbound-markdown"
 import type { InboundA2UIBlock, InboundA2UINode } from "./inbound-a2ui-types"
-import type { MessageSegment } from "@/types/connectors/segment"
-import { segmentsToPlainText } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import { segmentsToPlainText } from "@cognia/plugin-contract/types/connectors/segment"
 
 /** Nesting deeper than any real card; bounds recursion on hostile input. */
 export const MAX_INBOUND_A2UI_DEPTH = 12

@@ -12,7 +12,7 @@ jest.mock("@/lib/workflow/blobs/store", () => ({
 
 import type { StartVideoJobInput, StartVideoJobResult } from "@/lib/ai/media/video-jobs/engine"
 import type { MediaGenerationJobRow } from "@/lib/ai/media/video-jobs/types"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { getExecutor } from "../registry"
 import {
   GENERATE_VIDEO_TIMEOUT_MS,

@@ -4,7 +4,7 @@ import { useCallback } from "react"
 import { useTranslations } from "next-intl"
 
 import { PERMISSION_DESCRIPTIONS } from "@/lib/plugin/security/permission-guard"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 
 /** next-intl namespace holding one user-facing sentence per permission id. */
 export const PERMISSION_DESCRIPTIONS_NAMESPACE = "plugins.permissions.descriptions"

@@ -9,7 +9,7 @@ import { resolveTrustTier, type TrustTier } from "@/lib/browser/protocol"
 import { RemoteChromiumEngine } from "@/lib/browser/remote-chromium-engine"
 import { gateBrowserEngine } from "@/lib/browser/submission-gate"
 import { transport } from "@/lib/tauri"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { nonRetryable } from "../shared/executor-support"
 import {
   clearPrimedBrowserRuns,

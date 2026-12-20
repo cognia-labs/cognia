@@ -55,7 +55,7 @@ import {
   type IssueCycleKind,
   type IssueCycleStatus,
   type IssueProject,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 
 export interface CycleEditorListProps {
   /** Owning workspace id. */

@@ -1,7 +1,10 @@
 /** Capture verified system-event delivery context before workflows observe it. */
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import { deliveryTargetFromEvent, isConnectorSystemEventKind } from "@/types/connectors/event"
-import type { AuditKind } from "@/types/connectors/audit"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import {
+  deliveryTargetFromEvent,
+  isConnectorSystemEventKind,
+} from "@cognia/plugin-contract/types/connectors/event"
+import type { AuditKind } from "@cognia/plugin-contract/types/connectors/audit"
 import { appendAudit } from "./audit"
 import { getDb } from "@/lib/db/schema"
 import {

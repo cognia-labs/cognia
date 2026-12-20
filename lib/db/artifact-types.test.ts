@@ -6,7 +6,7 @@ import {
   artifactVersionRowFrom,
   type ArtifactRow,
 } from "./artifact-types"
-import type { Artifact, ArtifactVersion } from "@/types/artifact/artifact"
+import type { Artifact, ArtifactVersion } from "@cognia/plugin-contract/types/artifact/artifact"
 
 function makeArtifact(overrides: Partial<Artifact> = {}): Artifact {
   return {

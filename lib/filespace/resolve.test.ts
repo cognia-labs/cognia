@@ -1,5 +1,5 @@
-import type { SessionExecutionContext } from "@/types/execution-context"
-import type { DockerSandboxConfig } from "@/types/sandbox"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
+import type { DockerSandboxConfig } from "@cognia/plugin-contract/types/sandbox/index"
 
 import {
   LOCAL_FILESPACE_HOST_ID,

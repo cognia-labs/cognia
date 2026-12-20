@@ -1,4 +1,7 @@
-import type { Live2dParameterMapping, Live2dParameterRole } from "@/types/pet"
+import type {
+  Live2dParameterMapping,
+  Live2dParameterRole,
+} from "@cognia/plugin-contract/types/pet/index"
 
 const STANDARD_PARAMETERS: Record<Live2dParameterRole, readonly string[]> = {
   headX: ["ParamAngleX", "PARAM_ANGLE_X"],

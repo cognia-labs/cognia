@@ -27,8 +27,11 @@
 
 import { endSpan, recordEvent, startSpan } from "@cognia/agent-trace/emitter"
 import { TURN_INTERRUPTED_REASON } from "@cognia/agent-config-types/turn-outcome"
-import type { SpanUsage } from "@/types/agent-trace/span"
-import type { SquadReviewKind, TeamRecoveryChoice } from "@/types/execution/run"
+import type { SpanUsage } from "@cognia/plugin-contract/types/agent-trace/span"
+import type {
+  SquadReviewKind,
+  TeamRecoveryChoice,
+} from "@cognia/plugin-contract/types/execution/run"
 
 interface RootSpan {
   spanId: string

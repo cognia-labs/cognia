@@ -43,7 +43,7 @@ import {
   DEFAULT_USAGE_PRESENCE_CONFIG,
   type UsagePresenceConfig,
   type UsagePresenceState,
-} from "@/types/connectors/presence"
+} from "@cognia/plugin-contract/types/connectors/presence"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 import type { SessionUsageRow } from "@/lib/db/session-usage"
 import type { OutboundJobRow } from "@/lib/db/connector-types"

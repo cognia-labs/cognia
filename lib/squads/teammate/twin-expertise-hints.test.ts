@@ -1,5 +1,5 @@
 import { expertiseMatchScore, rankAssigneesForTask, tokenize } from "./twin-expertise-hints"
-import type { AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { TeamTwinSummary } from "../team-run-context"
 
 const mate = (id: string, twinId?: string): AgentTeammate =>

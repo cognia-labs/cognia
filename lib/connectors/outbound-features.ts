@@ -1,6 +1,9 @@
 /** Shared send-intent checks, independent of any platform wire protocol. */
-import type { PlatformAdapter } from "@/types/connectors/adapter"
-import type { OutboundRequest, OutboundResult } from "@/types/connectors/outbound"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
+import type {
+  OutboundRequest,
+  OutboundResult,
+} from "@cognia/plugin-contract/types/connectors/outbound"
 
 export function validateOutboundFeatures(
   adapter: PlatformAdapter,

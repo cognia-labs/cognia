@@ -3,7 +3,7 @@
  * so a new executor cannot be declared without something to run it.
  */
 
-import type { PluginBotExecutor } from "@/types/plugin/plugin-bot"
+import type { PluginBotExecutor } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import { runAgentTurnBot } from "./agent-turn"
 import { runHandlerBot } from "./handler"

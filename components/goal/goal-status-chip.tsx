@@ -15,7 +15,7 @@ import { useTranslations } from "next-intl"
 
 import { cn } from "@/lib/utils"
 import { isAwaitingAcceptance } from "@/lib/goal/overview-filter"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 import { goalStatusStyle } from "./goal-status-style"
 

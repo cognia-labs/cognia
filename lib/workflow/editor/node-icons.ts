@@ -19,7 +19,7 @@ import * as LucideIcons from "lucide-react"
 import { Workflow as WorkflowIcon, type LucideIcon } from "lucide-react"
 
 import { nodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 
 export const FALLBACK_NODE_ICON: LucideIcon = WorkflowIcon
 

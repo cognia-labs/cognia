@@ -15,7 +15,7 @@ import type {
   PluginAgentRun,
   PluginAgentRunResult,
   PluginAgentStreamEvent,
-} from "@/types/plugin/plugin-agent-sdk"
+} from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 
 export interface PluginAgentRunController {
   /** The live handle handed to the plugin. */

@@ -14,7 +14,10 @@
  * no JS `kind` filter, since the whole table is heartbeats).
  */
 
-import type { AdapterHealth, PlatformAdapter } from "@/types/connectors/adapter"
+import type {
+  AdapterHealth,
+  PlatformAdapter,
+} from "@cognia/plugin-contract/types/connectors/adapter"
 import { getDb } from "@/lib/db/schema"
 import { getAdapterRuntimeStateSnapshot } from "@/lib/connectors/outbound-runner"
 import { getConnectorRuntimeSupervisor } from "@/lib/connectors/runtime-supervisor"

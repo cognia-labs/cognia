@@ -22,7 +22,7 @@ import {
 } from "@/lib/workflow/editor/store-registry"
 import { useProposalStore } from "@/lib/workflow/editor/proposal-store"
 import type { ProposalOp } from "@/lib/workflow/editor/proposal-types"
-import type { VisualWorkflow, WorkflowRow } from "@/types/workflow/visual"
+import type { VisualWorkflow, WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import { ensurePluginRuntime } from "../../plugin/plugin-runtime"
 import { createDexieLiveWatch, dexieLiveQuerySubscribe, ensureDbOf, errorMessage } from "./shared"

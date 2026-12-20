@@ -16,7 +16,10 @@ import { cn } from "@/lib/utils"
 import { ExternalLink as ExternalLinkIcon } from "lucide-react"
 import { ExternalLink } from "@/components/shared/external-link"
 import { isWebHref, safeA2UIHref } from "@/lib/a2ui/url-policy"
-import type { A2UIComponentProps, A2UILinkComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UILinkComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { useA2UIData } from "../a2ui-context"
 
 export const A2UILink = memo(function A2UILink({

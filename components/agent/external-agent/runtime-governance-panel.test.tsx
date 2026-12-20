@@ -7,12 +7,12 @@ import { NextIntlClientProvider } from "next-intl"
 // actually authored in.
 import externalAgentEn from "@/i18n/messages/en/externalAgent.json"
 import externalAgentZh from "@/i18n/messages/zh-CN/externalAgent.json"
-import { ExternalAgentLifecycleError } from "@/types/agent/external-agent-lifecycle"
+import { ExternalAgentLifecycleError } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 import type {
   ExternalAgentRuntimeStatus,
   ExternalAgentVersionVerdict,
-} from "@/types/agent/external-agent-lifecycle"
-import { EXTERNAL_AGENT_VERSION_VERDICTS } from "@/types/agent/external-agent-lifecycle"
+} from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
+import { EXTERNAL_AGENT_VERSION_VERDICTS } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 
 import { RuntimeGovernancePanel } from "./runtime-governance-panel"
 import * as runtimeCatalog from "@/lib/ai/agent/external/config/install-catalog"

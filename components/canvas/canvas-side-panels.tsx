@@ -74,7 +74,7 @@ import type {
   ContextPanelDefinition,
   ContextPanelMode,
   ContextResource,
-} from "@/types/context-workbench"
+} from "@cognia/plugin-contract/types/context-workbench"
 import { ResourceWorkbenchChatPanel } from "@/components/context-workbench/resource-workbench-chat-panel"
 import { CanvasAiPanel } from "./canvas-ai-panel"
 import { CanvasReviewView } from "./canvas-review-view"

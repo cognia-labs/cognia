@@ -19,9 +19,9 @@
  */
 
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import { isPlatformKind } from "@/types/connectors/platform-kind"
-import type { IntegrationAccount } from "@/types/plugin/plugin-integration"
-import type { PluginBotCredentialSlot } from "@/types/plugin/plugin-bot"
+import { isPlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
+import type { IntegrationAccount } from "@cognia/plugin-contract/types/plugin/plugin-integration"
+import type { PluginBotCredentialSlot } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 /** One thing a slot may be bound to. */
 export interface BotCredentialCandidate {

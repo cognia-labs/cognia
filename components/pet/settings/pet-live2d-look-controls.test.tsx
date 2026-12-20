@@ -15,7 +15,7 @@ jest.mock("@/components/settings/pet/pet-model-config-dialog", () => ({
 }))
 
 import { PetLive2dLookControls } from "./pet-live2d-look-controls"
-import type { PetSettings } from "@/types/pet"
+import type { PetSettings } from "@cognia/plugin-contract/types/pet/index"
 
 const petSettings = (over: Partial<PetSettings> = {}): PetSettings =>
   ({

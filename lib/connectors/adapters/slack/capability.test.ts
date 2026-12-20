@@ -1,5 +1,5 @@
 import { SLACK_A2UI_CAPABILITY, SLACK_CAPS } from "./capability"
-import { ALL_CAPABILITIES } from "@/types/connectors/capability"
+import { ALL_CAPABILITIES } from "@cognia/plugin-contract/types/connectors/capability"
 
 describe("SLACK_CAPS", () => {
   it("is a readonly array", () => {

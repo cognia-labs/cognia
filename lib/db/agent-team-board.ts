@@ -25,8 +25,8 @@ import type {
   TeammateStatus,
   TeamStatus,
   TeamTaskStatus,
-} from "@/types/agent/agent-team"
-import type { SubAgentPriority } from "@/types/agent/sub-agent"
+} from "@cognia/plugin-contract/types/agent/agent-team"
+import type { SubAgentPriority } from "@cognia/plugin-contract/types/agent/sub-agent"
 import { getDb } from "./schema"
 
 /** Comments carried per task row (newest last, older ones dropped). */

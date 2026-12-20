@@ -15,7 +15,7 @@
 
 import type { RegisteredThemePack } from "@/lib/theme/theme-pack-registry"
 import type { PluginTheme } from "@/lib/theme/theme-registry"
-import type { CustomTheme, ThemeColors } from "@/types/plugin/plugin"
+import type { CustomTheme, ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 import {
   DEFAULT_BACKGROUND_SETTINGS,
   DEFAULT_CURSOR,
@@ -33,7 +33,7 @@ import {
   type RadiusSettings,
   type SeasonalEffectsSettings,
   type TypographyExtSettings,
-} from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/index"
 import { COLOR_PRESETS } from "@/lib/themes"
 import { BUILT_IN_DESIGNED_THEMES } from "@/lib/themes/built-in-themes"
 import { deriveOppositeVariant } from "@/lib/appearance/derive-variant"

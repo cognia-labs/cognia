@@ -33,7 +33,7 @@ import {
 import { buildMessageExcerptSelection } from "@/lib/chat/selection/message-excerpt"
 import type { SelectionAction } from "@/lib/chat/selection/run-selection-action"
 import { getPref, setPref } from "@/lib/tauri/store"
-import type { EntityExcerptDerivation } from "@/types/artifact/artifact"
+import type { EntityExcerptDerivation } from "@cognia/plugin-contract/types/artifact/artifact"
 import { useChatStore } from "@/stores/chat/chat-store"
 
 const log = createLogger("chat-selection")

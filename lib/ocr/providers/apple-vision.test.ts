@@ -5,7 +5,7 @@ import {
   buildAppleVisionProvider,
   type AppleVisionPluginShape,
 } from "./apple-vision"
-import type { OcrInput, OcrProviderContext } from "@/types/ocr"
+import type { OcrInput, OcrProviderContext } from "@cognia/plugin-contract/types/ocr/index"
 
 const input: OcrInput = {
   source: { kind: "data-url", dataUrl: "data:image/png;base64,YWJj", mimeType: "image/png" },

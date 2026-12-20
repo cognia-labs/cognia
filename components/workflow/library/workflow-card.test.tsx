@@ -6,7 +6,7 @@ import "fake-indexeddb/auto"
 import { render, screen, fireEvent } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
-import type { WorkflowNode, WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowNode, WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { HOVER_REVEAL_REQUIRED_VARIANTS } from "@/lib/ui/hover-reveal"
 
 function node(id: string, type: string): WorkflowNode {

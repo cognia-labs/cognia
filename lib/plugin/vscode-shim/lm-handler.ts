@@ -34,8 +34,8 @@
  * trusted session/consent token and are refused.
  */
 
-import type { PluginToolRegistration } from "@/types/plugin"
-import type { VsCodeExtensionBlock } from "@/types/plugin/plugin-vscode"
+import type { PluginToolRegistration } from "@cognia/plugin-contract/types/plugin/index"
+import type { VsCodeExtensionBlock } from "@cognia/plugin-contract/types/plugin/plugin-vscode"
 import { getModelConfig } from "@cognia/provider-types/provider"
 
 import { estimateFallbackTokens } from "@/lib/ai/tokens/fallback-estimator"
@@ -53,7 +53,11 @@ import { PluginHostRuntimeUnavailableError } from "@/lib/plugin/runtime/host-run
 import { PermissionError } from "@/lib/plugin/security/permission-guard"
 import { getPluginRateLimiter, RateLimitError } from "@/lib/plugin/security/rate-limiter"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import type { AIChatChunk, AIChatMessage, AIChatOptions } from "@/types/plugin/plugin"
+import type {
+  AIChatChunk,
+  AIChatMessage,
+  AIChatOptions,
+} from "@cognia/plugin-contract/types/plugin/plugin"
 
 import { registerMethod, type RpcContext } from "./rpc-dispatcher"
 import {

@@ -31,7 +31,7 @@ jest.mock("./settings-save-indicator", () => ({ markSettingsSaved: jest.fn() }))
 import { MemoryComposer } from "./memory-composer"
 import { SharedMemoryPiiError } from "@/lib/squads/memory/shared-memory-orchestrator"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const team = { id: "team-1", teammateIds: [] } as unknown as AgentTeam
 

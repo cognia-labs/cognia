@@ -1,4 +1,4 @@
-import type { ExternalAgentValiditySnapshot } from "@/types/agent/external-agent"
+import type { ExternalAgentValiditySnapshot } from "@cognia/plugin-contract/types/agent/external-agent"
 
 import { diagnoseExternalAgent } from "./from-external-agent"
 

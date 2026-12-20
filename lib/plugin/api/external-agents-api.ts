@@ -44,8 +44,8 @@ import type {
   ExternalAgentStateIsolation,
   ExternalAgentTransport,
   UpdateExternalAgentInput,
-} from "@/types/agent/external-agent"
-import type { ExternalAgentCredentialSlot } from "@/types/agent/external-agent-lifecycle"
+} from "@cognia/plugin-contract/types/agent/external-agent"
+import type { ExternalAgentCredentialSlot } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 import type {
   ExternalAgentCapabilityId,
   ExternalAgentCapabilityLevel,
@@ -657,7 +657,8 @@ async function validateCogniaModel(
   method: string,
   value: unknown
 ): Promise<ExternalAgentCogniaModelBinding | null> {
-  const { normalizeCogniaModelBinding } = await import("@/types/agent/external-agent")
+  const { normalizeCogniaModelBinding } =
+    await import("@cognia/plugin-contract/types/agent/external-agent")
   try {
     return normalizeCogniaModelBinding(value) ?? null
   } catch {

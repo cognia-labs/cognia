@@ -22,7 +22,7 @@ import type {
   IntegrationConflictPolicy,
   IntegrationStrategy,
 } from "@/lib/scm/types"
-import type { GitBranch } from "@/types/git"
+import type { GitBranch } from "@cognia/plugin-contract/types/git/index"
 import type { AgentChangesActions } from "@/hooks/scm/use-agent-changesets"
 import { integrationReasonKey } from "./presentation"
 

@@ -790,7 +790,9 @@ export function isValidDexieSchemaString(schema: string): boolean {
 
 function parseDiskPluginDexieBlock(
   raw: unknown
-): NonNullable<import("@/types/plugin").PluginManifest["dexie"]> | null {
+): NonNullable<
+  import("@cognia/plugin-contract/types/plugin/index").PluginManifest["dexie"]
+> | null {
   if (!raw || typeof raw !== "object") return null
   const candidate = raw as { tables?: unknown; migrations?: unknown }
   if (!Array.isArray(candidate.tables) || candidate.tables.length === 0) return null
@@ -814,11 +816,14 @@ function parseDiskPluginDexieBlock(
     tables.push({ name: table.name, schema: table.schema })
   }
   let migrations:
-    NonNullable<import("@/types/plugin").PluginManifest["dexie"]>["migrations"] | undefined
+    | NonNullable<
+        import("@cognia/plugin-contract/types/plugin/index").PluginManifest["dexie"]
+      >["migrations"]
+    | undefined
   if (candidate.migrations !== undefined) {
     if (!Array.isArray(candidate.migrations)) return null
     const validMigrations: NonNullable<
-      import("@/types/plugin").PluginManifest["dexie"]
+      import("@cognia/plugin-contract/types/plugin/index").PluginManifest["dexie"]
     >["migrations"] = []
     for (const mig of candidate.migrations) {
       if (!mig || typeof mig !== "object") return null
@@ -845,8 +850,14 @@ function parseDiskPluginDexieBlock(
 function collectDiskPluginDexieManifests(
   roots: readonly string[],
   directHomeRoots: ReadonlySet<string> = new Set()
-): Map<string, NonNullable<import("@/types/plugin").PluginManifest["dexie"]>> {
-  const found = new Map<string, NonNullable<import("@/types/plugin").PluginManifest["dexie"]>>()
+): Map<
+  string,
+  NonNullable<import("@cognia/plugin-contract/types/plugin/index").PluginManifest["dexie"]>
+> {
+  const found = new Map<
+    string,
+    NonNullable<import("@cognia/plugin-contract/types/plugin/index").PluginManifest["dexie"]>
+  >()
   const scannedDirs = new Set<string>()
   const scanPluginsDir = (pluginsDir: string) => {
     const resolvedDir = path.resolve(pluginsDir)

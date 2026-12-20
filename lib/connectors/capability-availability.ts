@@ -26,7 +26,7 @@
  * be dressed up as one.
  */
 
-import type { Capability } from "@/types/connectors/capability"
+import type { Capability } from "@cognia/plugin-contract/types/connectors/capability"
 import type {
   CapabilitySuppression,
   EffectiveCapabilitySnapshot,

@@ -4,7 +4,11 @@
 
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import type { TemplateJson } from "@/lib/templates/contracts"
-import type { AddTeammateInput, CreateTaskInput, CreateTeamInput } from "@/types/agent/agent-team"
+import type {
+  AddTeammateInput,
+  CreateTaskInput,
+  CreateTeamInput,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import type { SquadTemplatesPort } from "@/types/modules/ports/squad-templates"
 
 function json(value: unknown): TemplateJson {

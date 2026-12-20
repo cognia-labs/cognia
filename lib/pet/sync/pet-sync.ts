@@ -45,7 +45,7 @@ import type {
   PetCharacterBinding,
   PetInventoryRow,
   PetProfile,
-} from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
 
 import type { PetProfileHostFields } from "@/types/pet/host-profile"
 import { finalizeDelta, type UpdatedAtRow } from "@/lib/sync/delta"

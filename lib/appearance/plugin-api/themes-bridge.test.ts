@@ -23,7 +23,7 @@ import {
   registerPluginTheme,
   subscribeThemeRegistry,
 } from "@/lib/theme/theme-registry"
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 
 jest.mock("@/lib/plugin/bridge/plugin-file-path", () => ({
   ...jest.requireActual("@/lib/plugin/bridge/plugin-file-path"),

@@ -16,7 +16,7 @@ import { cn } from "@/lib/utils"
 import type { AttentionSignal } from "@/lib/scheduler/attention"
 import { isDeprecatedTaskType } from "@/lib/scheduler/host-support"
 import type { ScheduledTask } from "@/types/scheduler"
-import type { SystemTask } from "@/types/scheduler/system-scheduler"
+import type { SystemTask } from "@cognia/plugin-contract/types/scheduler/system-scheduler"
 
 import { useAttentionSentence } from "../overview/attention-block"
 

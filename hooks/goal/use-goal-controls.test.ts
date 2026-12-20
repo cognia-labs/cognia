@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import { act, renderHook } from "@testing-library/react"
-import type { Goal, GoalConfig } from "@/types/goal"
+import type { Goal, GoalConfig } from "@cognia/plugin-contract/types/goal"
 
 jest.mock("@/hooks/use-platform", () => ({ usePlatform: jest.fn(() => "tauri") }))
 jest.mock("@/hooks/data/use-can-control", () => ({ useCanControl: jest.fn(() => "unknown") }))

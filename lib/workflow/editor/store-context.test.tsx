@@ -1,7 +1,7 @@
 import { render, renderHook } from "@testing-library/react"
 import { EditorStoreProvider, useEditorStore, useEditorStoreOrNull } from "./store-context"
 import { createEditorStore, type EditorStore } from "./store"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { __resetRegistryForTesting, getEditorStore } from "./store-registry"
 
 function workflow(id: string): VisualWorkflow {

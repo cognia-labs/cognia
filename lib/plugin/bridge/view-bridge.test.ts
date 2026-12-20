@@ -1,7 +1,7 @@
 import { registerViewsForPlugin, unregisterViewsForPlugin } from "./view-bridge"
 import { getViewSnapshot, __resetViewsForTesting } from "@/lib/plugin/registries/tree-view-registry"
-import type { PluginManifest } from "@/types/plugin/plugin"
-import type { TreeDataProvider } from "@/types/plugin/plugin-view"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { TreeDataProvider } from "@cognia/plugin-contract/types/plugin/plugin-view"
 
 function manifest(views: PluginManifest["views"]): PluginManifest {
   return {

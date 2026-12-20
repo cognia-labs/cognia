@@ -20,7 +20,7 @@ import type {
   SandboxConnectionProvider,
   SandboxLifecycleOperation,
   SandboxProviderConfig,
-} from "@/types/sandbox"
+} from "@cognia/plugin-contract/types/sandbox/index"
 
 type E2bProviderConfig = Extract<SandboxProviderConfig, { provider: "e2b" }>
 

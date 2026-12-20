@@ -20,7 +20,7 @@ import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { useInstalledPluginSummaries } from "@/hooks/plugins/use-cogsets"
 import { createCogsetFromPlugins, editCogset } from "@/lib/plugin/cogset/actions"
-import type { CogsetMember, CogsetRow } from "@/types/plugin/plugin-cogset"
+import type { CogsetMember, CogsetRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 export type CogsetEditorMode =
   { kind: "create" } | { kind: "save-current" } | { kind: "edit"; cogset: CogsetRow }

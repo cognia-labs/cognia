@@ -44,8 +44,11 @@ import { createAdapterInstance } from "@/lib/db/adapter-instances"
 import { upsertByConversationKey } from "@/lib/db/conversation-overrides"
 import { getBus, __resetBusForTesting } from "./bus"
 import { __resetPruneCounterForTesting } from "./dedup"
-import type { NormalizedInboundEvent, PlatformAdapter } from "@/types/connectors"
-import type { TriggerPolicy } from "@/types/connectors/policy"
+import type {
+  NormalizedInboundEvent,
+  PlatformAdapter,
+} from "@cognia/plugin-contract/types/connectors/index"
+import type { TriggerPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 import type { RouteDecision } from "./mode-router"
 
 const AUTO_TRIGGER: TriggerPolicy = {

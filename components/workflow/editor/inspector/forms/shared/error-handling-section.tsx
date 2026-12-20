@@ -24,7 +24,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { cn } from "@/lib/utils"
-import type { WorkflowNodeErrorHandling } from "@/types/workflow/visual"
+import type { WorkflowNodeErrorHandling } from "@cognia/plugin-contract/types/workflow/visual"
 import { Field, FieldRow } from "../shared"
 
 export interface ErrorHandlingSectionProps {

@@ -28,7 +28,9 @@ function makeActions() {
   }
 }
 
-function setStatus(overrides: Partial<import("@/types/git").GitStatus>) {
+function setStatus(
+  overrides: Partial<import("@cognia/plugin-contract/types/git/index").GitStatus>
+) {
   act(() =>
     useGitStore.getState().setStatus({
       branch: "main",

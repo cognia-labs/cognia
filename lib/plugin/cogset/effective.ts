@@ -7,7 +7,7 @@
  * cogset can never leave the host trying to reach it.
  */
 
-import type { EffectiveCogsetSource } from "@/types/plugin/plugin-cogset"
+import type { EffectiveCogsetSource } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 export interface EffectiveCogsetInput {
   sessionOverrideId?: string

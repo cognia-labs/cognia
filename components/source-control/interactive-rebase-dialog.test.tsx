@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { InteractiveRebaseDialog } from "./interactive-rebase-dialog"
-import type { GitCommit } from "@/types/git"
+import type { GitCommit } from "@cognia/plugin-contract/types/git/index"
 
 const gitRebaseCommits = jest.fn<Promise<GitCommit[]>, [string, string]>()
 jest.mock("@/lib/git/commands", () => ({

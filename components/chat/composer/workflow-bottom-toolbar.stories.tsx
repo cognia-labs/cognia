@@ -9,7 +9,7 @@ import {
 import { createEditorStore } from "@/lib/workflow/editor/store"
 import { useSettingsStore } from "@/stores/settings"
 import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 // WorkflowBottomToolbar is the workflow-editor variant of the composer toolbar:
 // ModelPicker + PermissionModeIndicator + three workflow quick actions

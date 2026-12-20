@@ -62,7 +62,7 @@ import { splitOpenGoals } from "@/lib/goal/overview-filter"
 import { COMPACT_PAGE_MIN_H } from "@/lib/shell/compact-shell"
 import { runSyncDown } from "@/lib/sync/companion-sync"
 import { cn } from "@/lib/utils"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 export function GoalsMobileBody() {
   const t = useTranslations("goal")

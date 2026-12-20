@@ -16,7 +16,7 @@
  */
 
 import { isOwnedElsewhere } from "@/lib/placement/ownership"
-import type { ItemOwnerRemoteHost } from "@/types/placement/item-owner"
+import type { ItemOwnerRemoteHost } from "@cognia/plugin-contract/types/placement/item-owner"
 import { isBotTriggerArmed, unboundCredentialSlots } from "@/lib/db/bot-installations"
 import type {
   BotDefinitionSource,
@@ -31,7 +31,7 @@ import type {
   PluginBotCredentialSlot,
   PluginBotExecutor,
   PluginBotTriggerDef,
-} from "@/types/plugin/plugin-bot"
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 export type BotTriggerKind = PluginBotTriggerDef["kind"]
 

@@ -23,7 +23,7 @@
 import type { ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { ChevronRightIcon, MessagesSquareIcon } from "lucide-react"
-import type { PetProfile, PetSkinSelection } from "@/types/pet"
+import type { PetProfile, PetSkinSelection } from "@cognia/plugin-contract/types/pet/index"
 import type { PetView } from "@/lib/pet/runtime/pet-view"
 import type { PetInteractionKind } from "@/lib/pet/needs/decay"
 import { usePetStore } from "@/stores/pet/pet-store"

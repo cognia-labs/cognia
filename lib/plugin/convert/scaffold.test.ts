@@ -7,7 +7,7 @@ import {
   renderReadme,
   renderTsconfig,
 } from "./scaffold"
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 
 const MANIFEST = {
   id: "playwright-mcp",

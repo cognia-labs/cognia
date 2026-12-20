@@ -11,7 +11,7 @@
 import { nextStartStep } from "./build-start"
 import type { GlanceModuleOrigin } from "./remote/phone-view"
 import type { GlanceFleetSlice, GlanceSnapshotV1 } from "./snapshot"
-import type { GlanceLayoutEntry } from "@/types/glance/layout"
+import type { GlanceLayoutEntry } from "@cognia/plugin-contract/types/glance/layout"
 
 /**
  * Whether a module has something to say on a home surface right now. Fleet

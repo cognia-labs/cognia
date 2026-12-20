@@ -49,7 +49,12 @@ import {
   type IssueWakeupTriggerSpec,
 } from "@/lib/issues/wakeups/model"
 import { createIssueWakeup, IssueWakeupWriteError } from "@/lib/issues/wakeups/service"
-import { ISSUE_STAGE_MAX, ISSUE_STATUSES, isIssueStage, type IssueStatus } from "@/types/issues"
+import {
+  ISSUE_STAGE_MAX,
+  ISSUE_STATUSES,
+  isIssueStage,
+  type IssueStatus,
+} from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 
 export interface WakeupFormState {

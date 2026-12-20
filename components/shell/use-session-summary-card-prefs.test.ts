@@ -13,7 +13,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store"
 import {
   DEFAULT_SUMMARY_CARD_ROWS,
   type SessionSummaryCardSettings,
-} from "@/types/shell/session-summary-card"
+} from "@cognia/plugin-contract/types/shell/session-summary-card"
 
 const saveMock = jest.fn(async (_patch?: { sessionSummaryCard?: SessionSummaryCardSettings }) => {})
 

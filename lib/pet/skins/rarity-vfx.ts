@@ -4,7 +4,7 @@
 // rainbow shimmer. Both respect reduced motion (→ null) and low-power (fewer
 // particles, static aura). Kept tasteful: common/uncommon get nothing.
 
-import type { PetRarity } from "@/types/pet"
+import type { PetRarity } from "@cognia/plugin-contract/types/pet/index"
 
 export interface RarityVfxDescriptor {
   /** Render the breathing aura ring. */

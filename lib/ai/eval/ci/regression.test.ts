@@ -5,7 +5,7 @@
  * reference) regressions before merge.
  */
 
-import type { EvalCaseResult } from "@/types/eval/eval"
+import type { EvalCaseResult } from "@cognia/plugin-contract/types/eval/eval"
 import { GOLDEN_ENTRIES } from "./golden-fixture"
 import { deterministicScorers } from "@cognia/eval-core"
 import { buildReport } from "@cognia/eval-core"

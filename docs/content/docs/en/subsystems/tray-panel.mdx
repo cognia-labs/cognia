@@ -336,7 +336,7 @@ is up; budget mode reads no quota at all.
 
 | Concern                        | Path                                                                                                                                                                |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Layout types and presets       | `types/glance/layout.ts`, `lib/glance/{registry,presets}.ts`                                                                                                        |
+| Layout types and presets       | `packages/plugin-contract/src/types/glance/layout.ts`, `lib/glance/{registry,presets}.ts`                                                                                                        |
 | Layout edits and editor        | `lib/glance/layout-edit.ts`, `components/glance/glance-{layout-editor,preset-menu}.tsx`                                                                             |
 | Action catalogue               | `lib/tray-panel/{catalogue,migrate-actions}.ts`, `hooks/tray-panel/use-tray-panel-actions.ts`                                                                       |
 | Snapshot and slice builders    | `lib/glance/snapshot.ts`, `lib/glance/build-*.ts`                                                                                                                   |
@@ -347,7 +347,7 @@ is up; budget mode reads no quota at all.
 | Panel window                   | `components/tray-panel/`, `app/(app)/tray-panel/`                                                                                                                   |
 | Island focus seam              | `lib/island/{focus-request,projection-store}.ts`                                                                                                                    |
 | Notification center seam       | `lib/notifications/center-request.ts`                                                                                                                               |
-| Phone layout and migration     | `types/glance/layout.ts`, `lib/glance/mobile-layout.ts`                                                                                                             |
+| Phone layout and migration     | `packages/plugin-contract/src/types/glance/layout.ts`, `lib/glance/mobile-layout.ts`                                                                                                             |
 | Paired-phone channel           | `lib/glance/remote/` (commands, demand, host hub and dispatch, phone store and view)                                                                                |
 | Phone surfaces                 | `hooks/glance/use-mobile-glance.ts`, `components/mobile/glance/`                                                                                                    |
 | Desktop welcome                | `lib/glance/{home-layout,home-view,desktop-requests}.ts`, `hooks/glance/use-welcome-glance.ts`, `components/glance/welcome-glance{,-editor}.tsx`                    |

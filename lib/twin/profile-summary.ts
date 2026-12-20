@@ -8,7 +8,7 @@
  * pure also makes it trivially testable away from React/Dexie.
  */
 
-import type { TwinProfile } from "@/types/twin"
+import type { TwinProfile } from "@cognia/plugin-contract/types/twin/index"
 
 export interface TwinProfileSummary {
   twinId: string

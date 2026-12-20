@@ -110,11 +110,11 @@ await execChecked(sandbox, {
 
 真正的浏览器执行路径是 `lib/native/code-execution-strategy.ts`（`executeCodeWithSandboxPriority`）。JavaScript、HTML 与 CSS 在 opaque-origin `sandbox="allow-scripts"` 的 `srcdoc` iframe 中运行，CSP 使用 `connect-src 'none'`。每次运行拥有 nonce，并且只接受来自该 iframe `contentWindow` 的消息；timeout 与 abort 都会移除 listener、timer、abort handler 和 frame。Python 在桌面端路由到 `canvas_run_python`。TypeScript、JSX 与 TSX 因为没有编译器/runtime，返回既有 unsupported 结果。
 
-## 跨边界类型 —— `types/system/sandbox.ts`
+## 跨边界类型 —— `packages/plugin-contract/src/types/system/sandbox.ts`
 
 沙箱化插件脚本执行所返回的结果形状，以及调度器用来跨边界携带配额记账的消耗元数据：
 
-```ts title="types/system/sandbox.ts:6-28 (entrypoints + consumption)"
+```ts title="packages/plugin-contract/src/types/system/sandbox.ts:6-28 (entrypoints + consumption)"
 export type SandboxEntrypointId =
   | "chat-code-block"
   | "ai-code-block"
@@ -139,7 +139,7 @@ export interface SandboxConsumptionMetadata {
 }
 ```
 
-`SandboxExecutionResult`（`types/system/sandbox.ts:35-47`）—— `ok`、`value?`、`logs?`、`error?`、`durationMs?`、`consumption?` —— 永远不会跨边界抛出异常。
+`SandboxExecutionResult`（`packages/plugin-contract/src/types/system/sandbox.ts:35-47`）—— `ok`、`value?`、`logs?`、`error?`、`durationMs?`、`consumption?` —— 永远不会跨边界抛出异常。
 
 ## 下一步
 

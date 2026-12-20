@@ -9,8 +9,8 @@ jest.mock("next-intl", () => ({
 import { useState } from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import type { CharacterPlatformDefaults } from "@/types/connectors/binding"
-import { defaultPrivateChatPolicy } from "@/types/connectors/policy"
+import type { CharacterPlatformDefaults } from "@cognia/plugin-contract/types/connectors/binding"
+import { defaultPrivateChatPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 import {
   composePlatformDefaults,

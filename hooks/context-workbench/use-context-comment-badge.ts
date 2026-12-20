@@ -1,6 +1,6 @@
 import { useLiveQuery } from "dexie-react-hooks"
 import { listUnresolvedContextComments } from "@/lib/db/context-comments"
-import type { ContextCommentResourceKind } from "@/types/context-comment"
+import type { ContextCommentResourceKind } from "@cognia/plugin-contract/types/context-comment"
 
 export function useContextCommentBadge(
   resourceKind: ContextCommentResourceKind,

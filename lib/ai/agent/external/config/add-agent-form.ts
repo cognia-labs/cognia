@@ -27,7 +27,7 @@ import type {
   AcpPermissionMode,
   CreateExternalAgentInput,
   ExternalAgentConfig,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { AddAgentFormData } from "@/types/agent/component-types"
 import type { AppSettings } from "@cognia/agent-config-types"
 

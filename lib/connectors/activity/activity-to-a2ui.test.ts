@@ -8,7 +8,7 @@ import {
   runMilestonesForPresentation,
 } from "./activity-to-a2ui"
 import { resolveActivityI18n } from "./i18n"
-import type { RunProjectionSnapshot } from "@/types/execution/run"
+import type { RunProjectionSnapshot } from "@cognia/plugin-contract/types/execution/run"
 
 const i18n = resolveActivityI18n("en")
 

@@ -3,7 +3,10 @@ import { NextIntlClientProvider } from "next-intl"
 import en from "@/i18n/messages/en.json"
 import zhCN from "@/i18n/messages/zh-CN.json"
 import { defaultSandboxCapabilities } from "@/lib/sandbox/connection-capabilities"
-import type { SandboxConnectionRow, SandboxLifecycleState } from "@/types/sandbox"
+import type {
+  SandboxConnectionRow,
+  SandboxLifecycleState,
+} from "@cognia/plugin-contract/types/sandbox/index"
 import {
   SandboxConnectionSheet,
   type SandboxConnectionActions,

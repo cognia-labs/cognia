@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { RemotePanel } from "./remote-panel"
-import type { GitRemote } from "@/types/git"
+import type { GitRemote } from "@cognia/plugin-contract/types/git/index"
 
 const gitRemotes = jest.fn<Promise<GitRemote[]>, [string]>()
 jest.mock("@/lib/git/commands", () => ({

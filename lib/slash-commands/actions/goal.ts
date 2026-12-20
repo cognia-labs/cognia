@@ -40,7 +40,7 @@ import { getGoalRuntime } from "@/lib/goal/runtime"
 import { listGoalEvents } from "@/lib/db/goals"
 import { getRuntimeTranslator, type RuntimeTranslator } from "@/lib/i18n/runtime-translator"
 import { isNativeMobile } from "@/lib/platform/detect"
-import type { Goal, GoalEvent } from "@/types/goal"
+import type { Goal, GoalEvent } from "@cognia/plugin-contract/types/goal"
 
 /** Scoped to `goal` (not `goal.commands`) so status and kind labels resolve too. */
 const translator = () => getRuntimeTranslator("goal")

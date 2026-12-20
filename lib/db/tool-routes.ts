@@ -4,7 +4,7 @@
  */
 
 import { getDb } from "./schema"
-import type { ToolRouteRecord } from "@/types/routing/tool-route"
+import type { ToolRouteRecord } from "@cognia/plugin-contract/types/routing/tool-route"
 
 export function makeToolRouteId(
   source: ToolRouteRecord["source"],

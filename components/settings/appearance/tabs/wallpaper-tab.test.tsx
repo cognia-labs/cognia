@@ -2,8 +2,15 @@
  * @jest-environment jsdom
  */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import type { AutoModeSettings, BackgroundSettings, Wallpaper } from "@/types/appearance"
-import { DEFAULT_AUTOMODE, DEFAULT_BACKGROUND_SETTINGS } from "@/types/appearance"
+import type {
+  AutoModeSettings,
+  BackgroundSettings,
+  Wallpaper,
+} from "@cognia/plugin-contract/types/appearance/index"
+import {
+  DEFAULT_AUTOMODE,
+  DEFAULT_BACKGROUND_SETTINGS,
+} from "@cognia/plugin-contract/types/appearance/index"
 
 if (typeof Blob.prototype.arrayBuffer !== "function") {
   Object.defineProperty(Blob.prototype, "arrayBuffer", {

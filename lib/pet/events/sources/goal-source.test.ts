@@ -1,6 +1,11 @@
 import { goalEventToEmit, wireGoalSource, type RowObserver } from "./goal-source"
-import type { ExitReason, GoalEvent, GoalEventKind, GoalEventPayload } from "@/types/goal"
-import type { PetEvent } from "@/types/pet"
+import type {
+  ExitReason,
+  GoalEvent,
+  GoalEventKind,
+  GoalEventPayload,
+} from "@cognia/plugin-contract/types/goal"
+import type { PetEvent } from "@cognia/plugin-contract/types/pet/index"
 
 function ev(id: string, kind: GoalEventKind, payload?: GoalEventPayload): GoalEvent {
   return { id, goalId: "g1", kind, ts: 1, payload: payload ?? ({ kind } as GoalEventPayload) }

@@ -26,7 +26,7 @@ import { Switch } from "@/components/ui/switch"
 import { Label } from "@/components/ui/label"
 import { getPluginManager } from "@/lib/plugin/core/manager"
 import { isInherentlyTrustedFrontendSource } from "@/lib/plugin/core/plugins-policy-storage"
-import type { PluginSource, PluginType } from "@/types/plugin"
+import type { PluginSource, PluginType } from "@cognia/plugin-contract/types/plugin/index"
 
 const RENDERER_JS_TYPES: readonly PluginType[] = ["frontend", "hybrid"]
 

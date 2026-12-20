@@ -25,7 +25,7 @@ import {
   type Live2dMotionOverrides,
   type Live2dTransform,
   type PetSkinRenderProps,
-} from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
 import { ensureLive2dPluginRegistered } from "@/lib/pet/live2d/register-plugin"
 import { useIdleQuiescence } from "@/hooks/pet/use-idle-quiescence"
 import { useLive2dMotion, type Live2dModelLike } from "./use-live2d-motion"
@@ -36,7 +36,7 @@ import {
   readLive2dParameterIds,
   resolveLive2dParameterMapping,
 } from "@/lib/pet/live2d/parameter-mapping"
-import type { Live2dParameterMapping } from "@/types/pet"
+import type { Live2dParameterMapping } from "@cognia/plugin-contract/types/pet/index"
 
 export interface Live2dCanvasProps extends PetSkinRenderProps {
   modelId: string

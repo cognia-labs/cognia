@@ -24,11 +24,11 @@ import { toDecisionProviderInfo, type DecisionRegistry } from "@/lib/decisions/r
 import { runDecision, type RunDecisionOptions } from "@/lib/decisions/run-decision"
 import { createPluginSystemLogger } from "@/lib/plugin/core/logger"
 import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
-import type { DecisionResult } from "@/types/decisions"
+import type { DecisionResult } from "@cognia/plugin-contract/types/decisions/index"
 import type {
   PluginDecisionProviderInput,
   PluginDecisionRegistration,
-} from "@/types/plugin/plugin-decisions"
+} from "@cognia/plugin-contract/types/plugin/plugin-decisions"
 import type { PluginDecisionsAPI } from "@cognia/plugin-contract/lib/plugin/api/decisions-api"
 export type { PluginDecisionsAPI } from "@cognia/plugin-contract/lib/plugin/api/decisions-api"
 

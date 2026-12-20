@@ -1558,7 +1558,11 @@ describe("retry mints a replacement instead of reopening a settled run", () => {
         updatedAt: 2,
       })
     const retry = jest.fn(
-      async ({ run }: { run: import("@/types/execution/run").ExecutionRun }) => {
+      async ({
+        run,
+      }: {
+        run: import("@cognia/plugin-contract/types/execution/run").ExecutionRun
+      }) => {
         const id = `${run.id}:replacement`
         await createExecutionRun({
           ...run,

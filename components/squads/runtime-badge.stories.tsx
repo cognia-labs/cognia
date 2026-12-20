@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs-vite"
 
 import { RuntimeBadge } from "./runtime-badge"
-import type { TeammateRuntime } from "@/types/agent/agent-team"
+import type { TeammateRuntime } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const RUNTIMES: TeammateRuntime[] = ["claude", "codex", "claude-code", "gemini-cli", "cursor-cli"]
 

@@ -14,7 +14,7 @@ import { ChatMarkdownResponse } from "@/components/chat/markdown/chat-markdown-r
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { cn } from "@/lib/utils"
 import type { PetChatDegradeReason } from "@/lib/pet/chat/respond"
-import type { PetConversationRow } from "@/types/pet"
+import type { PetConversationRow } from "@cognia/plugin-contract/types/pet/index"
 
 export interface PetChatTranscriptProps {
   turns: PetConversationRow[]

@@ -55,7 +55,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event"
 import enMessages from "@/i18n/messages/en.json"
 import zhMessages from "@/i18n/messages/zh-CN.json"
-import { ALL_BRIDGE_SCOPES } from "@/types/external-bridge"
+import { ALL_BRIDGE_SCOPES } from "@cognia/plugin-contract/types/external-bridge/index"
 import { ExternalBridgeSection } from "./external-bridge-section"
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import { appendMcpAuditLog } from "@/lib/db/mcp-audit-log"

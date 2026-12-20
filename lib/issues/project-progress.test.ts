@@ -1,5 +1,5 @@
-import type { Issue, IssueStatus } from "@/types/issues"
-import { statusCategoryOf } from "@/types/issues"
+import type { Issue, IssueStatus } from "@cognia/plugin-contract/types/issues/index"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
 import {
   computeProgress,
   computeProgressFromIssues,

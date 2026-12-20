@@ -27,7 +27,7 @@ import {
   getComponentCollectionSlots,
   type A2UIComponentPlacement,
 } from "@cognia/a2ui-core/component-tree"
-import type { A2UIComponent } from "@/types/a2ui/schema"
+import type { A2UIComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import { cn } from "@/lib/utils"
 
 interface PlacementOption extends A2UIComponentPlacement {

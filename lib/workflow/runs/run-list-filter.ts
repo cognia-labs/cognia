@@ -4,7 +4,7 @@
  * component stays a thin shell over testable logic.
  */
 
-import type { RunStatus, WorkflowRunRow } from "@/types/workflow/visual"
+import type { RunStatus, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 /** Time window for the run-history date filter. */
 export type RunTimeWindow = "all" | "24h" | "7d" | "30d"

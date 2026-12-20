@@ -14,7 +14,7 @@
 import { toast } from "sonner"
 import type { PopoverItem } from "@/components/chat/composer-popover"
 import type { SystemPromptPreset, ChatSession } from "@cognia/agent-config-types"
-import type { EntitySelectionRef } from "@/types/artifact/artifact"
+import type { EntitySelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { ContextRef } from "./types"
 
 /** Kinds the registry owns (mention-style picks). */

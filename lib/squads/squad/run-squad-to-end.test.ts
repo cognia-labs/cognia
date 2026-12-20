@@ -1,5 +1,5 @@
 /** @jest-environment node */
-import type { ExecutionRunStatus } from "@/types/execution/run"
+import type { ExecutionRunStatus } from "@cognia/plugin-contract/types/execution/run"
 import {
   runSquadToEnd,
   SquadRunRefusedError,

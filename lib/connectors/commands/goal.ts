@@ -25,12 +25,15 @@
  */
 
 import * as personalSinkHost from "@/lib/execution/personal-sink"
-import type { ConversationDeliveryTarget, NormalizedInboundEvent } from "@/types/connectors/event"
+import type {
+  ConversationDeliveryTarget,
+  NormalizedInboundEvent,
+} from "@cognia/plugin-contract/types/connectors/event"
 import type { ChatSession, AppSettings } from "@cognia/agent-config-types"
-import type { Goal, GoalStatus } from "@/types/goal"
+import type { Goal, GoalStatus } from "@cognia/plugin-contract/types/goal"
 import type { SlashContext } from "@/lib/slash-commands/builtin"
-import { isTerminalGoalStatus } from "@/types/goal"
-import { deliveryTargetFromEvent } from "@/types/connectors/event"
+import { isTerminalGoalStatus } from "@cognia/plugin-contract/types/goal"
+import { deliveryTargetFromEvent } from "@cognia/plugin-contract/types/connectors/event"
 import { getGoalRuntime, GoalImBlocked } from "@/lib/goal/runtime"
 import { dispatchGoalSubcommand, type GoalCommandResult } from "@/lib/slash-commands/actions/goal"
 import type {
@@ -46,7 +49,7 @@ import {
 } from "@/lib/connectors/hitl/tool-approval"
 import { readForResolution } from "@/lib/db/conversation-overrides"
 import { hasNoLeakingPii } from "@cognia/redact"
-import { newIdempotencyKey } from "@/types/connectors/outbound"
+import { newIdempotencyKey } from "@cognia/plugin-contract/types/connectors/outbound"
 import { useSettingsStore } from "@/stores/settings"
 import { renderGoalBlocked, renderGoalUsage } from "./render"
 import { loggers } from "@cognia/logging"

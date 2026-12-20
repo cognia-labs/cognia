@@ -19,8 +19,11 @@ import {
   listPendingConnectorAutomationFanOuts,
   listRecoverableConnectorInboundJobs,
 } from "@/lib/db/connector-inbound-jobs"
-import type { NormalizedInboundEvent, PlatformAdapter } from "@/types/connectors"
-import type { TriggerPolicy } from "@/types/connectors/policy"
+import type {
+  NormalizedInboundEvent,
+  PlatformAdapter,
+} from "@cognia/plugin-contract/types/connectors/index"
+import type { TriggerPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 const dispatchTriggerMock = jest.fn()
 const findMatchingWorkflowsMock = jest.fn()

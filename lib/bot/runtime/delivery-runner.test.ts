@@ -12,8 +12,8 @@ import {
 import { installBot, updateBotInstallation } from "@/lib/db/bot-installations"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { __resetBotsForTesting, registerBot } from "@/lib/plugin/registries/bot-registry"
-import type { BotEventEnvelopeV1 } from "@/types/bot/event"
-import type { PluginBotDef } from "@/types/plugin/plugin-bot"
+import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
+import type { PluginBotDef } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import { __resetTopicsForTesting, publishTopic, readTopic } from "@/lib/runtime/topics"
 

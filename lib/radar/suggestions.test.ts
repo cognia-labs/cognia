@@ -3,7 +3,7 @@ import "fake-indexeddb/auto"
 import { getDb } from "@/lib/db/schema"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { decideRadarSuggestion, listPendingRadarSuggestions, radarSuggestions } from "./suggestions"
-import type { RadarReport } from "@/types/radar"
+import type { RadarReport } from "@cognia/plugin-contract/types/radar/index"
 
 const mockArm = jest.fn()
 jest.mock("@/lib/scheduler/task-scheduler", () => ({

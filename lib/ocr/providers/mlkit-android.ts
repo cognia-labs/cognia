@@ -20,7 +20,7 @@ import {
   type OcrProvider,
   type OcrProviderContext,
   type OcrResult,
-} from "@/types/ocr"
+} from "@cognia/plugin-contract/types/ocr/index"
 
 /** npm package that ships the Capacitor ML Kit text-recognition plugin. */
 export const MLKIT_PLUGIN_PACKAGE = "@pantrist/capacitor-plugin-ml-kit-text-recognition"

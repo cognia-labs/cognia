@@ -17,7 +17,7 @@ import { getMemory, listMemories, updateMemory } from "@/lib/db/memories"
 import { getSettings } from "@/lib/db/settings"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
 import { buildRetrievalIngestDeps, ingestStoreOf } from "@/lib/retrieval/ingest/deps"
-import { resolveMemoryConfig } from "@/types/memory/memory"
+import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import type { RetrievalRebuildOutcome } from "@/types/modules/ports/retrieval-domain"
 import {
   filterPersonalMemories,

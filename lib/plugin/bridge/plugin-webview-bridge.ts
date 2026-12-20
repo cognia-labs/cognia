@@ -11,8 +11,11 @@
  * Mirrors the view-bridge shape so it plugs into MODULE_BRIDGE_CAPABILITIES.
  */
 
-import type { PluginManifest } from "@/types/plugin/plugin"
-import type { PluginWebviewDef, ResolvedPluginWebview } from "@/types/plugin/plugin-webview"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
+import type {
+  PluginWebviewDef,
+  ResolvedPluginWebview,
+} from "@cognia/plugin-contract/types/plugin/plugin-webview"
 import { attachEditorWebviewRpc } from "@/lib/plugin/bridge/editor-webview-rpc"
 import { attachProjectWebviewRpc } from "@/lib/plugin/bridge/project-webview-rpc"
 import { loggers } from "@/lib/plugin/core/logger"

@@ -4,7 +4,11 @@ import { SquadFleetConsole } from "./squad-fleet-console"
 import type { SquadRouteState } from "@/hooks/squads/use-squad-route-state"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { usePendingGatesStore } from "@/stores/agent/pending-gates-store"
-import type { AgentTeam, AgentTeammate, TeamStatus } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  TeamStatus,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 function squad(id: string, name: string, status: TeamStatus, description = ""): AgentTeam {
   return {

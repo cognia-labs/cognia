@@ -25,7 +25,7 @@ import {
   admitPersonalCredential,
   type PersonalCredentialContext,
 } from "@/lib/execution/personal-credential"
-import type { AdapterSendOptions } from "@/types/connectors/adapter"
+import type { AdapterSendOptions } from "@cognia/plugin-contract/types/connectors/adapter"
 import type { TenantTokenPurposeV1 } from "@cognia/plugin-contract/types/execution/acting-identity"
 import type {
   PlatformAdapter,
@@ -40,15 +40,19 @@ import type {
   MessageRoute,
   MessageRouteEvidence,
   PlatformHistoryCursor,
-} from "@/types/connectors/adapter"
+} from "@cognia/plugin-contract/types/connectors/adapter"
 import { createLarkRunPresentationDriver } from "@/lib/connectors/adapters/lark/run-presentation/driver"
 import type {
   ConnectorCallbackDecision,
   ConnectorCallbackEvent,
-} from "@/types/connectors/interaction"
-import type { MessageSegment } from "@/types/connectors/segment"
-import type { OutboundError, OutboundRequest, OutboundResult } from "@/types/connectors/outbound"
-import { builtInConnectorRuntimeCapabilities } from "@/types/connectors/runtime-capability"
+} from "@cognia/plugin-contract/types/connectors/interaction"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import type {
+  OutboundError,
+  OutboundRequest,
+  OutboundResult,
+} from "@cognia/plugin-contract/types/connectors/outbound"
+import { builtInConnectorRuntimeCapabilities } from "@cognia/plugin-contract/types/connectors/runtime-capability"
 import {
   connectorsLarkCallbackRespond,
   connectorsLarkUserAuth,
@@ -106,12 +110,15 @@ import {
 } from "./slash-commands"
 import { startLarkLongConn } from "./transport-long-conn"
 import { startLarkWebhookTransport } from "./transport-webhook"
-import { buildConversationKey, parseConversationKey } from "@/types/connectors/event"
+import {
+  buildConversationKey,
+  parseConversationKey,
+} from "@cognia/plugin-contract/types/connectors/event"
 import type {
   ConversationDeliveryTarget,
   ConversationReference,
   NormalizedInboundEvent,
-} from "@/types/connectors/event"
+} from "@cognia/plugin-contract/types/connectors/event"
 import { loggers } from "@cognia/logging"
 
 export interface LarkAdapterOptions {

@@ -18,8 +18,8 @@
  */
 
 import { parseCsv } from "@/lib/ai/eval/import/parse-tabular"
-import type { IssuePriority, IssueStatus } from "@/types/issues"
-import { ISSUE_PRIORITIES, ISSUE_STATUSES } from "@/types/issues"
+import type { IssuePriority, IssueStatus } from "@cognia/plugin-contract/types/issues/index"
+import { ISSUE_PRIORITIES, ISSUE_STATUSES } from "@cognia/plugin-contract/types/issues/index"
 
 export const ISSUE_IMPORT_FORMATS = ["csv", "json", "markdown"] as const
 export type IssueImportFormat = (typeof ISSUE_IMPORT_FORMATS)[number]

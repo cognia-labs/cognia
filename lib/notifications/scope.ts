@@ -21,7 +21,7 @@ import {
   notificationAccountScopePrefix,
   type NotificationScope,
   type NotificationScopeKeyFields,
-} from "@/types/notifications/scope"
+} from "@cognia/plugin-contract/types/notifications/scope"
 import {
   getNotificationIdentity,
   setNotificationIdentity,

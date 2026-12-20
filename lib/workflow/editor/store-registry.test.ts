@@ -7,7 +7,7 @@ import {
   unregisterEditorStore,
 } from "./store-registry"
 import { createEditorStore, type EditorStore } from "./store"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 function makeWorkflow(id: string): VisualWorkflow {
   return {

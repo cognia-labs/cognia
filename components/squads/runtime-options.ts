@@ -1,4 +1,7 @@
-import type { TeammateConfig, TeammateRuntime } from "@/types/agent/agent-team"
+import type {
+  TeammateConfig,
+  TeammateRuntime,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { BUILTIN_EXECUTABLE_PRESET_IDS } from "@/lib/ai/agent/external/config/presets"
 
 /**

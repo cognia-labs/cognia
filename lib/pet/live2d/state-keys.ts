@@ -3,7 +3,7 @@
 // `PetVisualState` / `PetOneShot` unions (the type annotations make any
 // mismatch a compile error).
 
-import type { PetOneShot, PetVisualState } from "@/types/pet"
+import type { PetOneShot, PetVisualState } from "@cognia/plugin-contract/types/pet/index"
 
 export const STATE_KEYS: readonly PetVisualState[] = [
   "idle",

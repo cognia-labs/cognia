@@ -41,7 +41,7 @@ import type {
   WorkflowRunEventRow,
   WorkflowRunRow,
   WorkflowTriggeredFrom,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 import { WorkflowRunRejectedError } from "./run-rejection"
 

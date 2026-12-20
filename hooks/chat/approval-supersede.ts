@@ -26,7 +26,7 @@
 import { useChatStore } from "@/stores/chat"
 import { answerPermission } from "./permission-answer-span"
 import type { PendingApproval } from "@cognia/agent-config-types"
-import type { AcpPermissionResponse } from "@/types/agent/external-agent"
+import type { AcpPermissionResponse } from "@cognia/plugin-contract/types/agent/external-agent"
 import { loggers } from "@cognia/logging"
 
 const chatLog = loggers.chat

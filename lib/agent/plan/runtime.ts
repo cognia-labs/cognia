@@ -47,16 +47,16 @@ import type {
   PlanStepHaltCause,
   PlanStepStatus,
   UpdatePlanInput,
-} from "@/types/agent/plan"
+} from "@cognia/plugin-contract/types/agent/plan"
 import type { LlmClient } from "@/lib/twin/distill/llm"
-import type { RunStatus, WorkflowRunRow } from "@/types/workflow/visual"
+import type { RunStatus, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   DEFAULT_PLAN_CONFIG,
   computePlanCounts,
   isRejectablePlanStatus,
   isTerminalPlanStatus,
   isTerminalStepStatus,
-} from "@/types/agent/plan"
+} from "@cognia/plugin-contract/types/agent/plan"
 import {
   appendPlanEvent,
   createPlan,

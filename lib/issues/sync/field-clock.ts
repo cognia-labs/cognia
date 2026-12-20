@@ -8,8 +8,12 @@
  * count: those are the remote's changes landing, not a local decision.
  */
 
-import type { IssueEvent, IssueEventKind, IssueSyncField } from "@/types/issues"
-import { isSyncActor } from "@/types/issues"
+import type {
+  IssueEvent,
+  IssueEventKind,
+  IssueSyncField,
+} from "@cognia/plugin-contract/types/issues/index"
+import { isSyncActor } from "@cognia/plugin-contract/types/issues/index"
 
 const EVENT_FIELD: Partial<Record<IssueEventKind, IssueSyncField>> = {
   title_changed: "title",

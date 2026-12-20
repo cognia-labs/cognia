@@ -17,8 +17,8 @@
  * returns it untouched (`created: false`).
  */
 
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import { buildConversationKey } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import { buildConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import { appendAudit } from "@/lib/connectors/audit"
 import {
   createPlatformSession,

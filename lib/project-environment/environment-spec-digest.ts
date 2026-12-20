@@ -12,7 +12,7 @@
 
 import { sha256String } from "@/lib/utils/hash"
 import { canonicalizeJson } from "@/lib/plugin/character-pack/canonical-json"
-import type { EnvironmentSpec } from "@/types/sandbox/environment-spec"
+import type { EnvironmentSpec } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 import type { EnvironmentDeclaration } from "./environment-declaration"
 

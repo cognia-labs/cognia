@@ -54,16 +54,16 @@ import { useA2UIStore } from "@/stores/a2ui/a2ui-store"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useChatStore } from "@/stores/chat"
 import { useSessionStore } from "@/stores/chat/session-store"
-import type { PluginSelectionRef } from "@/types/artifact/artifact"
+import type { PluginSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 import {
   getContextResourceKey,
   type ContextPanelRenderProps,
   type ContextResource,
-} from "@/types/context-workbench"
+} from "@cognia/plugin-contract/types/context-workbench"
 import type {
   PluginA2UIContextPanelDef,
   PluginChatContextPanelDef,
-} from "@/types/plugin/plugin-context-panel"
+} from "@cognia/plugin-contract/types/plugin/plugin-context-panel"
 
 /** `{resourceKey}` is the only placeholder — one declaration, one surface per resource. */
 export function resolvePanelSurfaceId(template: string, resource: ContextResource): string {

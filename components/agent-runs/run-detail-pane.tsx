@@ -57,7 +57,7 @@ import {
   type RunControlAction,
   type RunVerificationConclusion,
   type SquadReviewDecision,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 import { ExecutionStatusPill } from "./agent-run-status-pill"
 import { SquadReviewForm, isRenderableSquadReview } from "./squad-review-form"
 import {

@@ -8,7 +8,7 @@ import {
   type PlanStep,
   type PlanStepKind,
   type PlanStepStatus,
-} from "@/types/agent/plan"
+} from "@cognia/plugin-contract/types/agent/plan"
 
 interface StepSeed {
   title: string

@@ -7,7 +7,7 @@ import {
 } from "./breaker"
 
 import type { SubscriptionFailure } from "./failure-class"
-import type { AccountSummary } from "@/types/subscription"
+import type { AccountSummary } from "@cognia/plugin-contract/types/subscription/index"
 
 const NOW = 1_000_000
 

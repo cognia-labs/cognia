@@ -43,7 +43,7 @@ import { TimezoneSelect } from "../timezone-select"
 import { getDb } from "@/lib/db/schema"
 import { updateWorkflow } from "@/lib/db/workflows"
 import { isWorkflowReadOnly } from "@/lib/workflow/definition/read-only"
-import type { VisualWorkflow, WorkflowNode } from "@/types/workflow/visual"
+import type { VisualWorkflow, WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 
 // Cron presets that align with the scheduler's BackupScheduleDialog visual
 // pattern — copied (not extracted) per the plan; the two call sites diverge

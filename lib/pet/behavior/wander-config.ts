@@ -2,7 +2,7 @@
 // move"). Pure tables — the locomotion FSM consumes the resolved tuning, so
 // every bucket is unit-testable as data.
 
-import type { PetWanderFrequency } from "@/types/pet"
+import type { PetWanderFrequency } from "@cognia/plugin-contract/types/pet/index"
 
 /** Resolved wander pacing. Speeds are LOGICAL px/s — scale by the monitor's
  * scale factor before feeding the FSM (positions are desktop units). */

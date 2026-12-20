@@ -35,8 +35,8 @@ import {
   RETRIEVAL_SCOPE_BY_DOMAIN,
   type ExternalBridgeSettings,
   type RetrievalBridgeDomain,
-} from "@/types/external-bridge"
-import type { Twin } from "@/types/twin"
+} from "@cognia/plugin-contract/types/external-bridge/index"
+import type { Twin } from "@cognia/plugin-contract/types/twin/index"
 import { MAX_RETRIEVAL_KNOWLEDGE_BASE_IDS } from "../types"
 import { resolveGrantedRoots, type GrantedRoot } from "../workspace/grants"
 

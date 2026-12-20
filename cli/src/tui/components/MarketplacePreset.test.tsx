@@ -10,7 +10,7 @@ jest.mock("../runtime/companion-tools", () => ({
 import { ThemeProvider } from "../theme/context"
 import { BUILTIN_THEMES } from "../theme/builtins"
 import type { PluginDeps } from "../runtime/plugin-controller"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 const key = (k: string) => act(() => __fireInput("", { [k]: true }))
 function mount() {

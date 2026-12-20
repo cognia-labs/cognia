@@ -36,7 +36,7 @@ const toastSuccess = jest.fn()
 jest.mock("sonner", () => ({ toast: { success: (...a: unknown[]) => toastSuccess(...a) } }))
 
 import { WorkflowRunDialog, parseRunPayload } from "./workflow-run-dialog"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 const workflow = {
   id: "wf-1",

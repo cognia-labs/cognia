@@ -11,7 +11,13 @@
  * every reader of these diffs reads the hunks.
  */
 
-import type { GitBranch, GitDiff, GitFileChange, GitFileStatus, GitStatus } from "@/types/git"
+import type {
+  GitBranch,
+  GitDiff,
+  GitFileChange,
+  GitFileStatus,
+  GitStatus,
+} from "@cognia/plugin-contract/types/git/index"
 import { parseUnifiedPatch } from "@/lib/git/unified-patch"
 
 import type { SourceControlService } from "../service"

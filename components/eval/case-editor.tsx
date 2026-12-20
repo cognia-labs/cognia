@@ -16,7 +16,11 @@ import { Textarea } from "@/components/ui/textarea"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Spinner } from "@/components/ui/spinner"
-import type { EvalCase, EvalInputPart, EvalReference } from "@/types/eval/eval"
+import type {
+  EvalCase,
+  EvalInputPart,
+  EvalReference,
+} from "@cognia/plugin-contract/types/eval/eval"
 import type { EvalAssetClearance } from "@/lib/ai/eval/assets"
 
 type EvalAssetPart = Extract<EvalInputPart, { type: "asset" }>

@@ -15,7 +15,7 @@ import { Separator } from "@/components/ui/separator"
 import { DynamicParameterForm } from "@/components/settings/provider/dynamic-parameter-form"
 import { getOcrParameterSchema } from "@cognia/ocr/ocr-parameter-schemas"
 import type { ParameterDefinition } from "@cognia/provider-types"
-import type { OcrProviderConfig } from "@/types/ocr"
+import type { OcrProviderConfig } from "@cognia/plugin-contract/types/ocr/index"
 
 interface OcrAdvancedTabProps {
   providerId: string

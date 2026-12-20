@@ -4,7 +4,7 @@
  * and series layers all bucket models identically.
  */
 
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 
 /** Sentinel used when a span carries no model identity. */
 export const UNKNOWN_MODEL = "(unknown)" as const

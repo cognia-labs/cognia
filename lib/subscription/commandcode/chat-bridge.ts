@@ -1,5 +1,5 @@
 import { isTauri } from "@/lib/tauri"
-import { COMMANDCODE_DEFAULT_BASE_URL } from "@/types/subscription/commandcode"
+import { COMMANDCODE_DEFAULT_BASE_URL } from "@cognia/plugin-contract/types/subscription/commandcode"
 import {
   getAccount,
   getActiveAccount,

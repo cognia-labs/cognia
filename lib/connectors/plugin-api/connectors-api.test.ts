@@ -21,7 +21,7 @@ import { createConnectorsAPI } from "./connectors-api"
 import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security"
 import { PermissionError } from "@/lib/plugin/security/permission-guard"
 import { routePythonHostRequest } from "@/lib/plugin/python/host-request-router"
-import type { PluginContext } from "@/types/plugin/plugin"
+import type { PluginContext } from "@cognia/plugin-contract/types/plugin/plugin"
 import type { ImageTextCard } from "@cognia/plugin-sdk"
 import {
   withPluginExecutionContext,
@@ -200,7 +200,7 @@ jest.mock("@/lib/connectors/outbound-runner", () => ({
     getAdapterRuntimeStateSnapshot(...(a as [string])),
 }))
 
-jest.mock("@/types/connectors/outbound", () => ({
+jest.mock("@cognia/plugin-contract/types/connectors/outbound", () => ({
   newIdempotencyKey: () => "idem-123",
 }))
 

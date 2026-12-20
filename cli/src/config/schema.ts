@@ -1625,7 +1625,7 @@ export interface ResolvedConfig {
    * Absent ⇒ `cognia` (the default). Resolved to a palette by `tui/theme/resolve`. */
   theme?: string
   /** User-defined limits sources surfaced in `/limits`. Absent ⇒ none. */
-  customLimitsSources?: import("@/types/subscription").CustomLimitsSource[]
+  customLimitsSources?: import("@cognia/plugin-contract/types/subscription/index").CustomLimitsSource[]
   /** Transcript rendering preferences. Absent ⇒ {@link RENDER_DEFAULTS}. */
   render?: RenderConfig
   /** Keyboard binding overrides (action id → key spec). Absent ids ⇒ defaults. */

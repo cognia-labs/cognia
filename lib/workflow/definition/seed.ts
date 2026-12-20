@@ -12,7 +12,10 @@
 
 import { seedBuiltInWorkflows } from "@/lib/db/workflows"
 import type { BuiltInSeed } from "@/lib/modules/manifest-types"
-import { DEFAULT_WORKFLOW_SETTINGS, type VisualWorkflow } from "@/types/workflow/visual"
+import {
+  DEFAULT_WORKFLOW_SETTINGS,
+  type VisualWorkflow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { httpRetryFallbackTemplate } from "./templates/http-retry-fallback"
 import { parallelAnalystsTemplate } from "./templates/parallel-analysts"
 import { inboxTriageTwinTemplate } from "./templates/inbox-triage-twin"

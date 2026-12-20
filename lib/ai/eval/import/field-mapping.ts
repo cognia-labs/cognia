@@ -6,8 +6,8 @@
 
 import { z } from "zod"
 import { GRADING_MODES } from "@cognia/eval-core"
-import type { EvalCase } from "@/types/eval/eval"
-import type { FieldSpec, ImportPreview, ParsedRows } from "@/types/eval/import"
+import type { EvalCase } from "@cognia/plugin-contract/types/eval/eval"
+import type { FieldSpec, ImportPreview, ParsedRows } from "@cognia/eval-core/domain/import"
 
 export interface MappingDeps {
   datasetId: string

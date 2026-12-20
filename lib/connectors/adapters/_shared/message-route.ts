@@ -4,7 +4,7 @@
  * or edits a message.
  */
 
-import type { MessageRoute } from "@/types/connectors"
+import type { MessageRoute } from "@cognia/plugin-contract/types/connectors/index"
 
 /**
  * For an adapter that sends every delivery to the reference's chat: it

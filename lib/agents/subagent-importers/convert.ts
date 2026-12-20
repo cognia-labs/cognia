@@ -8,7 +8,7 @@ import { nanoid } from "nanoid"
 
 import type { CharacterDraft } from "@/lib/db/characters"
 import type { ProviderName } from "@cognia/provider-types/provider"
-import type { SubAgentTemplate } from "@/types/agent/sub-agent"
+import type { SubAgentTemplate } from "@cognia/plugin-contract/types/agent/sub-agent"
 
 import type { SubagentImportDraft } from "./types"
 

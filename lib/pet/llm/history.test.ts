@@ -4,7 +4,7 @@ import {
   recordTurn,
   type PetHistoryDeps,
 } from "./history"
-import type { PetConversationRow } from "@/types/pet"
+import type { PetConversationRow } from "@cognia/plugin-contract/types/pet/index"
 
 function makeDeps(rows: PetConversationRow[] = []): PetHistoryDeps & {
   appended: Omit<PetConversationRow, "id">[]

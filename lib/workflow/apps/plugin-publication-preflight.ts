@@ -9,9 +9,12 @@ import type { validatePluginManifest as ValidatePluginManifestFn } from "@/lib/p
 import { getPluginSignatureVerifier } from "@/lib/plugin/security/signature"
 import { preflightCapabilities } from "@/lib/workflow/runtime/capability-preflight"
 import { workflowVersionDigest } from "@/lib/workflow/versioning/version-snapshot"
-import type { PluginManifest, PluginStatus } from "@/types/plugin"
-import type { WorkflowPluginDependencyBinding, WorkflowVersion } from "@/types/workflow/deployment"
-import { WORKFLOW_NODE_KINDS } from "@/types/workflow/visual"
+import type { PluginManifest, PluginStatus } from "@cognia/plugin-contract/types/plugin/index"
+import type {
+  WorkflowPluginDependencyBinding,
+  WorkflowVersion,
+} from "@cognia/plugin-contract/types/workflow/deployment"
+import { WORKFLOW_NODE_KINDS } from "@cognia/plugin-contract/types/workflow/visual"
 
 const BUILTIN_NODE_KINDS = new Set<string>(WORKFLOW_NODE_KINDS)
 const ACTIVE_PLUGIN_STATUSES = new Set<PluginStatus>(["enabled", "suspended"])

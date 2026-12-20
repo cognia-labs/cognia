@@ -16,7 +16,7 @@ import {
   registerIntegrationsForPlugin,
   unregisterIntegrationsForPlugin,
 } from "@/lib/plugin/bridge/integrations-bridge"
-import type { PluginManifest, PluginTool } from "@/types/plugin"
+import type { PluginManifest, PluginTool } from "@cognia/plugin-contract/types/plugin/index"
 import {
   LOCAL_PERSON_RUN,
   startToolExecutionRun,
@@ -61,7 +61,7 @@ import {
 } from "@cognia/plugin-contract/lib/plugin/auth/auth-provider-registry"
 import type { AuthConnectionRow } from "@/lib/db/auth-connections"
 import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
-import type { CapabilityGrant } from "@/types/external-service"
+import type { CapabilityGrant } from "@cognia/plugin-contract/types/external-service"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { createIntegrationsAPI } from "@/lib/plugin/api/integrations-api"
 import * as botBinding from "@/lib/plugin/api/bot-integration-binding"
@@ -760,7 +760,7 @@ it.each([true, false])(
         list: async (
           _input: unknown,
           context: Parameters<
-            import("@/types/plugin/plugin-integration").IntegrationActionHandler
+            import("@cognia/plugin-contract/types/plugin/plugin-integration").IntegrationActionHandler
           >[1]
         ) => {
           handlerContext = pluginExecutionContext(consumer)

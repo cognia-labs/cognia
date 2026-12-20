@@ -5,7 +5,7 @@
 
 import Dexie from "dexie"
 import { getDb } from "@/lib/db/schema"
-import type { RunStatus, WorkflowRunRow } from "@/types/workflow/visual"
+import type { RunStatus, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import type { PetEmit } from "../pet-event-bus"
 import type { RowObserver } from "./goal-source"
 

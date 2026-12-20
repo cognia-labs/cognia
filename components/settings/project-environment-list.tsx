@@ -31,7 +31,7 @@ import { cn } from "@/lib/utils"
 import type {
   ProjectEnvironment,
   ProjectEnvironmentInitializationStatus,
-} from "@/types/project-environment"
+} from "@cognia/plugin-contract/types/project-environment"
 
 /** One status, one tone. `never` and `cancelled` are not news. */
 const STATUS_DOT: Record<ProjectEnvironmentInitializationStatus, string> = {

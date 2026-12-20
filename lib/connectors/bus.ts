@@ -16,7 +16,7 @@
  */
 
 import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
-import type { AdapterSendOptions } from "@/types/connectors/adapter"
+import type { AdapterSendOptions } from "@cognia/plugin-contract/types/connectors/adapter"
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { connectorRequester, recordAbsorbedRequester } from "@/lib/execution/acting-authority"
 import { bootReplayAllowed, heldAsLeftOver, whenBootReplayAllowed } from "@/lib/runtime/boot-replay"
@@ -44,9 +44,9 @@ import type {
   ForwardMessageInput,
   ReadReceipt,
   UrgentChannel,
-} from "@/types/connectors"
-import type { PlatformSkillCapability } from "@/types/connectors/skill-capability"
-import type { ConnectorCallbackDecision } from "@/types/connectors/interaction"
+} from "@cognia/plugin-contract/types/connectors/index"
+import type { PlatformSkillCapability } from "@cognia/plugin-contract/types/connectors/skill-capability"
+import type { ConnectorCallbackDecision } from "@cognia/plugin-contract/types/connectors/interaction"
 import type { StoredMessage } from "@cognia/agent-config-types"
 import type {
   ConversationOverrideRow,
@@ -110,11 +110,14 @@ import {
   maybeHandleRunControlFollowUp,
 } from "./follow-up-control"
 import { parseControlCommand, isSafetyControlCommand } from "./commands/parse"
-import { parseConversationKey } from "@/types/connectors/event"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { inspectConnectorEvent, inspectConnectorText } from "./content-safety"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
-import { segmentsToPlainText, type MessageSegment } from "@/types/connectors/segment"
+import {
+  segmentsToPlainText,
+  type MessageSegment,
+} from "@cognia/plugin-contract/types/connectors/segment"
 import {
   claimConnectorInboundJob,
   bindConnectorInboundJobExecutionRun,
@@ -168,7 +171,7 @@ import {
   connectorOccurrenceKey,
   deliveryTargetFromEvent,
   isConnectorSystemEventKind,
-} from "@/types/connectors/event"
+} from "@cognia/plugin-contract/types/connectors/event"
 import {
   refreshConnectorConversationDeliveryTarget,
   stampConnectorConversationPrincipal,
@@ -4827,7 +4830,7 @@ export class ConnectorBus {
         rawReviewDecision &&
         typeof rawReviewDecision === "object" &&
         !Array.isArray(rawReviewDecision)
-          ? (rawReviewDecision as import("@/types/execution/run").SquadReviewDecision)
+          ? (rawReviewDecision as import("@cognia/plugin-contract/types/execution/run").SquadReviewDecision)
           : undefined
       try {
         const { executeRunControlCommand } = await import("@/lib/execution/run-control")
@@ -4838,7 +4841,8 @@ export class ConnectorBus {
         const result = await executeRunControlCommand(
           {
             runId,
-            action: runAction as import("@/types/execution/run").RunControlAction,
+            action:
+              runAction as import("@cognia/plugin-contract/types/execution/run").RunControlAction,
             idempotencyKey: event.triggerId,
             expectedRevision: runRevision,
             actor: {

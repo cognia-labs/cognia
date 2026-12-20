@@ -20,7 +20,10 @@ import {
 import { DEFAULT_DOCKER_SANDBOX_IMAGE } from "@/lib/sandbox/docker-adapter"
 import { sandboxClient } from "@/lib/automation/sandbox-client"
 import { projectLumeResource } from "@/lib/sandbox/lume-projection"
-import type { SandboxProviderConfig, SandboxWorkspaceMount } from "@/types/sandbox"
+import type {
+  SandboxProviderConfig,
+  SandboxWorkspaceMount,
+} from "@cognia/plugin-contract/types/sandbox/index"
 
 /** Rebuild the local Host's candidate list from Dexie without starting,
  * capturing or taking over a desktop. Never infer ids from Docker names. */

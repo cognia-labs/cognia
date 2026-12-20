@@ -3,7 +3,7 @@ import type {
   ProjectEnvironmentBootstrapAgent,
   ProjectEnvironmentBootstrapModelOptions,
   ProjectEnvironmentScript,
-} from "@/types/project-environment"
+} from "@cognia/plugin-contract/types/project-environment"
 
 type Agent = ProjectEnvironmentBootstrapAgent
 type PresetConfig = {

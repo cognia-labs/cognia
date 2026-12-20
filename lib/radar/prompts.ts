@@ -5,7 +5,7 @@
 
 import type { ModulePromptsModule } from "@/lib/modules/manifest-types"
 import { definePrompt } from "@/lib/prompts/types"
-import type { RadarDataItem } from "@/types/radar"
+import type { RadarDataItem } from "@cognia/plugin-contract/types/radar/index"
 
 export const RADAR_SYSTEM_PROMPT = definePrompt({
   id: "knowledge.radar",

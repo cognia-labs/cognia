@@ -28,7 +28,7 @@ import { createAdapterInstance, updateAdapterInstance } from "@/lib/db/adapter-i
 import { emitCredentialsRotated } from "@/lib/connectors/credentials-events"
 import { getWechatOaAccessToken } from "@/lib/connectors/adapters/wechat-oa/auth"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import { defaultTriggerPolicyFor } from "@/types/connectors/policy"
+import { defaultTriggerPolicyFor } from "@cognia/plugin-contract/types/connectors/policy"
 import { useAdapterCredentials } from "@/hooks/connectors/use-adapter-credentials"
 import { AdapterFormSections, type FormSection } from "./_shared/adapter-form-sections"
 import { CredentialInput } from "./_shared/credential-input"

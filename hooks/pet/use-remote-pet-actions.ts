@@ -48,7 +48,7 @@ import { PET_MIRROR_TABLES } from "@/lib/pet/remote/mirror"
 import type { PetChatLocale, PetRemoteRefused } from "@/lib/pet/remote/types"
 import { runSyncDown } from "@/lib/sync/companion-sync"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
-import type { PetShopItem } from "@/types/pet"
+import type { PetShopItem } from "@cognia/plugin-contract/types/pet/index"
 import { toastPetFailure, type PetTranslate } from "./pet-item-ops"
 
 export interface UseRemotePetActionsDeps extends UsePetRemoteSnapshotDeps, UseRemotePetChatDeps {

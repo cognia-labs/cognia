@@ -1,5 +1,5 @@
 import { renderHook, act } from "@testing-library/react"
-import type { PetVisualState } from "@/types/pet"
+import type { PetVisualState } from "@cognia/plugin-contract/types/pet/index"
 import { QUIESCE_MS, QUIESCE_MS_LOW_POWER } from "@/lib/pet/animation/idle-quiescence"
 import { useIdleQuiescence } from "./use-idle-quiescence"
 

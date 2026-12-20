@@ -14,7 +14,7 @@
  * recurses into its own catch handlers.
  */
 
-import type { VisualWorkflow, WorkflowNode } from "@/types/workflow/visual"
+import type { VisualWorkflow, WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 import type { SecretResolver } from "./secret-resolver"
 import { runFromStep } from "./run-from-step"
 

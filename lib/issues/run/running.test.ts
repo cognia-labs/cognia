@@ -11,7 +11,7 @@ jest.mock("@/stores/squads/agent-team-store/store", () => ({
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createCharacter } from "@/lib/db/characters"
 import { claimIssueRun, settleIssueRun } from "@/lib/db/issue-runs"
-import type { IssueRun } from "@/types/issues"
+import type { IssueRun } from "@cognia/plugin-contract/types/issues/index"
 import {
   SELF_ACTOR_KEY,
   listRunningIssueIds,

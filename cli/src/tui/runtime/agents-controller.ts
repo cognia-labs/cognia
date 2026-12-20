@@ -10,7 +10,7 @@ import { dispatchSubagent } from "@/lib/plugin/agent-sdk/dispatch"
 import { normalizeDispatchBudgetResult } from "@/lib/ai/agent/execution/delegation/dispatch-error"
 import { serializeMarkdownAgent } from "@/lib/agents/markdown-agents"
 import type { CaptureStreamEvent } from "@/lib/ai/agent/execution/capture-types"
-import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
+import type { PluginSubagentDef } from "@cognia/plugin-contract/types/plugin/plugin-subagent"
 import { listBackgroundTaskRecords } from "@/lib/db/background-tasks"
 import type { BackgroundTaskJournalRecord } from "@/lib/background-tasks/registry-core"
 

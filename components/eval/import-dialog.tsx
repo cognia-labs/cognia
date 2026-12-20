@@ -54,8 +54,8 @@ import type {
   ImportFormat,
   ImportPreview,
   ParsedRows,
-} from "@/types/eval/import"
-import type { GradingSpec } from "@/types/eval/grading"
+} from "@cognia/eval-core/domain/import"
+import type { GradingSpec } from "@cognia/eval-core/domain/grading"
 import { GradingEditor } from "./grading-editor"
 
 type SourceTab = "file" | "huggingface" | "history" | "foreign"

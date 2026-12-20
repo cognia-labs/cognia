@@ -26,11 +26,11 @@ import {
 } from "./ask-user-registry"
 import { __resetImElicitationForTesting } from "./im-elicitation-context"
 import type { ImElicitationContext } from "./im-elicitation-context"
-import type { ConversationReference } from "@/types/connectors/event"
+import type { ConversationReference } from "@cognia/plugin-contract/types/connectors/event"
 import type {
   ConnectorCallbackBindingRow,
   ConnectorCallbackEvent,
-} from "@/types/connectors/interaction"
+} from "@cognia/plugin-contract/types/connectors/interaction"
 import type { AskUserRequest } from "@/lib/ai/agent/execution/ask-user-tool"
 
 jest.mock("./approval-card-state", () => ({

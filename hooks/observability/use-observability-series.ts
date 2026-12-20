@@ -25,7 +25,7 @@ import {
 } from "@/lib/observability/aggregate-series"
 import { breakdownBy, type BreakdownRow } from "@/lib/observability/breakdown"
 import { pickBucketMs, type TimeRange } from "@/lib/observability/time-range"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 
 export interface ObservabilitySeries {
   /** The window every series below was bucketed over — what a chart drill clips to. */

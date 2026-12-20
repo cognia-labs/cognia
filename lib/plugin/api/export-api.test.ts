@@ -6,7 +6,11 @@
 import { createExportAPI, clearCustomExporters } from "./export-api"
 import { initializePluginPermissions } from "./permission-api"
 import { getPluginEventHooks } from "../messaging/hooks-system"
-import type { CustomExporter, ExportData, ExportFormat } from "@/types/plugin/plugin"
+import type {
+  CustomExporter,
+  ExportData,
+  ExportFormat,
+} from "@cognia/plugin-contract/types/plugin/plugin"
 
 // Mock stores and dependencies
 const mockSessions = [

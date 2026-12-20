@@ -15,7 +15,7 @@ jest.mock("./stack-list", () => ({
 import { act, fireEvent, render, screen } from "@testing-library/react"
 
 import { useGitStore } from "@/stores/git/git-store"
-import type { GitBranch } from "@/types/git"
+import type { GitBranch } from "@cognia/plugin-contract/types/git/index"
 
 import { RepositoryNavigator } from "./repository-navigator"
 

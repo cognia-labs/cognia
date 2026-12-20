@@ -12,7 +12,7 @@
 
 import Dexie from "dexie"
 import { listActiveJobsByTwin, listJobsByTwinAndStatus } from "@/lib/db/twin-jobs"
-import type { TwinJob } from "@/types/twin"
+import type { TwinJob } from "@cognia/plugin-contract/types/twin/index"
 import type { PetEmit } from "../pet-event-bus"
 import type { RowObserver } from "./goal-source"
 

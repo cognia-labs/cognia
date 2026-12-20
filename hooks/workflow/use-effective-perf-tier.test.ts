@@ -6,7 +6,7 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { getDb } from "@/lib/db/schema"
 import { createEditorStore } from "@/lib/workflow/editor/store"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { savePerformanceTierPref } from "@/lib/workflow/editor/performance-tier-prefs"
 import { useEffectivePerfTier } from "./use-effective-perf-tier"
 

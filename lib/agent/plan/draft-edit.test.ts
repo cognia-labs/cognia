@@ -3,7 +3,7 @@
  */
 
 import { applyPlanEditPatch, linearSteps, planEditsSettled } from "./draft-edit"
-import type { AgentPlan } from "@/types/agent/plan"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 
 const updatePlanDraft = jest.fn().mockResolvedValue(null)
 jest.mock("./runtime", () => ({

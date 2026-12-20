@@ -38,7 +38,7 @@ import type { UnifiedExecutionRow } from "@/lib/execution/monitor-model"
 import type {
   NotificationDeliveryIntent,
   NotificationIntentStatus,
-} from "@/types/notifications/delivery"
+} from "@cognia/plugin-contract/types/notifications/delivery"
 
 const STATUS_ICON: Record<NotificationIntentStatus, LucideIcon> = {
   prepared: SendIcon,

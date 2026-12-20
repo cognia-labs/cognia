@@ -29,8 +29,8 @@ import {
 import type { LaunchChildRunInput } from "@/lib/execution/launch-child-run"
 import { runCompletionRail } from "@/lib/ai/agent/agent-executor"
 import { getSubagent } from "@/lib/plugin/registries/subagent-registry"
-import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
-import type { PluginDispatchSubagentOptions } from "@/types/plugin/plugin-agent-sdk"
+import type { PluginSubagentDef } from "@cognia/plugin-contract/types/plugin/plugin-subagent"
+import type { PluginDispatchSubagentOptions } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 import { PluginPiiError } from "@/lib/plugin/api/plugin-pii-gate"
 
 // ADR-0090: the dispatch path routes through the unified authority, which

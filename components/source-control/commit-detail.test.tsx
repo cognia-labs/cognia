@@ -23,7 +23,7 @@ import {
 import { CommitDetail } from "./commit-detail"
 import { registerInlineLinkKind } from "@/lib/chat/inline-links"
 import { useGitStore } from "@/stores/git/git-store"
-import type { GitCommit } from "@/types/git"
+import type { GitCommit } from "@cognia/plugin-contract/types/git/index"
 
 const filesMock = gitCommitFiles as jest.Mock
 const diffMock = gitDiffCommit as jest.Mock

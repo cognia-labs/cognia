@@ -38,7 +38,7 @@ import { createVolcengineLimitsSource, type VolcengineQueryFn } from "./sources/
 import {
   isDescriptorUsageDefinition,
   isVolcengineUsageDefinition,
-} from "@/types/subscription/provider-definition"
+} from "@cognia/plugin-contract/types/subscription/provider-definition"
 
 import type {
   Account,
@@ -48,7 +48,7 @@ import type {
   ProviderId,
   ProviderLimits,
   ProviderPreset,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export interface LimitsRunnerDeps {
   authedGet: (url: string, headers?: Record<string, string>) => Promise<string>

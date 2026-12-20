@@ -1,7 +1,7 @@
 //! Shared types for the workflow subsystem.
 //!
 //! These mirror the IPC contract documented in `lib/workflow/runtime/tauri-bridge.ts`
-//! and the TypeScript definitions in `types/workflow/visual.ts`. Field names are
+//! and the TypeScript definitions in `packages/plugin-contract/src/types/workflow/visual.ts`. Field names are
 //! kept identical (camelCase via serde rename_all) so the JSON bridge has zero
 //! impedance.
 
@@ -26,7 +26,7 @@ pub const TRIGGER_KINDS: &[&str] = &[
     "trigger.workflow.completed",
 ];
 
-/// Run lifecycle states. Mirrors `RunStatus` in `types/workflow/visual.ts`.
+/// Run lifecycle states. Mirrors `RunStatus` in `packages/plugin-contract/src/types/workflow/visual.ts`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum RunStatus {

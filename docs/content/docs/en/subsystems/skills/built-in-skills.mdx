@@ -203,7 +203,7 @@ function computeHitlRequired(skill, isImSession, requireHitlForWrites, bypass): 
 
 ### Audit kinds
 
-Every dispatcher and bus path emits one of six audit kinds (`types/connectors/audit.ts:79-84`) so operators can
+Every dispatcher and bus path emits one of six audit kinds (`packages/plugin-contract/src/types/connectors/audit.ts:79-84`) so operators can
 reconstruct exactly why a skill fired or didn't:
 
 | Audit kind | Written at | Meaning |
@@ -367,7 +367,7 @@ When the dispatcher requires HITL it persists a callback binding via `recordCall
 (`a2ui-mapper.ts:171`) with `kind: "skill_invoke"` and `payload: { skillId, args }` (`dispatcher.ts:191`); the
 binding row id is `` `${adapterId}:${actionId}` `` with a default 30-day TTL (`a2ui-mapper.ts:169`). The
 `skill_invoke` kind is one of eleven union members in `ConnectorCallbackBindingKind`
-(`types/connectors/interaction.ts:189-200`, `skill_invoke` at `:194`).
+(`packages/plugin-contract/src/types/connectors/interaction.ts:189-200`, `skill_invoke` at `:194`).
 
 When the user clicks a button, the adapter normalizes the callback and the connector bus short-circuits on the
 binding kind (`bus.ts:893`): a `cancel` / dismiss audits `builtin_skill_hitl_rejected` (`bus.ts:899`),

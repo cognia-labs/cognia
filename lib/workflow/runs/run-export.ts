@@ -4,7 +4,10 @@
  * Blob-anchor pattern from `lib/workflow/editor/workflow-json.ts`.
  */
 
-import type { WorkflowRunEventRow, WorkflowRunRow } from "@/types/workflow/visual"
+import type {
+  WorkflowRunEventRow,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 function safeFileName(name: string): string {
   return name.replace(/[^a-z0-9-_]+/gi, "_") || "workflow"

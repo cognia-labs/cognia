@@ -1,7 +1,10 @@
 /**
  * @jest-environment node
  */
-import type { AcpCapabilities, ExternalAgentConfig } from "@/types/agent/external-agent"
+import type {
+  AcpCapabilities,
+  ExternalAgentConfig,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 import { DEFAULT_RESOLVED_CONFIG } from "../../config/schema"
 import { builtinCapabilities, isBuiltinBackend } from "./backend-capabilities"

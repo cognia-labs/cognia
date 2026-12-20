@@ -37,7 +37,7 @@ import {
   rejectRunLearningProposal,
   retryRunLearningProposal,
 } from "@/lib/execution/run-learning-materializer"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { RunRetrospectiveBundle } from "@/types/execution/retrospective"
 
 export interface DurableOperationsProps {

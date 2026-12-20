@@ -31,7 +31,7 @@ import type {
   DeliveryDecision,
   DeliveryDecisionAnswer,
   ExecutionRunInterrupt,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 
 export type DeliveryDecisionFormInterrupt = Pick<
   ExecutionRunInterrupt,

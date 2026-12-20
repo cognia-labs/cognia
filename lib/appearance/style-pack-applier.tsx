@@ -2,7 +2,10 @@
 
 import { useEffect } from "react"
 import { useSettingsStore } from "@/stores/settings"
-import { resolveStylePack, type StylePackSettings } from "@/types/appearance/style-pack"
+import {
+  resolveStylePack,
+  type StylePackSettings,
+} from "@cognia/plugin-contract/types/appearance/style-pack"
 import { applyDataAttrs } from "./css-var"
 
 /** Custom properties this applier owns on `<html>`. */

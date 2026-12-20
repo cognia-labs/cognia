@@ -3,11 +3,11 @@
 import { render, screen, within } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import type {
   VsCodeExtensionBlock,
   VsCodeUnsupportedContribution,
-} from "@/types/plugin/plugin-vscode"
+} from "@cognia/plugin-contract/types/plugin/plugin-vscode"
 import messages from "@/i18n/messages/en.json"
 import zhMessages from "@/i18n/messages/zh-CN.json"
 import { PluginVscodeCompatSection } from "./plugin-vscode-compat-section"

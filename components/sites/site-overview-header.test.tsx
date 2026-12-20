@@ -16,7 +16,7 @@ import type {
   SiteOperationRow,
   SiteProjectRow,
   SiteVersionRow,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 import { SiteOverviewHeader } from "./site-overview-header"
 
 function site(overrides: Partial<SiteProjectRow> = {}): SiteProjectRow {

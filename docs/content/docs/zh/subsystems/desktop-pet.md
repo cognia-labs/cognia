@@ -93,7 +93,7 @@ lib/pet/
 
 ## 四套受治理渲染器
 
-`types/pet/skin.ts` 为内置 **SVG**、**Live2D Cubism 3–5**、**Sprite v2** 和 **Media**（DSH WebM 视频包与 WebP/PNG 帧动画包）定义统一契约：类型化资源选择、能力矩阵、渲染模式、视线目标和结构化诊断。未知或已删除的选择会带诊断地归一化为 SVG；不会出现空白渲染，也不会静默进入永久降级。
+`packages/plugin-contract/src/types/pet/skin.ts` 为内置 **SVG**、**Live2D Cubism 3–5**、**Sprite v2** 和 **Media**（DSH WebM 视频包与 WebP/PNG 帧动画包）定义统一契约：类型化资源选择、能力矩阵、渲染模式、视线目标和结构化诊断。未知或已删除的选择会带诊断地归一化为 SVG；不会出现空白渲染，也不会静默进入永久降级。
 
 `lib/pet/skin-runtime.ts` 是每个 WebView JavaScript realm 中唯一的昂贵资源所有者。它按 `configuration > interactive > console > thumbnail` 仲裁唯一实时渲染器，为未获得租约的预览保留中性快照，按资源复用对象 URL 与缓存，统计 renderer/WebGL/ticker/timer/URL/load/context-loss/fallback，并在资源失效或 WebView 销毁时释放。隐藏、挂起、减少动效和点击穿透暂停都会停止更新回调。Live2D 正常上限 60 fps，低功耗为 30 fps，静默期为 12 fps。
 

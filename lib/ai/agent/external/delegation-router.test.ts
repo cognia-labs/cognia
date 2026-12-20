@@ -1,5 +1,5 @@
 import { routeDelegation } from "./delegation-router"
-import type { ExternalAgentDelegationResult } from "@/types/agent/external-agent"
+import type { ExternalAgentDelegationResult } from "@cognia/plugin-contract/types/agent/external-agent"
 
 const NO_MATCH: ExternalAgentDelegationResult = {
   shouldDelegate: false,

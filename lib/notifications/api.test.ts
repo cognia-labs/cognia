@@ -19,7 +19,7 @@ import {
   retryNotificationDelivery,
   cancelNotificationDelivery,
 } from "./api"
-import type { NotificationScope } from "@/types/notifications/scope"
+import type { NotificationScope } from "@cognia/plugin-contract/types/notifications/scope"
 
 // The center write goes through the lazily-imported `./runtime` `notify`.
 // Mock it to pass through to the real implementation EXCEPT when the marker

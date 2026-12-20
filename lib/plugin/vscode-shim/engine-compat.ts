@@ -45,7 +45,7 @@
  */
 
 import { satisfiesConstraint } from "@/lib/plugin/package/dependency-resolver"
-import type { VsCodePermissionInference } from "@/types/plugin/plugin-vscode"
+import type { VsCodePermissionInference } from "@cognia/plugin-contract/types/plugin/plugin-vscode"
 
 import coverage from "./vscode-api-coverage.generated.json"
 

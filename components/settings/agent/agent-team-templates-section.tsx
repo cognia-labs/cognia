@@ -81,7 +81,7 @@ import {
   type TemplateExportRequest,
 } from "@/components/templates/template-export-dialog"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { AgentTeamTemplate } from "@/types/agent/agent-team"
+import type { AgentTeamTemplate } from "@cognia/plugin-contract/types/agent/agent-team"
 import { createLogger } from "@cognia/logging"
 import type { PluginAgentTeamTemplateWarning } from "@/lib/plugin/registries/agent-team-template-registry"
 import { publishSquadTemplateToPlatform } from "@/lib/squads/publish-template-to-platform"

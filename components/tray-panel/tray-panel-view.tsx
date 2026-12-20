@@ -83,7 +83,7 @@ import {
   type GlancePresetId,
   type GlanceScope,
   type GlanceWidthStep,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import { TrayPanelDelegateBar } from "./tray-panel-delegate-bar"
 import { TrayPanelEditMode } from "./tray-panel-edit-mode"

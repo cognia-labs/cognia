@@ -122,7 +122,7 @@ import { chooseSessionComposition, sessionComposition } from "@/lib/agent/sessio
 import { selectVisibleMessages, useChatStore } from "@/stores/chat"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"
-import { type ExternalAgentImageContent } from "@/types/agent/external-agent"
+import { type ExternalAgentImageContent } from "@cognia/plugin-contract/types/agent/external-agent"
 import { isCapabilityUsable } from "@cognia/agent-config-types/external-agent-capability"
 import { createDiagnostic, type CogniaDiagnostic } from "@cognia/diagnostics"
 import type { UIMessage } from "ai"
@@ -130,7 +130,7 @@ import { type useTranslations } from "next-intl"
 import { type AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import { type SessionCoalescingRegistry } from "@/lib/chat/stream-coalescing"
 import { type SendOptions, type SendContent, type ChatSession } from "@cognia/agent-config-types"
-import { type SessionExecutionContext } from "@/types/execution-context"
+import { type SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 import { type RoutingDecision } from "@/lib/ai/agent/external/delegation-router"
 import { type AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 import { type RendererToolHost } from "@/lib/ai/agent/external/session/renderer-tool-host"
@@ -716,7 +716,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
     const { gateExternalNativeCall } =
       await import("@/lib/ai/agent/external/policy/native-call-gate")
     const gateNativeCall = (
-      request: import("@/types/agent/external-agent").AcpPermissionRequest,
+      request: import("@cognia/plugin-contract/types/agent/external-agent").AcpPermissionRequest,
       approval: import("@cognia/agent-config-types").PendingApproval
     ) =>
       gateExternalNativeCall(
@@ -988,7 +988,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
     }
     let hostedServerNames: string[] = []
     const handleExternalEvent = (
-      event: import("@/types/agent/external-agent").ExternalAgentEvent
+      event: import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentEvent
     ) => {
       if (gatewayController?.signal.aborted || externalFence?.shouldPersist?.() === false) return
       if (event.type === "session_start") {

@@ -24,7 +24,7 @@ import { resolveIcon } from "@/lib/icons/resolve-icon"
 import { usePluginIconSrc } from "@/hooks/plugins/use-plugin-icon-src"
 import { resolvePluginIcon } from "@/lib/plugin/utils/icon"
 import { cn } from "@/lib/utils"
-import type { PluginResolvedIcon } from "@/types/plugin"
+import type { PluginResolvedIcon } from "@cognia/plugin-contract/types/plugin/index"
 
 const PALETTE = [
   "bg-rose-500",

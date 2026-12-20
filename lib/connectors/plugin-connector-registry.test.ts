@@ -19,7 +19,7 @@ import {
   registerPluginConnector,
   unregisterPluginConnectors,
 } from "./plugin-connector-registry"
-import type { PluginConnectorDef } from "@/types/plugin/plugin"
+import type { PluginConnectorDef } from "@cognia/plugin-contract/types/plugin/plugin"
 
 function def(over: Partial<PluginConnectorDef> = {}): PluginConnectorDef {
   return {

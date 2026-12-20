@@ -18,7 +18,7 @@
 
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
-import type { TeamExecutionPattern } from "@/types/agent/agent-team"
+import type { TeamExecutionPattern } from "@cognia/plugin-contract/types/agent/agent-team"
 import { assessRouting } from "./assess-routing"
 import { composeRoster } from "./compose-roster"
 import { decomposeTasks } from "./decompose-tasks"

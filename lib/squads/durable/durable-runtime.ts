@@ -31,11 +31,11 @@ import { createExecutionRun, getExecutionRun, runEventJournal } from "@/lib/db/e
 import { agentTeamExecutionRunId } from "@/lib/execution/agent-team-bridge"
 import { isPathWithinRoot, normalizeFsPath } from "@/lib/files/permissions"
 import { isTauri } from "@/lib/tauri"
-import type { AgentTeam, TeammateRuntime } from "@/types/agent/agent-team"
+import type { AgentTeam, TeammateRuntime } from "@cognia/plugin-contract/types/agent/agent-team"
 import type {
   AgentTeamChildRun,
   AgentTeamExecutionConstraints,
-} from "@/types/agent/agent-team-runtime"
+} from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 
 export type {
   DurableChildControl,

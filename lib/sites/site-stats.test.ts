@@ -4,7 +4,7 @@ import type {
   SiteOperationRow,
   SiteResourceRow,
   SiteVersionRow,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 
 function version(over: Partial<SiteVersionRow> & Pick<SiteVersionRow, "id">): SiteVersionRow {
   return {

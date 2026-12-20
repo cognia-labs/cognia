@@ -14,7 +14,7 @@
  * {@link judgeProgress} — see below.
  */
 import { z } from "zod"
-import type { AgentTeamTask } from "@/types/agent/agent-team"
+import type { AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { TeamRunContext } from "../team-run-context"
 import { readDependencyResultsForRun } from "../memory/shared-memory-orchestrator"
 import { dispatchStructured } from "../teammate/structured-dispatch"

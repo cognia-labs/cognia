@@ -11,7 +11,7 @@ import {
 } from "./engine-compat"
 import { inferPermissions } from "./permission-inference"
 import type { VsixInstallResult } from "./vsix-installer"
-import type { VsCodePermissionInference } from "@/types/plugin/plugin-vscode"
+import type { VsCodePermissionInference } from "@cognia/plugin-contract/types/plugin/plugin-vscode"
 
 const encoder = new TextEncoder()
 

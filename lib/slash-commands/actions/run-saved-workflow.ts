@@ -13,7 +13,7 @@
  */
 
 import type { SlashContext } from "../builtin"
-import type { TriggerEvent, WorkflowRow } from "@/types/workflow/visual"
+import type { TriggerEvent, WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 /** Pure matcher: exact id, exact name (case-insensitive), then name substring. */
 export function matchWorkflows(workflows: WorkflowRow[], query: string): WorkflowRow[] {

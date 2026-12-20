@@ -1,4 +1,4 @@
-import type { JsonSchema } from "@/types/external-service"
+import type { JsonSchema } from "@cognia/plugin-contract/types/external-service"
 import type { AcpElicitationRequest } from "@cognia/agent-contracts/external-agent"
 import { elicitationFormSchemaSafetyError } from "@cognia/agent-contracts/external-agent"
 

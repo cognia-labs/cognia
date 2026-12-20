@@ -1,5 +1,5 @@
-import type { EvalCase } from "@/types/eval/eval"
-import type { EvalDatasetVersion } from "@/types/eval/version"
+import type { EvalCase } from "@cognia/plugin-contract/types/eval/eval"
+import type { EvalDatasetVersion } from "@cognia/eval-core/domain/version"
 import { diffVersions, planRestore, versionCaseIds } from "./version-diff"
 
 function evalCase(id: string, over: Partial<EvalCase> = {}): EvalCase {

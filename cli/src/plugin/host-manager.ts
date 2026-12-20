@@ -6,7 +6,7 @@
 import type { HostManager } from "./host"
 import type { PluginGraphReservation } from "@/lib/plugin/core/lifecycle-coordinator"
 import { isPluginRuntimeStopped } from "@/lib/plugin/lifecycle/runtime-state"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 /** The lifecycle slice of `PluginManager` the host needs. */
 export interface ManagerLike {

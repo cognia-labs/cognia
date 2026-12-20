@@ -4,7 +4,7 @@ import { effectiveStateIsolation } from "@/components/agent/external-agent/add-a
 import type {
   UpdateExternalAgentInput,
   ExternalAgentStateIsolation,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 export interface ConnectionDraft {
   name: string

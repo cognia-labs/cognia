@@ -1,7 +1,7 @@
 import { renderHook } from "@testing-library/react"
 
 import type { NotificationRecord } from "@/types/notifications"
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 
 jest.mock("dexie-react-hooks", () => ({ useLiveQuery: jest.fn() }))
 jest.mock("@/hooks/use-network-status", () => ({ useNetworkStatus: jest.fn() }))

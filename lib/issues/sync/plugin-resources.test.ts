@@ -1,7 +1,7 @@
 import { pluginResourceState, resolvePluginSyncBindings } from "./plugin-resources"
 import { IssueSyncRegistry } from "./registry"
 import type { IssueSyncProvider, IssueSyncResourceDescriptor } from "./types"
-import type { IssueProjectResource } from "@/types/issues"
+import type { IssueProjectResource } from "@cognia/plugin-contract/types/issues/index"
 
 const resource: Extract<IssueProjectResource, { kind: "plugin" }> = {
   kind: "plugin",

@@ -33,7 +33,7 @@ import type {
   ComponentStyleOverride,
   ComponentStyles,
   ComponentTonality,
-} from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/index"
 
 const INHERIT = "__inherit"
 

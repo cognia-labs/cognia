@@ -8,7 +8,7 @@ import {
   type VisualWorkflow,
   type WorkflowRunEventRow,
   type WorkflowRunRow,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 const pushMock = jest.fn()
 jest.mock("next/navigation", () => ({

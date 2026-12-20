@@ -9,8 +9,8 @@ import {
 } from "@/lib/db/execution-runs"
 import type { ChatSession } from "@cognia/agent-config-types"
 
-import type { AgentTeamRunRecord } from "@/types/agent/agent-team-runtime"
-import type { RunEventType, RunUsageSnapshot } from "@/types/execution/run"
+import type { AgentTeamRunRecord } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
+import type { RunEventType, RunUsageSnapshot } from "@cognia/plugin-contract/types/execution/run"
 
 import { ensureConnectorRunBinding } from "./agent-state-bridge"
 import {

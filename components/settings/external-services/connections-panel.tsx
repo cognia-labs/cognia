@@ -6,7 +6,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 import { listPlugins } from "@/lib/db/plugins"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { collectPluginRuntimeProfileDiagnostics } from "@/lib/plugin/core/runtime-compatibility"
 import { useExternalServiceRuntimeProfile } from "@/hooks/plugins/use-external-service-runtime-profile"
 import {

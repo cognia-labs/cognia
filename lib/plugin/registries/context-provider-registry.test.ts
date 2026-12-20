@@ -6,7 +6,7 @@ import {
   listContextProviderIds,
   __resetContextProvidersForTesting,
 } from "./context-provider-registry"
-import type { PluginContextProvider } from "@/types/plugin/plugin-context-provider"
+import type { PluginContextProvider } from "@cognia/plugin-contract/types/plugin/plugin-context-provider"
 
 const p = (id: string): PluginContextProvider => ({ id, provide: () => "ctx" })
 

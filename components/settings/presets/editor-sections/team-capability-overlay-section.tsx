@@ -19,7 +19,7 @@ import { useTranslations } from "next-intl"
 
 import { Badge } from "@/components/ui/badge"
 import { SettingsCard } from "@/components/settings/common/settings-section"
-import type { TeamCapabilityBundle } from "@/types/agent/agent-team"
+import type { TeamCapabilityBundle } from "@cognia/plugin-contract/types/agent/agent-team"
 
 import type { PresetEditorState } from "../preset-editor-state"
 

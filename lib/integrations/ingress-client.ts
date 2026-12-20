@@ -25,7 +25,7 @@ import type {
   IntegrationIngressVerification,
   IntegrationIngressEndpoint,
   IntegrationVerifiedDelivery,
-} from "@/types/plugin/plugin-integration"
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
 
 interface IngressRouteInput {
   routeId: string

@@ -8,7 +8,7 @@ jest.mock("@/lib/workflow/nodes/ai/ai-prompt-routed", () => ({
 import { routedAgentPrompt, runPanelFromProposal, runSingleSendFromProposal } from "./run-executor"
 import type { RunExecutorDeps } from "./run-executor"
 import type { AutoOrchestrationProposal } from "./types"
-import type { TeamRoutingAssessment } from "@/types/agent/agent-team"
+import type { TeamRoutingAssessment } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const assessment: TeamRoutingAssessment = {
   recommendedPattern: "single_agent_recommended",

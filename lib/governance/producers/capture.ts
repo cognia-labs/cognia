@@ -6,7 +6,7 @@
  */
 
 import { GOVERNANCE_CONTRACT_VERSION } from "@cognia/agent-config-types/governance"
-import type { CapturedItem } from "@/types/capture"
+import type { CapturedItem } from "@cognia/plugin-contract/types/capture/index"
 import { sha256Hex } from "@/lib/data/crypto"
 import { recordEvidenceRef, recordProvenanceEnvelope } from "@/lib/db/governance-ledger"
 

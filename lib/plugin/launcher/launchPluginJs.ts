@@ -14,7 +14,7 @@
 
 import { getPluginI18nBundle } from "@/lib/i18n/plugin-i18n-registry"
 import { decodeBase64, encodeBase64 } from "@cognia/plugin-contract/lib/share/encoding"
-import type { PluginManifest, PluginPermission } from "@/types/plugin"
+import type { PluginManifest, PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import { invoke } from "@tauri-apps/api/core"
 
 /**

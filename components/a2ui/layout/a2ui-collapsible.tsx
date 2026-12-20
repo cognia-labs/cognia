@@ -8,7 +8,7 @@ import type {
   A2UIBaseComponent,
   A2UIStringOrPath,
   A2UIBooleanOrPath,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { getBindingPath } from "@cognia/a2ui-core/data-model"
 import { useA2UIData } from "../a2ui-context"
 

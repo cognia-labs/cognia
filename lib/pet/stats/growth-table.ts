@@ -6,8 +6,12 @@
 // a day" nurture cadence. Burst + error-recovery signals are injected via `ctx`
 // so the function stays pure (no ledger I/O, no clock read beyond `input.now`).
 
-import type { PetEventKind, PetEventSource, PetStatProgress } from "@/types/pet"
-import { STAT_KEYS, ZERO_STAT_PROGRESS } from "@/types/pet"
+import type {
+  PetEventKind,
+  PetEventSource,
+  PetStatProgress,
+} from "@cognia/plugin-contract/types/pet/index"
+import { STAT_KEYS, ZERO_STAT_PROGRESS } from "@cognia/plugin-contract/types/pet/index"
 
 /** Window over which a flurry of events counts as a "burst" (chaos growth). */
 export const CHAOS_BURST_WINDOW_MS = 60_000

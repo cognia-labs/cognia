@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import { MonacoLinkCard } from "./monaco-link-card"
-import { DEFAULT_MONACO_LINK } from "@/types/appearance"
-import type { MonacoLinkSettings } from "@/types/appearance"
+import { DEFAULT_MONACO_LINK } from "@cognia/plugin-contract/types/appearance/index"
+import type { MonacoLinkSettings } from "@cognia/plugin-contract/types/appearance/index"
 
 const mockSave = jest.fn()
 let mockMonacoLink: MonacoLinkSettings = { ...DEFAULT_MONACO_LINK }

@@ -10,7 +10,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import type { MemoryConfig, MemoryScope } from "@/types/memory/memory"
+import type { MemoryConfig, MemoryScope } from "@cognia/plugin-contract/types/memory/memory"
 import { GatedGroup, MemoryToggleRow } from "../memory-controls"
 
 export interface LearningPanelProps {

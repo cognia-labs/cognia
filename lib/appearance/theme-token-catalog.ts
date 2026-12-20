@@ -37,7 +37,7 @@
  * matches what the stylesheet would have produced.
  */
 import { converter, formatCss, interpolate, parse } from "culori"
-import type { ResolvedThemeColors, ThemeColors } from "@/types/plugin/plugin"
+import type { ResolvedThemeColors, ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 
 const toOklch = converter("oklch")
 

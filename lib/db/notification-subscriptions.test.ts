@@ -7,7 +7,10 @@
  */
 
 import { createDbTestFixture } from "./test-fixture"
-import { scopeKeyOf, type NotificationScope } from "@/types/notifications/scope"
+import {
+  scopeKeyOf,
+  type NotificationScope,
+} from "@cognia/plugin-contract/types/notifications/scope"
 import { persistDeliveryIntent, getDeliveryIntent } from "./notification-delivery"
 import {
   upsertNotificationSubscription,

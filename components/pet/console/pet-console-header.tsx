@@ -24,8 +24,12 @@ import {
   FeaturePageHeader,
   type FeatureHeaderStatus,
 } from "@/components/feature-shell/feature-page-header"
-import { normalizeCoins } from "@/types/pet"
-import type { PetProfile, PetSkinId, PetSkinSelection } from "@/types/pet"
+import { normalizeCoins } from "@cognia/plugin-contract/types/pet/index"
+import type {
+  PetProfile,
+  PetSkinId,
+  PetSkinSelection,
+} from "@cognia/plugin-contract/types/pet/index"
 import type { PetView } from "@/lib/pet/runtime/pet-view"
 import { PetRenderer } from "../pet-renderer"
 import { PetNameEditor } from "../pet-name-editor"

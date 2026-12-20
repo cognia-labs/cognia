@@ -41,7 +41,7 @@ import {
 } from "@/lib/glance/mobile-layout"
 import { DEFAULT_GLANCE_PANEL_SETTINGS, layoutFromPreset } from "@/lib/glance/presets"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import type { GlancePanelSettings } from "@/types/glance/layout"
+import type { GlancePanelSettings } from "@cognia/plugin-contract/types/glance/layout"
 import type { TrayPanelAction } from "@/lib/tray-panel/types"
 
 import { TrayPanelSettings } from "./tray-panel-settings"

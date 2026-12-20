@@ -18,7 +18,7 @@ import { CustomSourcesCard } from "@/components/settings/subscription/custom-sou
 import {
   DEFAULT_ANTHROPIC_SUBSCRIPTION_SETTINGS as DEFAULT_SUBSCRIPTION_SETTINGS,
   type AnthropicSubscriptionSettings as SubscriptionSettings,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 import { PROBE_CADENCE_FLOOR_MS, clampCadence } from "@/lib/subscription/anthropic/scheduler"
 import {
   DEFAULT_QUOTA_PROTECTION_5H_PCT,

@@ -5,7 +5,7 @@
 // into the disclosure clipper. Pure — no Dexie.
 
 import { deriveFactFromRunEvent, renderFactForTarget, runFactLogicalKey } from "./facts"
-import type { ExecutionRun, RunEvent } from "@/types/execution/run"
+import type { ExecutionRun, RunEvent } from "@cognia/plugin-contract/types/execution/run"
 
 function run(over: Partial<ExecutionRun> = {}): ExecutionRun {
   return {

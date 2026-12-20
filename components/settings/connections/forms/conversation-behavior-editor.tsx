@@ -41,7 +41,7 @@ import type {
   ActiveRunDispatchMode,
   ConnectorMode,
   InboundActivationPolicy,
-} from "@/types/connectors/policy"
+} from "@cognia/plugin-contract/types/connectors/policy"
 
 export interface ConversationBehaviorValue {
   /** Legacy three-value mirror. Still written, no longer the thing routing reads. */

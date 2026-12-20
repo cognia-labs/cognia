@@ -5,7 +5,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { formatContextSelectionsForLLM } from "@/lib/artifacts/format-selection-context"
 import { citationsForSelections } from "@/lib/chat/mentions/selection-citations"
 import { checkEntitySelection } from "@/lib/chat/mentions/entity-sources"
-import type { EntitySelectionRef } from "@/types/artifact/artifact"
+import type { EntitySelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 import {
   buildMessageExcerptSelection,
   comparableExcerptText,

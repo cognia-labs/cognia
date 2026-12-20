@@ -16,7 +16,11 @@
 import { z } from "zod"
 
 import type { IssueBulkAction } from "@/lib/issues/bulk-actions"
-import { ISSUE_PRIORITIES, ISSUE_STAGE_MAX, ISSUE_STATUSES } from "@/types/issues"
+import {
+  ISSUE_PRIORITIES,
+  ISSUE_STAGE_MAX,
+  ISSUE_STATUSES,
+} from "@cognia/plugin-contract/types/issues/index"
 import { registerBuiltInSkill } from "../registry"
 import type { BuiltInSkill } from "../types"
 import { buildConfirmSurface } from "../_shared/confirm-surface"

@@ -6,8 +6,15 @@
  * after a decision is made.
  */
 
-import { isReplyToSelf, type NormalizedInboundEvent } from "@/types/connectors/event"
-import type { TriggerBlocker, TriggerPolicy, TriggerRule } from "@/types/connectors/policy"
+import {
+  isReplyToSelf,
+  type NormalizedInboundEvent,
+} from "@cognia/plugin-contract/types/connectors/event"
+import type {
+  TriggerBlocker,
+  TriggerPolicy,
+  TriggerRule,
+} from "@cognia/plugin-contract/types/connectors/policy"
 import { safePatternTest } from "@/lib/utils/safe-pattern"
 
 /**

@@ -19,25 +19,28 @@ import type {
   EngagementMode,
 } from "@cognia/agent-config-types/agent-composition"
 import type { MediaModelGrant } from "@/lib/connectors/media-model-gate"
-import type { OutboundRequest } from "@/types/connectors/outbound"
-import type { RoomMember, RoomMemberRead } from "@/types/connectors/room-members"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
+import type {
+  RoomMember,
+  RoomMemberRead,
+} from "@cognia/plugin-contract/types/connectors/room-members"
 import type {
   ActiveRunDispatchMode,
   DeliveryReadiness,
   InboundActivationPolicy,
   TriggerPolicy,
   ConnectorMode,
-} from "@/types/connectors/policy"
+} from "@cognia/plugin-contract/types/connectors/policy"
 import type {
   ConversationDeliveryTarget,
   ConversationReference,
   NormalizedInboundEvent,
   PlatformIdentity,
-} from "@/types/connectors/event"
-import type { AuditEntry } from "@/types/connectors/audit"
-import type { EscalationPolicy } from "@/types/connectors/escalation"
-import type { MessageSegment } from "@/types/connectors/segment"
-import type { ConnectorCallbackBindingRow } from "@/types/connectors/interaction"
+} from "@cognia/plugin-contract/types/connectors/event"
+import type { AuditEntry } from "@cognia/plugin-contract/types/connectors/audit"
+import type { EscalationPolicy } from "@cognia/plugin-contract/types/connectors/escalation"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import type { ConnectorCallbackBindingRow } from "@cognia/plugin-contract/types/connectors/interaction"
 export type {
   AdapterCredentialLane,
   AdapterImplMetadata,
@@ -197,11 +200,11 @@ export interface InboundLedgerRow {
   }
   /** Non-indexed operator-confirmed cross-app QQ group link (QQ-12). */
   qqGroupLink?: QQGroupLinkRecord
-  asset?: import("@/types/connectors/management").ConnectorAsset
+  asset?: import("@cognia/plugin-contract/types/connectors/management").ConnectorAsset
   deliveryReceipt?: import("@/lib/connectors/delivery-receipts").ConnectorDeliveryReceipt
   deliveryStatus?: {
     conversationKey: string
-    update: import("@/types/connectors/event").ConnectorDeliveryStatus
+    update: import("@cognia/plugin-contract/types/connectors/event").ConnectorDeliveryStatus
     timestamp: number
     conflict?: true
     resolvedAt?: number
@@ -871,7 +874,7 @@ export interface ConnectorDraftPostApprovalAction {
   briefTitle?: string
   /** Deferred new-group creation executed ONLY once a human approves the draft (ADV08). */
   pendingChat?: {
-    platform: import("@/types/connectors/platform-kind").PlatformKind
+    platform: import("@cognia/plugin-contract/types/connectors/platform-kind").PlatformKind
     adapterId: string
     title: string
     memberIds: string[]
@@ -882,7 +885,7 @@ export interface ConnectorDraftPostApprovalAction {
     conversationKey: string
     sessionId: string
     chatId: string
-    conversationRef: import("@/types/connectors/event").ConversationReference
+    conversationRef: import("@cognia/plugin-contract/types/connectors/event").ConversationReference
     invalidMemberIds?: string[]
   }
   overridePatch: {

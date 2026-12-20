@@ -15,7 +15,7 @@ import {
   parseCanvasSymbols,
 } from "./canvas-outline-panel"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
-import type { ArtifactLanguage } from "@/types/artifact/artifact"
+import type { ArtifactLanguage } from "@cognia/plugin-contract/types/artifact/artifact"
 
 const TS_SOURCE = `function greet(name) {
   return "hi " + name

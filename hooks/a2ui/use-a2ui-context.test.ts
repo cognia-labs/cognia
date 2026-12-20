@@ -18,7 +18,7 @@ import {
   useA2UIDisabled,
 } from "./use-a2ui-context"
 import type { A2UIActionsContextValue, A2UIDataContextValue } from "@/types/a2ui/context"
-import type { A2UIComponent } from "@/types/a2ui/schema"
+import type { A2UIComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 
 const componentRegistry: Record<string, A2UIComponent> = {
   btn: { id: "btn", component: "Button", text: "Click" } as A2UIComponent,

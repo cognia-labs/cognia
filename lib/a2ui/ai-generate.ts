@@ -47,9 +47,9 @@ import type {
   A2UIComputedFields,
   A2UIComputedFieldsUpdate,
   A2UIDispatchMessage,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { isA2UIComputedFields } from "@cognia/a2ui-core/computed"
-import type { A2UISegmentContent } from "@/types/connectors/segment"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
 
 const log = loggers.a2ui
 

@@ -30,7 +30,7 @@
 
 import { useState } from "react"
 
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 
 import { PluginConnectorConfigDialog } from "./forms/plugin-connector-config"

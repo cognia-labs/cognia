@@ -15,9 +15,13 @@
  */
 
 import { nanoid } from "nanoid"
-import type { AgentPlan, PlanStep } from "@/types/agent/plan"
-import { DEFAULT_RETRY_POLICY } from "@/types/workflow/visual"
-import type { VisualWorkflow, WorkflowEdge, WorkflowNode } from "@/types/workflow/visual"
+import type { AgentPlan, PlanStep } from "@cognia/plugin-contract/types/agent/plan"
+import { DEFAULT_RETRY_POLICY } from "@cognia/plugin-contract/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowEdge,
+  WorkflowNode,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 /** Prefix of every workflow id `synthesizePlanWorkflow` gives a plan's own run. */
 const PLAN_WORKFLOW_ID_PREFIX = "__plan__:"

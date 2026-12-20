@@ -83,7 +83,7 @@ import {
 } from "@/stores/agent/custom-mode-store"
 import { builtInPresetCatalog, visiblePresets } from "@/lib/agent/composition/preset-catalog"
 import { presetDisplayName } from "@/lib/agent/composition/preset-label"
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 import { CustomModeEditor } from "@/components/agent/mode/custom-mode-editor"
 
 // =============================================================================

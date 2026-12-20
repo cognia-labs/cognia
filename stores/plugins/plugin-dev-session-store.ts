@@ -4,7 +4,7 @@ import type {
   PluginActivationProof,
   PluginDevReloadResult,
 } from "@/lib/cli-bridge/handlers/plugin-dev-reload"
-import type { PluginType } from "@/types/plugin"
+import type { PluginType } from "@cognia/plugin-contract/types/plugin/index"
 
 const MAX_SESSIONS = 10
 const MAX_ATTEMPTS = 50

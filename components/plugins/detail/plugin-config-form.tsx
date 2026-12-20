@@ -65,7 +65,7 @@ import {
   parsePluginConfigEnvReference,
 } from "@/lib/plugin/core/config-references"
 import { validatePluginConfig } from "@/lib/plugin/core/basic-validation"
-import type { PluginConfigSchema, PluginManifest } from "@/types/plugin/plugin"
+import type { PluginConfigSchema, PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"

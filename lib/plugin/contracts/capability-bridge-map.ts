@@ -29,7 +29,7 @@
  *     drops a registry export fails loudly.
  */
 
-import type { PluginSubscriptionProviderDefinition } from "@/types/subscription/provider-definition"
+import type { PluginSubscriptionProviderDefinition } from "@cognia/plugin-contract/types/subscription/provider-definition"
 import {
   registerPluginSubscriptionProvider,
   unregisterSubscriptionProvidersByPlugin,
@@ -45,15 +45,15 @@ import type {
   PluginAgentTeamTemplateDef,
   PluginManifestTrayItemDef,
   PluginManifestGlanceModuleDef,
-} from "@/types/plugin"
-import type { PluginCharacterPackDef } from "@/types/plugin/plugin-character-pack"
-import type { PluginSharedMemoryAdapterDef } from "@/types/plugin/plugin-shared-memory-adapter"
-import type { PluginBalanceAdapterDef } from "@/types/plugin/plugin-balance-adapter"
-import type { PluginLimitsSourceDef } from "@/types/plugin/plugin-limits-source"
-import type { PluginProviderOperationAdapterDef } from "@/types/plugin/plugin-provider-operation-adapter"
-import type { PluginImRateSourceDef } from "@/types/plugin/plugin-im-rate-source"
-import type { PluginWorkflowTemplateDef } from "@/types/plugin/plugin-workflow-template"
-import type { PluginViewContainerDef } from "@/types/plugin/plugin-view-container"
+} from "@cognia/plugin-contract/types/plugin/index"
+import type { PluginCharacterPackDef } from "@cognia/plugin-contract/types/plugin/plugin-character-pack"
+import type { PluginSharedMemoryAdapterDef } from "@cognia/plugin-contract/types/plugin/plugin-shared-memory-adapter"
+import type { PluginBalanceAdapterDef } from "@cognia/plugin-contract/types/plugin/plugin-balance-adapter"
+import type { PluginLimitsSourceDef } from "@cognia/plugin-contract/types/plugin/plugin-limits-source"
+import type { PluginProviderOperationAdapterDef } from "@cognia/plugin-contract/types/plugin/plugin-provider-operation-adapter"
+import type { PluginImRateSourceDef } from "@cognia/plugin-contract/types/plugin/plugin-im-rate-source"
+import type { PluginWorkflowTemplateDef } from "@cognia/plugin-contract/types/plugin/plugin-workflow-template"
+import type { PluginViewContainerDef } from "@cognia/plugin-contract/types/plugin/plugin-view-container"
 import {
   registerMcpServerPreset,
   unregisterMcpServerPresetsByPlugin,
@@ -139,11 +139,17 @@ import {
   assertValidPetAchievementDef,
   assertValidPetItemDef,
 } from "@/lib/plugin/registries/pet-contribution-validation"
-import type { PluginQuickActionDef, PluginAuthProviderDef } from "@/types/plugin"
+import type {
+  PluginQuickActionDef,
+  PluginAuthProviderDef,
+} from "@cognia/plugin-contract/types/plugin/index"
 import { registerTrayItem, unregisterTrayItemsByPlugin } from "@/lib/tray/registry"
 import { glancePluginModules } from "@/lib/glance/plugin-registry"
-import type { PluginPetAchievementDef, PluginPetItemDef } from "@/types/plugin/plugin-pet"
-import type { PluginPiPackageDef } from "@/types/plugin/plugin-pi-package"
+import type {
+  PluginPetAchievementDef,
+  PluginPetItemDef,
+} from "@cognia/plugin-contract/types/plugin/plugin-pet"
+import type { PluginPiPackageDef } from "@cognia/plugin-contract/types/plugin/plugin-pi-package"
 import {
   registerContributedPiPackage,
   unregisterContributedPiPackagesByPlugin,

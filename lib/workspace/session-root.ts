@@ -32,9 +32,9 @@
  * root. What was wrong before was reaching for it while a binding existed.
  */
 
-import type { SessionExecutionContext } from "@/types/execution-context"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 import type { Project } from "@/types"
-import type { WorkspaceRoot } from "@/types/workspace"
+import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 
 import { resolveSessionWorkspaceRoot } from "@/lib/task-workspace/session-execution-context"
 import { primaryRootOf } from "./roots"

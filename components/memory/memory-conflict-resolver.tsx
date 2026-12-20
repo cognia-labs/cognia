@@ -31,7 +31,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { useMemoryCommand } from "@/hooks/memory/use-memory-command"
 import type { ManageMemoryCommand } from "@/lib/memory/control-plane/manage"
 import { cn } from "@/lib/utils"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 
 export interface MemoryConflictResolverProps {
   open: boolean

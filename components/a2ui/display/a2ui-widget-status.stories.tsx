@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { A2UIWidgetStatus } from "./a2ui-widget-status"
-import type { A2UIWidgetStatusComponent } from "@/types/a2ui/schema"
+import type { A2UIWidgetStatusComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
 
 const status = (over: Partial<A2UIWidgetStatusComponent> = {}): A2UIWidgetStatusComponent => ({

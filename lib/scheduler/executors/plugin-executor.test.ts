@@ -27,7 +27,7 @@ import {
 import {
   PLUGIN_TASK_HANDLER_LOG_KIND,
   PLUGIN_TASK_METRICS_LOG_KIND,
-} from "@/types/plugin/plugin-scheduler"
+} from "@cognia/plugin-contract/types/plugin/plugin-scheduler"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 
 function makeTask(payload: unknown): ScheduledTask {

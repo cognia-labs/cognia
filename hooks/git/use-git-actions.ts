@@ -59,7 +59,7 @@ import {
   type GitErrorPayload,
   type GitResetMode,
   type RebaseTodoEntry,
-} from "@/types/git"
+} from "@cognia/plugin-contract/types/git/index"
 import { useGitStore, type GitOp } from "@/stores/git/git-store"
 
 const OP_ERROR_KEY: Partial<Record<GitOp, string>> = {

@@ -4,7 +4,7 @@
 
 import { render, screen } from "@testing-library/react"
 import { ROOT_FOLDER_ID, type WorkflowFolder } from "@/types/workflow/folder"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 jest.mock("@tanstack/react-virtual", () => ({
   useVirtualizer: ({ count }: { count: number }) => ({

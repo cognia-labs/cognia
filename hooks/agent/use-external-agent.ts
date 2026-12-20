@@ -55,7 +55,7 @@ import type {
   ExternalAgentLastRunSnapshot,
   ExternalAgentPlanDocument,
   ExternalAgentValiditySnapshot,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { AgentTool } from "@/lib/ai/agent"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"

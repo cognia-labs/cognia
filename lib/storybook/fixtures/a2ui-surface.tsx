@@ -15,7 +15,7 @@ import type { Decorator } from "@storybook/nextjs"
 
 import { A2UIProvider } from "@/components/a2ui/a2ui-context"
 import { useA2UIStore } from "@/stores/a2ui"
-import type { A2UIComponent } from "@/types/a2ui/schema"
+import type { A2UIComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 
 /** Surface id used by every A2UI story (matches `makeA2UIProps` defaults). */
 export const STORY_SURFACE_ID = "story-surface"

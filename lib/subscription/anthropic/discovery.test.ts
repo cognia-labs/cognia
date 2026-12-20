@@ -16,7 +16,7 @@ import {
   anthropicOauthSavePkceResult,
   setActiveAccount,
 } from "../core/transport"
-import type { Account } from "@/types/subscription"
+import type { Account } from "@cognia/plugin-contract/types/subscription/index"
 
 jest.mock("../core/transport", () => ({
   anthropicOauthDiscover: jest.fn(),

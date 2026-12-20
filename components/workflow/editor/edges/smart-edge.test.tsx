@@ -5,7 +5,7 @@
 import { render, screen, fireEvent } from "@testing-library/react"
 import { createEditorStore, type EditorStore } from "@/lib/workflow/editor/store"
 import { EditorStoreProvider } from "@/lib/workflow/editor/store-context"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { SmartEdge } from "./smart-edge"
 
 // Capture props passed to BaseEdge so tests can assert on stroke and path.

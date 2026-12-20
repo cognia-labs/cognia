@@ -18,7 +18,10 @@
 import { useEffect, useState } from "react"
 
 import { transport } from "@/lib/tauri/transport-instance"
-import type { WorkflowRunEventRow, WorkflowRunRow } from "@/types/workflow/visual"
+import type {
+  WorkflowRunEventRow,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 export interface HostRunEventsPage {
   run: WorkflowRunRow | null

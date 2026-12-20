@@ -11,7 +11,7 @@ import type {
   ProviderProbeResult,
 } from "@cognia/provider-types"
 
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 import type { ProviderCapabilitiesReport } from "../../provider/capabilities"
 import type { ProviderModelsReport } from "../../provider/models"

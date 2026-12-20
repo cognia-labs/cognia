@@ -1,6 +1,9 @@
 import { descriptorToSource, resolveReset, runDescriptor, substitute } from "./engine"
 
-import type { LimitsSourceContext, SourceDescriptor } from "@/types/subscription"
+import type {
+  LimitsSourceContext,
+  SourceDescriptor,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 function ctx(over: Partial<LimitsSourceContext> = {}): LimitsSourceContext {
   return {

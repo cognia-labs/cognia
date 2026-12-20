@@ -1,6 +1,6 @@
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { HOST_BACKGROUND } from "@/lib/plugin/core/invocation-identity"
-import type { IssueProject } from "@/types/issues"
+import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import { IssueSyncRegistry } from "./registry"
 import { resolveWorkspaceSyncBindings, runWorkspaceIssueSync } from "./runner"
 import type { IssueSyncBinding, IssueSyncProvider, ReconcileOutcome } from "./types"

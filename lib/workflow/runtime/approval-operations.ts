@@ -8,7 +8,10 @@
  */
 
 import { getDb } from "@/lib/db/schema"
-import type { WorkflowWaitpoint, WorkflowWaitpointStatus } from "@/types/workflow/waitpoint"
+import type {
+  WorkflowWaitpoint,
+  WorkflowWaitpointStatus,
+} from "@cognia/plugin-contract/types/workflow/waitpoint"
 import { listPendingApprovals } from "./approval-registry"
 
 export type ApprovalKind = "approval" | "risk_gate"

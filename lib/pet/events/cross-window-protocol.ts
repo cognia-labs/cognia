@@ -16,7 +16,7 @@ import type {
   PetOneShot,
   PetSkinSelection,
   PetVisualState,
-} from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
 import type { PetProfileSyncRow } from "@/lib/pet/sync/pet-sync"
 import { ALL_PET_SPECIES } from "@/lib/pet/skins/species-traits"
 import { isPetConsoleTab, type PetConsoleTab } from "@/lib/pet/console-tabs"

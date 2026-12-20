@@ -24,7 +24,7 @@ import { validateStack } from "@/lib/stack/validate"
 import type { Stack } from "@/lib/stack/model"
 import { registerNodeExecutor } from "../registry"
 import { resolveRepo, strParam } from "./repo-target"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 /** A required string param, refused rather than defaulted. */
 function requireStr(ctx: StepExecutionContext, key: string, kind: string): string {

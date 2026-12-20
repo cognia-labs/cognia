@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import { MemoryTouchRow, type MemoryTouchRowProps } from "./memory-touch-row"
 
 function mem(over: Partial<Memory> = {}): Memory {

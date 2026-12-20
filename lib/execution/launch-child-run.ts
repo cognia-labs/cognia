@@ -45,13 +45,13 @@
 import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
 import { emitFinishedSpan } from "@cognia/agent-trace/emitter"
 import type { AgentCapabilityGrantV1 } from "@cognia/agent-config-types/agent-capability-grant"
-import type { SpanSurface } from "@/types/agent-trace/span"
+import type { SpanSurface } from "@cognia/plugin-contract/types/agent-trace/span"
 import type {
   ChildRunOutcome,
   ChildRunWaitingState,
   StartedChildEngine,
 } from "@/types/execution/child-run"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 import { getDb } from "@/lib/db/schema"
 import type { BackgroundAgentKind } from "@/lib/ai/agent/background-agent-manager"
 import { getExecutionRun, appendRunObservation } from "@/lib/db/execution-runs"
@@ -60,7 +60,7 @@ import { finishToolExecutionRun, startToolExecutionRun } from "./acting-authorit
 import { registerRunStop, type RunStop } from "./run-stops"
 import { CHILD_RUN_LAUNCHER_MARK, holdChildRunOwnership } from "./child-run-ownership"
 import { resolveRunAuthority, RunAuthorityError, type RunAuthorityRefusal } from "./run-authority"
-import type { RunAuthorityV1, ActingIdentityV1 } from "@/types/execution/run"
+import type { RunAuthorityV1, ActingIdentityV1 } from "@cognia/plugin-contract/types/execution/run"
 
 /** Registers the child in the Job Center, where a person can see and cancel it. */
 export interface ChildRunBackgroundRegistration {

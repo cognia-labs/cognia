@@ -15,7 +15,7 @@
  * exercise it without booting CodeMirror.
  */
 
-import type { WorkflowNode, WorkflowNodeKind } from "@/types/workflow/visual"
+import type { WorkflowNode, WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 import { flattenSchema } from "./node-io-data"
 
 export interface SuggestionEntry {

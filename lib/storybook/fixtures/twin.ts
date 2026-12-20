@@ -10,7 +10,7 @@ import type {
   TwinDraft,
   TwinJob,
   TwinSource,
-} from "@/types/twin"
+} from "@cognia/plugin-contract/types/twin/index"
 import type { UnredactPlaceholder } from "@/lib/twin/distill/unredact-draft"
 
 const BASE = 1_720_000_000_000

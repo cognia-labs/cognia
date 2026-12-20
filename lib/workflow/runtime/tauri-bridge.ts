@@ -23,7 +23,7 @@ import type {
   InFlightRunRow,
   PersistRunStateInput,
   RegisterTriggerInput,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { notifyCompanionsOfRunState } from "./companion-run-events"
 import { detectHostProfile } from "@/lib/platform/capabilities"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
@@ -32,7 +32,7 @@ import type {
   WorkflowWaitpoint,
   WorkflowWaitpointResolution,
   WorkflowWaitpointStatus,
-} from "@/types/workflow/waitpoint"
+} from "@cognia/plugin-contract/types/workflow/waitpoint"
 
 let _isTauri: boolean | null = null
 

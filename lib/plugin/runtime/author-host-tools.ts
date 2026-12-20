@@ -29,7 +29,7 @@ import {
   type PluginWebCloneEnvelope,
   type PluginWebCloneInput,
   type PluginWebCloneResult,
-} from "@/types/plugin/plugin-host-tools"
+} from "@cognia/plugin-contract/types/plugin/plugin-host-tools"
 
 /**
  * Host capabilities a tool needs beyond the web deps. Each host supplies what

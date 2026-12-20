@@ -9,7 +9,7 @@ import type {
   SiteResourceOwnership,
   SiteResourceStatus,
   SiteVersionStatus,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 import {
   SITE_DEPLOYMENT_FACE,
   SITE_ENTRY_FACE,

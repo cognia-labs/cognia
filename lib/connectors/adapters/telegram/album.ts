@@ -30,8 +30,8 @@
  * sent and never got an answer to.
  */
 
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import { segmentsToPlainText } from "@/types/connectors/segment"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import { segmentsToPlainText } from "@cognia/plugin-contract/types/connectors/segment"
 
 /** Telegram's hard limit on album members. */
 export const TELEGRAM_ALBUM_MAX_PARTS = 10

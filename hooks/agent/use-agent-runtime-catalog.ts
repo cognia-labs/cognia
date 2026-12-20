@@ -29,7 +29,7 @@ import { findRuntimeByKey, runtimeRefKey } from "@/lib/ai/agent/runtime-catalog/
 import { listAgentRuntimes } from "@/lib/ai/agent/runtime-catalog/catalog"
 import type { AgentRuntimeCatalogInput } from "@/lib/ai/agent/runtime-catalog/catalog"
 import type { AgentRuntimeDescriptor } from "@/lib/ai/agent/runtime-catalog/types"
-import type { ExternalAgentValiditySnapshot } from "@/types/agent/external-agent"
+import type { ExternalAgentValiditySnapshot } from "@cognia/plugin-contract/types/agent/external-agent"
 import type { ExternalAgentConfigRecord } from "@/types/agent/external-agent-config-store"
 import type { ExternalAgentState } from "@/stores/agent/external-agent-store/types"
 

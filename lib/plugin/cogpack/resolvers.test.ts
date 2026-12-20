@@ -32,7 +32,7 @@ jest.mock("./plugin-tree", () => ({
   installEmbeddedPlugin: (...args: unknown[]) => installEmbeddedPlugin(...args),
 }))
 
-import type { CogpackMember } from "@/types/plugin/plugin-cogset"
+import type { CogpackMember } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { resolveCogpackMember } from "./resolvers"
 

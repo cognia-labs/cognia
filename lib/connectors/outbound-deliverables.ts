@@ -21,8 +21,8 @@ import { bytesToHex } from "@noble/hashes/utils.js"
 import { encodeBase64 } from "@cognia/plugin-contract/lib/share/encoding"
 
 import { getSessionAsset } from "@/lib/db/session-assets"
-import type { OutboundRequest } from "@/types/connectors/outbound"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import {
   buildSessionAssetUri,
   isSessionAssetUri,

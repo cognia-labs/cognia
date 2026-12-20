@@ -13,7 +13,7 @@ import { secretRef } from "@cognia/plugin-sdk"
 import { resolveNetworkCredentials } from "./network-credentials"
 import { createPluginContext } from "@/lib/plugin/core/context"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
-import type { Plugin } from "@/types/plugin"
+import type { Plugin } from "@cognia/plugin-contract/types/plugin/index"
 import type { PluginManager } from "@/lib/plugin/core/manager"
 jest.mock("@/lib/plugin/security/account-runtime-gate", () => ({
   pluginRuntimeAccountAvailable: () => true,

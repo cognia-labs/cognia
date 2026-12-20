@@ -21,7 +21,7 @@ import { SandboxRuntimeError } from "@cognia/plugin-sdk/api/sandbox"
 import { isHeadlessHost, isTauri } from "@/lib/platform/detect"
 import { isSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspace"
 import type { Project } from "@/types"
-import type { SandboxPlacement } from "@/types/sandbox/environment-spec"
+import type { SandboxPlacement } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 import type { SandboxPlacementOutcome } from "./environment-placement"
 import type { RunEnvironmentRequest, RunEnvironmentSources } from "./run-environment"

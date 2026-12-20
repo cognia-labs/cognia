@@ -19,7 +19,7 @@ import type { BotEventDeliveryRow, BotRunPublication } from "@/lib/db/bot-types"
 import { appendRunEventInsideTransaction, semanticRunEvent } from "@/lib/db/execution-runs"
 import { getDb } from "@/lib/db/schema"
 import { heldAsLeftOver } from "@/lib/runtime/boot-replay"
-import { isTerminalRunStatus } from "@/types/execution/run"
+import { isTerminalRunStatus } from "@cognia/plugin-contract/types/execution/run"
 
 /** How often a runner re-dispatches events a failed or interrupted dispatch left staged. */
 export const BOT_RUN_PUBLICATION_FLUSH_INTERVAL_MS = 60_000

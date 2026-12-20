@@ -29,7 +29,7 @@ import {
   toTriggerPolicyDraft,
   type TriggerPolicyDraft,
 } from "@/lib/connectors/trigger-policy-draft"
-import { defaultTriggerPolicyFor } from "@/types/connectors/policy"
+import { defaultTriggerPolicyFor } from "@cognia/plugin-contract/types/connectors/policy"
 
 import { TriggerPolicyEditor } from "./trigger-policy-editor"
 

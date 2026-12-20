@@ -1,5 +1,8 @@
 import { createLarkEphemeral } from "./ephemeral"
-import type { OutboundRequest, OutboundError } from "@/types/connectors/outbound"
+import type {
+  OutboundRequest,
+  OutboundError,
+} from "@cognia/plugin-contract/types/connectors/outbound"
 
 const req = (): OutboundRequest => ({
   conversationRef: { platform: "lark", adapterId: "lark-1", channelId: "oc_group" },

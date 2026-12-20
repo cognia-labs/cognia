@@ -8,7 +8,7 @@
  * Pure composition over the existing renderers (`buildRunTimeline`,
  * `buildDagAscii`, `buildStepInspectorDoc`) — no Dexie, no Ink, no duplication.
  */
-import type { RunStatus, WorkflowRunEventRow } from "@/types/workflow/visual"
+import type { RunStatus, WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import { buildDagAscii, type DagEdgeLike, type DagNodeLike } from "./workflow-dag"
 import { buildRunTimeline } from "./workflow-run-timeline"

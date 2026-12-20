@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { KimiManagementCard } from "./kimi-management-card"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 import en from "@/i18n/messages/en/kimiManagement.json"
 import externalMessages from "@/i18n/messages/en/externalAgent.json"
 

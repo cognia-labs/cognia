@@ -33,8 +33,8 @@ import type {
   VsCodePermissionInference,
   VsCodePermissionReason,
   VsCodeManifest,
-} from "@/types/plugin/plugin-vscode"
-import type { PluginPermission } from "@/types/plugin/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin-vscode"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/plugin"
 import type { VsixInstallResult } from "./vsix-installer"
 
 export interface InferPermissionsInput {

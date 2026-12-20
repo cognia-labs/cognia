@@ -18,7 +18,12 @@
  * enumerate it either.
  */
 
-import type { Memory, MemoryScope, MemoryStatus, MemoryType } from "@/types/memory/memory"
+import type {
+  Memory,
+  MemoryScope,
+  MemoryStatus,
+  MemoryType,
+} from "@cognia/plugin-contract/types/memory/memory"
 import type { MemoryReaderContext } from "@cognia/memory/types/memory"
 import {
   memoryRowWithinNamespaces,
@@ -42,7 +47,7 @@ export type MemoryReadDenyReason = "disabled" | "temporary" | "policy_denied"
 export type AuthorizeMemoryReadResult =
   | {
       ok: true
-      config: import("@/types/memory/memory").MemoryConfig
+      config: import("@cognia/plugin-contract/types/memory/memory").MemoryConfig
       caller: TrustedMemoryCaller
       read: AuthorizedMemoryRead
     }
@@ -53,7 +58,7 @@ export async function authorizeMemoryRead(
 ): Promise<AuthorizeMemoryReadResult> {
   const [{ getSettings }, { resolveMemoryConfig }] = await Promise.all([
     import("@/lib/db/settings"),
-    import("@/types/memory/memory"),
+    import("@cognia/plugin-contract/types/memory/memory"),
   ])
   const settings = await getSettings()
   const config = resolveMemoryConfig(settings?.memory)

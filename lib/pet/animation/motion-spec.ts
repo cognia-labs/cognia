@@ -4,7 +4,12 @@
 // framer-motion keyframes. Keeping it pure means the whole expression system is
 // unit-tested without mounting anything.
 
-import type { PetEyes, PetMood, PetOneShot, PetVisualState } from "@/types/pet"
+import type {
+  PetEyes,
+  PetMood,
+  PetOneShot,
+  PetVisualState,
+} from "@cognia/plugin-contract/types/pet/index"
 
 export type PetMouthShape = "neutral" | "smile" | "grin" | "open" | "frown" | "flat" | "o"
 

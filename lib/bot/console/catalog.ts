@@ -28,7 +28,7 @@ import type {
   PluginBotCredentialSlot,
   PluginBotExecutor,
   PluginBotTriggerDef,
-} from "@/types/plugin/plugin-bot"
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 /** One installable definition, from either world. */
 export interface BotCatalogEntry {

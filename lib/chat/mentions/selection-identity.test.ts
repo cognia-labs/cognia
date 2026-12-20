@@ -1,4 +1,4 @@
-import type { ContextSelectionRef } from "@/types/artifact/artifact"
+import type { ContextSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 import { contextSelectionIdentity, contextSelectionVersion } from "./selection-identity"
 
 const entity = (over: Partial<Extract<ContextSelectionRef, { kind: "entity" }>> = {}) =>

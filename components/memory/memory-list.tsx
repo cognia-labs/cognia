@@ -20,7 +20,7 @@ import { Button } from "@/components/ui/button"
 import { Empty, EmptyContent, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Skeleton } from "@/components/ui/skeleton"
 import { MemoryRow, type MemoryRowDensity } from "@/components/memory/memory-row"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import { cn } from "@/lib/utils"
 
 const ESTIMATED_ROW_HEIGHT = { comfortable: 96, compact: 72 } as const

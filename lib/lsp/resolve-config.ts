@@ -30,7 +30,7 @@ import type {
   LspServerConfig,
   LspServerSource,
   ResolvedLspServer,
-} from "@/types/lsp/config"
+} from "@cognia/plugin-contract/types/lsp/config"
 
 export interface ResolveLspServersInput {
   /** Active project root dir. When set, `.cognia/lsp.json` is read from it. */

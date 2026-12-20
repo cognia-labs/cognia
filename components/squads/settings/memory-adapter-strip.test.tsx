@@ -48,7 +48,7 @@ jest.mock("@/lib/squads/memory/shared-memory-orchestrator", () => ({
 
 import { MemoryAdapterStrip } from "./memory-adapter-strip"
 import { toast } from "sonner"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 function makeTeam(sharedMemoryAdapterId?: string): AgentTeam {
   return {

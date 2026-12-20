@@ -29,7 +29,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { mobileTransition, useReducedMotionTransition } from "@/lib/ui/motion"
 import { cn } from "@/lib/utils"
 import { useGitStore } from "@/stores/git/git-store"
-import type { GitOperationKind } from "@/types/git"
+import type { GitOperationKind } from "@cognia/plugin-contract/types/git/index"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
 import { useWorkspaceCommandGate } from "@/hooks/workspace/use-workspace-command-gate"
 

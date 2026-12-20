@@ -16,7 +16,7 @@
  * Pure: inputs in, data out. Labels are i18n keys for the caller to resolve.
  */
 
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 
 import { agentStateWritableRoots } from "../policy/engine-launch"
 import { baseCommandName } from "../policy/security-policy"

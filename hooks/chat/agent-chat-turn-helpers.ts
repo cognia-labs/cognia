@@ -416,7 +416,7 @@ export function createExternalIdleEventConsumer(
         id: string
         startedAt: number
         parts: UIMessage["parts"]
-        usage?: import("@/types/agent/external-agent").ExternalAgentTokenUsage
+        usage?: import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentTokenUsage
       }
     | undefined
   const cleanupDecisions = async () => {
@@ -451,7 +451,9 @@ export function createExternalIdleEventConsumer(
     approvalIds.clear()
     elicitationIds.clear()
   }
-  const consume = async (event: import("@/types/agent/external-agent").ExternalAgentEvent) => {
+  const consume = async (
+    event: import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentEvent
+  ) => {
     const link = externalSessionLinkForSession(chatSessionId)
     if (
       disposed ||

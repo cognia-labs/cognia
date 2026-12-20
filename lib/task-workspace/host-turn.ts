@@ -2,7 +2,7 @@ import { taskWorkspaceHostTransport } from "./origin"
 import { resolvePullRequestWorkspaceBase } from "./pull-request-base"
 import { EXECUTOR_STOP_WAIT_MS } from "./run-lease"
 import type { Transport } from "@/lib/tauri/transport-types"
-import type { SessionWorkspaceBaseSpec } from "@/types/execution-context"
+import type { SessionWorkspaceBaseSpec } from "@cognia/plugin-contract/types/execution-context"
 import type {
   ResourceChange,
   TaskRun,

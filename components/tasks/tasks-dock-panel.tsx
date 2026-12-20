@@ -24,8 +24,11 @@ import { contextPanelRegistry } from "@/lib/context-workbench/panel-registry"
 import { listPlansBySession } from "@/lib/db/plans"
 import { isSettledTaskStatus } from "@/lib/tasks/task-view"
 import { useChatStore } from "@/stores/chat"
-import type { AgentPlan } from "@/types/agent/plan"
-import type { ContextPanelDefinition, ContextPanelRenderProps } from "@/types/context-workbench"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
+import type {
+  ContextPanelDefinition,
+  ContextPanelRenderProps,
+} from "@cognia/plugin-contract/types/context-workbench"
 import { SessionTasksPanel } from "./session-tasks-panel"
 
 /** How many conversations' plans are watched at once; the oldest is dropped. */

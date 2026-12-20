@@ -7,7 +7,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import type { GitRef } from "@/types/git"
+import type { GitRef } from "@cognia/plugin-contract/types/git/index"
 
 interface GitRefSelectProps {
   refs: GitRef[]

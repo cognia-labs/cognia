@@ -11,7 +11,7 @@ import {
   DEFAULT_STATUS_BAR_LAYOUT,
   DEFAULT_TITLE_BAR_LAYOUT,
   type BarLayout,
-} from "@/types/shell/bars"
+} from "@cognia/plugin-contract/types/shell/bars"
 
 jest.mock("next-intl", () => ({
   // Return the leaf key so assertions target stable strings; item labels come

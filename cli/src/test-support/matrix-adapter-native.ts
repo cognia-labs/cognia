@@ -6,7 +6,7 @@ import { createAdapterInstance, getAdapterInstance } from "@/lib/db/adapter-inst
 import { getDb } from "@/lib/db/schema"
 import { connectorsMatrixCryptoEncryptEvent } from "@/lib/connectors/tauri/commands"
 import type { MatrixTimelineEvent } from "@/lib/connectors/adapters/matrix/parse"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 /** Live handle for a Matrix adapter running against the native loopback homeserver fixture. */
 export interface RunningMatrix {

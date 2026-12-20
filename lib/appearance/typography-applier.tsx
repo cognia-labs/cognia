@@ -2,7 +2,10 @@
 
 import { useEffect } from "react"
 import { useSettingsStore } from "@/stores/settings"
-import { DEFAULT_TYPOGRAPHY_EXT, type TypographyExtSettings } from "@/types/appearance"
+import {
+  DEFAULT_TYPOGRAPHY_EXT,
+  type TypographyExtSettings,
+} from "@cognia/plugin-contract/types/appearance/index"
 import { applyCssVars, removeCssVars } from "./css-var"
 
 /** CSS variables this applier owns. Listed for cleanup. */

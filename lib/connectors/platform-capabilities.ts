@@ -38,8 +38,8 @@
  *   - wechat-oa `typing`          → same 48h customer-service window as sends.
  */
 
-import type { Capability } from "@/types/connectors/capability"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { Capability } from "@cognia/plugin-contract/types/connectors/capability"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import { connectorVendor } from "./vendor-contribution"
 import { DINGTALK_CAPS } from "./adapters/dingtalk/capability"
 import { DISCORD_CAPS } from "./adapters/discord/capability"

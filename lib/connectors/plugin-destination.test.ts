@@ -10,8 +10,8 @@ jest.mock("@/lib/db/connector-conversation-state", () => ({
 }))
 jest.mock("./session-bindings", () => ({ findSessionByConversationKey: jest.fn() }))
 
-import type { OutboundRequest } from "@/types/connectors"
-import type { ConversationDeliveryTarget } from "@/types/connectors/event"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/index"
+import type { ConversationDeliveryTarget } from "@cognia/plugin-contract/types/connectors/event"
 
 import {
   PluginDestinationError,

@@ -26,7 +26,7 @@ import { topologicalOrder } from "@/lib/stack/topology"
 import type {
   AgentTeamDeliveryGraph,
   AgentTeamDeliveryNode,
-} from "@/types/agent/agent-team-runtime"
+} from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 
 export interface ScmDeliveryObservation {
   headSha?: string

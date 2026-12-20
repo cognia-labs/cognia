@@ -5,7 +5,7 @@ import { selectOption } from "@/lib/testing/select-option"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import type { TraceSummary } from "@/lib/ai/eval/trace-summary"
 import type { TraceAnnotationRow } from "@/lib/db/trace-annotations"
-import type { EvalDataset } from "@/types/eval/eval"
+import type { EvalDataset } from "@cognia/plugin-contract/types/eval/eval"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,

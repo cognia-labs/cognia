@@ -9,7 +9,7 @@
  * - trigger: deep-merge (arrays replace, not concat)
  */
 
-import type { TriggerPolicy } from "@/types/connectors/policy"
+import type { TriggerPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 import { resolveBinding, resolveInboxSuppression } from "./policy-resolve"
 import type { BindingResolutionInput } from "./policy-resolve"
 

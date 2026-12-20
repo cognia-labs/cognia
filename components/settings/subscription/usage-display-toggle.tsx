@@ -13,7 +13,7 @@ import { LayoutListIcon, ListTreeIcon, Rows3Icon } from "lucide-react"
 
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { useUsageDisplayMode } from "@/hooks/usage/use-usage-display-mode"
-import { isUsageDisplayMode } from "@/types/appearance"
+import { isUsageDisplayMode } from "@cognia/plugin-contract/types/appearance/index"
 
 export interface UsageDisplayToggleProps {
   className?: string

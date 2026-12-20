@@ -22,7 +22,7 @@ import {
 } from "@/components/ui/select"
 import { setSimulatedPermission, type SimulatedDecision } from "@/lib/plugin/ide/dev-mode"
 import { normalizeIdeManifest } from "@/lib/plugin/ide/manifest"
-import type { Plugin, PluginPermission } from "@/types/plugin"
+import type { Plugin, PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 
 const DECISIONS: SimulatedDecision[] = ["allow", "deny", "ask"]
 

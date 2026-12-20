@@ -166,7 +166,7 @@ agentPermissions?: {
 | 注册表合并 | `registries/command-safety-registry.ts:30` | — |
 | `getPluginCommandRulesets()` → `Ruleset[]` | `:48`（low→high；在用户规则之下） | — |
 
-`terminal:safety` **不是**危险权限（它只分类，不能执行）。它在标准五处接线——类型联合（`types/plugin/plugin.ts:292`）、校验白名单（`core/validation.ts:88`）、守卫目录 + 描述（`security/permission-guard.ts:102/152`）、禁用时反注册（`core/manager.ts:2789`）——外加 `cmd_lint` 的 **Rust 对等**（`crates/cognia-cli/src/cmd_lint.rs:51`，在 `VALID_PERMISSIONS` 里），使用它的清单能通过 CLI linter。
+`terminal:safety` **不是**危险权限（它只分类，不能执行）。它在标准五处接线——类型联合（`packages/plugin-contract/src/types/plugin/plugin.ts:292`）、校验白名单（`core/validation.ts:88`）、守卫目录 + 描述（`security/permission-guard.ts:102/152`）、禁用时反注册（`core/manager.ts:2789`）——外加 `cmd_lint` 的 **Rust 对等**（`crates/cognia-cli/src/cmd_lint.rs:51`，在 `VALID_PERMISSIONS` 里），使用它的清单能通过 CLI linter。
 
 ## 不变量与坑点
 

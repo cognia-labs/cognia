@@ -2,9 +2,9 @@
 
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import type { NotificationTarget } from "@/types/notifications/target"
-import type { NotificationSubscription } from "@/types/notifications/subscription"
-import type { NotificationScope } from "@/types/notifications/scope"
+import type { NotificationTarget } from "@cognia/plugin-contract/types/notifications/target"
+import type { NotificationSubscription } from "@cognia/plugin-contract/types/notifications/subscription"
+import type { NotificationScope } from "@cognia/plugin-contract/types/notifications/scope"
 
 jest.mock("next-intl", () => ({
   useTranslations: (ns: string) => (key: string, vars?: Record<string, unknown>) =>
@@ -21,7 +21,7 @@ const scopeKey = "ns:acct:::"
 jest.mock("@/lib/notifications/scope", () => ({
   resolveNotificationScope: jest.fn(async () => scope),
 }))
-jest.mock("@/types/notifications/scope", () => ({
+jest.mock("@cognia/plugin-contract/types/notifications/scope", () => ({
   notificationScopeKey: () => scopeKey,
 }))
 

@@ -21,7 +21,11 @@ import { useSettingsStore } from "@/stores/settings/settings-store"
 import { listAccounts, getActiveAccount } from "@/lib/subscription/core/transport"
 import { getDb } from "@/lib/db/schema"
 import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
-import type { ProviderLimitsRow, SubscriptionUsageRow, UsageSnapshot } from "@/types/subscription"
+import type {
+  ProviderLimitsRow,
+  SubscriptionUsageRow,
+  UsageSnapshot,
+} from "@cognia/plugin-contract/types/subscription/index"
 import type {
   PluginProviderLimits,
   PluginSubscriptionAPI,

@@ -19,7 +19,7 @@
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import { getDb } from "@/lib/db/schema"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 export type SelectedSquadState =
   | { status: "none" }

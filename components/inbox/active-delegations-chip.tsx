@@ -35,7 +35,7 @@ import {
   isTerminalRunStatus,
   type ExecutionRun,
   type RunControlAction,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 
 /**
  * Binding statuses that mean a run is still going.

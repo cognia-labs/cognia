@@ -7,7 +7,7 @@ import { createIssueProject } from "@/lib/db/issue-projects"
 import { createIssueCycle } from "@/lib/db/issue-cycles"
 import { getIssue, listIssues } from "@/lib/db/issues"
 import { listLabels } from "@/lib/db/labels"
-import type { IssueActor } from "@/types/issues"
+import type { IssueActor } from "@cognia/plugin-contract/types/issues/index"
 import { importIssues, orderForCreation } from "./apply"
 import type { ImportedIssue } from "./parse"
 

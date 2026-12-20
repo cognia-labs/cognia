@@ -23,7 +23,7 @@
  * secret itself stays in the keyring.
  */
 
-import type { AdapterHealth } from "@/types/connectors/adapter"
+import type { AdapterHealth } from "@cognia/plugin-contract/types/connectors/adapter"
 import { sha256Hex } from "@/lib/share/hash"
 
 export interface WeComLiveConnection {

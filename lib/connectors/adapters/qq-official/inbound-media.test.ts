@@ -1,7 +1,7 @@
 import { enrichQQInboundMedia, isQQMediaUrl } from "./inbound-media"
 import { setConnectorCommandInvoker } from "@/lib/connectors/tauri/commands"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 const CDN = "https://gchat.qpic.cn/qmeetpic/0/1-2-3/0"
 

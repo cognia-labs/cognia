@@ -32,7 +32,7 @@ import { closeSession as defaultCloseSession } from "@/lib/ai/agent/execution/si
 import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import type { McpServer, SendOptions } from "@cognia/agent-config-types"
 import type { PluginToolManifestEntry } from "@/lib/plugin/bridge/sidecar-tools-bridge"
-import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
+import type { PluginSubagentDef } from "@cognia/plugin-contract/types/plugin/plugin-subagent"
 import {
   AGENT_CAPABILITY_GRANT_SCHEMA_VERSION,
   type AgentCapabilityGrantV1,
@@ -133,7 +133,7 @@ export interface RunCliSubagentDeps {
     prompt: string
     cwd: string
     signal?: AbortSignal
-    permissionCeiling?: import("@/types/agent/permission-ceiling").AgentPermissionCeiling
+    permissionCeiling?: import("@cognia/plugin-contract/types/agent/permission-ceiling").AgentPermissionCeiling
     maxTurnsCeiling?: number
     model?: string
     systemPrompt: string
@@ -263,7 +263,7 @@ async function runCliExternalSubagent(
   }
 
   const parentMode = deps.config.permissionMode as
-    import("@/types/agent/external-agent").AcpPermissionMode | undefined
+    import("@cognia/plugin-contract/types/agent/external-agent").AcpPermissionMode | undefined
   const childCeiling = deriveExternalSessionPermission(
     parentMode ? { permissionMode: parentMode } : {},
     {

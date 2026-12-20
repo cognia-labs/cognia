@@ -19,7 +19,7 @@ import {
   validateComponent,
   resolveWidgetMetadata,
 } from "./catalog"
-import type { A2UIComponent, A2UIComponentProps } from "@/types/a2ui/schema"
+import type { A2UIComponent, A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
 
 describe("A2UI Catalog", () => {
   beforeEach(() => {

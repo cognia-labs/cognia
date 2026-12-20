@@ -27,7 +27,10 @@
  * companion listener simply never receives these frames.
  */
 
-import { buildConversationKey, type NormalizedInboundEvent } from "@/types/connectors/event"
+import {
+  buildConversationKey,
+  type NormalizedInboundEvent,
+} from "@cognia/plugin-contract/types/connectors/event"
 import { transport } from "@/lib/tauri"
 import { connectorsKeyringGet } from "@/lib/connectors/tauri/commands"
 import { markEntryContextConsumed, touchWebSession } from "@/lib/db/lark-entry"

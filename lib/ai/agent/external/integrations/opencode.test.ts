@@ -27,7 +27,7 @@ import {
   __resetSpawnPlacementsForTests,
   registerSpawnPlacement,
 } from "@/lib/sandbox/spawn-placement-registry"
-import type { SandboxPlacement } from "@/types/sandbox/environment-spec"
+import type { SandboxPlacement } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 import {
   appOpenCodeV2Placement,
   canProjectOpenCodeV2McpOnThisHost,

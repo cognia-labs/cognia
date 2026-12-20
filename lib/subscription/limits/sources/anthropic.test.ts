@@ -1,6 +1,9 @@
 import { createAnthropicLimitsSource } from "./anthropic"
 
-import type { LimitsSourceContext, UsageSnapshot } from "@/types/subscription"
+import type {
+  LimitsSourceContext,
+  UsageSnapshot,
+} from "@cognia/plugin-contract/types/subscription/index"
 import type { ProbeOutcome } from "@/lib/subscription/anthropic/usage-probe"
 
 function ctx(over: Partial<LimitsSourceContext> = {}): LimitsSourceContext {

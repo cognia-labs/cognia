@@ -4,7 +4,7 @@ import {
   type CodeServerBrokerNotification,
   type CodeServerBrokerRequest,
 } from "@/lib/codeserver/client"
-import type { Plugin, PluginPermission } from "@/types/plugin"
+import type { Plugin, PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 
 import { IDE_CAPABILITY_CATALOG } from "./catalog"
 import {

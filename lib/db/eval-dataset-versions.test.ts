@@ -18,7 +18,7 @@ import {
 } from "./eval-datasets"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
-import type { EvalCase } from "@/types/eval/eval"
+import type { EvalCase } from "@cognia/plugin-contract/types/eval/eval"
 
 const dbFixture = createDbTestFixture()
 

@@ -2,7 +2,7 @@
 // exactly at a stage transition — this is the resolved FUTURE hook from the
 // original design ("careQuality could bias evolution flavor"). Cosmetic only.
 
-import type { PetEvolutionFlavor } from "@/types/pet"
+import type { PetEvolutionFlavor } from "@cognia/plugin-contract/types/pet/index"
 
 /** <40 plain · 40–75 normal · >75 radiant. Non-finite input reads as normal. */
 export function flavorForCareQuality(careQuality: number): PetEvolutionFlavor {

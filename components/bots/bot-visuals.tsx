@@ -36,7 +36,7 @@ import { Badge } from "@/components/ui/badge"
 import type { BotTriggerKind } from "@/lib/bot/console/bot-rows"
 import type { BotResolutionProblem } from "@/lib/bot/installed-bot"
 import type { BotDefinitionSource, BotInstallationStatus } from "@/lib/db/bot-types"
-import type { PluginBotExecutor } from "@/types/plugin/plugin-bot"
+import type { PluginBotExecutor } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 import { cn } from "@/lib/utils"
 
 /**

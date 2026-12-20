@@ -22,7 +22,7 @@ import { applyPluginConfig } from "@/lib/plugin/core/apply-plugin-config"
 import { resolvePluginRuntimeConfig } from "@/lib/plugin/core/config-references"
 import { validatePluginConfig } from "@/lib/plugin/core/validation"
 import { usePluginStore } from "@/stores/plugin-runtime"
-import type { PluginConfigSchema } from "@/types/plugin/plugin"
+import type { PluginConfigSchema } from "@cognia/plugin-contract/types/plugin/plugin"
 
 import { registerMethod } from "./rpc-dispatcher"
 import { rpcOwnedPayload as owned } from "./rpc-payload"

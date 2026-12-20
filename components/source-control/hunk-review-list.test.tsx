@@ -7,7 +7,7 @@ import userEvent from "@testing-library/user-event"
 import { HunkReviewList } from "./hunk-review-list"
 import { diffReviewFileKey, useDiffReviewStore } from "@/stores/git/diff-review-store"
 import { hunkContentHash } from "@/lib/git/hunk-review"
-import type { GitDiff, GitFileChange, GitHunk } from "@/types/git"
+import type { GitDiff, GitFileChange, GitHunk } from "@cognia/plugin-contract/types/git/index"
 
 let mockAiEnabled = false
 let mockReviewing = false

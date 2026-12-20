@@ -2,7 +2,10 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import * as React from "react"
 
 import { A2UIChart } from "./a2ui-chart"
-import type { A2UIChartComponent, A2UIChartDataPoint } from "@/types/a2ui/schema"
+import type {
+  A2UIChartComponent,
+  A2UIChartDataPoint,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
 import { withA2UISurface } from "@/lib/storybook/fixtures/a2ui-surface"
 

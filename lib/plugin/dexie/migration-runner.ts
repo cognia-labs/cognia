@@ -10,7 +10,7 @@
  */
 
 import Dexie, { type Transaction } from "dexie"
-import type { PluginDexieMigrationDef } from "@/types/plugin"
+import type { PluginDexieMigrationDef } from "@cognia/plugin-contract/types/plugin/index"
 import { bindPluginCallbacks, HOST_BACKGROUND } from "@/lib/plugin/core/invocation-identity"
 import type { PluginDexieMeta } from "./meta"
 import { loggers } from "@/lib/plugin/core/logger"

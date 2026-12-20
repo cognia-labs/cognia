@@ -44,7 +44,7 @@ import type {
   ExternalAgentConfigStamp,
 } from "@/types/agent/external-agent-config-store"
 import type { StoredExternalAgentConfig } from "@/stores/agent/external-agent-store/types"
-import type { ExternalAgentStateIsolation } from "@/types/agent/external-agent"
+import type { ExternalAgentStateIsolation } from "@cognia/plugin-contract/types/agent/external-agent"
 import type { RunAdmissionRefusal } from "../../policy/run-admission"
 import {
   isCogniaGatewayModelCatalog,

@@ -1,4 +1,4 @@
-import type { LimitsMeter } from "@/types/subscription"
+import type { LimitsMeter } from "@cognia/plugin-contract/types/subscription/index"
 
 import { LIMITS_READING_STALE_MS, limitsExhaustion } from "./exhaustion"
 

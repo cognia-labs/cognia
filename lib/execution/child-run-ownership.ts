@@ -32,7 +32,7 @@
  * Rows written before the marker are not reconciled (ADR-0252: no migration).
  */
 
-import { isTerminalRunStatus, type ExecutionRun } from "@/types/execution/run"
+import { isTerminalRunStatus, type ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 /** The opening-event marker of a row the launcher wrote. */
 export const CHILD_RUN_LAUNCHER_MARK = "child-run"

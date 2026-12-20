@@ -34,7 +34,7 @@ import type {
   RunVerificationConclusion,
   SquadReviewKind,
   TeamRecoveryChoice,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 
 /** Fails to compile when `Values` has a member `List` does not cover. */
 type Covers<Union, List extends readonly Union[]> =

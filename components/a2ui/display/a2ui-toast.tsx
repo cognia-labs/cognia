@@ -2,7 +2,11 @@
 
 import { useEffect, useRef, memo } from "react"
 import { toast } from "sonner"
-import type { A2UIComponentProps, A2UIBaseComponent, A2UIStringOrPath } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIBaseComponent,
+  A2UIStringOrPath,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { useA2UIData } from "../a2ui-context"
 
 export interface A2UIToastComponent extends A2UIBaseComponent {

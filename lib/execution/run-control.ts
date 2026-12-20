@@ -40,7 +40,7 @@ import type {
   ExecutionRunInterrupt,
   ExecutionRunKind,
   RunControlCommand,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 
 /**
  * What a handler can tell the control gate about what it did.

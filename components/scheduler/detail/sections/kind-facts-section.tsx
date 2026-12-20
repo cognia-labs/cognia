@@ -26,7 +26,7 @@ import { formatInterval } from "@/lib/scheduler/format-utils"
 import { useChatStore } from "@/stores/chat"
 import { useUIStore } from "@/stores/ui"
 import type { ScheduledTask, TaskMissedRunPolicy } from "@/types/scheduler"
-import type { SystemTask } from "@/types/scheduler/system-scheduler"
+import type { SystemTask } from "@cognia/plugin-contract/types/scheduler/system-scheduler"
 import type { UnifiedScheduledItem } from "@/types/scheduler/unified"
 
 import { BackupScheduleDialog } from "../../backup-schedule-dialog"

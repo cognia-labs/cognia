@@ -28,12 +28,12 @@
  */
 
 import type { ExecutionOrigin } from "@/types/execution/origin"
-import type { SandboxTarget } from "@/types/project-environment"
+import type { SandboxTarget } from "@cognia/plugin-contract/types/project-environment"
 import {
   isolationTierMeets,
   LOCAL_SANDBOX_PROVIDER_ID,
   type IsolationTier,
-} from "@/types/sandbox/environment-spec"
+} from "@cognia/plugin-contract/types/sandbox/environment-spec"
 import type {
   SandboxCapacityResources,
   SandboxCapacityView,

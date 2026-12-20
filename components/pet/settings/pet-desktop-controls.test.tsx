@@ -36,7 +36,11 @@ jest.mock("@/lib/pet/settings-sync", () => ({
 }))
 
 import { PetDesktopControls } from "./pet-desktop-controls"
-import { DEFAULT_PET_DESKTOP_OVERLAY, DEFAULT_PET_SETTINGS, type PetSettings } from "@/types/pet"
+import {
+  DEFAULT_PET_DESKTOP_OVERLAY,
+  DEFAULT_PET_SETTINGS,
+  type PetSettings,
+} from "@cognia/plugin-contract/types/pet/index"
 
 beforeEach(() => {
   openPetWindow.mockClear()

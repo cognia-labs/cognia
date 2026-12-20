@@ -16,7 +16,7 @@ import {
   type AdapterRuntimeEntry,
 } from "./lifecycle"
 import { emitCredentialsRotated } from "./credentials-events"
-import type { PlatformAdapter } from "@/types/connectors/adapter"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
 
 jest.mock("@/lib/connectors/audit", () => ({
   appendAudit: jest.fn().mockResolvedValue(undefined),

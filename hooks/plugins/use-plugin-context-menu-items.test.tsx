@@ -16,7 +16,7 @@ import {
   registerContextMenuItem,
   type PluginContextMenuEntry,
 } from "@/lib/plugin/context-menu/registry"
-import type { ContextMenuClickContext, ContextMenuItem } from "@/types/plugin"
+import type { ContextMenuClickContext, ContextMenuItem } from "@cognia/plugin-contract/types/plugin/index"
 
 function makeEntry(overrides?: {
   id?: string

@@ -36,7 +36,7 @@ import {
   resolvePluginModalOptions,
   type PluginModalEntry,
   type PluginModalSize,
-} from "@/types/plugin/plugin-modal"
+} from "@cognia/plugin-contract/types/plugin/plugin-modal"
 
 /**
  * Size presets, one map per variant because the axis a size controls differs:

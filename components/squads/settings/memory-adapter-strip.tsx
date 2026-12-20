@@ -33,7 +33,7 @@ import {
   getSharedMemoryAdapter,
 } from "@/lib/plugin/registries/shared-memory-adapter-registry"
 import { syncSharedMemoryFromAdapter } from "@/lib/squads/memory/shared-memory-orchestrator"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 import { markSettingsSaved } from "./settings-save-indicator"
 
 export interface MemoryAdapterStripProps {

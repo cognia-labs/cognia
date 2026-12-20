@@ -34,7 +34,7 @@ jest.mock("@/stores/project/project-store", () => ({
 }))
 
 import { render, screen } from "@testing-library/react"
-import type { IssueProject } from "@/types/issues"
+import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import { ProjectsMobileBody } from "./projects-mobile-body"
 
 const project = (over: Partial<IssueProject> = {}): IssueProject => ({

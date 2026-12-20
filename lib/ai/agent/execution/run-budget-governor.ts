@@ -9,7 +9,7 @@
 // attempt, and failure directly rather than approximating them. Duplicate
 // accounting (plugin budget's internal ledger) is retired in favor of this.
 
-import type { SubAgentTokenUsage } from "@/types/agent/sub-agent"
+import type { SubAgentTokenUsage } from "@cognia/plugin-contract/types/agent/sub-agent"
 
 import {
   createBudgetGuard,

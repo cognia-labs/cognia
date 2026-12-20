@@ -37,7 +37,7 @@ import { requestCommandPalette } from "@/lib/shell/command-palette-request"
 import { navCatalog } from "@/lib/shell/nav-catalog"
 import { GO_MENU_IDS, isGoMenuId, type GoMenuId } from "@/lib/desktop/go-menu"
 import { patchReduceMotion } from "@/lib/appearance/reduced-motion"
-import type { MotionSettings } from "@/types/appearance"
+import type { MotionSettings } from "@cognia/plugin-contract/types/appearance/index"
 
 const log = loggers.ui
 

@@ -13,7 +13,11 @@
 import { onClaudeMessage } from "@/lib/ai/agent/execution/sidecar-client"
 import { getDb } from "@/lib/db/schema"
 
-import type { SubscriptionUsageRow, UsageSnapshot, UsageSource } from "@/types/subscription"
+import type {
+  SubscriptionUsageRow,
+  UsageSnapshot,
+  UsageSource,
+} from "@cognia/plugin-contract/types/subscription/index"
 import { hasUsageHeaders, parseUsageHeaders } from "./parser"
 
 const CAP = 1000

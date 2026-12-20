@@ -95,7 +95,7 @@ export interface AcquireDeps {
    * Defaults to resolving it from the account's own deployment.
    */
   gitAccess?: (
-    account: import("@/types/plugin/plugin-integration").IntegrationAccount
+    account: import("@cognia/plugin-contract/types/plugin/plugin-integration").IntegrationAccount
   ) => Promise<{ host: { id: string; webBaseUrl: string }; token: string }>
 }
 

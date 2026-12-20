@@ -15,7 +15,7 @@
  */
 
 import { getDb } from "@/lib/db/index"
-import type { WorkflowRunEventRow } from "@/types/workflow/visual"
+import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { useGatedLiveQuery } from "./use-gated-live-query"
 
 export interface StepStreamState {

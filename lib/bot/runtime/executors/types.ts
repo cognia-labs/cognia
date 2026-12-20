@@ -11,8 +11,11 @@
 import type { BotInstallationRow } from "@/lib/db/bot-types"
 import type { BotComposition } from "@/lib/bot/composition/project-bot-composition"
 import type { ResolvedBotDefinition } from "@/lib/bot/installed-bot"
-import type { BotHandlerResultV1, BotRunContextV1 } from "@/types/bot/run"
-import type { PluginBotExecutor, PluginBotPolicyV1 } from "@/types/plugin/plugin-bot"
+import type { BotHandlerResultV1, BotRunContextV1 } from "@cognia/plugin-contract/types/bot/run"
+import type {
+  PluginBotExecutor,
+  PluginBotPolicyV1,
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 /**
  * A superset of {@link BotRunContextV1}: everything a plugin handler gets,

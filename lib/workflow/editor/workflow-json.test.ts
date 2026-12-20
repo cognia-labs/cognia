@@ -8,7 +8,7 @@ import {
   parseWorkflowsImport,
   prepareImportedWorkflowsForCreation,
 } from "./workflow-json"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 describe("workflow-json", () => {
   describe("parseWorkflowImport", () => {

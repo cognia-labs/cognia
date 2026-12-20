@@ -30,8 +30,8 @@ import type {
   SiteProjectRow,
   SiteSourceSnapshot,
   SiteVersionRow,
-} from "@/types/sites"
-import type { GitCommit, GitStatus } from "@/types/git"
+} from "@cognia/plugin-contract/types/sites"
+import type { GitCommit, GitStatus } from "@cognia/plugin-contract/types/git/index"
 
 interface LocalEntry {
   name: string

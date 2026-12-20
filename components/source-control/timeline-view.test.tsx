@@ -8,7 +8,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { gitFileHistory, gitLog, gitRefs } from "@/lib/git/commands"
 import { TimelineView } from "./timeline-view"
 import { useGitStore } from "@/stores/git/git-store"
-import type { GitCommit } from "@/types/git"
+import type { GitCommit } from "@cognia/plugin-contract/types/git/index"
 
 const gitLogMock = gitLog as jest.Mock
 const gitFileHistoryMock = gitFileHistory as jest.Mock

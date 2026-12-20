@@ -30,7 +30,7 @@ import type {
   IssueActivityEventData,
   IssueChildrenBarrier,
   IssueWakeupPayload,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 import type { EventFireInput, EventFireVerdict } from "@/lib/scheduler/task-scheduler"
 import { getIssue, listIssues } from "@/lib/db/issues"
 import { listIssueRuns } from "@/lib/db/issue-runs"

@@ -17,7 +17,11 @@ import {
   writeAgentTeamDefinitions,
 } from "./agent-team-definitions"
 import { getDb } from "./schema"
-import type { AgentTeam, AgentTeammate, AgentTeamTask } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  AgentTeamTask,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 function team(over: Partial<AgentTeam> = {}): AgentTeam {
   return {

@@ -10,7 +10,7 @@ import {
   type MemoryScope,
   type ProjectMemoryIsolationMode,
   type ProjectMemoryPolicy,
-} from "@/types/memory/memory"
+} from "@cognia/plugin-contract/types/memory/memory"
 
 const ALL_SCOPES: readonly MemoryScope[] = ["global", "workspace", "character", "agent"]
 

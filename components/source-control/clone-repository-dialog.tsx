@@ -18,7 +18,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { useDirectoryPicker } from "@/hooks/files/use-directory-picker"
 import { gitClone, runGitUserAction } from "@/lib/git/commands"
 import { gitTargetFromRemote } from "@/lib/git/target"
-import { asGitError } from "@/types/git"
+import { asGitError } from "@cognia/plugin-contract/types/git/index"
 
 interface CloneRepositoryDialogProps {
   open: boolean

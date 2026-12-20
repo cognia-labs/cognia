@@ -5,8 +5,12 @@
  * keeps one of per plugin manager.
  */
 
-import type { A2UITemplateDef, PluginA2UIAPI, PluginA2UIComponent } from "@/types/plugin"
-import type { A2UIComponent, A2UISurfaceType } from "@/types/artifact/a2ui"
+import type {
+  A2UITemplateDef,
+  PluginA2UIAPI,
+  PluginA2UIComponent,
+} from "@cognia/plugin-contract/types/plugin/index"
+import type { A2UIComponent, A2UISurfaceType } from "@cognia/plugin-contract/types/artifact/a2ui"
 import { useA2UIStore } from "@/stores/a2ui"
 import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
 import type { PluginA2UIBridge } from "./plugin-bridge"

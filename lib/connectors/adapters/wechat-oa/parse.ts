@@ -13,10 +13,13 @@
  * events are dropped.
  */
 
-import type { NormalizedInboundEvent, PlatformIdentity } from "@/types/connectors/event"
-import { buildConversationKey } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
-import { segmentsToPlainText } from "@/types/connectors/segment"
+import type {
+  NormalizedInboundEvent,
+  PlatformIdentity,
+} from "@cognia/plugin-contract/types/connectors/event"
+import { buildConversationKey } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import { segmentsToPlainText } from "@cognia/plugin-contract/types/connectors/segment"
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 

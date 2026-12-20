@@ -10,7 +10,7 @@
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { ChannelKind } from "@/types/connectors/event"
+import type { ChannelKind } from "@cognia/plugin-contract/types/connectors/event"
 import type { RoomKind } from "./types"
 
 export type RoomKindSource = Pick<

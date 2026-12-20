@@ -16,8 +16,14 @@ import {
   getGitOperationAvailability,
 } from "@/lib/git/commands"
 import { useGitStore } from "@/stores/git/git-store"
-import { asGitError } from "@/types/git"
-import type { GitBranch, GitConflict, GitStashEntry, GitStatus, GitWorktree } from "@/types/git"
+import { asGitError } from "@cognia/plugin-contract/types/git/index"
+import type {
+  GitBranch,
+  GitConflict,
+  GitStashEntry,
+  GitStatus,
+  GitWorktree,
+} from "@cognia/plugin-contract/types/git/index"
 import { createLogger } from "@cognia/logging"
 
 const log = createLogger("git.load")

@@ -71,8 +71,8 @@ import {
   connectorsAttachmentRead,
   hasConnectorCommandInvoker,
 } from "@/lib/connectors/tauri/commands"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 /**
  * Max bytes to inline as base64 (image vision / OCR) or read for text

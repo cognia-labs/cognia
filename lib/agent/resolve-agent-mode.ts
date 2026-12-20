@@ -11,7 +11,7 @@
 import { BUILT_IN_AGENT_MODES } from "@/lib/agent/modes/built-ins"
 import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 
 /** Returns `undefined` when no mode is active or the id is unknown. */
 export function resolveActiveAgentMode(

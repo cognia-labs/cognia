@@ -23,7 +23,7 @@ import { useCopy } from "@/hooks/ui"
 import { useSiteOperationEvents } from "@/hooks/sites/use-site-operation-events"
 import { operationFailureText } from "@/lib/sites/console-model"
 import { cn } from "@/lib/utils"
-import type { SiteOperationEventRow, SiteOperationRow } from "@/types/sites"
+import type { SiteOperationEventRow, SiteOperationRow } from "@cognia/plugin-contract/types/sites"
 import {
   SITE_EVENT_TONE,
   SITE_OPERATION_FACE,

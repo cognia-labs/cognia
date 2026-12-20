@@ -6,7 +6,7 @@
 
 import { act, renderHook } from "@testing-library/react"
 
-import type { AgentTeamTemplate } from "@/types/agent/agent-team"
+import type { AgentTeamTemplate } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { TemplateRuntime } from "@/lib/templates/runtime"
 
 const applySquadTemplate = jest.fn()

@@ -22,7 +22,7 @@ import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useSessionMessages, useSessionStatus } from "@/stores/chat"
 import { useGitStore } from "@/stores/git/git-store"
 import { useProjectStore } from "@/stores/project/project-store"
-import { DEFAULT_SUMMARY_CARD_ROWS } from "@/types/shell/session-summary-card"
+import { DEFAULT_SUMMARY_CARD_ROWS } from "@cognia/plugin-contract/types/shell/session-summary-card"
 
 jest.mock("next-intl", () => ({
   useTranslations: (ns: string) => (key: string, values?: Record<string, unknown>) =>

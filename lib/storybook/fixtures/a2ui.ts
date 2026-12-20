@@ -3,7 +3,11 @@
 // builder supplies inert defaults so a story only has to describe the component.
 // Callbacks default to no-ops — pass `fn()` from "storybook/test" via `over` when
 // a story needs to assert on interactions.
-import type { A2UIComponent, A2UIComponentProps, A2UISurfaceState } from "@/types/a2ui/schema"
+import type {
+  A2UIComponent,
+  A2UIComponentProps,
+  A2UISurfaceState,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import type { A2UIHistoryEntry } from "@/stores/a2ui/a2ui-store"
 import type { A2UIAppInstance } from "@/hooks/a2ui/app-builder/types"
 import type { A2UIAppTemplate } from "@/lib/a2ui/templates"

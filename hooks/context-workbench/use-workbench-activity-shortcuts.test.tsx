@@ -11,7 +11,7 @@ import {
   setActiveContextForHost,
 } from "@/lib/context-workbench/active-context"
 import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
-import { CONTEXT_ACTIVITY_RAIL_ORDER } from "@/types/context-workbench"
+import { CONTEXT_ACTIVITY_RAIL_ORDER } from "@cognia/plugin-contract/types/context-workbench"
 
 const SCOPE = "dock::artifact:a-1"
 

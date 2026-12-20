@@ -85,7 +85,7 @@ import { diffPresentation, gitHunksToDiffRows, hunkIndexAtLine } from "@/lib/git
 import type { DiffViewMode } from "@/lib/git/panel-prefs"
 import { cn } from "@/lib/utils"
 import { useGitStore } from "@/stores/git/git-store"
-import type { GitDiff } from "@/types/git"
+import type { GitDiff } from "@cognia/plugin-contract/types/git/index"
 import { HUNK_ACTION_ICON, type HunkAction } from "./hunk-actions"
 
 const MonacoDiff = dynamic(

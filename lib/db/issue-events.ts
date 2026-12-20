@@ -19,7 +19,7 @@
 import Dexie from "dexie"
 
 import { emitIssueEvent } from "@/lib/issues/event-bus"
-import type { IssueEvent, IssueEventPayload } from "@/types/issues"
+import type { IssueEvent, IssueEventPayload } from "@cognia/plugin-contract/types/issues/index"
 import { getDb } from "./schema"
 
 export interface AppendIssueEventInput {

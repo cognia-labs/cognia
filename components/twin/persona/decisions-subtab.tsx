@@ -33,7 +33,7 @@ import {
   setDecisionPinned,
   updateDecision,
 } from "@/lib/db/twin-profile"
-import type { DecisionRecord } from "@/types/twin"
+import type { DecisionRecord } from "@cognia/plugin-contract/types/twin/index"
 
 export function DecisionsSubtab({
   twinId,

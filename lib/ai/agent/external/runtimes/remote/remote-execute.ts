@@ -38,7 +38,7 @@ import type {
   ExternalAgentEvent,
   ExternalAgentImageContent,
   ExternalAgentResult,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { ExternalAgentConfigStamp } from "@/types/agent/external-agent-config-store"
 import type { ExecutionOrigin } from "@/types/execution/origin"
 

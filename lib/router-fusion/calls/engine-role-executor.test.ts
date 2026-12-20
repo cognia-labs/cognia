@@ -5,7 +5,7 @@ import {
   RunAndCaptureError,
   type RunAndCaptureResult,
 } from "@/lib/ai/agent/execution/capture-types"
-import type { ExternalAgentResult } from "@/types/agent/external-agent"
+import type { ExternalAgentResult } from "@cognia/plugin-contract/types/agent/external-agent"
 
 // The refusal texts come from the runtime translator; its key is asserted.
 jest.mock("@/lib/i18n/runtime-translator", () => ({

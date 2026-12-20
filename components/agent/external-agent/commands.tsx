@@ -18,7 +18,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { HOVER_REVEAL_CONTROL_CLASS } from "@/lib/ui/hover-reveal"
 import { cn } from "@/lib/utils"
-import type { AcpAvailableCommand } from "@/types/agent/external-agent"
+import type { AcpAvailableCommand } from "@cognia/plugin-contract/types/agent/external-agent"
 
 // ============================================================================
 // Types

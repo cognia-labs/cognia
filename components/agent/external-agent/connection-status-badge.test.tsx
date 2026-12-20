@@ -6,7 +6,7 @@ import { render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 
 import en from "@/i18n/messages/en.json"
-import type { ExternalAgentConnectionStatus } from "@/types/agent/external-agent"
+import type { ExternalAgentConnectionStatus } from "@cognia/plugin-contract/types/agent/external-agent"
 
 import { ConnectionStatusBadge } from "./connection-status-badge"
 

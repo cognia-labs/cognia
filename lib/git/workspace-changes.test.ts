@@ -1,5 +1,5 @@
 import { collectWorkspaceChanges } from "./workspace-changes"
-import type { GitStatus } from "@/types/git"
+import type { GitStatus } from "@cognia/plugin-contract/types/git/index"
 
 const status: GitStatus = {
   branch: "main",

@@ -12,7 +12,7 @@
  * runner hint only orders the attempts.
  */
 
-import type { RunVerificationSummary } from "@/types/execution/run"
+import type { RunVerificationSummary } from "@cognia/plugin-contract/types/execution/run"
 import type { VerificationRunner } from "./detect"
 
 /**

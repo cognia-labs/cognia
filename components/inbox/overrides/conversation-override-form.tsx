@@ -37,8 +37,8 @@ import {
 } from "@/components/ui/select"
 import { ASSIGNMENT_ROUTING_MARKER_CLEAR } from "@/lib/db/conversation-overrides"
 import { mutateConversationOverride } from "@/lib/connectors/inbox-writes"
-import { parseConversationKey } from "@/types/connectors/event"
-import type { EscalationPolicy } from "@/types/connectors/escalation"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
+import type { EscalationPolicy } from "@cognia/plugin-contract/types/connectors/escalation"
 import { EscalationPolicyEditor } from "./escalation-policy-editor"
 import { UnavailableNotice } from "@/components/platform/unavailable-notice"
 import { useConfirmDialog } from "@/components/shared/confirm-dialog"
@@ -60,7 +60,7 @@ import type {
   ConnectorMode,
   InboundActivationPolicy,
   TriggerPolicy,
-} from "@/types/connectors/policy"
+} from "@cognia/plugin-contract/types/connectors/policy"
 import { resolveBinding } from "@/lib/connectors/policy-resolve"
 import { resolveRequireHitlForWrites } from "@/lib/skills/built-in/channel-ceiling"
 import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"

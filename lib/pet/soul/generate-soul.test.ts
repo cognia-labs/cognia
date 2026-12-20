@@ -11,7 +11,7 @@ import {
 } from "@/lib/prompts/snapshot"
 import { __resetPromptVerdictsForTests } from "@/lib/prompts/resolve"
 import type { LlmClient } from "@/lib/twin/distill/llm"
-import type { PetBones } from "@/types/pet"
+import type { PetBones } from "@cognia/plugin-contract/types/pet/index"
 
 function makeBones(overrides: Partial<PetBones> = {}): PetBones {
   return {

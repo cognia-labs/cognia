@@ -12,7 +12,7 @@ jest.mock("@/stores/settings", () => ({
 }))
 
 import { StylePackPicker } from "./style-pack-picker"
-import { STYLE_PACK_IDS } from "@/types/appearance/style-pack"
+import { STYLE_PACK_IDS } from "@cognia/plugin-contract/types/appearance/style-pack"
 
 beforeEach(() => {
   save.mockClear()

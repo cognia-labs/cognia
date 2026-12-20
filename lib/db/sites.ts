@@ -22,7 +22,7 @@ import type {
   SiteProviderTokenState,
   SiteResourceRow,
   SiteVersionRow,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 
 type CreateSiteProjectInput = Omit<
   SiteProjectRow,

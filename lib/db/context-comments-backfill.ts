@@ -1,4 +1,4 @@
-import type { ContextCommentRow } from "@/types/context-comment"
+import type { ContextCommentRow } from "@cognia/plugin-contract/types/context-comment"
 import type { CanvasCommentRow } from "./canvas-types"
 
 export function contextCommentRowFromCanvas(row: CanvasCommentRow): ContextCommentRow {

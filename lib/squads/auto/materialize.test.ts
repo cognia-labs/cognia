@@ -1,7 +1,7 @@
 import { materializeProposal } from "./materialize"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import type { AutoOrchestrationProposal } from "./types"
-import type { TeamRoutingAssessment } from "@/types/agent/agent-team"
+import type { TeamRoutingAssessment } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const assessment: TeamRoutingAssessment = {
   recommendedPattern: "parallel_specialists",

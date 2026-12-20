@@ -39,7 +39,7 @@ import {
   type DecisionResult,
   type DecisionSettings,
   type DecisionState,
-} from "@/types/decisions"
+} from "@cognia/plugin-contract/types/decisions/index"
 
 /** Upper bound on one provider call; laya answers in <1 s once loaded. */
 export const DEFAULT_DECISION_TIMEOUT_MS = 30_000

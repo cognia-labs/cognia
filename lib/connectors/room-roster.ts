@@ -17,10 +17,10 @@
  */
 
 import type { ConversationOverrideRow, ConversationRoomRoster } from "@/lib/db/connector-types"
-import { hasCapability } from "@/types/connectors/capability"
-import type { PlatformAdapter } from "@/types/connectors/adapter"
-import type { ConversationDeliveryTarget } from "@/types/connectors/event"
-import { clampRoomMemberRead } from "@/types/connectors/room-members"
+import { hasCapability } from "@cognia/plugin-contract/types/connectors/capability"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
+import type { ConversationDeliveryTarget } from "@cognia/plugin-contract/types/connectors/event"
+import { clampRoomMemberRead } from "@cognia/plugin-contract/types/connectors/room-members"
 import { connectorVendor } from "./vendor-contribution"
 
 /** A roster younger than this is not read again. */

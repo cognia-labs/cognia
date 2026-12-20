@@ -34,7 +34,7 @@ import { emitHookEntrySpans } from "@/lib/ai/agent/execution/hooks/entry-audit-s
 import type {
   ExternalAgentEvent,
   ExternalAgentPermissionRequestEvent,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { HookAgentKind } from "@/lib/ai/agent/execution/hooks/types"
 import { resolveToolProvenance } from "@/lib/ai/agent/execution/hooks/tool-provenance"
 import {

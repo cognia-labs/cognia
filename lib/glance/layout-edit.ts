@@ -22,7 +22,7 @@ import {
   type GlanceModuleSize,
   type GlancePanelSettings,
   type GlancePresetId,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import { homeLayoutFromPreset, normalizeHomeEntries } from "./home-layout"
 import { mobileLayoutFromPreset, normalizeMobileEntries, normalizeShortcuts } from "./mobile-layout"

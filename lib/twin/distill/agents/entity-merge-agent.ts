@@ -22,7 +22,7 @@ import { extractJson, type LlmClient } from "../llm"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { ENTITY_MERGE_AGENT_PROMPT } from "../prompts"
-import type { EntityRole, ProfileEntity } from "@/types/twin"
+import type { EntityRole, ProfileEntity } from "@cognia/plugin-contract/types/twin/index"
 
 const MERGE_MIN_BUCKET = 6
 const MAX_TOKENS = 2000

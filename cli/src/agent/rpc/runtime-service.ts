@@ -20,7 +20,7 @@ import type {
 } from "@cognia/agent-config-types/agent-execution"
 import type { AgentRunResultV1 } from "@cognia/agent-config-types/agent-run-result"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
-import type { PluginTool } from "@/types/plugin"
+import type { PluginTool } from "@cognia/plugin-contract/types/plugin/index"
 import type {
   PluginToolExecRequest,
   PluginToolExecResponse,

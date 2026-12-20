@@ -1,5 +1,5 @@
 /** Translate Host-held run authority before an external process/session starts. */
-import type { RunAuthorityV1 } from "@/types/execution/run"
+import type { RunAuthorityV1 } from "@cognia/plugin-contract/types/execution/run"
 import type { PersonalEgressContext } from "@/lib/execution/personal-egress"
 import {
   persistRunAuthority,
@@ -14,7 +14,7 @@ import type {
   ExternalAgentProtocol,
   ExternalAgentEvent,
   ExternalAgentTokenUsage,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { MeteredUsage } from "@/lib/execution/run-budget-rail"
 import { adaptPermissionMode } from "./permission-modes"
 import { isCogniaProjectedTool } from "./tool-preapproval"

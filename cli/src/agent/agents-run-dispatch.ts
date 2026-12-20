@@ -15,7 +15,7 @@
  * that needs to write or run commands.
  */
 
-import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
+import type { PluginSubagentDef } from "@cognia/plugin-contract/types/plugin/plugin-subagent"
 import type { CaptureStreamEvent } from "@/lib/ai/agent/execution/capture-types"
 
 import { type ResolvedConfig } from "../config/schema"

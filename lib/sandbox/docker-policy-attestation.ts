@@ -17,7 +17,10 @@
  */
 
 import type { MicrovmRequest } from "@cognia/plugin-sdk/api/sandbox"
-import type { DockerSandboxConfig, E2bSandboxConfig } from "@/types/sandbox"
+import type {
+  DockerSandboxConfig,
+  E2bSandboxConfig,
+} from "@cognia/plugin-contract/types/sandbox/index"
 import { isPathUnderRoot } from "./policy-bridge"
 
 export type SandboxAttestationFailure =

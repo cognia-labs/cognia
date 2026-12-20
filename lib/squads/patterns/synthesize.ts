@@ -7,7 +7,10 @@
  */
 
 import { registerNodeExecutor, type NodeExecutorRegistration } from "@/lib/workflow/nodes/registry"
-import type { StepExecutionContext, StepExecutionResult } from "@/types/workflow/visual"
+import type {
+  StepExecutionContext,
+  StepExecutionResult,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import {
   synthesisReportSchema,
   type CritiqueGap,

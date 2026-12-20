@@ -4,7 +4,7 @@ import { useState } from "react"
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-import type { ExternalAgentStateIsolation } from "@/types/agent/external-agent"
+import type { ExternalAgentStateIsolation } from "@cognia/plugin-contract/types/agent/external-agent"
 
 import {
   StateIsolationField,

@@ -3,7 +3,7 @@
  */
 import { act, renderHook, waitFor } from "@testing-library/react"
 
-import type { BalanceSnapshot } from "@/types/subscription"
+import type { BalanceSnapshot } from "@cognia/plugin-contract/types/subscription/index"
 
 const isTauriMock = jest.fn(() => true)
 jest.mock("@/lib/tauri", () => ({ isTauri: () => isTauriMock() }))

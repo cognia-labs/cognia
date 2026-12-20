@@ -44,7 +44,7 @@ import {
   listSubscriptionProviders,
   subscribeSubscriptionProviders,
 } from "@/lib/subscription/core/provider-registry"
-import type { SubscriptionProviderDefinition } from "@/types/subscription/provider-definition"
+import type { SubscriptionProviderDefinition } from "@cognia/plugin-contract/types/subscription/provider-definition"
 
 function isVerifyingResult(result: ApiTestResult): boolean {
   return result.success && result.authoritative !== false && result.outcome !== "limited"

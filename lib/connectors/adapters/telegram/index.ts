@@ -10,9 +10,12 @@ import type {
   AdapterHealth,
   AdapterHealthState,
   ReactionRef,
-} from "@/types/connectors/adapter"
-import type { OutboundRequest, OutboundResult } from "@/types/connectors/outbound"
-import { builtInConnectorRuntimeCapabilities } from "@/types/connectors/runtime-capability"
+} from "@cognia/plugin-contract/types/connectors/adapter"
+import type {
+  OutboundRequest,
+  OutboundResult,
+} from "@cognia/plugin-contract/types/connectors/outbound"
+import { builtInConnectorRuntimeCapabilities } from "@cognia/plugin-contract/types/connectors/runtime-capability"
 import { compositeEditRoute } from "@/lib/connectors/adapters/_shared/message-route"
 import {
   connectorsHttpRequest,
@@ -22,12 +25,15 @@ import {
 import { TELEGRAM_A2UI_CAPABILITY, TELEGRAM_CAPS } from "./capability"
 import { createTelegramAlbumBuffer, type TelegramAlbumBuffer } from "./album"
 import { enrichTelegramInboundMedia } from "./inbound-media"
-import type { ConversationDeliveryTarget, NormalizedInboundEvent } from "@/types/connectors/event"
+import type {
+  ConversationDeliveryTarget,
+  NormalizedInboundEvent,
+} from "@cognia/plugin-contract/types/connectors/event"
 import type {
   RoomMember,
   RoomMemberRead,
   RoomMemberReadOptions,
-} from "@/types/connectors/room-members"
+} from "@cognia/plugin-contract/types/connectors/room-members"
 import {
   albumGroupIdOf,
   parseTelegramUpdate,

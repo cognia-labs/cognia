@@ -6,7 +6,10 @@ import {
   summarizeRuns,
   type RunListFilters,
 } from "./run-list-filter"
-import { DEFAULT_WORKFLOW_SETTINGS, type WorkflowRunRow } from "@/types/workflow/visual"
+import {
+  DEFAULT_WORKFLOW_SETTINGS,
+  type WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 function run(patch: Partial<WorkflowRunRow> & Pick<WorkflowRunRow, "id">): WorkflowRunRow {
   return {

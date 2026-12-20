@@ -12,7 +12,7 @@ import {
   type VisualWorkflow,
   type WorkflowRunEventRow,
   type WorkflowRunRow,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 function makeWorkflow(overrides: Partial<VisualWorkflow> = {}): VisualWorkflow {
   return {

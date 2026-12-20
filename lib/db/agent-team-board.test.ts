@@ -16,7 +16,11 @@ import {
   teamMetaRowId,
 } from "./agent-team-board"
 import { getDb } from "./schema"
-import type { AgentTeam, AgentTeammate, AgentTeamTask } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  AgentTeamTask,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 const task = (overrides: Partial<AgentTeamTask> = {}): AgentTeamTask =>
   ({

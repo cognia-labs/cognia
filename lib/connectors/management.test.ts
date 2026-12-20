@@ -3,7 +3,7 @@ import {
   listConnectorManagementOperations,
   validateConnectorManagementRequest,
 } from "./management"
-import type { PlatformAdapter } from "@/types/connectors/adapter"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
 
 function adapter() {
   const execute = jest.fn(async () => ({ status: "ok" as const }))

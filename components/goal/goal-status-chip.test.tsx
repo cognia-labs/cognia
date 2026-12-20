@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react"
 
-import type { GoalStatus } from "@/types/goal"
+import type { GoalStatus } from "@cognia/plugin-contract/types/goal"
 
 import { GoalStatusChip } from "./goal-status-chip"
 import { goalStatusStyle } from "./goal-status-style"

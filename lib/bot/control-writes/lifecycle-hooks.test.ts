@@ -2,10 +2,10 @@
 
 import "fake-indexeddb/auto"
 
-import type { PluginBotDef } from "@/types/plugin/plugin-bot"
+import type { PluginBotDef } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 import type { BotInstallationRow } from "@/lib/db/bot-types"
 import type { ResolvedBotDefinition } from "@/lib/bot/installed-bot"
-import type { BotLifecycleContextV1 } from "@/types/bot/run"
+import type { BotLifecycleContextV1 } from "@cognia/plugin-contract/types/bot/run"
 import { getDb, __resetDbForTesting } from "@/lib/db/schema"
 import { __resetBotsForTesting, registerBot } from "@/lib/plugin/registries/bot-registry"
 import { projectBotInstallationSnapshot } from "@/lib/bot/installation-snapshot"

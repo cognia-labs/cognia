@@ -31,7 +31,7 @@ import {
 import { discoveredToCredential } from "@/lib/subscription/anthropic/discovery"
 import { setActiveAccount } from "@/lib/subscription/core/transport"
 import { AnthropicAddAccountDialog } from "@/components/settings/subscription/add-account-dialog/anthropic"
-import type { Account } from "@/types/subscription"
+import type { Account } from "@cognia/plugin-contract/types/subscription/index"
 
 export function AnthropicSubscriptionReuseCard() {
   const t = useTranslations("providers.subscriptionReuse")

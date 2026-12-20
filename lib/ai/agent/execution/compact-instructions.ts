@@ -24,7 +24,7 @@ import {
   DEFAULT_COMPRESSION_SETTINGS,
   type CompressionSettings,
   type SessionCompressionOverrides,
-} from "@/types/system/compression"
+} from "@cognia/agent-config-types/compression"
 import { definePrompt } from "@/lib/prompts/types"
 
 /** Default number of most-recent turns kept verbatim (mirrors the sidecar). */

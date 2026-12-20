@@ -45,7 +45,7 @@ import {
   qualificationRunsFor,
 } from "@/lib/automation/managed-desktop-qualification"
 import { useConfirmDialog } from "@/components/shared/confirm-dialog"
-import type { SandboxConnectionRow } from "@/types/sandbox"
+import type { SandboxConnectionRow } from "@cognia/plugin-contract/types/sandbox/index"
 
 const LOCAL: ManagedDesktopTarget = { kind: "local" }
 

@@ -3,7 +3,7 @@
  */
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { CustomTheme, ThemeColors } from "@/types/plugin/plugin"
+import type { CustomTheme, ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 import {
   ADVANCED_THEME_COLOR_KEYS,
   BASE_THEME_COLOR_KEYS,

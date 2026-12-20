@@ -40,7 +40,7 @@ import {
 import { useCanvasSettingsStore } from "@/stores/canvas/canvas-settings-store"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { registerCanvasEditFlusher } from "@/lib/canvas/pending-edits"
-import type { Participant } from "@/types/canvas/collaboration"
+import type { Participant } from "@cognia/plugin-contract/types/canvas/collaboration"
 import { loggers } from "@cognia/logging"
 
 const log = loggers.canvas

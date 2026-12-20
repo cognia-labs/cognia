@@ -16,7 +16,7 @@
  */
 
 import { useClientLiveQuery } from "@/hooks/data"
-import type { SessionExecutionContext } from "@/types/execution-context"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 
 /**
  * @param sessionId Conversation to read. `null`/`undefined` resolves to null

@@ -21,7 +21,7 @@ import type {
   AcpMcpServerConfig,
   AcpMcpServerHttp,
   ExternalAgentEvent,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 interface LocalMcpCredential {
   agentId: string

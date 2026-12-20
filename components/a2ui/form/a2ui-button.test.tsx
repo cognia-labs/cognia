@@ -6,7 +6,10 @@ import React from "react"
 import { render, screen, fireEvent } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { A2UIButton } from "./a2ui-button"
-import type { A2UIButtonComponent, A2UIComponentProps } from "@/types/a2ui/schema"
+import type {
+  A2UIButtonComponent,
+  A2UIComponentProps,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 // Mock the A2UI context
 const mockDataCtx = {

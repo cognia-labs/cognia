@@ -10,7 +10,7 @@
 // with `preset-` so we can detect "is this a preset" without consulting the
 // builtin flag from the saved row.
 
-import type { BackgroundSettings, Wallpaper } from "@/types/appearance"
+import type { BackgroundSettings, Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 import { listPluginWallpapers } from "@cognia/plugin-contract/lib/plugin/bridge/wallpaper-bridge"
 
 const PRESET_PREFIX = "preset-"

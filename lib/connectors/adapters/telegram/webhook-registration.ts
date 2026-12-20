@@ -22,7 +22,10 @@
 
 import { connectorsHttpRequest } from "@/lib/connectors/tauri/commands"
 import { isTauri } from "@/lib/platform/detect"
-import type { TauriHttpRequest, TauriHttpResponse } from "@/types/connectors/adapter"
+import type {
+  TauriHttpRequest,
+  TauriHttpResponse,
+} from "@cognia/plugin-contract/types/connectors/adapter"
 import {
   connectorWebhookPath,
   resolveConnectorApiBase,

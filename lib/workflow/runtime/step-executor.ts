@@ -13,9 +13,9 @@ import type {
   WorkflowRetryPolicy,
   WorkflowRunLineage,
   WorkflowRunSecurityContext,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { nanoid } from "nanoid"
-import type { WorkflowExecutionBinding } from "@/types/workflow/deployment"
+import type { WorkflowExecutionBinding } from "@cognia/plugin-contract/types/workflow/deployment"
 import { getExecutor } from "@/lib/workflow/nodes/registry"
 import { loadModuleWorkflowNodes } from "@/lib/workflow/nodes/module-nodes"
 import { retiredNodeKind } from "@/lib/workflow/nodes/retired-kinds"

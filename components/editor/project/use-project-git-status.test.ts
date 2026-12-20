@@ -1,5 +1,9 @@
 import { act, renderHook, waitFor } from "@testing-library/react"
-import { EMPTY_REPO_STATE, type GitFileChange, type GitStatus } from "@/types/git"
+import {
+  EMPTY_REPO_STATE,
+  type GitFileChange,
+  type GitStatus,
+} from "@cognia/plugin-contract/types/git/index"
 import { gitTargetFromRemote } from "@/lib/git/target"
 import { useProjectGitStatus, type ProjectGitStatusDeps } from "./use-project-git-status"
 

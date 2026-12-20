@@ -21,7 +21,7 @@ import {
 import { usePetFocus } from "@/hooks/pet/use-pet-focus"
 import { PET_FOCUS_PRESETS } from "@/lib/pet/focus/focus"
 import { endPetFocus, startPetFocus, type PetFocusResult } from "@/lib/pet/focus/set-focus"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 
 export function PetFocusControls({ profile }: { profile: PetProfile | undefined }) {
   const t = useTranslations("settings.pet.focus")

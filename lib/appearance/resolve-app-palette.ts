@@ -30,13 +30,13 @@ import { themeKeyToCssVar } from "@/lib/appearance/css-var"
 import { THEME_COLOR_KEYS, normalizeThemeColors } from "@/lib/appearance/theme-token-catalog"
 import { lighten, luminance, parseHex } from "@/lib/appearance/vscode-theme/color-utils"
 import { resolveActiveThemeColors } from "@/lib/themes"
-import { DEFAULT_A11Y, type A11ySettings } from "@/types/appearance"
+import { DEFAULT_A11Y, type A11ySettings } from "@cognia/plugin-contract/types/appearance/index"
 import type {
   ColorThemePreset,
   CustomTheme,
   ResolvedThemeColors,
   ThemeColors,
-} from "@/types/plugin/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin"
 
 /**
  * Minimal shape of a registered plugin theme this module can read. Structurally

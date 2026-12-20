@@ -4,7 +4,7 @@
  * `buildRendererLlmClient`) path is exercised separately via mock.
  */
 
-import type { Scorer, Score } from "@/types/eval/eval"
+import type { Scorer, Score } from "@cognia/plugin-contract/types/eval/eval"
 import type { CalibrationItemRow } from "@/lib/db/calibration-items"
 import type { CalibrationRunRow } from "@/lib/db/calibration-runs"
 import { createDbTestFixture } from "@/lib/db/test-fixture"

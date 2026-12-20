@@ -49,7 +49,7 @@ import {
   SOURCE_CONTROL_PANEL_ID,
   WORKSPACE_PANEL_ID,
 } from "@/lib/artifacts/session-workbench-scope-key"
-import type { ContextPanelMode } from "@/types/context-workbench"
+import type { ContextPanelMode } from "@cognia/plugin-contract/types/context-workbench"
 
 /**
  * The browser-style start page. Its own panel so the workbench owns its

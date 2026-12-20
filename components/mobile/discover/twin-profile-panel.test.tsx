@@ -6,7 +6,7 @@ import { render, screen, waitFor } from "@testing-library/react"
 
 import { TwinProfilePanel } from "./twin-profile-panel"
 import { transport } from "@/lib/tauri"
-import type { TwinProfile } from "@/types/twin"
+import type { TwinProfile } from "@cognia/plugin-contract/types/twin/index"
 
 // Param-aware mock so the test can prove the pluralized count actually flows
 // through (the bug being fixed was that counts always rendered 0).

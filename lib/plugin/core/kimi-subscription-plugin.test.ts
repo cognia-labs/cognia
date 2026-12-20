@@ -17,7 +17,7 @@ import { evaluatePluginCompatibility } from "@/lib/plugin/core/compatibility"
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
 import { collectModelOptions } from "@/lib/ai/model-options"
 import { getAllProviders, getProviderConfig } from "@cognia/provider-types/provider"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { version as hostVersion } from "../../../package.json"
 
 const readManifest = () =>

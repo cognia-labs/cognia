@@ -34,7 +34,7 @@ import {
 import { mutateConversationOverride } from "@/lib/connectors/inbox-writes"
 import { effectiveStatus } from "@/lib/db/conversation-overrides"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
-import type { TriggerPolicy } from "@/types/connectors/policy"
+import type { TriggerPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 import { LifecycleStatusChip } from "./lifecycle-status-chip"
 import { AssigneeChip } from "./assignee-chip"
 import { SlaBadge } from "./sla-badge"

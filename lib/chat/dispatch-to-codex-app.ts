@@ -4,7 +4,7 @@ import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 import { resolveEffectiveCwdForSession } from "@/lib/chat/session-effective-cwd"
-import type { ExternalAgentMessage } from "@/types/agent/external-agent"
+import type { ExternalAgentMessage } from "@cognia/plugin-contract/types/agent/external-agent"
 import { hasNoLeakingExternalAgentPromptInput } from "@/lib/ai/agent/external/policy/outbound-prompt-pii"
 import { materializeMessageMedia } from "@/lib/chat/media/normalize-message-media"
 import { serializeHandoffParts } from "@/lib/chat/export-handoff-to-cli"

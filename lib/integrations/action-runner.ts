@@ -43,8 +43,8 @@ import type {
   IntegrationActionJob,
   IntegrationAccount,
   IntegrationBotBindingRef,
-} from "@/types/plugin/plugin-integration"
-import type { ExternalCapability } from "@/types/external-service"
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
+import type { ExternalCapability } from "@cognia/plugin-contract/types/external-service"
 import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
 import {
   getConnectionManager,

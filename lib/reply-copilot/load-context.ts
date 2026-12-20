@@ -25,7 +25,7 @@ import {
   resolveCopilotContact,
   selfPlatformIdsForAdapter,
 } from "@/lib/reply-copilot/resolve-contact"
-import { resolveMemoryConfig } from "@/types/memory/memory"
+import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 
 /** Rows read to fill the judge window after skipping system / deleted rows. */
 export const COPILOT_HISTORY_ROWS = 40

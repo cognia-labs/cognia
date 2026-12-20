@@ -34,7 +34,7 @@ export interface AgentTask {
    * Where the attempts run: a delivery's isolated workspace. Absent, each
    * attempt runs where the scheduler places an agent task. Unindexed.
    */
-  executionContext?: import("@/types/execution-context").SessionExecutionContext
+  executionContext?: import("@cognia/plugin-contract/types/execution-context").SessionExecutionContext
   activeAttemptId?: string
   latestAttemptNo: number
   comments: AgentTaskComment[]

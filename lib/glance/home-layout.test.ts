@@ -14,7 +14,7 @@ import {
   GLANCE_PRESET_IDS,
   type GlanceHomeSettings,
   type GlanceLayoutEntry,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 
 const shown = (entries: readonly GlanceLayoutEntry[]) =>
   entries.filter((e) => !e.hidden).map((e) => e.id)

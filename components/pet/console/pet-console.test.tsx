@@ -123,7 +123,7 @@ import { resolvePetConsoleTarget } from "@/lib/pet/console-tabs"
 import { PetConsole } from "./pet-console"
 import { createDefaultProfile } from "@/lib/pet/defaults"
 import { computePetView } from "@/lib/pet/runtime/pet-view"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 import { getPetSkinRuntime, resetPetSkinRuntimeForTests } from "@/lib/pet/skin-runtime"
 
 const mockUsePet = usePet as jest.Mock

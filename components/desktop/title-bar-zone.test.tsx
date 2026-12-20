@@ -66,7 +66,7 @@ jest.mock("@/components/account/account-bar-button", () => ({
 
 import { TitleBarZone, type TitleBarItemContext } from "./title-bar-zone"
 import { getBarCatalog } from "@/lib/shell/bar-items"
-import { TITLE_BAR_ITEMS } from "@/types/shell/bars"
+import { TITLE_BAR_ITEMS } from "@cognia/plugin-contract/types/shell/bars"
 
 const catalog = getBarCatalog("title", "tauri")
 const pick = (...ids: string[]) => ids.map((id) => catalog.find((c) => c.id === id)!)

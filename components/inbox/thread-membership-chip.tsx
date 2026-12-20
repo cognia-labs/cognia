@@ -19,7 +19,10 @@ import { Badge } from "@/components/ui/badge"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useConversationOverride } from "@/hooks/connectors/use-conversation-overrides"
 import { inboxConversationHref } from "@/lib/inbox/conversation-href"
-import { buildConversationKey, parseConversationKey } from "@/types/connectors/event"
+import {
+  buildConversationKey,
+  parseConversationKey,
+} from "@cognia/plugin-contract/types/connectors/event"
 
 export interface ThreadMembershipChipProps {
   conversationKey: string

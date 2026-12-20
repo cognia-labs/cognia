@@ -1,7 +1,10 @@
 import { buildConnectionViews } from "./connection-view"
 import type { AuthConnectionRow } from "@/lib/db/auth-connections"
-import type { CapabilityGrant, ServiceConnection } from "@/types/external-service"
-import type { PluginIntegrationDef } from "@/types/plugin/plugin-integration"
+import type {
+  CapabilityGrant,
+  ServiceConnection,
+} from "@cognia/plugin-contract/types/external-service"
+import type { PluginIntegrationDef } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import type { AuthenticationProvider } from "@/lib/plugin/auth/auth-provider-registry"
 import { registerHostConnectionDriver } from "@/lib/plugin/auth/connection-manager"
 

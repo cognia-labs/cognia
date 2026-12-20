@@ -1,4 +1,7 @@
-import type { WorkflowRunEventRow, WorkflowRunRow } from "@/types/workflow/visual"
+import type {
+  WorkflowRunEventRow,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 import { readBudgetLog, summarizeRunBudget } from "./budget-summary"
 

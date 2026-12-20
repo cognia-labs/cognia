@@ -5,8 +5,8 @@ jest.mock("@/lib/terminal/ssh-workspace-git", () => ({
   inspectSshWorkspaceRepository: (...args: unknown[]) => mockInspect(...args),
 }))
 
-import type { AgentTeamConfig } from "@/types/agent/agent-team"
-import type { ProjectEnvironmentVersion } from "@/types/project-environment"
+import type { AgentTeamConfig } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { ProjectEnvironmentVersion } from "@cognia/plugin-contract/types/project-environment"
 import {
   SQUAD_READINESS_BLOCKER_CODES,
   evaluateSquadReadiness,

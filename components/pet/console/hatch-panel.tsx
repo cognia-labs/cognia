@@ -24,7 +24,7 @@ import {
   EmptyMedia,
 } from "@/components/ui/empty"
 import type { PetActionOutcome } from "@/lib/pet/console/outcome-messages"
-import type { PetBones, PetSkinSelection } from "@/types/pet"
+import type { PetBones, PetSkinSelection } from "@cognia/plugin-contract/types/pet/index"
 import { PetRenderer } from "../pet-renderer"
 
 export interface HatchPanelProps {

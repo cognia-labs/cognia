@@ -7,8 +7,11 @@ import { listBotDeliveries } from "@/lib/db/bot-event-deliveries"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { __resetBotsForTesting, registerBot } from "@/lib/plugin/registries/bot-registry"
 import { MAX_BOT_EVENT_DEPTH } from "@/lib/bot/events/provenance"
-import type { BotEventEnvelopeV1 } from "@/types/bot/event"
-import type { PluginBotDef, PluginBotPolicyV1 } from "@/types/plugin/plugin-bot"
+import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
+import type {
+  PluginBotDef,
+  PluginBotPolicyV1,
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import { botRunEventType, dispatchBotRunToBots } from "./bot-run"
 

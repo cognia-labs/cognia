@@ -39,7 +39,7 @@ jest.mock("@/stores/project/project-store", () => ({
 }))
 
 import { render, screen } from "@testing-library/react"
-import { statusCategoryOf } from "@/types/issues"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
 import { CyclesMobileBody } from "./cycles-mobile-body"
 
 beforeEach(() => {

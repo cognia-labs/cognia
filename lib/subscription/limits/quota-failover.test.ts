@@ -19,7 +19,7 @@ import { SubscriptionBreaker, credentialKey } from "@/lib/subscription/retry/bre
 import { isFailoverEnabled, runQuotaFailover } from "./quota-failover"
 
 import type { FailoverDeps } from "@/lib/subscription/retry/failover"
-import type { AccountSummary, ProviderId } from "@/types/subscription"
+import type { AccountSummary, ProviderId } from "@cognia/plugin-contract/types/subscription/index"
 
 const NOW = 1_000_000
 

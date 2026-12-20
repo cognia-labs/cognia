@@ -1,5 +1,5 @@
 import { builtinEngineLabelKeys, listAgentRuntimes } from "./catalog"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 import type { ExternalAgentConfigRecord } from "@/types/agent/external-agent-config-store"
 
 function agent(overrides: Partial<ExternalAgentConfig> = {}): ExternalAgentConfig {

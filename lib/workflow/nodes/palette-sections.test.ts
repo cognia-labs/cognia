@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 
 import { PALETTE_SECTIONS, paletteSection } from "./palette-sections"
-import { WORKFLOW_NODE_KINDS, workflowNodeCategory } from "@/types/workflow/visual"
+import {
+  WORKFLOW_NODE_KINDS,
+  workflowNodeCategory,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 describe("palette sections", () => {
   it("leaves the small categories flat", () => {

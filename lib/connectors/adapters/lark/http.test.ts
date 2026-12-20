@@ -22,7 +22,7 @@ import {
   refreshUserToken,
 } from "@/lib/auth-providers/feishu/auth"
 import { classifyScopeError, larkTenantRequest, larkUserRequest } from "./http"
-import { ChatManagementScopeError } from "@/types/connectors/chat-management"
+import { ChatManagementScopeError } from "@cognia/plugin-contract/types/connectors/chat-management"
 import {
   assertLarkActingIdentity,
   LarkActingIdentityError,

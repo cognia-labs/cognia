@@ -3,7 +3,7 @@
  */
 import { fireEvent, render, screen } from "@testing-library/react"
 
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import { ConversationGoalChip, type ConversationGoalChipProps } from "./conversation-goal-chip"
 
 type ChipGoal = ConversationGoalChipProps["goal"]

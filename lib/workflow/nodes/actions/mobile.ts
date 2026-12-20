@@ -13,7 +13,10 @@
  * propagate the broker's error.
  */
 
-import type { StepExecutionContext, StepExecutionResult } from "@/types/workflow/visual"
+import type {
+  StepExecutionContext,
+  StepExecutionResult,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import type { CapabilityId } from "@/lib/platform/capabilities"
 import {
   dispatchRemoteStep,
@@ -21,7 +24,7 @@ import {
 } from "@/lib/workflow/runtime/remote-step-broker"
 import { listPairedDevices } from "@/lib/db/paired-devices"
 import { isPlaceable } from "@/lib/placement/liveness"
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 
 /** Default wait for the device (human may need to point a camera): 120 s. */
 const DEFAULT_STEP_TIMEOUT_MS = 120_000

@@ -17,7 +17,7 @@ import { clearSyncPassphrase, setSyncPassphrase } from "@/lib/webdav/passphrase-
 import { decryptBackupPackage } from "@/lib/data/crypto"
 import { runRemoteBackupSyncNow } from "./sync-now"
 import { dispatchBackupDestination, readBackupDestinationReadiness } from "./index"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import {
   DEFAULT_EXECUTION_CONFIG,
   type BackupDestination,

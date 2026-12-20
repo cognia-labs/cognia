@@ -14,7 +14,7 @@
 import { useLiveQuery } from "dexie-react-hooks"
 
 import { getMemory, listMemoriesBySourceMessageId } from "@/lib/db/memories"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 
 /**
  * Memories learned from the given assistant message, newest first. Includes

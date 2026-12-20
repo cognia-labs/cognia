@@ -96,7 +96,7 @@ sequenceDiagram
   SP->>ST: onReject → updateSuggestionStatus(...,"rejected")（:54 / :1060）
 ```
 
-`CanvasSuggestion` 类型（`types/artifact/artifact.ts:324`）携带 `{ id, type, range, originalText,
+`CanvasSuggestion` 类型（`packages/plugin-contract/src/types/artifact/artifact.ts:324`）携带 `{ id, type, range, originalText,
 suggestedText, explanation, status }`。接受（`applySuggestion`，`artifact-store.ts:1079`）把
 `suggestedText` 拼接进 `doc.content` 的 `[range.startLine .. range.endLine+1]`；拒绝把 `status` 设为 `"rejected"`。
 

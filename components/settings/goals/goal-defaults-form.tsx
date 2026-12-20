@@ -15,7 +15,7 @@ import {
 import { toast } from "sonner"
 import { useSettingsStore } from "@/stores/settings"
 import { resolveUserTimeZone } from "@/lib/profile/timezone"
-import type { GoalDefaults, GoalQuietHours } from "@/types/goal"
+import type { GoalDefaults, GoalQuietHours } from "@cognia/plugin-contract/types/goal"
 import { DEFAULT_GOAL_CONFIG } from "@/lib/goal/runtime"
 import { JudgeModelPicker } from "./judge-model-picker"
 

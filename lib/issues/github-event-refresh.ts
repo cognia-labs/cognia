@@ -1,5 +1,5 @@
 /** GitHub webhook freshness is scheduled by the shared external-sync runtime. */
-import type { IntegrationEventEnvelope } from "@/types/plugin/plugin-integration"
+import type { IntegrationEventEnvelope } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import { getIntegrationAccount } from "@/lib/db/integrations"
 import { deleteGithubIssues } from "@/lib/db/github-issue-mirror"
 import { GITHUB_DOT_COM, parseGithubHost } from "@/lib/github/host"

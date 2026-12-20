@@ -11,7 +11,7 @@ import {
   type CogsetRow,
   type CogsetSource,
   type CogsetStateRow,
-} from "@/types/plugin/plugin-cogset"
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { recordTombstones } from "./tombstones"
 

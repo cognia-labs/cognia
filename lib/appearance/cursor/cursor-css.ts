@@ -13,7 +13,7 @@
 // beats `grab`, and `notAllowed` beats everything, because a disabled control
 // that still says "clickable" is a real bug.
 
-import type { CursorRole } from "@/types/appearance"
+import type { CursorRole } from "@cognia/plugin-contract/types/appearance/index"
 
 export const CURSOR_STYLE_ELEMENT_ID = "cognia-cursor"
 

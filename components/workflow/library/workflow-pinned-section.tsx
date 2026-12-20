@@ -10,7 +10,7 @@ import { useTranslations } from "next-intl"
 import { getDb } from "@/lib/db/schema"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { useWorkflowLibraryStore } from "@/stores/workflow"
-import type { WorkflowRow as WorkflowRowType } from "@/types/workflow/visual"
+import type { WorkflowRow as WorkflowRowType } from "@cognia/plugin-contract/types/workflow/visual"
 import { WorkflowCard } from "./workflow-card"
 import { WorkflowRow } from "./workflow-row"
 

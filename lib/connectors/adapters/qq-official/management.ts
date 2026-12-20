@@ -6,13 +6,13 @@ import type {
   ConnectorManagementResult,
   ConnectorMenuItem,
   ConnectorCommandPanel,
-} from "@/types/connectors/management"
+} from "@cognia/plugin-contract/types/connectors/management"
 import {
   CONNECTOR_MANAGEMENT_OPERATIONS,
   validateConnectorManagementRequest,
   validateConnectorLink,
 } from "@/lib/connectors/management"
-import { ChatManagementScopeError } from "@/types/connectors/chat-management"
+import { ChatManagementScopeError } from "@cognia/plugin-contract/types/connectors/chat-management"
 
 type Data = Record<string, unknown>
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE"

@@ -66,7 +66,7 @@ import { useHostTrust } from "@/hooks/workspace/use-host-trust"
 import { resolveEffectiveWorkspaceAccess } from "@/lib/workspace/effective-access"
 import { useIsPairedWorkspaceClient } from "@/lib/workspace/project-writes"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { WorkspaceRoot } from "@/types/workspace"
+import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 import { listWorkspaceRoots } from "@/lib/files/workspace-fs"
 
 const actionRules = new Map(

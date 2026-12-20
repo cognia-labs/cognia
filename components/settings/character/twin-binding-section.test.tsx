@@ -14,7 +14,7 @@
 import type { TwinEmbeddingStatus } from "@/lib/twin/runtime/twin-embedding-status"
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import { TwinBindingSection, TwinEmbeddingSummary } from "./twin-binding-section"
-import { DEFAULT_TWIN_SETTINGS } from "@/types/twin"
+import { DEFAULT_TWIN_SETTINGS } from "@cognia/plugin-contract/types/twin/index"
 
 // useLiveQuery returns its `defaultResult` synchronously when the query
 // fires before the IDB connection is ready. We stub it that way for tests

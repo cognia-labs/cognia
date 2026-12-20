@@ -17,7 +17,7 @@
 
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
-import type { PetProfile, PetSkinSelection } from "@/types/pet"
+import type { PetProfile, PetSkinSelection } from "@cognia/plugin-contract/types/pet/index"
 import type { PetView } from "@/lib/pet/runtime/pet-view"
 import type { PetInteractionKind } from "@/lib/pet/needs/decay"
 import { cn } from "@/lib/utils"

@@ -2,7 +2,7 @@ import type { SkillResource } from "@cognia/agent-config-types"
 
 import { PLAYBOOK_FLOW_PATH } from "@/lib/skills/playbook/flow-schema"
 import { playbookWorkflowId } from "@/lib/skills/playbook/compile"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import {
   MAX_PLAYBOOKS_PER_COMPILE,

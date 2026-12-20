@@ -9,9 +9,9 @@ description: The PlatformAdapter contract that every IM connector implements —
 
 <TLDR>
   Every platform connector implements the single **`PlatformAdapter`** interface
-  (`types/connectors/adapter.ts:135`): lifecycle (`start`/`stop`/`health`), one non-optional mutation
+  (`packages/plugin-contract/src/types/connectors/adapter.ts:135`): lifecycle (`start`/`stop`/`health`), one non-optional mutation
   (`send`), a set of optional mutations (`streamReply?`/`edit?`/`delete?`/`setTyping?`/`uploadFile?`/`fetchHistory?`),
-  and the **required synchronous** `a2uiCapability()` (`types/connectors/adapter.ts:180`) read on the hot send
+  and the **required synchronous** `a2uiCapability()` (`packages/plugin-contract/src/types/connectors/adapter.ts:180`) read on the hot send
   path by `build-options`. The runtime **factory** `buildAdapterFromRow(row)`
   (`lib/connectors/adapter-registry.ts:42`) switches on `row.type` across 11 builders, each probing its
   self-id and wiring **lazy credential resolvers** (rotation-safe). A parallel **pure display registry**
@@ -34,7 +34,7 @@ description: The PlatformAdapter contract that every IM connector implements —
 ## The PlatformAdapter Contract
 
 Every connector — built-in or plugin-contributed — implements `interface PlatformAdapter`
-(`types/connectors/adapter.ts:135`). The contract is deliberately minimal: a stable `meta`/`id`, a
+(`packages/plugin-contract/src/types/connectors/adapter.ts:135`). The contract is deliberately minimal: a stable `meta`/`id`, a
 three-method lifecycle, exactly **one** non-optional mutation (`send`), and a required synchronous
 capability probe. Everything else is optional and feature-detected at the call site.
 
@@ -62,7 +62,7 @@ must never break the turn (`adapter.ts:157`).
 
 ### AdapterContext
 
-`start(ctx)` receives an `AdapterContext` (`types/connectors/adapter.ts:88`) — the adapter's only window
+`start(ctx)` receives an `AdapterContext` (`packages/plugin-contract/src/types/connectors/adapter.ts:88`) — the adapter's only window
 into the host:
 
 - `emit(event)` (`adapter.ts:90`) — push a `NormalizedInboundEvent` to the bus (the inbound entry point).
@@ -94,7 +94,7 @@ flowchart LR
 
 ## Capabilities & the A2UI Matrix
 
-Two flag systems coexist. `ALL_CAPABILITIES` (`types/connectors/capability.ts:3`) is the coarse
+Two flag systems coexist. `ALL_CAPABILITIES` (`packages/plugin-contract/src/types/connectors/capability.ts:3`) is the coarse
 boolean rollup — `send.text`/`markdown`/`html`/`image`/`voice`/`video`/`file`/`card`/`poll`/`location`/`reply`/`emoji`/`mention`/`thread`/`reaction`,
 the A2UI rollup `send.a2ui` (`capability.ts:25`), the mutations `edit`/`delete`/`typing`/`history.fetch`
 (`capability.ts:27-30`), plus platform-specific escape hatches `rich-markdown.telegram`/`.slack` and
@@ -111,7 +111,7 @@ defaults to `fallback` — so the assistant can always emit A2UI and unsupported
 plain-text mirror rather than vanishing:
 
 ```ts
-// types/connectors/capability.ts:133-144
+// packages/plugin-contract/src/types/connectors/capability.ts:133-144
 export function buildA2UICapabilityMatrix(
   partial: Partial<Record<A2UIComponentKind, A2UIComponentSupport>>
 ): A2UICapabilityMatrix {

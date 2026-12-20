@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react"
 
 import { PetChatTranscript } from "./pet-chat-transcript"
-import type { PetConversationRow } from "@/types/pet"
+import type { PetConversationRow } from "@cognia/plugin-contract/types/pet/index"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>

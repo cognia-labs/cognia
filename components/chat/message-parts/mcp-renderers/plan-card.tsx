@@ -25,7 +25,7 @@ import { revealSessionPanel } from "@/lib/artifacts/reveal"
 import { SESSION_TASKS_PANEL_ID } from "@/lib/artifacts/session-workbench-scope-key"
 import { listPlansBySession } from "@/lib/db/plans"
 import { cn } from "@/lib/utils"
-import { DEFAULT_PLAN_CONFIG, type AgentPlan } from "@/types/agent/plan"
+import { DEFAULT_PLAN_CONFIG, type AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 
 /** The plan captured from this call: by its tool call id, else by its body. */
 export function findCapturedPlan(

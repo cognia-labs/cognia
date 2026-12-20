@@ -14,7 +14,7 @@ import {
   RotateCcwIcon,
   Undo2Icon,
 } from "lucide-react"
-import type { GitHunk } from "@/types/git"
+import type { GitHunk } from "@cognia/plugin-contract/types/git/index"
 
 export interface HunkAction {
   label: string

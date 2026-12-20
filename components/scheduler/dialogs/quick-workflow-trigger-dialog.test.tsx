@@ -22,7 +22,7 @@ jest.mock("next-intl", () => ({
 
 // Top-level import (replaces require() — eslint forbids require-style).
 import * as mod from "./quick-workflow-trigger-dialog"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 describe("QuickWorkflowTriggerDialog module", () => {
   it("exports a function component named QuickWorkflowTriggerDialog", () => {

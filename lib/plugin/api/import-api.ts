@@ -18,7 +18,7 @@ import type {
   ImportSource,
   PluginChatImporter,
   PluginImportAPI,
-} from "@/types/plugin/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin"
 
 interface RegisteredCustomImporter {
   ownerPluginId: string

@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react"
 
-import { DEFAULT_A11Y } from "@/types/appearance"
+import { DEFAULT_A11Y } from "@cognia/plugin-contract/types/appearance/index"
 import { DEFAULT_CANVAS_SETTINGS } from "@/types/canvas/settings"
 
 let mockIsTauri = true

@@ -7,7 +7,7 @@ import { installBot } from "@/lib/db/bot-installations"
 import type { BotEventDeliveryRow, BotInstallationRow } from "@/lib/db/bot-types"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import type { InstalledBot } from "@/lib/bot/installed-bot"
-import type { BotEventEnvelopeV1 } from "@/types/bot/event"
+import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
 
 import { BotRunParkedError } from "./step"
 import { __resetLiveBotRunsForTesting, botRunId, runBotDelivery } from "./run"

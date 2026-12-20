@@ -14,8 +14,12 @@
  * remotely and is refused `sandbox_workspace_remote_required`.
  */
 
-import type { GitDefaultBranch, GitRemote, GitStatus } from "@/types/git"
-import type { RemoteWorkspaceSource } from "@/types/sandbox/environment-spec"
+import type {
+  GitDefaultBranch,
+  GitRemote,
+  GitStatus,
+} from "@cognia/plugin-contract/types/git/index"
+import type { RemoteWorkspaceSource } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 /** `MAX_BRANCH_BYTES` in `git_proxy.rs`. */
 const MAX_BRANCH_BYTES = 200

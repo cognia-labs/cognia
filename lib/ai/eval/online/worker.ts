@@ -29,7 +29,7 @@ import {
   type OnlineEvalPolicyV1,
 } from "@cognia/eval-core"
 import type { UsageDelta } from "@/lib/ai/llm-client-contract"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 import { queryByTrace } from "@/lib/db/agent-traces"
 import {
   claimQueuedOnlineEvals,

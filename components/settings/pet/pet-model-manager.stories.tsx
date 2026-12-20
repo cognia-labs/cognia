@@ -3,7 +3,7 @@ import { fn } from "storybook/test"
 
 import { PetModelManager } from "./pet-model-manager"
 import { clearDb } from "@/lib/storybook/seed-db"
-import { DEFAULT_PET_SETTINGS } from "@/types/pet"
+import { DEFAULT_PET_SETTINGS } from "@cognia/plugin-contract/types/pet/index"
 
 // Lists installed Live2D models live via `useLiveQuery(listPetModels)`. The
 // Storybook browser opens a real, empty IndexedDB, so the default renders the

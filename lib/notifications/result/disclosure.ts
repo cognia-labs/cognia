@@ -16,8 +16,11 @@ import {
   NOTIFICATION_DISCLOSURE_RANK,
   type NotificationDisclosureProfile,
   type NotificationDisclosureLevel,
-} from "@/types/notifications/target"
-import type { RunResultFact, NotificationRenderedPayload } from "@/types/notifications/result"
+} from "@cognia/plugin-contract/types/notifications/target"
+import type {
+  RunResultFact,
+  NotificationRenderedPayload,
+} from "@cognia/plugin-contract/types/notifications/result"
 import type { NotificationLevel } from "@/types/notifications"
 import { payloadContentHash } from "./builder"
 

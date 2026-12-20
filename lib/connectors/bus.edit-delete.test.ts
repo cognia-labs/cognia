@@ -20,7 +20,7 @@
 import { getBus, __resetBusForTesting, registerInboundAcceptanceHook } from "./bus"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import type { NormalizedInboundEvent } from "@/types/connectors"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/index"
 import type { StoredMessage } from "@cognia/agent-config-types"
 import {
   parseLarkEventEnvelope,
@@ -61,7 +61,7 @@ function makeStoredMessage(
   overrides: Partial<StoredMessage> & {
     id: string
     platformMessageId: string
-    platform: import("@/types/connectors/platform-kind").PlatformKind
+    platform: import("@cognia/plugin-contract/types/connectors/platform-kind").PlatformKind
     /**
      * Scoping fields written by post-fix rows. Omit to fabricate a LEGACY
      * row (platform-only metadata) and exercise the backward-compat match.

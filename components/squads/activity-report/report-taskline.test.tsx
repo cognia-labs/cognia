@@ -8,7 +8,10 @@ jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
 
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { ReportTaskline } from "./report-taskline"
-import type { AgentTeammate, TeamExecutionReport } from "@/types/agent/agent-team"
+import type {
+  AgentTeammate,
+  TeamExecutionReport,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 // The real app mounts TooltipProvider at the layout root; provide one here so
 // the segment tooltips can render in isolation.

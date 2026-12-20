@@ -10,7 +10,7 @@
  */
 
 import { useMemo, useSyncExternalStore } from "react"
-import type { PluginQuickActionSurface } from "@/types/plugin"
+import type { PluginQuickActionSurface } from "@cognia/plugin-contract/types/plugin/index"
 import {
   getQuickActionSnapshot,
   subscribeQuickActions,

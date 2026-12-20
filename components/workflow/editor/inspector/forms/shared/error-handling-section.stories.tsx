@@ -3,7 +3,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { ErrorHandlingSection } from "./error-handling-section"
-import type { WorkflowNodeErrorHandling } from "@/types/workflow/visual"
+import type { WorkflowNodeErrorHandling } from "@cognia/plugin-contract/types/workflow/visual"
 
 // Collapsible per-node "Error handling" section. It owns the open/close + JSON
 // draft state internally; the controlled wrapper just holds the committed

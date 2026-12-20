@@ -15,7 +15,7 @@ import {
 import type {
   PluginSubscriptionProviderDefinition,
   PluginSubscriptionProviderSingleDefinition,
-} from "@/types/subscription/provider-definition"
+} from "@cognia/plugin-contract/types/subscription/provider-definition"
 import {
   getAccount,
   getActiveAccount,
@@ -28,7 +28,11 @@ import {
   setActiveAccount,
   setDefaultPreset,
 } from "@/lib/subscription/core/transport"
-import type { Account, ProviderId, ProviderVault } from "@/types/subscription"
+import type {
+  Account,
+  ProviderId,
+  ProviderVault,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 /**
  * Snapshot every provider's vault (full credential bytes + presets + active

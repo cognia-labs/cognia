@@ -7,7 +7,7 @@ import {
 } from "./contrast-audit"
 import { wcagContrast } from "./contrast"
 import { normalizeThemeColors } from "./theme-token-catalog"
-import type { ResolvedThemeColors, ThemeColors } from "@/types/plugin/plugin"
+import type { ResolvedThemeColors, ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 
 // Tokens chosen so every critical pair clears WCAG AA (4.5:1) by default.
 // Tailwind's mid-blue/red brand colors fail AA against white, so we use

@@ -9,7 +9,7 @@
 //
 // In-memory only (font-registry pattern); cleared on plugin disable.
 
-import type { PluginScheduledTaskDef } from "@/types/plugin/plugin"
+import type { PluginScheduledTaskDef } from "@cognia/plugin-contract/types/plugin/plugin"
 
 export interface RegisteredScheduledTask {
   pluginId: string

@@ -19,7 +19,10 @@
 
 import { useTranslations } from "next-intl"
 
-import type { MemoryConfig, ProjectMemoryIsolationMode } from "@/types/memory/memory"
+import type {
+  MemoryConfig,
+  ProjectMemoryIsolationMode,
+} from "@cognia/plugin-contract/types/memory/memory"
 import type { MemoryInsights } from "@/hooks/memory/use-memory-insights"
 import { maxCombinedRecallTokens } from "@cognia/memory/runtime/recall-budget"
 import { ClampedNumberInput } from "@/components/settings/common/clamped-number-input"

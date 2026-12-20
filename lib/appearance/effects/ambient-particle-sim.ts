@@ -12,7 +12,7 @@ import type {
   AmbientEffectPreset,
   AmbientEffectShape,
   ComposerLocalParticlePreset,
-} from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/index"
 import { drawAmbientParticle } from "../cursor/effects/effect-renderer"
 
 export type AmbientSimMode = "viewport-ambient" | "composer-local"

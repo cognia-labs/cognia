@@ -21,7 +21,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { usePlanRunControls } from "@/hooks/agent/use-plan-run-controls"
-import type { AgentPlan } from "@/types/agent/plan"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 import { PlanTrackerPanel } from "./plan-tracker-panel"
 
 export interface PlanRunSectionProps {

@@ -11,7 +11,7 @@ import type {
   MissingPetAsset,
   PetAssetBackupRecord,
   PetAssetRestoreResult,
-} from "@/types/pet/assets-backup"
+} from "@cognia/plugin-contract/types/pet/assets-backup"
 
 export type {
   MissingPetAsset,
@@ -20,7 +20,7 @@ export type {
   PetAssetBlobRef,
   PetAssetKind,
   PetAssetRestoreResult,
-} from "@/types/pet/assets-backup"
+} from "@cognia/plugin-contract/types/pet/assets-backup"
 
 export interface PetAssetsBackupPort {
   /** Descriptors and their chunks, each asset's chunks right after its descriptor. */

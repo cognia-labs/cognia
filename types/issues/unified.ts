@@ -34,7 +34,7 @@ import type {
   IssueStatusCategory,
   IssueOrigin,
   IssueTriageState,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 
 /** Single exhaustive runtime/type authority for every federated source. */
 export const ISSUE_SOURCE_KINDS = ["local", "github", "agent-team", "agent-task", "collab"] as const

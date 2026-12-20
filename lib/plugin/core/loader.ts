@@ -9,7 +9,7 @@ import type {
   PluginDefinition,
   PluginManifest,
   PluginPermission,
-} from "@/types/plugin"
+} from "@cognia/plugin-contract/types/plugin/index"
 import { TimeoutError, withTimeout } from "@cognia/primitives"
 import { recordSilentFailure } from "../contracts/diagnostics-store"
 import { getBrowserBuiltinRegistryEntry } from "./browser-builtin-registry"

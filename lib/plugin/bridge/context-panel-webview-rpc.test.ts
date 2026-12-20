@@ -17,7 +17,7 @@ import {
   setActiveContextForHost,
 } from "@/lib/context-workbench/active-context"
 import { contextPanelRegistry } from "@/lib/context-workbench/panel-registry"
-import type { ContextResource } from "@/types/context-workbench"
+import type { ContextResource } from "@cognia/plugin-contract/types/context-workbench"
 
 const FULL_ID = "demo:inspector"
 

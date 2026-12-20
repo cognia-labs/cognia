@@ -13,7 +13,7 @@
  * the reply wrote.
  */
 
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import type { ControlCommandName } from "@/lib/connectors/commands/registry"
 import type { StatusView } from "@/lib/connectors/commands/render"
 import { hasNoLeakingPii, normalizeForRedaction, redactText } from "@cognia/redact"

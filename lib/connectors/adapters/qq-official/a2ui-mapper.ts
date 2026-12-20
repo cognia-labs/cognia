@@ -1,8 +1,8 @@
 /** QQ projection and per-delivery callback receipts, separate from the pure serializer. */
-import type { OutboundRequest } from "@/types/connectors/outbound"
-import type { MessageSegment } from "@/types/connectors/segment"
-import type { ConnectorCallbackBindingRow } from "@/types/connectors/interaction"
-import { buildConversationKey } from "@/types/connectors/event"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import type { ConnectorCallbackBindingRow } from "@cognia/plugin-contract/types/connectors/interaction"
+import { buildConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import {
   bindingHintFields,
   generateMarkdownMirror,

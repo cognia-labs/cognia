@@ -12,7 +12,7 @@
 
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
-import type { EvalCase, EvalDataset } from "@/types/eval/eval"
+import type { EvalCase, EvalDataset } from "@cognia/plugin-contract/types/eval/eval"
 import { getDb, type CogniaDB } from "./schema"
 import { deleteRunsForDataset } from "./eval-runs"
 
@@ -90,7 +90,7 @@ export interface CreateDatasetInput {
   id?: string
   createdAt?: number
   /** Gate template stamped onto the new dataset (from eval settings defaults). */
-  gate?: import("@/types/eval/gate").GateThresholds
+  gate?: import("@cognia/eval-core/domain/gate").GateThresholds
 }
 
 export async function createDataset(input: CreateDatasetInput): Promise<EvalDataset> {

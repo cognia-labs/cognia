@@ -23,7 +23,7 @@ import {
   updateExternalBridgeConfig,
 } from "./tauri-control"
 import { transport } from "@/lib/tauri"
-import type { ExternalBridgeSettings } from "@/types/external-bridge"
+import type { ExternalBridgeSettings } from "@cognia/plugin-contract/types/external-bridge/index"
 import { setActiveRemoteTransport, __resetRoutingForTests } from "@/lib/tauri/transport-routing"
 
 const TAURI_KEY = "__TAURI_INTERNALS__"

@@ -9,7 +9,7 @@ jest.mock("next-intl", () => ({
 
 import { normalizeThemeColors, THEME_TOKEN_GROUPS } from "@/lib/appearance"
 import { AppearancePreview } from "./appearance-preview"
-import type { ResolvedThemeColors, ThemeColors } from "@/types/plugin/plugin"
+import type { ResolvedThemeColors, ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 
 // A complete token set — the component's contract is "never pass a sparse
 // object", so the fixture honors it. Values are deliberately distinguishable.

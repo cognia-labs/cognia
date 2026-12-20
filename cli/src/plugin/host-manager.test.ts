@@ -1,4 +1,4 @@
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { makeHostManager } from "./host-manager"
 
 function manifest(id: string, tools?: unknown[]): PluginManifest {

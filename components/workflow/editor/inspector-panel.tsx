@@ -26,7 +26,7 @@ import {
   workflowNodeCategory,
   type WorkflowNodeErrorHandling,
   type WorkflowNodeKind,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { nodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
 import { tNodeField } from "@/lib/workflow/i18n/node-translate"
 import { getNodeIndex } from "@/lib/workflow/editor/node-index"

@@ -4,9 +4,9 @@ import type {
   IntegrationEventNormalizer,
   IntegrationResourceProvider,
   PluginIntegrationDef,
-} from "@/types/plugin/plugin-integration"
-import type { PluginManifest } from "@/types/plugin/plugin"
-import type { PluginTool, PluginToolContext } from "@/types/plugin/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { PluginTool, PluginToolContext } from "@cognia/plugin-contract/types/plugin/plugin"
 import { createWorkflowAPI } from "@/lib/plugin/core/context"
 import {
   integrationToolName,

@@ -3,7 +3,11 @@
 // settle decay to "now", then add their restore. Everything clamps to [0, 100].
 // Time a care pause covers does not count (ADR-0058).
 
-import type { NeedDecayConfig, PetNeedKind, PetNeeds } from "@/types/pet"
+import type {
+  NeedDecayConfig,
+  PetNeedKind,
+  PetNeeds,
+} from "@cognia/plugin-contract/types/pet/index"
 import type { PetCarePauseWindow } from "@/types/pet/host-profile"
 import { DEFAULT_NEED_DECAY } from "@/lib/pet/defaults"
 import { pausedOverlapMs } from "@/lib/pet/care/pause"

@@ -21,9 +21,9 @@
  */
 
 import type { SessionUsageRow } from "@/lib/db/session-usage"
-import type { AgentTeamChildRun } from "@/types/agent/agent-team-runtime"
-import type { ExecutionRun } from "@/types/execution/run"
-import type { Goal, GoalStatus } from "@/types/goal"
+import type { AgentTeamChildRun } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
+import type { Goal, GoalStatus } from "@cognia/plugin-contract/types/goal"
 
 import type { RunSample, RunTokenBreakdown } from "./estimate"
 import {

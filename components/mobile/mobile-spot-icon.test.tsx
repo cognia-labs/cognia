@@ -10,7 +10,7 @@ import { AgentTeamIcon, MobileSpotIcon, MOBILE_SPOT_ICON_NAMES } from "./mobile-
 import manifest from "@/public/icons/cognia-mobile-spots/icon-manifest.json"
 import { ME_ENTRIES } from "./me/me-entries"
 import { SETTINGS_NAV } from "@/components/settings/settings-nav-config"
-import { SIDEBAR_NAV_META } from "@/types/shell/sidebar"
+import { SIDEBAR_NAV_META } from "@cognia/plugin-contract/types/shell/sidebar"
 
 describe("AgentTeamIcon", () => {
   it("keeps an explicitly labelled icon accessible", () => {

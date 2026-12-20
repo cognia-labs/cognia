@@ -4,7 +4,7 @@
 
 import { render, screen } from "@testing-library/react"
 
-import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
+import type { PluginSubagentDef } from "@cognia/plugin-contract/types/plugin/plugin-subagent"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,

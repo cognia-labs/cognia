@@ -8,7 +8,7 @@ import { drainBotDeliveries } from "@/lib/bot/runtime/delivery-runner"
 import { createWorkflow, updateWorkflow } from "@/lib/db/workflows"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
 import { dispatchWorkflowCompletedToBots } from "@/lib/bot/sources/workflow-completed"
-import type { PluginBotDef } from "@/types/plugin/plugin-bot"
+import type { PluginBotDef } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 jest.mock("@/lib/bot/schedule/reconcile-timed-triggers", () => ({
   syncBotTriggerSchedules: jest.fn(),

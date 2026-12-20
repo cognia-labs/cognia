@@ -9,7 +9,10 @@
 import { useRef } from "react"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import type { WorkflowFolder } from "@/types/workflow/folder"
-import type { RunStatus, WorkflowRow as WorkflowRowType } from "@/types/workflow/visual"
+import type {
+  RunStatus,
+  WorkflowRow as WorkflowRowType,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { WorkflowFolderRow } from "./workflow-folder-row"
 import { WorkflowRow } from "./workflow-row"
 import { WorkflowDraggable } from "./workflow-draggable"

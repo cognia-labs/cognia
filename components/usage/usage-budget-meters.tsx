@@ -34,7 +34,7 @@ import { useProjectStore } from "@/stores/project/project-store"
 import type { CostBudgetLevel, CostBudgetVerdict } from "@/lib/usage/cost-budget"
 import { formatUsd } from "@/lib/observability/format-utils"
 import { cn } from "@/lib/utils"
-import type { LimitsMeterStatus } from "@/types/subscription"
+import type { LimitsMeterStatus } from "@cognia/plugin-contract/types/subscription/index"
 
 /**
  * Budget levels onto meter statuses. `QuotaBar` already owns the colour for

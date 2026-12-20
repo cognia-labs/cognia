@@ -85,7 +85,7 @@ jest.mock("@/stores/project/project-store", () => ({
 }))
 
 import { __resetLspBootstrapForTesting, bootstrapLspRegistry } from "./lsp-bootstrap"
-import type { LspServerConfig } from "@/types/lsp/config"
+import type { LspServerConfig } from "@cognia/plugin-contract/types/lsp/config"
 
 const flush = () => new Promise((r) => setTimeout(r, 0))
 

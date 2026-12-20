@@ -4,7 +4,7 @@ import { fn } from "storybook/test"
 import { A2UISlider } from "./a2ui-slider"
 import { A2UIProvider } from "@/components/a2ui/a2ui-context"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
-import type { A2UISliderComponent } from "@/types/a2ui/schema"
+import type { A2UISliderComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 
 const slider = (over: Partial<A2UISliderComponent> = {}): A2UISliderComponent => ({
   id: "slider",

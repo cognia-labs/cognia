@@ -12,7 +12,7 @@ import {
   recordCallbackBinding,
   resolveCallbackBinding,
 } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
-import type { A2UISegmentContent } from "@/types/connectors/segment"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
 
 const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(restoreDb)

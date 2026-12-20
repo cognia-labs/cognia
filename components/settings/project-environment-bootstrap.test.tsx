@@ -1,7 +1,7 @@
 import { selectOption } from "@/lib/testing/select-option"
 import { useState } from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
-import type { ProjectEnvironmentBootstrapAgent } from "@/types/project-environment"
+import type { ProjectEnvironmentBootstrapAgent } from "@cognia/plugin-contract/types/project-environment"
 import { ProjectEnvironmentBootstrap } from "./project-environment-bootstrap"
 
 function Harness({ initial }: { initial?: ProjectEnvironmentBootstrapAgent }) {

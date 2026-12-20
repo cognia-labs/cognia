@@ -20,7 +20,10 @@ import { useTranslations } from "next-intl"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
 import { getConnectorMeta } from "@/lib/connectors/adapter-metadata"
-import type { BuiltInPlatformKind, PlatformKind } from "@/types/connectors/platform-kind"
+import type {
+  BuiltInPlatformKind,
+  PlatformKind,
+} from "@cognia/plugin-contract/types/connectors/platform-kind"
 import { PlatformIcon } from "@/components/connectors/platform-icons"
 
 /**

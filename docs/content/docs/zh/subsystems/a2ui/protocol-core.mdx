@@ -13,11 +13,11 @@ description: Schema v0.9、统一解析管线、带计算字段的 RFC 6901 JSON
   `data-model.ts` 通过 RFC 6901 JSON Pointer 把组件属性绑定到数据模型，并解析计算字段；
   `events.ts` 是进程内总线，把用户操作扇出并格式化成下一轮智能体上下文；其余部分是一组基础工具
   （`constants.ts`、`format.ts`、`list-utils.ts`）和 `index.ts` barrel。所有内容都遵循同一份 schema ——
-  `types/a2ui/schema.ts`，文件头标注 "Based on A2UI Protocol v0.9"。
+  `packages/plugin-contract/src/types/a2ui/schema.ts`，文件头标注 "Based on A2UI Protocol v0.9"。
 </TLDR>
 
 <StatGrid>
-  <Stat label="Schema 版本" value="v0.9" hint="types/a2ui/schema.ts:3 文件头 · version 字段位于 :910" />
+  <Stat label="Schema 版本" value="v0.9" hint="packages/plugin-contract/src/types/a2ui/schema.ts:3 文件头 · version 字段位于 :910" />
   <Stat label="服务端消息" value="5" hint="createSurface · updateComponents · dataModelUpdate · deleteSurface · surfaceReady" />
   <Stat label="parser.ts" value="656 行" hint="parseA2UIInput (413) 是统一入口" />
   <Stat label="data-model.ts" value="528 行" hint="JSON Pointer get/set + 6 个计算字段 helper" />
@@ -25,7 +25,7 @@ description: Schema v0.9、统一解析管线、带计算字段的 RFC 6901 JSON
 
 ## Schema-v0.9 契约
 
-集群中的每个模块都按 `types/a2ui/schema.ts` 进行类型约束。文件头（`:3`）写着 "Based on A2UI Protocol v0.9"，`version` 字段位于 `schema.ts:910`。Schema 仍然是 v0.9 —— 协议内核尚未升级。
+集群中的每个模块都按 `packages/plugin-contract/src/types/a2ui/schema.ts` 进行类型约束。文件头（`:3`）写着 "Based on A2UI Protocol v0.9"，`version` 字段位于 `schema.ts:910`。Schema 仍然是 v0.9 —— 协议内核尚未升级。
 
 契约是**五**种服务端消息类型。解析器通过专门的类型守卫校验每一种，而它产出的联合类型（`A2UIServerMessage[]`）是下游消费者唯一能看到的东西。
 
@@ -56,7 +56,7 @@ description: Schema v0.9、统一解析管线、带计算字段的 RFC 6901 JSON
 
 ## 解析器管线
 
-`parser.ts`（656 行）是漏斗：任意智能体输出进，有类型的 `A2UIServerMessage[]` 出。唯一的统一入口是 `parseA2UIInput`（`:413`）。它只从 `@/types/a2ui/schema` 导入 `type` 声明（`:6-16`）—— 没有其他 `lib/a2ui` 模块、没有外部库。
+`parser.ts`（656 行）是漏斗：任意智能体输出进，有类型的 `A2UIServerMessage[]` 出。唯一的统一入口是 `parseA2UIInput`（`:413`）。它只从 `@cognia/plugin-contract/types/a2ui/schema` 导入 `type` 声明（`:6-16`）—— 没有其他 `lib/a2ui` 模块、没有外部库。
 
 ### 公开接口
 
@@ -129,7 +129,7 @@ flowchart TB
 
 ## 数据模型 —— JSON Pointer 绑定
 
-`data-model.ts`（528 行）实现绑定层：RFC 6901 JSON Pointer、不可变 get/set、让任意属性既可为字面量又可为指针的 `*OrPath` 解析器，以及计算字段。它只从 `@/types/a2ui/schema` 导入 `type` 声明（`:6-12`）——`A2UIPathValue`、`A2UIStringOrPath`、`A2UINumberOrPath`、`A2UIBooleanOrPath`、`A2UIArrayOrPath`。无其他依赖。
+`data-model.ts`（528 行）实现绑定层：RFC 6901 JSON Pointer、不可变 get/set、让任意属性既可为字面量又可为指针的 `*OrPath` 解析器，以及计算字段。它只从 `@cognia/plugin-contract/types/a2ui/schema` 导入 `type` 声明（`:6-12`）——`A2UIPathValue`、`A2UIStringOrPath`、`A2UINumberOrPath`、`A2UIBooleanOrPath`、`A2UIArrayOrPath`。无其他依赖。
 
 ### 指针原语
 

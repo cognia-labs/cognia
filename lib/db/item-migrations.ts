@@ -14,7 +14,7 @@
  */
 
 import { getDb } from "./schema"
-import type { OwnedItemKind } from "@/types/placement/item-owner"
+import type { OwnedItemKind } from "@cognia/plugin-contract/types/placement/item-owner"
 
 export type ItemMigrationDirection = "move" | "take-back"
 

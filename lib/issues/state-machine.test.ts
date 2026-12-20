@@ -1,4 +1,4 @@
-import { ISSUE_STATUSES } from "@/types/issues"
+import { ISSUE_STATUSES } from "@cognia/plugin-contract/types/issues/index"
 import { FULL_ISSUE_CAPABILITIES, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 import {
   allowedIssueMoveTargets,

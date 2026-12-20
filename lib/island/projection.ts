@@ -20,7 +20,10 @@ import { redactText } from "@cognia/redact"
 import type { AttentionItem } from "@/lib/attention/types"
 import { truncateLine } from "@/lib/fleet/format"
 import { FLEET_PERMISSION_WAIT_MS, type FleetSession, type FleetSnapshot } from "@/lib/fleet/types"
-import { isOverdueOnlyInterrupt, type ExecutionRunInterrupt } from "@/types/execution/run"
+import {
+  isOverdueOnlyInterrupt,
+  type ExecutionRunInterrupt,
+} from "@cognia/plugin-contract/types/execution/run"
 import { attentionOwner, fleetSessionOwner, ownerRoute, taskIdentity } from "./owner"
 import {
   ISLAND_DONE_LINGER_MS,

@@ -22,7 +22,7 @@ import { APP_VERSION } from "@/lib/app-version"
 import { getCogset, getCogsetState } from "@/lib/db/plugin-cogsets"
 import { getInstallOrigin } from "@/lib/db/plugin-install-origins"
 import { getPlugin } from "@/lib/db/plugins"
-import type { PluginInstallOriginRecord } from "@/types/plugin/plugin-cogset"
+import type { PluginInstallOriginRecord } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import type { PluginRow } from "@/lib/db/plugin-types"
 import { listSecretConfigFields, stripSecretConfig } from "@/lib/plugin/core/config-secrets"
 import { isReproducibleOrigin, resolvePluginOrigin } from "@/lib/plugin/origin/install-origin"
@@ -30,7 +30,7 @@ import type {
   CogpackAgentPackage,
   CogsetRow,
   ReproducibleInstallOrigin,
-} from "@/types/plugin/plugin-cogset"
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import {
   exportCogpack,

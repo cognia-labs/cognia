@@ -20,7 +20,11 @@
  *     to namespace storage, secrets, and Dexie tables.
  */
 
-import type { PluginManifest, PluginCapability, PluginPermission } from "@/types/plugin/plugin"
+import type {
+  PluginManifest,
+  PluginCapability,
+  PluginPermission,
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import type {
   VsCodeManifest,
   VsCodeActivationEvent,
@@ -29,7 +33,7 @@ import type {
   VsCodeExtensionBlock,
   VsCodePermissionInference,
   VsCodeUnsupportedContribution,
-} from "@/types/plugin/plugin-vscode"
+} from "@cognia/plugin-contract/types/plugin/plugin-vscode"
 import type { ActivationEventDeclaration } from "@/lib/plugin/contracts/plugin-points"
 import type { VsixInstallResult } from "./vsix-installer"
 import { canonicalExtensionId } from "./extension-id"

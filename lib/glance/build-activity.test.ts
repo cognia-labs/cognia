@@ -1,7 +1,7 @@
 import type { SessionUsageRow } from "@/lib/db/session-usage"
 import { collectActivityStats } from "@/lib/usage/activity-stats"
 import { localDay } from "@/lib/usage/session-analytics"
-import type { GlanceActivityRange } from "@/types/glance/layout"
+import type { GlanceActivityRange } from "@cognia/plugin-contract/types/glance/layout"
 
 import { activityRangeStart, buildActivitySlice, GLANCE_ACTIVITY_DAYS } from "./build-activity"
 

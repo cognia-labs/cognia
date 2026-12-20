@@ -3,8 +3,8 @@
  *
  * These describe the permission policy, access decisions, file metadata, and
  * audit records used by the secure file-IO layer (`lib/files/`). They live in
- * `types/` — like `types/logging` and `types/workspace` — so any layer (hooks,
- * components, plugin bridge) can reference them without importing runtime code.
+ * `types/` — like `types/logging` — so any layer (hooks, components, plugin
+ * bridge) can reference them without importing runtime code.
  */
 
 /** A file-system operation the permission layer can gate. */

@@ -25,7 +25,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import type { EditorStore, EditorState } from "@/lib/workflow/editor/store"
-import { workflowNodeCategory } from "@/types/workflow/visual"
+import { workflowNodeCategory } from "@cognia/plugin-contract/types/workflow/visual"
 import { validateConnection } from "@/lib/workflow/editor/connection-validator"
 import {
   firePluginContextMenuItem,

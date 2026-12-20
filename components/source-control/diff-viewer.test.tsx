@@ -150,7 +150,7 @@ import { createRef } from "react"
 import { useGitStore } from "@/stores/git/git-store"
 import type { DiffViewerHandle } from "./diff-viewer"
 import * as prefsModule from "@/hooks/git/use-source-control-prefs"
-import type { GitDiff, GitHunk } from "@/types/git"
+import type { GitDiff, GitHunk } from "@cognia/plugin-contract/types/git/index"
 
 const mockPrefs = (prefsModule as unknown as { __prefs: Record<string, unknown> }).__prefs
 

@@ -1,7 +1,7 @@
 import type { ItemMigrationRow } from "@/lib/db/item-migrations"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import type { BotInstallationRow } from "@/lib/db/bot-types"
-import type { ItemOwnerRemoteHost } from "@/types/placement/item-owner"
+import type { ItemOwnerRemoteHost } from "@cognia/plugin-contract/types/placement/item-owner"
 import type { ScheduledTask } from "@/types/scheduler"
 
 import { buildAlwaysOnWork, type AlwaysOnSources } from "./candidates"

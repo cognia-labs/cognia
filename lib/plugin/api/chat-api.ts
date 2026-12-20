@@ -29,7 +29,7 @@ import {
 import { dispatchComposerAppend } from "@/lib/chat/composer-append"
 import { useChatStore } from "@/stores/chat"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
-import type { PluginSelectionRef } from "@/types/artifact/artifact"
+import type { PluginSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 import { registerLinkMatcher } from "./link-matchers"
 import type { PluginChatAPI } from "@cognia/plugin-contract/lib/plugin/api/chat-api"
 export type {

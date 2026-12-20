@@ -19,7 +19,7 @@ import type {
   RunBudgetAmountsV1,
   RunBudgetHoldV1,
   RunLedgerV1,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 import { resolveModelPricingUsd, type ResolvePricingOptions } from "@/lib/usage/pricing"
 import { holdChildRunOwnership, heldChildRunOwnership } from "./child-run-ownership"
 

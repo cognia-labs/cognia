@@ -9,7 +9,7 @@
  * record of who settled what and when.
  */
 import type { ApprovalCardState } from "@/lib/connectors/hitl/approval-card-state"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import {
   LARK_ICON,
   disarmLarkCardTags,

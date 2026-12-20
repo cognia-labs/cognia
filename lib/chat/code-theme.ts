@@ -19,7 +19,7 @@
  * class on `<html>`, so this tracks the global light/dark theme (manual toggle
  * or auto-mode) with no re-highlight on switch.
  */
-import type { ChatCodeThemeId } from "@/types/appearance"
+import type { ChatCodeThemeId } from "@cognia/plugin-contract/types/appearance/index"
 
 export const CHAT_CODE_THEME = {
   light: "one-light",

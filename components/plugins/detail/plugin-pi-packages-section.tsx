@@ -14,7 +14,7 @@ import { PackageIcon } from "lucide-react"
 import { ContributedPiPackageList } from "@/components/plugins/agent-packages/contributed-pi-package-list"
 import { useContributedPiPackageEntries } from "@/hooks/plugins/use-contributed-pi-packages"
 import { usePiPackages } from "@/hooks/plugins/use-pi-packages"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { PluginDetailGroup } from "./plugin-detail-group"
 
 export function PluginPiPackagesSection({

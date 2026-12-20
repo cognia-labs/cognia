@@ -7,8 +7,8 @@ jest.mock("next-intl", () => ({
 
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import { buildIssueGroups } from "@/lib/issues/board-model"
-import { statusCategoryOf } from "@/types/issues"
-import type { IssueStatus } from "@/types/issues"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
+import type { IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { FULL_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 import { IssueList } from "./issue-list"

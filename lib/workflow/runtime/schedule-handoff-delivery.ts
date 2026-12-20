@@ -7,7 +7,7 @@ import {
 } from "@/lib/placement/host-dispatch-delivery"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { HostDispatchJobRow } from "@/types/placement/host-dispatch"
-import type { TriggerEvent } from "@/types/workflow/visual"
+import type { TriggerEvent } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   isWorkflowAppRunCancelPayload,
   isWorkflowAppRunHandoffPayload,

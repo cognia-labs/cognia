@@ -8,7 +8,7 @@ import {
 } from "./turn-agent-mode"
 import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
 import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 
 const CUSTOM_MODE: AgentModeConfig = {
   id: "my-reviewer",

@@ -56,7 +56,7 @@ import {
 } from "@/lib/agent/plan/plan-doc"
 import { TaskStatusIcon } from "@/components/shared/task-status-icon"
 import { planStepStatusToTask } from "@/lib/tasks/task-view"
-import type { AgentPlan, PlanEditPatch, PlanEvent } from "@/types/agent/plan"
+import type { AgentPlan, PlanEditPatch, PlanEvent } from "@cognia/plugin-contract/types/agent/plan"
 
 const AUTOSAVE_MS = 700
 const SAVED_FADE_MS = 1600

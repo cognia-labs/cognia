@@ -23,7 +23,7 @@
  * queue work that never conflicts.
  */
 
-import type { SessionExecutionContext } from "@/types/execution-context"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 
 /** Prefix so a slot key can never collide with an id from another namespace. */
 const LOCAL_PREFIX = "dir:"

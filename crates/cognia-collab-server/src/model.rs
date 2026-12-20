@@ -103,8 +103,8 @@ impl CollabActor {
 }
 
 /// Board columns. Mirrors `ISSUE_STATUSES` in
-/// `packages/plugin-contract/src/types/issues/index.ts` (re-exported as `@/types/issues`); a
-/// parity test pins the two together.
+/// `packages/plugin-contract/src/types/issues/index.ts` (imported as `@cognia/plugin-contract/types/issues`);
+/// a parity test pins the two together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IssueStatus {

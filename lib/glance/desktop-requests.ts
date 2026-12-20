@@ -21,7 +21,7 @@ import { isTauri } from "@/lib/tauri"
 import { isIslandWindowOpen, openIslandWindow } from "@/lib/tauri/fleet"
 import { useChatStore } from "@/stores/chat"
 import { useUIStore } from "@/stores/ui"
-import type { GlanceUsageScope } from "@/types/glance/layout"
+import type { GlanceUsageScope } from "@cognia/plugin-contract/types/glance/layout"
 
 import { glanceOwnerHref } from "./owner-routes"
 import { runGlancePluginAction } from "./plugin-actions"

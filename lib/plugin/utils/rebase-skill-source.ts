@@ -23,7 +23,10 @@
  * empty) are left alone.
  */
 
-import type { PluginSkillDef, PluginSkillSource } from "@/types/plugin/plugin-skill"
+import type {
+  PluginSkillDef,
+  PluginSkillSource,
+} from "@cognia/plugin-contract/types/plugin/plugin-skill"
 
 /** Source kinds that carry a filesystem path needing a base directory. */
 const PATH_BEARING_KINDS = new Set<PluginSkillSource["kind"]>([

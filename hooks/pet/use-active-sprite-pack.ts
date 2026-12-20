@@ -9,7 +9,7 @@ import {
   subscribeSpriteMirror,
   type SpritePackMeta,
 } from "@/lib/pet/sprite-v2/asset-bridge"
-import type { PetSettings, PetSkinSelection } from "@/types/pet"
+import type { PetSettings, PetSkinSelection } from "@cognia/plugin-contract/types/pet/index"
 
 export interface ActiveSpritePack {
   packId: string | undefined

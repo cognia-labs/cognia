@@ -8,7 +8,7 @@
 // runtime UI concerns.
 
 import type { UIMessage } from "ai"
-import type { SubAgent } from "@/types/agent/sub-agent"
+import type { SubAgent } from "@cognia/plugin-contract/types/agent/sub-agent"
 import type { SubagentPart } from "@/lib/chat/parts-extensions"
 import { isSubagentPart } from "@/lib/chat/parts-extensions"
 

@@ -36,7 +36,7 @@ lib/capture/
   capture-manager.ts   # 去重 → 富化 → 保存
   detect.ts            # detectKind · buildTextCandidate
   enrich.ts            # enrichCandidate · buildEnrichDeps
-lib/db/captured-items.ts · types/capture/ · stores/capture/ · hooks/capture/
+lib/db/captured-items.ts · packages/plugin-contract/src/types/capture/ · stores/capture/ · hooks/capture/
 components/capture/ · src-tauri/src/capture/
 ```
 
@@ -69,7 +69,7 @@ lib/radar/
   prefilter.ts        # 重要度 · n-gram · jaccard · 去重 · 裁剪
   generate.ts  prompts.ts
   radar-cron-bridge.ts   # 调度器调用的入口
-lib/db/radar-reports.ts · types/radar/
+lib/db/radar-reports.ts · packages/plugin-contract/src/types/radar/
 components/pet/console/radar-panel.tsx · hooks/pet/use-pet-insight.ts
 lib/pet/events/sources/radar-source.ts
 ```

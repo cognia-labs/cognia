@@ -1,5 +1,5 @@
 import { mapWorkflowRunEvent } from "./sources/workflow"
-import type { WorkflowRunEventRow } from "@/types/workflow/visual"
+import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 describe("mapWorkflowRunEvent", () => {
   function workflowEvent(

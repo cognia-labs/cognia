@@ -14,8 +14,14 @@
  */
 
 import Dexie from "dexie"
-import type { Goal, GoalEvent, GoalEventKind, GoalEventPayload, GoalStatus } from "@/types/goal"
-import { isTerminalGoalStatus } from "@/types/goal"
+import type {
+  Goal,
+  GoalEvent,
+  GoalEventKind,
+  GoalEventPayload,
+  GoalStatus,
+} from "@cognia/plugin-contract/types/goal"
+import { isTerminalGoalStatus } from "@cognia/plugin-contract/types/goal"
 import { getDb, withDbReopenRetry } from "./schema"
 import { recordTombstones } from "./tombstones"
 import { DEFAULT_PROJECT_ID, resolveSessionProjectId } from "./project-scope"

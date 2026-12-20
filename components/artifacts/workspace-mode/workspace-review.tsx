@@ -60,7 +60,7 @@ import {
   type ReviewFileRef,
 } from "@/lib/git/diff-presentation"
 import { cn } from "@/lib/utils"
-import type { GitStatus } from "@/types/git"
+import type { GitStatus } from "@cognia/plugin-contract/types/git/index"
 import type { ReviewScopeChoice } from "@/types/review"
 
 /**

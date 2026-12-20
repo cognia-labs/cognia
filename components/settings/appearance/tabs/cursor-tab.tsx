@@ -41,7 +41,7 @@ import {
   type CursorColorMode,
   type CursorEffectSettings,
   type CursorSettings,
-} from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/index"
 
 const COLOR_MODES: readonly CursorColorMode[] = ["pack", "accent", "custom"]
 

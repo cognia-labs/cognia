@@ -11,7 +11,7 @@ import {
   upsertFeishuTenant,
 } from "@/lib/db/feishu-principals"
 import { findUserIdByExternalIdentity, linkExternalIdentity } from "@/lib/db/identity"
-import type { AuditEntry } from "@/types/connectors/audit"
+import type { AuditEntry } from "@cognia/plugin-contract/types/connectors/audit"
 import {
   isForgeResistantTransport,
   selfBindSignedInOwner,

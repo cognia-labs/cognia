@@ -52,7 +52,7 @@ import {
   type ConnectorVendorInstanceTransfer,
 } from "@/lib/connectors/vendor-contribution"
 import { assertRunsHere } from "@/lib/placement/ownership"
-import { isPlatformKind } from "@/types/connectors/platform-kind"
+import { isPlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 
 /** Configuration that means the same thing on any host. */
 export const PORTABLE_ADAPTER_FIELDS = [

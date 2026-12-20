@@ -16,7 +16,11 @@
 
 import { nextPetBindingWriteMs } from "./pet"
 import { getDb } from "./schema"
-import type { Live2dMotionOverrides, Live2dParameterMapping, Live2dTransform } from "@/types/pet"
+import type {
+  Live2dMotionOverrides,
+  Live2dParameterMapping,
+  Live2dTransform,
+} from "@cognia/plugin-contract/types/pet/index"
 import type { Live2dCompatibilitySummary } from "@/lib/pet/live2d/types"
 import { validateLive2dImport } from "@/lib/pet/live2d/import-validate"
 import type { PetModelRow } from "@cognia/plugin-contract/lib/db/pet-models"

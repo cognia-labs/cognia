@@ -24,7 +24,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import type { AgentTeam, AgentTeamConfig } from "@/types/agent/agent-team"
+import type { AgentTeam, AgentTeamConfig } from "@cognia/plugin-contract/types/agent/agent-team"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { markSettingsSaved } from "./settings-save-indicator"
 

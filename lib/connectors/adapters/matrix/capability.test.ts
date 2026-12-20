@@ -1,5 +1,5 @@
 import { MATRIX_A2UI_CAPABILITY, MATRIX_CAPS } from "./capability"
-import { A2UI_COMPONENT_KINDS } from "@/types/connectors/capability"
+import { A2UI_COMPONENT_KINDS } from "@cognia/plugin-contract/types/connectors/capability"
 
 describe("matrix capability", () => {
   it("declares core text + mutation capabilities", () => {

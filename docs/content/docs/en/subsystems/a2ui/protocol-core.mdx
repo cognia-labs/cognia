@@ -14,11 +14,11 @@ description: Schema v0.9, the unified parser pipeline, the RFC 6901 JSON-Pointer
   RFC 6901 JSON Pointers and resolves computed fields. `events.ts` is the in-process bus that fans
   user actions back out and formats them for the next agent turn. Leaf utilities
   (`constants.ts`, `format.ts`, `list-utils.ts`) and the `index.ts` barrel complete the layer. Everything is keyed to
-  one schema — `types/a2ui/schema.ts`, header "Based on A2UI Protocol v0.9".
+  one schema — `packages/plugin-contract/src/types/a2ui/schema.ts`, header "Based on A2UI Protocol v0.9".
 </TLDR>
 
 <StatGrid>
-  <Stat label="Schema version" value="v0.9" hint="types/a2ui/schema.ts:3 header · version field at :910" />
+  <Stat label="Schema version" value="v0.9" hint="packages/plugin-contract/src/types/a2ui/schema.ts:3 header · version field at :910" />
   <Stat label="Server messages" value="5" hint="createSurface · updateComponents · dataModelUpdate · deleteSurface · surfaceReady" />
   <Stat label="parser.ts" value="656 lines" hint="parseA2UIInput (413) is the unified entry" />
   <Stat label="data-model.ts" value="528 lines" hint="JSON Pointer get/set + 6 computed-field helpers" />
@@ -26,7 +26,7 @@ description: Schema v0.9, the unified parser pipeline, the RFC 6901 JSON-Pointer
 
 ## The Schema-v0.9 Contract
 
-Every module in the cluster is typed against `types/a2ui/schema.ts`. The file header (`:3`) reads
+Every module in the cluster is typed against `packages/plugin-contract/src/types/a2ui/schema.ts`. The file header (`:3`) reads
 "Based on A2UI Protocol v0.9" and the `version` field lives at `schema.ts:910`. The schema is still
 v0.9 — the protocol core has not moved off it.
 
@@ -67,7 +67,7 @@ already hold typed objects instead of JSON.
 
 `parser.ts` (656 lines) converts arbitrary agent output into a typed `A2UIServerMessage[]`.
 The single unified entry is `parseA2UIInput` (`:413`). It imports only `type` declarations from
-`@/types/a2ui/schema` (`:6-16`) — no other `lib/a2ui` modules, no external libraries.
+`@cognia/plugin-contract/types/a2ui/schema` (`:6-16`) — no other `lib/a2ui` modules, no external libraries.
 
 ### Public surface
 
@@ -148,7 +148,7 @@ flowchart TB
 
 `data-model.ts` (528 lines) implements the binding layer: RFC 6901 JSON Pointers, immutable
 get/set, the `*OrPath` resolvers that let any prop be either a literal or a pointer, and computed
-fields. It imports only `type` declarations from `@/types/a2ui/schema` (`:6-12`) — `A2UIPathValue`,
+fields. It imports only `type` declarations from `@cognia/plugin-contract/types/a2ui/schema` (`:6-12`) — `A2UIPathValue`,
 `A2UIStringOrPath`, `A2UINumberOrPath`, `A2UIBooleanOrPath`, `A2UIArrayOrPath`. No other deps.
 
 ### Pointer primitives

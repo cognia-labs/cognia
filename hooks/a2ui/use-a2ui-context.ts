@@ -11,7 +11,7 @@
  */
 
 import { createContext, useContext, useCallback, useMemo } from "react"
-import type { A2UIComponent } from "@/types/a2ui/schema"
+import type { A2UIComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import { getValueByPath } from "@cognia/a2ui-core/data-model"
 import type { A2UIActionsContextValue, A2UIDataContextValue } from "@/types/a2ui/context"
 

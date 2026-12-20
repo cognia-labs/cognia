@@ -17,7 +17,7 @@
  * surfaces. Bytes move at most `FILES_REMOTE_MAX_BYTES` at a time.
  */
 
-import type { ArtifactType } from "@/types/artifact/artifact"
+import type { ArtifactType } from "@cognia/plugin-contract/types/artifact/artifact"
 import { entitySelectionFrom } from "@/lib/chat/mentions/entity-sources"
 import { useChatStore } from "@/stores/chat"
 import { EMPTY_FILES_ENTRY_ACCESS } from "../access"

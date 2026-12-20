@@ -1,5 +1,5 @@
 import { getExecutionRun } from "@/lib/db/execution-runs"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 import { prepareRunInputs } from "../run-inputs"
 import { resolveTeamFilesSession } from "../session"

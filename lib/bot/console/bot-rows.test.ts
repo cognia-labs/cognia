@@ -1,7 +1,7 @@
 import type { BotInstallationRow } from "@/lib/db/bot-types"
 import type { InstalledBot } from "@/lib/bot/installed-bot"
 import { resolveBotPolicy } from "@/lib/bot/policy/ceilings"
-import type { PluginBotTriggerDef } from "@/types/plugin/plugin-bot"
+import type { PluginBotTriggerDef } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import {
   botRowIsArmed,

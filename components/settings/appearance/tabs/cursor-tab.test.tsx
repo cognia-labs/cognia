@@ -27,7 +27,11 @@ jest.mock("@/stores/settings", () => ({
 }))
 
 import { CursorTab } from "./cursor-tab"
-import { DEFAULT_CURSOR, SYSTEM_CURSOR_PACK_ID, type CursorSettings } from "@/types/appearance"
+import {
+  DEFAULT_CURSOR,
+  SYSTEM_CURSOR_PACK_ID,
+  type CursorSettings,
+} from "@cognia/plugin-contract/types/appearance/index"
 
 function setCursor(cursor: Partial<CursorSettings>) {
   storeState.settings = { cursor: { ...DEFAULT_CURSOR, ...cursor } }

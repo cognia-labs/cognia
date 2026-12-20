@@ -58,7 +58,7 @@ const mockToastError = toast.error as jest.Mock
 
 import { DiscordConfigDialog } from "./discord-config"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import { defaultPrivateChatPolicy } from "@/types/connectors/policy"
+import { defaultPrivateChatPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 function makeMockGetCurrentUserResponse(ok: boolean, username = "testbot", id = "123") {
   return {

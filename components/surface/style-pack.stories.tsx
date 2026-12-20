@@ -9,7 +9,10 @@ import { Input } from "@/components/ui/input"
 import { Progress } from "@/components/ui/progress"
 import { Switch } from "@/components/ui/switch"
 import { resolveStylePackDom } from "@/lib/appearance/style-pack-applier"
-import { resolveStylePack, type StylePackId } from "@/types/appearance/style-pack"
+import {
+  resolveStylePack,
+  type StylePackId,
+} from "@cognia/plugin-contract/types/appearance/style-pack"
 import { Surface } from "./surface"
 
 /**

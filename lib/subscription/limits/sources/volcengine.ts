@@ -21,7 +21,7 @@ import {
   isBytePlusHost,
   isVolcengineHost,
   type VolcengineUsageProduct,
-} from "@/types/subscription/provider-definition"
+} from "@cognia/plugin-contract/types/subscription/provider-definition"
 
 import { errorLimits, windowMeter } from "../meters"
 
@@ -30,7 +30,7 @@ import type {
   LimitsSource,
   LimitsSourceContext,
   ProviderLimits,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export type VolcengineQueryFn = (
   accessKeyId: string,

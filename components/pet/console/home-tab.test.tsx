@@ -28,7 +28,7 @@ import { HomeTab, type HomeTabProps } from "./home-tab"
 import { createDefaultProfile } from "@/lib/pet/defaults"
 import { computePetView } from "@/lib/pet/runtime/pet-view"
 import { usePetStore } from "@/stores/pet/pet-store"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 
 function setup(
   over: Partial<HomeTabProps> = {},

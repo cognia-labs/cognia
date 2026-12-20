@@ -25,7 +25,11 @@
  * its own, deliberately different, rule set.
  */
 
-import type { AgentTeamTask, TeamStatus, TeamTaskStatus } from "@/types/agent/agent-team"
+import type {
+  AgentTeamTask,
+  TeamStatus,
+  TeamTaskStatus,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { allowedTargets, canMove, defineMoveRules, type MoveVerdict } from "@/lib/board/move-guard"
 import { renumberColumn } from "@/lib/board/reorder"
 import type { TaskMoveDenial } from "@cognia/plugin-contract/lib/ai/agent/team/gates/task-move-guard"

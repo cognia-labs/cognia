@@ -1,5 +1,8 @@
 import { escapesBaseDir, isAnchoredPath, rebaseSkillSource } from "./rebase-skill-source"
-import type { PluginSkillDef, PluginSkillSource } from "@/types/plugin/plugin-skill"
+import type {
+  PluginSkillDef,
+  PluginSkillSource,
+} from "@cognia/plugin-contract/types/plugin/plugin-skill"
 
 function makeDef(source: PluginSkillSource): PluginSkillDef {
   return { id: "s1", name: "Skill One", description: "d", source }

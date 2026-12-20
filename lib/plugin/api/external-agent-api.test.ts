@@ -13,7 +13,7 @@ import { resolveOwnedBotAuthority } from "@/lib/bot/policy/run-authority"
 import type {
   ExternalAgentExecutionOptions,
   ExternalAgentPermissionRequestEvent,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 const mockSteps = new Map<string, unknown>()
 const mockAgents = new Map<string, { config: { id: string } }>()

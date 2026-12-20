@@ -10,7 +10,11 @@ import {
   __setPluginUserOverridesForTesting,
 } from "./plugin-user-overrides"
 import { createTestPluginContext } from "@cognia/plugin-sdk/testing"
-import type { Plugin, PluginManifest, PluginDefinition } from "@/types/plugin"
+import type {
+  Plugin,
+  PluginManifest,
+  PluginDefinition,
+} from "@cognia/plugin-contract/types/plugin/index"
 import { getBrowserBuiltinRegistryEntry } from "./browser-builtin-registry"
 import * as builtinRegistry from "./browser-builtin-registry"
 import * as sharedModules from "./shared-modules"

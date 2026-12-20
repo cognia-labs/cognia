@@ -24,7 +24,7 @@ import type {
   IssueWakeupPauseReason,
   IssueWakeupPayload,
   IssueSystemWakeupKind,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 import {
   ISSUE_ACTIVITY_EVENT,
   ISSUE_STAGE_MAX,
@@ -36,7 +36,7 @@ import {
   isActiveIssueRunStatus,
   issueWakeupEventSource,
   statusCategoryOf,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 import type { ScheduledTask, TaskExecutionConfig, TaskTrigger } from "@/types/scheduler"
 import { definePrompt } from "@/lib/prompts/types"
 

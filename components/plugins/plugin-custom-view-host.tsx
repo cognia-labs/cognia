@@ -4,7 +4,7 @@
 // `PluginViewHost` owns scope anchoring and crash isolation.
 
 import type React from "react"
-import type { PluginViewProps } from "@/types/plugin/plugin-view"
+import type { PluginViewProps } from "@cognia/plugin-contract/types/plugin/plugin-view"
 
 interface Props {
   component: React.ComponentType<PluginViewProps>

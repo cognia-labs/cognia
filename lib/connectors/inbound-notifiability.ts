@@ -10,7 +10,7 @@
  * Pure: no Dexie, no stores, no platform globals.
  */
 
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import { claimsAutomatedRoomTurn } from "./room/automated-room-turn"
 
 /**

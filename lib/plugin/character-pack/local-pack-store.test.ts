@@ -35,7 +35,7 @@ import {
 } from "@/lib/plugin/registries/character-pack-registry"
 import { serializeLocalPackFile } from "./schema"
 import { isTauri } from "@/lib/tauri"
-import type { PluginCharacterPackDef } from "@/types/plugin/plugin-character-pack"
+import type { PluginCharacterPackDef } from "@cognia/plugin-contract/types/plugin/plugin-character-pack"
 
 const mIsTauri = isTauri as jest.Mock
 const mResolvePackTrust = mockResolvePackTrust

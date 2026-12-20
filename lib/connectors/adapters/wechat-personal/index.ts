@@ -10,18 +10,21 @@
  */
 
 import { personalEgressOptionsSource } from "@/lib/execution/personal-egress"
-import type { AdapterSendOptions } from "@/types/connectors/adapter"
+import type { AdapterSendOptions } from "@cognia/plugin-contract/types/connectors/adapter"
 import type {
   PlatformAdapter,
   AdapterContext,
   AdapterHealth,
   AdapterHealthState,
-} from "@/types/connectors/adapter"
-import type { OutboundRequest, OutboundResult } from "@/types/connectors/outbound"
-import { builtInConnectorRuntimeCapabilities } from "@/types/connectors/runtime-capability"
+} from "@cognia/plugin-contract/types/connectors/adapter"
+import type {
+  OutboundRequest,
+  OutboundResult,
+} from "@cognia/plugin-contract/types/connectors/outbound"
+import { builtInConnectorRuntimeCapabilities } from "@cognia/plugin-contract/types/connectors/runtime-capability"
 import { conversationBoundRoute } from "@/lib/connectors/adapters/_shared/message-route"
-import type { MessageSegment } from "@/types/connectors/segment"
-import { buildConversationKey } from "@/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import { buildConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
 import {
   ILINK_DEFAULT_BASE_URL,
@@ -45,7 +48,7 @@ import {
 } from "./parse"
 import { getBus } from "@/lib/connectors/bus"
 import { isRecordedInbound, recordAndCheckInbound } from "@/lib/connectors/dedup"
-import type { ConnectorCallbackEvent } from "@/types/connectors/interaction"
+import type { ConnectorCallbackEvent } from "@cognia/plugin-contract/types/connectors/interaction"
 import { consumeNumericAction } from "./numeric-action-registry"
 import { reconnectBackoffMs } from "@/lib/connectors/adapters/_shared/reconnect-backoff"
 import { serializeIlinkSegments } from "./serialize"

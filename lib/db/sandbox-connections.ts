@@ -14,7 +14,7 @@ import type {
   SandboxHealthStatus,
   SandboxLifecycleState,
   SandboxProviderConfig,
-} from "@/types/sandbox"
+} from "@cognia/plugin-contract/types/sandbox/index"
 
 /**
  * Sandbox connection registry (ADR-0020 remote-target, extended by Epic 5).

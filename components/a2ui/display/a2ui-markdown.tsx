@@ -19,8 +19,8 @@ import { memo, useCallback } from "react"
 import { cn } from "@/lib/utils"
 import { MarkdownRenderer } from "@/components/chat/markdown-renderer"
 import type { ProjectFileReference } from "@/lib/files/project-file-reference"
-import type { A2UIComponentProps } from "@/types/a2ui/schema"
-import type { A2UIMarkdownComponent } from "@/types/artifact/a2ui"
+import type { A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
+import type { A2UIMarkdownComponent } from "@cognia/plugin-contract/types/artifact/a2ui"
 import { useA2UIData } from "../a2ui-context"
 
 export type { A2UIMarkdownComponent }

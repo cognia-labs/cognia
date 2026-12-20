@@ -1,4 +1,4 @@
-import type { ProjectEnvironmentVersion } from "@/types/project-environment"
+import type { ProjectEnvironmentVersion } from "@cognia/plugin-contract/types/project-environment"
 import type { WorkspaceBundleTurnLease } from "@/lib/task-workspace/run-lease"
 import type { WorkspaceBundle } from "@/lib/task-workspace/types"
 import { createLocalTauriExecutionEnvironment } from "./local-tauri-environment"

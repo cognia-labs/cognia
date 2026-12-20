@@ -1,6 +1,6 @@
 //! The EnvironmentSpec wire type (ADR-0182).
 //!
-//! Mirrors `types/sandbox/environment-spec.ts` field for field. The brain
+//! Mirrors `packages/plugin-contract/src/types/sandbox/environment-spec.ts` field for field. The brain
 //! resolves one of these once per sandbox acquisition; this crate re-validates
 //! it at admission and recomputes its digest. The digest is SHA-256 over the
 //! RFC 8785 canonical JSON of the spec with `specDigest` and `explain` removed,

@@ -34,7 +34,7 @@ import {
   countErroredTools,
   summarizeContextCounts,
 } from "@/lib/chat/tool-summary"
-import type { AgentFlowMode } from "@/types/appearance"
+import type { AgentFlowMode } from "@cognia/plugin-contract/types/appearance/index"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 

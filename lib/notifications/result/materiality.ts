@@ -13,8 +13,11 @@
 // "new" attempt carries nothing the platform/user hasn't already seen —
 // but a FAILED prior send is never a baseline, because nothing was delivered.
 
-import type { RunResultFact, NotificationMaterialityVerdict } from "@/types/notifications/result"
-import type { NotificationDeliveryIntent } from "@/types/notifications/delivery"
+import type {
+  RunResultFact,
+  NotificationMaterialityVerdict,
+} from "@cognia/plugin-contract/types/notifications/result"
+import type { NotificationDeliveryIntent } from "@cognia/plugin-contract/types/notifications/delivery"
 
 /**
  * Stable stringify — sorted object keys, array order preserved, undefined

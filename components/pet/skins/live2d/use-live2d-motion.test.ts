@@ -1,7 +1,7 @@
 import { renderHook } from "@testing-library/react"
 import { useLive2dMotion, type Live2dModelLike } from "./use-live2d-motion"
 import type { Live2dCapabilities } from "@/lib/pet/live2d/types"
-import type { PetOneShot, PetVisualState } from "@/types/pet"
+import type { PetOneShot, PetVisualState } from "@cognia/plugin-contract/types/pet/index"
 
 function makeModel() {
   const stopAllMotions = jest.fn()
@@ -40,7 +40,7 @@ interface Args {
   caps: Live2dCapabilities
   reducedMotion: boolean
   walking?: boolean
-  overrides?: import("@/types/pet").Live2dMotionOverrides
+  overrides?: import("@cognia/plugin-contract/types/pet/index").Live2dMotionOverrides
 }
 
 function setup(initial: Args) {

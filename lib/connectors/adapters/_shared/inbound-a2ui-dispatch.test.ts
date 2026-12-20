@@ -8,7 +8,7 @@ import { parseV11Event } from "../onebot/v11"
 import { parseIlinkMessage } from "../wechat-personal/parse"
 import { parseWechatOaXml } from "../wechat-oa/parse"
 import { inboundEventToStoredParts } from "@/lib/db/inbound-stored-parts"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 describe("projectInboundToA2UI", () => {
   it("does not append an inline image again after legacy URL sanitization", () => {

@@ -1,8 +1,8 @@
-import type { RunAuthorityV1 } from "@/types/execution/run"
+import type { RunAuthorityV1 } from "@cognia/plugin-contract/types/execution/run"
 import { RunAuthorityError } from "@/lib/execution/run-authority"
 /** Portable execution ceilings shared by dispatcher and receiver. No credentials or host paths. */
 import type { HandoffPolicyV1 } from "@cognia/agent/handoff-envelope"
-import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
+import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
 import type { BuildOptionsContext } from "@/lib/claude/build-options"
 import { deriveExternalSessionPermission } from "@/lib/ai/agent/external/policy/permission-cascade"
 import { clampSandboxPolicy, intersectPathRoots } from "@/lib/sandbox/policy-bridge"

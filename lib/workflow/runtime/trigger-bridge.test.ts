@@ -16,7 +16,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createWorkflow, listWorkflowRuns } from "@/lib/db/workflows"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
-import type { TriggerEvent } from "@/types/workflow/visual"
+import type { TriggerEvent } from "@cognia/plugin-contract/types/workflow/visual"
 
 jest.setTimeout(15_000)
 

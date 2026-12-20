@@ -26,7 +26,7 @@
  * showing comments.
  */
 
-import type { ElementSelectionCore } from "@/types/element-selection"
+import type { ElementSelectionCore } from "@cognia/plugin-contract/types/element-selection"
 
 /** Which modifier keys were down when the pick was committed. */
 export interface ArtifactPickModifiers {

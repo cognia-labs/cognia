@@ -18,7 +18,7 @@ import {
   runAttachmentPdfOcr,
   type AttachmentPdfOcrDeps,
 } from "./pdf-ocr-fallback"
-import type { OcrPage, OcrResult } from "@/types/ocr"
+import type { OcrPage, OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 import type { PdfRouterDeps } from "@cognia/ocr/pdf-router"
 
 const bytes = new Uint8Array([1, 2, 3])

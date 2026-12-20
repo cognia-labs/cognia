@@ -17,7 +17,7 @@
  * `tests/e2e/tauri/chat/region-picker-draft.spec.ts` (`--project=tauri`).
  */
 
-import type { DesktopElementReference } from "@/types/artifact"
+import type { DesktopElementReference } from "@cognia/plugin-contract/types/artifact/index"
 import { expect, test } from "@/tests/e2e/fixtures/test"
 import { ensureAppMounted, setCogniaSettings } from "../helpers/db-reset"
 

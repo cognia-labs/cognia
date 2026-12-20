@@ -42,7 +42,7 @@ import {
   type BarItemMeta,
   type BarLayout,
   type BarZone,
-} from "@/types/shell/bars"
+} from "@cognia/plugin-contract/types/shell/bars"
 
 /** id → customizer-row icon. Must cover every id in both catalogs. */
 export const BAR_ITEM_ICONS: Record<string, LucideIcon> = {

@@ -17,7 +17,7 @@
 import { useMemo } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { getDb } from "@/lib/db/schema"
-import type { AuditEntry } from "@/types/connectors/audit"
+import type { AuditEntry } from "@cognia/plugin-contract/types/connectors/audit"
 import { useDismissableNoticeSet } from "./use-dismissable-notice-set"
 
 const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000

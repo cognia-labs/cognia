@@ -15,7 +15,7 @@ jest.mock("./stream-client", () => ({
 jest.mock("@/lib/connectors/at-gate", () => ({ gateInboundEvent: jest.fn(async () => true) }))
 
 import { createDingTalkAdapter } from "./index"
-import type { OutboundRequest } from "@/types/connectors/outbound"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 
 function makeAdapter() {
   return createDingTalkAdapter({

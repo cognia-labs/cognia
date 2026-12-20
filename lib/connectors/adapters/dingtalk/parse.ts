@@ -7,9 +7,9 @@
  * messages that @-mention the bot — so each parsed event is `selfMentioned`.
  */
 
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
-import { buildConversationKey } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import { buildConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 
 /** Raw bot-message payload (topic `/v1.0/im/bot/messages/get`). */
 export interface DingTalkBotMessage {

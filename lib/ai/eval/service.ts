@@ -7,9 +7,9 @@
  */
 
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { EvalCase, EvalDataset, EvalReport } from "@/types/eval/eval"
-import type { EvalRunConfig } from "@/types/eval/run-config"
-import type { GateResult } from "@/types/eval/gate"
+import type { EvalCase, EvalDataset, EvalReport } from "@cognia/plugin-contract/types/eval/eval"
+import type { EvalRunConfig } from "@cognia/eval-core/domain/run-config"
+import type { GateResult } from "@cognia/eval-core/domain/gate"
 import { evaluateGate } from "@cognia/eval-core"
 import {
   loadRunDataset,

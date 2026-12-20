@@ -13,7 +13,7 @@ import { nanoid } from "nanoid"
 import { getDb } from "@/lib/db/schema"
 import { recordTombstones } from "@/lib/db/tombstones"
 import { assertRunsHere, isOwnedElsewhere } from "@/lib/placement/ownership"
-import type { ItemOwner } from "@/types/placement/item-owner"
+import type { ItemOwner } from "@cognia/plugin-contract/types/placement/item-owner"
 import type {
   BotCredentialBinding,
   BotDefinitionSource,
@@ -23,7 +23,10 @@ import type {
   BotInstallationStatus,
   BotTriggerRuntimeState,
 } from "@/lib/db/bot-types"
-import type { PluginBotCredentialSlot, PluginBotPolicyV1 } from "@/types/plugin/plugin-bot"
+import type {
+  PluginBotCredentialSlot,
+  PluginBotPolicyV1,
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
 import {
   validateOutboundRecipientGrants,
   type OutboundRecipientGrant,

@@ -10,7 +10,7 @@
  * everywhere, is the only way the views can agree.
  */
 
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 
 /** A span that ended in failure: an error code, an error message, or an `error` status. */
 export function isErrorSpan(span: AgentTraceSpan): boolean {

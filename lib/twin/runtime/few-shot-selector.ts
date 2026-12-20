@@ -13,7 +13,7 @@
  * for one `embed()` call regardless of how many subsystems consume it.
  */
 
-import type { StyleSample } from "@/types/twin"
+import type { StyleSample } from "@cognia/plugin-contract/types/twin/index"
 
 export interface ScoredStyleSample {
   sample: StyleSample

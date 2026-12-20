@@ -28,7 +28,7 @@ import {
   type OcrProviderCategory,
   type OcrProviderShellSupport,
   type UserOcrSettings,
-} from "@/types/ocr"
+} from "@cognia/plugin-contract/types/ocr/index"
 import { OcrDetailPanel } from "./ocr-detail-panel"
 import {
   OCR_AUTO_ROUTER_ID,

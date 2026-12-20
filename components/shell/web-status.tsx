@@ -19,7 +19,7 @@ import { cn } from "@/lib/utils"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { useTerminalStore } from "@/stores/terminal/terminal-store"
 import { useUIStore } from "@/stores/ui/ui-store"
-import { DEFAULT_SIDEBAR_SIDE } from "@/types/shell/sidebar"
+import { DEFAULT_SIDEBAR_SIDE } from "@cognia/plugin-contract/types/shell/sidebar"
 
 type SessionHost = "context" | "composer" | "header"
 const HOST_PRIORITY: Record<SessionHost, number> = { context: 0, composer: 1, header: 2 }

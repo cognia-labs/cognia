@@ -51,7 +51,7 @@ lib/twin/
 
 lib/retrieval/ingest/ # shared dispatch / parse / chunk / embed + importers/ (chat/code/email export → RawSource)
 
-types/twin/index.ts   # the whole type model (Twin, Source, Chunk, Profile, Draft, Job, Settings)
+packages/plugin-contract/src/types/twin/index.ts   # the whole type model (Twin, Source, Chunk, Profile, Draft, Job, Settings)
 lib/db/twin-*.ts      # 6 Dexie tables + the twin-runtime settings row
 components/twin/       # the 5-tab workbench UI + persona sub-tabs + dialogs
 app/(app)/twin/page.tsx     # workbench route
@@ -93,7 +93,7 @@ phrased in terms of those tables.
 
 ## Multi-twin by design
 
-A "twin" is a first-class registry row (`Twin`, `types/twin/index.ts:480`), but binding is **soft**: a
+A "twin" is a first-class registry row (`Twin`, `packages/plugin-contract/src/types/twin/index.ts:480`), but binding is **soft**: a
 Character opts in via `Character.twinId` and tunes the runtime via `Character.twinSettings`.
 
 <TypeTable

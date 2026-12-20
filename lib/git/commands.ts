@@ -58,7 +58,7 @@ import {
   type GitTag,
   type GitWorktree,
   type RebaseTodoEntry,
-} from "@/types/git"
+} from "@cognia/plugin-contract/types/git/index"
 
 export interface RemoteGitWorkspace {
   workspaceId: string

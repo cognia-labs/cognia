@@ -25,7 +25,7 @@ const storage = require("@/lib/appearance/wallpaper-storage") as {
 }
 
 import { WallpaperCard } from "./wallpaper-card"
-import type { Wallpaper } from "@/types/appearance"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 
 const baseWp = (overrides: Partial<Wallpaper> = {}): Wallpaper => ({
   id: "wp-1",

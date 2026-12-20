@@ -14,7 +14,7 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { DEFAULT_AUTOMODE } from "@/types/appearance"
+import { DEFAULT_AUTOMODE } from "@cognia/plugin-contract/types/appearance/index"
 import {
   THEMES,
   WALLPAPERS,

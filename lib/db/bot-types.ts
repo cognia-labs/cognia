@@ -20,9 +20,9 @@
  * retry, dead-lettering and replay are per installation, not per event.
  */
 
-import type { ItemOwner } from "@/types/placement/item-owner"
+import type { ItemOwner } from "@cognia/plugin-contract/types/placement/item-owner"
 import type { OutboundRecipientGrant } from "@cognia/agent-config-types/action-review"
-import type { BotEventEnvelopeV1, BotEventSource } from "@/types/bot/event"
+import type { BotEventEnvelopeV1, BotEventSource } from "@cognia/plugin-contract/types/bot/event"
 import type {
   PluginBotCompositionRequestV1,
   PluginBotExecutor,
@@ -30,7 +30,7 @@ import type {
   PluginBotRequirementsV1,
   PluginBotRetryPolicy,
   PluginBotTriggerDef,
-} from "@/types/plugin/plugin-bot"
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 /** Where a definition an installation points at lives. */
 export type BotDefinitionSource = "plugin" | "local"
@@ -155,7 +155,7 @@ export interface BotInstallationRow {
   /** Immutable original Host installation intent; optional for older rows. */
   installOperationFingerprint?: string
   activatedAt?: number
-  monitor?: import("@/types/bot/api").BotMonitorState
+  monitor?: import("@cognia/plugin-contract/types/bot/api").BotMonitorState
   /** Namespaced plugin id (`<pluginId>:<botId>`) or a `botDefinitions` id. */
   definitionId: string
   definitionSource: BotDefinitionSource

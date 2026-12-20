@@ -10,7 +10,7 @@
  */
 
 import { loadPort } from "@/lib/modules/ports"
-import type { Wallpaper } from "@/types/appearance"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 import type { WallpaperAssetBackupRow } from "@/types/modules/ports/wallpaper-assets-backup"
 
 /** The bytes of every persisted image wallpaper among `wallpapers`. */

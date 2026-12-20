@@ -9,7 +9,7 @@ import type { UsePiPackagesResult } from "@/hooks/plugins/use-pi-packages"
 import type { PiPackagesSnapshot } from "@/lib/pi-packages/host"
 import { PiPackageResolutionError } from "@/lib/plugin/pi-packages/resolve"
 import type { ResolvedContributedPiPackage } from "@/lib/plugin/pi-packages/resolve"
-import type { PluginPiPackageDef } from "@/types/plugin/plugin-pi-package"
+import type { PluginPiPackageDef } from "@cognia/plugin-contract/types/plugin/plugin-pi-package"
 import messages from "@/i18n/messages/en.json"
 import { ContributedPiPackageList } from "./contributed-pi-package-list"
 

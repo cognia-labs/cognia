@@ -12,7 +12,7 @@ import {
 } from "@/lib/ai/eval/multiagentbench"
 import type { BenchmarkOptions } from "./multiagentbench-runner"
 import type { ResearchCallEvent, ResearchTrial } from "@/lib/ai/eval/multiagentbench-runtime"
-import type { EvalSample } from "@/types/eval/eval"
+import type { EvalSample } from "@cognia/plugin-contract/types/eval/eval"
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))

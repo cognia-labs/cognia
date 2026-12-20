@@ -1,5 +1,5 @@
 import { selectFewShotSamples } from "./few-shot-selector"
-import type { StyleSample } from "@/types/twin"
+import type { StyleSample } from "@cognia/plugin-contract/types/twin/index"
 
 function makeSample(id: string, summary: string): StyleSample {
   return {

@@ -28,12 +28,12 @@ import type {
   ExternalServiceSurface,
   ServiceConnection,
   ServiceConnectionStatus,
-} from "@/types/external-service"
+} from "@cognia/plugin-contract/types/external-service"
 import type {
   PluginServiceDef,
   ServiceProviderAvailability,
   ServiceProviderKind,
-} from "@/types/plugin/plugin-service"
+} from "@cognia/plugin-contract/types/plugin/plugin-service"
 import type { RegisteredExternalService } from "./catalog"
 
 /** `not-connected` is not a `ServiceConnectionStatus`: no row exists yet. */

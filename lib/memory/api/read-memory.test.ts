@@ -7,7 +7,7 @@ import {
 } from "./read-memory"
 import { localUserCaller } from "./caller"
 import type { TrustedMemoryCaller } from "@cognia/memory/types/caller"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 
 const mockGetSettings = jest.fn()
 jest.mock("@/lib/db/settings", () => ({

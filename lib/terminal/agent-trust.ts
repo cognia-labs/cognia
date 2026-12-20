@@ -20,7 +20,7 @@ import {
   getPluginConsentBroker,
   type PluginConsentBroker,
 } from "@/lib/plugin/security/consent-broker"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 
 /** Permission key — reused from the plugin union. */
 const TRUST_PERMISSION: PluginPermission = "terminal:write"

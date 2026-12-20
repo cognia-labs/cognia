@@ -1,4 +1,4 @@
-import type { ServiceConnection } from "@/types/external-service"
+import type { ServiceConnection } from "@cognia/plugin-contract/types/external-service"
 import { browserInteractionRequiresTakeover, connectBrowserSite } from "./browser"
 
 describe("generic browser site connections", () => {

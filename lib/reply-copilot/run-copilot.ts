@@ -54,7 +54,7 @@ import type {
   DecisionProviderLimits,
   DecisionRequest,
   DecisionResult,
-} from "@/types/decisions"
+} from "@cognia/plugin-contract/types/decisions/index"
 
 /** Relationship the judge sees when the user never described the contact. */
 export const UNSPECIFIED_RELATIONSHIP = "unspecified"

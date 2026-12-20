@@ -76,7 +76,7 @@ import {
 } from "@/lib/agent/plan/approval-prompts"
 import { useSettingsStore } from "@/stores/settings"
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { AgentPlan, PlanRefinementType } from "@/types/agent/plan"
+import type { AgentPlan, PlanRefinementType } from "@cognia/plugin-contract/types/agent/plan"
 
 export interface PlanApprovalDockProps {
   sessionId: string

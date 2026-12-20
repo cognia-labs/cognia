@@ -8,7 +8,7 @@ import {
   markActivity,
 } from "@/lib/pet/llm/proactive/activity-signal"
 import { usePetStore } from "@/stores/pet/pet-store"
-import type { PetProfile, ProactiveState } from "@/types/pet"
+import type { PetProfile, ProactiveState } from "@cognia/plugin-contract/types/pet/index"
 import type { PetView } from "@/lib/pet/runtime/pet-view"
 import type { AppSettings } from "@cognia/agent-config-types"
 

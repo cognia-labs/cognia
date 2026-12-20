@@ -11,10 +11,10 @@
  * the proof that a channel exists.
  */
 
-import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
-import type { BotApprovalDecisionV1, BotStepApiV1 } from "@/types/bot/run"
-import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
-import type { ExecutionRunStatus } from "@/types/execution/run"
+import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
+import type { BotApprovalDecisionV1, BotStepApiV1 } from "@cognia/plugin-contract/types/bot/run"
+import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
+import type { ExecutionRunStatus } from "@cognia/plugin-contract/types/execution/run"
 import type { ApprovalDecision } from "@/lib/runtime/approval-bus"
 import { botPermissionCeiling } from "@/lib/bot/policy/ceilings"
 

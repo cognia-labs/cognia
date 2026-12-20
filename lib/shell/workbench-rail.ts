@@ -30,11 +30,11 @@ import {
   CONTEXT_ACTIVITY_RAIL_ORDER,
   type CanonicalContextActivity,
   type ContextActivity,
-} from "@/types/context-workbench"
+} from "@cognia/plugin-contract/types/context-workbench"
 import {
   DEFAULT_WORKBENCH_RAIL_LAYOUT,
   type WorkbenchRailLayout,
-} from "@/types/shell/workbench-rail"
+} from "@cognia/plugin-contract/types/shell/workbench-rail"
 import { contextPanelRegistry } from "@/lib/context-workbench/panel-registry"
 
 /**

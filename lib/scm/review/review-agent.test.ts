@@ -1,4 +1,4 @@
-import type { GitDiff } from "@/types/git"
+import type { GitDiff } from "@cognia/plugin-contract/types/git/index"
 import { gateTextForModel } from "@cognia/redact"
 
 import type { ChangeRiskFile } from "./assess-change-risk"

@@ -2,7 +2,7 @@ import type {
   CapabilityGrant,
   ExternalCapability,
   ServiceConnection,
-} from "@/types/external-service"
+} from "@cognia/plugin-contract/types/external-service"
 
 import {
   authorizeExternalCapability,

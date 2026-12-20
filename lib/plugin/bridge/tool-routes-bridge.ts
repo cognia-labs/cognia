@@ -7,8 +7,8 @@
  * — data rows rather than lazy factories, so no importer is involved.
  */
 
-import type { PluginManifest } from "@/types/plugin/plugin"
-import type { PluginToolRouteDef } from "@/types/plugin/plugin-tool-route"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { PluginToolRouteDef } from "@cognia/plugin-contract/types/plugin/plugin-tool-route"
 import { loggers } from "@/lib/plugin/core/logger"
 import type { ToolRoutesBridgeResult } from "@cognia/plugin-contract/lib/plugin/bridge/tool-routes-bridge"
 export type { ToolRoutesBridgeResult } from "@cognia/plugin-contract/lib/plugin/bridge/tool-routes-bridge"

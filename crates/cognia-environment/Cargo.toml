@@ -1,7 +1,7 @@
 # ADR-0182 — runtime environments.
 #
 # The Rust authority for what image a project runs in: the EnvironmentSpec wire
-# type (mirrored by `types/sandbox/environment-spec.ts`, digests byte-identical
+# type (mirrored by `packages/plugin-contract/src/types/sandbox/environment-spec.ts`, digests byte-identical
 # through RFC 8785), the two-level image catalog and its merge rules, the
 # admission policy that re-validates every spec the brain resolves, and the
 # tenant store (`environment.sqlite`) for catalog additions, approvals, egress

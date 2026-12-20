@@ -14,7 +14,10 @@
  */
 
 import type { ScheduledTask } from "@/types/scheduler"
-import { wakeupPauseReasonOf, type IssueWakeupPauseReason } from "@/types/issues/wakeup"
+import {
+  wakeupPauseReasonOf,
+  type IssueWakeupPauseReason,
+} from "@cognia/plugin-contract/types/issues/wakeup"
 import type { ScheduledItemKind, UnifiedScheduledItem } from "@/types/scheduler/unified"
 import { runApprovalRequest, type UnifiedExecutionRun } from "@/types/scheduler/unified-runs"
 

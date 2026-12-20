@@ -11,10 +11,13 @@
  * Stored payloads cannot grant authority to subscribe another conversation.
  */
 
-import type { ConnectorCallbackBindingRow } from "@/types/connectors/interaction"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { ConnectorCallbackBindingRow } from "@cognia/plugin-contract/types/connectors/interaction"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import { getDb } from "@/lib/db/schema"
-import { type ConversationDeliveryTarget, parseConversationKey } from "@/types/connectors/event"
+import {
+  type ConversationDeliveryTarget,
+  parseConversationKey,
+} from "@cognia/plugin-contract/types/connectors/event"
 import { createFanoutSubscription } from "@/lib/db/workflow-fanout-subscriptions"
 import {
   consumeCallbackBindingAtomically,

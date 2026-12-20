@@ -34,7 +34,7 @@ import {
   type AmbientEffectDef,
   type ComposerDecorationDef,
   type SeasonalEffectsSettings,
-} from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/index"
 
 const NONE_VALUE = "__none__"
 const EMPTY_DECORATIONS: ComposerDecorationDef[] = []

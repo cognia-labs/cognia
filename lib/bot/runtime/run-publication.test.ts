@@ -7,7 +7,7 @@ import { installBot } from "@/lib/db/bot-installations"
 import { getExecutionRun, runEventJournal } from "@/lib/db/execution-runs"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { __resetTopicsForTesting, publishTopic } from "@/lib/runtime/topics"
-import type { BotEventEnvelopeV1 } from "@/types/bot/event"
+import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
 
 import {
   countLeftOverStagedBotRunPublications,

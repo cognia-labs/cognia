@@ -18,7 +18,7 @@
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import type { Character } from "@cognia/agent-config-types"
-import type { ConnectorMode, TriggerPolicy } from "@/types/connectors/policy"
+import type { ConnectorMode, TriggerPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 export interface BindingResolutionInput {
   adapter: Pick<AdapterInstanceRow, "trigger" | "defaultMode" | "defaultCharacterId">

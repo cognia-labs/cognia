@@ -19,7 +19,7 @@ import {
   type CursorPack,
   type CursorPalette,
   type CursorRole,
-} from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/index"
 
 export interface CursorRolePreviewProps {
   pack: CursorPack

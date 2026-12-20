@@ -5,7 +5,7 @@ jest.mock("@/stores/plugin-runtime", () => ({
 }))
 
 import { usePluginStore } from "@/stores/plugin-runtime"
-import type { PluginHooksAll } from "@/types/plugin/plugin-hooks"
+import type { PluginHooksAll } from "@cognia/plugin-contract/types/plugin/plugin-hooks"
 import {
   registerInterceptor,
   resolveInterceptorChain,

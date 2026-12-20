@@ -1,5 +1,5 @@
 import type { PendingApproval } from "@cognia/agent-config-types"
-import type { AcpPermissionRequest } from "@/types/agent/external-agent"
+import type { AcpPermissionRequest } from "@cognia/plugin-contract/types/agent/external-agent"
 import {
   externalRequestMutates,
   gateExternalNativeCall,

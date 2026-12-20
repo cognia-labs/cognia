@@ -15,7 +15,11 @@
 import { enqueue } from "@/lib/db/mobile-outbound-queue"
 import type { MobileOutboundJobRow } from "@/lib/db/mobile-outbound-types"
 import type { IssueBulkAction } from "@/lib/issues/bulk-actions"
-import type { IssueActor, IssuePriority, IssueStatus } from "@/types/issues"
+import type {
+  IssueActor,
+  IssuePriority,
+  IssueStatus,
+} from "@cognia/plugin-contract/types/issues/index"
 
 /** The kinds a paired client may send. Mirrors the host's allowlist. */
 export const REMOTE_ISSUE_ACTION_KINDS = [

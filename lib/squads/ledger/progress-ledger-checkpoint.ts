@@ -18,7 +18,7 @@
  * Fail-open throughout: the judge already fails open to "replan"; a disallowed
  * escalation simply falls through to the lead re-plan.
  */
-import type { AgentTeamTask } from "@/types/agent/agent-team"
+import type { AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { TeamRunContext } from "../team-run-context"
 import { runReplanCheckpoint, type ReplanCheckpointOutcome } from "../durable/replan-checkpoint"
 import { continueDecision } from "../gates/replan-schema"

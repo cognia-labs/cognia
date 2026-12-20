@@ -9,7 +9,7 @@ import userEvent from "@testing-library/user-event"
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
-import type { IssueProject } from "@/types/issues"
+import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import { ProjectInspector } from "./project-inspector"
 
 const project = (over: Partial<IssueProject> = {}): IssueProject => ({

@@ -25,7 +25,11 @@
  */
 
 import type { Character } from "@cognia/agent-config-types"
-import type { AgentTeam, AgentTeammate, TeammateRuntime } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  TeammateRuntime,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import type { AgentPermissionMode, AppSettings } from "@cognia/agent-config-types"
 import { defaultEngineForProvider } from "@/lib/ai/agent/runtime-catalog/types"
 import { collectModelOptions, resolveDefaultModelForProvider } from "@/lib/ai/model-options"

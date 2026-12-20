@@ -17,13 +17,13 @@ import {
   markPluginSynchronousCallback,
 } from "@/lib/plugin/core/invocation-identity"
 import type React from "react"
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import type {
   PluginViewDef,
   PluginViewProps,
   ResolvedPluginView,
   TreeDataProvider,
-} from "@/types/plugin/plugin-view"
+} from "@cognia/plugin-contract/types/plugin/plugin-view"
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
 import { registerView, unregisterViewsByPlugin } from "@/lib/plugin/registries/tree-view-registry"

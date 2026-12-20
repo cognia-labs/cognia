@@ -1,6 +1,6 @@
 import { renderProposalDoc } from "./preview-doc"
 import type { AutoOrchestrationProposal } from "./types"
-import type { TeamRoutingAssessment } from "@/types/agent/agent-team"
+import type { TeamRoutingAssessment } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const assessment: TeamRoutingAssessment = {
   recommendedPattern: "ultracode_orchestration",

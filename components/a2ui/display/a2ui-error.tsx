@@ -11,7 +11,10 @@ import { AlertCircle, RefreshCw } from "lucide-react"
 import { ErrorTraceDetails } from "@/components/error/error-trace-details"
 import { Button } from "@/components/ui/button"
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert"
-import type { A2UIComponentProps, A2UIBaseComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIBaseComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 export interface A2UIErrorComponent extends A2UIBaseComponent {
   component: "Error"

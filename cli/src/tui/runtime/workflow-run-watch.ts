@@ -11,7 +11,7 @@
  * the run still completes; the panel simply never populates.
  */
 import { listRunEvents } from "@/lib/workflow/runtime/event-log"
-import type { WorkflowRunEventRow } from "@/types/workflow/visual"
+import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { createDexieLiveWatch, dexieLiveQuerySubscribe } from "./shared"
 import { foldRunEvents, type RunFoldState, type RunStepView } from "./workflow-run-fold"
 

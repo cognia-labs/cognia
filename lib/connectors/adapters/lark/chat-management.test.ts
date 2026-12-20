@@ -12,7 +12,7 @@ jest.mock("./http", () => ({
 
 import { larkTenantRequest, larkUserRequest } from "./http"
 import { createLarkChatManagement } from "./chat-management"
-import { ChatManagementScopeError } from "@/types/connectors/chat-management"
+import { ChatManagementScopeError } from "@cognia/plugin-contract/types/connectors/chat-management"
 
 const mTenant = larkTenantRequest as jest.Mock
 const mUser = larkUserRequest as jest.Mock

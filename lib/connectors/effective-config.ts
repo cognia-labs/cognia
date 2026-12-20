@@ -15,8 +15,8 @@ import type {
   ActiveRunDispatchMode,
   ConnectorMode,
   InboundActivationPolicy,
-} from "@/types/connectors/policy"
-import type { ChannelKind } from "@/types/connectors/event"
+} from "@cognia/plugin-contract/types/connectors/policy"
+import type { ChannelKind } from "@cognia/plugin-contract/types/connectors/event"
 
 export type ImConfigSource =
   | "conversation-override"

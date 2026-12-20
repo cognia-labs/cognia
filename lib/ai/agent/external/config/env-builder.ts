@@ -33,13 +33,13 @@ import {
   refreshCodexAccountIfStale,
 } from "@/lib/subscription/codex/refresh"
 import { getAccount, getAccountEnv, getActiveAccount } from "@/lib/subscription/core/transport"
-import { ExternalAgentLifecycleError } from "@/types/agent/external-agent-lifecycle"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import { ExternalAgentLifecycleError } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 import {
   DEFAULT_CODEX_SUBSCRIPTION_SETTINGS,
   type ActiveSnapshot,
   type CodexSubscriptionSettings,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 
 /**
  * Compute the env map that should be passed to `spawn_external_agent`.

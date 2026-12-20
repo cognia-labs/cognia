@@ -11,7 +11,7 @@ jest.mock("../pet-renderer", () => ({
 
 import { createDefaultProfile } from "@/lib/pet/defaults"
 import { computePetView } from "@/lib/pet/runtime/pet-view"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 import { PetConsoleHeader, type PetConsoleHeaderProps } from "./pet-console-header"
 
 function props(over: Partial<PetConsoleHeaderProps> = {}, soul = true): PetConsoleHeaderProps {

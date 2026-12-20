@@ -13,7 +13,7 @@
 import type { UtilityModelConfig } from "@cognia/agent-config-types"
 import type { RagEmbeddingProvider } from "@cognia/provider-embedding/embedding-catalog"
 import type { BedrockConnectionSettings } from "@cognia/provider-types"
-import type { VectorBackend } from "@/types/twin"
+import type { VectorBackend } from "@cognia/plugin-contract/types/twin/index"
 
 export type { VectorBackend }
 

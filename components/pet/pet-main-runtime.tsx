@@ -13,7 +13,7 @@
 "use client"
 
 import { useEffect } from "react"
-import type { PetSettings } from "@/types/pet"
+import type { PetSettings } from "@cognia/plugin-contract/types/pet/index"
 import { usePet } from "@/hooks/pet/use-pet"
 import { usePetBubbles } from "@/hooks/pet/use-pet-bubbles"
 import { usePetSpeak } from "@/hooks/pet/use-pet-speak"

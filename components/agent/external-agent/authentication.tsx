@@ -19,7 +19,7 @@ import type {
   AcpAuthMethod,
   AcpAuthStatus,
   AcpTerminalAuthState,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 export interface ExternalAgentAuthenticationProps {
   agentId: string

@@ -41,9 +41,15 @@ import {
   NOTIFICATION_SOURCES,
   type NotificationLevel,
 } from "@/types/notifications"
-import { notificationScopeKey, type NotificationScope } from "@/types/notifications/scope"
-import { DEFAULT_DISCLOSURE_PROFILES, type NotificationTarget } from "@/types/notifications/target"
-import type { NotificationSubscription } from "@/types/notifications/subscription"
+import {
+  notificationScopeKey,
+  type NotificationScope,
+} from "@cognia/plugin-contract/types/notifications/scope"
+import {
+  DEFAULT_DISCLOSURE_PROFILES,
+  type NotificationTarget,
+} from "@cognia/plugin-contract/types/notifications/target"
+import type { NotificationSubscription } from "@cognia/plugin-contract/types/notifications/subscription"
 
 type BindingKind = NotificationSubscription["binding"]["kind"]
 

@@ -542,7 +542,7 @@ describe("ExposeTestGlobals", () => {
     activateAccountDatabase("acct_e2e_vault")
     const [{ useAgentTeamStore }, { AGENT_TEAM_SECURITY_CONFIG_KEYS }] = await Promise.all([
       import("@/stores/squads/agent-team-store/store"),
-      import("@/types/agent/agent-team-runtime"),
+      import("@cognia/plugin-contract/types/agent/agent-team-runtime"),
     ])
     const team = useAgentTeamStore.getState().createTeam({
       name: "Seed authority",

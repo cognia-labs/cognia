@@ -4,7 +4,7 @@
  * before its request leaves, caps what it sends by the hold, and settles when
  * it has proof the execution stopped.
  */
-import type { RunBudgetAmountsV1 } from "@/types/execution/run"
+import type { RunBudgetAmountsV1 } from "@cognia/plugin-contract/types/execution/run"
 import type { LlmClient, LlmClientCallOptions, UsageDelta } from "@/lib/twin/distill/llm"
 import {
   costFromTokensUsd,

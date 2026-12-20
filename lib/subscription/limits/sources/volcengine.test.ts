@@ -1,7 +1,7 @@
 import { createVolcengineLimitsSource } from "./volcengine"
 
 import type { VolcengineUsageResult } from "@/lib/subscription/core/transport"
-import type { LimitsSourceContext } from "@/types/subscription"
+import type { LimitsSourceContext } from "@cognia/plugin-contract/types/subscription/index"
 
 function ctx(over: Partial<LimitsSourceContext> = {}): LimitsSourceContext {
   return {

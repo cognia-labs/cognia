@@ -1,4 +1,4 @@
-import type { VisualWorkflow, WorkflowNode } from "@/types/workflow/visual"
+import type { VisualWorkflow, WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createWorkflowWaitpoint, decideWorkflowWaitpoint } from "@/lib/db/workflow-waitpoints"
 import { appendEvent } from "./event-log"

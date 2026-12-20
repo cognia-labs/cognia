@@ -27,7 +27,7 @@ import { useRateLimitStore } from "@/stores/settings/rate-limit-store"
 import { deploymentKeyOf, DEPLOYMENT_MODEL_WILDCARD } from "@cognia/provider-types/deployment"
 import { emitFinishedSpan } from "@cognia/agent-trace/emitter"
 import { providerNameFromId } from "@cognia/agent-trace/provider-name"
-import type { SpanSurface } from "@/types/agent-trace/span"
+import type { SpanSurface } from "@cognia/plugin-contract/types/agent-trace/span"
 
 export interface ProviderOutcome {
   providerId: string

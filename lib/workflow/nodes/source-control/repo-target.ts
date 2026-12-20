@@ -7,7 +7,7 @@
  */
 
 import { useGitStore } from "@/stores/git/git-store"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { workspacePrimaryRoot } from "../files/root"
 
 export function strParam(params: Record<string, unknown>, key: string): string | undefined {

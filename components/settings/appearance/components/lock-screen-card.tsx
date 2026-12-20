@@ -43,8 +43,8 @@ import {
   MIN_LOCK_BLUR_PX,
   normalizeGreeting,
   type LockScreenSettings,
-} from "@/types/appearance/lock-screen"
-import type { Wallpaper } from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/lock-screen"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 
 /**
  * Below this, a photographic backdrop starts to compete with the card. The

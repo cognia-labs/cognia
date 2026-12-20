@@ -1,5 +1,5 @@
 import { WECHAT_OA_A2UI_CAPABILITY, WECHAT_OA_CAPS } from "./capability"
-import { A2UI_COMPONENT_KINDS } from "@/types/connectors/capability"
+import { A2UI_COMPONENT_KINDS } from "@cognia/plugin-contract/types/connectors/capability"
 
 describe("wechat-oa capability", () => {
   it("declares the wired customer-service media types", () => {

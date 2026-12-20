@@ -39,7 +39,7 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet"
 import { cn } from "@/lib/utils"
-import { isOverdueOnlyInterrupt } from "@/types/execution/run"
+import { isOverdueOnlyInterrupt } from "@cognia/plugin-contract/types/execution/run"
 
 function AttentionRow({
   item,

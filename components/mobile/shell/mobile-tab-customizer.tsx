@@ -47,7 +47,7 @@ import {
   DEFAULT_MOBILE_TAB_LAYOUT,
   MIN_VISIBLE_TABS,
   type MobileTabId,
-} from "@/types/shell/mobile-tabs"
+} from "@cognia/plugin-contract/types/shell/mobile-tabs"
 
 export function MobileTabCustomizer(): React.ReactElement {
   const t = useTranslations("mobile.tabBar.customize")

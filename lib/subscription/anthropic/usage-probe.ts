@@ -10,7 +10,10 @@
 // (verified via [Anthropic pricing docs](https://platform.claude.com/docs/en/about-claude/pricing));
 // the UI must surface this so the user understands the cost.
 
-import type { AnthropicCredentialData, UsageSnapshot } from "@/types/subscription"
+import type {
+  AnthropicCredentialData,
+  UsageSnapshot,
+} from "@cognia/plugin-contract/types/subscription/index"
 import { OAUTH_REQUEST_HEADERS } from "./constants"
 import { hasUsageHeaders, parseUsageHeaders } from "./parser"
 import { recordUsageSnapshot } from "./usage-collector"

@@ -22,7 +22,7 @@ import { fileUriToPath } from "@/lib/files/path-uri"
 import { isTauri } from "@/lib/tauri"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { md5Hex } from "../wecom/md5"
-import type { AdapterContext } from "@/types/connectors/adapter"
+import type { AdapterContext } from "@cognia/plugin-contract/types/connectors/adapter"
 import type { IlinkOutboundMedia } from "./serialize"
 import {
   buildIlinkHeaders,

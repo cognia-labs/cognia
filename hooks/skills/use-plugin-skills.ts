@@ -23,7 +23,7 @@ import {
   listSkillEntries,
   subscribeToSkills,
 } from "@/lib/plugin/registries/skill-registry"
-import type { PluginSkillDef } from "@/types/plugin/plugin-skill"
+import type { PluginSkillDef } from "@cognia/plugin-contract/types/plugin/plugin-skill"
 
 export type PluginSkillSurface = "session" | "character" | "team"
 

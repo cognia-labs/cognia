@@ -17,7 +17,7 @@ import { useEvalCases } from "@/hooks/eval/use-eval-data"
 import { ingestEvalAsset, type EvalAssetClearance } from "@/lib/ai/eval/assets"
 import { useAccountStore } from "@/stores/account/account-store"
 import { CaseEditor, type CaseEditorValue } from "./case-editor"
-import type { EvalCase } from "@/types/eval/eval"
+import type { EvalCase } from "@cognia/plugin-contract/types/eval/eval"
 
 export function CaseList({ datasetId }: { datasetId: string }) {
   const t = useTranslations("eval")

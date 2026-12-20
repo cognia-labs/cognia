@@ -5,7 +5,7 @@
 import "fake-indexeddb/auto"
 import { renderHook, waitFor } from "@testing-library/react"
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 jest.mock("@/lib/db/sessions", () => ({ getSessionsByIds: jest.fn() }))
 jest.mock("@/lib/db/goals", () => ({ latestJudgeReasons: jest.fn() }))

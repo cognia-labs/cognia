@@ -28,7 +28,7 @@ import type {
   SiteLifecycle,
   SiteOperationRow,
   SiteProjectRow,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 import { SITE_LIFECYCLE_FACE, SiteStatusDot, SiteStatusPill } from "./site-status"
 
 /** Only the two lifecycles a user browses by; `deleting`/`deleted` are transient. */

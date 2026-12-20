@@ -13,8 +13,8 @@ import {
   projectMiningRunProgress,
 } from "@cognia/memory/lifecycle/project-mining-run"
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { ProjectMiningRun } from "@/types/memory/governance"
-import { resolveMemoryConfig } from "@/types/memory/memory"
+import type { ProjectMiningRun } from "@cognia/memory/types/governance"
+import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import { getDb } from "@/lib/db/schema"
 import { getSettings } from "@/lib/db/settings"
 import { listMessages } from "@/lib/db/messages"

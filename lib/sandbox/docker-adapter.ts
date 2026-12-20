@@ -24,7 +24,7 @@ import type {
   SandboxConnectionRow,
   SandboxLifecycleOperation,
   SandboxLifecycleState,
-} from "@/types/sandbox"
+} from "@cognia/plugin-contract/types/sandbox/index"
 import { attestDockerPolicy, containerPathFor } from "./docker-policy-attestation"
 import {
   SandboxCapabilityError,

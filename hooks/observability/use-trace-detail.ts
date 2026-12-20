@@ -19,7 +19,7 @@ import { useCallback, useMemo, useState } from "react"
 import { useClientLiveQuery } from "@/hooks/data"
 import { queryByTrace } from "@/lib/db/agent-traces"
 import { buildWaterfall, type Waterfall } from "@/lib/observability/trace-rollup"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 
 const EMPTY: AgentTraceSpan[] = []
 

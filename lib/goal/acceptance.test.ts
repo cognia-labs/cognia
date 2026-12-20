@@ -1,6 +1,6 @@
 import { createGoal, getGoal, listGoalEvents, updateGoal } from "@/lib/db/goals"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import type { Goal, GoalConfig } from "@/types/goal"
+import type { Goal, GoalConfig } from "@cognia/plugin-contract/types/goal"
 
 const onGoalTerminalMock = jest.fn().mockResolvedValue(undefined)
 jest.mock("./completion-linkage", () => ({

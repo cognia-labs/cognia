@@ -15,7 +15,7 @@ import type {
   ExternalAgentToolCallUpdateEvent,
   ExternalAgentToolResultEvent,
   ExternalAgentToolUseStartEvent,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 import type { TuiAction } from "../../tui/state/types"
 import type { CanonicalAgentEvent } from "@cognia/agent-config-types/agent-execution"

@@ -18,7 +18,10 @@ import {
 import { useSettingsStore } from "@/stores/settings"
 import type { AppFontScale, AppLanguage } from "@cognia/agent-config-types"
 import { responsiveSelectClass } from "@/lib/utils"
-import { DEFAULT_TYPOGRAPHY_EXT, type TypographyExtSettings } from "@/types/appearance"
+import {
+  DEFAULT_TYPOGRAPHY_EXT,
+  type TypographyExtSettings,
+} from "@cognia/plugin-contract/types/appearance/index"
 import { FontFamilyPicker } from "../components/font-family-picker"
 import { SettingSliderRow } from "../components/setting-slider-row"
 

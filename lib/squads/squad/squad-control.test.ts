@@ -7,7 +7,7 @@ import type {
   AgentTeamCheckpoint,
   AgentTeamChildRun,
   AgentTeamRunRecord,
-} from "@/types/agent/agent-team-runtime"
+} from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import { assessStoredRunRecovery } from "@cognia/agent-orchestration/coordinator"
 import { guardSquadRunResume } from "./squad-control"
 import { createSquadRunRecords } from "./squad-run-records"

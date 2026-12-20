@@ -1,6 +1,6 @@
 import { gatewayModelSlots } from "./model-slots"
 import { getPresetConfig } from "./presets"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 
 const config = (preset: string, protocol = "acp", transport = "stdio") =>
   ({

@@ -19,7 +19,7 @@ import { formatErrorValue, toError } from "@/lib/error/serialize-error"
 import { useCaptureStore } from "@/stores/capture/capture-store"
 import { persistCapture } from "@/lib/capture/capture-manager"
 import { buildEnrichDeps } from "@/lib/capture/enrich"
-import type { CaptureCandidate } from "@/types/capture"
+import type { CaptureCandidate } from "@cognia/plugin-contract/types/capture/index"
 
 export interface CaptureBubbleProps {
   /** Seconds before auto-dismiss. */

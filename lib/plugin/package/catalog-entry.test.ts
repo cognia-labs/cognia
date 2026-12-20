@@ -1,4 +1,4 @@
-import type { Plugin } from "@/types/plugin"
+import type { Plugin } from "@cognia/plugin-contract/types/plugin/index"
 import type { PluginRegistryEntry } from "./marketplace"
 import { buildExtensionCatalogEntry } from "./catalog-entry"
 

@@ -6,7 +6,7 @@
  * thing that actually does the binding — and the manager publishes a marker on
  * `document.documentElement`.
  */
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 const ensure = jest.fn().mockResolvedValue({ running: true, port: 43117 })
 const driveOpen = jest.fn().mockResolvedValue(undefined)

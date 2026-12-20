@@ -5,7 +5,7 @@
 import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security"
 import { PermissionError } from "@/lib/plugin/security/permission-guard"
 import { makeSpan } from "@/lib/observability/fixtures"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 import type { StructuredLogEntry } from "@cognia/logging"
 
 function logEntry(id: string): StructuredLogEntry {

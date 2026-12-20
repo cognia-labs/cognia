@@ -55,7 +55,7 @@ import type {
 import { listDeploymentProfiles } from "@/lib/db/provider-profiles"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import { resolveAgentExecutionSpec } from "@/lib/ai/agent/execution/resolve-agent-execution-spec"
-import type { TeammateExecutionBinding } from "@/types/agent/agent-team"
+import type { TeammateExecutionBinding } from "@cognia/plugin-contract/types/agent/agent-team"
 import { useFleetSnapshot } from "@/hooks/fleet/use-fleet-snapshot"
 import { resolveAgentExecutionEnvironment } from "@/lib/ai/agent/execution/host-environment"
 

@@ -26,7 +26,7 @@ import { repositoryRemoteUrl } from "@/lib/workspace/project-repository"
 import { stripTrailingSep } from "@/lib/agents/instructions/paths"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import type { Project, ProjectRepository } from "@/types"
-import type { WorkspaceRoot } from "@/types/workspace"
+import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 
 const MAX_ID = 256
 const MAX_NAME = 200

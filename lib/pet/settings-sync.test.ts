@@ -31,7 +31,11 @@ import {
   updatePetSettings,
   type PetSettingsSyncDeps,
 } from "./settings-sync"
-import { DEFAULT_PET_DESKTOP_OVERLAY, DEFAULT_PET_SETTINGS, type PetSettings } from "@/types/pet"
+import {
+  DEFAULT_PET_DESKTOP_OVERLAY,
+  DEFAULT_PET_SETTINGS,
+  type PetSettings,
+} from "@cognia/plugin-contract/types/pet/index"
 
 /** In-memory BroadcastChannel bus: every channel of one name sees the others. */
 function createBus() {

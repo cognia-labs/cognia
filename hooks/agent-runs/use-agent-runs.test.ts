@@ -2,8 +2,12 @@ import { act, renderHook } from "@testing-library/react"
 
 import { useExecutionCockpit } from "./use-agent-runs"
 import { COCKPIT_PAGE_SIZE } from "@/lib/execution/cockpit-model"
-import type { ExecutionRun, ExecutionRunKind, ExecutionRunStatus } from "@/types/execution/run"
-import type { Goal } from "@/types/goal"
+import type {
+  ExecutionRun,
+  ExecutionRunKind,
+  ExecutionRunStatus,
+} from "@cognia/plugin-contract/types/execution/run"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 let persisted: unknown
 let capturedDeps: unknown[] = []

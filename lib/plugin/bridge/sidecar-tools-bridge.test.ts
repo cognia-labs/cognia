@@ -12,7 +12,7 @@ import {
 } from "./sidecar-tools-bridge"
 import { DISPATCH_AGENT_TOOL_NAME } from "@/lib/ai/agent/execution/delegation/dispatch-agent-tool"
 import { usePluginStore } from "@/stores/plugin-runtime"
-import type { Plugin, PluginTool } from "@/types/plugin"
+import type { Plugin, PluginTool } from "@cognia/plugin-contract/types/plugin/index"
 
 jest.mock("@/stores/plugin-runtime", () => ({
   usePluginStore: {

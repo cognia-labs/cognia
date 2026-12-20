@@ -7,7 +7,11 @@
  * Grafana template-variable behavior.
  */
 
-import type { AgentTraceSpan, SpanOperationName, SpanSurface } from "@/types/agent-trace/span"
+import type {
+  AgentTraceSpan,
+  SpanOperationName,
+  SpanSurface,
+} from "@cognia/plugin-contract/types/agent-trace/span"
 import type { Dimension } from "./breakdown"
 import { modelKeyOf } from "./model-key"
 

@@ -22,7 +22,7 @@ import { DEFAULT_GLANCE_HOME_SETTINGS } from "@/lib/glance/home-layout"
 import type { HomeFleetSummary } from "@/lib/glance/home-view"
 import { DEFAULT_GLANCE_PANEL_SETTINGS } from "@/lib/glance/presets"
 import { GLANCE_SNAPSHOT_VERSION, type GlanceSnapshotV1 } from "@/lib/glance/snapshot"
-import type { GlanceLayoutEntry } from "@/types/glance/layout"
+import type { GlanceLayoutEntry } from "@cognia/plugin-contract/types/glance/layout"
 
 import { useWelcomeGlanceSlots, WelcomeGlanceOverview } from "./welcome-glance"
 

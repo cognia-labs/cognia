@@ -102,7 +102,7 @@ import {
 } from "@/lib/issues/ai-issue-assist"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { cn } from "@/lib/utils"
-import type { IssueCycle } from "@/types/issues"
+import type { IssueCycle } from "@cognia/plugin-contract/types/issues/index"
 import {
   ISSUE_PRIORITIES,
   ISSUE_STAGE_MAX,
@@ -113,7 +113,7 @@ import {
   type IssuePriority,
   type IssueProject,
   type IssueStatus,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 import { FULL_ISSUE_CAPABILITIES, type UnifiedIssueItem } from "@/types/issues/unified"
 import type { LabelRow } from "@/types/labels"
 import { MarkdownRenderer } from "@/components/chat/markdown-renderer"

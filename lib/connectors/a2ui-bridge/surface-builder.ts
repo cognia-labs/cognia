@@ -20,10 +20,13 @@
  * `connectors:send`.
  */
 
-import type { A2UIComponent } from "@/types/a2ui/schema"
-import type { A2UIMessageSegment, A2UISegmentContent } from "@/types/connectors/segment"
-import type { OutboundRequest } from "@/types/connectors"
-import { newIdempotencyKey } from "@/types/connectors/outbound"
+import type { A2UIComponent } from "@cognia/plugin-contract/types/a2ui/schema"
+import type {
+  A2UIMessageSegment,
+  A2UISegmentContent,
+} from "@cognia/plugin-contract/types/connectors/segment"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/index"
+import { newIdempotencyKey } from "@cognia/plugin-contract/types/connectors/outbound"
 import { buildA2UISegment } from "./a2ui-to-segments"
 import type {
   A2UIMessageInput,

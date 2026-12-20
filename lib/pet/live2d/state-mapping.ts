@@ -11,7 +11,7 @@ import type {
   Live2dMotionOverrides,
   PetOneShot,
   PetVisualState,
-} from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
 import { overrideKeyFor } from "./state-keys"
 import type { Live2dCapabilities, MotionPlan } from "./types"
 

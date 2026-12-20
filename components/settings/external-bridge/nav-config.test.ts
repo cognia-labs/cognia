@@ -1,4 +1,7 @@
-import { ALL_BRIDGE_SCOPES, type BridgeScope } from "@/types/external-bridge"
+import {
+  ALL_BRIDGE_SCOPES,
+  type BridgeScope,
+} from "@cognia/plugin-contract/types/external-bridge/index"
 
 import {
   BRIDGE_NAV_GROUPS,

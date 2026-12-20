@@ -65,7 +65,7 @@ jest.mock("@/lib/workspace/roots", () => ({
 }))
 
 import { executeCliTool } from "./execute-cli-tool"
-import type { PluginCliToolDef } from "@/types/plugin"
+import type { PluginCliToolDef } from "@cognia/plugin-contract/types/plugin/index"
 
 const TOOL: PluginCliToolDef = {
   name: "ripgrep_search",

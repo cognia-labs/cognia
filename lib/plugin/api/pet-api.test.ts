@@ -71,7 +71,7 @@ import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security"
 import { PermissionError } from "@/lib/plugin/security/permission-guard"
 import { getPluginRateLimiter, RateLimitError } from "@/lib/plugin/security/rate-limiter"
 import { createDefaultProfile } from "@/lib/pet/defaults"
-import type { PetEvent, PetProfile } from "@/types/pet"
+import type { PetEvent, PetProfile } from "@cognia/plugin-contract/types/pet/index"
 
 const detectPlatformMock = detectPlatform as jest.Mock
 const isTauriMock = isTauri as jest.Mock

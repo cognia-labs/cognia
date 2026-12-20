@@ -1,5 +1,5 @@
-import type { PetCareState, PetNeeds } from "@/types/pet"
-import { DEFAULT_CARE_STATE } from "@/types/pet"
+import type { PetCareState, PetNeeds } from "@cognia/plugin-contract/types/pet/index"
+import { DEFAULT_CARE_STATE } from "@cognia/plugin-contract/types/pet/index"
 import {
   UNWELL_NEED_THRESHOLD,
   UNWELL_SUSTAIN_MS,

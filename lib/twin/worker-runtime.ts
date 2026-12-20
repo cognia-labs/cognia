@@ -5,7 +5,7 @@ import { ledgerUtilityCalls } from "@/lib/router-fusion/gate/utility-ledger"
 import { createAnthropicLlmClient } from "@/lib/twin/distill"
 import { type JobWorkerConfig, type SourceLoader } from "@/lib/twin/job-worker"
 import { buildRetrievalRuntime, type RetrievalRuntime } from "@/lib/retrieval/runtime"
-import type { TwinRuntimeSettings, TwinSource } from "@/types/twin"
+import type { TwinRuntimeSettings, TwinSource } from "@cognia/plugin-contract/types/twin/index"
 
 /**
  * Load a source for ingest. A source with a kept original is parsed from the

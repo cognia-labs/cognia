@@ -50,7 +50,7 @@ import { observeTwinRuntimeSettings, saveTwinRuntimeSettings } from "@/lib/db/tw
 import { listCharacters, createCharacter, updateCharacter } from "@/lib/db/characters"
 import { enqueueIngestJob } from "@/lib/twin/ingest"
 import { enqueueDistillJob } from "@/lib/twin/distill"
-import { DEFAULT_TWIN_SETTINGS, type Twin } from "@/types/twin"
+import { DEFAULT_TWIN_SETTINGS, type Twin } from "@cognia/plugin-contract/types/twin/index"
 import { AddSourceFlow } from "./add-source/add-source-flow"
 import { isTwinDistillConfigComplete } from "./use-twin-worker"
 

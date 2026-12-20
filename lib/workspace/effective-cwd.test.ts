@@ -1,5 +1,5 @@
 import { resolveEffectiveCwd } from "./effective-cwd"
-import type { WorkspaceRoot } from "@/types/workspace"
+import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 
 const roots: WorkspaceRoot[] = [
   { id: "r2", path: "/extra" },

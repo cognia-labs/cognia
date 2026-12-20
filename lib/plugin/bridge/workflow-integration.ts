@@ -6,8 +6,8 @@
 
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { getPluginEventHooks } from "../messaging/hooks-system"
-import type { PluginMessage } from "@/types/plugin"
-import type { PluginHooksAll } from "@/types/plugin/plugin-hooks"
+import type { PluginMessage } from "@cognia/plugin-contract/types/plugin/index"
+import type { PluginHooksAll } from "@cognia/plugin-contract/types/plugin/plugin-hooks"
 import { loggers } from "../core/logger"
 import { HOST_BACKGROUND, withPluginExecutionContext } from "../core/invocation-identity"
 

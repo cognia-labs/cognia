@@ -11,7 +11,10 @@ import {
   larkStatusTag,
 } from "@/lib/connectors/adapters/lark/card-kit"
 import { safeStableActivityId, sanitizeActivityLabel } from "@/lib/execution/run-activity"
-import type { RunProjectionSnapshot, RunStepSnapshot } from "@/types/execution/run"
+import type {
+  RunProjectionSnapshot,
+  RunStepSnapshot,
+} from "@cognia/plugin-contract/types/execution/run"
 
 function duration(
   start: number | undefined,

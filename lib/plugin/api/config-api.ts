@@ -17,7 +17,7 @@ import { seedPluginConfigDefaults } from "@/lib/plugin/core/config-defaults"
 import { resolvePluginRuntimeConfig } from "@/lib/plugin/core/config-references"
 import { loggers } from "../core/logger"
 import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
-import type { PluginConfigAPI } from "@/types/plugin/plugin"
+import type { PluginConfigAPI } from "@cognia/plugin-contract/types/plugin/plugin"
 
 /** Minimal manager surface the config API depends on (avoids a type cycle). */
 interface ConfigManager {

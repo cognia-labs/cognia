@@ -11,7 +11,7 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState } from "react"
-import type { PetLocomotion, PetWanderSettings } from "@/types/pet"
+import type { PetLocomotion, PetWanderSettings } from "@cognia/plugin-contract/types/pet/index"
 import {
   getPetSurfaces,
   getPetWindowPosition,

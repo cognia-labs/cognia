@@ -1,4 +1,4 @@
-import type { CogsetRow, CogsetStateRow } from "@/types/plugin/plugin-cogset"
+import type { CogsetRow, CogsetStateRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import {
   DEFAULT_COGSET_NAME,

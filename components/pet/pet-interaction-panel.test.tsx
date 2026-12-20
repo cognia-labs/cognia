@@ -19,7 +19,7 @@ import { INTERACTION_COOLDOWN_MS } from "@/lib/pet/interaction/gate"
 import { computePetView } from "@/lib/pet/runtime/pet-view"
 import { projectPetProfileForSync } from "@/lib/pet/sync/pet-sync"
 import { usePetStore } from "@/stores/pet/pet-store"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 
 function makeProfile(): PetProfile {
   return {

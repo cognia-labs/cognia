@@ -2,7 +2,7 @@ jest.mock("@/lib/tauri/transport-instance", () => ({ localTransport: { call: jes
 import { localTransport } from "@/lib/tauri/transport-instance"
 import type { SandboxClient } from "@/lib/automation/sandbox-client"
 import type { LumeClient, LumeResource } from "@/lib/automation/lume-client"
-import type { SandboxConnectionRow } from "@/types/sandbox"
+import type { SandboxConnectionRow } from "@cognia/plugin-contract/types/sandbox/index"
 import {
   hasSandboxConnectionLifecycleAdapter,
   runSandboxConnectionOperation,

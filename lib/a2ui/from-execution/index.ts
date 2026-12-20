@@ -10,7 +10,7 @@
 
 import { createAppMessages, type GeneratedApp } from "@/lib/a2ui/app-generator"
 import { visibleThread } from "@/lib/chat/branch-visibility"
-import type { A2UIComponent } from "@/types/a2ui/schema"
+import type { A2UIComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 
 import { buildConversationPage, extractPublicMessageText, previewText } from "./conversation"
 import type { ExecutionPageEnhancement } from "./enhance"

@@ -51,7 +51,7 @@ import {
   PROJECT_EDITOR_GOTO_EVENT,
   type ProjectEditorGotoDetail,
 } from "./editor-events"
-import type { TextSelectionCoordinates } from "@/types/context-workbench"
+import type { TextSelectionCoordinates } from "@cognia/plugin-contract/types/context-workbench"
 import { EditorSelectionToolbar, type SelectionToolbarEditor } from "./editor-selection-toolbar"
 
 configureMonacoLoader()

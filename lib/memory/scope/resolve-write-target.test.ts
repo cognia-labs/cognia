@@ -8,7 +8,7 @@ jest.mock("@/lib/db/project-scope", () => ({
 }))
 
 import type { ResolvedAgentMemoryPolicy } from "@/lib/memory/agent-policy"
-import type { MemoryScope } from "@/types/memory/memory"
+import type { MemoryScope } from "@cognia/plugin-contract/types/memory/memory"
 import { auditMemoryScopeRefusal, resolveMemoryWriteTarget } from "./resolve-write-target"
 
 function policy(writableScopes: MemoryScope[]): ResolvedAgentMemoryPolicy {

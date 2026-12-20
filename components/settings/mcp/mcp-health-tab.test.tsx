@@ -105,7 +105,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event"
 import { isTauri } from "@/lib/tauri"
 import { McpHealthTab } from "./mcp-health-tab"
-import type { McpAuditLogRow } from "@/types/external-bridge"
+import type { McpAuditLogRow } from "@cognia/plugin-contract/types/external-bridge/index"
 
 const mockIsTauri = isTauri as jest.Mock
 

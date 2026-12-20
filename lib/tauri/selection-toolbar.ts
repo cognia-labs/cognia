@@ -11,7 +11,7 @@ import {
   type RegionPickError,
   type RegionPickerCapabilities,
 } from "@/lib/tauri/region-picker"
-import type { PluginQuickActionResult } from "@/types/plugin"
+import type { PluginQuickActionResult } from "@cognia/plugin-contract/types/plugin/index"
 import type { SelectionHostActionDescriptor } from "@/lib/selection/action-layout"
 
 export const SELECTION_TOOLBAR_LABEL = "selection-toolbar"

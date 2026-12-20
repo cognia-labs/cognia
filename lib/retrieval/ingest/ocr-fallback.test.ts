@@ -18,7 +18,7 @@ import {
   type TwinOcrFallbackDeps,
 } from "./ocr-fallback"
 import type { RawSource, ParsedSource } from "./parse"
-import type { OcrResult } from "@/types/ocr"
+import type { OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 
 function ocrResult(text: string): OcrResult {
   return {

@@ -7,7 +7,7 @@ import {
   adaptPermissionMode,
   supportedPermissionModes,
 } from "@/lib/ai/agent/external/policy/permission-modes"
-import type { AcpPermissionMode, ExternalAgentProtocol } from "@/types/agent/external-agent"
+import type { AcpPermissionMode, ExternalAgentProtocol } from "@cognia/plugin-contract/types/agent/external-agent"
 
 /** i18n label key (under `mobile.externalAgents`) for each permission mode. */
 export const PERMISSION_MODE_LABEL_KEY: Record<AcpPermissionMode, string> = {

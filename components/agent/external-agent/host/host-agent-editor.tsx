@@ -88,7 +88,7 @@ import type {
   AcpPermissionMode,
   AgentModelRoleOverrides,
   ExternalAgentConfig,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { InstanceDifference } from "@/lib/ai/agent/external/config/instance-family"
 import { HOST_UNAVAILABLE_KEY } from "./host-agent-create-form"
 

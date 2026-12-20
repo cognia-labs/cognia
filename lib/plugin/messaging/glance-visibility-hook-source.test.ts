@@ -1,5 +1,5 @@
 import { GlancePluginModuleRegistry } from "@/lib/glance/plugin-registry"
-import type { PluginGlanceVisibilityEvent } from "@/types/plugin/plugin-glance"
+import type { PluginGlanceVisibilityEvent } from "@cognia/plugin-contract/types/plugin/plugin-glance"
 
 import {
   __resetGlanceVisibilityHookSourceForTesting,

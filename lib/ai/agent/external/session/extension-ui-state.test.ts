@@ -1,5 +1,5 @@
 import { createExternalAgentUiState, reduceExternalAgentUiState } from "./extension-ui-state"
-import type { ExternalAgentUiUpdate } from "@/types/agent/external-agent"
+import type { ExternalAgentUiUpdate } from "@cognia/plugin-contract/types/agent/external-agent"
 const event = (update: ExternalAgentUiUpdate, id = "one") => ({
   type: "extension_ui_update" as const,
   id,

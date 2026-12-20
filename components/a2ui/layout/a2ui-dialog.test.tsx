@@ -5,7 +5,7 @@
 import React from "react"
 import { act, render, screen } from "@testing-library/react"
 import { A2UIDialog } from "./a2ui-dialog"
-import type { A2UIDialogComponent } from "@/types/a2ui/schema"
+import type { A2UIDialogComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 
 // Mock useA2UIFocusTrap hook
 const mockFocusFirst = jest.fn()

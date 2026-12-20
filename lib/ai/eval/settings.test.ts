@@ -1,5 +1,5 @@
 import type { AppSettings } from "@cognia/agent-config-types"
-import { DEFAULT_EVAL_SETTINGS } from "@/types/eval/settings"
+import { DEFAULT_EVAL_SETTINGS } from "@cognia/eval-core/domain/settings"
 import { resolveEvalSettings, EVAL_K_RANGE } from "./settings"
 
 const asSettings = (evalSettings: Partial<NonNullable<AppSettings["evalSettings"]>>): AppSettings =>

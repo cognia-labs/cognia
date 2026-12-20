@@ -22,7 +22,7 @@ import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
 import { saveManagedTask } from "@/lib/scheduler/managed-tasks"
 import { validateCronExpression } from "@/lib/scheduler/cron-parser"
 import type { ScheduledTask, TaskExecutionConfig, TaskNotificationConfig } from "@/types/scheduler"
-import type { TwinCronSettings } from "@/types/twin"
+import type { TwinCronSettings } from "@cognia/plugin-contract/types/twin/index"
 
 /** Suffix used to derive the per-side task id from a twinId. */
 const INGEST_SUFFIX = "::ingest"

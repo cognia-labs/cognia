@@ -4,7 +4,7 @@
 // under, the cogset it created and what could not be installed. The manifest
 // is kept so a later version of the same cogpack can be diffed against it.
 
-import type { CogpackInstallRow } from "@/types/plugin/plugin-cogset"
+import type { CogpackInstallRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { getDb } from "./schema"
 

@@ -51,7 +51,7 @@ import type {
   SiteResourceOwnership,
   SiteResourceStatus,
   SiteVersionStatus,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 
 export type SiteTone = "success" | "info" | "warning" | "danger" | "neutral"
 

@@ -17,7 +17,10 @@
  *     so repeated sends of the same URL don't re-upload
  */
 
-import type { A2UISegmentContent, MessageSegment } from "@/types/connectors/segment"
+import type {
+  A2UISegmentContent,
+  MessageSegment,
+} from "@cognia/plugin-contract/types/connectors/segment"
 import { walkA2UISurface } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
 import { isLarkCardPayload } from "@/lib/connectors/adapters/lark/card"
 import {

@@ -13,8 +13,11 @@
 import { getPlugin } from "@/lib/db/plugins"
 import type { WasmCapabilityGrantDecision } from "@/lib/plugin/security/wasm-grant"
 import { isTauri } from "@/lib/tauri"
-import type { PluginManifest } from "@/types/plugin"
-import type { CogpackMember, CogpackProvenance } from "@/types/plugin/plugin-cogset"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
+import type {
+  CogpackMember,
+  CogpackProvenance,
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 /** Why a member cannot be installed on this host. */
 export type CogpackUnavailableReason =

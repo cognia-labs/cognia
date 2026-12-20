@@ -21,7 +21,7 @@ import { allocateIssueNumber } from "./issue-counters"
 import { addIssueBlocker, createIssue, getIssue, getIssueByIdentifier } from "./issues"
 import { createIssueCycle } from "./issue-cycles"
 import { registerIssueSyncProvider, resetIssueSyncRegistry } from "@/lib/issues/sync/registry"
-import type { IssueProjectResource } from "@/types/issues"
+import type { IssueProjectResource } from "@cognia/plugin-contract/types/issues/index"
 import { listIssueEvents } from "./issue-events"
 import {
   addIssueProjectResource,

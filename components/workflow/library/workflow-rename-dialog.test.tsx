@@ -7,7 +7,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { WorkflowRenameDialog } from "./workflow-rename-dialog"
 import { createWorkflow, getWorkflow } from "@/lib/db/workflows"
 import { getDb } from "@/lib/db/schema"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 const restoreDb = setupDbTestFixture()
 beforeEach(async () => {

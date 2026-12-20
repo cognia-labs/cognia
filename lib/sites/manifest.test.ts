@@ -1,4 +1,4 @@
-import type { SiteBindingSnapshot } from "@/types/sites"
+import type { SiteBindingSnapshot } from "@cognia/plugin-contract/types/sites"
 import { parseSiteHostingManifest } from "./manifest"
 
 const valid = {

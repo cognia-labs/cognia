@@ -15,7 +15,12 @@
  */
 
 import type { ChatSession, AppSettings } from "@cognia/agent-config-types"
-import type { MemoryConfig, MemoryProvenance, MemoryScope, MemoryType } from "@/types/memory/memory"
+import type {
+  MemoryConfig,
+  MemoryProvenance,
+  MemoryScope,
+  MemoryType,
+} from "@cognia/plugin-contract/types/memory/memory"
 import { assessSalience } from "@/lib/memory/extract/salience"
 import {
   extractMemories,

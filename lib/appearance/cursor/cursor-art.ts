@@ -26,7 +26,11 @@
 // an SVG string; `render-cursor.ts` turns it into something the `cursor:`
 // property will accept.
 
-import type { CursorPalette, CursorRole, CursorShapeId } from "@/types/appearance"
+import type {
+  CursorPalette,
+  CursorRole,
+  CursorShapeId,
+} from "@cognia/plugin-contract/types/appearance/index"
 
 /** Authoring viewBox edge, in user units. */
 export const CURSOR_VIEWBOX = 32

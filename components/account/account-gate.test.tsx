@@ -89,7 +89,7 @@ jest.mock("@/stores/account/account-store", () => ({
 
 import { AccountGate } from "./account-gate"
 import { writeLockScreenPreferences } from "@/lib/appearance/lock-screen-preferences"
-import { DEFAULT_LOCK_SCREEN } from "@/types/appearance/lock-screen"
+import { DEFAULT_LOCK_SCREEN } from "@cognia/plugin-contract/types/appearance/lock-screen"
 
 const verifier: PasswordVerifierRecord = {
   algorithm: "argon2id-v1",

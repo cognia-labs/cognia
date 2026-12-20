@@ -19,7 +19,7 @@ import {
   updateComment,
   __TESTING__,
 } from "./canvas-comments"
-import type { CanvasComment, LineRange } from "@/types/canvas/collaboration"
+import type { CanvasComment, LineRange } from "@cognia/plugin-contract/types/canvas/collaboration"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 

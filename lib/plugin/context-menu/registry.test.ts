@@ -3,7 +3,7 @@
  * filtering, per-plugin bulk removal, snapshot stability, subscription.
  */
 
-import type { ContextMenuItem } from "@/types/plugin"
+import type { ContextMenuItem } from "@cognia/plugin-contract/types/plugin/index"
 
 import {
   __resetContextMenuRegistryForTesting,

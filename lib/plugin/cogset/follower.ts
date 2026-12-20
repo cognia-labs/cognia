@@ -19,7 +19,7 @@
 
 import { loggers } from "@cognia/logging"
 
-import type { CogsetStateRow } from "@/types/plugin/plugin-cogset"
+import type { CogsetStateRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { resolveEffectiveCogset } from "./effective"
 

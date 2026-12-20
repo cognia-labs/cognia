@@ -3,7 +3,7 @@ import { fn } from "storybook/test"
 
 import { PluginMarketplaceDetail } from "./plugin-marketplace-detail"
 import type { PluginMarketplaceEntry } from "@/hooks/plugins/use-plugin-marketplace"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 
 // Detail sheet shown when a marketplace card is clicked. Surfaces metadata,
 // the declared/optional permission preview (dangerous perms flagged), the

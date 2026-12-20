@@ -1,4 +1,4 @@
-import type { PluginImRateSourceDef } from "@/types/plugin/plugin-im-rate-source"
+import type { PluginImRateSourceDef } from "@cognia/plugin-contract/types/plugin/plugin-im-rate-source"
 import {
   __resetImRateSourcesForTesting,
   registerImRateSource,

@@ -20,7 +20,11 @@ import { queryAllConfiguredLimits } from "./aggregate"
 import { isLimitsQueryEnabled, setLimitsQueryEnabled } from "./policy"
 import { recordLimitsSnapshot } from "./store"
 
-import type { ProviderId, ProviderLimits, ProviderLimitsRow } from "@/types/subscription"
+import type {
+  ProviderId,
+  ProviderLimits,
+  ProviderLimitsRow,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export interface UseProviderLimitsResult {
   /** Latest persisted snapshot for the account, or `null` when none yet. */

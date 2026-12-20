@@ -34,7 +34,7 @@ import {
   type DecisionProvider,
   type DecisionProviderStatus,
   type DecisionSettings,
-} from "@/types/decisions"
+} from "@cognia/plugin-contract/types/decisions/index"
 
 /** One-question probe: cheap, PII-free, answerable by every provider. */
 export const DECISION_PROBE_REQUEST = {

@@ -1,5 +1,8 @@
 import type { Project } from "@/types"
-import type { ContextPanelDefinition, ContextResource } from "@/types/context-workbench"
+import type {
+  ContextPanelDefinition,
+  ContextResource,
+} from "@cognia/plugin-contract/types/context-workbench"
 import type { Platform } from "@/lib/platform/detect"
 import type { RuntimeConnectionState } from "@/lib/runtime/operation-availability"
 import { resolveRuntimeRecovery } from "@/lib/runtime/recovery-resolver"

@@ -12,7 +12,11 @@
 import { splitCountdown } from "@/lib/subscription/anthropic/usage-analytics"
 import { CUSTOM_SOURCE_PRESETS } from "@/lib/subscription/limits/custom/presets"
 
-import type { CustomLimitsSource, LimitsMeter, LimitsMeterStatus } from "@/types/subscription"
+import type {
+  CustomLimitsSource,
+  LimitsMeter,
+  LimitsMeterStatus,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 /** Theme palette token (by name) a meter's bar fill should use. */
 export type MeterColorToken = "success" | "warning" | "danger" | "muted"

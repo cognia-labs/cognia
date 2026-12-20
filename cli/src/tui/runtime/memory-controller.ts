@@ -24,8 +24,8 @@ import {
   type MemoryRetrievalMode,
 } from "@/lib/memory/runtime/build-deps"
 import { rememberFact, type RememberFactResult } from "@/lib/memory/write/remember-fact"
-import { resolveMemoryConfig } from "@/types/memory/memory"
-import type { Memory } from "@/types/memory/memory"
+import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 
 import { ensureDbOf, truncate } from "./shared"
 import type { TuiAction } from "../state/types"

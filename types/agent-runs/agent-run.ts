@@ -22,8 +22,8 @@
  * Pure module — no React / Dexie imports — so the mappers stay unit-testable.
  */
 
-import type { Goal, GoalStatus } from "@/types/goal"
-import type { AgentPlan, PlanStatus } from "@/types/agent/plan"
+import type { Goal, GoalStatus } from "@cognia/plugin-contract/types/goal"
+import type { AgentPlan, PlanStatus } from "@cognia/plugin-contract/types/agent/plan"
 
 export type AgentRunKind = "goal" | "team" | "plan" | "scheduled-task"
 export type AgentRunStatus = "running" | "paused" | "succeeded" | "failed" | "cancelled"

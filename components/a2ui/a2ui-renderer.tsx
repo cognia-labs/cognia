@@ -6,7 +6,7 @@
  */
 
 import React, { useMemo, useCallback, memo, lazy, Suspense, type ComponentType } from "react"
-import type { A2UIComponent, A2UIComponentProps } from "@/types/a2ui/schema"
+import type { A2UIComponent, A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
 import type { A2UIRendererProps } from "@/types/a2ui/renderer"
 import {
   useA2UIActions,

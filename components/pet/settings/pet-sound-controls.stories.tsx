@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { PetSoundControls } from "./pet-sound-controls"
-import { DEFAULT_PET_SETTINGS } from "@/types/pet"
+import { DEFAULT_PET_SETTINGS } from "@cognia/plugin-contract/types/pet/index"
 
 // Sound controls: enable synthesized SFX, set volume, and a quiet-hours window.
 // Pure props over the shared `{ pet, patch }` interface.

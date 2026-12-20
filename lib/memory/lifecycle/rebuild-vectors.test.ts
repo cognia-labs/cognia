@@ -17,7 +17,7 @@ jest.mock("../runtime/build-deps", () => ({
 import { getMemory, listMemories, updateMemory } from "@/lib/db/memories"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
 import { ingestStoreOf } from "@/lib/retrieval/ingest/deps"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import { filterPersonalMemories, tryBuildMemoryVectorSink } from "../runtime/build-deps"
 import { rebuildMemoryVectors } from "./rebuild-vectors"
 

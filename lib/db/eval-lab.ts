@@ -72,8 +72,8 @@ export interface EvalScoreRow {
   value: number
   passed: boolean
   insufficientEvidence?: boolean
-  status?: import("@/types/eval/eval").ScoreStatus
-  dimension?: import("@/types/eval/eval").EvalDimension
+  status?: import("@cognia/plugin-contract/types/eval/eval").ScoreStatus
+  dimension?: import("@cognia/plugin-contract/types/eval/eval").EvalDimension
   error?: string
   metadata?: Record<string, unknown>
   encryptedReasoning?: EvalEncryptedEnvelope

@@ -5,7 +5,7 @@
  */
 
 import { create } from "zustand"
-import type { CaptureCandidate } from "@/types/capture"
+import type { CaptureCandidate } from "@cognia/plugin-contract/types/capture/index"
 
 interface CaptureStoreState {
   pending: CaptureCandidate | null

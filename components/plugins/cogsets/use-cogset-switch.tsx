@@ -30,7 +30,7 @@ import type {
   CogsetActivationProgress,
   CogsetActivationResult,
 } from "@/lib/plugin/cogset/reconcile"
-import type { CogsetRow } from "@/types/plugin/plugin-cogset"
+import type { CogsetRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { CogsetOutcomeList } from "./cogset-outcome-list"
 

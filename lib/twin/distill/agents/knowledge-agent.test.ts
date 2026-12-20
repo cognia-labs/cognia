@@ -1,6 +1,6 @@
 import { runKnowledgeAgent } from "./knowledge-agent"
 import type { LlmClient } from "../llm"
-import type { TwinChunk } from "@/types/twin"
+import type { TwinChunk } from "@cognia/plugin-contract/types/twin/index"
 
 function makeChunk(id: string, content: string): TwinChunk {
   return {

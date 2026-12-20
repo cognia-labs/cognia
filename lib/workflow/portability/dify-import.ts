@@ -24,7 +24,7 @@ import {
   type WorkflowEdge,
   type WorkflowNode,
   type WorkflowNodeErrorHandling,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 const PROFILE = "dify-1.16" as const
 const CURRENT_DSL_VERSION = [0, 7, 0] as const

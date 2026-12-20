@@ -46,7 +46,7 @@ import type {
 } from "@/lib/codeserver/client"
 import { TauriLspClientAdapter } from "@/lib/plugin/lsp/lsp-client-adapter-tauri"
 import fixtureHandlers from "./pro-ide-fixture/src/index"
-import type { Plugin, PluginManifest } from "@/types/plugin"
+import type { Plugin, PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 import { ManagedIdeBrokerRuntime, hashIdeManifest } from "./broker-runtime"
 import { IDE_CAPABILITY_CATALOG } from "./catalog"

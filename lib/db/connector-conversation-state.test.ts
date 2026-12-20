@@ -8,7 +8,7 @@ import {
   stampConnectorConversationPrincipal,
   touchConnectorConversation,
 } from "./connector-conversation-state"
-import type { ConversationDeliveryTarget } from "@/types/connectors/event"
+import type { ConversationDeliveryTarget } from "@cognia/plugin-contract/types/connectors/event"
 
 const TARGET: ConversationDeliveryTarget = {
   address: {

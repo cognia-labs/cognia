@@ -10,7 +10,7 @@
 
 import { matchDispatchRule, resolveEffectiveRouting } from "./dispatch-rules"
 import type { DispatchRule } from "@/lib/db/connector-types"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 type MatchEvent = Pick<NormalizedInboundEvent, "plainText" | "sender" | "channel">
 

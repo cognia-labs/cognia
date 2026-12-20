@@ -13,7 +13,7 @@
 import { useLiveQuery } from "dexie-react-hooks"
 import { useMemo } from "react"
 import { getDb } from "@/lib/db/schema"
-import type { AuditEntry, AuditKind } from "@/types/connectors/audit"
+import type { AuditEntry, AuditKind } from "@cognia/plugin-contract/types/connectors/audit"
 
 /** Curated audit kinds surfaced in the conversation activity log. */
 export const ACTIVITY_KINDS: ReadonlySet<AuditKind> = new Set<AuditKind>([

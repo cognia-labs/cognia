@@ -6,7 +6,7 @@ import {
   type GlanceMobileSettings,
   type GlanceModuleId,
   type GlancePanelSettings,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import {
   addEntry,

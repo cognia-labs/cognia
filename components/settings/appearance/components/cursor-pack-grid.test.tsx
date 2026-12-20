@@ -9,7 +9,7 @@ jest.mock("next-intl", () => ({
 
 import { CursorPackGrid, packPreviewUrl } from "./cursor-pack-grid"
 import { CURSOR_PACKS, CURSOR_PACKS_BY_ID } from "@/lib/appearance/cursor/cursor-packs"
-import { SYSTEM_CURSOR_PACK_ID } from "@/types/appearance"
+import { SYSTEM_CURSOR_PACK_ID } from "@cognia/plugin-contract/types/appearance/index"
 
 const AERO = CURSOR_PACKS_BY_ID.get("aero")!
 

@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { LspServerStatusBadge } from "./lsp-server-status-badge"
-import type { LspServerStatus } from "@/types/lsp/config"
+import type { LspServerStatus } from "@cognia/plugin-contract/types/lsp/config"
 
 // `LspServerStatusBadge` renders the compact binary-detection + runtime-health
 // badges for one LSP server row. It renders nothing when `status` is undefined

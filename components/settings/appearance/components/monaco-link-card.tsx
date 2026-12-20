@@ -17,7 +17,7 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { responsiveSelectClass } from "@/lib/utils"
 import { useSettingsStore } from "@/stores/settings"
-import type { MonacoLinkSettings } from "@/types/appearance"
+import type { MonacoLinkSettings } from "@cognia/plugin-contract/types/appearance/index"
 
 const LOCK_NONE = "__none__"
 const LOCK_THEMES = ["vs", "vs-dark", "hc-black", "hc-light"] as const

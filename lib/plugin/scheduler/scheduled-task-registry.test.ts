@@ -5,7 +5,7 @@ import {
   subscribeScheduledTaskDefs,
   __resetScheduledTaskRegistryForTesting,
 } from "./scheduled-task-registry"
-import type { PluginScheduledTaskDef } from "@/types/plugin/plugin"
+import type { PluginScheduledTaskDef } from "@cognia/plugin-contract/types/plugin/plugin"
 
 const def = (name: string): PluginScheduledTaskDef => ({
   name,

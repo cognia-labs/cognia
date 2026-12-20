@@ -3,7 +3,7 @@
 // by the caller (`lib/pet/bones/account-id.ts`) so this stays storage-only.
 
 import type { LlmClient } from "@/lib/twin/distill/llm"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 import { getPetProfile, nextMonotonicPetMs } from "@/lib/db/pet"
 import { getDb } from "@/lib/db/schema"
 import { latestTombstoneAtInDb } from "@/lib/db/tombstones"

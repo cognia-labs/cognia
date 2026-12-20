@@ -1,4 +1,8 @@
-import type { Plugin, PluginManifest, PluginPermission } from "@/types/plugin"
+import type {
+  Plugin,
+  PluginManifest,
+  PluginPermission,
+} from "@cognia/plugin-contract/types/plugin/index"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { satisfiesConstraint } from "../package/dependency-resolver"
 import type { PluginRealmContext } from "../core/realm"

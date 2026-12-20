@@ -1,4 +1,4 @@
-import type { EvalReport } from "@/types/eval/eval"
+import type { EvalReport } from "@cognia/plugin-contract/types/eval/eval"
 import {
   saveRun,
   getRun,

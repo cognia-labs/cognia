@@ -1,4 +1,4 @@
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 let mockRootDir: string | null = "/repo"
 let mockIsTauri = true

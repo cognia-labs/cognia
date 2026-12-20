@@ -1,4 +1,4 @@
-import type { SubAgent, SubAgentStatus } from "@/types/agent/sub-agent"
+import type { SubAgent, SubAgentStatus } from "@cognia/plugin-contract/types/agent/sub-agent"
 
 import {
   buildRuntimeTree,

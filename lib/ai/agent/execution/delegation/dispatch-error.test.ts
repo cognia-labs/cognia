@@ -6,7 +6,7 @@ import {
   renderDispatchOutcomeForModel,
   normalizeDispatchBudgetResult,
 } from "./dispatch-error"
-import type { PluginSubagentDispatchResult } from "@/types/plugin/plugin-agent-sdk"
+import type { PluginSubagentDispatchResult } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 
 /** Mirrors RunAndCaptureError's shape without importing run-and-capture. */
 class FakeRunAndCaptureError extends Error {

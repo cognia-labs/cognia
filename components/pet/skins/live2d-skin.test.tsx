@@ -1,5 +1,5 @@
 import { act, render, screen, waitFor } from "@testing-library/react"
-import type { PetBones, PetStage } from "@/types/pet"
+import type { PetBones, PetStage } from "@cognia/plugin-contract/types/pet/index"
 import { getPetSkinRuntime, resetPetSkinRuntimeForTests } from "@/lib/pet/skin-runtime"
 
 // The lazy canvas is replaced with a probe that can optionally throw (sync error

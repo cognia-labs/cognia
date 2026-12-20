@@ -4,7 +4,10 @@
 // their data-only condition DSL, ids namespaced `plugin:<pluginId>:<id>`) are
 // evaluated alongside the static registry.
 
-import type { PetAchievementContext, PetAchievementId } from "@/types/pet"
+import type {
+  PetAchievementContext,
+  PetAchievementId,
+} from "@cognia/plugin-contract/types/pet/index"
 import { listCompiledPluginAchievements } from "@/lib/plugin/registries/pet-achievement-registry"
 import { PET_ACHIEVEMENTS } from "./registry"
 

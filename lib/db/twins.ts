@@ -14,7 +14,7 @@
  * the wiring.
  */
 
-import type { Twin, TwinEmbeddingIndexRecord } from "@/types/twin"
+import type { Twin, TwinEmbeddingIndexRecord } from "@cognia/plugin-contract/types/twin/index"
 import {
   collectReleasedTwinSourceOriginals,
   releaseTwinSourceOriginalRefs,

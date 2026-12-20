@@ -27,7 +27,7 @@ import {
   type PluginAuditLogFilter,
   type PluginAuditLogRow,
 } from "@/lib/db/plugin-audit-log"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import {
   getPermissionGuard,
   type PermissionAuditEntry,

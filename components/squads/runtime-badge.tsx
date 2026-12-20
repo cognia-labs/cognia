@@ -12,7 +12,7 @@ import { useTranslations } from "next-intl"
 import { BrandIcon } from "@/components/icons/brand-icon"
 import { cn } from "@/lib/utils"
 import { runtimeLabelKey } from "./runtime-options"
-import type { TeammateRuntime } from "@/types/agent/agent-team"
+import type { TeammateRuntime } from "@cognia/plugin-contract/types/agent/agent-team"
 
 /**
  * Pill colors, and nothing else.

@@ -9,7 +9,7 @@ import type {
   EntityMentionContext,
   EntityMentionSource,
 } from "./entity-sources"
-import type { EntitySelectionKind } from "@/types/artifact/artifact"
+import type { EntitySelectionKind } from "@cognia/plugin-contract/types/artifact/artifact"
 import { __globalSearchCacheCountForTesting } from "@/lib/global-search/cache"
 
 function row(id: string): EntityMentionCandidate {

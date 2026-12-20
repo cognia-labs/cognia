@@ -3,7 +3,7 @@ import type { AppSettings, ChatSession, Character } from "@cognia/agent-config-t
 import { getDb, withDbReopenRetry } from "@/lib/db/schema"
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import type { ProviderId } from "@/types/subscription"
+import type { ProviderId } from "@cognia/plugin-contract/types/subscription/index"
 
 import {
   deleteAccount,
@@ -12,7 +12,7 @@ import {
   saveAccount,
   type SubscriptionWriteOptions,
 } from "./transport"
-import type { Account } from "@/types/subscription"
+import type { Account } from "@cognia/plugin-contract/types/subscription/index"
 import { notifySubscriptionChanged } from "./subscription-events"
 
 export interface ProviderAccountReferences {

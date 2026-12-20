@@ -36,7 +36,7 @@
  * message.
  */
 
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { listAdapterInstancesByType } from "@/lib/db/adapter-instances"
 import { hasIdentityProbe } from "@/lib/connectors/self-identity"

@@ -8,7 +8,7 @@ import { SquadRunPart } from "./squad-run-part"
 import type { SquadRunPart as SquadRunPartType } from "@/lib/chat/parts-extensions"
 import { getDb } from "@/lib/db/schema"
 import { createExecutionRun, runEventJournal, semanticRunEvent } from "@/lib/db/execution-runs"
-import type { ExecutionRun, ExecutionRunStatus } from "@/types/execution/run"
+import type { ExecutionRun, ExecutionRunStatus } from "@cognia/plugin-contract/types/execution/run"
 
 const RUN_ID = "execution:team:run_team_abc"
 

@@ -3,7 +3,7 @@ import type {
   RunPresentationRef,
   RunActivitySnapshot,
   RunProjectionSnapshot,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 import {
   formatRunActivityTimeline,
   activityStatusForPresentation,

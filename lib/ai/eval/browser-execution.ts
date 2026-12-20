@@ -11,8 +11,8 @@ import type {
   EvalVariant,
   EvalAttemptObservation,
 } from "@cognia/eval-core"
-import type { EvalCase, EvalSample, Score, Scorer } from "@/types/eval/eval"
-import type { TargetSpec } from "@/types/eval/run-config"
+import type { EvalCase, EvalSample, Score, Scorer } from "@cognia/plugin-contract/types/eval/eval"
+import type { TargetSpec } from "@cognia/eval-core/domain/run-config"
 import {
   createFeatureProviderModel,
   createProviderSettingsSnapshot,

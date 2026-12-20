@@ -14,14 +14,19 @@
  */
 
 import { documentContentHash } from "@cognia/document/document-structure"
-import type { TwinDocumentSnapshot, TwinSource } from "@/types/twin"
+import type { TwinDocumentSnapshot, TwinSource } from "@cognia/plugin-contract/types/twin/index"
 import { bulkCreateTwinChunks, listTwinChunksBySource } from "@/lib/db/twin-chunks"
 import { getDb } from "@/lib/db/schema"
 import { updateTwinSource } from "@/lib/db/twin-sources"
 import { runGenerationSwap } from "@/lib/retrieval/ingest/generation-ingest"
 import type { IVectorStore } from "@cognia/vector/store"
 import { ensureCollectionDimensionCompatible } from "@cognia/vector/dimension-guard"
-import type { ChunkingStrategyId, TwinChunk, TwinChunkMetadata, VectorBackend } from "@/types/twin"
+import type {
+  ChunkingStrategyId,
+  TwinChunk,
+  TwinChunkMetadata,
+  VectorBackend,
+} from "@cognia/plugin-contract/types/twin/index"
 
 const COLLECTION_PREFIX = "cognia_twin_"
 

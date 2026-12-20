@@ -31,7 +31,7 @@ import {
 } from "@/lib/db/memories"
 import { appendMemoryAuditEvent } from "@/lib/db/memory-governance"
 import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
-import type { MemoryAuditAction } from "@/types/memory/governance"
+import type { MemoryAuditAction } from "@cognia/memory/types/governance"
 import type { ManageMemoryCommand } from "@/lib/memory/control-plane/manage"
 
 export interface MirroredMemoryResult {

@@ -1,4 +1,8 @@
-import { providerIdForCredential, type Account, type ProviderId } from "@/types/subscription"
+import {
+  providerIdForCredential,
+  type Account,
+  type ProviderId,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 /**
  * What the sign-in step can show about an account it just connected.

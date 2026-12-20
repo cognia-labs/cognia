@@ -5,7 +5,7 @@
 import { startCodexUsageScheduler } from "./scheduler"
 import { PROBE_CADENCE_FLOOR_MS } from "@/lib/subscription/anthropic/scheduler"
 
-import type { CodexSubscriptionSettings } from "@/types/subscription"
+import type { CodexSubscriptionSettings } from "@cognia/plugin-contract/types/subscription/index"
 
 type ProbeCfg = Pick<
   CodexSubscriptionSettings,

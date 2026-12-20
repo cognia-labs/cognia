@@ -2,7 +2,12 @@ import { createNullOcrCache, createNullOcrPageCache } from "@/lib/ocr/cache-cont
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { useOcr } from "./use-ocr"
 import { createOcrRegistry } from "@/lib/ocr/registry"
-import { DEFAULT_OCR_SETTINGS, type OcrInput, type OcrProvider, type OcrResult } from "@/types/ocr"
+import {
+  DEFAULT_OCR_SETTINGS,
+  type OcrInput,
+  type OcrProvider,
+  type OcrResult,
+} from "@cognia/plugin-contract/types/ocr/index"
 import { OcrError } from "@/lib/ocr/errors"
 import type { ExtractDeps } from "@/lib/ocr/index"
 

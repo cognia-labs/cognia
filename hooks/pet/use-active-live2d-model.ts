@@ -11,7 +11,7 @@ import { useEffect, useState, useSyncExternalStore } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { getPetModel, type PetModelRow } from "@/lib/db/pet-models"
 import { ensureCubismCore, resetCubismCoreLoaderForTests } from "@/lib/pet/live2d/core-loader"
-import type { PetSettings, PetSkinSelection } from "@/types/pet"
+import type { PetSettings, PetSkinSelection } from "@cognia/plugin-contract/types/pet/index"
 import {
   getMirroredLive2dRow,
   isLive2dAssetMirror,

@@ -1,6 +1,6 @@
 /** Session-owned MCP evidence. Local connection probes must never populate this registry. */
 import { createHash } from "node:crypto"
-import type { AcpMcpServerConfig } from "@/types/agent/external-agent"
+import type { AcpMcpServerConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 
 export interface SessionMcpServer {
   name: string

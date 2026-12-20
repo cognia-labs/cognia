@@ -4,7 +4,7 @@
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 
-import { DEFAULT_MEMORY_CONFIG } from "@/types/memory/memory"
+import { DEFAULT_MEMORY_CONFIG } from "@cognia/plugin-contract/types/memory/memory"
 import { RecallPreview } from "./recall-preview"
 
 const mockTryBuildMemoryDeps = jest.fn()

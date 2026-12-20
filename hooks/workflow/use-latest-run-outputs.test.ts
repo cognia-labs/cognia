@@ -5,7 +5,7 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, waitFor } from "@testing-library/react"
 import { getDb } from "@/lib/db/schema"
 import { getLatestRunOutputs, useLatestRunOutputs } from "./use-latest-run-outputs"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 const restoreDb = setupDbTestFixture()
 beforeEach(restoreDb)

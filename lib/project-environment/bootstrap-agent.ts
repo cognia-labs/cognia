@@ -3,7 +3,7 @@ import type {
   ProjectEnvironmentBootstrapAgent,
   ProjectEnvironmentOs,
   ProjectEnvironmentScript,
-} from "@/types/project-environment"
+} from "@cognia/plugin-contract/types/project-environment"
 
 export const BOOTSTRAP_CONFIG_ENV = "COGNIA_BOOTSTRAP_CONFIG"
 export const BOOTSTRAP_BINARY_ENV = "COGNIA_BOOTSTRAP_BINARY"

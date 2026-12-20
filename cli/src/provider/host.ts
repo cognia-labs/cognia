@@ -30,7 +30,7 @@ import type {
 } from "@cognia/provider-types"
 
 import { balanceMeter } from "@/lib/subscription/limits/meters"
-import type { LimitsMeter, ProviderLimits } from "@/types/subscription"
+import type { LimitsMeter, ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 import { findCommand } from "../api/catalog"
 import { WAIT_POLL_INTERVAL_MS, invokeCommand, preflight } from "../api/invoke"

@@ -104,7 +104,7 @@ jest.mock("@/hooks/squads/use-squad-capability-warnings", () => ({
 
 import { AgentTeamMembers } from "./members"
 import { buildTeam } from "@/lib/storybook/fixtures/agent-team"
-import type { AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const teammate = (overrides: Partial<AgentTeammate>): AgentTeammate => ({
   id: "tm_x",

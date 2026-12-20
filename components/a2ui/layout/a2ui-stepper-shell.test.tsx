@@ -7,7 +7,10 @@ import { fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import enMessages from "@/i18n/messages/en.json"
 import { A2UIStepperShell } from "./a2ui-stepper-shell"
-import type { A2UIComponentProps, A2UIStepperShellComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIStepperShellComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 function withIntl(node: React.ReactNode) {
   return (

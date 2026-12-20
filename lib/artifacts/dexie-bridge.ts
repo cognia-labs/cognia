@@ -29,7 +29,7 @@
  *      an unknown subset of the table, and syncing it would delete the rest.
  */
 
-import type { Artifact, ArtifactVersion } from "@/types/artifact/artifact"
+import type { Artifact, ArtifactVersion } from "@cognia/plugin-contract/types/artifact/artifact"
 import { ARTIFACT_STORAGE_KEY, useArtifactStore } from "@/stores/artifact/artifact-store"
 import { getDb } from "@/lib/db/schema"
 import { registerPendingAccountWriteFlusher } from "@/lib/accounts/pending-write-flush"

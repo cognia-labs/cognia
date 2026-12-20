@@ -41,7 +41,7 @@ import {
   type ComposerSkinId,
   type ComposerSkinOverrides,
 } from "@/lib/chat/composer-skin"
-import { resolveStylePack } from "@/types/appearance/style-pack"
+import { resolveStylePack } from "@cognia/plugin-contract/types/appearance/style-pack"
 import type { AppSettings } from "@cognia/agent-config-types"
 
 type ComposerBehavior = NonNullable<AppSettings["composerBehavior"]>

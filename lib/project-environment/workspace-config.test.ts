@@ -1,4 +1,4 @@
-import type { ProjectEnvironment } from "@/types/project-environment"
+import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
 import {
   ACCEPTANCE_PROFILE_LIMITS,
   AcceptanceProfilesConfigError,

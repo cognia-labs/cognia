@@ -57,7 +57,12 @@ import {
   PlanApprovalBlockedError,
   planApprovalBlockedMessage,
 } from "@/lib/agent/plan/sub-workflow-binding"
-import type { AgentPlan, CreatePlanStepInput, PlanStep, PlanStepKind } from "@/types/agent/plan"
+import type {
+  AgentPlan,
+  CreatePlanStepInput,
+  PlanStep,
+  PlanStepKind,
+} from "@cognia/plugin-contract/types/agent/plan"
 
 /** Max characters kept from a title / step line (matches the other producers). */
 const MAX_TITLE_LEN = 200

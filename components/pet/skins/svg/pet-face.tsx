@@ -3,7 +3,7 @@
 // coordinates in the 100×100 pet viewBox. Animation (blink, emotion swaps) is
 // driven by the parent skin; these just render the current frame.
 
-import type { PetEyes } from "@/types/pet"
+import type { PetEyes } from "@cognia/plugin-contract/types/pet/index"
 import type { PetMouthShape } from "@/lib/pet/animation/motion-spec"
 
 const LEFT_EYE_X = 38

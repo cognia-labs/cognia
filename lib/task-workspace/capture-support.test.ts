@@ -1,5 +1,5 @@
 import { externalAgentWorkspaceCaptureSupport } from "./capture-support"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 
 function config(
   protocol: string,

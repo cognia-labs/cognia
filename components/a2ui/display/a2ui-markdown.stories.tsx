@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import * as React from "react"
 
 import { A2UIMarkdown } from "./a2ui-markdown"
-import type { A2UIMarkdownComponent } from "@/types/artifact/a2ui"
+import type { A2UIMarkdownComponent } from "@cognia/plugin-contract/types/artifact/a2ui"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
 
 const BODY = `# Plugin runtime

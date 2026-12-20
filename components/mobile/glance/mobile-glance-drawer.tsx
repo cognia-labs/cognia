@@ -51,7 +51,7 @@ import { withMobilePreset } from "@/lib/glance/layout-edit"
 import type { GlancePhoneStatus } from "@/lib/glance/remote/phone-store"
 import { cn } from "@/lib/utils"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { GlanceScope } from "@/types/glance/layout"
+import type { GlanceScope } from "@cognia/plugin-contract/types/glance/layout"
 
 import { MobileGlanceEditor } from "./mobile-glance-editor"
 import { useMobileGlanceContext } from "./mobile-glance-provider"

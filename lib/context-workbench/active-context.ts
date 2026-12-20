@@ -10,7 +10,7 @@ import type {
   ContextPanelMode,
   ContextResource,
   ContextWorkbenchMode,
-} from "@/types/context-workbench"
+} from "@cognia/plugin-contract/types/context-workbench"
 
 /**
  * The part of a panel definition that survives leaving the workbench.

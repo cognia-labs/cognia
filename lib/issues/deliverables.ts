@@ -16,8 +16,8 @@ import type {
   IssueRunArtifact,
   IssueDeliverableSnapshot,
   IssueDeliveryReceipt,
-} from "@/types/issues"
-import type { Artifact } from "@/types/artifact/artifact"
+} from "@cognia/plugin-contract/types/issues/index"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { ArtifactRow } from "@/lib/db/artifact-types"
 
 export function deliverySnapshot(artifact: Artifact | ArtifactRow): IssueDeliverableSnapshot {

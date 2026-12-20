@@ -11,7 +11,7 @@
  */
 
 import type { DiagnosticAction, DiagnosticCode, DiagnosticMeta } from "@cognia/diagnostics"
-import type { ExternalAgentValiditySnapshot } from "@/types/agent/external-agent"
+import type { ExternalAgentValiditySnapshot } from "@cognia/plugin-contract/types/agent/external-agent"
 
 import { diagnosticCodeForReason } from "../external-agent-reason"
 

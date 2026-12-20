@@ -1,13 +1,13 @@
 ---
 title: Data model
-description: The seven type clusters in types/twin/index.ts, the six Dexie tables with their exact index strings and schema history, and the lib/db/twin-* CRUD layer that every other module is built on.
+description: The seven type clusters in packages/plugin-contract/src/types/twin/index.ts, the six Dexie tables with their exact index strings and schema history, and the lib/db/twin-* CRUD layer that every other module is built on.
 ---
 
 # Data model
 
 <Status variant="stable" />
 
-This subsystem uses the type model in `types/twin/index.ts` (a re-export of `packages/plugin-contract/src/types/twin/index.ts`, 716 lines)
+This subsystem uses the type model in `packages/plugin-contract/src/types/twin/index.ts` (a re-export of `packages/plugin-contract/src/types/twin/index.ts`, 716 lines)
 and the six Dexie tables it backs. Read this page first.
 
 ## The seven type clusters
@@ -76,7 +76,7 @@ off. The families line up with `lib/retrieval/ingest/dispatch.ts:72` (`KIND_BY_F
 
 ### Why a chunk stores text twice
 
-```ts title="types/twin/index.ts:154-161"
+```ts title="packages/plugin-contract/src/types/twin/index.ts:154-161"
   /**
    * Original chunk text (UI display, citation snippets). Kept alongside
    * `contentRedacted` so the workbench shows the user's own data while

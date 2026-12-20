@@ -5,7 +5,7 @@
 import { useRef } from "react"
 import { act, render, screen } from "@testing-library/react"
 import { createEditorStore, type EditorStore } from "@/lib/workflow/editor/store"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { LassoOverlay } from "./lasso-overlay"
 
 // Stub @xyflow/react: ViewportPortal renders children inline so we can

@@ -11,7 +11,7 @@ import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security"
 import { PermissionError } from "@/lib/plugin/security/permission-guard"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { adaptPermissionMode } from "@/lib/ai/agent/external/policy/permission-modes"
-import type { CreateExternalAgentInput } from "@/types/agent/external-agent"
+import type { CreateExternalAgentInput } from "@cognia/plugin-contract/types/agent/external-agent"
 import enMessages from "@/i18n/messages/en.json"
 import zhMessages from "@/i18n/messages/zh-CN.json"
 

@@ -1,5 +1,5 @@
 import { formatReviewReceiptsForLLM } from "./format-review-receipt"
-import type { ArtifactReviewReceipt } from "@/types/artifact/artifact"
+import type { ArtifactReviewReceipt } from "@cognia/plugin-contract/types/artifact/artifact"
 
 const receipt = (over: Partial<ArtifactReviewReceipt> = {}): ArtifactReviewReceipt => ({
   sessionId: "s1",

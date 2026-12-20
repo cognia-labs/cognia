@@ -1,5 +1,5 @@
-import type { PlanStep } from "@/types/agent/plan"
-import type { WorkflowDependencyBinding } from "@/types/workflow/deployment"
+import type { PlanStep } from "@cognia/plugin-contract/types/agent/plan"
+import type { WorkflowDependencyBinding } from "@cognia/plugin-contract/types/workflow/deployment"
 import {
   PlanApprovalBlockedError,
   bindSubWorkflowSteps,

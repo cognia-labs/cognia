@@ -1,5 +1,5 @@
 import { applyExternalAgentEventToParts, buildPartsFromExternalAgentEvents } from "./event-to-parts"
-import type { ExternalAgentEvent } from "@/types/agent/external-agent"
+import type { ExternalAgentEvent } from "@cognia/plugin-contract/types/agent/external-agent"
 
 const at = (millis = 0): Date => new Date(millis)
 

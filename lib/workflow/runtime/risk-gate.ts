@@ -27,7 +27,11 @@
  *    no wall-clock cost.
  */
 
-import type { VisualWorkflow, WorkflowNode, WorkflowTriggeredFrom } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowNode,
+  WorkflowTriggeredFrom,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { listRunEvents, appendEvent } from "./event-log"
 import { findApprovalCheckpoint } from "./long-step-runner"
 import {

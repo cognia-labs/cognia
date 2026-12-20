@@ -6,7 +6,7 @@
 
 import Dexie from "dexie"
 import { isMemoryEligibleForRetrieval } from "@cognia/memory/retrieve/retriever"
-import type { RadarReport } from "@/types/radar"
+import type { RadarReport } from "@cognia/plugin-contract/types/radar/index"
 import { activeDatabaseEpoch, activeDatabaseName, getDb } from "./schema"
 
 export class RadarAccountChangedError extends Error {

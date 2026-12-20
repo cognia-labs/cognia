@@ -3,7 +3,7 @@ import type {
   OpenApiImportRow,
   ServiceConnection,
   ServiceConnectionStatus,
-} from "@/types/external-service"
+} from "@cognia/plugin-contract/types/external-service"
 
 import { getDb } from "./schema"
 import type { DerivedDataTarget } from "@/lib/external-services/derived-data-registry"

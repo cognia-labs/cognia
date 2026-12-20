@@ -6,7 +6,7 @@ import { installBot } from "@/lib/db/bot-installations"
 import { listBotDeliveries } from "@/lib/db/bot-event-deliveries"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { __resetBotsForTesting, registerBot } from "@/lib/plugin/registries/bot-registry"
-import type { PluginBotDef } from "@/types/plugin/plugin-bot"
+import type { PluginBotDef } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import { dispatchDesktopEventToBots } from "./desktop-event"
 

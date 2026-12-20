@@ -1,6 +1,6 @@
 import type { CdpAuditEvent, CdpGrant } from "./browser-developer"
-import type { SessionExecutionContext } from "./execution-context"
-import type { ProjectEnvironment } from "./project-environment"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
+import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
 import type { ReviewFeedbackBundle } from "./review"
 
 describe("Codex-inspired workflow contracts", () => {

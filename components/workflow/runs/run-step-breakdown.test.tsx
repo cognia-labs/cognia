@@ -9,7 +9,7 @@ import {
   DEFAULT_WORKFLOW_SETTINGS,
   type VisualWorkflow,
   type WorkflowRunEventRow,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { RunStepBreakdown } from "./run-step-breakdown"
 
 const workflow: VisualWorkflow = {

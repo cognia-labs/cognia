@@ -63,7 +63,7 @@ import type {
   PluginType,
   PluginVerificationSnapshot,
   PluginVerificationStage,
-} from "@/types/plugin"
+} from "@cognia/plugin-contract/types/plugin/index"
 import { usePluginsStore } from "@/stores/plugins"
 import { PluginLicense } from "../_shared/plugin-license"
 import { PluginMediaGallery } from "../_shared/plugin-media-gallery"
@@ -72,7 +72,7 @@ import { MessageImageCollectionProvider } from "@/components/chat/renderers/mess
 import { PluginDependencyPanel } from "../_shared/plugin-dependency-panel"
 import { parsePluginSource } from "../plugin-source-badge"
 import { CodeBlock } from "@/components/chat/renderers/code-block"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { PluginDetailGroup, PluginMetaList, PluginMetaRow } from "./plugin-detail-group"
 import { PluginVscodeCompatSection } from "./plugin-vscode-compat-section"
 import { PluginStartupHoldNotice } from "../plugin-startup-hold"

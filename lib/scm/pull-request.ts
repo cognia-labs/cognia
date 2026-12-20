@@ -41,7 +41,7 @@ import {
   type PullRequestMergeMethod,
   type PullRequestMergeRefusal,
 } from "@/lib/github/pull-request-merge"
-import type { ExecutionRunInterrupt } from "@/types/execution/run"
+import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 
 import { createScmHost, scmErrorCode, type ScmHost } from "./host"
 import {

@@ -27,7 +27,7 @@ import {
 import { layoutFromPreset } from "@/lib/glance/presets"
 import { glanceModulesFor } from "@/lib/glance/registry"
 import type { GlancePluginCatalogEntry, GlanceSnapshotV1 } from "@/lib/glance/snapshot"
-import type { GlanceMobileSettings } from "@/types/glance/layout"
+import type { GlanceMobileSettings } from "@cognia/plugin-contract/types/glance/layout"
 
 import { MobileGlanceEditor } from "./mobile-glance-editor"
 import { useMobileGlanceContext } from "./mobile-glance-provider"

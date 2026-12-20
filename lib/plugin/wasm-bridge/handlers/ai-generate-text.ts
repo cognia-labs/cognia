@@ -13,7 +13,7 @@
 
 import { createAIProviderAPI } from "@/lib/plugin/api/ai-provider-api"
 import { hasApiOrGuardPermission } from "@/lib/plugin/api/api-permission-gate"
-import type { AIChatMessage, AIChatOptions } from "@/types/plugin/plugin"
+import type { AIChatMessage, AIChatOptions } from "@cognia/plugin-contract/types/plugin/plugin"
 
 import { WasmBridgeError } from "../errors"
 import { MAX_PAYLOAD_BYTES, serializedByteLength } from "../protocol"

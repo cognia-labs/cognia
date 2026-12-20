@@ -19,7 +19,7 @@ import { getDb } from "@/lib/db/schema"
 import { sha256Hex } from "@/lib/share/hash"
 import { dispatchBotEvent, type DispatchBotEventResult } from "@/lib/bot/events/dispatch"
 import { externalProvenance } from "@/lib/bot/events/provenance"
-import type { IntegrationEventEnvelope } from "@/types/plugin/plugin-integration"
+import type { IntegrationEventEnvelope } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 
 function epochMs(value: string, fallback: number): number {
   const parsed = Date.parse(value)

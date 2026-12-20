@@ -9,7 +9,7 @@ import {
   workflowSkillCanonicalId,
   WORKFLOW_RUNNER_TOOL_NAME,
 } from "./publish-workflow"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 const dbFixture = createDbTestFixture()
 

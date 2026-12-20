@@ -18,7 +18,7 @@
  * diagnostics-style reads that should not perturb decay.
  */
 
-import type { MemoryType } from "@/types/memory/memory"
+import type { MemoryType } from "@cognia/plugin-contract/types/memory/memory"
 import type { TrustedMemoryCaller } from "@cognia/memory/types/caller"
 import type { ExternalMemoryHit } from "@cognia/plugin-contract/lib/memory/api/search-memory"
 export type { ExternalMemoryHit } from "@cognia/plugin-contract/lib/memory/api/search-memory"
@@ -85,7 +85,9 @@ export async function searchMemoriesExternal(
   let deps = await tryBuildMemoryDeps(config)
   if (!deps) return { ok: false, reason: "backend_unavailable" }
   const baseDeps = deps
-  const filterVisible = async (rows: import("@/types/memory/memory").Memory[]) => {
+  const filterVisible = async (
+    rows: import("@cognia/plugin-contract/types/memory/memory").Memory[]
+  ) => {
     const authorizedRows = rows.filter((memory) => read.isAuthorized(memory))
     return caller.pairedReader !== undefined && authorizedRows.length > 0
       ? filterPairedMemories(authorizedRows, caller.pairedReader)

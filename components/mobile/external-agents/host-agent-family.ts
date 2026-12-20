@@ -23,7 +23,7 @@ import {
   type InstanceFamilyConfig,
 } from "@/lib/ai/agent/external/config/instance-family"
 import type { ExternalAgentConfigRecord } from "@/types/agent/external-agent-config-store"
-import type { ExternalAgentStateIsolation } from "@/types/agent/external-agent"
+import type { ExternalAgentStateIsolation } from "@cognia/plugin-contract/types/agent/external-agent"
 
 /** The configuration's recorded preset, or `null` for a custom agent. */
 export function presetOf(record: ExternalAgentConfigRecord): string | null {

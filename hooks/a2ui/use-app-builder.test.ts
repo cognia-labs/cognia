@@ -11,7 +11,7 @@ import type { A2UIPublishOutcome } from "@/types/a2ui/app"
 import { globalEventEmitter, createUserAction } from "@/lib/a2ui/events"
 import type { A2UIAppMetadataPatch } from "@/lib/db/a2ui-apps"
 import type { A2UIAppRow } from "@/lib/db/a2ui-types"
-import type { A2UISurfaceState } from "@/types/a2ui/schema"
+import type { A2UISurfaceState } from "@cognia/plugin-contract/types/a2ui/schema"
 
 // Mock localStorage
 const mockLocalStorage: Record<string, string> = {}
@@ -465,7 +465,7 @@ describe("useA2UIAppBuilder", () => {
       act(() => {
         appId = result.current.createCustomApp(
           "My App",
-          components as unknown as import("@/types/artifact/a2ui").A2UIComponent[],
+          components as unknown as import("@cognia/plugin-contract/types/artifact/a2ui").A2UIComponent[],
           dataModel
         )
       })

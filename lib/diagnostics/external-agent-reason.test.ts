@@ -1,6 +1,6 @@
 import { DIAGNOSTIC_CODES } from "@cognia/diagnostics"
 import { REASON_CODE_TO_DIAGNOSTIC, diagnosticCodeForReason } from "./external-agent-reason"
-import type { ExternalAgentBranchReasonCode } from "@/types/agent/external-agent"
+import type { ExternalAgentBranchReasonCode } from "@cognia/plugin-contract/types/agent/external-agent"
 
 /**
  * Mirrors the union in `types/agent/external-agent.ts`. Written out rather than

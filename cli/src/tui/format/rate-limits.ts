@@ -16,7 +16,7 @@
  * Kept pure (clock injected) so the reset math stays deterministic + tested.
  */
 import { formatResetCountdown, meterColor, type MeterColorToken } from "./limits"
-import type { LimitsMeterStatus } from "@/types/subscription"
+import type { LimitsMeterStatus } from "@cognia/plugin-contract/types/subscription/index"
 
 /** The four per-window quotas Anthropic reports on a response. */
 export type RateLimitKind = "requests" | "tokens" | "input-tokens" | "output-tokens"

@@ -14,7 +14,7 @@ import {
   screenshotToFile,
 } from "@/lib/browser/protocol"
 import { buildSendContent, type SubmittedFile } from "@/lib/chat/attachments/dispatch"
-import type { ElementSelectionCore } from "@/types/element-selection"
+import type { ElementSelectionCore } from "@cognia/plugin-contract/types/element-selection"
 import { useChatStore } from "@/stores/chat/chat-store"
 import {
   saveBrowserAnnotation,

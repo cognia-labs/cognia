@@ -33,7 +33,7 @@ import {
   describeMemoryRetrievalMode,
   type MemoryRetrievalMode,
 } from "@/lib/memory/runtime/build-deps"
-import type { MemoryConfig } from "@/types/memory/memory"
+import type { MemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 
 const DAY_MS = 24 * 60 * 60 * 1000
 export const MAINTENANCE_WINDOW_DAYS = 7

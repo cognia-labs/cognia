@@ -8,7 +8,7 @@ import {
   ExternalAgentAuthentication,
   type ExternalAgentAuthenticationProps,
 } from "./authentication"
-import type { AcpTerminalAuthState } from "@/types/agent/external-agent"
+import type { AcpTerminalAuthState } from "@cognia/plugin-contract/types/agent/external-agent"
 
 jest.mock("@/lib/native/external-agent", () => ({ acpTerminalOutput: jest.fn() }))
 jest.mock("@/lib/native/opener", () => ({ openUrl: jest.fn(async () => {}) }))

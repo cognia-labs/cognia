@@ -18,7 +18,7 @@ import { __resetConnectorRuntimeSupervisorForTesting } from "@/lib/connectors/ru
 import { ConnectorBusProvider } from "@/components/connectors/connector-bus-provider"
 import { createElement } from "react"
 import { act, render } from "@testing-library/react"
-import type { NormalizedInboundEvent } from "@/types/connectors"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/index"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 
 // ── Mock isTauri ─────────────────────────────────────────────────────────────

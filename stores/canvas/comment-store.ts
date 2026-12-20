@@ -11,7 +11,7 @@
 
 import { create } from "zustand"
 import { nanoid } from "nanoid"
-import type { CanvasComment, LineRange } from "@/types/canvas/collaboration"
+import type { CanvasComment, LineRange } from "@cognia/plugin-contract/types/canvas/collaboration"
 import * as canvasCommentsDb from "@/lib/db/canvas-comments"
 import { registerCanvasDocumentDisposer } from "@/lib/canvas/document-disposal"
 import { loggers } from "@cognia/logging"

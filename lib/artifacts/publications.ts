@@ -20,7 +20,7 @@ import type { Table } from "dexie"
 import { getDb } from "@/lib/db/schema"
 import { flushPendingAccountWrites } from "@/lib/accounts/pending-write-flush"
 import { sha256Bytes } from "@/lib/utils/hash"
-import type { ArtifactType } from "@/types/artifact/artifact"
+import type { ArtifactType } from "@cognia/plugin-contract/types/artifact/artifact"
 import type {
   ArtifactPublication,
   ArtifactPublicationKind,

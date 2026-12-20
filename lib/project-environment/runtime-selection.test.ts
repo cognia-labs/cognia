@@ -1,4 +1,4 @@
-import type { ProjectRuntimeSelection } from "@/types/project-environment"
+import type { ProjectRuntimeSelection } from "@cognia/plugin-contract/types/project-environment"
 
 import {
   assertRuntimeSelection,

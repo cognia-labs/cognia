@@ -16,8 +16,8 @@ import { Badge } from "@/components/ui/badge"
 import { Progress } from "@/components/ui/progress"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
-import type { A2UIComponentProps } from "@/types/a2ui/schema"
-import { isPathValue } from "@/types/a2ui/schema"
+import type { A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
+import { isPathValue } from "@cognia/plugin-contract/types/a2ui/schema"
 import { getValueByPath } from "@cognia/a2ui-core/data-model"
 import type {
   A2UIInteractiveGuideComponentDef,

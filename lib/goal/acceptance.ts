@@ -17,7 +17,7 @@
 import { transitionPausedGoal } from "./runtime"
 import { getGoal, appendGoalEvent } from "@/lib/db/goals"
 import { onGoalTerminal } from "./completion-linkage"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 /**
  * Resolve a pending acceptance. No-op (returns the current row) when the

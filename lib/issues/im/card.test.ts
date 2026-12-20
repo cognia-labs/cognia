@@ -1,4 +1,4 @@
-import type { Issue } from "@/types/issues"
+import type { Issue } from "@cognia/plugin-contract/types/issues/index"
 import {
   DEFAULT_ISSUE_CARD_LABELS,
   actorDisplay,

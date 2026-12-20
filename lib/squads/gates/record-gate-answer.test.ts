@@ -1,5 +1,5 @@
 import { recordSquadGateAnswer, type RecordGateAnswerDeps } from "./record-gate-answer"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 function deps(over: Partial<RecordGateAnswerDeps> = {}) {
   const commit = jest.fn(

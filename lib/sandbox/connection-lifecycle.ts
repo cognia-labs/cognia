@@ -3,7 +3,10 @@ import {
   type SandboxClient,
   type SandboxContainerState,
 } from "@/lib/automation/sandbox-client"
-import type { SandboxConnectionRow, SandboxLifecycleOperation } from "@/types/sandbox"
+import type {
+  SandboxConnectionRow,
+  SandboxLifecycleOperation,
+} from "@cognia/plugin-contract/types/sandbox/index"
 import { sandboxAdapterFactoryFor } from "./adapter-registry"
 import type { ManagedDesktopAdapterOptions } from "./e2b-adapter"
 import type { SandboxAdapterOutcome } from "./lifecycle-contract"

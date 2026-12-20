@@ -12,7 +12,7 @@ import { ChatLinkOptionsProvider } from "@/components/chat/markdown/chat-link-op
 import { useTranscriptHasMultipleAgents } from "@/components/chat/transcript-agents-context"
 import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import type { ResolvedMessageDisplayOptions } from "@/lib/chat/message-display"
-import type { MessageDisplayMetadataOptions } from "@/types/appearance"
+import type { MessageDisplayMetadataOptions } from "@cognia/plugin-contract/types/appearance/index"
 import { assistantBubbleClass, messageCardClass } from "@/lib/chat/message-bubble"
 import {
   messageModelIdOf,

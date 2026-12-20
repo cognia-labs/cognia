@@ -1,5 +1,5 @@
 import { maybeHandleHelpCommand, maybeSendWelcome } from "./help-dispatch"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 
 function makeEvent(over: Partial<NormalizedInboundEvent> = {}): NormalizedInboundEvent {

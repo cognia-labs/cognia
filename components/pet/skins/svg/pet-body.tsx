@@ -1,7 +1,7 @@
 // Independent, jointed silhouettes. Saved bones still supply the proportions,
 // palette and headwear. Keep the species order in species-traits for seeded rolls.
 import { useId, type ReactNode } from "react"
-import type { PetBones, PetHat, PetSpecies } from "@/types/pet"
+import type { PetBones, PetHat, PetSpecies } from "@cognia/plugin-contract/types/pet/index"
 import { getSpeciesTraits, type PetSpeciesTraits } from "@/lib/pet/skins/species-traits"
 import { Cat, Fox, Rabbit, Dragon, Capybara, Chonk } from "./woodland"
 import { Duck, Penguin, Owl, Turtle, Axolotl, Octopus } from "./coast"

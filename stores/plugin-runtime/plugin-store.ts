@@ -26,8 +26,8 @@ import type {
   PluginSystemEvent,
   PluginVerificationSnapshot,
   PluginReview,
-} from "@/types/plugin"
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
+} from "@cognia/plugin-contract/types/plugin/index"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 import type { PluginPointGovernanceMode } from "@/lib/plugin/contracts/plugin-points"
 import { buildExtensionDescriptor } from "@/lib/plugin/core/descriptor"
 import { resolvePluginRuntimeConfig } from "@/lib/plugin/core/config-references"

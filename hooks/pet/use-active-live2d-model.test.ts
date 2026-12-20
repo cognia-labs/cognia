@@ -5,7 +5,7 @@ import {
   resetCubismCoreProbe,
   useLive2dModelRow,
 } from "./use-active-live2d-model"
-import { DEFAULT_PET_SETTINGS, type PetSettings } from "@/types/pet"
+import { DEFAULT_PET_SETTINGS, type PetSettings } from "@cognia/plugin-contract/types/pet/index"
 import type { PetModelRow } from "@/lib/db/pet-models"
 
 let mirrored = false

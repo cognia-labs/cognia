@@ -1,4 +1,4 @@
-import { ISSUE_STATUSES, type IssueStatus } from "@/types/issues"
+import { ISSUE_STATUSES, type IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 import { currentBoardColumn, nextBoardColumnCoordinates, type BoardRect } from "./board-keyboard"
 
 const column = (left: number): BoardRect => ({ left, top: 12, width: 264, height: 600 })

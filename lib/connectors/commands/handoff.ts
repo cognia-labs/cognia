@@ -16,8 +16,8 @@
  * the webview with no next-intl context (see `render.ts`).
  */
 
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 export interface ResolvedHandoffAssignee {
   id: string

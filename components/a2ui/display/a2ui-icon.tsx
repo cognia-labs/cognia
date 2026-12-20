@@ -9,7 +9,10 @@ import React, { memo } from "react"
 import { cn } from "@/lib/utils"
 import { HelpCircle } from "lucide-react"
 import { getLucideIcon } from "@/lib/icons/lucide-catalog"
-import type { A2UIComponentProps, A2UIIconComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIIconComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 export const A2UIIcon = memo(function A2UIIcon({
   component,

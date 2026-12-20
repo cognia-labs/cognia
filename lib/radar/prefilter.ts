@@ -5,7 +5,7 @@
  * and its input high-signal. Pure + deterministic.
  */
 
-import type { RadarDataItem } from "@/types/radar"
+import type { RadarDataItem } from "@cognia/plugin-contract/types/radar/index"
 
 /** N-gram size for the Jaccard similarity dedup. */
 const NGRAM_SIZE = 3

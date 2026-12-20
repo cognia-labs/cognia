@@ -43,7 +43,7 @@ import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import type {
   ExternalAgentRuntimeStatus,
   ExternalAgentVersionVerdict,
-} from "@/types/agent/external-agent-lifecycle"
+} from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 import { cn } from "@/lib/utils"
 
 /** One runtime's row: either the status, or why it could not be read. */

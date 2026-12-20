@@ -19,8 +19,8 @@
  * outside that path, which forces a prompt — that's the intended trust model.
  */
 
-import type { LspServerConfig, ResolvedLspServer } from "@/types/lsp/config"
-import type { PluginLspServerDef } from "@/types/plugin"
+import type { LspServerConfig, ResolvedLspServer } from "@cognia/plugin-contract/types/lsp/config"
+import type { PluginLspServerDef } from "@cognia/plugin-contract/types/plugin/index"
 import { getRemoteLspTransport } from "@/lib/lsp/host-transport"
 import { listLspServers, registerLspServer, unregisterLspServer } from "./lsp-registry"
 

@@ -5,7 +5,7 @@
 import "fake-indexeddb/auto"
 
 import { latestLimitsSnapshot, recordLimitsSnapshot } from "./store"
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 import { queryAccountLimits } from "./runner"
 
 import { getDb, __resetDbForTesting } from "@/lib/db/schema"

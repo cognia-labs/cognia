@@ -1,4 +1,7 @@
-import type { AgentTeamAvatarId, TeamMemberRole } from "@/types/agent/agent-team"
+import type {
+  AgentTeamAvatarId,
+  TeamMemberRole,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 export const AGENT_TEAM_AVATAR_IDS = [
   "coordinator",

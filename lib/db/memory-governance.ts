@@ -11,7 +11,7 @@ import type {
   MemoryEvidence,
   MemoryJob,
   MemoryJobStatus,
-} from "@/types/memory/governance"
+} from "@cognia/memory/types/governance"
 import { computeBeliefInputs } from "@cognia/memory/lifecycle/belief"
 import { assessClaimSupport } from "@cognia/memory/lifecycle/claim-support"
 import { getDb } from "./schema"
@@ -342,7 +342,7 @@ export async function bindMemoryGovernanceOutcome(input: {
   memoryId: string
   patch: Partial<
     Pick<
-      import("@/types/memory/memory").Memory,
+      import("@cognia/plugin-contract/types/memory/memory").Memory,
       "evidenceState" | "reviewStatus" | "contaminationState" | "sensitivity" | "trustState"
     >
   >

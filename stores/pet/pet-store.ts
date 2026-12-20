@@ -16,7 +16,7 @@ import type {
   PetSkinSelection,
   PetStatKey,
   PetVisualState,
-} from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
 
 export interface PetBubble {
   /** Rendered text (already localized). */

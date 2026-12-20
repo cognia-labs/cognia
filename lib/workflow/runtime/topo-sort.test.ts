@@ -1,5 +1,5 @@
 import { createWorkflowGraphIndex, downstream, topoSort, upstream } from "./topo-sort"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 function wf(
   nodes: Array<{ id: string; type: VisualWorkflow["nodes"][number]["type"] }>,

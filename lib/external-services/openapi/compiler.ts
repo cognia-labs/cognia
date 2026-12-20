@@ -8,8 +8,11 @@
 
 import { parseDocument } from "yaml"
 
-import type { ExternalServiceRisk, JsonSchema } from "@/types/external-service"
-import type { OpenApiRiskOverride } from "@/types/plugin/plugin-service"
+import type {
+  ExternalServiceRisk,
+  JsonSchema,
+} from "@cognia/plugin-contract/types/external-service"
+import type { OpenApiRiskOverride } from "@cognia/plugin-contract/types/plugin/plugin-service"
 
 const MAX_SPEC_BYTES = 2 * 1024 * 1024
 const MAX_VISITED_NODES = 100_000

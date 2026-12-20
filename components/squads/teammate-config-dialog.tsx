@@ -79,7 +79,7 @@ import type {
   AgentTeammate,
   TeammateConfig,
   TeammateRuntime,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { clampSandboxPolicy } from "@/lib/sandbox/policy-bridge"
 import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
@@ -95,7 +95,7 @@ import { ExternalAgentConfigPinField } from "@/components/agent/external-agent/e
 import { FusionActionField } from "@/components/router-fusion/fusion-action-field"
 import { CogniaModelPicker } from "@/components/agent/external-agent/cognia-model-picker"
 import { getPresetConfig } from "@/lib/ai/agent/external/config/presets"
-import type { ExternalAgentCogniaModelBinding } from "@/types/agent/external-agent"
+import type { ExternalAgentCogniaModelBinding } from "@cognia/plugin-contract/types/agent/external-agent"
 import { formatModelPair, TeammateModelField, useProviderLabel } from "./teammate-model-field"
 import { TeammateTemperatureField } from "./teammate-temperature-field"
 

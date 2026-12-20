@@ -15,7 +15,7 @@
  * callers pass the rows they already hold.
  */
 
-import type { Issue, IssueCycle } from "@/types/issues"
+import type { Issue, IssueCycle } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 
 // ── relation reads ──────────────────────────────────────────────────────────

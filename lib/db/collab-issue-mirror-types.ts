@@ -7,7 +7,7 @@
  * depend on its own accessors.
  */
 
-import type { IssuePriority, IssueStatus } from "@/types/issues"
+import type { IssuePriority, IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 import type { CollabIssueActor } from "@/types/issues/collab"
 
 /**

@@ -81,7 +81,7 @@ import { applyUnattendedPermissionProfile } from "@/lib/ai/agent/execution/permi
 import { applyAlwaysExplicitTools } from "@/lib/ai/agent/execution/always-explicit-tools"
 import { readOutboundAuthorizationMode } from "@/lib/policy/action-review/policy"
 import { deriveExternalSessionPermission } from "@/lib/ai/agent/external/policy/permission-cascade"
-import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
+import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
 import {
   getResolvedPermissionCeiling,
   recordResolvedPermissionCeiling,
@@ -181,7 +181,7 @@ import {
 import { loggers } from "@cognia/logging"
 import { startRootTrace, toTraceparent } from "@/lib/agent-trace/trace-context"
 import { providerNameFromId } from "@cognia/agent-trace/provider-name"
-import type { SpanSurface } from "@/types/agent-trace/span"
+import type { SpanSurface } from "@cognia/plugin-contract/types/agent-trace/span"
 import type { TraceContext } from "@/types/agent-trace/trace-context"
 import type {
   AppSettings,
@@ -205,8 +205,8 @@ import type {
 import type { SessionImAuthority } from "@cognia/plugin-contract/types/connectors/binding"
 import type { Project } from "@/types"
 import { defaultLifecycleFirer } from "@/lib/ai/agent/execution/hooks/lifecycle-firer"
-import type { ConnectorMode } from "@/types/connectors/policy"
-import { type AgentModeConfig } from "@/types/agent/agent-mode"
+import type { ConnectorMode } from "@cognia/plugin-contract/types/connectors/policy"
+import { type AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 import { buildAgentModeSessionUpdate } from "@/lib/agent/mode-session-update"
 import { MODE_PROMPT_PASSTHROUGH_VALUES, shippedModePrompt } from "@/lib/agent/modes/built-ins"
 import { MINIMAL_PRESET_ID, MINIMAL_TOOL_SET } from "@/lib/agent/composition/preset-catalog"
@@ -243,7 +243,7 @@ import {
   CODEX_CHATGPT_BASE_URL,
   isCodexChatProviderId,
   isOpencodeChatProviderId,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 import { getBuiltInProviderDefaultModel } from "@cognia/provider-types/built-in-provider-catalog"
 import {
   resolveModelContextLength,
@@ -830,7 +830,7 @@ export interface BuildOptionsContext {
    * `getGoalRuntime().getActiveGoalForSession()`; team chat passes `null` to
    * opt out.
    */
-  activeGoal?: import("@/types/goal").Goal | null
+  activeGoal?: import("@cognia/plugin-contract/types/goal").Goal | null
   /**
    * Active plan for this session (ADR-0045). When set AND
    * `activePlan.status === "executing"`, the resolver appends a
@@ -839,7 +839,7 @@ export interface BuildOptionsContext {
    * in-session driver pulls this from Dexie via `getExecutingPlanForSession`;
    * non-plan sends pass `null` / undefined to opt out.
    */
-  activePlan?: import("@/types/agent/plan").AgentPlan | null
+  activePlan?: import("@cognia/plugin-contract/types/agent/plan").AgentPlan | null
   /**
    * `true` when a `/loop` run is driving this session's turns. Unlike
    * `activeGoal`, the loop has no per-turn Dexie row the resolver reads — the

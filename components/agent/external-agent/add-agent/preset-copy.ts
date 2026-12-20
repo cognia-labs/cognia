@@ -10,7 +10,7 @@
  */
 
 import type { ExternalAgentPresetConfig } from "@/lib/ai/agent/external/config/presets"
-import type { ExternalAgentEcosystemSupportTier } from "@/types/agent/external-agent"
+import type { ExternalAgentEcosystemSupportTier } from "@cognia/plugin-contract/types/agent/external-agent"
 
 /** `useTranslations("externalAgent.manager")` / `("externalAgent.settings")`. */
 type Translate = (key: string) => string

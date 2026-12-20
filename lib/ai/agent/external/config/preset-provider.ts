@@ -1,4 +1,4 @@
-import type { ProviderId } from "@/types/subscription"
+import type { ProviderId } from "@cognia/plugin-contract/types/subscription/index"
 
 /**
  * Map an external-agent preset to the subscription provider whose accounts back

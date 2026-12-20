@@ -1,7 +1,7 @@
 import { decomposeTasks, heuristicTasks, MAX_TASKS } from "./decompose-tasks"
 import type { ProposedTeammate } from "./types"
 import type { LlmClient } from "@/lib/twin/distill/llm"
-import type { TeamRoutingAssessment } from "@/types/agent/agent-team"
+import type { TeamRoutingAssessment } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const assessment: TeamRoutingAssessment = {
   recommendedPattern: "manager_worker",

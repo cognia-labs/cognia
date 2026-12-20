@@ -431,7 +431,7 @@ describe("useExternalAgentStore addAgentFromPreset", () => {
 describe("useExternalAgentStore validity / lastRun / benchmarks", () => {
   beforeEach(() => reset())
 
-  function buildSnapshot(): import("@/types/agent/external-agent").ExternalAgentValiditySnapshot {
+  function buildSnapshot(): import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentValiditySnapshot {
     return {
       executable: true,
       checkedAt: new Date(),

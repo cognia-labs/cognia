@@ -39,7 +39,7 @@ import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { THEME_TOKEN_CATALOG, THEME_TOKEN_GROUPS } from "@/lib/appearance"
 import { cn } from "@/lib/utils"
-import type { ResolvedThemeColors } from "@/types/plugin/plugin"
+import type { ResolvedThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 
 export interface AppearancePreviewProps {
   className?: string

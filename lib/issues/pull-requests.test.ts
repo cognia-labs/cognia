@@ -1,4 +1,4 @@
-import type { Issue, IssueExternalRef } from "@/types/issues"
+import type { Issue, IssueExternalRef } from "@cognia/plugin-contract/types/issues/index"
 import {
   fetchPullRequestCi,
   hasMergedPullRequest,

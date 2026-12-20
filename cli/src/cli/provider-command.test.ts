@@ -4,7 +4,7 @@
 import { DEFAULT_BUILTIN_TOOLS } from "@cognia/agent-config-types"
 import type { ProviderOperationProfile } from "@cognia/provider-types"
 
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 import type { CommandOutcome, HostTransport } from "../api/transport"
 import type { ResolvedConfig } from "../config/schema"

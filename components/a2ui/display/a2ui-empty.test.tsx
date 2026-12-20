@@ -5,7 +5,7 @@
 import React from "react"
 import { render, screen, fireEvent } from "@testing-library/react"
 import { A2UIEmpty, A2UIEmptyComponent } from "./a2ui-empty"
-import type { A2UIComponentProps } from "@/types/a2ui/schema"
+import type { A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
 
 describe("A2UIEmpty", () => {
   const mockOnAction = jest.fn()

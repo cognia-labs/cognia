@@ -171,7 +171,7 @@ export async function acquireBotWorkspace(
 }
 
 async function defaultBotGitAccess(
-  account: import("@/types/plugin/plugin-integration").IntegrationAccount
+  account: import("@cognia/plugin-contract/types/plugin/plugin-integration").IntegrationAccount
 ): Promise<{ host: { id: string; webBaseUrl: string }; token: string }> {
   const { resolveGithubAccountGitAccess } =
     await import("@/lib/integrations/github-read-credential")

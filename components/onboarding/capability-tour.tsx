@@ -23,7 +23,7 @@ import {
   type TourSlideId,
 } from "@/lib/onboarding/tour-payload"
 import { useA2UIStore } from "@/stores/a2ui/a2ui-store"
-import type { A2UIComponent } from "@/types/artifact/a2ui"
+import type { A2UIComponent } from "@cognia/plugin-contract/types/artifact/a2ui"
 
 /** Fixed surface id — one tour, reused every time it is opened. */
 const TOUR_SURFACE_ID = "onboarding-tour"

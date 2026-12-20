@@ -23,7 +23,7 @@ import type {
   SandboxLifecycleOperation,
   SandboxLifecycleState,
   SandboxProviderConfig,
-} from "@/types/sandbox"
+} from "@cognia/plugin-contract/types/sandbox/index"
 import {
   defaultSandboxCapabilities,
   delegatedManagedDesktopGui,

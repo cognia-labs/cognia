@@ -5,9 +5,9 @@ import {
   type GlanceLayoutEntry,
   type GlanceMobileEntry,
   type GlanceModuleId,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 import { getMobileQuickActionCatalog } from "@/lib/shell/mobile-home-nav"
-import { MOBILE_QUICK_ACTION_CATALOG } from "@/types/shell/mobile-home"
+import { MOBILE_QUICK_ACTION_CATALOG } from "@cognia/plugin-contract/types/shell/mobile-home"
 
 import {
   DEFAULT_GLANCE_MOBILE_SETTINGS,

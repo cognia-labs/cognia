@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { PetModelMotionEditor } from "./pet-model-motion-editor"
-import type { Live2dMotionOverrides } from "@/types/pet"
+import type { Live2dMotionOverrides } from "@cognia/plugin-contract/types/pet/index"
 
 // Pure, props-only: one row per mappable visual state / one-shot. The select
 // options derive from the model's declared `motionGroups` / `expressionIds`;

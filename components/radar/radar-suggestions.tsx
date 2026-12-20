@@ -10,7 +10,7 @@ import { getCapturedItem } from "@/lib/db/captured-items"
 import { describeRadarObligationSource } from "@/lib/radar/collect"
 import { describeExternalRadarSource } from "@/lib/integrations/personal-sources/radar-signals"
 import { decideRadarSuggestion, radarSuggestions } from "@/lib/radar/suggestions"
-import type { RadarReport } from "@/types/radar"
+import type { RadarReport } from "@cognia/plugin-contract/types/radar/index"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { RunArtifactLinks } from "@/components/scheduler/run-artifact-links"
 

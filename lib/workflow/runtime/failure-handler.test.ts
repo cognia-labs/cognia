@@ -19,7 +19,7 @@ import { findCatchNodes } from "./failure-handler"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { listRunEvents } from "./event-log"
-import type { TriggerEvent, VisualWorkflow } from "@/types/workflow/visual"
+import type { TriggerEvent, VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 const dbFixture = createDbTestFixture()
 

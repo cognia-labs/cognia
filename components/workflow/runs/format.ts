@@ -3,7 +3,10 @@
  * React dependency so the orchestrator can also use them in toast strings.
  */
 
-import type { WorkflowRunRow, WorkflowRunEventRow } from "@/types/workflow/visual"
+import type {
+  WorkflowRunRow,
+  WorkflowRunEventRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 export function formatRunStartedAt(ts: number): string {
   const d = new Date(ts)

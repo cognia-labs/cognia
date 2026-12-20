@@ -7,7 +7,7 @@ import {
   selectAcceptedPatches,
   type StoredHunkDecision,
 } from "@/lib/git/hunk-review"
-import type { GitHunk } from "@/types/git"
+import type { GitHunk } from "@cognia/plugin-contract/types/git/index"
 
 function hunk(over: Partial<GitHunk> & { lines: GitHunk["lines"] }): GitHunk {
   return {

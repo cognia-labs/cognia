@@ -1,4 +1,4 @@
-import type { PetSoundSettings } from "@/types/pet"
+import type { PetSoundSettings } from "@cognia/plugin-contract/types/pet/index"
 import {
   SFX_CUES,
   clampVolume,

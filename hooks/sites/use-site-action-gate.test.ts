@@ -10,7 +10,7 @@ jest.mock("@/hooks/use-runtime-snapshot", () => ({
 
 import { usePlatform } from "@/hooks/use-platform"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
-import type { SiteProjectRow } from "@/types/sites"
+import type { SiteProjectRow } from "@cognia/plugin-contract/types/sites"
 import {
   isSitesHostMirror,
   resolveSiteGate,

@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs-vite"
 
 import { PluginAuditLog } from "./plugin-audit-log"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 
 // Cross-plugin audit-log surface. It reads the permission guard's in-memory
 // ring buffer via `usePluginPermissions().auditLog` (no prop surface), so each

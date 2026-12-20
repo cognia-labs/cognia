@@ -42,7 +42,7 @@ import {
   DEFAULT_ANTHROPIC_SUBSCRIPTION_SETTINGS,
   type AnthropicSubscriptionSettings,
   type UsageStatus,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 
 function getSubscriptionSettings(
   appSettings: { subscriptionSettings?: AnthropicSubscriptionSettings } | null | undefined

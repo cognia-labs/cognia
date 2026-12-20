@@ -11,7 +11,7 @@
  */
 
 import { resolveMessageSpeaker } from "@/lib/chat/speaker"
-import type { PlatformIdentity } from "@/types/connectors/event"
+import type { PlatformIdentity } from "@cognia/plugin-contract/types/connectors/event"
 
 /** The judge's window, as calibrated (Jarvis `buildState`: last 10). */
 export const COPILOT_WINDOW = 10

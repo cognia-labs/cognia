@@ -51,7 +51,7 @@ import {
 } from "@/lib/execution/personal-sink"
 import { personalDeliveryNotice } from "@/lib/connectors/personal-delivery"
 import { getDb } from "@/lib/db/schema"
-import { newIdempotencyKey } from "@/types/connectors/outbound"
+import { newIdempotencyKey } from "@cognia/plugin-contract/types/connectors/outbound"
 import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
 import {
   findSessionByConversationKey,
@@ -84,7 +84,11 @@ import { removeAdapterInstance } from "@/lib/connectors/remove-adapter-instance"
 import { getAdapterRuntimeStateSnapshot } from "@/lib/connectors/outbound-runner"
 import type { AdapterInstanceRow, OutboundJobRow } from "@/lib/db/connector-types"
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { OutboundRequest, PlatformAdapter, Capability } from "@/types/connectors"
+import type {
+  OutboundRequest,
+  PlatformAdapter,
+  Capability,
+} from "@cognia/plugin-contract/types/connectors/index"
 import type {
   PluginAdapterInstanceInfo,
   PluginBoundSessionInfo,

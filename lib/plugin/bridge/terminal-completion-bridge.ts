@@ -16,7 +16,7 @@
  * Modeled on `ai-providers-bridge.ts` (ADR-0026 §F).
  */
 
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
 import {
   createPythonBackedProxy,
@@ -26,7 +26,7 @@ import { canRunPythonBackedContribution } from "@/lib/plugin/python/experimental
 import type {
   PluginTerminalCompletionFactory,
   PluginTerminalCompletionProviderDef,
-} from "@/types/plugin/plugin-terminal-completion"
+} from "@cognia/plugin-contract/types/plugin/plugin-terminal-completion"
 import { loggers } from "@/lib/plugin/core/logger"
 import {
   adaptPluginCompletionProvider,

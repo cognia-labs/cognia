@@ -13,7 +13,7 @@ import type {
   StepExecutionResult,
   TriggerEvent,
   WorkflowNodeKind,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 const trigger: TriggerEvent = {
   workflowId: "wf",

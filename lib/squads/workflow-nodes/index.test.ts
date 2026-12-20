@@ -16,7 +16,10 @@ import { contractChild, contractRun } from "@cognia/agent-orchestration/store-co
  * have their own focused suites; collaborators here are module-mocked.
  */
 
-import type { StepExecutionContext, TriggerEvent } from "@/types/workflow/visual"
+import type {
+  StepExecutionContext,
+  TriggerEvent,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { runTeamCompose, runTeamDelegate, runTeamMessage, runTeamStatus } from "./team-ops"
 import {
   dispatchTeamTask,

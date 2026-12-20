@@ -41,7 +41,7 @@ import {
 import { canMoveIssue, isAcceptancePending, type IssueMoveDenial } from "./state-machine"
 import { collabActorRefusal } from "./collab-actor"
 import type { CollabActorRefusal } from "@/types/issues/collab"
-import type { IssueActor, IssueActorKind } from "@/types/issues"
+import type { IssueActor, IssueActorKind } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueSourceMutation, UnifiedIssueItem } from "@/types/issues/unified"
 import { parseUnifiedIssueId } from "@/types/issues/unified"
 import { getIssueSourceRegistry } from "./sources/registry"

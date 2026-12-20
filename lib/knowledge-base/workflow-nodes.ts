@@ -15,9 +15,16 @@ import {
   translateOffsetsThroughRedaction,
   restoreOffsetsThroughRedaction,
 } from "@cognia/redact"
-import type { TwinSourceFormat, TwinSourceKind, VectorBackend } from "@/types/twin"
+import type {
+  TwinSourceFormat,
+  TwinSourceKind,
+  VectorBackend,
+} from "@cognia/plugin-contract/types/twin/index"
 import type { RagEmbeddingProvider } from "@cognia/provider-embedding/embedding-catalog"
-import type { StepExecutionContext, StepExecutionResult } from "@/types/workflow/visual"
+import type {
+  StepExecutionContext,
+  StepExecutionResult,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import {
   openWorkflowKnowledgeArtifact,
   storeWorkflowKnowledgeArtifact,

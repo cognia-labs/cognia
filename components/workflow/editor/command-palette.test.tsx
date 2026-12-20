@@ -4,7 +4,7 @@
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { CommandPalette } from "./command-palette"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 // next/navigation isn't available in jsdom; provide a Jest mock.
 const pushSpy = jest.fn()

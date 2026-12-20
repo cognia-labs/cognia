@@ -5,7 +5,7 @@ import type {
   SiteOperationEventRow,
   SiteOperationRow,
   SiteVersionRow,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 
 jest.mock("dexie-react-hooks", () => ({ useLiveQuery: jest.fn() }))
 jest.mock("@/lib/db/sites", () => ({

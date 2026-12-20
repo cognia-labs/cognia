@@ -22,8 +22,11 @@
  */
 
 import { getConnectorConversationState } from "@/lib/db/connector-conversation-state"
-import type { OutboundRequest } from "@/types/connectors"
-import { parseConversationKey, type ConversationDeliveryTarget } from "@/types/connectors/event"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/index"
+import {
+  parseConversationKey,
+  type ConversationDeliveryTarget,
+} from "@cognia/plugin-contract/types/connectors/event"
 
 import {
   messagePointers,

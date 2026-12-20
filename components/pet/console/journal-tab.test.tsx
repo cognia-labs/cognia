@@ -23,7 +23,7 @@ import { listPetActivityPage } from "@/lib/db/pet"
 import { JOURNAL_KIND_ICONS, JOURNAL_PAGE, JournalTab, groupByLocalDay } from "./journal-tab"
 import en from "@/i18n/messages/en/pet.json"
 import zh from "@/i18n/messages/zh-CN/pet.json"
-import type { PetActivityRow } from "@/types/pet"
+import type { PetActivityRow } from "@cognia/plugin-contract/types/pet/index"
 
 const pageMock = listPetActivityPage as jest.Mock
 

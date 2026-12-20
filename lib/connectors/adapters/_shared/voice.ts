@@ -1,6 +1,6 @@
 /** Pure normalization for platform-provided voice conversions and ASR hints. */
 import { evaluateFetchTarget } from "@cognia/network-guard"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 export function normalizeInboundVoice(input: {
   url: string

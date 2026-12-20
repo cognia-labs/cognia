@@ -40,7 +40,7 @@ import { DroppedSpansBadge } from "./dropped-spans-badge"
 import type { RangePreset } from "@/lib/observability/time-range"
 import type { TraceFilters } from "@/lib/observability/filters"
 import type { RefreshMs } from "@/stores/observability/observability-store"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 import type { TraceRollupRow } from "@/lib/observability/trace-rollup"
 import type { DashboardConfig } from "@/lib/observability/dashboard-config"
 

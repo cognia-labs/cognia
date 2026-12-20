@@ -21,7 +21,10 @@ import { executeRunControlCommand, type RunControlResult } from "@/lib/execution
 import { isWellFormedDeliveryAnswer } from "@/lib/execution/delivery-decision-answer"
 import { isWellFormedSquadReviewDecision } from "@/lib/execution/squad-review-decision"
 import { localConsoleOperatorIds } from "@/lib/execution/local-operator"
-import type { RunControlAction, RunControlCommand } from "@/types/execution/run"
+import type {
+  RunControlAction,
+  RunControlCommand,
+} from "@cognia/plugin-contract/types/execution/run"
 
 const ACTIONS: ReadonlySet<string> = new Set<RunControlAction>([
   "pause",

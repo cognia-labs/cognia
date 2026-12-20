@@ -14,7 +14,7 @@ import {
 } from "./permission-decisions"
 import { getPermissionGuard, resetPermissionGuard } from "./permission-guard"
 import { __setPluginSecurityPostureForTesting } from "./security-posture"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 
 const dbFixture = createDbTestFixture()
 

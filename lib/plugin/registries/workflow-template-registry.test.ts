@@ -1,4 +1,4 @@
-import type { PluginWorkflowTemplateDef } from "@/types/plugin/plugin-workflow-template"
+import type { PluginWorkflowTemplateDef } from "@cognia/plugin-contract/types/plugin/plugin-workflow-template"
 import {
   __resetWorkflowTemplatesForTesting,
   getWorkflowTemplate,

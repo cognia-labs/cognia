@@ -24,7 +24,10 @@ import { listTwinSourcesByTwin } from "@/lib/db/twin-sources"
 import { getTwinProfile } from "@/lib/db/twin-profile"
 import { observeTwinRuntimeSettings, saveTwinRuntimeSettings } from "@/lib/db/twin-runtime-settings"
 import { usePlatform } from "@/hooks/use-platform"
-import { DEFAULT_TWIN_RUNTIME_SETTINGS, type TwinRuntimeSettings } from "@/types/twin"
+import {
+  DEFAULT_TWIN_RUNTIME_SETTINGS,
+  type TwinRuntimeSettings,
+} from "@cognia/plugin-contract/types/twin/index"
 import { TwinOverviewCard } from "./twin-overview-card"
 import { TwinCronCard } from "./twin-cron-card"
 import { TwinInjectLogCard } from "./twin-inject-log-card"

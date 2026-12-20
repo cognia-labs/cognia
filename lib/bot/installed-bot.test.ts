@@ -2,7 +2,7 @@
 
 import "fake-indexeddb/auto"
 
-import type { PluginBotDef } from "@/types/plugin/plugin-bot"
+import type { PluginBotDef } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import { createBotDefinition } from "@/lib/db/bot-definitions"
 import { installBot } from "@/lib/db/bot-installations"

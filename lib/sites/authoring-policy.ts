@@ -1,4 +1,4 @@
-import type { SiteAuthoringPolicy } from "@/types/sites"
+import type { SiteAuthoringPolicy } from "@cognia/plugin-contract/types/sites"
 
 export type SiteAuthoringCapability = "view" | "edit" | "deploy" | "manage"
 

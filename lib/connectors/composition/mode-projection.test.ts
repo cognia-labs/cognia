@@ -1,5 +1,5 @@
-import { ALL_MODES } from "@/types/connectors/policy"
-import type { ConnectorMode } from "@/types/connectors/policy"
+import { ALL_MODES } from "@cognia/plugin-contract/types/connectors/policy"
+import type { ConnectorMode } from "@cognia/plugin-contract/types/connectors/policy"
 
 import {
   authorityFromApprovalMode,

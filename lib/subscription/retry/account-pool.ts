@@ -19,7 +19,7 @@
 
 import { MAX_ATTEMPTS_PER_OPERATION, credentialKey, type SubscriptionBreaker } from "./breaker"
 
-import type { AccountSummary } from "@/types/subscription"
+import type { AccountSummary } from "@cognia/plugin-contract/types/subscription/index"
 
 /** Health values that mean the credential cannot serve a request at all. */
 const UNUSABLE_HEALTH: ReadonlySet<AccountSummary["health"]> = new Set([

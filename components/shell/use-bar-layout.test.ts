@@ -10,7 +10,7 @@ import {
   DEFAULT_STATUS_BAR_LAYOUT,
   DEFAULT_TITLE_BAR_LAYOUT,
   type BarLayout,
-} from "@/types/shell/bars"
+} from "@cognia/plugin-contract/types/shell/bars"
 
 // The catalog's platform filter reads `usePlatform`. Default to the desktop
 // shell (where every segment exists) and let a test switch it to "web" to

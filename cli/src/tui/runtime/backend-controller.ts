@@ -16,7 +16,10 @@
  * Every host effect is injected, so the whole orchestration unit-tests without
  * spawning anything.
  */
-import type { AcpCapabilities, ExternalAgentConfig } from "@/types/agent/external-agent"
+import type {
+  AcpCapabilities,
+  ExternalAgentConfig,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import {
   createAgentFromPreset,
   getPresetConfig,

@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
-import type { PluginTreeNode, TreeDataProvider } from "@/types/plugin/plugin-view"
+import type { PluginTreeNode, TreeDataProvider } from "@cognia/plugin-contract/types/plugin/plugin-view"
 import { executeCommand } from "@/lib/plugin/commands/registry"
 import { loggers } from "@cognia/logging"
 import { ResolvedRailIcon } from "@/components/shell/plugin-view-container-panel"

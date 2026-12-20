@@ -9,7 +9,7 @@
 // hourly tick celebrates again. The scan is kept as a backstop for profiles
 // written before the marker existed.
 
-import type { PetActivityRow, PetProfile } from "@/types/pet"
+import type { PetActivityRow, PetProfile } from "@cognia/plugin-contract/types/pet/index"
 import { getPetProfile, listPetActivity, patchPetProfile } from "@/lib/db/pet"
 import { localDayKey } from "@/lib/pet/economy/streak"
 import { enqueuePetWork } from "@/lib/pet/runtime/pet-scope"

@@ -18,7 +18,7 @@
  * what the editor shows is what is sent.
  */
 
-import type { AgentPlan, PlanStep } from "@/types/agent/plan"
+import type { AgentPlan, PlanStep } from "@cognia/plugin-contract/types/agent/plan"
 import { resolvePrompt } from "@/lib/prompts/resolve"
 import type { PromptOverrideSnapshot } from "@/lib/prompts/snapshot"
 import { definePrompt, type PromptResolutionContext } from "@/lib/prompts/types"

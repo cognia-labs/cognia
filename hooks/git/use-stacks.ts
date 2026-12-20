@@ -31,7 +31,7 @@ import {
   type RestackStackResult,
 } from "@/lib/stack/restack"
 import { validateStack, type StackVerdict } from "@/lib/stack/validate"
-import type { GitStackLayerState } from "@/types/git"
+import type { GitStackLayerState } from "@cognia/plugin-contract/types/git/index"
 
 /** A tip a restack pinned before moving the branch off it. */
 export interface StackHistoryEntry {

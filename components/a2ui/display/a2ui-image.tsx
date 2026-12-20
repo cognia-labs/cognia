@@ -13,7 +13,10 @@ import Image from "next/image"
 import React, { useState, memo } from "react"
 import { cn } from "@/lib/utils"
 import { ImageIcon } from "lucide-react"
-import type { A2UIComponentProps, A2UIImageComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIImageComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { safeA2UIMediaSrc } from "@/lib/a2ui/url-policy"
 import { useA2UIData } from "../a2ui-context"
 

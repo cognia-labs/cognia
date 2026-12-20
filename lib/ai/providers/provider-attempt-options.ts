@@ -12,7 +12,10 @@ import { resolveCommandcodeVaultCredential } from "@/lib/subscription/commandcod
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
 import { resolveManagedSubscriptionCredential } from "@/lib/subscription/core/managed-key-credential"
 import { resolveCodexVaultCredential } from "@/lib/subscription/codex/chat-bridge"
-import { isCodexChatProviderId, isOpencodeChatProviderId } from "@/types/subscription"
+import {
+  isCodexChatProviderId,
+  isOpencodeChatProviderId,
+} from "@cognia/plugin-contract/types/subscription/index"
 import { getBuiltInProviderDefaultModel } from "@cognia/provider-types/built-in-provider-catalog"
 import {
   resolveModelContextLength,

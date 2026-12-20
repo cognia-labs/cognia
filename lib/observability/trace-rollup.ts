@@ -8,7 +8,7 @@
  *    parent/child tree with offset/width geometry for the Tempo-style drawer.
  */
 
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 import { accountingSpans } from "@cognia/agent-trace/accounting"
 import { isErrorSpan } from "./span-semantics"
 import type {

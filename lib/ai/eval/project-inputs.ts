@@ -5,8 +5,8 @@ import {
   type EvalProjectDataset,
   type EvalVariant,
 } from "@cognia/eval-core"
-import type { EvalCase, EvalDataset } from "@/types/eval/eval"
-import type { EvalDatasetVersion } from "@/types/eval/version"
+import type { EvalCase, EvalDataset } from "@cognia/plugin-contract/types/eval/eval"
+import type { EvalDatasetVersion } from "@cognia/eval-core/domain/version"
 import {
   createProviderSettingsSnapshot,
   resolveFeatureProvider,

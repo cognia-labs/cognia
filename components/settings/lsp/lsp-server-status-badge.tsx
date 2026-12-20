@@ -10,7 +10,7 @@
  */
 
 import { useTranslations } from "next-intl"
-import type { LspServerStatus } from "@/types/lsp/config"
+import type { LspServerStatus } from "@cognia/plugin-contract/types/lsp/config"
 import type { LspInstallProgressEvent } from "@/lib/plugin/lsp/lsp-client-adapter-tauri"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"

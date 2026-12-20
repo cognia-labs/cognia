@@ -26,7 +26,7 @@ import {
   registerWorkflowTemplate,
   __resetWorkflowTemplatesForTesting,
 } from "@/lib/plugin/registries/workflow-template-registry"
-import type { PluginWorkflowTemplateDef } from "@/types/plugin/plugin-workflow-template"
+import type { PluginWorkflowTemplateDef } from "@cognia/plugin-contract/types/plugin/plugin-workflow-template"
 
 const messages = {
   workflowEditor: {

@@ -13,7 +13,10 @@ import {
   upsertSession,
   __TESTING__,
 } from "./canvas-sessions"
-import type { CollaborativeSession, Participant } from "@/types/canvas/collaboration"
+import type {
+  CollaborativeSession,
+  Participant,
+} from "@cognia/plugin-contract/types/canvas/collaboration"
 import { createDbTestFixture } from "./test-fixture"
 
 const dbFixture = createDbTestFixture()

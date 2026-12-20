@@ -1,7 +1,7 @@
 import { collectRadarItems, computeHeatmap } from "./collect"
 import { listMemories } from "@/lib/db/memories"
-import type { Memory } from "@/types/memory/memory"
-import type { RadarDataItem } from "@/types/radar"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
+import type { RadarDataItem } from "@cognia/plugin-contract/types/radar/index"
 
 jest.mock("@/lib/db/memories", () => ({ listMemories: jest.fn() }))
 jest.mock("@/lib/db/captured-items", () => ({ listCapturedItemsSince: jest.fn(async () => []) }))

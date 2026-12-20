@@ -4,7 +4,10 @@
 
 import { renderHook, act, waitFor } from "@testing-library/react"
 import { useCollaborativeSession } from "./use-collaborative-session"
-import type { Participant, CollaborativeSession } from "@/types/canvas/collaboration"
+import type {
+  Participant,
+  CollaborativeSession,
+} from "@cognia/plugin-contract/types/canvas/collaboration"
 
 // Mock CRDT store
 const mockCreateSession = jest.fn()

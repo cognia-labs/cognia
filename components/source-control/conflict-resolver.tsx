@@ -24,7 +24,7 @@ import { resolveActiveThemeColors } from "@/lib/themes"
 import { useSettingsStore } from "@/stores"
 import { languageFromPath } from "@/lib/git/language-map"
 import { cn } from "@/lib/utils"
-import type { ConflictSide, GitConflict } from "@/types/git"
+import type { ConflictSide, GitConflict } from "@cognia/plugin-contract/types/git/index"
 
 const MonacoDiff = dynamic(
   () => import("@/lib/canvas/monaco-loader").then((m) => m.loadMonacoDiffEditor()),

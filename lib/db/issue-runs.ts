@@ -33,8 +33,8 @@ import type {
   IssueRunKind,
   IssueRunStatus,
   IssueRunWakeup,
-} from "@/types/issues"
-import { isActiveIssueRunStatus } from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
+import { isActiveIssueRunStatus } from "@cognia/plugin-contract/types/issues/index"
 import { getDb } from "./schema"
 import { appendIssueEvent } from "./issue-events"
 import { deliveryDigest, sameIssueArtifact } from "@/lib/issues/deliverables"

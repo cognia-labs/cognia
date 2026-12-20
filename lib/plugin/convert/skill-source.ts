@@ -20,7 +20,7 @@
  */
 
 import { parseSkillMarkdown } from "@/lib/skills/markdown-io"
-import type { PluginSkillDef } from "@/types/plugin/plugin-skill"
+import type { PluginSkillDef } from "@cognia/plugin-contract/types/plugin/plugin-skill"
 import { slugify } from "./identity"
 import type { ConvertCandidate } from "./types"
 

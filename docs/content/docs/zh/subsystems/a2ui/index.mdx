@@ -12,7 +12,7 @@ description: Agent-to-UI 协议——Claude 通过 MCP 工具发出声明式组�
   markdown。智能体调用 MCP 工具发出声明式组件树。浏览器渲染器将其转为实时 React 面板。用户点击
   作为 `userAction` 事件回传给智能体。这套协议被三种运行时共享——应用内 Claude 会话、外部 CLI agent
   （Cursor / Codex / Gemini / Claude Code）、IM 连接器（飞书 / Telegram / Discord……）——靠的是
-  一份 schema（`types/a2ui/schema.ts`，v0.9）和一个 Zustand store
+  一份 schema（`packages/plugin-contract/src/types/a2ui/schema.ts`，v0.9）和一个 Zustand store
   （`stores/a2ui/a2ui-store.ts:processMessage`）。
 </TLDR>
 
@@ -22,7 +22,7 @@ description: Agent-to-UI 协议——Claude 通过 MCP 工具发出声明式组�
   <Stat label="组件类型" value="70" hint="builtInComponents 分发表 · 标准 catalog 61 个" />
   <Stat label="输出 profile" value="22" hint="lib/a2ui/output-profiles.ts" />
   <Stat label="内置模板" value="13" hint="lib/a2ui/templates/" />
-  <Stat label="Schema 版本" value="v0.9" hint="types/a2ui/schema.ts:3" />
+  <Stat label="Schema 版本" value="v0.9" hint="packages/plugin-contract/src/types/a2ui/schema.ts:3" />
 </StatGrid>
 
 ## 它解决什么
@@ -34,7 +34,7 @@ description: Agent-to-UI 协议——Claude 通过 MCP 工具发出声明式组�
 3. 用户点了按钮或改了字段 → renderer 向事件总线发出 `userAction` / `dataModelChange`。
 4. 聊天回路把这些事件折叠进下一轮 → agent 继续编排。
 
-下面的一切都是同一份声明式契约（`types/a2ui/schema.ts`），由同一个 parser、同一个 catalog、同一个 renderer、同一个 store 实现——再投影到 agent 所在的那个运行时。
+下面的一切都是同一份声明式契约（`packages/plugin-contract/src/types/a2ui/schema.ts`），由同一个 parser、同一个 catalog、同一个 renderer、同一个 store 实现——再投影到 agent 所在的那个运行时。
 
 ## 模块地图
 
@@ -136,7 +136,7 @@ sequenceDiagram
 
 ## 五种 Server 消息
 
-契约是五种消息类型（`types/a2ui/schema.ts`），不是四种。每一种通过一个 parser 类型守卫与一个 store action 一一对应。
+契约是五种消息类型（`packages/plugin-contract/src/types/a2ui/schema.ts`），不是四种。每一种通过一个 parser 类型守卫与一个 store action 一一对应。
 
 | 消息 `type` | 守卫（`parser.ts`） | Store action（`a2ui-store.ts`） | 效果 |
 | --- | --- | --- | --- |

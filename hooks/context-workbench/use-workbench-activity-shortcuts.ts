@@ -24,7 +24,7 @@
 
 import { useAppShortcut } from "@/hooks/shortcuts/use-app-shortcut"
 import { revealActiveWorkbenchActivity } from "@/lib/context-workbench/active-context"
-import type { ContextActivity } from "@/types/context-workbench"
+import type { ContextActivity } from "@cognia/plugin-contract/types/context-workbench"
 
 /**
  * Shortcut id → activity. Keyed by id rather than derived from

@@ -4,7 +4,7 @@
  * Host's dispatcher (`agent-tool-dispatch.ts`) answers with a
  * `plugin_tool_response`. The CLI and headless hosts reuse them.
  */
-import type { PluginToolContext } from "@/types/plugin"
+import type { PluginToolContext } from "@cognia/plugin-contract/types/plugin/index"
 import type { RemoteExecutionContext } from "@/lib/ai/agent/execution/remote-execution"
 
 export interface PluginToolExecRequest {

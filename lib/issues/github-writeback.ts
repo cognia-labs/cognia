@@ -49,9 +49,17 @@ import { listIssuesByExternalKey } from "@/lib/db/issues"
 import { getDb } from "@/lib/db/schema"
 import { GITHUB_DOT_COM } from "@/lib/github/host"
 import { githubReadAccountsFor } from "@/lib/integrations/github-read-credential"
-import { externalKeyOf } from "@/types/issues"
-import type { Issue, IssueActor, IssueEvent, IssueGithubRef } from "@/types/issues"
-import type { IntegrationAccount, IntegrationActionJob } from "@/types/plugin/plugin-integration"
+import { externalKeyOf } from "@cognia/plugin-contract/types/issues/index"
+import type {
+  Issue,
+  IssueActor,
+  IssueEvent,
+  IssueGithubRef,
+} from "@cognia/plugin-contract/types/issues/index"
+import type {
+  IntegrationAccount,
+  IntegrationActionJob,
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
 
 const log = loggers.store
 

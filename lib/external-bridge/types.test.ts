@@ -16,7 +16,10 @@ import {
   TOOL_TO_SCOPE,
   WORKFLOW_MCP_LIFECYCLE_TOOL_NAMES,
 } from "./types"
-import { withKnownBridgeScopes, type BridgeScope } from "@/types/external-bridge"
+import {
+  withKnownBridgeScopes,
+  type BridgeScope,
+} from "@cognia/plugin-contract/types/external-bridge/index"
 
 describe("external-bridge types", () => {
   it("ALL_BRIDGE_SCOPES contains every default scope", () => {

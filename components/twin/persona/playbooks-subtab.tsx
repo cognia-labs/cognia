@@ -29,7 +29,7 @@ import {
   setPlaybookPinned,
   updatePlaybook,
 } from "@/lib/db/twin-profile"
-import type { Playbook } from "@/types/twin"
+import type { Playbook } from "@cognia/plugin-contract/types/twin/index"
 import { PlaybookEditorDialog } from "./playbook-editor-dialog"
 
 export interface PlaybooksSubtabProps {

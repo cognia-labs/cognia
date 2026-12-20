@@ -1,4 +1,4 @@
-import type { PetSkinRenderProps } from "@/types/pet"
+import type { PetSkinRenderProps } from "@cognia/plugin-contract/types/pet/index"
 import type { MediaClip, MediaPackManifest } from "./manifest"
 
 export interface MediaMotionPlan {

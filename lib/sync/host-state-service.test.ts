@@ -94,7 +94,7 @@ import { useChatStore } from "@/stores/chat/chat-store"
 import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { MobileOutboundJobRow } from "@/lib/db/mobile-outbound-types"
-import type { ContextSelectionRef } from "@/types/artifact/artifact"
+import type { ContextSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { AgentEventEnvelope } from "@cognia/agent-config-types/agent-execution"
 import { computeSequenceDigest } from "@cognia/agent-config-types/canonical-session"
 import {

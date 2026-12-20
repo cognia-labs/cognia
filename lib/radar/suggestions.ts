@@ -2,7 +2,7 @@
 import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { DEFAULT_EXECUTION_CONFIG, type ScheduledTask } from "@/types/scheduler"
-import type { RadarReport, RadarSuggestion } from "@/types/radar"
+import type { RadarReport, RadarSuggestion } from "@cognia/plugin-contract/types/radar/index"
 
 export function radarSuggestions(report: RadarReport): RadarSuggestion[] {
   return (

@@ -70,7 +70,7 @@ import type {
   PythonLoadResult,
   PluginChildLifecycleAPI,
   PluginOptionalServiceListener,
-} from "@/types/plugin"
+} from "@cognia/plugin-contract/types/plugin/index"
 import { PluginLoader, type PluginLoaderOptions } from "@/lib/plugin/core/loader"
 import type { PluginRealmContext } from "./realm"
 import { PluginLibraryModules } from "@/lib/plugin/library/modules"
@@ -166,7 +166,7 @@ import {
   isFullCommitSha,
   recordInstallOrigin,
 } from "@/lib/plugin/origin/install-origin"
-import type { CogpackProvenance } from "@/types/plugin/plugin-cogset"
+import type { CogpackProvenance } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import { emitPluginIntentChange } from "./plugin-intent-events"
 import { collectPluginRuntimeProfileDiagnostics } from "@/lib/plugin/core/runtime-compatibility"
 import {
@@ -1418,7 +1418,9 @@ export class PluginManager {
   private serviceProviderMetadata(
     pluginId: string | undefined,
     serviceId: string
-  ): import("@/types/plugin/plugin").PluginServiceProviderMetadata | undefined {
+  ):
+    | import("@cognia/plugin-contract/types/plugin/plugin").PluginServiceProviderMetadata
+    | undefined {
     const plugins = usePluginStore.getState().plugins
     const manifest = pluginId ? plugins[pluginId]?.manifest : undefined
     const range = manifest && declaredServiceRange(manifest, serviceId)
@@ -1438,7 +1440,7 @@ export class PluginManager {
   createPluginServicesAPI(
     pluginId?: string,
     getContext?: () => PluginContext | undefined
-  ): import("@/types/plugin").PluginServicesAPI {
+  ): import("@cognia/plugin-contract/types/plugin/index").PluginServicesAPI {
     const root = pluginId ? this.getPluginDisposableScope(pluginId) : undefined
     const serviceAccess = {
       serviceRegistry: this.serviceRegistry,
@@ -1454,8 +1456,8 @@ export class PluginManager {
       return pluginId
     }
     const mergeSignal = (
-      options?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
-    ): import("@/types/plugin/plugin-messaging").PluginIPCCallOptions => {
+      options?: import("@cognia/plugin-contract/types/plugin/plugin-messaging").PluginIPCCallOptions
+    ): import("@cognia/plugin-contract/types/plugin/plugin-messaging").PluginIPCCallOptions => {
       const scopeSignal = root?.signal
       const signals = [scopeSignal, options?.signal].filter((sig): sig is AbortSignal =>
         Boolean(sig)
@@ -1476,7 +1478,7 @@ export class PluginManager {
       serviceId: string,
       method: string,
       args: unknown[] = [],
-      options?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+      options?: import("@cognia/plugin-contract/types/plugin/plugin-messaging").PluginIPCCallOptions
     ): Promise<T> => {
       const callerId = requireCaller()
       requireServiceIpcPermission(callerId, "call")
@@ -1554,7 +1556,7 @@ export class PluginManager {
         serviceId: string,
         method: string,
         args: unknown[] = [],
-        options?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+        options?: import("@cognia/plugin-contract/types/plugin/plugin-messaging").PluginIPCCallOptions
       ) => {
         const callerId = requireCaller()
         requireServiceIpcPermission(callerId, "tryCall")
@@ -1584,7 +1586,7 @@ export class PluginManager {
         serviceId: string,
         method: string,
         args: unknown[] = [],
-        options?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+        options?: import("@cognia/plugin-contract/types/plugin/plugin-messaging").PluginIPCCallOptions
       ) => {
         const callerId = requireCaller()
         requireServiceIpcPermission(callerId, "callStream")
@@ -1640,14 +1642,17 @@ export class PluginManager {
         >,
       >(
         serviceId: string,
-        options?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+        options?: import("@cognia/plugin-contract/types/plugin/plugin-messaging").PluginIPCCallOptions
       ) =>
-        new Proxy({} as import("@/types/plugin/plugin-library").PluginLibraryClient<TMethods>, {
-          get: (_target, prop) => {
-            if (typeof prop !== "string" || prop === "then") return undefined
-            return (...args: unknown[]) => callService(serviceId, prop, args, options)
-          },
-        }),
+        new Proxy(
+          {} as import("@cognia/plugin-contract/types/plugin/plugin-library").PluginLibraryClient<TMethods>,
+          {
+            get: (_target, prop) => {
+              if (typeof prop !== "string" || prop === "then") return undefined
+              return (...args: unknown[]) => callService(serviceId, prop, args, options)
+            },
+          }
+        ),
     }
   }
 
@@ -8152,7 +8157,9 @@ export class PluginManager {
    */
   private async attachPluginSkillsToCharacters(
     pluginId: string,
-    skills: ReadonlyArray<import("@/types/plugin/plugin-skill").PluginSkillDef>
+    skills: ReadonlyArray<
+      import("@cognia/plugin-contract/types/plugin/plugin-skill").PluginSkillDef
+    >
   ): Promise<void> {
     const { resolveCharacterById, updateCharacter } = await import("@/lib/db/characters")
     // Build a per-character bag of skill ids to add. Done in two passes so
@@ -8193,7 +8200,9 @@ export class PluginManager {
    * clean round-trip.
    */
   private async detachPluginSkillsFromCharacters(
-    skills: ReadonlyArray<import("@/types/plugin/plugin-skill").PluginSkillDef>
+    skills: ReadonlyArray<
+      import("@cognia/plugin-contract/types/plugin/plugin-skill").PluginSkillDef
+    >
   ): Promise<void> {
     const { listResolvedCharacters, updateCharacter } = await import("@/lib/db/characters")
     const drop = new Set(skills.map((s) => s.id))

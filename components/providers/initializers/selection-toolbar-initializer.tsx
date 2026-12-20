@@ -67,7 +67,7 @@ import { selectComposerContextSelections, useChatStore } from "@/stores/chat"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
 import { useSessionStore } from "@/stores/chat/session-store"
 import { useUIStore } from "@/stores/ui"
-import type { ExternalSelectionRef } from "@/types/artifact/artifact"
+import type { ExternalSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 import { classifySelection } from "@/lib/selection/classify-selection"
 import { selectionIsSecure } from "@/components/selection-toolbar/selection-toolbar-actions"
 import {

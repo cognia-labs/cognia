@@ -33,7 +33,7 @@
  */
 
 import type { ApprovalDecision } from "@/lib/runtime/approval-bus"
-import type { TeamRunOrigin } from "@/types/agent/agent-team"
+import type { TeamRunOrigin } from "@cognia/plugin-contract/types/agent/agent-team"
 
 /**
  * Canonical definition lives in `types/agent/agent-team.ts` so `types/`

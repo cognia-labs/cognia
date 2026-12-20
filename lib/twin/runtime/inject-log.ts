@@ -14,7 +14,7 @@
 
 import { generateSpanId, generateTraceId } from "@cognia/agent-trace/emitter"
 import { insertSpan, queryRecent } from "@/lib/db/agent-traces"
-import type { AgentTraceSpan, SpanSurface } from "@/types/agent-trace/span"
+import type { AgentTraceSpan, SpanSurface } from "@cognia/plugin-contract/types/agent-trace/span"
 
 const LIMIT = 200
 

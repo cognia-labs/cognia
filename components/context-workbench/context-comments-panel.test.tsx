@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import type { ContextComment } from "@/types/context-comment"
+import type { ContextComment } from "@cognia/plugin-contract/types/context-comment"
 import { useChatStore } from "@/stores/chat"
 import { ContextCommentsPanel } from "./context-comments-panel"
 

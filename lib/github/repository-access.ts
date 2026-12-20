@@ -25,7 +25,7 @@ import { parseForgeRemote } from "@/lib/stack/forge/remote"
 import { getOctokitForRepo } from "./octokit-factory"
 import { GITHUB_DOT_COM, isGithubDotCom, type GithubHost } from "./host"
 import type { OctokitLike } from "./pr-observe/types"
-import type { GitDefaultBranch, GitRemote } from "@/types/git"
+import type { GitDefaultBranch, GitRemote } from "@cognia/plugin-contract/types/git/index"
 
 /**
  * Parse a GitHub "owner/name" from an https or ssh remote URL.

@@ -6,7 +6,7 @@
  */
 
 import { GOVERNANCE_CONTRACT_VERSION } from "@cognia/agent-config-types/governance"
-import type { DecisionRecord } from "@/types/twin"
+import type { DecisionRecord } from "@cognia/plugin-contract/types/twin/index"
 import { sha256Hex } from "@/lib/data/crypto"
 import { createConflictSet, type GovernanceAssertion } from "@/lib/governance/conflict"
 import {

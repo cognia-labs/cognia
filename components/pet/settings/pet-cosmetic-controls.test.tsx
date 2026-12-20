@@ -27,7 +27,7 @@ import { PetCosmeticControls } from "./pet-cosmetic-controls"
 import { PALETTE_PRESETS } from "@/lib/pet/bones/palettes"
 import { createDefaultProfile } from "@/lib/pet/defaults"
 import { computePetView } from "@/lib/pet/runtime/pet-view"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 
 function petResult(over: Partial<PetProfile> = {}) {
   const profile: PetProfile = {

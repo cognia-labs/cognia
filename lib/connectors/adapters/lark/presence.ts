@@ -19,7 +19,7 @@
  * pre-truncates via `formatShortStatus`, we hard-truncate again as defense.
  */
 
-import type { PresenceStatusInput } from "@/types/connectors/presence"
+import type { PresenceStatusInput } from "@cognia/plugin-contract/types/connectors/presence"
 import { truncateWeighted } from "@/lib/usage/status-snapshot"
 
 /** Chunk `batch_open`/`batch_close` user lists to Lark's 50-user cap. */

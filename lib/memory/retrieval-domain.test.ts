@@ -14,7 +14,7 @@ jest.mock("./lifecycle/rebuild-vectors", () => ({ rebuildMemoryVectors: jest.fn(
 import { getMemory } from "@/lib/db/memories"
 import { RetrievalDomainUnavailableError } from "@/lib/retrieval/domain-errors"
 import type { ContextTurnContext } from "@/lib/modules/manifest-types"
-import { DEFAULT_MEMORY_CONFIG, type Memory } from "@/types/memory/memory"
+import { DEFAULT_MEMORY_CONFIG, type Memory } from "@cognia/plugin-contract/types/memory/memory"
 import type { RetrievalScopeMap } from "@/types/modules/ports/retrieval-domain"
 import { authorizeMemoryRead, narrowReaderToCaller } from "./api/read-memory"
 import { rebuildMemoryVectors } from "./lifecycle/rebuild-vectors"

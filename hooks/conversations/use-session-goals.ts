@@ -19,7 +19,7 @@ import { useLiveQuery } from "dexie-react-hooks"
 
 import { listGoalsForSessions } from "@/lib/db/goals"
 import { isOpenGoal } from "@/lib/goal/overview-filter"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 export type SessionGoalMap = ReadonlyMap<string, Goal>
 

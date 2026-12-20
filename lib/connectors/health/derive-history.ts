@@ -22,7 +22,7 @@
  * reused on the server / in workers.
  */
 
-import type { AuditEntry, AuditKind } from "@/types/connectors/audit"
+import type { AuditEntry, AuditKind } from "@cognia/plugin-contract/types/connectors/audit"
 
 export type HealthCellState = "running" | "starting" | "degraded" | "down" | "unknown"
 

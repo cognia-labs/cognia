@@ -1,6 +1,6 @@
 import { enrichDiscordInboundMedia, isDiscordCdnUrl } from "./inbound-media"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 const CDN = "https://cdn.discordapp.com/attachments/100/200/shot.png"
 

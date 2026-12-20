@@ -13,7 +13,7 @@ import type { ChatSession, MessageReplyTo } from "@cognia/agent-config-types"
 
 import type { ChatTemplateRun } from "@/lib/chat/template/run"
 import type { SubmittedFile } from "@/lib/chat/attachments/dispatch"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import { getDb } from "@/lib/db/schema"
 
 import { sendManualReply, type SendManualReplyOutcome } from "@/lib/connectors/inbox-writes"

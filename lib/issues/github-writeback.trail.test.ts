@@ -15,8 +15,8 @@ import { createIssue } from "@/lib/db/issues"
 import { listIssueEvents } from "@/lib/db/issue-events"
 import { onIssueEvent } from "@/lib/issues/event-bus"
 import { buildActivityData } from "@/lib/issues/wakeups/bridge"
-import type { IssueEvent } from "@/types/issues"
-import type { IntegrationActionJob } from "@/types/plugin/plugin-integration"
+import type { IssueEvent } from "@cognia/plugin-contract/types/issues/index"
+import type { IntegrationActionJob } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import {
   GITHUB_DELIVERY_PLUGIN_ID,
   GITHUB_INTEGRATION_ID,

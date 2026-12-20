@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { PluginDependencyPanel } from "./plugin-dependency-panel"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 // Unified dependency view reused by the marketplace detail sheet, installed
 // overview, and GitHub install preview. Three sections render conditionally:

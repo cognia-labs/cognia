@@ -12,7 +12,7 @@ import {
   expandManifestPermission,
   clearAllPluginApiPermissions,
 } from "./permission-api"
-import type { PluginAPIPermission } from "@/types/plugin/plugin"
+import type { PluginAPIPermission } from "@cognia/plugin-contract/types/plugin/plugin"
 import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import { requestPluginPermission } from "@/lib/plugin/security/permission-requests"
 import { recordRevocation } from "@/lib/plugin/security/permission-decisions"

@@ -35,7 +35,7 @@ import {
 } from "@/components/ui/select"
 import { transport } from "@/lib/tauri"
 import { issueHostAdminLease } from "@/lib/tauri/admin-lease"
-import type { AcpPermissionMode, ExternalAgentProtocol } from "@/types/agent/external-agent"
+import type { AcpPermissionMode, ExternalAgentProtocol } from "@cognia/plugin-contract/types/agent/external-agent"
 
 import {
   PERMISSION_MODE_LABEL_KEY,

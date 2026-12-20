@@ -5,7 +5,7 @@
  * renderer's shapes drift away from what the sidecar reads, and the test runs
  * the builtin defaults through the sidecar's own `buildServers`.
  */
-import type { LspSendOptions, LspServerConfig } from "@/types/lsp/config"
+import type { LspSendOptions, LspServerConfig } from "@cognia/plugin-contract/types/lsp/config"
 import { buildServers } from "../../sidecar/src/services/lsp/servers.ts"
 import type {
   LspSendOptions as SidecarLspSendOptions,

@@ -43,8 +43,8 @@ import {
   registerDocsProvidersForPlugin,
   unregisterDocsProvidersForPlugin,
 } from "@/lib/plugin/bridge/docs-providers-bridge"
-import type { PluginManifest } from "@/types/plugin/plugin"
-import type { PluginTool } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { PluginTool } from "@cognia/plugin-contract/types/plugin/plugin"
 import type { PluginAssetResolver } from "@/lib/plugin/core/plugin-asset-resolver"
 import {
   registerAiProvidersForPlugin,

@@ -32,7 +32,10 @@ import {
   Cell,
   Label,
 } from "recharts"
-import type { A2UIComponentProps, A2UIChartComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIChartComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { useA2UIData } from "@/hooks/a2ui"
 import { resolveArrayOrPath } from "@cognia/a2ui-core/data-model"
 import { CHART_TOOLTIP_STYLE as TOOLTIP_STYLE } from "@/lib/a2ui/chart-constants"

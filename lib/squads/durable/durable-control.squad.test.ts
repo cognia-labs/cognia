@@ -18,7 +18,10 @@ jest.mock("@/stores/squads/agent-team-store/store", () => ({
 import { getDb } from "@/lib/db/schema"
 import { createRunInterrupt } from "@/lib/execution/run-control"
 import { runEventJournal, semanticRunEvent } from "@/lib/db/execution-runs"
-import type { AgentTeamCheckpoint, AgentTeamChildRun } from "@/types/agent/agent-team-runtime"
+import type {
+  AgentTeamCheckpoint,
+  AgentTeamChildRun,
+} from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import { controlSquadRun, type SquadControlDeps } from "./durable-control"
 import type { DurableTeamCoordinator } from "./durable-runtime"
 import { createSquadRunRecords } from "../squad/squad-run-records"

@@ -23,7 +23,7 @@
  */
 
 import { WF_APPROVE_PREFIX, WF_CANCEL_PREFIX } from "./callback-prefixes"
-import type { A2UISegmentContent } from "@/types/connectors/segment"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
 
 export interface ApprovalSurfaceMeta {
   suggestMode?: boolean

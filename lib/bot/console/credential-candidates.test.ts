@@ -5,7 +5,7 @@ import {
   selectedCandidateValue,
 } from "./credential-candidates"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import type { IntegrationAccount } from "@/types/plugin/plugin-integration"
+import type { IntegrationAccount } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 
 function account(overrides: Partial<IntegrationAccount> = {}): IntegrationAccount {
   return {

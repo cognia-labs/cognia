@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { ExternalAgentConfigOptions } from "./config-options"
-import type { AcpConfigOption } from "@/types/agent/external-agent"
+import type { AcpConfigOption } from "@cognia/plugin-contract/types/agent/external-agent"
 
 const OPTIONS: AcpConfigOption[] = [
   {

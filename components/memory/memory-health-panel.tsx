@@ -16,7 +16,7 @@ import {
   TriangleAlertIcon,
 } from "lucide-react"
 
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import type { MemoryLintReport } from "@/lib/memory/lint/run-memory-lint"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"

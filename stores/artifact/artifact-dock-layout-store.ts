@@ -21,7 +21,7 @@ import {
   CONTEXT_WORKBENCH_DRAWER_DEFAULT_SNAP,
   CONTEXT_WORKBENCH_DRAWER_SNAP_POINTS,
   type ContextPanelMode,
-} from "@/types/context-workbench"
+} from "@cognia/plugin-contract/types/context-workbench"
 import {
   CONVERSATION_CHANGES_PANEL_ID,
   PRO_IDE_PANEL_ID,

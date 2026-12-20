@@ -95,7 +95,7 @@ import {
 } from "@/components/artifacts/installed-apps-deletion"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import type { Project } from "@/types"
-import type { WorkspaceRoot } from "@/types/workspace"
+import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 import { isImeComposing } from "@/lib/ui/ime"
 
 const log = loggers.shell

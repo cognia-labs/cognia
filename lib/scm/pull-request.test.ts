@@ -1,4 +1,4 @@
-import type { ExecutionRunInterrupt } from "@/types/execution/run"
+import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 import type { IntegrationWriteDecision } from "@/lib/policy/action-review/plan-integration"
 import { GITHUB_DOT_COM } from "@/lib/github/host"
 import type { OctokitLike } from "@/lib/github/pr-observe/types"

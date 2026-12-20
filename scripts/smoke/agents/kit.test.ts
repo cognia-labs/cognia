@@ -31,7 +31,7 @@ import {
   type PresetId,
   type SmokeContext,
 } from "./kit"
-import type { AcpElicitationRequest } from "@/types/agent/external-agent"
+import type { AcpElicitationRequest } from "@cognia/plugin-contract/types/agent/external-agent"
 
 const installMock = installCliExternalAgentHost as jest.Mock
 const selectMock = selectCliAgentWorkspace as jest.Mock

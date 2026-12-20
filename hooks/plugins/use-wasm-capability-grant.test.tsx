@@ -2,7 +2,7 @@ import { render, renderHook, act } from "@testing-library/react"
 import { useState, useEffect } from "react"
 import { useWasmCapabilityGrant } from "./use-wasm-capability-grant"
 import { applyWasmCapabilityGrant } from "@/lib/plugin/security/wasm-grant"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 jest.mock("@/components/plugins/dialogs/wasm-capability-grant-sheet", () => {
   // Capture the props passed to the sheet so tests can drive confirm /

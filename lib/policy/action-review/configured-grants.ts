@@ -40,9 +40,12 @@ import {
   validateOutboundRecipientGrants,
   type OutboundRecipientGrant,
 } from "@cognia/agent-config-types/action-review"
-import type { CapabilityGrant, ServiceConnection } from "@/types/external-service"
-import type { IntegrationActionRisk } from "@/types/plugin/plugin-integration"
-import type { AgentTeamGithubDeliveryPolicy } from "@/types/agent/agent-team-runtime"
+import type {
+  CapabilityGrant,
+  ServiceConnection,
+} from "@cognia/plugin-contract/types/external-service"
+import type { IntegrationActionRisk } from "@cognia/plugin-contract/types/plugin/plugin-integration"
+import type { AgentTeamGithubDeliveryPolicy } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import { consentedRepositoryPaths } from "@/lib/stack/team-policy"
 
 import {

@@ -24,8 +24,8 @@ import type {
   AgentTeamSteeringReceipt,
   AgentTeamSteeringStatus,
   AgentTeamTrajectoryEvent,
-} from "@/types/agent/agent-team-runtime"
-import type { AgentTeamExecutionConstraints } from "@/types/agent/agent-team-runtime"
+} from "@cognia/plugin-contract/types/agent/agent-team-runtime"
+import type { AgentTeamExecutionConstraints } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import { createContentObject, verifiedContent } from "@cognia/agent-orchestration/content"
 import {
   DEFAULT_DISPATCH_LEASE_TTL_MS,

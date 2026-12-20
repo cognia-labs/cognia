@@ -30,7 +30,7 @@ import {
   type GlanceScope,
   type GlanceUsageScope,
   type GlanceWidthStep,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import { isGlancePluginLocalId } from "./plugin-data"
 import type { GlanceOwnerSurface } from "./registry"

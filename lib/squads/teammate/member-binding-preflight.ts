@@ -14,7 +14,7 @@
 
 import type { Character } from "@cognia/agent-config-types"
 import type { DeploymentProfile } from "@cognia/provider-types/provider-profile"
-import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import { resolveTeammateCapabilities } from "./capability-resolver"
 import {
   migrateTeammateExecutionBinding,

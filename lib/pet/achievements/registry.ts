@@ -2,7 +2,7 @@
 // a snapshot of the profile, recomputed bones, and ledger counters. New entries
 // here automatically flow into the gallery/achievements UI and the check pass.
 
-import type { PetAchievement } from "@/types/pet"
+import type { PetAchievement } from "@cognia/plugin-contract/types/pet/index"
 
 export const PET_ACHIEVEMENTS: PetAchievement[] = [
   {

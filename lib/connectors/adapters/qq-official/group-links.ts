@@ -19,7 +19,7 @@
 import type { InboundLedgerRow, QQGroupLinkRecord } from "@/lib/db/connector-types"
 import { getConnectorConversationState } from "@/lib/db/connector-conversation-state"
 import { getDb } from "@/lib/db/schema"
-import { parseConversationKey } from "@/types/connectors/event"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 
 const LINK_NAMESPACE = "qq-group-link" as const
 const LINK_LEDGER_ADAPTER = "qq-official"

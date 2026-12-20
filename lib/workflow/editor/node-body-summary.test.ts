@@ -1,7 +1,7 @@
 import enNode from "@/i18n/messages/en/workflows/node.json"
 import zhNode from "@/i18n/messages/zh-CN/workflows/node.json"
 import type { Diagnostic } from "@/lib/workflow/diagnostics/types"
-import { WORKFLOW_NODE_KINDS } from "@/types/workflow/visual"
+import { WORKFLOW_NODE_KINDS } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   missingRequiredFromDiagnostics,
   missingRequiredFromValidation,

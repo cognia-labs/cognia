@@ -1,6 +1,6 @@
 import { buildLumeSandboxAdapter, lumeReference } from "./lume-adapter"
 import { defaultSandboxCapabilities } from "./connection-capabilities"
-import type { SandboxConnectionRow } from "@/types/sandbox"
+import type { SandboxConnectionRow } from "@cognia/plugin-contract/types/sandbox/index"
 import type { LumeClient } from "@/lib/automation/lume-client"
 jest.mock("@/lib/tauri/transport-instance", () => ({ localTransport: { call: jest.fn() } }))
 

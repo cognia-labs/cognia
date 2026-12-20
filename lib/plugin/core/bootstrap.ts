@@ -1,6 +1,6 @@
 import { APP_VERSION } from "@/lib/app-version"
 import { WINDOW_LABELS } from "@/lib/native/utils"
-import type { PluginRuntimeProfile } from "@/types/plugin"
+import type { PluginRuntimeProfile } from "@cognia/plugin-contract/types/plugin/index"
 
 import type { PluginManagerConfig } from "./manager"
 

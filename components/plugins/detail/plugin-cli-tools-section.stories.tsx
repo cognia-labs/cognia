@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs-vite"
 
 import { PluginCliToolsSection } from "./plugin-cli-tools-section"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 // CLI Tools section of the Capabilities sub-tab — lists every declarative
 // `manifest.cliTools` entry with the wrapped binary's live status pill. The

@@ -71,7 +71,7 @@ import { assertPersonalSink, explicitHostPersonalSinkContext } from "@/lib/execu
 import type {
   IntegrationActionOutbound,
   IntegrationActionRisk,
-} from "@/types/plugin/plugin-integration"
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
 
 import { runningAuthorizedToolCallsOf } from "./authorized-tool-calls"
 import {

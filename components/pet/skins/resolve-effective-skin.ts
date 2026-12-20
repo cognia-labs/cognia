@@ -2,7 +2,7 @@
 // model. The sprite boundary owns its reactive asset lookup. Any gap degrades
 // to the always-available SVG skin, so the renderer always has something to draw.
 
-import type { PetSkinId, PetSkinSelection } from "@/types/pet"
+import type { PetSkinId, PetSkinSelection } from "@cognia/plugin-contract/types/pet/index"
 import {
   normalizePetSkinSelection,
   type NormalizedPetSkinSelection,

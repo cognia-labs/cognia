@@ -15,7 +15,10 @@
  *      an unbounded chain, because depth is carried forward regardless.
  */
 
-import type { BotEventEnvelopeV1, BotEventProvenanceV1 } from "@/types/bot/event"
+import type {
+  BotEventEnvelopeV1,
+  BotEventProvenanceV1,
+} from "@cognia/plugin-contract/types/bot/event"
 
 /**
  * How many Bot generations a chain may run before it is cut.

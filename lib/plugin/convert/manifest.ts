@@ -27,11 +27,11 @@
  * `@tauri-apps/plugin-fs`, and `cliTools` execute host binaries.
  */
 
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import type {
   PluginRuntimeCompatibilityMap,
   PluginRuntimeCompatibilityTarget,
-} from "@/types/plugin/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import type { ResolvedIdentity } from "./identity"
 
 /** Entry point every converted plugin builds to. */

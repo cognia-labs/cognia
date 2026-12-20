@@ -8,7 +8,11 @@
 "use client"
 
 import { useEffect } from "react"
-import type { Live2dParameterRole, PetOneShot, PetVisualState } from "@/types/pet"
+import type {
+  Live2dParameterRole,
+  PetOneShot,
+  PetVisualState,
+} from "@cognia/plugin-contract/types/pet/index"
 import { emotionParamsAt, PARAM_EMOTION_STATES } from "@/lib/pet/live2d/param-emotion"
 import { live2dParameterRoleOf } from "@/lib/pet/live2d/parameter-mapping"
 import type { Live2dLipSyncModel } from "./use-live2d-lip-sync"

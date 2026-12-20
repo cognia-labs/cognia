@@ -13,7 +13,7 @@ import {
   resolveMediaModelPolicy,
   type MediaModelGrant,
 } from "./media-model-gate"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 function grant(over: Partial<MediaModelGrant> = {}): MediaModelGrant {
   return {

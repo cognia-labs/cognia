@@ -33,7 +33,7 @@ import type {
   PluginCommandResult,
   PluginManifest,
   PluginManifestCommandDef,
-} from "@/types/plugin/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import { isPythonBackedContribution } from "@/lib/plugin/bridge/_shared/python-backed-proxy"
 import { loggers } from "@/lib/plugin/core/logger"
 

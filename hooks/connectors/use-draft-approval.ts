@@ -7,7 +7,7 @@ import { toast } from "sonner"
 import { approveInboxDraft, rejectInboxDraft } from "@/lib/connectors/inbox-writes"
 import type { InboxWriteRoute } from "@/lib/connectors/inbox-writes/route"
 import type { ConnectorDraftRow, OutboundJobRow } from "@/lib/db/connector-types"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 export type DraftApprovalAction = "approve" | "reject"
 

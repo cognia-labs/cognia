@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { HOVER_REVEAL_GROUP_BASE_CLASS } from "@/lib/ui/hover-reveal"
 import { cn } from "@/lib/utils"
-import type { GitStatusGroup } from "@/types/git"
+import type { GitStatusGroup } from "@cognia/plugin-contract/types/git/index"
 
 export interface GroupAction {
   key: string

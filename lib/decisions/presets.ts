@@ -7,7 +7,7 @@ import type {
   DecisionHttpPresetId,
   DecisionProbabilityKind,
   DecisionSettings,
-} from "@/types/decisions"
+} from "@cognia/plugin-contract/types/decisions/index"
 
 export type DecisionSdkAdapter =
   "typesafe" | "systemone" | "legacy" | "openai" | "anthropic" | "google" | "gateway"

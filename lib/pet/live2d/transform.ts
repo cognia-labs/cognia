@@ -2,7 +2,10 @@
 // have no `transform` field; every consumer reads through `normalizeTransform`
 // so the canvas/editor never see undefined or out-of-range values.
 
-import { DEFAULT_LIVE2D_TRANSFORM, type Live2dTransform } from "@/types/pet"
+import {
+  DEFAULT_LIVE2D_TRANSFORM,
+  type Live2dTransform,
+} from "@cognia/plugin-contract/types/pet/index"
 
 export const TRANSFORM_SCALE_MIN = 0.5
 export const TRANSFORM_SCALE_MAX = 2

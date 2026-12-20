@@ -16,7 +16,7 @@ import {
   WORKFLOW_NODE_KINDS,
   type VisualWorkflow,
   type WorkflowNodeKind,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { validateConnection } from "@/lib/workflow/editor/connection-validator"
 import { defaultTypeVersionFor } from "@/lib/workflow/editor/node-handles"
 

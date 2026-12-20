@@ -17,8 +17,8 @@ import type {
   PetStatProgress,
   PetStats,
   PetSkinSelection,
-} from "@/types/pet"
-import { effectiveStats } from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
+import { effectiveStats } from "@cognia/plugin-contract/types/pet/index"
 import { PetRenderer } from "./pet-renderer"
 
 const STAT_ORDER: (keyof PetStats)[] = ["debugging", "patience", "chaos", "wisdom", "snark"]

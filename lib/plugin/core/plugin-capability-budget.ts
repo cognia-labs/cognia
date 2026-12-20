@@ -17,7 +17,7 @@
 import { estimateFallbackTokens } from "@/lib/ai/tokens/fallback-estimator"
 import { getPlugin } from "@/lib/db/plugins"
 import { usePluginStore } from "@/stores/plugin-runtime"
-import type { PluginManifest, PluginTool } from "@/types/plugin"
+import type { PluginManifest, PluginTool } from "@cognia/plugin-contract/types/plugin/index"
 
 import { isMirroredPluginClient } from "./mirrored-client"
 import { PluginSettingsError } from "./plugin-settings-error"

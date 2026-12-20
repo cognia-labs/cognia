@@ -42,8 +42,8 @@ import {
   type SubscriptionSyncPhase,
 } from "@/lib/subscription/sync/subscription-sync"
 import { resolveWebDavConfig } from "@/lib/webdav/config"
-import type { ProviderId } from "@/types/subscription"
-import { ALL_PROVIDER_IDS } from "@/types/subscription"
+import type { ProviderId } from "@cognia/plugin-contract/types/subscription/index"
+import { ALL_PROVIDER_IDS } from "@cognia/plugin-contract/types/subscription/index"
 
 export function CloudSyncCard() {
   const t = useTranslations("subscription.common.cloudSync")

@@ -19,7 +19,10 @@
 
 import type { BotInstallationRow } from "@/lib/db/bot-types"
 import type { InstalledBot } from "@/lib/bot/installed-bot"
-import { BOT_TIMED_TRIGGER_MIN_EVERY_MS, type PluginBotTriggerDef } from "@/types/plugin/plugin-bot"
+import {
+  BOT_TIMED_TRIGGER_MIN_EVERY_MS,
+  type PluginBotTriggerDef,
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
 import type { ScheduledTask, TaskTrigger } from "@/types/scheduler"
 import { runsHere } from "@/lib/placement/ownership"
 import { defaultsFromConfigSchema, resolveBotConfig } from "@/lib/bot/config/resolve-effective"

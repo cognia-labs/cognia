@@ -58,7 +58,7 @@ import { getHostAuthSession as getAuthSession } from "@/lib/plugin/api/auth-api"
 import { createAuthConnectionsAPI } from "@/lib/plugin/auth/connections-api"
 import { createIntegrationsAPI } from "@/lib/plugin/api/integrations-api"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import {
   discoverGithubAppInstallations,
   type GithubAppInstallationOption,
@@ -75,7 +75,7 @@ import { IntegrationAccountOutboundRecipients } from "./account-outbound-recipie
 import type {
   IntegrationIngressDeadLetter,
   IntegrationResourceRef,
-} from "@/types/plugin/plugin-integration"
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
 
 const CONFIG_FIELD_TRANSLATIONS = {
   accountLabel: "accounts.configFields.accountLabel",

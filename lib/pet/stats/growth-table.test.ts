@@ -1,4 +1,4 @@
-import { ZERO_STAT_PROGRESS } from "@/types/pet"
+import { ZERO_STAT_PROGRESS } from "@cognia/plugin-contract/types/pet/index"
 import {
   BURST_CHAOS,
   CHAOS_BURST_COUNT,

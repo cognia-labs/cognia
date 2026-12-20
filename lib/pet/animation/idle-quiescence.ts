@@ -4,7 +4,7 @@
 // collapse to a still frame and stop the loop — zero rAF churn until something
 // happens. Any state/one-shot/interaction change resumes motion immediately.
 
-import type { PetOneShot, PetVisualState } from "@/types/pet"
+import type { PetOneShot, PetVisualState } from "@cognia/plugin-contract/types/pet/index"
 
 /** Idle time before the breathing loop quiesces (ms). */
 export const QUIESCE_MS = 12_000

@@ -4,7 +4,7 @@ import { fn } from "storybook/test"
 import { A2UICheckbox } from "./a2ui-checkbox"
 import { A2UIProvider } from "@/components/a2ui/a2ui-context"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
-import type { A2UICheckboxComponent } from "@/types/a2ui/schema"
+import type { A2UICheckboxComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 
 const checkbox = (over: Partial<A2UICheckboxComponent> = {}): A2UICheckboxComponent => ({
   id: "checkbox",

@@ -1,4 +1,4 @@
-import type { BalanceQuery } from "@/types/subscription"
+import type { BalanceQuery } from "@cognia/plugin-contract/types/subscription/index"
 
 import { siliconflowBalanceAdapter as a } from "./siliconflow"
 

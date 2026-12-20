@@ -13,7 +13,7 @@
 import * as React from "react"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
-import type { OcrResult } from "@/types/ocr"
+import type { OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 import { cn } from "@/lib/utils"
 
 interface OcrResultInlineProps {

@@ -10,7 +10,7 @@
  * live, taken before teardown, and one way to return to it.
  */
 
-import type { PluginStatus } from "@/types/plugin"
+import type { PluginStatus } from "@cognia/plugin-contract/types/plugin/index"
 
 /** What was live before teardown, in the terms the lifecycle can restore. */
 export type RuntimeResumeState = "enabled" | "suspended" | "loaded" | "stopped"

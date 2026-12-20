@@ -1,7 +1,7 @@
 import { renderHook, waitFor, act } from "@testing-library/react"
 
 import { useExecutionRunDetail } from "./use-execution-run-detail"
-import type { ExecutionRun, RunEvent } from "@/types/execution/run"
+import type { ExecutionRun, RunEvent } from "@cognia/plugin-contract/types/execution/run"
 
 let mockPairing = 0
 jest.mock("@/lib/tauri/transport-companion", () => ({

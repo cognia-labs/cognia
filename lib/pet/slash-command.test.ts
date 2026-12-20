@@ -19,7 +19,7 @@ import { upsertPetProfile } from "@/lib/db/pet"
 import { createDefaultProfile } from "@/lib/pet/defaults"
 import { dispatchPetSubcommand, parsePetArgs, type PetCommandDeps } from "./slash-command"
 import type { PetAccessResult, PetInteractionKind } from "@/lib/pet/access/gate"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 
 const detectPlatformMock = detectPlatform as jest.Mock
 const isTauriMock = isTauri as jest.Mock

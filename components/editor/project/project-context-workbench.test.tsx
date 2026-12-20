@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 const mockAddComment = jest.fn(async (..._args: unknown[]) => undefined)
-const mockComments: import("@/types/context-comment").ContextComment[] = []
+const mockComments: import("@cognia/plugin-contract/types/context-comment").ContextComment[] = []
 jest.mock("dexie-react-hooks", () => ({ useLiveQuery: () => mockComments }))
 jest.mock("@/lib/db/context-comments", () => ({
   addContextComment: (...args: unknown[]) => mockAddComment(...args),

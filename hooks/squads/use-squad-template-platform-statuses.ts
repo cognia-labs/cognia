@@ -24,7 +24,7 @@ import {
   type SquadTemplatePlatformStatus,
 } from "@/lib/squads/squad-template-platform"
 import { getTemplateRuntime, type TemplateRuntime } from "@/lib/templates/runtime"
-import type { AgentTeamTemplate } from "@/types/agent/agent-team"
+import type { AgentTeamTemplate } from "@cognia/plugin-contract/types/agent/agent-team"
 
 export interface SquadTemplateStatusRow {
   template: AgentTeamTemplate

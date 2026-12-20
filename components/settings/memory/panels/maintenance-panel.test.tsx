@@ -4,7 +4,10 @@
 
 import { fireEvent, render, screen } from "@testing-library/react"
 
-import { DEFAULT_MEMORY_CONFIG, type MemoryConfig } from "@/types/memory/memory"
+import {
+  DEFAULT_MEMORY_CONFIG,
+  type MemoryConfig,
+} from "@cognia/plugin-contract/types/memory/memory"
 import type { MemoryInsights } from "@/hooks/memory/use-memory-insights"
 import { MaintenancePanel } from "./maintenance-panel"
 

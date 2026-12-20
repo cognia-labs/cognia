@@ -2,7 +2,10 @@ import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import { DEFAULT_GLANCE_PANEL_SETTINGS } from "@/lib/glance/presets"
-import type { GlanceLayoutEntry, GlancePanelSettings } from "@/types/glance/layout"
+import type {
+  GlanceLayoutEntry,
+  GlancePanelSettings,
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import { TrayPanelEditMode } from "./tray-panel-edit-mode"
 

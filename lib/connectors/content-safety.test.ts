@@ -3,7 +3,7 @@ import {
   inspectConnectorText,
   inspectConnectorEvent,
 } from "./content-safety"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import { getAdapterInstance } from "@/lib/db/adapter-instances"
 
 jest.mock("@/lib/db/adapter-instances", () => ({ getAdapterInstance: jest.fn() }))

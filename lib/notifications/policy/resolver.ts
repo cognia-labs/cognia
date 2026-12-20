@@ -18,11 +18,11 @@ import {
   listIntentsForNotification,
 } from "@/lib/db/notification-delivery"
 import { listExecutionRunBindings } from "@/lib/db/execution-runs"
-import type { NotificationTarget } from "@/types/notifications/target"
+import type { NotificationTarget } from "@cognia/plugin-contract/types/notifications/target"
 import type {
   NotificationDecision,
   NotificationPolicyContext,
-} from "@/types/notifications/decision"
+} from "@cognia/plugin-contract/types/notifications/decision"
 import { planNotification, type PlannerFact, type PlannerInput } from "./planner"
 
 export async function resolveOriginConversationKeys(runId: string): Promise<string[]> {

@@ -21,7 +21,7 @@ import {
 } from "@/lib/appearance/background-layers"
 import { planTransition } from "@/lib/appearance/wallpaper-transition"
 import { prefersReducedMotion } from "@/lib/appearance/reduced-motion"
-import { DEFAULT_WALLPAPER_ROTATION } from "@/types/appearance/wallpaper-rotation"
+import { DEFAULT_WALLPAPER_ROTATION } from "@cognia/plugin-contract/types/appearance/wallpaper-rotation"
 import {
   findActiveWallpaper,
   isBuiltinPresetId,
@@ -31,7 +31,7 @@ import {
 import { getWindowRole, isSecondaryOverlayRole } from "@/lib/platform/window-role"
 import { useWallpaperRotation } from "@/hooks/appearance/use-wallpaper-rotation"
 import { writeLockScreenPreferences } from "@/lib/appearance/lock-screen-preferences"
-import { DEFAULT_LOCK_SCREEN } from "@/types/appearance/lock-screen"
+import { DEFAULT_LOCK_SCREEN } from "@cognia/plugin-contract/types/appearance/lock-screen"
 import { useDailyWallpaper } from "@/hooks/appearance/use-daily-wallpaper"
 import { useWallpaperLegibility } from "@/hooks/appearance/use-wallpaper-legibility"
 import { isLegibilityGuardOn } from "@/lib/appearance/wallpaper-legibility"
@@ -39,7 +39,7 @@ import {
   listPluginWallpapers,
   subscribePluginWallpapers,
 } from "@cognia/plugin-contract/lib/plugin/bridge/wallpaper-bridge"
-import type { BackgroundSettings, Wallpaper } from "@/types/appearance"
+import type { BackgroundSettings, Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 
 /** Body data attributes the appearance module owns. globals.css selectors key off these. */
 const ATTR_ENABLED = "data-bg-enabled"

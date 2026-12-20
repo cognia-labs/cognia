@@ -28,7 +28,7 @@ import { useResetLabel } from "@/hooks/usage/use-reset-label"
 
 import { QuotaBar } from "./quota-bar"
 
-import type { LimitsMeter, ProviderId } from "@/types/subscription"
+import type { LimitsMeter, ProviderId } from "@cognia/plugin-contract/types/subscription/index"
 
 export interface LimitsMetersCardProps {
   provider: ProviderId

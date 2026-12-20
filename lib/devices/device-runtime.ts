@@ -26,7 +26,7 @@ import type {
   DeviceShellTierRow,
   LocalDeviceInput,
 } from "./types"
-import type { SandboxConnectionRow } from "@/types/sandbox"
+import type { SandboxConnectionRow } from "@cognia/plugin-contract/types/sandbox/index"
 
 export interface DeviceRuntimeInput {
   kind: DeviceKind

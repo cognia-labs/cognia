@@ -2,7 +2,13 @@
 // profile / view). The pet types are deterministic value objects, so realistic
 // literals are enough to drive every presentational pet component without pulling
 // in the bones generator or the Dexie-backed `usePet` hook.
-import type { PetBones, PetNeeds, PetProfile, PetSoul, PetStage } from "@/types/pet"
+import type {
+  PetBones,
+  PetNeeds,
+  PetProfile,
+  PetSoul,
+  PetStage,
+} from "@cognia/plugin-contract/types/pet/index"
 import type { PetView } from "@/lib/pet/runtime/pet-view"
 
 /** A vivid, fully-specified appearance. Override any field for variant stories. */

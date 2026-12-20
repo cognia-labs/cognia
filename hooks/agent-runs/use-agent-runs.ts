@@ -46,11 +46,11 @@ import {
   type UnifiedExecutionRow,
 } from "@/lib/execution/monitor-model"
 import type { ExecutionLegSnapshot } from "@/lib/execution/types"
-import type { ExecutionRun, ExecutionRunOrigin } from "@/types/execution/run"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type { ExecutionRun, ExecutionRunOrigin } from "@cognia/plugin-contract/types/execution/run"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import type { TaskExecution } from "@/types/scheduler"
-import type { Goal } from "@/types/goal"
-import type { AgentPlan } from "@/types/agent/plan"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 
 export interface UseExecutionCockpitOptions {
   statusGroup?: CockpitStatusGroup

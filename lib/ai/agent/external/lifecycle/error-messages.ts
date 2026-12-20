@@ -20,7 +20,7 @@ import {
   EXTERNAL_AGENT_LIFECYCLE_ERROR_CODES,
   isExternalAgentLifecycleError,
   type ExternalAgentLifecycleErrorCode,
-} from "@/types/agent/external-agent-lifecycle"
+} from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 
 /** i18n namespace these keys live under. */
 export const LIFECYCLE_ERROR_NAMESPACE = "externalAgent.lifecycleErrors"

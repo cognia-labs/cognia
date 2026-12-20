@@ -5,7 +5,7 @@
 import React from "react"
 import { render, screen, fireEvent } from "@testing-library/react"
 import { A2UIDatePicker } from "./a2ui-datepicker"
-import type { A2UIDatePickerComponent } from "@/types/a2ui/schema"
+import type { A2UIDatePickerComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 
 // Mock the context
 const mockDataCtx = {

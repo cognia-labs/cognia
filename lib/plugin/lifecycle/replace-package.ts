@@ -22,7 +22,7 @@
 
 import type { PluginGraphReservation } from "@/lib/plugin/core/lifecycle-coordinator"
 import type { PluginIntent } from "@/lib/plugin/core/lifecycle-state"
-import type { PluginStatus } from "@/types/plugin"
+import type { PluginStatus } from "@cognia/plugin-contract/types/plugin/index"
 
 import {
   isPluginRuntimeStopped,

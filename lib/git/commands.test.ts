@@ -115,7 +115,7 @@ import {
   runGitUserAction,
   sourceControlHref,
 } from "./commands"
-import { EMPTY_REPO_STATE, EMPTY_STATUS } from "@/types/git"
+import { EMPTY_REPO_STATE, EMPTY_STATUS } from "@cognia/plugin-contract/types/git/index"
 import { gitTargetFromPluginCache, gitTargetFromRemote } from "./target"
 
 beforeEach(() => {

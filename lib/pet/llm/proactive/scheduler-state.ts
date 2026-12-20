@@ -4,7 +4,7 @@
 // `patchPetProfile({ proactiveState })`. The shape itself lives in
 // `types/pet/proactive.ts` (types stay in types/).
 
-import type { ProactiveState } from "@/types/pet"
+import type { ProactiveState } from "@cognia/plugin-contract/types/pet/index"
 
 export type { ProactiveState }
 

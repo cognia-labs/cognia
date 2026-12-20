@@ -34,7 +34,7 @@
 
 import { priceTokensForModel } from "@/lib/usage/pricing"
 import type { SurfaceUsageInput, UsageCostSource } from "@/lib/db/session-usage"
-import type { SpanUsage } from "@/types/agent-trace/span"
+import type { SpanUsage } from "@cognia/plugin-contract/types/agent-trace/span"
 
 /** One teammate turn's tokens, in the orchestration vocabulary. */
 export interface TeammateTokenUsage {

@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { A2UIDivider } from "./a2ui-divider"
-import type { A2UIDividerComponent } from "@/types/a2ui/schema"
+import type { A2UIDividerComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
 
 const divider = (over: Partial<A2UIDividerComponent> = {}): A2UIDividerComponent => ({

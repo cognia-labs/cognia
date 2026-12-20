@@ -2,7 +2,7 @@
 
 import { getGoalRuntime } from "@/lib/goal/runtime"
 import { getLoopRuntime } from "@/lib/loop/runtime"
-import type { AgentPlan } from "@/types/agent/plan"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 import { startDispatchSegment } from "@/lib/perf/app-timing"
 import type { ResolvedAgentExecutionSpec } from "@cognia/agent-config-types/agent-execution"
 import { useGitStore } from "@/stores/git/git-store"
@@ -34,7 +34,7 @@ import { listMessages } from "@/lib/db/messages"
 import { tryBuildRetrievalVectorDeps } from "@/lib/retrieval/runtime"
 import { tryBuildMemoryDeps } from "@/lib/memory/runtime/build-deps"
 import { generateSafeEmbedding } from "@/lib/retrieval/safe-embedding"
-import { resolveMemoryConfig } from "@/types/memory/memory"
+import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import type { Character, ChatSession, SendOptions } from "@cognia/agent-config-types"
 import type { ResolveLocalRunAdmission } from "@/lib/claude/build-options"
 import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
@@ -179,7 +179,9 @@ export function buildWorkingSetPostCompaction(
  */
 async function resolveMemoryBranch(
   session: ChatSession | null | undefined,
-  turnProject: { roots?: import("@/types/workspace").WorkspaceRoot[] } | null
+  turnProject: {
+    roots?: import("@cognia/plugin-contract/types/workspace/index").WorkspaceRoot[]
+  } | null
 ): Promise<string | undefined> {
   const context = session?.executionContext
   if (context?.branch) return context.branch

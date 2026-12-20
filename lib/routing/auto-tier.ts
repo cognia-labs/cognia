@@ -9,7 +9,7 @@
  * provides. Pure and synchronous — no awaits, no engine dependency.
  */
 
-import type { AutoRoutingSettings } from "@/types/routing/tool-route"
+import type { AutoRoutingSettings } from "@cognia/plugin-contract/types/routing/tool-route"
 import { pickAutoAlias as pickCanonicalAutoAlias } from "@cognia/provider-routing/difficulty-router"
 
 /**

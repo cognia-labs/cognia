@@ -17,11 +17,17 @@
  * matching how the Telegram parser passes `tg://file/<id>`.
  */
 
-import type { NormalizedInboundEvent, PlatformIdentity } from "@/types/connectors/event"
-import { buildConversationKey } from "@/types/connectors/event"
-import type { MatrixEncryptedFile, MessageSegment } from "@/types/connectors/segment"
-import { segmentsToPlainText } from "@/types/connectors/segment"
-import type { ConnectorCallbackEvent } from "@/types/connectors/interaction"
+import type {
+  NormalizedInboundEvent,
+  PlatformIdentity,
+} from "@cognia/plugin-contract/types/connectors/event"
+import { buildConversationKey } from "@cognia/plugin-contract/types/connectors/event"
+import type {
+  MatrixEncryptedFile,
+  MessageSegment,
+} from "@cognia/plugin-contract/types/connectors/segment"
+import { segmentsToPlainText } from "@cognia/plugin-contract/types/connectors/segment"
+import type { ConnectorCallbackEvent } from "@cognia/plugin-contract/types/connectors/interaction"
 import { buildMatrixMessageId } from "./ids"
 
 // ---------------------------------------------------------------------------

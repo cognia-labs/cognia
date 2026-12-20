@@ -48,7 +48,7 @@ import {
 } from "@/hooks/connectors/use-inbound-recovery-jobs"
 import { usePendingDraftsQuery } from "@/hooks/connectors/use-pending-drafts"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import type { ScheduledTask } from "@/types/scheduler"
 
 export type ResponsibilityKind =

@@ -1,6 +1,9 @@
 import { act, renderHook } from "@testing-library/react"
 
-import type { AccountSummary, ProviderLimitsRow } from "@/types/subscription"
+import type {
+  AccountSummary,
+  ProviderLimitsRow,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 jest.mock("dexie-react-hooks", () => ({ useLiveQuery: jest.fn() }))
 jest.mock("@cognia/logging", () => ({

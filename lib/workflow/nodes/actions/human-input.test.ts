@@ -25,7 +25,7 @@ jest.mock("@/lib/workflow/runtime/human-input-notify", () => ({
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { getHumanInputRequest, submitHumanInput } from "@/lib/db/workflow-human-input"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { runHumanInputRequest } from "./human-input"
 
 const dbFixture = createDbTestFixture()

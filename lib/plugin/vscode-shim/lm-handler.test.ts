@@ -62,7 +62,11 @@ import { createAIProviderAPI } from "@/lib/plugin/api/ai-provider-api"
 import { PluginHostRuntimeUnavailableError } from "@/lib/plugin/runtime/host-runtime"
 import { PermissionError } from "@/lib/plugin/security/permission-guard"
 import { getPluginRateLimiter, RateLimitError } from "@/lib/plugin/security/rate-limiter"
-import type { AIChatChunk, AIChatMessage, AIChatOptions } from "@/types/plugin/plugin"
+import type {
+  AIChatChunk,
+  AIChatMessage,
+  AIChatOptions,
+} from "@cognia/plugin-contract/types/plugin/plugin"
 
 import {
   __resetVscodeLmForTesting,
@@ -588,7 +592,8 @@ describe("createVscodeLmDependencies", () => {
 
 describe("live language-model tools", () => {
   it("registers through the plugin tool API, executes the callback and cleans up", async () => {
-    let registered: import("@/types/plugin").PluginToolRegistration | undefined
+    let registered:
+      import("@cognia/plugin-contract/types/plugin/index").PluginToolRegistration | undefined
     const dispose = jest.fn()
     const provider = jest.fn(async () => ({ content: [{ value: "found" }] }))
     const { call } = setup({

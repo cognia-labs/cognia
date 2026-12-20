@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-import { GLANCE_PRESET_IDS } from "@/types/glance/layout"
+import { GLANCE_PRESET_IDS } from "@cognia/plugin-contract/types/glance/layout"
 
 import { GlancePresetMenu } from "./glance-preset-menu"
 

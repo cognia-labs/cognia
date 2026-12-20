@@ -4,7 +4,7 @@ import { getDb } from "@/lib/db/schema"
 import { settleOrCancelOutboundCardJob } from "@/lib/db/outbound-jobs"
 import { appendAudit } from "@/lib/connectors/audit"
 import { connectorVendor } from "@/lib/connectors/vendor-contribution"
-import type { ConversationReference } from "@/types/connectors/event"
+import type { ConversationReference } from "@cognia/plugin-contract/types/connectors/event"
 import type { OutboundJobRow } from "@/lib/db/connector-types"
 
 export type ApprovalCardState =

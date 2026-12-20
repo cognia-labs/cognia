@@ -12,7 +12,7 @@ import {
   OneBotValidationError,
   uploadOutboundV12Media,
 } from "./serialize"
-import type { OutboundRequest } from "@/types/connectors/outbound"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 
 function makePrivateReq(text: string): OutboundRequest {
   return {

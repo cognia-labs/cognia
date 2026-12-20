@@ -44,7 +44,7 @@ import type { GoalSubgoalsGenerateWireResult } from "@/lib/goal/subgoal-generati
 import type { GoalVerificationOutcome } from "@/lib/goal/verification"
 import { transport } from "@/lib/tauri/transport-instance"
 import { useSettingsStore } from "@/stores/settings"
-import type { Goal, GoalConfig } from "@/types/goal"
+import type { Goal, GoalConfig } from "@cognia/plugin-contract/types/goal"
 
 type RemoteGoalCommand = "goal_pause" | "goal_resume" | "goal_stop"
 

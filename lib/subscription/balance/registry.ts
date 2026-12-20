@@ -5,7 +5,7 @@
 // Everything else simply doesn't match → the runner returns `null` → the UI
 // shows "balance unavailable".
 
-import type { BalanceAdapter } from "@/types/subscription"
+import type { BalanceAdapter } from "@cognia/plugin-contract/types/subscription/index"
 
 import { listBalanceAdapterEntries } from "@/lib/plugin/registries/balance-adapter-registry"
 import { deepinfraBalanceAdapter } from "./adapters/deepinfra"

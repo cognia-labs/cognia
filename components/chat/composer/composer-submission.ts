@@ -30,7 +30,7 @@ import {
   composerTeamInputsOf,
   useComposerTeamInputsStore,
 } from "@/stores/chat/composer-team-inputs-store"
-import type { ContextSelectionRef } from "@/types/artifact/artifact"
+import type { ContextSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { TeamFileRunInput } from "@/types/team-files"
 import type { MessageReplyTo } from "@cognia/agent-config-types"
 

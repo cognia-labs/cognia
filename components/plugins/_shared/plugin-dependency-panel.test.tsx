@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { PluginDependencyPanel } from "./plugin-dependency-panel"
 
 const useLiveQueryMock = jest.fn()

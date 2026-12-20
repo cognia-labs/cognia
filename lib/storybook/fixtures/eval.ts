@@ -4,8 +4,8 @@
 // dataset version snapshots. `makeRun` mirrors the cast used in
 // `runs-list.stories.tsx` (EvalRunRow = EvalReport, which has more fields than
 // any single story needs).
-import type { EvalCase, EvalDataset } from "@/types/eval/eval"
-import type { EvalDatasetVersion } from "@/types/eval/version"
+import type { EvalCase, EvalDataset } from "@cognia/plugin-contract/types/eval/eval"
+import type { EvalDatasetVersion } from "@cognia/eval-core/domain/version"
 import type { EvalRunRow } from "@/lib/db/eval-runs"
 
 const NOW = 1_717_400_000_000

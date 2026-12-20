@@ -16,7 +16,10 @@ import {
   resumePluginServiceConnections,
   suspendPluginServiceConnections,
 } from "./external-services"
-import type { CapabilityGrant, ServiceConnection } from "@/types/external-service"
+import type {
+  CapabilityGrant,
+  ServiceConnection,
+} from "@cognia/plugin-contract/types/external-service"
 
 jest.setTimeout(30_000)
 

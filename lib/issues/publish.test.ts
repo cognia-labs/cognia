@@ -13,7 +13,7 @@ jest.mock("@/lib/db/issues", () => ({
 jest.mock("./github-writeback", () => ({ createGithubIssue: jest.fn() }))
 jest.mock("./sync/providers/github", () => ({ GITHUB_SYNC_PROVIDER_ID: "github" }))
 
-import type { Issue, IssueProject } from "@/types/issues"
+import type { Issue, IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import { IssueSyncRegistry } from "./sync/registry"
 import type { IssueSyncBinding, IssueSyncProvider } from "./sync/types"
 import { listPublishTargets, publishIssue, type PublishIssueDeps } from "./publish"

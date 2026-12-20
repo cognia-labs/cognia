@@ -5,7 +5,7 @@
  * remaining records become objects keyed by header.
  */
 
-import type { ParsedRows } from "@/types/eval/import"
+import type { ParsedRows } from "@cognia/eval-core/domain/import"
 
 /** Split CSV text into an array of records, each an array of cell strings. */
 function tokenize(text: string): string[][] {

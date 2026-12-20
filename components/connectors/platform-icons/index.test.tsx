@@ -4,7 +4,7 @@
 
 import { render } from "@testing-library/react"
 import { getPlatformIcon } from "./index"
-import { ALL_PLATFORM_KINDS } from "@/types/connectors/platform-kind"
+import { ALL_PLATFORM_KINDS } from "@cognia/plugin-contract/types/connectors/platform-kind"
 
 describe("getPlatformIcon", () => {
   it("returns a renderable component for every platform kind", () => {

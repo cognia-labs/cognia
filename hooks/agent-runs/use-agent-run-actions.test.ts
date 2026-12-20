@@ -3,7 +3,7 @@ import { act, renderHook } from "@testing-library/react"
 import { useRunControlActions } from "./use-agent-run-actions"
 import { LOCAL_CONSOLE_ACTOR_ID } from "@/lib/execution/local-operator"
 import type { UnifiedExecutionRow } from "@/lib/execution/monitor-model"
-import type { ExecutionRun, RunControlAction } from "@/types/execution/run"
+import type { ExecutionRun, RunControlAction } from "@cognia/plugin-contract/types/execution/run"
 import { HostConsentRequiredError, issueHostAdminLease } from "@/lib/tauri/admin-lease"
 
 jest.mock("@/lib/tauri/admin-lease", () => ({

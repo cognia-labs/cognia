@@ -7,7 +7,7 @@
  * default) would silently break every 1:1 chat the bot is invited into.
  */
 
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import {
   DEFAULT_AT_RESPONSE_STRATEGY,

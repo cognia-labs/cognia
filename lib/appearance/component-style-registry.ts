@@ -3,7 +3,7 @@
 // "Components" appearance tab (to render controls) read from this single source
 // of truth, so a slot rename or a new component is a one-line change here.
 
-import type { ComponentStyleKey } from "@/types/appearance"
+import type { ComponentStyleKey } from "@cognia/plugin-contract/types/appearance/index"
 
 /**
  * `inline` surfaces live inside a `[data-bg-target]` subtree and only paint the

@@ -114,10 +114,13 @@ import {
   PLUGIN_HOST_TOOL_PERMISSIONS,
   type PluginHostToolFailure,
   type PluginInvocationOptions,
-} from "@/types/plugin/plugin-host-tools"
+} from "@cognia/plugin-contract/types/plugin/plugin-host-tools"
 import { resolvePluginHostRuntime } from "@/lib/plugin/runtime/host-runtime"
-import type { AgentTeam } from "@/types/agent/agent-team"
-import type { PluginNodeDef, PluginTriggerDef } from "@/types/plugin/plugin-workflow"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
+import type {
+  PluginNodeDef,
+  PluginTriggerDef,
+} from "@cognia/plugin-contract/types/plugin/plugin-workflow"
 import { registerNodeExecutor, unregisterNodeExecutor } from "@/lib/workflow/nodes/registry"
 import { registerMcpServerPreset } from "@/lib/plugin/registries/mcp-server-preset-registry"
 import { registerNativeAnthropicTool } from "@/lib/plugin/registries/native-anthropic-tool-registry"
@@ -144,10 +147,13 @@ import {
   unregisterPluginTrigger,
   type TriggerRegistration,
 } from "@/lib/workflow/triggers/registry"
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import type { PluginManager } from "./manager"
-import type { IntrospectablePluginPermission, PluginContextAPI } from "@/types/plugin/plugin"
+import type {
+  IntrospectablePluginPermission,
+  PluginContextAPI,
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import {
   createSessionAPI,
   createProjectAPI,
@@ -276,7 +282,7 @@ import type {
   PluginAgentRun,
   PluginAgentRunOptions,
   PluginAgentRunResult,
-} from "@/types/plugin/plugin-agent-sdk"
+} from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 import type { PluginContext as PublicPluginContext } from "@cognia/plugin-sdk/context"
 import { PluginDisposableScope, withPluginDisposableScope } from "./disposable-scope"
 import { PluginLibraryError, resolveLibraryServiceProvider } from "../library/access"
@@ -475,7 +481,7 @@ export function createFullPluginContext(
         providerId: string,
         method: string,
         args: unknown[] = [],
-        callOptions?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+        callOptions?: import("@cognia/plugin-contract/types/plugin/plugin-messaging").PluginIPCCallOptions
       ) => {
         if (scope.signal.aborted)
           throw new PluginLibraryError("disposed", "Calling plugin activation has ended")
@@ -496,7 +502,7 @@ export function createFullPluginContext(
         providerId: string,
         method: string,
         args: unknown[] = [],
-        callOptions?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+        callOptions?: import("@cognia/plugin-contract/types/plugin/plugin-messaging").PluginIPCCallOptions
       ) => {
         if (scope.signal.aborted)
           throw new PluginLibraryError("disposed", "Calling plugin activation has ended")
@@ -532,7 +538,7 @@ export function createFullPluginContext(
         providerId: string,
         method: string,
         args: unknown[] = [],
-        callOptions?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+        callOptions?: import("@cognia/plugin-contract/types/plugin/plugin-messaging").PluginIPCCallOptions
       ) => {
         if (scope.signal.aborted)
           throw new PluginLibraryError("disposed", "Calling plugin activation has ended")
@@ -556,7 +562,7 @@ export function createFullPluginContext(
         >,
       >(
         providerId: string,
-        callOptions?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+        callOptions?: import("@cognia/plugin-contract/types/plugin/plugin-messaging").PluginIPCCallOptions
       ) => {
         if (!pluginHasApiPermission(pluginId, "ipc:call")) {
           throw new Error(
@@ -564,7 +570,7 @@ export function createFullPluginContext(
           )
         }
         return new Proxy(
-          {} as import("@/types/plugin/plugin-library").PluginLibraryClient<TMethods>,
+          {} as import("@cognia/plugin-contract/types/plugin/plugin-library").PluginLibraryClient<TMethods>,
           {
             get: (_target, prop) => {
               if (typeof prop !== "string" || prop === "then") return undefined
@@ -652,8 +658,8 @@ export function createFullPluginContext(
         manager.createPluginServicesAPI?.(pluginId, () => getBoundScopedContext()) ??
         baseContext.services
       const mergeSignal = (
-        callOptions?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
-      ): import("@/types/plugin/plugin-messaging").PluginIPCCallOptions => {
+        callOptions?: import("@cognia/plugin-contract/types/plugin/plugin-messaging").PluginIPCCallOptions
+      ): import("@cognia/plugin-contract/types/plugin/plugin-messaging").PluginIPCCallOptions => {
         const signals = [scope.signal, callOptions?.signal].filter((sig): sig is AbortSignal =>
           Boolean(sig)
         )
@@ -673,7 +679,7 @@ export function createFullPluginContext(
         serviceId: string,
         method: string,
         args: unknown[] = [],
-        callOptions?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+        callOptions?: import("@cognia/plugin-contract/types/plugin/plugin-messaging").PluginIPCCallOptions
       ): Promise<T> => {
         if (scope.signal.aborted)
           throw new PluginLibraryError("disposed", "Calling plugin activation has ended")
@@ -710,7 +716,7 @@ export function createFullPluginContext(
             serviceId: string,
             method: string,
             args: unknown[] = [],
-            callOptions?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+            callOptions?: import("@cognia/plugin-contract/types/plugin/plugin-messaging").PluginIPCCallOptions
           ) => {
             if (scope.signal.aborted)
               throw new PluginLibraryError("disposed", "Calling plugin activation has ended")
@@ -742,7 +748,7 @@ export function createFullPluginContext(
             serviceId: string,
             method: string,
             args: unknown[] = [],
-            callOptions?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+            callOptions?: import("@cognia/plugin-contract/types/plugin/plugin-messaging").PluginIPCCallOptions
           ) => {
             if (scope.signal.aborted)
               throw new PluginLibraryError("disposed", "Calling plugin activation has ended")
@@ -791,14 +797,17 @@ export function createFullPluginContext(
             >,
           >(
             serviceId: string,
-            callOptions?: import("@/types/plugin/plugin-messaging").PluginIPCCallOptions
+            callOptions?: import("@cognia/plugin-contract/types/plugin/plugin-messaging").PluginIPCCallOptions
           ) =>
-            new Proxy({} as import("@/types/plugin/plugin-library").PluginLibraryClient<TMethods>, {
-              get: (_target, prop) => {
-                if (typeof prop !== "string" || prop === "then") return undefined
-                return (...args: unknown[]) => fallbackCall(serviceId, prop, args, callOptions)
-              },
-            })),
+            new Proxy(
+              {} as import("@cognia/plugin-contract/types/plugin/plugin-library").PluginLibraryClient<TMethods>,
+              {
+                get: (_target, prop) => {
+                  if (typeof prop !== "string" || prop === "then") return undefined
+                  return (...args: unknown[]) => fallbackCall(serviceId, prop, args, callOptions)
+                },
+              }
+            )),
       }
     })(),
     lifecycle: {
@@ -3181,11 +3190,11 @@ import type {
   PluginTaskStatistics,
   PluginTaskStatus,
   PluginTaskTrigger,
-} from "@/types/plugin/plugin-scheduler"
+} from "@cognia/plugin-contract/types/plugin/plugin-scheduler"
 import {
   PLUGIN_TASK_HANDLER_LOG_KIND,
   PLUGIN_TASK_METRICS_LOG_KIND,
-} from "@/types/plugin/plugin-scheduler"
+} from "@cognia/plugin-contract/types/plugin/plugin-scheduler"
 import {
   registerPluginTaskHandler,
   unregisterPluginTaskHandler,

@@ -14,7 +14,7 @@ import { platformReactorId } from "@cognia/agent-config-types"
 
 import { reflectMessageReactions } from "@/lib/chat/reactions-store"
 import { setMessageReaction } from "@/lib/db/messages"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 export interface InboundReactionInput {
   event: Pick<NormalizedInboundEvent, "platform" | "sender" | "systemKind">

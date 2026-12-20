@@ -4,7 +4,7 @@ import {
   unregisterSubscriptionProvidersByPlugin,
 } from "./provider-registry"
 
-import type { AccountSummary } from "@/types/subscription"
+import type { AccountSummary } from "@cognia/plugin-contract/types/subscription/index"
 
 function summary(overrides: Partial<AccountSummary> = {}): AccountSummary {
   return {

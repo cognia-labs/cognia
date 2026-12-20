@@ -17,7 +17,7 @@ import {
 } from "@/lib/db/wasm-grant-ledger"
 import { getPermissionGuard, WASM_UNIMPLEMENTED_PERMISSIONS } from "./permission-guard"
 import { recordCapabilityReview } from "./permission-decisions"
-import type { PluginManifest, PluginPermission } from "@/types/plugin"
+import type { PluginManifest, PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 
 const wasmGrantLogger = loggers.manager.child
   ? loggers.manager.child("wasm-grant")

@@ -3,7 +3,7 @@ import "fake-indexeddb/auto"
 
 import { getDb } from "@/lib/db/schema"
 import type { Transport } from "@/lib/tauri/transport-types"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 import { RETRIEVAL_CONTENT_PROTOCOL_VERSION } from "./base"
 import { syncExecutionRuns } from "./execution-runs"

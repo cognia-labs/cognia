@@ -27,13 +27,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { DEFAULT_TEAM_CONFIG } from "@/types/agent/agent-team"
+import { DEFAULT_TEAM_CONFIG } from "@cognia/plugin-contract/types/agent/agent-team"
 import type {
   AgentTeam,
   AgentTeamConfig,
   TeamBudgetEscalationAction,
   TeamGovernancePolicy,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import {
   clampMaxRevisions,

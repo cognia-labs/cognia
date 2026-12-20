@@ -74,8 +74,8 @@ import { onRemoteTrustChange } from "@/lib/workspace/remote-trust"
 import { cn } from "@/lib/utils"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { ProjectEnvironment } from "@/types/project-environment"
-import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
+import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
+import type { SessionSshWorkspaceBinding } from "@cognia/plugin-contract/types/execution-context"
 
 export interface SquadReadinessCardProps {
   squadId: string

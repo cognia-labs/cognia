@@ -7,7 +7,7 @@
  * the task complex.
  */
 
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 /** Operator override threaded from the workspace run control. */
 export type UltracodeOverride = "force" | "off" | undefined

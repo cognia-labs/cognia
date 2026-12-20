@@ -17,7 +17,10 @@ import {
   TRANSFORM_SCALE_MAX,
   TRANSFORM_SCALE_MIN,
 } from "@/lib/pet/live2d/transform"
-import { DEFAULT_LIVE2D_TRANSFORM, type Live2dTransform } from "@/types/pet"
+import {
+  DEFAULT_LIVE2D_TRANSFORM,
+  type Live2dTransform,
+} from "@cognia/plugin-contract/types/pet/index"
 
 export interface PetModelTransformEditorProps {
   value: Live2dTransform

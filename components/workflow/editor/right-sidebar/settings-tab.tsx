@@ -26,7 +26,7 @@ import { Separator } from "@/components/ui/separator"
 import { Switch } from "@/components/ui/switch"
 import type { EditorState, EditorStore } from "@/lib/workflow/editor/store"
 import { persistEditorWorkflow } from "@/lib/workflow/editor/persist-workflow"
-import { DEFAULT_MAX_CONCURRENCY } from "@/types/workflow/visual"
+import { DEFAULT_MAX_CONCURRENCY } from "@cognia/plugin-contract/types/workflow/visual"
 import { DEFAULT_MAX_QUEUE_DEPTH } from "@/lib/workflow/runtime/run-admission"
 import {
   DEFAULT_FAILURE_DETAIL_RETENTION_DAYS,

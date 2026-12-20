@@ -56,7 +56,10 @@ import type {
   ApprovalResponseOptions,
   PendingApproval,
 } from "@cognia/agent-config-types"
-import type { AcpElicitationRequest, AcpElicitationResponse } from "@/types/agent/external-agent"
+import type {
+  AcpElicitationRequest,
+  AcpElicitationResponse,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 /** Mirrors `HostStateDecisionKind` — kept structural so this file stays UI-only. */
 export type PendingDecisionKind = "tool-approval" | "elicitation" | "locked-computer-use"

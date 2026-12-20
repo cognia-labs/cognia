@@ -15,7 +15,7 @@ import type {
   BotEventProvenanceV1,
   BotEventResource,
   BotEventSource,
-} from "@/types/bot/event"
+} from "@cognia/plugin-contract/types/bot/event"
 
 /**
  * A stable event id for a source record.

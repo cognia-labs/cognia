@@ -16,7 +16,7 @@ import type {
   BalanceQuery,
   BalanceRequestDescriptor,
   BalanceSnapshot,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 
 import { apiRootOf, bearer, errorSnapshot, parseJsonObject, toNum } from "./_shared"
 

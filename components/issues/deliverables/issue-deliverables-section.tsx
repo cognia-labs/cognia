@@ -19,7 +19,7 @@ import { Button } from "@/components/ui/button"
 import { groupIssueDeliverables, type IssueDeliverable } from "@/lib/issues/deliverables"
 import { acceptIssueDeliverableRecord } from "@/lib/issues/service"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
-import type { IssueRun } from "@/types/issues"
+import type { IssueRun } from "@cognia/plugin-contract/types/issues/index"
 import { IssueRunArtifactLink } from "./issue-run-artifact-link"
 
 export interface IssueDeliverablesSectionProps {

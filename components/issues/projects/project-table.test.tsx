@@ -7,7 +7,7 @@ jest.mock("next-intl", () => ({
 
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import { EMPTY_ISSUE_PROJECT_PROGRESS } from "@/lib/issues/project-progress"
-import type { IssueProject } from "@/types/issues"
+import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import { ProjectTable } from "./project-table"
 
 const project = (over: Partial<IssueProject> = {}): IssueProject => ({

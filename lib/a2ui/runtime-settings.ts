@@ -2,7 +2,7 @@ import type {
   A2UIWidgetHostStrategy,
   A2UIWidgetMetadata,
   A2UIWidgetTheme,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { DEFAULT_CATALOG_ID, getRegisteredCatalogIds } from "./catalog"
 
 export const DEFAULT_A2UI_PERSISTENCE_LIMIT = 20

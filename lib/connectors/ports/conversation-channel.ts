@@ -7,9 +7,9 @@
 // become interactive cards in the conversation, and reactions on its messages
 // are mirrored through the adapter.
 
-import { parseConversationKey } from "@/types/connectors/event"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import { resolveInboxWriteRoute } from "../inbox-writes/route"
-import { newIdempotencyKey } from "@/types/connectors/outbound"
+import { newIdempotencyKey } from "@cognia/plugin-contract/types/connectors/outbound"
 import type {
   ConversationChannel,
   ConversationChannelBinding,

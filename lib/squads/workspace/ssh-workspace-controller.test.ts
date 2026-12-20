@@ -24,7 +24,7 @@ import {
   SshWorkspaceUnreachableError,
 } from "@/lib/terminal/ssh-workspace-git"
 import { LightweightSshTrustError } from "@/lib/terminal/lightweight-ssh-workspace"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 import { RECOVERY_REASONS } from "../durable/team-recovery"
 import {

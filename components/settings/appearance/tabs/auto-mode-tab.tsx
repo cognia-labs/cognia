@@ -34,7 +34,10 @@ import { parseHmToMinutes } from "@/lib/appearance/auto-mode"
 import { findActiveWallpaper } from "@/lib/appearance/presets"
 import { useWallpaperThemeFit } from "@/hooks/appearance/use-wallpaper-theme-fit"
 import { useSettingsStore } from "@/stores/settings"
-import type { AutoModeSettings, AutoModeTrigger } from "@/types/appearance"
+import type {
+  AutoModeSettings,
+  AutoModeTrigger,
+} from "@cognia/plugin-contract/types/appearance/index"
 
 const TRIGGERS: AutoModeTrigger[] = ["system", "schedule", "sunset", "wallpaper"]
 

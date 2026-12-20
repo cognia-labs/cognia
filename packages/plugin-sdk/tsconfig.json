@@ -66,7 +66,7 @@
       "@cognia/agent-runtime-kit/*": ["../../packages/agent-runtime-kit/src/*"],
       "@cognia/agent-orchestration": ["../agent-orchestration/src/index.ts"],
       "@cognia/agent-orchestration/*": ["../../packages/agent-orchestration/src/*"],
-      // Reached through `@/types/agent/external-agent`, now a shim over the
+      // Reached through `@cognia/plugin-contract/types/agent/external-agent`, now a shim over the
       // contracts package (ADR-0217); inlined into the bundled declarations.
       "@cognia/agent-contracts": ["../agent-contracts/src/index.ts"],
       "@cognia/agent-contracts/*": ["../../packages/agent-contracts/src/*"],
@@ -101,7 +101,7 @@
       "@cognia/ocr": ["../ocr/src/index.ts"],
       "@cognia/ocr/*": ["../../packages/ocr/src/*"],
       // Reached INDIRECTLY: this package compiles `lib/plugin/api/memory-api.ts`,
-      // which imports `@/types/memory/memory` — now a shim over @cognia/memory.
+      // which imports `@cognia/plugin-contract/types/memory/memory` — now a shim over @cognia/memory.
       "@cognia/memory": ["../memory/src/index.ts"],
       "@cognia/memory/*": ["../../packages/memory/src/*"],
       // Reached INDIRECTLY too, through the host sources this package compiles:
@@ -142,7 +142,7 @@
       // leaving its own `./handoff-envelope.js` re-export external. The bundle
       // then ships a relative import resolving against the author's `dist/`,
       // where no such file exists, and EVERY SDK import fails to type-check.
-      // Reached via `types/agent/agent-team.ts` -> the deprecated
+      // Reached via `packages/plugin-contract/src/types/agent/agent-team.ts` -> the deprecated
       // `@cognia/agent-config-types/handoff-envelope` shim -> `@cognia/agent`.
       // `/*` rather than the root tsconfig's three explicit subpaths: that list
       // predates `./worker-manifest` and is already incomplete.

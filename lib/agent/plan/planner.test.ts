@@ -9,8 +9,12 @@ jest.mock("@/lib/execution/personal-visibility", () => ({
 import { preparePersonalDerivedHistory } from "@/lib/execution/personal-visibility"
 
 import type { LlmClient } from "@/lib/twin/distill/llm"
-import type { AgentPlan, PlanRefinementRequest, PlanStep } from "@/types/agent/plan"
-import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
+import type {
+  AgentPlan,
+  PlanRefinementRequest,
+  PlanStep,
+} from "@cognia/plugin-contract/types/agent/plan"
+import { DEFAULT_PLAN_CONFIG } from "@cognia/plugin-contract/types/agent/plan"
 import {
   decomposeIntoPlan,
   PLAN_DECOMPOSE_PROMPT,

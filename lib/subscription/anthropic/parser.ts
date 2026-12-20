@@ -11,7 +11,7 @@ import type {
   UsageSnapshot,
   UsageStatus,
   UsageWindow,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export type HeaderInput = Headers | Record<string, string>
 

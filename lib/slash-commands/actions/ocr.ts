@@ -15,7 +15,11 @@
 import type { ExtractDeps } from "@cognia/ocr"
 import { documentConfidence } from "@cognia/ocr/confidence"
 import { OcrError } from "@cognia/ocr/errors"
-import { type OcrInput, type OcrOutputFormat, type OcrResult } from "@/types/ocr"
+import {
+  type OcrInput,
+  type OcrOutputFormat,
+  type OcrResult,
+} from "@cognia/plugin-contract/types/ocr/index"
 import type {
   OcrSourceRef,
   SlashOcrResult,

@@ -14,7 +14,7 @@
  * grant the same decision for the same power, whichever door it comes in by.
  */
 
-import type { BridgeScope } from "@/types/external-bridge"
+import type { BridgeScope } from "@cognia/plugin-contract/types/external-bridge/index"
 
 /** Manifest permission → the bridge scope that grants the same power. */
 export const PLUGIN_PERMISSION_BRIDGE_SCOPES: Readonly<Record<string, BridgeScope>> = {

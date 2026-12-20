@@ -1,5 +1,5 @@
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import { __resetFusionScopesForTesting } from "@/lib/router-fusion/gate/explicit-run"
 
 import { runMemberFusionTurn, type MemberFusionTurnInput } from "./member-fusion-turn"

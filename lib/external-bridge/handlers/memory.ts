@@ -17,7 +17,7 @@
  * external agent can react without string-matching error text.
  */
 
-import type { MemoryScope, MemoryType } from "@/types/memory/memory"
+import type { MemoryScope, MemoryType } from "@cognia/plugin-contract/types/memory/memory"
 import { searchMemoriesExternal } from "@/lib/memory/api/search-memory"
 import { parseMemoryAsOf } from "@/lib/memory/api/as-of"
 import { listMemoriesExternal, type MemoryReadDenyReason } from "@/lib/memory/api/read-memory"

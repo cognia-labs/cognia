@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react"
 import { ItemAlerts } from "./item-alerts"
 import type { AttentionSignal } from "@/lib/scheduler/attention"
 import type { ScheduledTask } from "@/types/scheduler"
-import type { SystemTask } from "@/types/scheduler/system-scheduler"
+import type { SystemTask } from "@cognia/plugin-contract/types/scheduler/system-scheduler"
 
 describe("ItemAlerts", () => {
   it("renders nothing when there is nothing wrong", () => {

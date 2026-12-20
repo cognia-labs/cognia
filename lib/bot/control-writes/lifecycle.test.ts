@@ -7,7 +7,7 @@ import {
   __resetIntegrationRegistryForTesting,
 } from "@/lib/integrations/registry"
 
-import type { PluginBotDef } from "@/types/plugin/plugin-bot"
+import type { PluginBotDef } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import type { BotCatalogEntry } from "@/lib/bot/console/catalog"
 import { getBotInstallation, installBot, listBotInstallations } from "@/lib/db/bot-installations"

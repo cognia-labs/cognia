@@ -23,7 +23,7 @@
 import { connectorListen, type ConnectorUnlistenFn } from "@/lib/connectors/events"
 import { getBus } from "@/lib/connectors/bus"
 import { parseDiscordDispatch, parseDiscordInteraction, type DiscordDispatch } from "./parse"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 export interface WebhookTransportHandle {
   stop: () => void

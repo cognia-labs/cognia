@@ -15,7 +15,11 @@ import {
 import { classifyThrownFailure } from "@/lib/subscription/retry/failure-class"
 import { refreshAccessToken as defaultRefreshAccessToken } from "./oauth"
 import { discoverAnthropicAuth, discoveredToCredential } from "./discovery"
-import type { Account, AnthropicCredentialData, ProviderId } from "@/types/subscription"
+import type {
+  Account,
+  AnthropicCredentialData,
+  ProviderId,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export class AnthropicReauthenticationRequiredError extends Error {
   readonly code = "reauth_required"

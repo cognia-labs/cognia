@@ -15,7 +15,7 @@
 // half — not an algorithmic inversion. Both variants pass the WCAG AA
 // contrast audit (see `built-in-themes.test.ts`).
 
-import type { CustomTheme, ThemeColors } from "@/types/plugin/plugin"
+import type { CustomTheme, ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 
 export type BuiltInDesignedTheme = Omit<CustomTheme, "id">
 

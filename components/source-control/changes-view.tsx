@@ -31,7 +31,11 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty"
-import type { GitFileChange, GitStatus, GitStatusGroup } from "@/types/git"
+import type {
+  GitFileChange,
+  GitStatus,
+  GitStatusGroup,
+} from "@cognia/plugin-contract/types/git/index"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
 import { useGitStore } from "@/stores/git/git-store"
 import { useSourceControlPrefs } from "@/hooks/git/use-source-control-prefs"

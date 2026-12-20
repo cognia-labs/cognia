@@ -16,7 +16,7 @@ import {
   DANGEROUS_PERMISSIONS,
   WASM_UNIMPLEMENTED_PERMISSIONS,
 } from "./permission-guard"
-import type { PluginPermission as _PluginPermission } from "@/types/plugin"
+import type { PluginPermission as _PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import { activatePluginRuntimeAccount, clearPluginRuntimeAccount } from "./account-runtime-gate"
 import { getPluginConsentBroker } from "./consent-broker"
 import { __setPluginSecurityPostureForTesting } from "./security-posture"

@@ -1,4 +1,4 @@
-import type { Goal, GoalSubgoal } from "@/types/goal"
+import type { Goal, GoalSubgoal } from "@cognia/plugin-contract/types/goal"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import { decomposeObjective, markSubgoalsComplete, toSubgoals, MAX_SUBGOALS } from "./subgoals"
 

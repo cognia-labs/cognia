@@ -34,7 +34,7 @@ import type {
   GlobalSearchItem,
   GlobalSearchKind,
 } from "@/lib/global-search/types"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { registerNodeExecutor } from "../registry"
 import { nonRetryable } from "../shared/executor-support"
 

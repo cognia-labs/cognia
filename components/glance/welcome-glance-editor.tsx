@@ -23,7 +23,7 @@ import {
 import type { UseWelcomeGlanceResult } from "@/hooks/glance/use-welcome-glance"
 import { GLANCE_HOME_MODULES, homeEntriesFrom } from "@/lib/glance/home-layout"
 import { withEditedHomeEntries, withHomePreset } from "@/lib/glance/layout-edit"
-import type { GlanceHomeSettings } from "@/types/glance/layout"
+import type { GlanceHomeSettings } from "@cognia/plugin-contract/types/glance/layout"
 
 import { GlanceLayoutEditor } from "./glance-layout-editor"
 import { GlancePresetMenu } from "./glance-preset-menu"

@@ -101,7 +101,7 @@ flowchart TB
 
 | 文件                                  | 用途                                                          |
 | ------------------------------------- | ------------------------------------------------------------- |
-| `types/workflow/visual.ts`            | `VisualWorkflow` / `WorkflowNode` / 153 种 `WorkflowNodeKind` |
+| `packages/plugin-contract/src/types/workflow/visual.ts`            | `VisualWorkflow` / `WorkflowNode` / 153 种 `WorkflowNodeKind` |
 | `lib/workflow/definition/validate.ts` | zod envelope + 图完整性（循环、重复 id 检测）                 |
 | `lib/workflow/definition/seed.ts`     | 10 个内置模板（hello world / classify-branch / RAG FAQ / 等） |
 
@@ -240,7 +240,7 @@ stateDiagram-v2
 
 ### 工作流级 settings
 
-定义在 `types/workflow/visual.ts:WorkflowSettings`，由编辑器 Toolbar → 设置抽屉编辑：
+定义在 `packages/plugin-contract/src/types/workflow/visual.ts:WorkflowSettings`，由编辑器 Toolbar → 设置抽屉编辑：
 
 - `timeoutMs > 0` —— 整次运行的墙钟超时（`AbortController` 武装）
 - `retry: { mode: "exponential" | "fixed", maxAttempts, baseDelayMs }`

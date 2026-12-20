@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import type { ThemeColors as AppearanceColors } from "@/types/plugin/plugin"
+import type { ThemeColors as AppearanceColors } from "@cognia/plugin-contract/types/plugin/plugin"
 import {
   buildCogniaActiveEditorTheme,
   COGNIA_ACTIVE_THEME_ID,

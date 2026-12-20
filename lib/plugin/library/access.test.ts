@@ -1,4 +1,4 @@
-import type { Plugin } from "@/types/plugin"
+import type { Plugin } from "@cognia/plugin-contract/types/plugin/index"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { getPermissionGuard } from "../security/permission-guard"
 import { getPluginConsentBroker } from "../security/consent-broker"

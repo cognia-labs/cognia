@@ -35,7 +35,7 @@ import {
   SharedMemoryPiiError,
   OPERATOR_READER_ID,
 } from "@/lib/squads/memory/shared-memory-orchestrator"
-import type { AgentTeam, SharedMemoryEntry } from "@/types/agent/agent-team"
+import type { AgentTeam, SharedMemoryEntry } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { AgentTeamState } from "@/stores/squads/agent-team-store/types"
 import { markSettingsSaved } from "./settings-save-indicator"
 

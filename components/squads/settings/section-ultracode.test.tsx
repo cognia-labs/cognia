@@ -5,7 +5,7 @@ import React from "react"
 import { fireEvent, render, screen, within } from "@testing-library/react"
 
 import { UltracodeSection } from "./section-ultracode"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const markSavedMock = jest.fn()
 jest.mock("./settings-save-indicator", () => ({

@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { RuntimeBadge, safeRuntimeLabel } from "./runtime-badge"
 import { RUNTIME_OPTIONS } from "./runtime-options"
-import type { TeammateRuntime } from "@/types/agent/agent-team"
+import type { TeammateRuntime } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const messages = {
   agentTeamsWorkspace: {

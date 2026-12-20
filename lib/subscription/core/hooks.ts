@@ -42,7 +42,7 @@ import type {
   ActiveSnapshot,
   ProviderId,
   ProviderPreset,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 
 // ---------------------------------------------------------------------------
 // useSubscriptionWriteOwner(open)

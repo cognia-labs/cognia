@@ -1,4 +1,4 @@
-import type { VisualWorkflow, WorkflowNode } from "@/types/workflow/visual"
+import type { VisualWorkflow, WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   assertWorkflowPublishable,
   collectWorkflowPublishProblems,

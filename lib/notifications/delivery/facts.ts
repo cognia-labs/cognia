@@ -16,11 +16,21 @@
 // The fact's `title`/`body` come from the event payload, redacted — never
 // the raw step/tool detail, which the disclosure layer may clip further.
 
-import type { RunEvent, ExecutionRun, ExecutionRunKind } from "@/types/execution/run"
-import type { NotificationCategory, NotificationPurpose } from "@/types/notifications/decision"
+import type {
+  RunEvent,
+  ExecutionRun,
+  ExecutionRunKind,
+} from "@cognia/plugin-contract/types/execution/run"
+import type {
+  NotificationCategory,
+  NotificationPurpose,
+} from "@cognia/plugin-contract/types/notifications/decision"
 import type { NotificationLevel, NotificationSource } from "@/types/notifications"
 import type { PlannerFact } from "../policy/planner"
-import type { RunResultFact, NotificationRenderedPayload } from "@/types/notifications/result"
+import type {
+  RunResultFact,
+  NotificationRenderedPayload,
+} from "@cognia/plugin-contract/types/notifications/result"
 import { renderDisclosedPayload } from "../result/disclosure"
 import { stableHash } from "../result/materiality"
 import {

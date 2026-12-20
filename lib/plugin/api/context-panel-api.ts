@@ -15,8 +15,8 @@ import {
   subscribeActiveContext,
   subscribeActiveWorkbench,
 } from "@/lib/context-workbench/active-context"
-import { CONTEXT_RESOURCE_READ_PERMISSIONS } from "@/types/context-workbench"
-import type { ContextResource } from "@/types/context-workbench"
+import { CONTEXT_RESOURCE_READ_PERMISSIONS } from "@cognia/plugin-contract/types/context-workbench"
+import type { ContextResource } from "@cognia/plugin-contract/types/context-workbench"
 import type {
   PluginContextPanelAPI,
   PluginContextWorkbenchState,

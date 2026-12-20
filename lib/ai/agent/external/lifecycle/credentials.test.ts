@@ -1,9 +1,9 @@
 import type { KeyringStore } from "@/lib/credentials/keyring-store"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 import {
   EXTERNAL_AGENT_CREDENTIAL_REQUIRED_MARKER,
   ExternalAgentLifecycleError,
-} from "@/types/agent/external-agent-lifecycle"
+} from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 
 import {
   applyResolvedCredentials,

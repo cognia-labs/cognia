@@ -4,7 +4,10 @@ import {
   type RFWorkflowEdge,
   type RFWorkflowNode,
 } from "./react-flow-converter"
-import { DEFAULT_WORKFLOW_SETTINGS, type VisualWorkflow } from "@/types/workflow/visual"
+import {
+  DEFAULT_WORKFLOW_SETTINGS,
+  type VisualWorkflow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 function sample(): VisualWorkflow {
   return {

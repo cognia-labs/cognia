@@ -13,7 +13,7 @@ import { GlanceProvider, type GlanceContextValue } from "@/components/glance/gla
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { runNativeTrayAction, sendTrayPanelRequest } from "@/lib/tauri/tray-panel"
 import type { TrayPanelAction } from "@/lib/tray-panel/types"
-import type { GlanceModuleSize } from "@/types/glance/layout"
+import type { GlanceModuleSize } from "@cognia/plugin-contract/types/glance/layout"
 
 import { TrayPanelQuickActions, TrayPanelQuickActionsProvider } from "./tray-panel-quick-actions"
 import { TrayPanelRunnerProvider, useTrayPanelRunnerState } from "./tray-panel-runner"

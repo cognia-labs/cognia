@@ -50,8 +50,8 @@ import {
 } from "./adapters-bridge"
 import { buildPluginAdapter } from "@/lib/connectors/plugin-connector-registry"
 import { listAdapterInstancesByType } from "@/lib/db/adapter-instances"
-import type { PluginManifest } from "@/types/plugin/plugin"
-import type { PlatformAdapter } from "@/types/connectors"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/index"
 import { createPythonBackedProxy } from "@/lib/plugin/bridge/_shared/python-backed-proxy"
 import {
   __resetExperimentalPythonFlagForTesting,

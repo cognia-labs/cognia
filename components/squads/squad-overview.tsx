@@ -58,7 +58,7 @@ import {
   type AgentTeamTask,
   type AgentTeammate,
   type TeamTaskStatus,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 /**
  * The board's eight statuses folded into the four a glance needs. `review`

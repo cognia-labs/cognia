@@ -22,9 +22,9 @@
 
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import type { OperationAvailability } from "@/lib/runtime/operation-availability"
-import type { ConversationReference } from "@/types/connectors/event"
-import type { OutboundRequest } from "@/types/connectors/outbound"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { ConversationReference } from "@cognia/plugin-contract/types/connectors/event"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import type { ConnectorDraftRow, OutboundJobRow } from "@/lib/db/connector-types"
 import {
   approveDraftLocally,

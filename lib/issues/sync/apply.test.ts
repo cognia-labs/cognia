@@ -9,8 +9,8 @@ import { createIssue, getIssue, holdIssueCompletion } from "@/lib/db/issues"
 import { claimIssueRun } from "@/lib/db/issue-runs"
 import { listIssueEvents } from "@/lib/db/issue-events"
 import { createLabel, listLabels } from "@/lib/db/labels"
-import type { Issue, IssueActor } from "@/types/issues"
-import { syncActorFor } from "@/types/issues"
+import type { Issue, IssueActor } from "@cognia/plugin-contract/types/issues/index"
+import { syncActorFor } from "@cognia/plugin-contract/types/issues/index"
 import {
   applyRemoteField,
   ensureIssueLabels,

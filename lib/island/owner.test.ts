@@ -8,7 +8,7 @@ import {
   registerAcpSession,
 } from "@/lib/fleet/acp-session-registry"
 import type { FleetSession } from "@/lib/fleet/types"
-import type { ExternalAgentPermissionRequestEvent } from "@/types/agent/external-agent"
+import type { ExternalAgentPermissionRequestEvent } from "@cognia/plugin-contract/types/agent/external-agent"
 import { attentionOwner, fleetSessionOwner, ownerRoute, taskIdentity } from "./owner"
 import type { FleetOwnerRef } from "./types"
 

@@ -19,7 +19,11 @@ import {
   pruneRadarReports,
   RadarAccountChangedError,
 } from "@/lib/db/radar-reports"
-import { DEFAULT_RADAR_SETTINGS, RADAR_MIN_ITEMS, type RadarReport } from "@/types/radar"
+import {
+  DEFAULT_RADAR_SETTINGS,
+  RADAR_MIN_ITEMS,
+  type RadarReport,
+} from "@cognia/plugin-contract/types/radar/index"
 
 const DAY_MS = 86_400_000
 /** Short duplicate-fire guard for cron-scheduled briefings. */

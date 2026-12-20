@@ -23,7 +23,7 @@ import {
 } from "@/lib/memory/agent-policy"
 import { appendMemoryAuditEvent } from "@/lib/db/memory-governance"
 import { resolveSessionProjectId, resolveScopeProjectId } from "@/lib/db/project-scope"
-import type { MemoryScope } from "@/types/memory/memory"
+import type { MemoryScope } from "@cognia/plugin-contract/types/memory/memory"
 
 /**
  * Why the write landed where it did. Persisted onto `Memory.scopeRationale`, so

@@ -25,7 +25,10 @@ import {
   type TeamToolDeps,
 } from "./collaboration-tools"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { ConsensusRequest, SharedMemoryEntry } from "@/types/agent/agent-team"
+import type {
+  ConsensusRequest,
+  SharedMemoryEntry,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import type { ToolCallContext, ToolSurfaceContext } from "@/lib/modules/manifest-types"
 import {
   clearTeamDispatchContext,

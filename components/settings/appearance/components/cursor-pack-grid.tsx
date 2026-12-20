@@ -22,8 +22,8 @@ import {
   svgToDataUrl,
 } from "@/lib/appearance/cursor/render-cursor"
 import { cn } from "@/lib/utils"
-import type { CursorColorMode, CursorPack } from "@/types/appearance"
-import { SYSTEM_CURSOR_PACK_ID } from "@/types/appearance"
+import type { CursorColorMode, CursorPack } from "@cognia/plugin-contract/types/appearance/index"
+import { SYSTEM_CURSOR_PACK_ID } from "@cognia/plugin-contract/types/appearance/index"
 
 /** Preview glyph edge in CSS px — large enough to judge, small enough to grid. */
 const PREVIEW_PX = 30

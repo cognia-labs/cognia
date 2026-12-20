@@ -4,7 +4,7 @@ import { fn } from "storybook/test"
 import { WorkflowEditorCanvas } from "./canvas"
 import { DataAdapterProvider } from "@/lib/data-hooks/context"
 import type { DataAdapter } from "@/lib/data-hooks/types"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 // The editor chrome (right inspector, node config forms) reads characters /
 // presets / skills through the data-hooks adapter; supply an empty mock so it

@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button"
 import { useActionCooldown } from "@/hooks/pet/use-action-cooldown"
 import { suggestPetCare, type PetCareTone } from "@/lib/pet/care/suggest-care"
 import type { PetInteractionKind } from "@/lib/pet/needs/decay"
-import type { PetNeeds } from "@/types/pet"
+import type { PetNeeds } from "@cognia/plugin-contract/types/pet/index"
 import { cn } from "@/lib/utils"
 
 /** The visible label of each suggestable care action (`pet.actions.*`). */

@@ -18,7 +18,7 @@ import {
   clearActiveRuntimeTargetContext,
   setActiveRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
-import type { ConversationReference } from "@/types/connectors/event"
+import type { ConversationReference } from "@cognia/plugin-contract/types/connectors/event"
 
 import {
   InboxWriteUnavailableError,

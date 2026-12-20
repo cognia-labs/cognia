@@ -28,7 +28,7 @@ import { lifecycleErrorKey } from "@/lib/ai/agent/external/lifecycle/error-messa
 import type {
   ExternalAgentLifecycleErrorCode,
   ExternalAgentLifecycleStatus,
-} from "@/types/agent/external-agent-lifecycle"
+} from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 import { cn } from "@/lib/utils"
 
 export interface LifecycleStatusNoticeProps {

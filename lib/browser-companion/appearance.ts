@@ -23,8 +23,12 @@ import type { BrowserCompanionAppearanceV1 } from "@/types/browser-companion"
 import type { AppPaletteInput } from "@/lib/appearance/resolve-app-palette"
 import { resolveAppPalette } from "@/lib/appearance/resolve-app-palette"
 import { THEME_TOKEN_CATALOG } from "@/lib/appearance/theme-token-catalog"
-import type { DensityLevel } from "@/types/appearance"
-import { DEFAULT_STYLE_PACK_ID, STYLE_PACKS, type StylePackId } from "@/types/appearance/style-pack"
+import type { DensityLevel } from "@cognia/plugin-contract/types/appearance/index"
+import {
+  DEFAULT_STYLE_PACK_ID,
+  STYLE_PACKS,
+  type StylePackId,
+} from "@cognia/plugin-contract/types/appearance/style-pack"
 
 export interface BrowserAppearanceInput extends AppPaletteInput {
   /** The active style pack; its tokens supply radius, pill shape and density. */

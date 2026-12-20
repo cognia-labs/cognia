@@ -1,6 +1,6 @@
 import type { IssueDropPreview } from "@/lib/issues/board-model"
-import { statusCategoryOf } from "@/types/issues"
-import type { IssueStatus } from "@/types/issues"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
+import type { IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { FULL_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 import { buildIssueDndAnnouncements } from "./dnd-announcements"

@@ -6,7 +6,7 @@ import { DailyWallpaperCard } from "./daily-wallpaper-card"
 import {
   DEFAULT_DAILY_WALLPAPER,
   type DailyWallpaperSettings,
-} from "@/types/appearance/daily-wallpaper"
+} from "@cognia/plugin-contract/types/appearance/daily-wallpaper"
 
 jest.mock("next-intl", () => ({
   useTranslations: (namespace: string) => (key: string, values?: Record<string, unknown>) =>

@@ -3,7 +3,7 @@
  */
 
 import { render, screen, fireEvent, act } from "@testing-library/react"
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,

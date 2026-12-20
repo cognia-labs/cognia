@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import * as React from "react"
 
 import { A2UISpacer } from "./a2ui-spacer"
-import type { A2UISpacerComponent } from "@/types/a2ui/schema"
+import type { A2UISpacerComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
 
 const spacer = (over: Partial<A2UISpacerComponent> = {}): A2UISpacerComponent => ({

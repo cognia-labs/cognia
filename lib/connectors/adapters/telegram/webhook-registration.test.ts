@@ -7,7 +7,10 @@
  * local receiver requires. Neither failure produces an error anywhere.
  */
 
-import type { TauriHttpRequest, TauriHttpResponse } from "@/types/connectors/adapter"
+import type {
+  TauriHttpRequest,
+  TauriHttpResponse,
+} from "@cognia/plugin-contract/types/connectors/adapter"
 import { TELEGRAM_ALLOWED_UPDATES } from "./allowed-updates"
 import {
   TelegramWebhookError,

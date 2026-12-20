@@ -15,7 +15,7 @@ jest.mock("@/lib/twin/lifecycle", () => ({
 
 import { TwinSelector } from "./twin-selector"
 import { createTwin, listTwins } from "@/lib/db/twins"
-import type { Twin } from "@/types/twin"
+import type { Twin } from "@cognia/plugin-contract/types/twin/index"
 
 const restoreDb = setupDbTestFixture()
 beforeEach(async () => {

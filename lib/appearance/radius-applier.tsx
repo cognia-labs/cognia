@@ -2,8 +2,11 @@
 
 import { useEffect } from "react"
 import { useSettingsStore } from "@/stores/settings"
-import { DEFAULT_RADIUS, type RadiusSettings } from "@/types/appearance"
-import { resolveStylePack, type StylePackSettings } from "@/types/appearance/style-pack"
+import { DEFAULT_RADIUS, type RadiusSettings } from "@cognia/plugin-contract/types/appearance/index"
+import {
+  resolveStylePack,
+  type StylePackSettings,
+} from "@cognia/plugin-contract/types/appearance/style-pack"
 
 const DEFAULT_REM = DEFAULT_RADIUS.base
 

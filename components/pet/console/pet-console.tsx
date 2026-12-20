@@ -60,8 +60,8 @@ import {
   PluginExtensionSlot,
   usePluginSlotHasExtensions,
 } from "@/components/plugins/plugin-extension-slot"
-import { DEFAULT_PET_SETTINGS } from "@/types/pet"
-import type { PetAssetDiagnostic, PetSkinSelection } from "@/types/pet"
+import { DEFAULT_PET_SETTINGS } from "@cognia/plugin-contract/types/pet/index"
+import type { PetAssetDiagnostic, PetSkinSelection } from "@cognia/plugin-contract/types/pet/index"
 import {
   PET_CONSOLE_DEFAULT_TARGET,
   PET_CONSOLE_SECTIONS,

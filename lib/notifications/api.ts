@@ -49,14 +49,14 @@ import {
   type NotificationDeliveryIntent,
   type NotificationDeliveryAttempt,
 } from "@/lib/db/notification-delivery"
-import { isWholeIntent } from "@/types/notifications/delivery"
+import { isWholeIntent } from "@cognia/plugin-contract/types/notifications/delivery"
 import type {
   NotificationDecision,
   NotificationCategory,
   NotificationPurpose,
-} from "@/types/notifications/decision"
+} from "@cognia/plugin-contract/types/notifications/decision"
 import type { NotificationLevel } from "@/types/notifications"
-import type { NotificationRenderedPayload } from "@/types/notifications/result"
+import type { NotificationRenderedPayload } from "@cognia/plugin-contract/types/notifications/result"
 
 // ── Emit ────────────────────────────────────────────────────────────────────
 

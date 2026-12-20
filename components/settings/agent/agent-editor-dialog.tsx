@@ -108,8 +108,8 @@ import type {
   ExternalAgentProtocol,
   ExternalAgentStateIsolation,
   ExternalAgentTransport,
-} from "@/types/agent/external-agent"
-import type { ExternalAgentCredentialSlot } from "@/types/agent/external-agent-lifecycle"
+} from "@cognia/plugin-contract/types/agent/external-agent"
+import type { ExternalAgentCredentialSlot } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 
 /** i18n label key (under `externalAgent.settings`) for each permission mode. */
 export const PERMISSION_MODE_LABEL_KEY: Record<AcpPermissionMode, string> = {

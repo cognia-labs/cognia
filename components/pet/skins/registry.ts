@@ -3,7 +3,7 @@
 // state or event layers changing. `getSkin` always falls back to the SVG skin so
 // the renderer can never end up with nothing to draw.
 
-import type { PetSkin } from "@/types/pet"
+import type { PetSkin } from "@cognia/plugin-contract/types/pet/index"
 import { svgSkin } from "./svg-skin"
 import { live2dSkin } from "./live2d-skin"
 import { spriteV2Skin } from "./sprite-v2-skin"

@@ -35,7 +35,10 @@
 
 import { descriptorToSource } from "./engine"
 
-import type { LimitsSource, SourceDescriptor } from "@/types/subscription"
+import type {
+  LimitsSource,
+  SourceDescriptor,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 // StepFun — balance at `https://api.stepfun.com/v1/accounts`, Bearer,
 // `balance` (CNY). Built from the baseUrl ORIGIN so it resolves for both the

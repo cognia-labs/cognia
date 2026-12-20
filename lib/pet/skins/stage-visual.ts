@@ -1,7 +1,7 @@
 // Visual mapping for growth stages. Pure — the renderer uses these to scale the
 // creature as it evolves and to know when to draw an egg instead of a body.
 
-import type { PetStage } from "@/types/pet"
+import type { PetStage } from "@cognia/plugin-contract/types/pet/index"
 
 /** Whole-creature scale factor per stage (egg handled separately). */
 export function stageScale(stage: PetStage): number {

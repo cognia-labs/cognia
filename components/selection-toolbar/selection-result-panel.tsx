@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button"
 import { Surface } from "@/components/surface/surface"
 import { cn } from "@/lib/utils"
 import type { ExternalSelectionCandidate } from "@/lib/tauri/selection-toolbar"
-import type { PluginQuickActionResult } from "@/types/plugin"
+import type { PluginQuickActionResult } from "@cognia/plugin-contract/types/plugin/index"
 import { SELECTION_GLASS, SELECTION_SHEET_TINT } from "./selection-surface"
 import type { SelectionToolbarGeometryHandles } from "./use-selection-toolbar-geometry"
 

@@ -39,7 +39,11 @@ import {
   validateWorkspaceCloneHosts,
   DEFAULT_WORKSPACE_CLONE_HOSTS,
 } from "../workspace/clone-hosts"
-import type { PluginPermission, PluginAPIPermission, PluginManifest } from "@/types/plugin/plugin"
+import type {
+  PluginPermission,
+  PluginAPIPermission,
+  PluginManifest,
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import {
   acquireBotWorkspace,
   assertOwnedBotWorkspace,

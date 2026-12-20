@@ -151,11 +151,11 @@ The permission is wired in five places (the standard plugin-permission recipe):
 | Permission mapping | `lib/plugin/api/permission-api.ts` | 51 |
 | Guard registry (description + list) | `lib/plugin/security/permission-guard.ts` | 143 / 185 |
 | Valid-permission set | `lib/plugin/core/validation.ts` | 80 |
-| Type surface (`PluginAgentAPI.runExternalAgent`) | `types/plugin/plugin.ts` | 1825 |
+| Type surface (`PluginAgentAPI.runExternalAgent`) | `packages/plugin-contract/src/types/plugin/plugin.ts` | 1825 |
 | Rust parity (lint mirror) | `crates/cognia-cli/src/cmd_lint.rs` | 43 |
 
 Plugins can also **contribute presets** via the `externalAgentPresets` manifest field
-(`types/plugin/plugin.ts:564`) / `ctx.registerExternalAgentPreset` (`:1845`), bridged by the
+(`packages/plugin-contract/src/types/plugin/plugin.ts:564`) / `ctx.registerExternalAgentPreset` (`:1845`), bridged by the
 `"external-agent-preset"` overlay capability (`lib/plugin/contracts/capability-bridge-map.ts:210`).
 See [Ecosystem & presets](./ecosystem-presets).
 

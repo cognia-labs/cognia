@@ -20,7 +20,7 @@ import type { ResolvedWorkflowDeployment } from "@/lib/db/workflow-deployments"
 import { openRemoteHostTarget } from "@/lib/remote-host/target-transport"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 import type { HostDispatchJobRow } from "@/types/placement/host-dispatch"
-import type { TriggerEvent } from "@/types/workflow/visual"
+import type { TriggerEvent } from "@cognia/plugin-contract/types/workflow/visual"
 import { executeDeployedWorkflow } from "./execution-authority"
 import {
   dispatchPlacedWorkflowTrigger,

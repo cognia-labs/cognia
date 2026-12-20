@@ -25,7 +25,7 @@
 
 import { loggers } from "@cognia/logging"
 import { loadPort } from "@/lib/modules/ports"
-import type { PetEvent } from "@/types/pet"
+import type { PetEvent } from "@cognia/plugin-contract/types/pet/index"
 
 const log = loggers.scheduler
 

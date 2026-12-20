@@ -27,7 +27,7 @@ import { z } from "zod"
 import type { ActivationMark, StartupDecision } from "@cognia/logging/startup-policy"
 import { admitPlugin, type StartupAdmissionPort } from "@/lib/plugin/core/startup-admission"
 import { publishTopic, readTopic } from "@/lib/runtime/topics"
-import type { PluginSource } from "@/types/plugin"
+import type { PluginSource } from "@cognia/plugin-contract/types/plugin/index"
 import type { BootReplayGateTopic } from "@/types/recovery/events"
 
 /** The decision this start claimed, as JSON. Set only by the supervisor. */

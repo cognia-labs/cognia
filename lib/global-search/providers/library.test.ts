@@ -1,8 +1,8 @@
 import type { Skill } from "@cognia/agent-config-types"
 
 import type { TemplateDefinitionEnvelope } from "@/lib/templates/contracts"
-import type { Memory } from "@/types/memory/memory"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import { __resetGlobalSearchCachesForTesting } from "../cache"
 import { makeProviderInput, makeTestContext, TEST_NOW } from "../testing"

@@ -3,7 +3,7 @@
  * deny" semantics that protect user content from accidental exposure.
  */
 
-import type { ExternalBridgeSettings } from "@/types/external-bridge"
+import type { ExternalBridgeSettings } from "@cognia/plugin-contract/types/external-bridge/index"
 import {
   checkRetrievalCall,
   checkRuntimeCall,

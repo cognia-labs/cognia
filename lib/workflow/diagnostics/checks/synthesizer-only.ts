@@ -15,7 +15,10 @@
  * it never produces one.)
  */
 
-import type { VisualWorkflow, WorkflowNodeKind } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { makeDiagnostic } from "../diagnostic-id"
 import type { Diagnostic } from "../types"
 

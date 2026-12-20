@@ -39,7 +39,7 @@ import {
   DEFAULT_PET_PROACTIVE,
   type PetProactiveSettings,
   type PetProactiveTier,
-} from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
 import type { UtilityModelConfig } from "@cognia/agent-config-types"
 
 import type { PetControlsProps } from "./pet-appearance-controls"

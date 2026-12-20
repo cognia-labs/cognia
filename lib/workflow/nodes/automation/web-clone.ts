@@ -17,7 +17,7 @@
 import { isTauri } from "@/lib/tauri"
 import { useGitStore } from "@/stores/git/git-store"
 import { registerNodeExecutor } from "../registry"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 const CODEGEN_FRAMEWORKS = ["vue", "react", "angular", "svelte", "jquery"] as const
 type CodegenFramework = (typeof CODEGEN_FRAMEWORKS)[number]

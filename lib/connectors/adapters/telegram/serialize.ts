@@ -5,8 +5,11 @@
  * Each call is `{ method, payload }` — the adapter posts them in order.
  */
 
-import type { OutboundRequest, SegmentDowngrade } from "@/types/connectors/outbound"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type {
+  OutboundRequest,
+  SegmentDowngrade,
+} from "@cognia/plugin-contract/types/connectors/outbound"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import {
   escapeMdV2,
   escapeMdV2Code,
@@ -54,7 +57,7 @@ export interface SerializedTelegramCall {
     componentId: string
     conversationKey?: string
     expiresAt?: number
-    actorScope?: import("@/types/connectors/interaction").CallbackActorScope
+    actorScope?: import("@cognia/plugin-contract/types/connectors/interaction").CallbackActorScope
     originKind?: string
   }
 }

@@ -7,7 +7,7 @@ import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import messages from "@/i18n/messages/en.json"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
-import type { TriggerPolicy } from "@/types/connectors/policy"
+import type { TriggerPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn(() => false) }))
 jest.mock("@/lib/connectors/inbox-writes", () => ({

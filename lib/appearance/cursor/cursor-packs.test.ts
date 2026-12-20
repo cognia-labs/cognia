@@ -7,7 +7,7 @@ import {
 } from "./cursor-packs"
 import { CURSOR_SHAPE_DEFS } from "./cursor-art"
 import { wcagContrast } from "@/lib/appearance/contrast"
-import { SYSTEM_CURSOR_PACK_ID } from "@/types/appearance"
+import { SYSTEM_CURSOR_PACK_ID } from "@cognia/plugin-contract/types/appearance/index"
 
 describe("CURSOR_PACKS", () => {
   it("has unique ids and names", () => {

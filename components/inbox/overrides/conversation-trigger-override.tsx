@@ -29,7 +29,7 @@ import {
   toTriggerPolicyDraft,
   type TriggerPolicyDraft,
 } from "@/lib/connectors/trigger-policy-draft"
-import type { TriggerPolicy } from "@/types/connectors/policy"
+import type { TriggerPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 export interface ConversationTriggerOverrideProps {
   /** What this chat inherits: the bot's policy with the character layer applied. */

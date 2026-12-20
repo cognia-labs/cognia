@@ -1,6 +1,6 @@
 import { __resetCodexProbeDedupeForTesting, probeCodexUsage } from "./usage-probe"
 
-import type { LimitsMeter, ProviderLimits } from "@/types/subscription"
+import type { LimitsMeter, ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 // The replay dedupe is module state, so cases sharing a `fetchedAt` fixture
 // would otherwise see the second one skipped as a duplicate.

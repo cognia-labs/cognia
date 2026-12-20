@@ -19,7 +19,7 @@
  * rule share the same gate and the same structured refusal.
  */
 
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { validateWorkflow } from "@/lib/workflow/definition/validate"
 import { runDiagnostics } from "@/lib/workflow/diagnostics/engine"
 

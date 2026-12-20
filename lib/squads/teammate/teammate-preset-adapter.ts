@@ -27,7 +27,7 @@ import type {
   CapabilityListOverlay,
   TeammateCapabilityOverlay,
   TeammateConfig,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import {
   emptyEditorState,
   type PresetEditorState,

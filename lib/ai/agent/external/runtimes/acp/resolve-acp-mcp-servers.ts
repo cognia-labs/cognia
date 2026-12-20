@@ -39,7 +39,7 @@ import type { McpServerWireConfig } from "@cognia/agent-config-types/claude-agen
 
 import type { WorkspaceCapabilityScope } from "@/lib/db/workspace-capabilities"
 import { normalizeToolPermissionRules, normalizeToolRuleList } from "@/lib/mcp/tool-rules"
-import type { AcpMcpServerConfig } from "@/types/agent/external-agent"
+import type { AcpMcpServerConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 
 function toNameValuePairs(record: unknown): Array<{ name: string; value: string }> | undefined {
   if (!record || typeof record !== "object") return undefined

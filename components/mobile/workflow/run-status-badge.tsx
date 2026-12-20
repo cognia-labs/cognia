@@ -3,7 +3,7 @@
 import { useTranslations } from "next-intl"
 
 import { Badge } from "@/components/ui/badge"
-import type { RunStatus } from "@/types/workflow/visual"
+import type { RunStatus } from "@cognia/plugin-contract/types/workflow/visual"
 import { cn } from "@/lib/utils"
 
 const STATUS_CLASS: Record<RunStatus, string> = {

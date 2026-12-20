@@ -12,7 +12,7 @@ jest.mock("@/lib/credentials/keyring-store", () => ({
 import { getTwinRuntimeSettings, saveTwinRuntimeSettings } from "./twin-runtime-settings"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
-import { DEFAULT_TWIN_RUNTIME_SETTINGS } from "@/types/twin"
+import { DEFAULT_TWIN_RUNTIME_SETTINGS } from "@cognia/plugin-contract/types/twin/index"
 
 const dbFixture = createDbTestFixture()
 

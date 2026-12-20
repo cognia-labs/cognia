@@ -2,7 +2,7 @@
 // reads except the injectable `now`, so callers (store init, tests) stay
 // deterministic.
 
-import type { NeedDecayConfig, PetNeeds, PetProfile } from "@/types/pet"
+import type { NeedDecayConfig, PetNeeds, PetProfile } from "@cognia/plugin-contract/types/pet/index"
 
 /** Starting needs — full bars at birth. */
 export function createDefaultNeeds(now = Date.now()): PetNeeds {

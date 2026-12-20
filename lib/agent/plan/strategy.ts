@@ -13,7 +13,7 @@
  *                  headlessly (`synthesizePlanWorkflow` → `runWorkflow`).
  */
 
-import type { AgentPlan, PlanStep } from "@/types/agent/plan"
+import type { AgentPlan, PlanStep } from "@cognia/plugin-contract/types/agent/plan"
 
 export type PlanRunStrategy = "in_session" | "orchestrated"
 

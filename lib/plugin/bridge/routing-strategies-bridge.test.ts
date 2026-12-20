@@ -7,7 +7,7 @@ import {
   __resetRoutingStrategiesForTesting,
 } from "@cognia/provider-routing/strategy-registry"
 import { makeTelemetrySnapshot } from "@cognia/provider-routing/strategies/built-in"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import {
   bindPythonRuntimeGeneration,
   __resetPythonRuntimeGenerationsForTesting,

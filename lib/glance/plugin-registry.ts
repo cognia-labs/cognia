@@ -17,7 +17,10 @@
  * construction.
  */
 
-import { pluginEntryId, type GlancePluginEntryId } from "@/types/glance/layout"
+import {
+  pluginEntryId,
+  type GlancePluginEntryId,
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import {
   GLANCE_PLUGIN_LIMITS,

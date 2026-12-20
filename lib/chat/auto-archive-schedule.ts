@@ -36,7 +36,7 @@ import { listSessions } from "@/lib/db/sessions"
 import { hostOwnsSessionState } from "@/lib/db/mobile-outbound-queue"
 import { getRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
 import { getTaskScheduler, registerTaskExecutor } from "@/lib/scheduler/task-scheduler"
-import { EXECUTION_TERMINAL_STATUSES } from "@/types/execution/run"
+import { EXECUTION_TERMINAL_STATUSES } from "@cognia/plugin-contract/types/execution/run"
 import type { CreateScheduledTaskInput, ScheduledTaskType } from "@/types/scheduler"
 
 import { resolveAutoArchiveAfterDays, selectAutoArchiveCandidates } from "./auto-archive"

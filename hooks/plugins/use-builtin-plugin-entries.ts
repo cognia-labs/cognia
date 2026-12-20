@@ -12,7 +12,7 @@ import { useMemo } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { listPluginsBySource } from "@/lib/db/plugins"
 import type { PluginRow } from "@/lib/db/plugin-types"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import { pluginRowSignature, type PluginSignatureFacet } from "./use-plugins"
 import type { PluginMarketplaceEntry } from "./use-plugin-marketplace"
 

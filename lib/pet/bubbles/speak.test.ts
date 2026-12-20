@@ -1,6 +1,6 @@
 import { speakAsPet, chatAsPet, sanitizeReply, sanitizeChatReply } from "./speak"
 import type { LlmClient } from "@/lib/twin/distill/llm"
-import type { PetBones, PetSoul } from "@/types/pet"
+import type { PetBones, PetSoul } from "@cognia/plugin-contract/types/pet/index"
 import { PET_PROMPTS } from "@/lib/pet/llm/persona"
 import {
   __setPromptOverrideSnapshotForTests,

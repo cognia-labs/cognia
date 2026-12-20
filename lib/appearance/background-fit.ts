@@ -7,7 +7,7 @@
 // inline ternary chain in the applier meant the preview tile and the live
 // wallpaper could disagree about what "contain" looks like.
 
-import type { WallpaperPosition } from "@/types/appearance"
+import type { WallpaperPosition } from "@cognia/plugin-contract/types/appearance/index"
 
 /**
  * The custom properties the wallpaper layer in `globals.css` reads off

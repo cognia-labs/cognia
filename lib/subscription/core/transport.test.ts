@@ -33,7 +33,10 @@ import {
   isSubscriptionAccountChanged,
   SubscriptionAccountChangedError,
 } from "./transport"
-import type { Account, AnthropicCredentialData } from "@/types/subscription"
+import type {
+  Account,
+  AnthropicCredentialData,
+} from "@cognia/plugin-contract/types/subscription/index"
 import type { CustomProviderSettings } from "@cognia/provider-types/provider"
 import { __resetVaultChangeTrackerForTesting } from "@/lib/subscription/sync/change-tracker"
 import { subscribeSubscriptionChanged } from "./subscription-events"

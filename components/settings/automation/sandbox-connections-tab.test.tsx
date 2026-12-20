@@ -2,7 +2,7 @@ import { render, screen, fireEvent, waitFor, within } from "@testing-library/rea
 import { NextIntlClientProvider } from "next-intl"
 import en from "@/i18n/messages/en.json"
 import { defaultSandboxCapabilities } from "@/lib/sandbox/connection-capabilities"
-import type { SandboxConnectionRow } from "@/types/sandbox"
+import type { SandboxConnectionRow } from "@cognia/plugin-contract/types/sandbox/index"
 
 const actions = {
   create: jest.fn().mockResolvedValue("new-id"),

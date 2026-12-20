@@ -39,8 +39,11 @@ import {
   type CommandRegistration,
 } from "@/lib/plugin/commands/registry"
 import { usePluginStore } from "@/stores/plugin-runtime"
-import type { PluginManifest, PluginStatus } from "@/types/plugin/plugin"
-import type { VsCodeContributedCommand, VsCodeLanguage } from "@/types/plugin/plugin-vscode"
+import type { PluginManifest, PluginStatus } from "@cognia/plugin-contract/types/plugin/plugin"
+import type {
+  VsCodeContributedCommand,
+  VsCodeLanguage,
+} from "@cognia/plugin-contract/types/plugin/plugin-vscode"
 
 import { listProjectWorkspaceFolders, onWorkspaceFoldersChanged } from "./lsp-workspace-manager"
 import { getEditorById, onEditorChange } from "./monaco-bridge"

@@ -33,7 +33,11 @@
 import type { SlashContext } from "@cognia/plugin-contract/lib/slash-commands/builtin"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { AgentTeam, AgentTeamTask, TeamStatus } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeamTask,
+  TeamStatus,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 /** Result handed back to the composer. `system` is pushed as a system message. */
 export interface SquadCommandResult {

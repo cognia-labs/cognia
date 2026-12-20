@@ -42,7 +42,7 @@ import {
 } from "@cognia/agent-config-types"
 import { createDiagnostic } from "@cognia/diagnostics"
 import { dispatchDiagnostic } from "@/lib/diagnostics/bus"
-import type { ColorThemePreset, CustomTheme } from "@/types/plugin/plugin"
+import type { ColorThemePreset, CustomTheme } from "@cognia/plugin-contract/types/plugin/plugin"
 import type {
   AutoModeSettings,
   BackgroundSettings,
@@ -51,14 +51,14 @@ import type {
   MonacoLinkSettings,
   Wallpaper,
   LockScreenSettings,
-} from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/index"
 import {
   DEFAULT_AUTOMODE,
   DEFAULT_BACKGROUND_SETTINGS,
   DEFAULT_LOCK_SCREEN,
   DEFAULT_MONACO_LINK,
   DEFAULT_MOTION,
-} from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/index"
 import { sanitizeAppearanceSettingsRow } from "@/lib/appearance/appearance-config-io"
 import {
   clearLocalAutoModeManualOverride,

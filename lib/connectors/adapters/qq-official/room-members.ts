@@ -7,8 +7,11 @@
  * roster's read timeout instead of being abandoned with nothing stored.
  */
 
-import type { ConnectorManagement } from "@/types/connectors/management"
-import type { RoomMemberRead, RoomMemberReadOptions } from "@/types/connectors/room-members"
+import type { ConnectorManagement } from "@cognia/plugin-contract/types/connectors/management"
+import type {
+  RoomMemberRead,
+  RoomMemberReadOptions,
+} from "@cognia/plugin-contract/types/connectors/room-members"
 import { collectRoomMemberPages } from "../_shared/room-member-pages"
 
 /** Pages read per roster refresh; five spaced calls finish in about 10.5 s. */

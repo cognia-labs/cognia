@@ -8,8 +8,11 @@
  * unintentionally open formatting: * _ ~ | > (and \\ itself).
  */
 
-import type { OutboundRequest, SegmentDowngrade } from "@/types/connectors/outbound"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type {
+  OutboundRequest,
+  SegmentDowngrade,
+} from "@cognia/plugin-contract/types/connectors/outbound"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import { fnv1a32 } from "../_shared/fnv1a"
 import { buildDiscordA2UIPayload, DiscordA2UIValidationError } from "./a2ui-mapper"
 

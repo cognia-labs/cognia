@@ -6,7 +6,12 @@ import { extractJson, type LlmClient } from "../llm"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { KNOWLEDGE_AGENT_PROMPT } from "../prompts"
-import type { DecisionRecord, EntityRole, ProfileEntity, TwinChunk } from "@/types/twin"
+import type {
+  DecisionRecord,
+  EntityRole,
+  ProfileEntity,
+  TwinChunk,
+} from "@cognia/plugin-contract/types/twin/index"
 
 export interface KnowledgeAgentInput {
   chunks: TwinChunk[]

@@ -13,7 +13,7 @@ import {
   __resetProposalStoreForTesting,
   useProposalStore,
 } from "@/lib/workflow/editor/proposal-store"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import type { ProposalOp } from "@/lib/workflow/editor/proposal-types"
 import { WorkflowProposalCard } from "./workflow-proposal-card"
 import { workflowEditorRevision } from "@/lib/workflow/editor/editor-revision"

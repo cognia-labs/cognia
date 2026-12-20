@@ -16,11 +16,14 @@ import {
   isTerminalRunStatus,
   type ExecutionTerminalStatus,
   type RunProjectionSnapshot,
-} from "@/types/execution/run"
-import type { RunResultSummary, RunResultFact } from "@/types/notifications/result"
-import type { NotificationDisclosureLevel } from "@/types/notifications/target"
-import type { NotificationScope } from "@/types/notifications/scope"
-import { scopeKeyOf } from "@/types/notifications/scope"
+} from "@cognia/plugin-contract/types/execution/run"
+import type {
+  RunResultSummary,
+  RunResultFact,
+} from "@cognia/plugin-contract/types/notifications/result"
+import type { NotificationDisclosureLevel } from "@cognia/plugin-contract/types/notifications/target"
+import type { NotificationScope } from "@cognia/plugin-contract/types/notifications/scope"
+import { scopeKeyOf } from "@cognia/plugin-contract/types/notifications/scope"
 import { materialHashOfFacts, stableHash } from "./materiality"
 
 /** The schema the builder emits — bump when derivation rules change. */

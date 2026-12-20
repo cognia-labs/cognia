@@ -16,7 +16,7 @@ import {
   __resetLimitsCoalescerForTesting,
 } from "./coalesce"
 
-import type { ProviderId, ProviderLimits } from "@/types/subscription"
+import type { ProviderId, ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 /** Failover is exercised in `quota-failover.test.ts`; keep it inert here. */
 const noFailover = async () => null

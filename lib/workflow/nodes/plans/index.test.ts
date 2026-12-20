@@ -5,7 +5,7 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import "."
 import { getPlanRuntime } from "@/lib/agent/plan/runtime"
 import { buildPlanRepairClient } from "@/lib/agent/plan/repair-client"
-import type { AgentPlan } from "@/types/agent/plan"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 import { getExecutor } from "../registry"
 import { getDb } from "@/lib/db/schema"
 import {

@@ -35,9 +35,12 @@ import {
 } from "@/lib/connectors/hitl/tool-approval"
 import { runApprovalOutbound } from "@/lib/execution/run-approval-outbound"
 import { outboundGrantableForRequest } from "@/lib/policy/action-review/policy"
-import { deliveryTargetFromEvent, type NormalizedInboundEvent } from "@/types/connectors/event"
-import { newIdempotencyKey } from "@/types/connectors/outbound"
-import { isTerminalRunStatus, type ExecutionRun } from "@/types/execution/run"
+import {
+  deliveryTargetFromEvent,
+  type NormalizedInboundEvent,
+} from "@cognia/plugin-contract/types/connectors/event"
+import { newIdempotencyKey } from "@cognia/plugin-contract/types/connectors/outbound"
+import { isTerminalRunStatus, type ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 export interface CrossChannelContinuityMigrationDeps {
   enqueue?: typeof enqueueOutbound

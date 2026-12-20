@@ -5,7 +5,7 @@ import {
   reconcileSelectedRoot,
   resolvePanelRoot,
 } from "./panel-follow"
-import type { SessionExecutionContext } from "@/types/execution-context"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 
 const project = { roots: [{ id: "r", path: "/repos/app", isPrimary: true }] }
 

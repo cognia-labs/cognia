@@ -1,7 +1,7 @@
 jest.mock("@cognia/logging", () => ({ loggers: { plugin: { warn: jest.fn() } } }))
 
 import type { PluginIntentChange } from "@/lib/plugin/core/plugin-intent-events"
-import type { CogsetRow, CogsetStateRow } from "@/types/plugin/plugin-cogset"
+import type { CogsetRow, CogsetStateRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { startCogsetWriteThrough, type CogsetWriteThroughDeps } from "./write-through"
 

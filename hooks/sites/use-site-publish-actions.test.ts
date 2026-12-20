@@ -62,7 +62,11 @@ jest.mock("@/lib/db/sites", () => ({
 import { buildAndSaveSiteVersion } from "@/lib/sites/build-version"
 import { startSitePreview, stopSitePreview } from "@/lib/sites/preview"
 import { detectWranglerBinary, ensureWranglerApproved } from "@/lib/sites/wrangler-detect"
-import type { SiteEnvironmentRevisionRow, SiteProjectRow, SiteVersionRow } from "@/types/sites"
+import type {
+  SiteEnvironmentRevisionRow,
+  SiteProjectRow,
+  SiteVersionRow,
+} from "@cognia/plugin-contract/types/sites"
 import type { SiteLiveData } from "./use-site-live-data"
 import { useSitePublishActions } from "./use-site-publish-actions"
 

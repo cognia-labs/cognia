@@ -3,7 +3,7 @@ import { BranchPicker } from "./branch-picker"
 import { useGitStore } from "@/stores/git/git-store"
 import enSourceControl from "@/i18n/messages/en/sourceControl.json"
 import zhSourceControl from "@/i18n/messages/zh-CN/sourceControl.json"
-import type { GitBranch } from "@/types/git"
+import type { GitBranch } from "@cognia/plugin-contract/types/git/index"
 
 function makeBranch(overrides: Partial<GitBranch> & { name: string }): GitBranch {
   return {

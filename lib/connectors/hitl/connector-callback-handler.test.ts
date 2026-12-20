@@ -13,7 +13,7 @@ import {
   synthesizeCallbackPrompt,
 } from "./connector-callback-handler"
 import { getDb } from "@/lib/db/schema"
-import type { ConnectorCallbackEvent } from "@/types/connectors/interaction"
+import type { ConnectorCallbackEvent } from "@cognia/plugin-contract/types/connectors/interaction"
 
 jest.mock("@/lib/connectors/scheduled-outbound", () => ({
   __esModule: true,

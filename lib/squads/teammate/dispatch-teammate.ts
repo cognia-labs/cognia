@@ -23,9 +23,12 @@ import { hasNoLeakingPii, redactText } from "@cognia/redact"
 import { DEFAULT_ROUTING_CONFIG } from "@cognia/provider-types/model-mapping"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 import { recordTeamUsage, swallowUsageWrite } from "@/lib/db/session-usage"
-import type { AgentTeammate, ResolvedCapabilities } from "@/types/agent/agent-team"
+import type {
+  AgentTeammate,
+  ResolvedCapabilities,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import type { AppSettings, Character } from "@cognia/agent-config-types"
-import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
+import type { SessionSshWorkspaceBinding } from "@cognia/plugin-contract/types/execution-context"
 import {
   deriveExternalSessionPermission,
   teamPermissionCeiling,

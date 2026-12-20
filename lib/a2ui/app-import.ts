@@ -13,7 +13,7 @@ import type {
   A2UIComputedFields,
   A2UISurfaceType,
   A2UIWidgetMetadata,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { isA2UIComputedFields } from "@cognia/a2ui-core/computed"
 import {
   collectComponentSubtreeIds,

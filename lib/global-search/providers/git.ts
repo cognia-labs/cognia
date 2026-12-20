@@ -46,7 +46,7 @@ import {
   type SourceControlSelection,
 } from "@/lib/git/commands"
 import { useGitStore } from "@/stores/git/git-store"
-import type { GitBranch, GitWorktree } from "@/types/git"
+import type { GitBranch, GitWorktree } from "@cognia/plugin-contract/types/git/index"
 
 import { createListProvider } from "./list-provider"
 import type { GlobalSearchItem } from "../types"

@@ -15,7 +15,7 @@ import {
   type GitAiFeatureSettings,
   type GitCommitAiSettings,
   type GitCommitAiSource,
-} from "@/types/git"
+} from "@cognia/plugin-contract/types/git/index"
 import {
   AUTO_FETCH_INTERVAL_MAX,
   AUTO_FETCH_INTERVAL_MIN,

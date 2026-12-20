@@ -8,7 +8,7 @@ import { toast } from "sonner"
 import type {
   ExternalAgentUiState,
   ExternalAgentInputQueueClearedEvent,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import {
   createExternalAgentUiState,
   reduceExternalAgentUiState,

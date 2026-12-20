@@ -28,7 +28,7 @@ const mockCapabilitiesForScope = jest.fn((..._args: unknown[]) => ({
   interactiveControls: true,
   followUpBubbles: false,
 }))
-jest.mock("@/types/connectors/runtime-capability", () => ({
+jest.mock("@cognia/plugin-contract/types/connectors/runtime-capability", () => ({
   connectorRuntimeCapabilitiesForScope: (...args: unknown[]) => mockCapabilitiesForScope(...args),
 }))
 

@@ -14,7 +14,10 @@
 // `quota_reset_date`). Coding-plan-count is a generic scaffold for count-style
 // quotas (MiniMax/Kimi-coding shape) the user points at their endpoint.
 
-import type { CustomLimitsSource, DescriptorExtract } from "@/types/subscription"
+import type {
+  CustomLimitsSource,
+  DescriptorExtract,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 /** A named template that fills a custom-source draft's request + extract. */
 export interface CustomSourcePreset {

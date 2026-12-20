@@ -35,7 +35,7 @@ jest.mock("@/lib/twin/distill/draft-pii-guard", () => {
 })
 
 import { PlaybookEditorDialog } from "./playbook-editor-dialog"
-import type { Playbook, PlaybookStep } from "@/types/twin"
+import type { Playbook, PlaybookStep } from "@cognia/plugin-contract/types/twin/index"
 import { DraftPiiError } from "@/lib/twin/distill/draft-pii-guard"
 
 function makePlaybook(overrides: Partial<Playbook> = {}): Playbook {

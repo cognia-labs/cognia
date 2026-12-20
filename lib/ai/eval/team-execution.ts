@@ -9,9 +9,13 @@ import { createDurableTeamCoordinator } from "@cognia/agent-orchestration/coordi
 import { createMemoryTeamRunStore } from "@cognia/agent-orchestration/memory-store"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { AgentTeam, AgentTeammate, AgentTeamTask } from "@/types/agent/agent-team"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
-import type { EvalSample } from "@/types/eval/eval"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  AgentTeamTask,
+} from "@cognia/plugin-contract/types/agent/agent-team"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
+import type { EvalSample } from "@cognia/plugin-contract/types/eval/eval"
 import type { EvalPersistenceScope } from "@/lib/db/eval-lab"
 import { startSquadRun } from "@/lib/squads/squad/start-squad-run"
 import { buildSquadStartInput } from "@/lib/squads/squad/build-start-input"

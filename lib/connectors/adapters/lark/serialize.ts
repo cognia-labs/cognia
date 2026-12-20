@@ -9,8 +9,8 @@ import { sha256 } from "@noble/hashes/sha2.js"
 import { privateThreadReplyAnchor } from "./private-threads"
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 
-import type { OutboundRequest } from "@/types/connectors/outbound"
-import { segmentsToPlainText } from "@/types/connectors/segment"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
+import { segmentsToPlainText } from "@cognia/plugin-contract/types/connectors/segment"
 import { segmentsToLarkBody, segmentsToLarkBodyAsync, type LarkMessageBody } from "./card"
 
 const LARK_API_BASE = "https://open.feishu.cn/open-apis"

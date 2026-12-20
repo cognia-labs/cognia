@@ -31,7 +31,7 @@ import {
   __resetApprovalRegistryForTesting,
   awaitApproval,
 } from "@/lib/ai/agent/execution/hitl/approval-registry"
-import { DEFAULT_SIDEBAR_LAYOUT } from "@/types/shell/sidebar"
+import { DEFAULT_SIDEBAR_LAYOUT } from "@cognia/plugin-contract/types/shell/sidebar"
 
 const refreshAll = jest.fn(async () => {})
 

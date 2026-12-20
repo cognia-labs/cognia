@@ -17,7 +17,7 @@
 
 import { nanoid } from "nanoid"
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
-import type { SubAgentTemplate } from "@/types/agent/sub-agent"
+import type { SubAgentTemplate } from "@cognia/plugin-contract/types/agent/sub-agent"
 import {
   parseResourceKey,
   resourceKey,

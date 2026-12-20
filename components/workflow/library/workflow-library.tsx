@@ -69,7 +69,10 @@ const RECENTLY_FAILED_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 // Set/Map identity on every render while a live query is still pending.
 const EMPTY_FAILED_IDS: ReadonlySet<string> = new Set<string>()
 const EMPTY_RUN_COUNTS: ReadonlyMap<string, number> = new Map<string, number>()
-const EMPTY_STATUSES: ReadonlyMap<string, import("@/types/workflow/visual").RunStatus> = new Map()
+const EMPTY_STATUSES: ReadonlyMap<
+  string,
+  import("@cognia/plugin-contract/types/workflow/visual").RunStatus
+> = new Map()
 
 export function WorkflowLibrary() {
   const t = useTranslations("workflows.library")
@@ -125,7 +128,10 @@ export function WorkflowLibrary() {
       folderWorkflows
         ? getLastRunStatuses(folderWorkflows.map((w) => w.id))
         : Promise.resolve(
-            EMPTY_STATUSES as Map<string, import("@/types/workflow/visual").RunStatus>
+            EMPTY_STATUSES as Map<
+              string,
+              import("@cognia/plugin-contract/types/workflow/visual").RunStatus
+            >
           ),
     [folderWorkflows]
   )

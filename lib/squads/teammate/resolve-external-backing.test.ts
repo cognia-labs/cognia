@@ -4,7 +4,10 @@ import {
   resolveTeammateExternalAgent,
 } from "./resolve-external-backing"
 import { ExternalAgentBindingError } from "@/lib/ai/agent/external/config/agent-binding"
-import type { AgentTeammate, ResolvedCapabilities } from "@/types/agent/agent-team"
+import type {
+  AgentTeammate,
+  ResolvedCapabilities,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import type { TeamRunContext } from "../team-run-context"
 
 const EMPTY_CAPS: ResolvedCapabilities = {

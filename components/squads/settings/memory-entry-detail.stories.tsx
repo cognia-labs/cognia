@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { MemoryEntryDetail } from "./memory-entry-detail"
-import type { SharedMemoryEntry } from "@/types/agent/agent-team"
+import type { SharedMemoryEntry } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const stringEntry: SharedMemoryEntry = {
   key: "decision.reducer-fix",

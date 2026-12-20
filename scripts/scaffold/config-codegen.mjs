@@ -3,7 +3,7 @@
  *
  * Given a plugin manifest's `configSchema` (the
  * `{ type: "object", properties, required }` shape from
- * `types/plugin/plugin.ts:PluginConfigSchema`), generate a typed view of the
+ * `packages/plugin-contract/src/types/plugin/plugin.ts:PluginConfigSchema`), generate a typed view of the
  * plugin's persisted config for both SDKs:
  *
  *   - TypeScript: a `PluginConfig` interface + `asPluginConfig()` cast helper

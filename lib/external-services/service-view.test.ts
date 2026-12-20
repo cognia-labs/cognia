@@ -3,7 +3,10 @@
  */
 import { buildServiceViews, orphanServiceConnections } from "./service-view"
 import type { RegisteredExternalService } from "./catalog"
-import type { ServiceConnection, ServiceConnectionStatus } from "@/types/external-service"
+import type {
+  ServiceConnection,
+  ServiceConnectionStatus,
+} from "@cognia/plugin-contract/types/external-service"
 
 /** The bundled Figma manifest, trimmed to what this projection reads. */
 const figma: RegisteredExternalService = {

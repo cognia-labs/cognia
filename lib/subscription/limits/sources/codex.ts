@@ -40,7 +40,7 @@ import type {
   LimitsSource,
   LimitsSourceContext,
   ProviderLimits,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 
 /** ChatGPT backend rate-limit path, hung off the backend-api root. */
 const DEFAULT_USAGE_PATH = "/wham/usage"

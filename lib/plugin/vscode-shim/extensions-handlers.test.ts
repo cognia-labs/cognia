@@ -17,7 +17,7 @@ jest.mock("@/lib/plugin/core/manager", () => ({
 }))
 
 import { usePluginStore } from "@/stores/plugin-runtime"
-import type { PluginStatus } from "@/types/plugin/plugin"
+import type { PluginStatus } from "@cognia/plugin-contract/types/plugin/plugin"
 
 import {
   __resetVscodeExtensionsForTesting,

@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 import { expect, fn, userEvent, within } from "storybook/test"
-import { statusCategoryOf } from "@/types/issues"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
 import {
   FULL_ISSUE_CAPABILITIES,
   READ_ONLY_ISSUE_CAPABILITIES,

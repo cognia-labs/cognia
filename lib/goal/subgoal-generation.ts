@@ -27,7 +27,7 @@ import { buildRendererLlmClient } from "@/lib/ai/renderer-llm-client"
 import { getGoal } from "@/lib/db/goals"
 import { getSession } from "@/lib/db/sessions"
 import { getGoalRuntime } from "@/lib/goal/runtime"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 export type GoalSubgoalsGenerateResult =
   | { outcome: "generated" | "empty" | "unavailable"; goal: Goal }

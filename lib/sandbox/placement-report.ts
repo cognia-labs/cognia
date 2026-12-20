@@ -36,11 +36,11 @@ import type {
   WorkspacePublishRecovery,
   WorkspacePublishReport,
   TaskDeliveryRecord,
-} from "@/types/sandbox/environment-spec"
+} from "@cognia/plugin-contract/types/sandbox/environment-spec"
 import {
   SANDBOX_PLACEMENT_CHANNEL,
   WORKSPACE_PUBLISH_CHANNEL,
-} from "@/types/sandbox/environment-spec"
+} from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 const ISOLATION_TIERS: readonly IsolationTier[] = ["container", "gvisor", "vm"]
 const EGRESS_TIERS: readonly EgressTier[] = ["off", "allowlist", "on"]

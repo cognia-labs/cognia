@@ -3,7 +3,7 @@
  */
 
 import { render, screen } from "@testing-library/react"
-import { ISSUE_PRIORITIES, ISSUE_STATUSES } from "@/types/issues"
+import { ISSUE_PRIORITIES, ISSUE_STATUSES } from "@cognia/plugin-contract/types/issues/index"
 import { IssuePriorityIcon, IssueStatusIcon, STATUS_COLUMN_TINT } from "./issue-glyphs"
 
 describe("IssueStatusIcon", () => {

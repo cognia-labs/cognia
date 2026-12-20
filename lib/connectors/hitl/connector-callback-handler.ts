@@ -20,7 +20,7 @@
  * null (the dispatcher tolerates that and just writes the audit row).
  */
 
-import type { ConnectorCallbackEvent } from "@/types/connectors"
+import type { ConnectorCallbackEvent } from "@cognia/plugin-contract/types/connectors/index"
 import { getDb } from "@/lib/db/schema"
 import { runConnectorDigestTurn } from "@/lib/connectors/scheduled-outbound"
 import type { A2UIEventHistoryRow } from "@/lib/db/a2ui-types"

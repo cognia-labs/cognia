@@ -38,7 +38,7 @@ import {
 import type {
   ProjectEnvironmentBootstrapAgent,
   ProjectEnvironmentScript,
-} from "@/types/project-environment"
+} from "@cognia/plugin-contract/types/project-environment"
 
 export function ProjectEnvironmentBootstrap({
   value,

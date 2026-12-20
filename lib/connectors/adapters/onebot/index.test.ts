@@ -5,7 +5,10 @@ jest.mock("./serialize", () => {
   const actual = jest.requireActual("./serialize")
   return { ...actual, serializeOutboundV11: jest.fn(actual.serializeOutboundV11) }
 })
-import type { AdapterContext, NormalizedInboundEvent } from "@/types/connectors"
+import type {
+  AdapterContext,
+  NormalizedInboundEvent,
+} from "@cognia/plugin-contract/types/connectors/index"
 import { __resetOneBotVariantCacheForTesting } from "./parse"
 
 // Mock the generic WS client commands so the forward-ws path doesn't invoke

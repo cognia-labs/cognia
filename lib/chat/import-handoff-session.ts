@@ -33,7 +33,7 @@ import {
 } from "@/lib/ai/agent/external/config/agent-binding"
 import { findRuntimeForConfig } from "@/lib/ai/agent/external/config/install-catalog"
 import { externalAgentPresetIdOf } from "@/lib/ai/agent/external/config/preset-identity"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 import { getDb } from "@/lib/db/schema"
 import { detectPlatform, type Platform } from "@/lib/platform/detect"
 import { invalidatePersistSnapshot, toStoredMessageRow } from "@/lib/db/messages"

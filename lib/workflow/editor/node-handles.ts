@@ -20,7 +20,10 @@
  * fallible node, orthogonal to the kind-specific decision handles.
  */
 
-import type { WorkflowNodeErrorHandling, WorkflowNodeKind } from "@/types/workflow/visual"
+import type {
+  WorkflowNodeErrorHandling,
+  WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 export interface OutputHandleSpec {
   /** Stable handle id — used as the edge's `sourceHandle` and matched against

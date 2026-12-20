@@ -23,7 +23,7 @@ import {
   type OnlineEvalPolicyV1,
   type Scorer,
 } from "@cognia/eval-core"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 import { assembleSampleFromSpans } from "@/lib/ai/eval/targets/chat"
 
 /**

@@ -8,7 +8,7 @@
 
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 
-import type { ExternalServiceSurface } from "@/types/external-service"
+import type { ExternalServiceSurface } from "@cognia/plugin-contract/types/external-service"
 import { validateAgainstJsonSchema } from "@/lib/workflow/nodes/ai/schema-validate"
 import { registerExternalCapabilities } from "../catalog"
 import type { CompiledOpenApiOperation, CompiledOpenApiProvider } from "./compiler"

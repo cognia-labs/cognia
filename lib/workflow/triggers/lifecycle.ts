@@ -10,7 +10,7 @@ import { listWorkflows } from "@/lib/db/workflows"
 import { resolveWorkflowDeployment } from "@/lib/db/workflow-deployments"
 import { dispatchPluginTrigger } from "@/lib/plugin/bridge/plugin-trigger-dispatch"
 import { recordSilentFailure } from "@/lib/plugin/contracts/diagnostics-store"
-import type { VisualWorkflow, WorkflowNode } from "@/types/workflow/visual"
+import type { VisualWorkflow, WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   listPluginTriggers,
   pluginTriggerInstanceKey,

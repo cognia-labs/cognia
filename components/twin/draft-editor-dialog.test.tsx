@@ -5,7 +5,7 @@
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { DraftEditorDialog } from "./draft-editor-dialog"
-import type { TwinDraft } from "@/types/twin"
+import type { TwinDraft } from "@cognia/plugin-contract/types/twin/index"
 
 function characterDraft(overrides: Partial<Record<string, unknown>> = {}): TwinDraft {
   return {

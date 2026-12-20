@@ -1,6 +1,9 @@
 import { InvalidArgumentError } from "@ai-sdk/provider"
 import { InvalidArgumentError as SdkInvalidArgumentError } from "ai"
-import type { DecisionRequest, DecisionSettings } from "@/types/decisions"
+import type {
+  DecisionRequest,
+  DecisionSettings,
+} from "@cognia/plugin-contract/types/decisions/index"
 import { BUILTIN_HTTP_PROVIDER_ID, createDecisionsHttpProvider } from "./decisions-http"
 
 const request: DecisionRequest = {

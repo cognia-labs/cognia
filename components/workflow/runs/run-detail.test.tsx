@@ -10,7 +10,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import enMessages from "@/i18n/messages/en.json"
 import { getDb } from "@/lib/db/schema"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { RunDetail } from "./run-detail"
 
 jest.mock("./run-graph", () => ({ RunGraph: () => <div aria-label="Workflow map" /> }))

@@ -5,7 +5,7 @@
  * state when the user selects the same mode.  Centralising the logic here
  * prevents the two entry points from drifting again.
  */
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 
 export interface AgentModeSessionFields {
   agentModeId: string

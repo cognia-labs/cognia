@@ -19,7 +19,7 @@ import Dexie from "dexie"
 import { useLiveQuery } from "dexie-react-hooks"
 import { getDb } from "@/lib/db/schema"
 import { aggregateRunUsage } from "@/lib/workflow/runs/usage-aggregate"
-import type { StepUsage, WorkflowRunEventRow } from "@/types/workflow/visual"
+import type { StepUsage, WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
 import type {
   LastRunStatus,
   LastRunSummary,

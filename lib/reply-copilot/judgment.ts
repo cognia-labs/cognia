@@ -4,7 +4,11 @@
  * they become neutral domain fields the UI reads.
  */
 
-import type { ChoiceAnswer, DecisionAnswer, DecisionAnswers } from "@/types/decisions"
+import type {
+  ChoiceAnswer,
+  DecisionAnswer,
+  DecisionAnswers,
+} from "@cognia/plugin-contract/types/decisions/index"
 import {
   ACTION_KEYS,
   DANGER_LEVELS,

@@ -13,7 +13,7 @@ import { Badge } from "@/components/ui/badge"
 import { Progress } from "@/components/ui/progress"
 import { levelProgress } from "@/lib/pet/xp/leveling"
 import { WELL_RECOVERY_THRESHOLD } from "@/lib/pet/care/condition"
-import type { PetCondition, PetMood } from "@/types/pet"
+import type { PetCondition, PetMood } from "@cognia/plugin-contract/types/pet/index"
 import { NeedBar } from "./need-bar"
 
 export interface PetVitalsCardProps {

@@ -1,5 +1,5 @@
 import { toToolActivityEntries } from "./subagent-tool-parts"
-import type { SubAgentToolCall } from "@/types/agent/sub-agent"
+import type { SubAgentToolCall } from "@cognia/plugin-contract/types/agent/sub-agent"
 
 describe("toToolActivityEntries", () => {
   it("returns an empty array for empty / undefined input", () => {

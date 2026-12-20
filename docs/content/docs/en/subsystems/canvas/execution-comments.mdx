@@ -71,7 +71,7 @@ Comments are stored flat per document and threaded only by `parentId`:
 
 ```mermaid
 flowchart TB
-  subgraph MODEL["CanvasComment (types/canvas/collaboration.ts:49)"]
+  subgraph MODEL["CanvasComment (packages/plugin-contract/src/types/canvas/collaboration.ts:49)"]
     F["id · documentId · authorId · content<br/>range: LineRange · parentId?<br/>reactions: {emoji, users[]}[]<br/>resolvedAt? · resolvedBy?"]
   end
   subgraph STORE["useCommentStore · comment-store.ts:59"]

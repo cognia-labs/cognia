@@ -7,7 +7,7 @@ import {
   loadAgentTeamDefinitions,
   writeAgentTeamDefinitions,
 } from "@/lib/db/agent-team-definitions"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 import {
   __resetAgentTeamDexieBridgeForTesting,
   setAgentTeamBindingCandidateResolver,

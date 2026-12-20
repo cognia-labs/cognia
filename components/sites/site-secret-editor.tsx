@@ -20,7 +20,7 @@ import { KeyRoundIcon, PlusIcon, RotateCcwIcon, TrashIcon, UndoIcon } from "luci
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
-import type { SiteSecretEdit } from "@/types/sites"
+import type { SiteSecretEdit } from "@cognia/plugin-contract/types/sites"
 
 export interface SiteSecretEditorProps {
   /** Keys the current revision holds. Their values are never available. */

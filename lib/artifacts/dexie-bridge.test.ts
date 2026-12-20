@@ -133,7 +133,7 @@ jest.mock("@cognia/logging", () => ({
   },
 }))
 
-import type { Artifact, ArtifactVersion } from "@/types/artifact/artifact"
+import type { Artifact, ArtifactVersion } from "@cognia/plugin-contract/types/artifact/artifact"
 import {
   ARTIFACT_SYNC_DEBOUNCE_MS,
   __resetArtifactDexieBridgeForTesting,

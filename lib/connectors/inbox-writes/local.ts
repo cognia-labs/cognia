@@ -44,10 +44,13 @@ import type {
 import { readForResolution } from "@/lib/db/conversation-overrides"
 import { getDb } from "@/lib/db/schema"
 import { publishSyncInvalidate } from "@/lib/sync/host-invalidate"
-import type { ConversationReference } from "@/types/connectors/event"
-import { parseConversationKey } from "@/types/connectors/event"
-import type { OutboundRequest } from "@/types/connectors/outbound"
-import { segmentsToPlainText, type MessageSegment } from "@/types/connectors/segment"
+import type { ConversationReference } from "@cognia/plugin-contract/types/connectors/event"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
+import {
+  segmentsToPlainText,
+  type MessageSegment,
+} from "@cognia/plugin-contract/types/connectors/segment"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
 import { invalidatePersistSnapshot, stampSessionLastMessage } from "@/lib/db/messages"
 import { readChatTemplateRun, type ChatTemplateRun } from "@/lib/chat/template/run"

@@ -44,8 +44,8 @@ import {
   type EscalationAction,
   type EscalationPolicy,
   type EscalationStep,
-} from "@/types/connectors/escalation"
-import type { UrgentChannel } from "@/types/connectors/adapter"
+} from "@cognia/plugin-contract/types/connectors/escalation"
+import type { UrgentChannel } from "@cognia/plugin-contract/types/connectors/adapter"
 
 export interface EscalationCharacterOption {
   id: string

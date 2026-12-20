@@ -1,5 +1,5 @@
 import { buildErrorOutput, resolveNodeFailure } from "./node-failure"
-import type { WorkflowNode } from "@/types/workflow/visual"
+import type { WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 
 function node(
   type: WorkflowNode["type"],

@@ -17,7 +17,7 @@ jest.mock("@/lib/tauri/transport-instance", () => ({ transport: { call: jest.fn(
 import { useCanControl } from "@/hooks/data/use-can-control"
 import { usePlatform } from "@/hooks/use-platform"
 import { transport } from "@/lib/tauri/transport-instance"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import { GoalAcceptanceActions } from "./goal-acceptance-actions"
 
 // next-intl globally mocked against en.json in jest.setup.ts.

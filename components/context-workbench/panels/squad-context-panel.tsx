@@ -27,7 +27,7 @@ import { StatusBadge } from "@/components/status-badge"
 import { useChatExecutor } from "@/components/agent/composition/use-chat-executor"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { usePendingSquadReviews } from "@/hooks/squads/use-pending-squad-reviews"
-import type { TeammateStatus } from "@/types/agent/agent-team"
+import type { TeammateStatus } from "@cognia/plugin-contract/types/agent/agent-team"
 import { cn } from "@/lib/utils"
 
 export const SQUAD_CONTEXT_PANEL_ID = "squad-context"

@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { PetInteractionControls } from "./pet-interaction-controls"
-import { DEFAULT_PET_SETTINGS } from "@/types/pet"
+import { DEFAULT_PET_SETTINGS } from "@cognia/plugin-contract/types/pet/index"
 
 // Interaction + speech controls: muted bubbles, custom catchphrases, opt-in LLM
 // speak (reveals a model override), proactive speech, and conversation memory.

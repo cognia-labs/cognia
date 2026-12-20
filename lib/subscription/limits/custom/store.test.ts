@@ -7,7 +7,7 @@ import {
   upsertCustomSource,
 } from "./store"
 
-import type { CustomLimitsSource } from "@/types/subscription"
+import type { CustomLimitsSource } from "@cognia/plugin-contract/types/subscription/index"
 
 function src(over: Partial<CustomLimitsSource> = {}): CustomLimitsSource {
   return {

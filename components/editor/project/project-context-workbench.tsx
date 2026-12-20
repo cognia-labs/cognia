@@ -27,7 +27,7 @@ import type {
   ContextPanelMode,
   ContextResource,
   TextSelectionCoordinates,
-} from "@/types/context-workbench"
+} from "@cognia/plugin-contract/types/context-workbench"
 import { ResourceWorkbenchChatPanel } from "@/components/context-workbench/resource-workbench-chat-panel"
 import { ContextCommentsPanel } from "@/components/context-workbench/context-comments-panel"
 import { ProjectFileReviewPanel } from "./project-file-review-panel"
@@ -57,7 +57,7 @@ import {
   resolveProjectFileAnchor,
   type ProjectFileAnchorResolution,
 } from "@/lib/context-workbench/project-file-comment-anchors"
-import type { ContextCommentAnchor } from "@/types/context-comment"
+import type { ContextCommentAnchor } from "@cognia/plugin-contract/types/context-comment"
 import { armProjectEditorGoto, PROJECT_EDITOR_GOTO_EVENT } from "./editor-events"
 import { EDITOR_TITLE_ROW_CLASS } from "./editor-chrome"
 

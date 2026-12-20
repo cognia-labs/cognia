@@ -11,7 +11,10 @@ import { Input } from "@/components/ui/input"
 import { A2UIInputGroupContext } from "./a2ui-input-group"
 import { InputGroupInput, InputGroupAddon } from "@/components/ui/input-group"
 import { Label } from "@/components/ui/label"
-import type { A2UIComponentProps, A2UITextFieldComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UITextFieldComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { useA2UIData } from "../a2ui-context"
 import { getBindingPath } from "@cognia/a2ui-core/data-model"
 

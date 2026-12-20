@@ -5,7 +5,7 @@ import type {
   WorkflowWaitpointKind,
   WorkflowWaitpointRepository,
   WorkflowWaitpointResolution,
-} from "@/types/workflow/waitpoint"
+} from "@cognia/plugin-contract/types/workflow/waitpoint"
 import { getDb } from "./schema"
 import {
   createNativeWorkflowWaitpoint,

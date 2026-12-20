@@ -13,7 +13,7 @@ jest.mock("@/lib/execution/personal-visibility", () => ({
 }))
 import { preparePersonalDerivedHistory } from "@/lib/execution/personal-visibility"
 
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { runTeamCompose, runTeamStatus, runTeamDelegate, runTeamMessage } from "./team-ops"
 
 jest.mock("@/stores/settings/settings-store", () => ({

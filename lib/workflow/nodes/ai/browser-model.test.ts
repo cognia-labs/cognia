@@ -10,7 +10,7 @@ jest.mock("@cognia/transformers-runtime", () => ({
 
 import "./browser-model"
 import { getExecutor } from "../registry"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 function context(params: Record<string, unknown>): StepExecutionContext {
   return {

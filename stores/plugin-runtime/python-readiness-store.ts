@@ -14,7 +14,7 @@
 import { create } from "zustand"
 
 import type { PythonReadinessReport } from "@/lib/plugin/python/readiness"
-import type { PythonInstallOutcome } from "@/types/plugin"
+import type { PythonInstallOutcome } from "@cognia/plugin-contract/types/plugin/index"
 
 /**
  * How the last preparation ended. `resumed`: the plugin the user had switched

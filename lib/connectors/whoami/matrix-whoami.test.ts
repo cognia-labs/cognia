@@ -3,7 +3,7 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { invoke } from "@tauri-apps/api/core"
 import { getDb } from "@/lib/db/schema"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import { defaultGroupChatPolicy } from "@/types/connectors/policy"
+import { defaultGroupChatPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 import { MatrixWhoamiError, probeMatrixIdentity } from "./matrix-whoami"
 
 const mockInvoke = invoke as jest.Mock

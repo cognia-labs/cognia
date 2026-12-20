@@ -8,7 +8,7 @@ jest.mock("./personal-sink", () => ({
 }))
 
 import type { PersonalDeliveryPort } from "@/types/modules/ports/personal-delivery"
-import type { OutboundRequest } from "@/types/connectors"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/index"
 import { checkPersonalSink } from "./personal-sink"
 import {
   checkConnectorPersonalSink,

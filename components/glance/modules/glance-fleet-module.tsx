@@ -17,7 +17,7 @@ import { useFormatter, useTranslations } from "next-intl"
 import { ExternalLinkIcon, WorkflowIcon } from "lucide-react"
 
 import type { GlanceFleetRow, GlanceFleetState } from "@/lib/glance/snapshot"
-import type { GlanceModuleSize } from "@/types/glance/layout"
+import type { GlanceModuleSize } from "@cognia/plugin-contract/types/glance/layout"
 
 import { useGlance } from "../glance-context"
 import {

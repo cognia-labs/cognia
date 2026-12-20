@@ -6,7 +6,7 @@
  * the palette already keys on.
  */
 
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { nodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
 import { makeDiagnostic } from "../diagnostic-id"
 import type { Diagnostic } from "../types"

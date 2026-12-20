@@ -1,5 +1,5 @@
 import { probeOnce } from "./usage-probe"
-import type { AnthropicCredentialData } from "@/types/subscription"
+import type { AnthropicCredentialData } from "@cognia/plugin-contract/types/subscription/index"
 
 const credential: AnthropicCredentialData = {
   accessToken: "oat01-test",

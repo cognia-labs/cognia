@@ -5,7 +5,10 @@ import {
   unregisterEntityMentionSource,
 } from "./entity-sources"
 import { refreshSelectionFreshness } from "./selection-freshness"
-import type { ContextSelectionRef, EntitySelectionKind } from "@/types/artifact/artifact"
+import type {
+  ContextSelectionRef,
+  EntitySelectionKind,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 const CUSTOM = "custom" as EntitySelectionKind
 

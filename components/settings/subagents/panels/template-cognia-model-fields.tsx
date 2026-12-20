@@ -8,8 +8,8 @@ import { compileEditorModelPlan } from "@/lib/ai/agent/external/config/cognia-mo
 import { configModelRolesApply } from "@/lib/ai/agent/external/config/model-plan"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
-import type { SubAgentConfig } from "@/types/agent/sub-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
+import type { SubAgentConfig } from "@cognia/plugin-contract/types/agent/sub-agent"
 
 type RuntimeConfig = Pick<
   ExternalAgentConfig,

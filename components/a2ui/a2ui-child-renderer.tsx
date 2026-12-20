@@ -2,7 +2,7 @@
 
 import React, { memo, useContext } from "react"
 import { A2UIButton } from "./form/a2ui-button"
-import type { A2UIButtonComponent } from "@/types/a2ui/schema"
+import type { A2UIButtonComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import { A2UIActionsCtx, A2UIDataCtx } from "@/hooks/a2ui/use-a2ui-context"
 import { useA2UIActions } from "@/hooks/a2ui/use-a2ui-context"
 

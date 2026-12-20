@@ -230,7 +230,10 @@ it("translates Codex shell exclusions and native subagent discovery without a bl
 })
 
 it("never persists an external effective cap onto personal provenance source runs", async () => {
-  const make = (id: string, authority: import("@/types/execution/run").RunAuthorityV1) => ({
+  const make = (
+    id: string,
+    authority: import("@cognia/plugin-contract/types/execution/run").RunAuthorityV1
+  ) => ({
     id,
     kind: "agent-turn" as const,
     sourceId: id,

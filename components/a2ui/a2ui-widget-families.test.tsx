@@ -5,7 +5,7 @@ import { A2UIStepperShell } from "./layout/a2ui-stepper-shell"
 import { A2UIMockupFrame } from "./layout/a2ui-mockup-frame"
 import { A2UITable } from "./data/a2ui-table"
 import { A2UIWidgetStatus } from "./display/a2ui-widget-status"
-import type { A2UIComponentProps } from "@/types/a2ui/schema"
+import type { A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
 
 // A2UITable reads dataModel via useA2UIData() — substitute the surrounding
 // context so the explorer-mode sort state in `tableDataModel` is what the

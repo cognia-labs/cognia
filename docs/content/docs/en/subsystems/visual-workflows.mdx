@@ -127,7 +127,7 @@ Cross-boundary communication occurs only through Tauri events (`workflow:trigger
 
 | File                                  | Purpose                                                                |
 | ------------------------------------- | ---------------------------------------------------------------------- |
-| `types/workflow/visual.ts`            | `VisualWorkflow` / `WorkflowNode` / 153 `WorkflowNodeKind` variants    |
+| `packages/plugin-contract/src/types/workflow/visual.ts`            | `VisualWorkflow` / `WorkflowNode` / 153 `WorkflowNodeKind` variants    |
 | `lib/workflow/definition/validate.ts` | Zod envelope + graph integrity (cycle detection, duplicate id checks)  |
 | `lib/workflow/definition/seed.ts`     | 10 built-in templates (hello world / classify-branch / RAG FAQ / etc.) |
 
@@ -266,7 +266,7 @@ The source of truth is `lib/db/schema.ts`; older storage documentation may descr
 
 ### Workflow-level settings
 
-Defined in `types/workflow/visual.ts:WorkflowSettings`, edited via the editor toolbar → settings drawer:
+Defined in `packages/plugin-contract/src/types/workflow/visual.ts:WorkflowSettings`, edited via the editor toolbar → settings drawer:
 
 - `timeoutMs > 0` — wall-clock timeout for the entire run (`AbortController` armed)
 - `retry: { mode: "exponential" | "fixed", maxAttempts, baseDelayMs }`

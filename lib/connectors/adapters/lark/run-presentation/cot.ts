@@ -31,7 +31,10 @@ import {
   safeStableActivityId,
   sanitizeActivityLabel,
 } from "@/lib/execution/run-activity"
-import type { RunActivityCategory, RunProjectionSnapshot } from "@/types/execution/run"
+import type {
+  RunActivityCategory,
+  RunProjectionSnapshot,
+} from "@cognia/plugin-contract/types/execution/run"
 import type { LarkRunRequest } from "./driver"
 
 export interface LarkCotEvent {

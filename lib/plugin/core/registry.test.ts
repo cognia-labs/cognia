@@ -5,8 +5,12 @@
 import { PluginRegistry } from "./registry"
 import { MODULE_TOOLS } from "@/lib/modules/generated/tools"
 import type { ModuleToolsEntry } from "@/lib/modules/manifest-types"
-import type { PluginTool, PluginA2UIComponent, A2UITemplateDef } from "@/types/plugin"
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
+import type {
+  PluginTool,
+  PluginA2UIComponent,
+  A2UITemplateDef,
+} from "@cognia/plugin-contract/types/plugin/index"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 import {
   getPluginPointDiagnostics,
   __resetDiagnosticsStoreForTesting,

@@ -2,7 +2,7 @@
 // Keep insertion order stable. The seeded generator picks by index, and each
 // species maps to its own artwork in components/pet/skins/svg/pet-body.tsx.
 
-import type { PetSpecies } from "@/types/pet"
+import type { PetSpecies } from "@cognia/plugin-contract/types/pet/index"
 
 export type PetEarType =
   "none" | "cat" | "rabbit" | "round" | "tuft" | "fin" | "antenna" | "gills" | "horns"

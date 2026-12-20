@@ -21,7 +21,7 @@ import {
   type GlanceFleetSlice,
   type GlanceSnapshotV1,
 } from "@/lib/glance/snapshot"
-import type { GlanceEntryId, GlanceMobileEntry, GlanceModuleId } from "@/types/glance/layout"
+import type { GlanceEntryId, GlanceMobileEntry, GlanceModuleId } from "@cognia/plugin-contract/types/glance/layout"
 
 import { MobileGlanceHome } from "./mobile-glance-home"
 import { MobileGlanceProvider } from "./mobile-glance-provider"

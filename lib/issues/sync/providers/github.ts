@@ -43,7 +43,7 @@ import {
 import { MissingGithubCredentialError } from "@/lib/issues/sync-runner"
 import { executeIntegrationAction } from "@/lib/integrations/action-runner"
 import { OUTBOUND_FENCED_ERROR } from "@/lib/policy/action-review/plan-integration"
-import type { IntegrationActionJob } from "@/types/plugin/plugin-integration"
+import type { IntegrationActionJob } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import { createResolveOctokit } from "@/lib/github/repository-access"
 import type {
   Issue,
@@ -51,8 +51,8 @@ import type {
   IssueProject,
   IssueStatus,
   IssueSyncField,
-} from "@/types/issues"
-import { statusCategoryOf } from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
 import { isGithubImportBinding } from "../bindings"
 import { assertIssueSyncSource, readIssueSyncSource } from "../kept-copy-source"
 import { KeptCopySourceError } from "@/lib/docs-providers/kept-copy-source"

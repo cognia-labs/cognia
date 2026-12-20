@@ -11,7 +11,7 @@ import {
   serializeUrgent,
   sniffReceiveId,
 } from "./serialize"
-import type { OutboundRequest } from "@/types/connectors/outbound"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 
 function makeReq(opts: {
   channelId: string

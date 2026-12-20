@@ -13,8 +13,12 @@
  * ones and cannot accidentally acquire write affordances.
  */
 
-import type { IssuePriority, IssueActor, IssueStatus } from "@/types/issues"
-import { ISSUE_STATUSES, priorityRank } from "@/types/issues"
+import type {
+  IssuePriority,
+  IssueActor,
+  IssueStatus,
+} from "@cognia/plugin-contract/types/issues/index"
+import { ISSUE_STATUSES, priorityRank } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueSourceKind, UnifiedIssueItem } from "@/types/issues/unified"
 import { compareUnifiedIssues } from "@/types/issues/unified"
 import { canMoveIssue, type IssueMoveContext, type IssueMoveDenial } from "./state-machine"

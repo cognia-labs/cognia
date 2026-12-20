@@ -4,7 +4,7 @@
 // the seeded PRNG, and the Tauri IPC; given the same inputs this produces the
 // same walk, which is what makes the whole feature unit-testable in jsdom.
 
-import type { PetFacing, PetWanderRange } from "@/types/pet"
+import type { PetFacing, PetWanderRange } from "@cognia/plugin-contract/types/pet/index"
 import {
   isOnPlatform,
   nearestSupportBelow,

@@ -7,7 +7,7 @@ jest.mock("@tauri-apps/api/core", () => ({
 }))
 
 import { invoke } from "@tauri-apps/api/core"
-import type { Plugin } from "@/types/plugin"
+import type { Plugin } from "@cognia/plugin-contract/types/plugin/index"
 
 import { isDevModeActive, resetDevModeForTests } from "./dev-mode"
 import {

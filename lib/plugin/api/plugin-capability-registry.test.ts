@@ -6,8 +6,8 @@
  * status) are injected via `__setPluginCapabilityDepsForTesting`.
  */
 
-import type { PluginTool } from "@/types/plugin"
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
+import type { PluginTool } from "@cognia/plugin-contract/types/plugin/index"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 
 import {
   __setPluginCapabilityDepsForTesting,

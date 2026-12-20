@@ -1,4 +1,4 @@
-import type { SandboxPlacement } from "@/types/sandbox/environment-spec"
+import type { SandboxPlacement } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 import type { Transport } from "@/lib/tauri/transport-types"
 import { setActiveRemoteTransport, __resetRoutingForTests } from "@/lib/tauri/transport-routing"
 import {

@@ -25,7 +25,10 @@ import { getExecutionRun } from "@/lib/db/execution-runs"
 import { getDb } from "@/lib/db/schema"
 import { localConsoleOperatorIds } from "@/lib/execution/local-operator"
 import type { Page } from "@/lib/tauri/companion-paging"
-import type { ExecutionRunInterrupt, ExecutionRunKind } from "@/types/execution/run"
+import type {
+  ExecutionRunInterrupt,
+  ExecutionRunKind,
+} from "@cognia/plugin-contract/types/execution/run"
 
 import { outboundGrantableForRequest } from "@/lib/policy/action-review/policy"
 

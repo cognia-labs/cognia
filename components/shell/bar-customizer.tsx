@@ -23,7 +23,7 @@ import { useTranslations } from "next-intl"
 import { CustomizerLists, type CustomizerItem } from "./customizer-list"
 import { useBarLayout } from "./use-bar-layout"
 import { mergeVisibleOrder, type BarCatalogItem } from "@/lib/shell/bar-items"
-import type { BarId } from "@/types/shell/bars"
+import type { BarId } from "@cognia/plugin-contract/types/shell/bars"
 
 export function BarCustomizer({ bar }: { bar: BarId }): React.ReactElement {
   const t = useTranslations("desktop.barCustomize")

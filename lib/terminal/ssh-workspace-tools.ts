@@ -46,7 +46,7 @@ import {
   type LightweightSshWorkspaceHandle,
 } from "./lightweight-ssh-workspace"
 import { sshWorkspaceBindingOf, type SessionSshWorkspaceBinding } from "./ssh-workspace-binding"
-import type { SessionExecutionContext } from "@/types/execution-context"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 
 export const SSH_WORKSPACE_TOOL_NAMES = [
   "ssh_workspace_list",

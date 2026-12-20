@@ -36,13 +36,20 @@
 
 import type { ChatSession } from "@cognia/agent-config-types"
 import { isTerminalTeamStatus } from "@cognia/agent-orchestration/rules"
-import type { AgentTeam, AgentTeamTask, CreateTaskInput } from "@/types/agent/agent-team"
-import type { ConversationReference } from "@/types/connectors/event"
-import { parseConversationKey } from "@/types/connectors/event"
-import type { IssueRun, IssueRunArtifact } from "@/types/issues"
-import type { AgentTeamChildRun, AgentTeamRunRecord } from "@/types/agent/agent-team-runtime"
+import type {
+  AgentTeam,
+  AgentTeamTask,
+  CreateTaskInput,
+} from "@cognia/plugin-contract/types/agent/agent-team"
+import type { ConversationReference } from "@cognia/plugin-contract/types/connectors/event"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
+import type { IssueRun, IssueRunArtifact } from "@cognia/plugin-contract/types/issues/index"
+import type {
+  AgentTeamChildRun,
+  AgentTeamRunRecord,
+} from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import type { SteerTarget } from "@/lib/execution/steer"
-import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
+import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
 import type { SquadPlanApprovalDelegate } from "@/lib/squads/squad/start-squad-run"
 import type { SquadStartSurface } from "@/lib/squads/squad/build-start-input"
 import type { SquadDelivery, SquadDeliveryRefusal } from "@/lib/squads/squad/delivery-run"

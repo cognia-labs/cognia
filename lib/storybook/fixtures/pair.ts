@@ -2,7 +2,7 @@
 // returns a fully-valid object with realistic defaults; spread `over` to vary a
 // single field. Deterministic ids keep story snapshots stable.
 import type { DiscoveredServer } from "@/lib/connectivity/lan-scanner"
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 
 const BASE = new Date("2026-06-01T09:00:00.000Z").getTime()
 let serverSeq = 0

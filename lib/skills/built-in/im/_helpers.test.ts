@@ -10,8 +10,8 @@ jest.mock("@/lib/db/adapter-instances", () => ({
 
 import { getRunningAdapter, listRunningAdapters } from "@/lib/connectors/lifecycle"
 import { getAdapterInstance, updateAdapterInstance } from "@/lib/db/adapter-instances"
-import { ChatManagementScopeError } from "@/types/connectors/chat-management"
-import type { PlatformAdapter } from "@/types/connectors/adapter"
+import { ChatManagementScopeError } from "@cognia/plugin-contract/types/connectors/chat-management"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
 import {
   previewText,
   requireMethod,

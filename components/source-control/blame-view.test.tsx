@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { BlameView } from "./blame-view"
-import type { GitBlameLine } from "@/types/git"
+import type { GitBlameLine } from "@cognia/plugin-contract/types/git/index"
 
 const gitBlame = jest.fn<Promise<GitBlameLine[]>, [string, string, string?]>()
 jest.mock("@/lib/git/commands", () => ({

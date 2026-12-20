@@ -27,8 +27,15 @@
 
 import { isInboundRecorded } from "@/lib/db/inbound-ledger"
 import { getDb } from "@/lib/db/schema"
-import type { MessageRoute, OutboundRequest, PlatformAdapter } from "@/types/connectors"
-import { parseConversationKey, type ConversationReference } from "@/types/connectors/event"
+import type {
+  MessageRoute,
+  OutboundRequest,
+  PlatformAdapter,
+} from "@cognia/plugin-contract/types/connectors/index"
+import {
+  parseConversationKey,
+  type ConversationReference,
+} from "@cognia/plugin-contract/types/connectors/event"
 
 import { landedChatsOf, wasDeliveredByUs } from "./delivered-messages"
 

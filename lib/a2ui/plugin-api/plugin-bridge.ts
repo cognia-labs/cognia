@@ -8,8 +8,8 @@ import type {
   A2UITemplateDef,
   A2UIPluginComponentProps,
   PluginContext,
-} from "@/types/plugin"
-import type { A2UISurfaceType } from "@/types/artifact/a2ui"
+} from "@cognia/plugin-contract/types/plugin/index"
+import type { A2UISurfaceType } from "@cognia/plugin-contract/types/artifact/a2ui"
 import { useA2UIStore } from "@/stores/a2ui"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { registerComponent, unregisterComponent } from "@/lib/a2ui/catalog"

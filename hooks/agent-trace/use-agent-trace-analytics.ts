@@ -14,7 +14,7 @@
 import { useCallback } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 
-import type { AgentTraceSessionAnalyticsSummary } from "@/types/agent/agent-trace"
+import type { AgentTraceSessionAnalyticsSummary } from "@cognia/plugin-contract/types/agent/agent-trace"
 import { aggregateBySession } from "@/lib/db/agent-traces"
 
 export interface UseAgentTraceAnalyticsOptions {

@@ -35,7 +35,7 @@ import {
   type KnownCapabilityIds,
 } from "./capability-audit"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const emptyKnown = (): KnownCapabilityIds => ({
   mcpServerIds: new Set(),

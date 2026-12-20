@@ -10,7 +10,10 @@
  *  - <@userId> is the canonical mention format
  */
 
-import type { A2UISegmentContent, MessageSegment } from "@/types/connectors/segment"
+import type {
+  A2UISegmentContent,
+  MessageSegment,
+} from "@cognia/plugin-contract/types/connectors/segment"
 import {
   buildActionId,
   resolveButtonWireAction,

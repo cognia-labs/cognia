@@ -33,7 +33,7 @@ import {
 } from "@/lib/agent/plan/plan-html"
 import { Skeleton } from "@/components/ui/skeleton"
 import { rebuildPlanText } from "@/lib/agent/plan/plan-doc"
-import type { AgentPlan, PlanEditPatch } from "@/types/agent/plan"
+import type { AgentPlan, PlanEditPatch } from "@cognia/plugin-contract/types/agent/plan"
 
 const MIN_HEIGHT = 140
 const MAX_HEIGHT = 560

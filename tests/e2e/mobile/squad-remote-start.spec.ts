@@ -2,9 +2,9 @@
  * Real UI, Companion transport and Dexie sync; intercepted Host RPCs do not prove Rust authorization.
  */
 import { expect, test, type Page, type WebSocketRoute } from "@/tests/e2e/fixtures/test"
-import { DEFAULT_TEAM_CONFIG } from "@/types/agent/agent-team"
+import { DEFAULT_TEAM_CONFIG } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { AgentTeamRow } from "@/lib/db/agent-team-definitions"
-import type { ExecutionRun, ExecutionRunInterrupt, RunControlAction } from "@/types/execution/run"
+import type { ExecutionRun, ExecutionRunInterrupt, RunControlAction } from "@cognia/plugin-contract/types/execution/run"
 import {
   bootstrapCogniaMobile,
   readDexieRow,

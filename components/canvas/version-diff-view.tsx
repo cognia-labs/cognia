@@ -12,7 +12,7 @@ import { useTranslations } from "next-intl"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
-import type { CanvasDocumentVersion } from "@/types/artifact/artifact"
+import type { CanvasDocumentVersion } from "@cognia/plugin-contract/types/artifact/artifact"
 
 interface VersionDiffViewProps {
   /** Cognia compatibility — raw old/new content. Either `before/after`

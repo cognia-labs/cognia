@@ -23,7 +23,7 @@ import { SubPageShell } from "@/components/mobile/me/sub-page-shell"
 import { Badge } from "@/components/ui/badge"
 import { Item, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item"
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
-import type { SubAgentTemplate } from "@/types/agent/sub-agent"
+import type { SubAgentTemplate } from "@cognia/plugin-contract/types/agent/sub-agent"
 
 function SubagentsBody() {
   const t = useTranslations("mobile.subagents")

@@ -25,7 +25,10 @@ import {
   resizeAmbientSim,
   type AmbientSimConfig,
 } from "@/lib/appearance/effects/ambient-particle-sim"
-import { DEFAULT_SEASONAL_EFFECTS, type AmbientEffectDef } from "@/types/appearance"
+import {
+  DEFAULT_SEASONAL_EFFECTS,
+  type AmbientEffectDef,
+} from "@cognia/plugin-contract/types/appearance/index"
 
 const MAX_FRAME_SEC = 0.064
 const EMPTY_EFFECTS: AmbientEffectDef[] = []

@@ -1,4 +1,4 @@
-import type { PetEvent } from "@/types/pet"
+import type { PetEvent } from "@cognia/plugin-contract/types/pet/index"
 import { __resetTopicsForTesting, clearTopic, publishTopic } from "@/lib/runtime/topics"
 import { wireConnectorSource } from "./connector-source"
 

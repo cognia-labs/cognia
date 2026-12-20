@@ -1,7 +1,7 @@
 import { render } from "@testing-library/react"
 import { createDefaultProfile } from "@/lib/pet/defaults"
 import { __resetTopicsForTesting, readTopic } from "@/lib/runtime/topics"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 
 let enabled = true
 jest.mock("@/lib/pet/settings", () => ({

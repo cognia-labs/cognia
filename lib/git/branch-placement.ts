@@ -10,7 +10,7 @@
  * repository the panel is currently bound to. No fetching, no store reads.
  */
 
-import type { GitBranch } from "@/types/git"
+import type { GitBranch } from "@cognia/plugin-contract/types/git/index"
 import { gitTargetFromRemote, parseGitTarget } from "@/lib/git/target"
 
 /** Where a branch is checked out, if anywhere. */

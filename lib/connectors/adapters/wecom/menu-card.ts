@@ -19,8 +19,8 @@
  */
 
 import type { IMQuickCommand } from "@/lib/connectors/quick-commands/types"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import { buildConversationKey } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import { buildConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import type { WeComInboundEventBody, WeComTemplateCard } from "./protocol"
 import type { WeComConversationRef } from "./parse"
 

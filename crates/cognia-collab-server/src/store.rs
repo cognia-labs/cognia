@@ -1211,7 +1211,7 @@ pub fn apply_step_progress(step: &mut PlanStep, report: &PlanStepProgress, now: 
     }
 }
 
-/// Mirrors `isTerminalStepStatus` in `types/agent/plan.ts`.
+/// Mirrors `isTerminalStepStatus` in `packages/plugin-contract/src/types/agent/plan.ts`.
 pub fn is_terminal_step(status: PlanStepStatus) -> bool {
     matches!(
         status,
@@ -8061,7 +8061,7 @@ mod tests {
 
     #[test]
     fn terminal_plan_statuses_mirror_the_client_set() {
-        // `TERMINAL_PLAN_STATUSES` in types/agent/plan.ts: a rejected plan is
+        // `TERMINAL_PLAN_STATUSES` in packages/plugin-contract/src/types/agent/plan.ts: a rejected plan is
         // closed (it gets an `ended_at`), everything pre-execution or live is not.
         for status in PlanStatus::ALL {
             let expected = matches!(

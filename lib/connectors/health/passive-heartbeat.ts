@@ -29,7 +29,7 @@
  */
 
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import type { AdapterHealthState } from "@/types/connectors/adapter"
+import type { AdapterHealthState } from "@cognia/plugin-contract/types/connectors/adapter"
 import { getDb } from "@/lib/db/schema"
 import { isInQuietRange } from "@/lib/notifications/policy/quiet-hours"
 import { connectorsOnebotProbe } from "@/lib/connectors/tauri/commands"

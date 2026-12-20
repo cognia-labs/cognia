@@ -15,7 +15,12 @@ import { useMemo, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 
 import type { IssueMenuEntry, IssueMenuSectionId } from "@/lib/issues/menu-model"
-import type { IssueCycle, IssuePriority, IssueProject, IssueStatus } from "@/types/issues"
+import type {
+  IssueCycle,
+  IssuePriority,
+  IssueProject,
+  IssueStatus,
+} from "@cognia/plugin-contract/types/issues/index"
 import { defaultLabelColor, type LabelRow } from "@/types/labels"
 import type { AssigneeOption } from "../assignee-picker"
 import { IssuePriorityIcon, IssueStatusIcon } from "../issue-glyphs"

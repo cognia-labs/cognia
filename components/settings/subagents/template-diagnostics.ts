@@ -20,7 +20,7 @@
  * reads like the rule it encodes.
  */
 
-import type { SubAgentTemplate } from "@/types/agent/sub-agent"
+import type { SubAgentTemplate } from "@cognia/plugin-contract/types/agent/sub-agent"
 
 /** Which field the dispatcher will actually use as the system prompt. */
 export type PromptSource = "systemPrompt" | "taskTemplate" | "description"

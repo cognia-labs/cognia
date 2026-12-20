@@ -7,7 +7,7 @@ import {
 } from "@/components/ai-elements/prompt-input"
 import { type StagedAttachmentsValue } from "@/components/chat/composer/staged-attachment-store"
 import { useOcr } from "@/hooks/use-ocr"
-import { type OcrResult } from "@/types/ocr"
+import { type OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 import { useCallback, useState } from "react"
 
 export interface ComposerOcrInput {

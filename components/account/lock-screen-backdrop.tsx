@@ -24,8 +24,8 @@ import {
   clampLockDim,
   greetingKeyForHour,
   type LockScreenSettings,
-} from "@/types/appearance/lock-screen"
-import type { Wallpaper } from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/lock-screen"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 
 export interface LockScreenBackdropProps {
   settings: LockScreenSettings

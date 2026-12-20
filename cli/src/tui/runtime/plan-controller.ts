@@ -17,7 +17,7 @@ import { deletePlan, isValidPlanId, listPlans, loadPlan, type PlanStoreDeps } fr
 import { openDocument } from "./shared"
 import { planDiffText, planTitle } from "./plan"
 import { exploreAgent, planAgent } from "../../agent/builtin-agents"
-import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
+import type { PluginSubagentDef } from "@cognia/plugin-contract/types/plugin/plugin-subagent"
 import type { TuiAction } from "../state/types"
 
 export interface PlanDeps {

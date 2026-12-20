@@ -10,7 +10,10 @@
  * two apart afterwards.
  */
 
-import type { WorkflowTriggeredFrom, WorkflowRunSecurityContext } from "@/types/workflow/visual"
+import type {
+  WorkflowTriggeredFrom,
+  WorkflowRunSecurityContext,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { botPermissionCeiling } from "@/lib/bot/policy/ceilings"
 import { BotRunParkedError, BotRunCancelledError, BOT_PARK_INTERVAL_MS } from "../step"
 import { provenanceForBotOutput } from "@/lib/bot/events/provenance"

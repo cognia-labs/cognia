@@ -10,7 +10,11 @@
  *    index them. Conversion happens in `toRow` / `fromRow`.
  */
 
-import type { CanvasComment, CommentReaction, LineRange } from "@/types/canvas/collaboration"
+import type {
+  CanvasComment,
+  CommentReaction,
+  LineRange,
+} from "@cognia/plugin-contract/types/canvas/collaboration"
 import type { CanvasCommentRow } from "./canvas-types"
 import {
   addContextComment,

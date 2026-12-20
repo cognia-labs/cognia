@@ -13,7 +13,7 @@ import type {
   CogpackMember,
   CogsetMember,
   CogsetRow,
-} from "@/types/plugin/plugin-cogset"
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 export type CogpackUpdateChange =
   "added" | "removed" | "repinned" | "config-changed" | "unchanged" | "local-only"

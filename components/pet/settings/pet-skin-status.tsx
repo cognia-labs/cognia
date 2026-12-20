@@ -3,7 +3,7 @@
 import { useTranslations } from "next-intl"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import type { PetAssetDiagnostic, PetSkinId } from "@/types/pet"
+import type { PetAssetDiagnostic, PetSkinId } from "@cognia/plugin-contract/types/pet/index"
 
 export interface PetSkinStatusProps {
   requestedSkinId: string

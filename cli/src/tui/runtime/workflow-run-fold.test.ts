@@ -1,5 +1,5 @@
 import { buildInitialSteps, foldRunEvents, stepStatusIcon } from "./workflow-run-fold"
-import type { WorkflowRunEventRow } from "@/types/workflow/visual"
+import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 const nodes = [
   { id: "a", type: "trigger.manual", data: { label: "Start", params: {} } },

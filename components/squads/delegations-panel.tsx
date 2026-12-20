@@ -25,10 +25,10 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import type { TeamDelegationStatus } from "@/types/agent/agent-team"
+import type { TeamDelegationStatus } from "@cognia/plugin-contract/types/agent/agent-team"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import { getExecutionRun } from "@/lib/db/execution-runs"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 import {
   delegationExecutionRunId,
   projectDelegation,

@@ -20,7 +20,11 @@ import {
 } from "./agent-team-runtime-deps"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { AgentTeam, AgentTeammate, AgentTeamTask } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  AgentTeamTask,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import {
   __setPromptOverrideSnapshotForTests,
   buildPromptOverrideSnapshot,

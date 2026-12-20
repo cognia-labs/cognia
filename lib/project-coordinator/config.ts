@@ -11,8 +11,8 @@ import type {
   ProjectCoordinatorPreferences,
   ProjectThreadExecution,
 } from "@/types"
-import type { WorkspaceRoot } from "@/types/workspace"
-import type { SessionExecutionLocation } from "@/types/execution-context"
+import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
+import type { SessionExecutionLocation } from "@cognia/plugin-contract/types/execution-context"
 import { primaryRootOf } from "@/lib/workspace/roots"
 
 /** Hard cap on threads created per local day when the user set none. */

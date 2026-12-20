@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react"
-import type { PetSpecies, PetHat } from "@/types/pet"
+import type { PetSpecies, PetHat } from "@cognia/plugin-contract/types/pet/index"
 import { jointTracks, rotor, type PetPose, type JointName } from "@/lib/pet/animation/joint-spec"
 import type { ShadeIds } from "./pet-body"
 

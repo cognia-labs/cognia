@@ -15,7 +15,7 @@ import {
 import {
   CONTEXT_WORKBENCH_DRAWER_DEFAULT_SNAP,
   CONTEXT_WORKBENCH_DRAWER_SNAP_POINTS,
-} from "@/types/context-workbench"
+} from "@cognia/plugin-contract/types/context-workbench"
 import { flushPendingPersistWrites } from "@/stores/persist-storage"
 
 const PERSIST_NAME = "cognia-artifact-dock-layout"

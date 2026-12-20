@@ -1,4 +1,4 @@
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { collectPluginRuntimeProfileDiagnostics } from "./runtime-compatibility"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"

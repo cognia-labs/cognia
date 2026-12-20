@@ -23,7 +23,7 @@ import {
   type DiscoverCategoryId,
 } from "@/lib/discover/categories"
 import type { PartitionedCatalog } from "@/lib/shell/layout-partition"
-import type { SidebarLayout } from "@/types/shell/sidebar"
+import type { SidebarLayout } from "@cognia/plugin-contract/types/shell/sidebar"
 
 const CATEGORY_IDS: ReadonlySet<string> = new Set(DISCOVER_CATEGORIES.map((c) => c.id))
 

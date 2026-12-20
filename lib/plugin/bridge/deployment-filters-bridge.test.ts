@@ -7,7 +7,7 @@ import {
   __resetDeploymentFiltersForTesting,
 } from "@cognia/provider-routing/filter-registry"
 import type { FilterContext } from "@cognia/provider-types/deployment-filter"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import {
   bindPythonRuntimeGeneration,
   __resetPythonRuntimeGenerationsForTesting,

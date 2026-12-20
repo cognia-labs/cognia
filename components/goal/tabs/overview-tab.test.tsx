@@ -4,7 +4,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { appendGoalEvent, createGoal } from "@/lib/db/goals"
 import { syncGoalEvents } from "@/lib/sync/handlers/goals"
 import type { Transport } from "@/lib/tauri/transport-types"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import { GoalOverviewTab } from "./overview-tab"
 
 const CONFIG: Goal["config"] = {

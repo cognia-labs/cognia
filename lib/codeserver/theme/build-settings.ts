@@ -25,8 +25,8 @@ import { tryParseJsonc } from "@/lib/jsonc"
 import { DEFAULT_FALLBACKS } from "@/lib/appearance/vscode-theme/token-mapping"
 import { VSCODE_CHROME_MAP } from "@/lib/codeserver/theme/vscode-chrome-map"
 import type { CanvasAccessibilitySettings, CanvasEditorSettings } from "@/types/canvas/settings"
-import type { MotionSettings } from "@/types/appearance"
-import type { ThemeColors } from "@/types/plugin/plugin"
+import type { MotionSettings } from "@cognia/plugin-contract/types/appearance/index"
+import type { ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 
 const HEX_6 = /^#[0-9a-fA-F]{6}$/
 

@@ -15,7 +15,7 @@ import { Switch } from "@/components/ui/switch"
 import {
   DEFAULT_SEMANTIC_TOOL_ROUTING,
   type SemanticToolRoutingSettings,
-} from "@/types/routing/tool-route"
+} from "@cognia/plugin-contract/types/routing/tool-route"
 
 export function SemanticRoutingSection() {
   const t = useTranslations("providers.routingView.semantic")

@@ -15,8 +15,8 @@
  */
 
 import type { AgentTask } from "@/types/agent/agent-task"
-import type { IssuePriority, IssueRun } from "@/types/issues"
-import { statusCategoryOf } from "@/types/issues"
+import type { IssuePriority, IssueRun } from "@cognia/plugin-contract/types/issues/index"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueSourceAdapter, IssueSourceQuery, UnifiedIssueItem } from "@/types/issues/unified"
 import { makeUnifiedIssueId, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 import { listAgentTasksByProject } from "@/lib/db/agent-tasks"

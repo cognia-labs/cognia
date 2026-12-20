@@ -12,7 +12,7 @@ import {
   hasConnectorCommandInvoker,
 } from "@/lib/connectors/tauri/commands"
 import { isTauri } from "@/lib/tauri"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 export interface WechatInboundMediaDeps extends InboundMediaDeps {
   accessToken: () => Promise<string>

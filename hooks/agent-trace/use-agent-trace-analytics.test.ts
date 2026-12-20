@@ -6,7 +6,7 @@ import { renderHook, act, waitFor } from "@testing-library/react"
 
 import { useAgentTraceAnalytics } from "./use-agent-trace-analytics"
 import { __clearAgentTracesForTesting, bulkInsertSpans } from "@/lib/db/agent-traces"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 
 const restoreDb = setupDbTestFixture()
 beforeEach(async () => {

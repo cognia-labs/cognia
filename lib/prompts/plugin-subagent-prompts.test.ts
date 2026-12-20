@@ -1,4 +1,4 @@
-import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
+import type { PluginSubagentDef } from "@cognia/plugin-contract/types/plugin/plugin-subagent"
 import { __resetPluginPromptsForTesting, getPluginPromptEntry } from "./plugin-prompts"
 import {
   registerPluginSubagentPrompt,

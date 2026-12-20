@@ -7,7 +7,7 @@ import {
   getCodeAdapterExecutor,
   getProtocolAdapter,
 } from "@cognia/provider-core/providers/protocol-adapter-registry"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import {
   bindPythonRuntimeGeneration,
   __resetPythonRuntimeGenerationsForTesting,

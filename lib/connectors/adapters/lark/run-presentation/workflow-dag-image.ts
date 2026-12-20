@@ -9,7 +9,7 @@
  */
 import { resolveActivityI18n } from "@/lib/connectors/activity/i18n"
 import { sanitizeActivityLabel } from "@/lib/execution/run-activity"
-import type { RunProjectionSnapshot } from "@/types/execution/run"
+import type { RunProjectionSnapshot } from "@cognia/plugin-contract/types/execution/run"
 import { escapeXml, rasterizeMermaidSvgToPngDataUrl } from "../mermaid-diagram"
 
 export type WorkflowGraph = NonNullable<RunProjectionSnapshot["workflowGraph"]>

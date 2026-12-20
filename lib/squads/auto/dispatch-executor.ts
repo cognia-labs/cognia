@@ -23,7 +23,7 @@ import type {
   TeamExecutionPattern,
   TeamExecutorKind,
   TeamRoutingAssessment,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 /**
  * The concrete executor a proposal should run through. Canonical definition

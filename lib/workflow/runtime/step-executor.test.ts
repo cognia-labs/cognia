@@ -31,7 +31,7 @@ import {
   type TriggerEvent,
   type VisualWorkflow,
   type WorkflowNode,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 const branchExecutor = getExecutor("flow.branch", 2)!
 

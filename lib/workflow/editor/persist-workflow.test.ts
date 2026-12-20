@@ -22,7 +22,7 @@ jest.mock("@/lib/workflow/remote/host-writes", () => ({
 
 import { persistEditorWorkflow } from "./persist-workflow"
 import { createEditorStore } from "./store"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 function buildWorkflow(nodeType: string): VisualWorkflow {
   return {

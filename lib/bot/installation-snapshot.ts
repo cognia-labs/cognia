@@ -9,7 +9,10 @@
  * account/session/adapter ids underneath.
  */
 
-import type { BotInstallationSnapshot, BotPublicationReference } from "@/types/bot/api"
+import type {
+  BotInstallationSnapshot,
+  BotPublicationReference,
+} from "@cognia/plugin-contract/types/bot/api"
 import type { ResolvedBotDefinition } from "@/lib/bot/installed-bot"
 import type { BotInstallationRow } from "@/lib/db/bot-types"
 import { defaultsFromConfigSchema } from "@/lib/bot/config/resolve-effective"

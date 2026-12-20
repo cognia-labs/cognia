@@ -1,6 +1,6 @@
 import { resolveCollabActor, type CollabActorRefusal } from "./collab"
 
-import type { IssueActor } from "./index"
+import type { IssueActor } from "@cognia/plugin-contract/types/issues/index"
 
 const ADA = "usr_aaaaaaaaaaaaaaaaaaaaaaaa"
 const BOB = "usr_bbbbbbbbbbbbbbbbbbbbbbbb"

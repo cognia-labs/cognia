@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs-vite"
 
 import { GoalStatusPill } from "./goal-status-pill"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 // Mirrors the fixture in goal-status-pill.test.tsx — `goalOverride` bypasses the
 // live `useOpenGoal` hook for tests and Storybook.

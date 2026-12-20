@@ -122,7 +122,7 @@ import { PromptPreambleCard } from "@/components/chat/message-parts/prompt-pream
 import { locatePromptPreamble, readPromptPreambleSummary } from "@/lib/chat/prompt-preamble"
 import { MessageReactionAdd, MessageReactionPills } from "@/components/chat/message-reactions"
 import { readReactions } from "@/lib/chat/reactions"
-import type { AgentFlowMode } from "@/types/appearance"
+import type { AgentFlowMode } from "@cognia/plugin-contract/types/appearance/index"
 import type { ResolvedMessageDisplayOptions } from "@/lib/chat/message-display"
 import { BranchNavigator } from "@/components/chat/branch-navigator"
 import { BranchPointMarker } from "@/components/chat/branch-children-chip"

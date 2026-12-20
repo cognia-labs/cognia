@@ -16,7 +16,7 @@ import { stepStatusIcon, type RunStepView } from "../runtime/workflow-run-fold"
 import { buildRunSummaryLine } from "../runtime/workflow-run-timeline"
 import { formatTokens, formatCost } from "../format/usage"
 import { progressBar } from "../format/status-bar"
-import type { WorkflowNodeCategory } from "@/types/workflow/visual"
+import type { WorkflowNodeCategory } from "@cognia/plugin-contract/types/workflow/visual"
 import type { WorkflowRunState } from "../state/types"
 
 const DEFAULT_MAX_ROWS = 8

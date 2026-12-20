@@ -22,7 +22,10 @@ import {
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { useShellColumnsStore } from "@/stores/ui/shell-columns-store"
 import { useUIStore } from "@/stores/ui/ui-store"
-import { DEFAULT_SIDEBAR_SIDE, GUILD_RAIL_WIDTH_PX } from "@/types/shell/sidebar"
+import {
+  DEFAULT_SIDEBAR_SIDE,
+  GUILD_RAIL_WIDTH_PX,
+} from "@cognia/plugin-contract/types/shell/sidebar"
 
 export interface ChatRowBudgetOptions {
   /**

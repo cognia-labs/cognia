@@ -1,6 +1,6 @@
 import type { AppSettings, Character } from "@cognia/agent-config-types"
 import type { WorkflowPatch } from "@/lib/db/workflows"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 import type { EvalConfigurationApplyRow } from "@/lib/db/eval-lab"
 import type {
   EvalConfigurationApplicationDeps,

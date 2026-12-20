@@ -10,7 +10,7 @@ import { DropdownMenuItem } from "@/components/ui/dropdown-menu"
 import { getDb } from "@/lib/db/schema"
 import { setPluginAlwaysOn } from "@/lib/plugin/cogset/actions"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
-import { COGSET_STATE_ID } from "@/types/plugin/plugin-cogset"
+import { COGSET_STATE_ID } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 const NEVER_CHANGES = () => () => {}
 

@@ -10,7 +10,7 @@ import {
   getDispatchableSubagentDef,
 } from "./projection"
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
-import type { SubAgentTemplate } from "@/types/agent/sub-agent"
+import type { SubAgentTemplate } from "@cognia/plugin-contract/types/agent/sub-agent"
 import { builtinAgentById } from "@/lib/agent/builtin-catalog/catalog"
 import {
   registerSubagent,

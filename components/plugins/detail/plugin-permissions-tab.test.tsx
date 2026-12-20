@@ -4,7 +4,7 @@
 
 import { render, screen, fireEvent } from "@testing-library/react"
 import type { PluginRow } from "@/lib/db/plugin-types"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 
 jest.mock("next-intl", () => ({
   useLocale: () => "zh-CN",

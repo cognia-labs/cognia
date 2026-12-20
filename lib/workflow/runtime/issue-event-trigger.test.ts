@@ -20,8 +20,8 @@ import {
   initIssueEventTrigger,
 } from "./issue-event-trigger"
 import { _seedTriggerSubscriptionsForTest } from "./trigger-subscriptions"
-import type { IssueEvent } from "@/types/issues"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { IssueEvent } from "@cognia/plugin-contract/types/issues/index"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 function workflow(id: string, params: Record<string, unknown> = {}): WorkflowRow {
   return {

@@ -8,7 +8,7 @@ import {
   unregisterEntityMentionSource,
   type EntityMentionCandidate,
 } from "@/lib/chat/mentions/entity-sources"
-import type { EntitySelectionKind } from "@/types/artifact/artifact"
+import type { EntitySelectionKind } from "@cognia/plugin-contract/types/artifact/artifact"
 import { ENTITY_SEARCH_DEBOUNCE_MS, useEntityMentionSearch } from "./use-entity-mention-search"
 
 // The index's progress signal, driven by hand.

@@ -65,7 +65,7 @@ const setActiveCustom = jest.fn()
 const setActivePlugin = jest.fn()
 const setAccentColor = jest.fn()
 const createCustomTheme = jest.fn(
-  (_seed?: Partial<import("@/types/plugin/plugin").CustomTheme>) => "ct_new"
+  (_seed?: Partial<import("@cognia/plugin-contract/types/plugin/plugin").CustomTheme>) => "ct_new"
 )
 const deleteCustomTheme = jest.fn()
 const removeImportedTheme = jest.fn()

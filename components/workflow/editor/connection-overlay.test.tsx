@@ -4,7 +4,7 @@
 
 import { act, render } from "@testing-library/react"
 import { createEditorStore, type EditorStore } from "@/lib/workflow/editor/store"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { ConnectionLineGhostFactory, ConnectionPointerListener } from "./connection-overlay"
 
 const mockedRfi = {

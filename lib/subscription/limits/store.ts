@@ -4,7 +4,10 @@
 
 import { getDb } from "@/lib/db/schema"
 
-import type { ProviderLimits, ProviderLimitsRow } from "@/types/subscription"
+import type {
+  ProviderLimits,
+  ProviderLimitsRow,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 const CAP = 500
 

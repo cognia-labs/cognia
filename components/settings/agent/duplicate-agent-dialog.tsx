@@ -31,7 +31,10 @@ import {
   uniqueDuplicateName,
   type ExternalAgentDuplicateOptions,
 } from "@/lib/ai/agent/external/config/duplicate-config"
-import type { ExternalAgentConfig, ExternalAgentStateIsolation } from "@/types/agent/external-agent"
+import type {
+  ExternalAgentConfig,
+  ExternalAgentStateIsolation,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 export interface DuplicateAgentDialogProps {
   open: boolean

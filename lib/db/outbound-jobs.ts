@@ -32,8 +32,8 @@ import {
   recordActionReviewReceiptGovernance,
   type ActionReviewReceiptRow,
 } from "./action-review-receipts"
-import type { OutboundRequest } from "@/types/connectors/outbound"
-import type { ConnectorDeliveryStatus } from "@/types/connectors/event"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
+import type { ConnectorDeliveryStatus } from "@cognia/plugin-contract/types/connectors/event"
 import { recordInbound } from "./inbound-ledger"
 import {
   DraftApprovalConflictError,
@@ -222,7 +222,7 @@ export function notifyOutboundEnqueued(): void {
 export interface PendingCardSettlement {
   surfaceId: string
   state: string
-  segments: import("@/types/connectors/segment").MessageSegment[]
+  segments: import("@cognia/plugin-contract/types/connectors/segment").MessageSegment[]
   idempotencyKey: string
   personalContext: import("@/lib/execution/personal-sink").PersonalSinkContext
   conversationKey: string

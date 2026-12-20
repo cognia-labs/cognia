@@ -1,5 +1,8 @@
 /** Common persisted and wire representation of per-item ownership (ADR-0224). */
-import type { ItemOwner, ItemOwnerRemoteHost } from "@/types/placement/item-owner"
+import type {
+  ItemOwner,
+  ItemOwnerRemoteHost,
+} from "@cognia/plugin-contract/types/placement/item-owner"
 
 /** True when the item was moved to a paired host and this row is its placeholder. */
 export function isOwnedElsewhere(

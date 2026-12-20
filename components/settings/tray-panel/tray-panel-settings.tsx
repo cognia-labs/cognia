@@ -83,7 +83,7 @@ import {
   type GlancePanelSettings,
   type GlanceScope,
   type GlanceWidthStep,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import { TrayPanelActionEditor, blankAction } from "./tray-panel-action-editor"
 import { TrayPanelPreview } from "./tray-panel-preview"

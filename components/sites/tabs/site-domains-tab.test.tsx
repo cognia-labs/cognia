@@ -6,7 +6,7 @@ jest.mock("next-intl", () => ({
     values ? `${key}:${JSON.stringify(values)}` : key,
 }))
 
-import type { SiteProjectRow, SiteResourceRow } from "@/types/sites"
+import type { SiteProjectRow, SiteResourceRow } from "@cognia/plugin-contract/types/sites"
 import { SiteDomainsTab } from "./site-domains-tab"
 
 function site(overrides: Partial<SiteProjectRow> = {}): SiteProjectRow {

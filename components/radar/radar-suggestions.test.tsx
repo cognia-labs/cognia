@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { RadarSuggestions, RadarSource, RadarTaskResults } from "./radar-suggestions"
-import type { RadarReport } from "@/types/radar"
+import type { RadarReport } from "@cognia/plugin-contract/types/radar/index"
 
 const mockDecide = jest.fn()
 jest.mock("@/lib/radar/suggestions", () => ({

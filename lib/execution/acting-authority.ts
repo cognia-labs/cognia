@@ -9,8 +9,8 @@ import {
   type RunAuthorityV1,
   type RunTriggerV1,
 } from "@cognia/plugin-contract/types/execution/run"
-import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import { readResolvedPrincipal } from "./resolved-principal"
 import {
   absorbRequester,
@@ -20,9 +20,9 @@ import {
 } from "@cognia/plugin-contract/types/execution/acting-identity"
 import Dexie from "dexie"
 import { getDb } from "@/lib/db/schema"
-import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
+import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
 import type { SessionImAuthority } from "@cognia/plugin-contract/types/connectors/binding"
-import { isTerminalRunStatus } from "@/types/execution/run"
+import { isTerminalRunStatus } from "@cognia/plugin-contract/types/execution/run"
 
 let executionRunsModule: typeof import("@/lib/db/execution-runs") | undefined
 let runAuthorityModule: typeof import("./run-authority") | undefined

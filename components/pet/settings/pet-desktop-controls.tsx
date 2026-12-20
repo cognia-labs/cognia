@@ -29,7 +29,7 @@ import {
   type PetWanderFrequency,
   type PetWanderRange,
   type PetWanderSettings,
-} from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
 
 import type { PetControlsProps } from "./pet-appearance-controls"
 

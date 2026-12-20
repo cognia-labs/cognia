@@ -9,7 +9,7 @@
  * Resolution + execution lives in `lib/plugin/agent-sdk/context-providers.ts`.
  */
 
-import type { PluginContextProvider } from "@/types/plugin/plugin-context-provider"
+import type { PluginContextProvider } from "@cognia/plugin-contract/types/plugin/plugin-context-provider"
 import { createOverlayRegistry } from "./createOverlayRegistry"
 
 const registry = createOverlayRegistry<PluginContextProvider>({ name: "context-provider" })

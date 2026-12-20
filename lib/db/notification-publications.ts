@@ -10,7 +10,7 @@
 
 import { nanoid } from "nanoid"
 import { getDb, type CogniaDB } from "./schema"
-import type { NotificationPublication } from "@/types/notifications/delivery"
+import type { NotificationPublication } from "@cognia/plugin-contract/types/notifications/delivery"
 
 export type { NotificationPublication }
 

@@ -16,7 +16,7 @@
 import { render, screen, fireEvent } from "@testing-library/react"
 
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import type { WorkbenchRailLayout } from "@/types/shell/workbench-rail"
+import type { WorkbenchRailLayout } from "@cognia/plugin-contract/types/shell/workbench-rail"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,

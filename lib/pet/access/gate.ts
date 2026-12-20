@@ -16,10 +16,10 @@
 // item, what is my remaining allowance) and returns a result instead of
 // emitting into the dark.
 
-import type { PetEventKind } from "@/types/pet"
+import type { PetEventKind } from "@cognia/plugin-contract/types/pet/index"
 import type { Platform } from "@/lib/platform/detect"
 import type { WindowRole } from "@/lib/platform/window-role"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 import { emitPetEvent } from "@/lib/pet/events/pet-event-bus"
 import { getPetItem } from "@/lib/pet/economy/item-catalog"
 import { decrementPetInventory, getPetProfile } from "@/lib/db/pet"
@@ -39,7 +39,7 @@ import { XP_AWARD } from "@/lib/pet/xp/award-table"
 import { COIN_AWARD } from "@/lib/pet/economy/coin-table"
 import { getPluginRateLimiter } from "@/lib/plugin/security/rate-limiter"
 import { petSettingsView } from "@/lib/pet/settings"
-import { DEFAULT_PET_SETTINGS } from "@/types/pet"
+import { DEFAULT_PET_SETTINGS } from "@cognia/plugin-contract/types/pet/index"
 import {
   resolveLivePetAvailability,
   type PetUnavailableReason,

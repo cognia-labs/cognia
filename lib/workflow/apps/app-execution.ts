@@ -1,5 +1,5 @@
 import type { WorkflowAppRelease, ResolvedWorkflowAppRelease } from "@/types/workflow/app"
-import type { WorkflowEntrypoint } from "@/types/workflow/deployment"
+import type { WorkflowEntrypoint } from "@cognia/plugin-contract/types/workflow/deployment"
 import {
   executeDeployedWorkflow,
   type ExecuteDeployedWorkflowResult,

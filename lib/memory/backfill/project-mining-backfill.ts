@@ -34,7 +34,7 @@ import {
   PROJECT_MINING_RUN_LEASE_TTL_MS,
   estimateProjectMiningRun,
 } from "@cognia/memory/lifecycle/project-mining-run"
-import type { ProjectMiningRun } from "@/types/memory/governance"
+import type { ProjectMiningRun } from "@cognia/memory/types/governance"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 /** Sessions handed to the miner per step. */

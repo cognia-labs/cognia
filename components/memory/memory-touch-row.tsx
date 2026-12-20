@@ -36,7 +36,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { LongPress } from "@/components/interactions/long-press"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import { cn } from "@/lib/utils"
 
 export interface MemoryTouchRowProps {

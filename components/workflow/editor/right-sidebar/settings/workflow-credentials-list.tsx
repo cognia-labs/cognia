@@ -12,7 +12,7 @@ import { useTranslations } from "next-intl"
 import { Plus, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import type { WorkflowCredentialRef } from "@/types/workflow/visual"
+import type { WorkflowCredentialRef } from "@cognia/plugin-contract/types/workflow/visual"
 
 export interface WorkflowCredentialsListProps {
   value: Record<string, WorkflowCredentialRef>

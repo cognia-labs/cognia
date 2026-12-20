@@ -1,6 +1,6 @@
 import type { UIMessage } from "ai"
 import type { CodeAdoptionTurnRow } from "@/lib/code-adoption/types"
-import type { GitFileChange, GitStatus } from "@/types/git"
+import type { GitFileChange, GitStatus } from "@cognia/plugin-contract/types/git/index"
 import {
   changedPathCount,
   conversationRepoPaths,

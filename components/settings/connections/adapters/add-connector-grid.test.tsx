@@ -4,7 +4,7 @@
 
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { AddConnectorGrid } from "./add-connector-grid"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 
 const KINDS: PlatformKind[] = ["telegram", "matrix", "lark"]
 

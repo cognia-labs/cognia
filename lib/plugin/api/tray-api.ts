@@ -25,7 +25,11 @@ import {
 } from "@cognia/logging/context"
 import { personalLogEgressSource } from "@/lib/execution/personal-egress"
 import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
-import type { PluginCapability, PluginTrayAPI, PluginTrayItemInput } from "@/types/plugin/plugin"
+import type {
+  PluginCapability,
+  PluginTrayAPI,
+  PluginTrayItemInput,
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import { registerTrayItem, unregisterTrayItem } from "@/lib/tray/registry"
 import { recordSilentFailure } from "../contracts/diagnostics-store"
 

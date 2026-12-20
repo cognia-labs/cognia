@@ -28,9 +28,14 @@ import {
 } from "@/lib/network/platform-websocket"
 
 import type { CollabRunKind } from "@/lib/db/collab-run-mirror-types"
-import type { PlanStatus } from "@/types/agent/plan"
+import type { PlanStatus } from "@cognia/plugin-contract/types/agent/plan"
 import type { OrgRole, WorkspaceRole } from "@/types/identity"
-import type { IssuePriority, IssueRunArtifact, IssueRunStatus, IssueStatus } from "@/types/issues"
+import type {
+  IssuePriority,
+  IssueRunArtifact,
+  IssueRunStatus,
+  IssueStatus,
+} from "@cognia/plugin-contract/types/issues/index"
 import type { CollabIssueActor } from "@/types/issues/collab"
 import type {
   ApprovalRequest,

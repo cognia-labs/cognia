@@ -28,7 +28,7 @@
  * vector backend.
  */
 
-import type { Memory, MemoryConfig } from "@/types/memory/memory"
+import type { Memory, MemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import { isDecayable, retentionScore, type RetentionParams } from "@cognia/memory/forget/retention"
 import { compactMemoryText } from "@cognia/memory/forget/compaction"
 import { planColdClusterDedup } from "@cognia/memory/forget/cold-cluster"

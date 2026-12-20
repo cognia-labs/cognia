@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { PolicyInfo } from "./policy-info"
-import type { TriggerPolicy } from "@/types/connectors/policy"
+import type { TriggerPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 // Pure — the chip renders a tooltip summarising the resolved trigger policy.
 // Variants exercise the rule + blocker describe branches.

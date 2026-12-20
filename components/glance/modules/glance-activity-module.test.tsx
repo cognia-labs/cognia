@@ -13,7 +13,10 @@ import {
   type GlanceActivitySlice,
   type GlanceSnapshotV1,
 } from "@/lib/glance/snapshot"
-import type { GlanceActivityRange, GlanceWidthStep } from "@/types/glance/layout"
+import type {
+  GlanceActivityRange,
+  GlanceWidthStep,
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import { GlanceProvider, type GlanceContextValue, type GlancePlatform } from "../glance-context"
 import { GlanceActivityModule, heatmapCellSize } from "./glance-activity-module"

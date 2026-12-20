@@ -10,7 +10,12 @@ import {
   type EvalRecommendationResult,
   type EvalVariant,
 } from "@cognia/eval-core"
-import type { EvalCase, EvalSample, RepetitionVerdict, Score } from "@/types/eval/eval"
+import type {
+  EvalCase,
+  EvalSample,
+  RepetitionVerdict,
+  Score,
+} from "@cognia/plugin-contract/types/eval/eval"
 import { readPromptSlotParameter, renderPromptSlotCase } from "@/lib/ai/eval/prompt-slot-params"
 import { acquireWriterLease } from "../serve/persistence/writer-lock"
 import { createPureModelEvalTarget, EvalCostLimitError } from "@/lib/ai/eval/targets/model"

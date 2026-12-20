@@ -7,11 +7,11 @@ import { render, screen, fireEvent, act } from "@testing-library/react"
 import { WorkbenchCustomizer } from "./workbench-customizer"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import { CONTEXT_ACTIVITY_RAIL_ORDER } from "@/types/context-workbench"
+import { CONTEXT_ACTIVITY_RAIL_ORDER } from "@cognia/plugin-contract/types/context-workbench"
 import {
   DEFAULT_WORKBENCH_RAIL_LAYOUT,
   type WorkbenchRailLayout,
-} from "@/types/shell/workbench-rail"
+} from "@cognia/plugin-contract/types/shell/workbench-rail"
 
 jest.mock("next-intl", () => ({
   // Return the key as passed, so assertions target stable strings. This

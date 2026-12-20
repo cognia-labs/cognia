@@ -7,7 +7,7 @@ import {
   hasWorkspaceBackend,
 } from "@/lib/github/workspace-backend-registry"
 import { __resetWorkspaceApiForTesting } from "@/lib/plugin/api/workspace-api"
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import type { E2BBackend, WorkspaceHandle } from "@/lib/github/workspace"
 import {
   bindPythonRuntimeGeneration,

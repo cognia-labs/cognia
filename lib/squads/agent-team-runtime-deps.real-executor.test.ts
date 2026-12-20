@@ -14,7 +14,7 @@ import { streamText } from "ai"
 import { buildAgentTeamRuntimeDeps } from "./agent-team-runtime-deps"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { LOCAL_PERSON_RUN, startToolExecutionRun } from "@/lib/execution/acting-authority"
 import {

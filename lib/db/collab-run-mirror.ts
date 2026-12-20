@@ -11,7 +11,7 @@
  * Mechanical module — no network, no gating.
  */
 
-import { isActiveIssueRunStatus } from "@/types/issues"
+import { isActiveIssueRunStatus } from "@cognia/plugin-contract/types/issues/index"
 
 import type { CollabRunMirrorRow } from "./collab-run-mirror-types"
 import { getDb } from "./schema"

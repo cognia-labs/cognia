@@ -5,7 +5,10 @@ import { getDb } from "@/lib/db/schema"
 import { createRunInterrupt, executeRunControlCommand } from "@/lib/execution/run-control"
 import { registerRunControlHandler } from "@/lib/execution/run-control"
 import { localConsoleActor, localConsoleOperatorIds } from "@/lib/execution/local-operator"
-import type { ExecutionRunInterrupt, RunControlCommand } from "@/types/execution/run"
+import type {
+  ExecutionRunInterrupt,
+  RunControlCommand,
+} from "@cognia/plugin-contract/types/execution/run"
 import { createSquadRunRecords } from "../squad/squad-run-records"
 import {
   armSquadReview,

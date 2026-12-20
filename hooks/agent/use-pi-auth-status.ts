@@ -7,7 +7,7 @@ import {
   type PiAuthVerdict,
   type PiListedModel,
 } from "@cognia/agent-pi/auth"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 
 /**
  * Extract non-secret provider hints from the agent config (`--provider`,

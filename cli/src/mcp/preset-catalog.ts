@@ -12,7 +12,7 @@ import {
   type McpPreset,
   type McpPresetField,
 } from "@/lib/mcp/presets"
-import type { PluginMcpServerPresetDef } from "@/types/plugin/plugin-mcp-preset"
+import type { PluginMcpServerPresetDef } from "@cognia/plugin-contract/types/plugin/plugin-mcp-preset"
 
 import { discoverPlugins, type PluginFs } from "../plugin/discover-plugins"
 import { readDisabledPlugins } from "../plugin/plugin-state"

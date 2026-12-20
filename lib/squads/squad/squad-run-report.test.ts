@@ -1,7 +1,7 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { getDb } from "@/lib/db/schema"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { readSquadRunReport, squadRunReportOf, squadRunReportText } from "./squad-run-report"
 
 describe("squadRunReportText", () => {

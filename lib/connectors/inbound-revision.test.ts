@@ -3,7 +3,7 @@ import {
   isNewerInboundEdit,
   mutationConversationMatches,
 } from "./inbound-revision"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 it("keeps Matrix tie ordering invariant after terminal payload compaction", () => {
   const event = {

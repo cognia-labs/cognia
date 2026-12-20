@@ -8,7 +8,7 @@ import {
 } from "@/lib/pet/media-packs/import"
 import { prepareMediaPackForDesktop } from "@/lib/pet/media-packs/prepare"
 import { addPetMediaPack, listPetMediaPacks, deletePetMediaPack } from "@/lib/db/pet-media-packs"
-import { DEFAULT_PET_SETTINGS } from "@/types/pet"
+import { DEFAULT_PET_SETTINGS } from "@cognia/plugin-contract/types/pet/index"
 jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
 jest.mock("dexie-react-hooks", () => ({ useLiveQuery: () => listPetMediaPacks() }))
 jest.mock("@/lib/db/pet-media-packs", () => ({

@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import type { EvalDataset } from "@/types/eval/eval"
+import type { EvalDataset } from "@cognia/plugin-contract/types/eval/eval"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vals?: Record<string, unknown>) =>

@@ -6,8 +6,8 @@ import { enqueueBotDelivery } from "@/lib/db/bot-event-deliveries"
 import type { BotEventDeliveryRow } from "@/lib/db/bot-types"
 import { getExecutionRunBinding } from "@/lib/db/execution-runs"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
-import type { BotEventEnvelopeV1 } from "@/types/bot/event"
-import type { ConversationDeliveryTarget } from "@/types/connectors/event"
+import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
+import type { ConversationDeliveryTarget } from "@cognia/plugin-contract/types/connectors/event"
 
 import { bindImPresentationForBotDelivery, botImPresentationBindingId } from "./im-presentation"
 

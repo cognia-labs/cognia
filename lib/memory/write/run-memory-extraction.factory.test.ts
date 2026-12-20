@@ -5,7 +5,10 @@
  * a live backend.
  */
 
-import { DEFAULT_MEMORY_CONFIG, type MemoryConfig } from "@/types/memory/memory"
+import {
+  DEFAULT_MEMORY_CONFIG,
+  type MemoryConfig,
+} from "@cognia/plugin-contract/types/memory/memory"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
 import type { ConsolidateDeps } from "@/lib/memory/consolidate/consolidator"
 

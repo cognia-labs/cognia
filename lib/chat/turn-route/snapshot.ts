@@ -31,7 +31,7 @@ import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { useProjectStore } from "@/stores/project/project-store"
 import type { ExternalAgentConfigRecord } from "@/types/agent/external-agent-config-store"
-import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { RouteResolutionContext } from "./resolve"
 
 export interface RouteSquadsInput {

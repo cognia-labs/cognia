@@ -50,7 +50,7 @@ import type {
   KnowledgeBaseIngestJob,
   KnowledgeBaseSource,
 } from "@/types/knowledge-base"
-import type { TwinSourceFormat } from "@/types/twin"
+import type { TwinSourceFormat } from "@cognia/plugin-contract/types/twin/index"
 
 const SUPPORTED_FILE_FORMATS = listSupportedFormats().filter(
   (item): item is TwinSourceFormat => item !== "git-repo"

@@ -19,8 +19,8 @@ import type {
   WorkflowApiRunView,
 } from "@/lib/workflow/api/workflow-api-service"
 import type { PrincipalRefV1 } from "@cognia/plugin-contract/types/execution/acting-identity"
-import type { WorkflowDependencyLock } from "@/types/workflow/deployment"
-import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
+import type { WorkflowDependencyLock } from "@cognia/plugin-contract/types/workflow/deployment"
+import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
 
 export const WORKFLOW_APP_RUN_HANDOFF_KIND = "workflow.app-run"
 export const WORKFLOW_APP_RUN_CANCEL_KIND = "workflow.app-run.cancel"

@@ -139,7 +139,7 @@ import {
   type SquadParkedDelegationRow,
 } from "@/lib/db/squad-parked-delegations"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 /** Flush pending microtasks + a macrotask so async launches settle. */
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))

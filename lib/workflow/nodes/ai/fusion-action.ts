@@ -34,7 +34,10 @@
  */
 
 import type { HostStepUsage } from "@/lib/workflow/runs/step-cost"
-import type { StepExecutionContext, StepExecutionResult } from "@/types/workflow/visual"
+import type {
+  StepExecutionContext,
+  StepExecutionResult,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { guardWorkflowEgress } from "@/lib/workflow/runtime/egress-guard"
 import {
   delegateDeliveryOf,

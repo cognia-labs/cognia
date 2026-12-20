@@ -1,5 +1,5 @@
 import { computeConfigDefaults, seedPluginConfigDefaults } from "./config-defaults"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 const baseManifest = (over: Partial<PluginManifest> = {}): PluginManifest => ({
   id: "p",

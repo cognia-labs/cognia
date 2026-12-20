@@ -2,7 +2,7 @@
 // more than the last. Stages are unlocked by level bands (the egg stage is
 // pre-hatch and handled by the caller via the soul, not here).
 
-import type { PetStage } from "@/types/pet"
+import type { PetStage } from "@cognia/plugin-contract/types/pet/index"
 
 /** Total cumulative XP required to *reach* a given level (level 1 = 0). */
 export function totalXpForLevel(level: number): number {

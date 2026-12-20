@@ -15,8 +15,8 @@ import {
   type DiscoveredOpencodeEntry,
   type SubscriptionWriteOptions,
 } from "../core/transport"
-import type { Account, OpencodePlan } from "@/types/subscription"
-import { isWhitelistedOpencodeSubProvider } from "@/types/subscription"
+import type { Account, OpencodePlan } from "@cognia/plugin-contract/types/subscription/index"
+import { isWhitelistedOpencodeSubProvider } from "@cognia/plugin-contract/types/subscription/index"
 
 export type { DiscoveredOpencodeAuth, DiscoveredOpencodeEntry }
 

@@ -31,7 +31,7 @@ import {
   workflowNodeCategory,
   type VisualWorkflow,
   type WorkflowRunEventRow,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { nodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
 import { tNode } from "@/lib/workflow/i18n/node-translate"
 import { reduceStepStream } from "@/hooks/workflow/use-step-stream"

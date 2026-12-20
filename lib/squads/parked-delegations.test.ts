@@ -8,7 +8,7 @@ jest.mock("@cognia/redact", () => {
   }
 })
 
-import type { TeamDelegationRecord } from "@/types/agent/agent-team"
+import type { TeamDelegationRecord } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { ParkedDelegationRun } from "@/lib/db/squad-parked-delegations"
 import {
   isRestoredRedacted,

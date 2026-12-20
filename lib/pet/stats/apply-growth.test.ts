@@ -1,4 +1,4 @@
-import { ZERO_STAT_PROGRESS, type PetStatProgress } from "@/types/pet"
+import { ZERO_STAT_PROGRESS, type PetStatProgress } from "@cognia/plugin-contract/types/pet/index"
 import { MAX_STAT_PROGRESS, applyStatGrowth, statsGrewKeys } from "./apply-growth"
 
 const delta = (d: Partial<PetStatProgress>): PetStatProgress => ({ ...ZERO_STAT_PROGRESS, ...d })

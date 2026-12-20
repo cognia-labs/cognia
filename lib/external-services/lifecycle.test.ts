@@ -1,7 +1,7 @@
 import type { McpServer } from "@cognia/agent-config-types"
 
-import type { ServiceConnection } from "@/types/external-service"
-import type { PluginManifest } from "@/types/plugin"
+import type { ServiceConnection } from "@cognia/plugin-contract/types/external-service"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import {
   managedMcpPresetFingerprint,
   purgePluginExternalServices,

@@ -24,7 +24,7 @@ import { cn } from "@/lib/utils"
 import { CountPill } from "@/components/shared/count-pill"
 import { navBadgeCount, type NavBadgeCounts } from "@/lib/shell/nav-badges"
 import type { SidebarCatalogItem } from "@/lib/shell/sidebar-nav"
-import { groupSidebarNavByCategory } from "@/types/shell/sidebar"
+import { groupSidebarNavByCategory } from "@cognia/plugin-contract/types/shell/sidebar"
 import { NavigationIcon } from "./navigation-icon"
 
 /** Marks an entry's open button for the menu's own arrow-key walk. */

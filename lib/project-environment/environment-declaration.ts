@@ -35,7 +35,7 @@ import {
   type ForwardPort,
   type LifecycleCommands,
   type SingleCommandSpec,
-} from "@/types/sandbox/environment-spec"
+} from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 import {
   canonicalImageReference,

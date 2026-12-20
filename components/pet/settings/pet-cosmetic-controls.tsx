@@ -38,7 +38,12 @@ import { getPetProfile, listPetInventory, patchPetProfile } from "@/lib/db/pet"
 import { enqueuePetWork } from "@/lib/pet/runtime/pet-controller"
 import { PALETTE_PRESETS, matchPalettePreset } from "@/lib/pet/bones/palettes"
 import { petHatItem } from "@/lib/pet/economy/item-catalog"
-import type { PetBodyType, PetCosmeticOverride, PetEyes, PetHat } from "@/types/pet"
+import type {
+  PetBodyType,
+  PetCosmeticOverride,
+  PetEyes,
+  PetHat,
+} from "@cognia/plugin-contract/types/pet/index"
 
 const HATS: PetHat[] = [
   "none",

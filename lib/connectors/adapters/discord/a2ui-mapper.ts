@@ -18,7 +18,7 @@
  *   - Button.custom_id: max 100 chars (long identities use a stable digest)
  */
 
-import type { A2UISegmentContent } from "@/types/connectors/segment"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
 import {
   buildActionId,
   resolveButtonWireAction,

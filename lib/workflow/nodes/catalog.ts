@@ -13,7 +13,7 @@ import {
   workflowNodeCategory,
   type WorkflowNodeCategory,
   type WorkflowNodeKind,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import type { CapabilityId } from "@/lib/platform/capabilities"
 import {
   VIDEO_ASPECT_RATIOS,

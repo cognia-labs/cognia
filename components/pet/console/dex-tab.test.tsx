@@ -1,7 +1,7 @@
 import { render, screen, fireEvent } from "@testing-library/react"
 import { DexTab } from "./dex-tab"
 import { ALL_PET_SPECIES } from "@/lib/pet/skins/species-traits"
-import type { PetBones } from "@/types/pet"
+import type { PetBones } from "@cognia/plugin-contract/types/pet/index"
 
 // Live2D model list (reactive) + settings store + core-readiness probe.
 let mockModels: Array<{ id: string; name: string }> | undefined = []
@@ -22,7 +22,7 @@ const useActiveLive2dModel = jest.fn(() => ({
 // The cross-window writer, reduced to its contract (see settings-sync.ts).
 jest.mock("@/lib/pet/settings-sync", () => ({
   updatePetSettings: async (updater: (latest: unknown) => unknown) => {
-    const { DEFAULT_PET_SETTINGS } = jest.requireActual("@/types/pet")
+    const { DEFAULT_PET_SETTINGS } = jest.requireActual("@cognia/plugin-contract/types/pet/index")
     const latest =
       (settingsValue as { petSettings?: unknown } | null)?.petSettings ?? DEFAULT_PET_SETTINGS
     const next = updater(latest)

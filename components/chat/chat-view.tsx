@@ -1675,7 +1675,7 @@ function ChatMessages({
   useCompanionTranscript,
 }: {
   sessionId: string | null
-  messageDisplayOverride?: import("@/types/appearance").MessageDisplayPreferences
+  messageDisplayOverride?: import("@cognia/plugin-contract/types/appearance/index").MessageDisplayPreferences
   directCharacter?: Character | null
   projectRoot?: string | null
   onCopy: () => void

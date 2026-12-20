@@ -1,6 +1,6 @@
 import type { AdapterInstanceRow, OutboundJobRow } from "@/lib/db/connector-types"
-import type { ExecutionRun, ExecutionRunBinding } from "@/types/execution/run"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { ExecutionRun, ExecutionRunBinding } from "@cognia/plugin-contract/types/execution/run"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import {
   FOLLOW_UP_CONTROL_RECOVERY_REASON,
   LarkFollowUpControlDispatchError,

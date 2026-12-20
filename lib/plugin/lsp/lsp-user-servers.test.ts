@@ -14,7 +14,7 @@ jest.mock("./lsp-registry", () => ({
 }))
 
 import { syncUserLspServers, editorEligibleServers, USER_LSP_PLUGIN_PATH } from "./lsp-user-servers"
-import type { ResolvedLspServer } from "@/types/lsp/config"
+import type { ResolvedLspServer } from "@cognia/plugin-contract/types/lsp/config"
 
 beforeEach(() => {
   registerMock.mockClear()

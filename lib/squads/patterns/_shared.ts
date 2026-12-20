@@ -5,7 +5,7 @@
  * and exchanges findings/verdicts through the workflow's upstream map.
  */
 
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { type Finding, findingKey } from "@/types/agent/ultracode"
 import { getTeamRunContext, type TeamRunContext } from "../team-run-context"
 

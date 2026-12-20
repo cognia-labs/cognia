@@ -1,5 +1,5 @@
 import { pickBubbleKey, pickIdleBubbleKey, pickCustomBubble, SNARK_THRESHOLD } from "./templates"
-import type { PetEventKind, PetMood } from "@/types/pet"
+import type { PetEventKind, PetMood } from "@cognia/plugin-contract/types/pet/index"
 
 describe("pickBubbleKey", () => {
   it("returns a stable key for a given kind+seed", () => {

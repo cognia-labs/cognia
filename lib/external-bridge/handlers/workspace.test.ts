@@ -6,7 +6,7 @@ import {
   type WorkspaceBridgeDeps,
 } from "./workspace"
 import { JobAttention } from "../workspace/attention"
-import type { GitStatus } from "@/types/git"
+import type { GitStatus } from "@cognia/plugin-contract/types/git/index"
 
 jest.mock("@/lib/tauri", () => ({ isTauri: () => true }))
 jest.mock("@/lib/external-bridge/orchestration-proxy-client", () => ({

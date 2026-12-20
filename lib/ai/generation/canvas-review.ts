@@ -22,7 +22,7 @@ import type {
   CanvasReviewDiffLine,
   CanvasReviewItem,
   CanvasWorkbenchActionType,
-} from "@/types/artifact/artifact"
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 export type DiffLine = CanvasReviewDiffLine
 

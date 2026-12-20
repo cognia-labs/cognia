@@ -1,5 +1,8 @@
-import type { ContextPanelDefinition, ContextResource } from "@/types/context-workbench"
-import type { SessionExecutionContext } from "@/types/execution-context"
+import type {
+  ContextPanelDefinition,
+  ContextResource,
+} from "@cognia/plugin-contract/types/context-workbench"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 import {
   isDirectRecovery,
   panelUnavailability,

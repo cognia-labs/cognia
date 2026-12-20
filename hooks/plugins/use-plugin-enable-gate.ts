@@ -26,7 +26,7 @@ import type {
   ExtensionCompatibilityDiagnostic,
   PluginManifest,
   PluginRuntimeProfile,
-} from "@/types/plugin"
+} from "@cognia/plugin-contract/types/plugin/index"
 
 import { usePluginRuntimeProfile } from "./use-plugin-runtime-profile"
 

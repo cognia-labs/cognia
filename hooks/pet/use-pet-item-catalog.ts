@@ -7,7 +7,7 @@
 
 import { useSyncExternalStore } from "react"
 import { getPetCatalogSnapshot, subscribePetCatalog } from "@/lib/pet/economy/item-catalog"
-import type { PetShopItem } from "@/types/pet"
+import type { PetShopItem } from "@cognia/plugin-contract/types/pet/index"
 
 export function usePetItemCatalog(): readonly PetShopItem[] {
   return useSyncExternalStore(subscribePetCatalog, getPetCatalogSnapshot, getPetCatalogSnapshot)

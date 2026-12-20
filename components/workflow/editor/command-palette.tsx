@@ -43,7 +43,7 @@ import { listWorkflows } from "@/lib/db/workflows"
 import { groupedCatalog, type NodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
 import { tNode } from "@/lib/workflow/i18n/node-translate"
 import { CapabilityBadge, useMissingNodeCapabilities } from "./capability-badge"
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 
 export interface CommandPaletteProps {
   open: boolean

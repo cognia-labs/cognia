@@ -12,7 +12,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import type { GoalConsoleLocation } from "@/lib/goal/console-prefs"
 import { GOAL_NOW, makeGoal } from "@/lib/storybook/fixtures/goal"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 // next-intl is globally mocked in jest.setup.ts (resolves keys against en.json);
 // next/navigation is globally mocked too (the quick-create dialog's router).

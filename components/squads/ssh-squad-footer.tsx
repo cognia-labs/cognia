@@ -54,7 +54,7 @@ import { isSensitiveResourcePath } from "@/lib/task-workspace/run-changes"
 import { useSavedSshHosts } from "@/lib/terminal/saved-ssh-hosts"
 import { createSshWorkspaceGit } from "@/lib/terminal/ssh-workspace-git"
 import { remoteWorkspaceOf } from "@/lib/workspace/remote-workspace-inheritance"
-import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
+import type { SessionSshWorkspaceBinding } from "@cognia/plugin-contract/types/execution-context"
 
 import { SquadReadinessCard } from "./squad-readiness-card"
 

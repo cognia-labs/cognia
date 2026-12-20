@@ -26,7 +26,7 @@ import { createIssueProject, getIssueProject, listIssueProjects } from "@/lib/db
 import { claimIssueRun } from "@/lib/db/issue-runs"
 import { createIssue, getIssue, listIssues } from "@/lib/db/issues"
 import { listIssueEvents } from "@/lib/db/issue-events"
-import type { IssueProjectResource } from "@/types/issues"
+import type { IssueProjectResource } from "@cognia/plugin-contract/types/issues/index"
 import {
   attachProjectResource,
   createIssueCycleRecord,

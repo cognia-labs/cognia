@@ -13,7 +13,7 @@ jest.mock("./diff-viewer", () => ({
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { gitDiffRefsFile, gitDiffRefsFiles, gitRefs } from "@/lib/git/commands"
 import { CompareRefsSheet } from "./compare-refs-sheet"
-import type { GitFileChange, GitRef } from "@/types/git"
+import type { GitFileChange, GitRef } from "@cognia/plugin-contract/types/git/index"
 
 const refsMock = gitRefs as jest.Mock
 const filesMock = gitDiffRefsFiles as jest.Mock

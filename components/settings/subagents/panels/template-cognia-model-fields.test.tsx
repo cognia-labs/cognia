@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import en from "@/i18n/messages/en.json"
-import type { ExternalAgentCogniaModelBinding } from "@/types/agent/external-agent"
+import type { ExternalAgentCogniaModelBinding } from "@cognia/plugin-contract/types/agent/external-agent"
 import {
   TemplateCogniaModelFields,
   templateModelRolesInvalid,

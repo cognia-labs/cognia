@@ -6,7 +6,7 @@ import externalAgentZh from "@/i18n/messages/zh-CN/externalAgent.json"
 import {
   EXTERNAL_AGENT_LIFECYCLE_ERROR_CODES,
   EXTERNAL_AGENT_LIFECYCLE_STATUSES,
-} from "@/types/agent/external-agent-lifecycle"
+} from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 import { lifecycleErrorKey } from "@/lib/ai/agent/external/lifecycle/error-messages"
 
 import { LifecycleStatusNotice, type LifecycleStatusNoticeProps } from "./lifecycle-status-notice"

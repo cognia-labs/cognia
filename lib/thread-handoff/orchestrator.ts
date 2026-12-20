@@ -21,7 +21,7 @@ import {
 } from "@/lib/ai/agent/external/config/install-catalog"
 import { resolvePortableExternalRuntimeFamily } from "@/lib/chat/import-handoff-session"
 import { personalMessageForCopy } from "@/lib/execution/personal-marks"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 import type { UIMessage } from "ai"
 import type {
   CanonicalSession,
@@ -62,8 +62,8 @@ import { ThreadHandoffClient } from "./client"
 import { getDb } from "@/lib/db/schema"
 import { getThreadHandoffTicket } from "@/lib/db/thread-handoff-tickets"
 import { openRemoteHostTarget } from "@/lib/remote-host/target-transport"
-import type { Goal } from "@/types/goal"
-import type { AgentPlan } from "@/types/agent/plan"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 
 /** Companion event channel used to deliver mobile thread handoff offer frames. */
 export const THREAD_HANDOFF_OFFER_CHANNEL = "thread-handoff://offer"

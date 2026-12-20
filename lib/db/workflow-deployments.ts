@@ -5,8 +5,8 @@ import type {
   WorkflowEntrypoint,
   WorkflowExecutionBinding,
   WorkflowVersion,
-} from "@/types/workflow/deployment"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/deployment"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { getDb } from "./schema"
 
 export async function listWorkflowVersions(workflowId: string): Promise<WorkflowVersion[]> {

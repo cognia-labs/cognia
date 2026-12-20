@@ -80,8 +80,11 @@ import {
   startOutboundRunner,
   type OutboundRunnerOptions,
 } from "./outbound-runner"
-import type { PlatformAdapter, OutboundResult } from "@/types/connectors"
-import { builtInConnectorRuntimeCapabilities } from "@/types/connectors/runtime-capability"
+import type {
+  PlatformAdapter,
+  OutboundResult,
+} from "@cognia/plugin-contract/types/connectors/index"
+import { builtInConnectorRuntimeCapabilities } from "@cognia/plugin-contract/types/connectors/runtime-capability"
 import type { OutboundJobAuthorizationProvenance } from "@cognia/plugin-contract/lib/db/connector-types"
 import type { AdapterInstanceRow, OutboundJobRow } from "@/lib/db/connector-types"
 import { planDelivery, type DeliveryPlanInput } from "@/lib/policy/action-review/plan-delivery"

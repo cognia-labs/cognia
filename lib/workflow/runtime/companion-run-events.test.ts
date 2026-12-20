@@ -5,7 +5,7 @@ import {
   notifyCompanionsOfRunState,
   type CompanionRunEventDeps,
 } from "./companion-run-events"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   __resetHostEventPublisherForTests,
   setHostEventPublisher,

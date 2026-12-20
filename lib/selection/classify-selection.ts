@@ -20,7 +20,7 @@
  * and a language-detection dependency.
  */
 
-import type { PluginSelectionContentType } from "@/types/plugin"
+import type { PluginSelectionContentType } from "@cognia/plugin-contract/types/plugin/index"
 
 /**
  * Aliased, not re-declared. The classifier, the plugin manifest validator, and

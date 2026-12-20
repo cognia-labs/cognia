@@ -30,7 +30,7 @@ jest.mock("sonner", () => ({
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 import { CogsetInUseError } from "@/lib/plugin/cogset/actions"
-import type { CogsetRow } from "@/types/plugin/plugin-cogset"
+import type { CogsetRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { CogsetDeleteDialog } from "./cogset-delete-dialog"
 

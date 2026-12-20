@@ -4,7 +4,7 @@ import { useTranslations } from "next-intl"
 import { CircleAlertIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
-import type { CogsetPluginOutcome } from "@/types/plugin/plugin-cogset"
+import type { CogsetPluginOutcome } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 export interface CogsetOutcomeListProps {
   outcomes: readonly CogsetPluginOutcome[]

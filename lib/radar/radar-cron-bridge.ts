@@ -10,7 +10,10 @@ import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
 import { saveManagedTask } from "@/lib/scheduler/managed-tasks"
 import { validateCronExpression } from "@/lib/scheduler/cron-parser"
 import type { ScheduledTask, TaskExecutionConfig, TaskNotificationConfig } from "@/types/scheduler"
-import { RADAR_REPORT_TASK_ID, type RadarScheduleSettings } from "@/types/radar"
+import {
+  RADAR_REPORT_TASK_ID,
+  type RadarScheduleSettings,
+} from "@cognia/plugin-contract/types/radar/index"
 
 export { RADAR_REPORT_TASK_ID }
 

@@ -20,7 +20,7 @@ import type {
   ChatCodeThemeId,
   MessageMarkdownOptions,
   MessageMathFontScale,
-} from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/index"
 import type { ChatCodeThemePair } from "@/lib/chat/code-theme"
 import { withRendererErrorBoundary } from "@/components/chat/renderers/renderer-error-boundary"
 import { InlineMathLinkContext } from "@/components/chat/renderers/math-error-boundary"

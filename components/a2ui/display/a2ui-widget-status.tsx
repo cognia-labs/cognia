@@ -5,7 +5,10 @@ import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { resolveStringOrPath } from "@cognia/a2ui-core/data-model"
-import type { A2UIComponentProps, A2UIWidgetStatusComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIWidgetStatusComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 function renderStatusIcon(status: A2UIWidgetStatusComponent["status"], className: string) {
   switch (status) {

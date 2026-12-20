@@ -3,7 +3,7 @@
 // store's Squads, by id and name, for pickers in other modules.
 
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { SquadDirectoryEntry, SquadDirectoryPort } from "@/types/modules/ports/squad-directory"
 
 let lastTeams: Record<string, AgentTeam> | undefined

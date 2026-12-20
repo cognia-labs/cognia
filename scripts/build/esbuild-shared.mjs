@@ -3,8 +3,9 @@
 // (bundle-tui-fixture.mjs), and whatever entry comes next. The plugin list
 // and the option set live here so the fixture is bundled EXACTLY the way the
 // shipped binary is. That is the point: esbuild folds the whole graph into
-// one scope, so the CJS/ESM boundary shims (`types/ocr/index.ts` re-exporting
-// `@cognia/ocr/types`, …) never reach cjs-module-lexer. Running the same
+// one scope, so the app files that re-export an ESM package across the CJS/ESM
+// boundary (`types/agent/index.ts` re-exporting
+// `@cognia/plugin-contract/types/agent/plan`, …) never reach cjs-module-lexer. Running the same
 // sources through `tsx` does not fold them, which is why a from-source run can
 // crash with "does not provide an export named …" while the bundle works.
 // See scripts/build/dev-cli.mjs for the history.

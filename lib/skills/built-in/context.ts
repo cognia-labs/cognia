@@ -19,7 +19,7 @@ import type {
   BuiltInSkillActingSenders,
   BuiltInSkillContext,
 } from "./types"
-import type { PlatformIdentity } from "@/types/connectors/event"
+import type { PlatformIdentity } from "@cognia/plugin-contract/types/connectors/event"
 import type { SessionImAuthority } from "@cognia/plugin-contract/types/connectors/binding"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import {

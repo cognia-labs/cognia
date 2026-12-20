@@ -1,4 +1,4 @@
-import type { EvalCase } from "@/types/eval/eval"
+import type { EvalCase } from "@cognia/plugin-contract/types/eval/eval"
 import type { CliEvalProjectDocument } from "../cli/eval-command"
 import { readPromptSlotParameter, renderPromptSlotCase } from "@/lib/ai/eval/prompt-slot-params"
 import { statfs } from "node:fs/promises"

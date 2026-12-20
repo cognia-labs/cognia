@@ -16,8 +16,11 @@
 import { useMemo } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { getDb } from "@/lib/db/schema"
-import type { AgentTeam, TeamStatus } from "@/types/agent/agent-team"
-import type { AgentTeamRunRecord, AgentTeamRunStatus } from "@/types/agent/agent-team-runtime"
+import type { AgentTeam, TeamStatus } from "@cognia/plugin-contract/types/agent/agent-team"
+import type {
+  AgentTeamRunRecord,
+  AgentTeamRunStatus,
+} from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 
 /** Store statuses backed by a live lifecycle (non-terminal). */
 const LIVE_STORE_STATUSES: ReadonlySet<TeamStatus> = new Set(["planning", "executing", "paused"])

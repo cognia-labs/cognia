@@ -6,8 +6,8 @@
  * reactions.add).
  */
 
-import type { OutboundRequest } from "@/types/connectors/outbound"
-import { segmentsToPlainText } from "@/types/connectors/segment"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
+import { segmentsToPlainText } from "@cognia/plugin-contract/types/connectors/segment"
 import {
   buildSlackA2UIBlocks,
   paginateBlocks,

@@ -338,7 +338,7 @@ There is no per-document member table. `CanvasAction` maps onto the workspace la
 ## Comments Anchor to Characters
 
 A canvas comment on a text range stores its absolute offsets and, when a live session exists, a
-`crdt` anchor (`CanvasCrdtAnchor`: base64 `anchor` and `head`, `types/canvas/collaboration.ts`).
+`crdt` anchor (`CanvasCrdtAnchor`: base64 `anchor` and `head`, `packages/plugin-contract/src/types/canvas/collaboration.ts`).
 
 - `encodeCrdtAnchor(text, start, end)` creates two Yjs relative positions. The start uses association
   `0` and the end `-1`, so both ends stick outwards: text typed against either boundary lands outside

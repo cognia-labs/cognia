@@ -3,7 +3,7 @@
 import { useEffect } from "react"
 import { useSettingsStore } from "@/stores/settings"
 import { resolveReduceMotion } from "@/lib/appearance/reduced-motion"
-import { DEFAULT_MOTION, type MotionSettings } from "@/types/appearance"
+import { DEFAULT_MOTION, type MotionSettings } from "@cognia/plugin-contract/types/appearance/index"
 
 /**
  * Resolve the motion DOM state. Returns the `--motion-duration-scale`

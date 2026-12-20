@@ -16,7 +16,7 @@ import {
   larkCardPanelStyle,
   type LarkCardPresentation,
 } from "@/lib/connectors/adapters/lark/card-presentation"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import { privateThreadReplyAnchor } from "@/lib/connectors/adapters/lark/private-threads"
 import { buildRunDetailsUrl } from "../entry/deep-links"
 import {
@@ -27,8 +27,8 @@ import {
   type RunPresentationRef,
   type RunPresentationTarget,
   type RunProjectionSnapshot,
-} from "@/types/execution/run"
-import type { ConversationDeliveryTarget } from "@/types/connectors/event"
+} from "@cognia/plugin-contract/types/execution/run"
+import type { ConversationDeliveryTarget } from "@cognia/plugin-contract/types/connectors/event"
 import {
   runActivitiesForPresentation,
   runMilestonesForPresentation,

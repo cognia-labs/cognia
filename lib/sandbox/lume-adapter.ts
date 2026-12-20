@@ -5,7 +5,10 @@ import {
   type LumeProvision,
   type LumeRef,
 } from "@/lib/automation/lume-client"
-import type { SandboxConnectionRow, SandboxLifecycleState } from "@/types/sandbox"
+import type {
+  SandboxConnectionRow,
+  SandboxLifecycleState,
+} from "@cognia/plugin-contract/types/sandbox/index"
 import {
   SandboxCapabilityError,
   type SandboxAdapterOutcome,

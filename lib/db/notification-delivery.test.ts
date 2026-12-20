@@ -22,8 +22,8 @@ import {
   listSendableIntents,
   listStaleSendingIntents,
 } from "./notification-delivery"
-import type { WholeNotificationDeliveryIntent } from "@/types/notifications/delivery"
-import type { NotificationScope } from "@/types/notifications/scope"
+import type { WholeNotificationDeliveryIntent } from "@cognia/plugin-contract/types/notifications/delivery"
+import type { NotificationScope } from "@cognia/plugin-contract/types/notifications/scope"
 
 const dbFixture = createDbTestFixture()
 beforeAll(dbFixture.initialize)

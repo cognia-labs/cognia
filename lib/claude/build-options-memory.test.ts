@@ -21,7 +21,7 @@ import { contextSourcesOf } from "@/lib/ai/agent/execution/contributions/context
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import type { AppSettings, Character } from "@cognia/agent-config-types"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import type { ApplyMemoryContextDeps } from "@/lib/memory/runtime/apply-memory-context"
 import { __resetMemoryBm25Cache } from "@/lib/memory/retrieve/retriever"
 

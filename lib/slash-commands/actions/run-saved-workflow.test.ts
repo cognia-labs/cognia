@@ -1,5 +1,5 @@
 import { matchWorkflows, handleRunWorkflow } from "./run-saved-workflow"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 import type { SlashContext } from "../builtin"
 
 const listWorkflows = jest.fn<Promise<WorkflowRow[]>, []>()

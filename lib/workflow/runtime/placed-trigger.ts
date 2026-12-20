@@ -9,7 +9,10 @@ import { supportsHostFeatureOperation } from "@/lib/platform/host-feature-manife
 import { openRemoteHostTarget } from "@/lib/remote-host/target-transport"
 import type { PlacementConstraint } from "@/lib/placement/types"
 import type { HostDispatchJobRow } from "@/types/placement/host-dispatch"
-import type { TriggerEvent, WorkflowTriggeredFrom } from "@/types/workflow/visual"
+import type {
+  TriggerEvent,
+  WorkflowTriggeredFrom,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { executeDeployedWorkflow, type ExecuteDeployedWorkflowInput } from "./execution-authority"
 import { isLocalWorkflowHostRef, localWorkflowHostRef } from "./local-host-ref"
 import { webhookHoldsResponse } from "./webhook-admission"

@@ -3,7 +3,7 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 jest.mock("@/hooks/use-platform", () => ({ usePlatform: jest.fn(() => "tauri") }))
 
 import { usePlatform } from "@/hooks/use-platform"
-import type { SiteProjectRow } from "@/types/sites"
+import type { SiteProjectRow } from "@cognia/plugin-contract/types/sites"
 import { useSiteHostingManifest, type SiteHostingManifestDeps } from "./use-site-hosting-manifest"
 
 const usePlatformMock = usePlatform as jest.Mock

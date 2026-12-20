@@ -3,7 +3,7 @@
  */
 
 import { sha256String } from "@/lib/utils/hash"
-import type { CaptureCandidate, CaptureKind } from "@/types/capture"
+import type { CaptureCandidate, CaptureKind } from "@cognia/plugin-contract/types/capture/index"
 
 const URL_RE = /^https?:\/\/[^\s]+$/i
 

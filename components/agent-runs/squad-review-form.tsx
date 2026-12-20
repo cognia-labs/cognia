@@ -33,7 +33,7 @@ import type {
   SquadReviewDecision,
   SquadReviewKind,
   TeamRecoveryChoice,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 
 export interface SquadReviewFormProps {
   interrupt: Pick<ExecutionRunInterrupt, "id" | "reviewKind" | "subject" | "expiresAt">

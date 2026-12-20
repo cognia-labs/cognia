@@ -10,7 +10,7 @@ import {
   RadarAccountChangedError,
 } from "./radar-reports"
 import { decideRadarSuggestion } from "@/lib/radar/suggestions"
-import type { RadarReport } from "@/types/radar"
+import type { RadarReport } from "@cognia/plugin-contract/types/radar/index"
 import {
   activateAccountDatabase,
   activeDatabaseEpoch,

@@ -5,7 +5,7 @@ import { PromptInputProvider } from "@/components/ai-elements/prompt-input"
 import { StagedAttachmentsProvider } from "./staged-attachment-store"
 import { useChatStore } from "@/stores/chat"
 import type { FileReference } from "@/stores/chat/chat-store"
-import type { ArtifactSelectionRef } from "@/types/artifact/artifact"
+import type { ArtifactSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 
 // ContextChipBar composes three chip sets in one flex flow:
 //  - @-referenced files/folders + artifact selections, both read synchronously

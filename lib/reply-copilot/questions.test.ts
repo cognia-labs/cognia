@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { validateDecisionQuestions } from "@/lib/decisions/validate"
-import type { DecisionQuestion } from "@/types/decisions"
+import type { DecisionQuestion } from "@cognia/plugin-contract/types/decisions/index"
 import {
   __overridePromptsForTests,
   __setPromptOverrideSnapshotForTests,

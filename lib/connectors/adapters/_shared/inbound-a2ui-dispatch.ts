@@ -9,8 +9,8 @@
  * again with the new revision, so a stored block never outlives its text.
  */
 
-import type { PlatformKind } from "@/types/connectors/platform-kind"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import type { InboundA2UIBlock } from "./inbound-a2ui-types"
 import {
   inboundA2UIBlockToPlainText,

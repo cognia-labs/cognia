@@ -5,7 +5,7 @@ import type {
   ExternalAgentEvent,
   ExternalAgentEventType,
   ExternalAgentPermissionRequestEvent,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 import { mapPiEvent, type PiEvent } from "@cognia/agent-pi/rpc-events"
 

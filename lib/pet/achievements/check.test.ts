@@ -5,14 +5,14 @@ import {
   registerPetAchievement,
 } from "@/lib/plugin/registries/pet-achievement-registry"
 import { createDefaultProfile } from "@/lib/pet/defaults"
-import { DEFAULT_CARE_STATE, effectiveStats } from "@/types/pet"
+import { DEFAULT_CARE_STATE, effectiveStats } from "@cognia/plugin-contract/types/pet/index"
 import type {
   PetAchievementContext,
   PetBones,
   PetCareState,
   PetProfile,
   PetStats,
-} from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
 
 function bones(overrides: Partial<PetBones> = {}): PetBones {
   return {

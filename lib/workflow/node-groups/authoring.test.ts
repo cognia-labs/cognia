@@ -1,6 +1,6 @@
 import { InMemoryTemplateRepository } from "@/lib/templates/repository"
 import { TemplateCatalog } from "@/lib/templates/catalog"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   createNodeGroupFromSelection,
   inferNodeGroupSelection,

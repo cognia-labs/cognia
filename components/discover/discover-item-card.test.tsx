@@ -7,7 +7,7 @@ import userEvent from "@testing-library/user-event"
 
 import type { Character, Skill, Team } from "@cognia/agent-config-types"
 import type { PluginRow } from "@/lib/db/plugin-types"
-import type { TwinDraft } from "@/types/twin"
+import type { TwinDraft } from "@cognia/plugin-contract/types/twin/index"
 import type { DiscoverItem } from "@/hooks/discover/use-discover-query"
 
 jest.mock("@/hooks/use-host-profile", () => ({ useHostProfile: jest.fn(() => "desktop") }))

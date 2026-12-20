@@ -7,7 +7,7 @@
  */
 
 import { __TESTING__ } from "./twin-overview-card"
-import type { TwinChunk, TwinSource } from "@/types/twin"
+import type { TwinChunk, TwinSource } from "@cognia/plugin-contract/types/twin/index"
 
 const { buildGrowthSeries, buildKindBreakdown, buildStrategyBreakdown, buildStatusBreakdown } =
   __TESTING__

@@ -62,7 +62,7 @@ import type {
   TaskRun,
 } from "@/lib/task-workspace/types"
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { SessionExecutionContext } from "@/types/execution-context"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 import { useWorkspaceActionController } from "@/hooks/use-workspace-action-controller"
 
 interface DirtyPreview {

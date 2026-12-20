@@ -80,7 +80,11 @@ import {
   subscribePluginPointDiagnostics,
   __resetDiagnosticsStoreForTesting,
 } from "@/lib/plugin/contracts/diagnostics-store"
-import type { Plugin, PluginContext, PluginManifest } from "@/types/plugin"
+import type {
+  Plugin,
+  PluginContext,
+  PluginManifest,
+} from "@cognia/plugin-contract/types/plugin/index"
 import type { ActivationMark, StartupDecision } from "@cognia/logging/startup-policy"
 import { PluginServiceRegistry } from "./service-registry"
 import { PluginStartupHeldError } from "./startup-admission"

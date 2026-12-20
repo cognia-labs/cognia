@@ -7,7 +7,7 @@
  * the typed component factories, and the `createA2UIBuilder()` namespace.
  */
 
-import type { A2UIComponent } from "@/types/a2ui/schema"
+import type { A2UIComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import {
   A2UISurfaceBuildError,
   validateA2UISurfaceComponents,

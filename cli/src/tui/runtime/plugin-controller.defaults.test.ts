@@ -120,7 +120,7 @@ import {
   pluginSourcesRemove,
   buildConsentSummary,
 } from "./plugin-controller"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 function recorder() {
   const actions: TuiAction[] = []

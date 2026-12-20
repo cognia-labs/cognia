@@ -1,7 +1,7 @@
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { withLarkAuthedApi } from "@/lib/auth-providers/feishu/authed-api"
 import type { LarkAuthedApi } from "@/lib/auth-providers/feishu/authed-api"
-import type { IssueProject, LarkBitableFieldMap } from "@/types/issues"
+import type { IssueProject, LarkBitableFieldMap } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueSyncBinding } from "../types"
 import { createHash } from "node:crypto"
 import {

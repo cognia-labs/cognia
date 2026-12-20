@@ -61,8 +61,8 @@ import {
   type ComposerSkinId,
   type ResolvedComposerSkin,
 } from "@/lib/chat/composer-skin"
-import { DEFAULT_SEASONAL_EFFECTS } from "@/types/appearance"
-import { resolveStylePack } from "@/types/appearance/style-pack"
+import { DEFAULT_SEASONAL_EFFECTS } from "@cognia/plugin-contract/types/appearance/index"
+import { resolveStylePack } from "@cognia/plugin-contract/types/appearance/style-pack"
 import {
   ComposerDecorationLayer,
   useComposerDecorationGlow,

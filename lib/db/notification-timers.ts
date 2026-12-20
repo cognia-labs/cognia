@@ -8,7 +8,10 @@
 
 import { nanoid } from "nanoid"
 import { getDb, type CogniaDB } from "./schema"
-import type { NotificationTimer, NotificationTimerKind } from "@/types/notifications/delivery"
+import type {
+  NotificationTimer,
+  NotificationTimerKind,
+} from "@cognia/plugin-contract/types/notifications/delivery"
 
 export type { NotificationTimer, NotificationTimerKind }
 

@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { LspServerHint } from "./lsp-server-hint"
 import { useLspStatusStore, __resetLspStatusStoreForTesting } from "@/lib/lsp/lsp-status-store"
-import type { LspServerStatus } from "@/types/lsp/config"
+import type { LspServerStatus } from "@cognia/plugin-contract/types/lsp/config"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, values?: Record<string, unknown>) =>

@@ -17,7 +17,7 @@ import nodeFs from "node:fs"
 import nodeFsPromises from "node:fs/promises"
 import path from "node:path"
 
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import type { DiskPluginEntry } from "./host"
 
 /** Sync fs surface used by {@link resolveDevPluginsDir} (injected in tests). */

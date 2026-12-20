@@ -43,7 +43,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { getDb } from "@/lib/db/schema"
-import type { AuditEntry, AuditKind } from "@/types/connectors/audit"
+import type { AuditEntry, AuditKind } from "@cognia/plugin-contract/types/connectors/audit"
 import type { AdapterInstanceRow, ConnectorAuditRow } from "@/lib/db/connector-types"
 import { cn } from "@/lib/utils"
 import { exportAuditView } from "@/lib/connectors/audit-export"

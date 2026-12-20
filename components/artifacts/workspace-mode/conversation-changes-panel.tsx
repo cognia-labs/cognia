@@ -53,7 +53,7 @@ import { cn } from "@/lib/utils"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 import { useDockTabsStore, type DockChangesDestination } from "@/stores/artifact/dock-tabs-store"
 import { useChatStore } from "@/stores/chat"
-import type { GitDiff, GitHunk } from "@/types/git"
+import type { GitDiff, GitHunk } from "@cognia/plugin-contract/types/git/index"
 import type { ConversationChangesSource } from "@/types/review"
 
 import {

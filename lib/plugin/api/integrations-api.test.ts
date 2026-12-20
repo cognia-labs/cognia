@@ -17,7 +17,7 @@ import { setIntegrationAuthenticatedRequestExecutorForTesting } from "@/lib/inte
 import { setIntegrationAccountOutboundRecipients } from "@/lib/db/integrations"
 import { createIntegrationsAPI, toPluginAccount } from "./integrations-api"
 import { routePythonHostRequest } from "@/lib/plugin/python/host-request-router"
-import type { PluginContext } from "@/types/plugin/plugin"
+import type { PluginContext } from "@cognia/plugin-contract/types/plugin/plugin"
 import { getAuthConnection, type AuthConnectionRow } from "@/lib/db/auth-connections"
 import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
 import {

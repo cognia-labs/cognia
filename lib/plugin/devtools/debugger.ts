@@ -16,7 +16,7 @@
  * is a code-injection surface that nothing could ever reach on purpose.
  */
 
-import type { PluginBaseContext } from "@/types/plugin"
+import type { PluginBaseContext } from "@cognia/plugin-contract/types/plugin/index"
 import { isErrorLike, toJsonSafe, type JsonSafeValue } from "@/lib/error/serialize-error"
 import { loggers } from "../core/logger"
 

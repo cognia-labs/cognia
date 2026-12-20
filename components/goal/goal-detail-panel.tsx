@@ -36,7 +36,7 @@ import { getSession } from "@/lib/db/sessions"
 import { formatGoalDuration, goalRunDurationMs } from "@/lib/goal/format"
 import { isAwaitingAcceptance } from "@/lib/goal/overview-filter"
 import { cn } from "@/lib/utils"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 import { GoalAcceptanceActions } from "./goal-acceptance-actions"
 import { GoalActionsMenu } from "./goal-actions-menu"

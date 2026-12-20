@@ -9,7 +9,7 @@
 
 import type { ChatSession, AppSettings } from "@cognia/agent-config-types"
 import { classifySensitiveMemoryTopic } from "@cognia/memory/control-plane/sensitive-topics"
-import type { MemoryConfig } from "@/types/memory/memory"
+import type { MemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import type { MemoryMaintenanceDeps } from "./maintenance"
 import {
   consolidationAuditAction,
@@ -24,7 +24,7 @@ export async function buildEpisodicMaintenanceDeps(
     /** Durable workers fence each canonical mutation in a source/claim transaction. */
     withCanonicalWrite?: <T>(write: () => Promise<T>) => Promise<T>
     /** Contamination state for canonical evidence bound inside `withCanonicalWrite`. */
-    contaminationState?: import("@/types/memory/memory").MemoryContaminationState
+    contaminationState?: import("@cognia/plugin-contract/types/memory/memory").MemoryContaminationState
   },
   config: MemoryConfig
 ): Promise<MemoryMaintenanceDeps | null> {
@@ -58,7 +58,7 @@ export async function buildEpisodicMaintenanceDeps(
   const applyOperationGovernance = async (
     operation: import("@/lib/memory/consolidate/consolidator").ConsolidationOp,
     targetSessionId: string | undefined,
-    targetContamination: import("@/types/memory/memory").MemoryContaminationState
+    targetContamination: import("@cognia/plugin-contract/types/memory/memory").MemoryContaminationState
   ) => {
     const memoryId = consolidationOpMemoryId(operation)
     const auditAction = consolidationAuditAction(operation)

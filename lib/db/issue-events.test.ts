@@ -3,7 +3,7 @@
  */
 
 import { onIssueEvent } from "@/lib/issues/event-bus"
-import type { IssueEvent } from "@/types/issues"
+import type { IssueEvent } from "@cognia/plugin-contract/types/issues/index"
 import { createDbTestFixture } from "./test-fixture"
 import { getDb } from "./schema"
 import {

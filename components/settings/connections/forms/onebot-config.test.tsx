@@ -57,7 +57,7 @@ const mockToastError = toast.error as jest.Mock
 
 import { OneBotConfigDialog } from "./onebot-config"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import { defaultGroupChatPolicy } from "@/types/connectors/policy"
+import { defaultGroupChatPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 /**
  * Save is disabled while the credential read is in flight: until it lands the

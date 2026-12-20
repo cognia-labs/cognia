@@ -12,8 +12,8 @@
 import { useTranslations } from "next-intl"
 import { PuzzleIcon } from "lucide-react"
 
-import type { PluginManifest } from "@/types/plugin"
-import type { VsCodeUnsupportedContribution } from "@/types/plugin/plugin-vscode"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
+import type { VsCodeUnsupportedContribution } from "@cognia/plugin-contract/types/plugin/plugin-vscode"
 import { PluginDetailGroup } from "./plugin-detail-group"
 
 /** Message key per contribution (next-intl keys stay camelCase). */

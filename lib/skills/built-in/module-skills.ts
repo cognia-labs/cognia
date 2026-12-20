@@ -24,7 +24,7 @@
 import { loggers } from "@cognia/logging"
 import type { ModuleBuiltinSkillsEntry } from "@/lib/modules/manifest-types"
 import { MODULE_BUILTIN_SKILLS } from "@/lib/modules/generated/builtin-skills"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import { getSharedBuiltInSkillRegistry } from "./registry"
 import type { BuiltInSkillAvailability } from "./types"
 

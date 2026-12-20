@@ -3,7 +3,7 @@
  */
 import { render, screen } from "@testing-library/react"
 
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import { PinnedSection } from "./pinned-section"
 

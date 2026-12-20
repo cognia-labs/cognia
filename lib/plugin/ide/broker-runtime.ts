@@ -15,13 +15,13 @@ import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import { onTauriEvent } from "@/lib/tauri/events"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import { useAccountStore } from "@/stores/account/account-store"
-import type { Plugin, PluginPermission } from "@/types/plugin"
-import type { PluginToolPermissionResult } from "@/types/plugin/plugin-agent-sdk"
+import type { Plugin, PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
+import type { PluginToolPermissionResult } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 import type {
   PluginIdeExecutableResource,
   PluginIdeProtocolServer,
   PluginIdeProviderDeclaration,
-} from "@/types/plugin/plugin-ide"
+} from "@cognia/plugin-contract/types/plugin/plugin-ide"
 
 import { IDE_CAPABILITY_CATALOG, IDE_PROVIDER_CATALOG } from "./catalog"
 import { isDevModeActive, isPluginSimulated, simulatedDecision } from "./dev-mode"

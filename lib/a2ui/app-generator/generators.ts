@@ -3,7 +3,7 @@
  * Each function generates a complete app (components + dataModel + messages)
  */
 
-import type { A2UIComponent, A2UIServerMessage } from "@/types/a2ui/schema"
+import type { A2UIComponent, A2UIServerMessage } from "@cognia/plugin-contract/types/a2ui/schema"
 import { deepClone } from "@cognia/a2ui-core/data-model"
 import { formatTimerDisplay } from "../surface-timer"
 import {

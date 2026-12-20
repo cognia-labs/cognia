@@ -17,7 +17,7 @@ import {
   type AgentTeamConfig,
   type AgentTeamTemplate,
   type TeamDelegationRecord,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { normalizeAgentTeamConfig, normalizeAgentTeamTask } from "@/lib/squads/agent-team-normalize"
 import { canMoveTask, reorderColumn, sortColumn } from "@/lib/squads/gates/task-move-guard"
 import { assignAgentTeamAvatarId, resolveAgentTeamAvatarId } from "@/lib/squads/avatar"

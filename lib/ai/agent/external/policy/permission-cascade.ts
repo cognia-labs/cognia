@@ -1,8 +1,11 @@
-import type { AgentTeamConfig } from "@/types/agent/agent-team"
-import type { AcpCapabilities, AcpPermissionMode } from "@/types/agent/external-agent"
+import type { AgentTeamConfig } from "@cognia/plugin-contract/types/agent/agent-team"
+import type {
+  AcpCapabilities,
+  AcpPermissionMode,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import { clampSandboxPolicy } from "@/lib/sandbox/policy-bridge"
 import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
-import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
+import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
 
 /** An unset side imposes no ceiling; otherwise the lower of the two (ADR-0268 §8). */
 function clampMode(

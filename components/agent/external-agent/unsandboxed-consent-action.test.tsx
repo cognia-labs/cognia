@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 
 import externalAgentEn from "@/i18n/messages/en/externalAgent.json"
-import { ExternalAgentLifecycleError } from "@/types/agent/external-agent-lifecycle"
+import { ExternalAgentLifecycleError } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 import type { LifecycleExternalAgentConfig } from "@/stores/agent/external-agent-store"
 
 import { UnsandboxedConsentAction } from "./unsandboxed-consent-action"

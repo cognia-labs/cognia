@@ -11,7 +11,7 @@ import {
   type KeptCopySourceReference,
 } from "@/lib/docs-providers/kept-copy-source"
 import { resourceKey } from "./bindings"
-import type { IssueProjectResource } from "@/types/issues"
+import type { IssueProjectResource } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueSyncBinding } from "./types"
 import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
 import { DocsProviderError } from "@/lib/docs-providers/types"

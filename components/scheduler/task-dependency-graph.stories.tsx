@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { TaskDependencyGraph } from "./task-dependency-graph"
-import type { DependencyGraph } from "@/types/scheduler/dependency"
+import type { DependencyGraph } from "@cognia/plugin-contract/types/scheduler/dependency"
 
 // `TaskDependencyGraph` is pure: it lays out a `DependencyGraph` into
 // deterministic topological columns and draws cubic-bezier SVG edges (no DOM

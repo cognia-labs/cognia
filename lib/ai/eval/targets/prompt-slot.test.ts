@@ -1,5 +1,5 @@
-import type { EvalCase } from "@/types/eval/eval"
-import type { PromptSlotTargetSpec } from "@/types/eval/run-config"
+import type { EvalCase } from "@cognia/plugin-contract/types/eval/eval"
+import type { PromptSlotTargetSpec } from "@cognia/eval-core/domain/run-config"
 import {
   createPromptSlotTarget,
   promptSlotTargetDeps,

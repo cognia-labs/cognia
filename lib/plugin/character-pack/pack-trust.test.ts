@@ -16,7 +16,7 @@ jest.mock("@/lib/plugin/security/signature", () => ({
 import { resolvePackTrust, UNSIGNED_TRUST } from "./pack-trust"
 import { canonicalPackString } from "./canonical-json"
 import type { LocalCharacterPackFile } from "./schema"
-import type { PluginCharacterPackDef } from "@/types/plugin/plugin-character-pack"
+import type { PluginCharacterPackDef } from "@cognia/plugin-contract/types/plugin/plugin-character-pack"
 
 const pack = (): PluginCharacterPackDef =>
   ({

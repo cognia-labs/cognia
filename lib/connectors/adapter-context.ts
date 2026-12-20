@@ -34,8 +34,8 @@ import type {
   TauriHttpResponse,
   TauriWsHandle,
   TauriWsRequest,
-} from "@/types/connectors/adapter"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+} from "@cognia/plugin-contract/types/connectors/adapter"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import {
   connectorsAttachmentFetch,
   connectorsHttpRequest,

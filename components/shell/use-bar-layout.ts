@@ -24,7 +24,11 @@ import {
   type ResolvedBar,
 } from "@/lib/shell/bar-items"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import { defaultBarLayout, type BarId, type BarLayout } from "@/types/shell/bars"
+import {
+  defaultBarLayout,
+  type BarId,
+  type BarLayout,
+} from "@cognia/plugin-contract/types/shell/bars"
 
 export interface UseBarLayout {
   catalog: BarCatalogItem[]

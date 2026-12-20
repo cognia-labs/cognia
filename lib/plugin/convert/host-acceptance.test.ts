@@ -82,7 +82,7 @@ import {
 } from "@/lib/plugin/registries/mcp-server-preset-registry"
 import { getSkill, __resetSkillsForTesting } from "@/lib/plugin/registries/skill-registry"
 import { convert } from "./index"
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import type { ConvertResult } from "./types"
 
 const MCP_CONFIG = JSON.stringify({

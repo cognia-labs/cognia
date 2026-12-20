@@ -21,7 +21,7 @@ import {
   type PluginEcosystem,
 } from "@/lib/plugin/convert/ecosystem"
 import { generatedFilesFrom } from "@/lib/plugin/convert/source-snapshot"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 import { collectLocalPluginSource, type LocalSourceFs } from "./local-source-snapshot"
 

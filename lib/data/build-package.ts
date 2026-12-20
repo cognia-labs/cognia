@@ -15,7 +15,7 @@ import {
 } from "./authored-content"
 import { getDb } from "@/lib/db/schema"
 import { isPortableVideoJob } from "@/lib/db/media-generation-jobs"
-import { COGSET_STATE_ID } from "@/types/plugin/plugin-cogset"
+import { COGSET_STATE_ID } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import { portableCogset, portableCogsetState } from "./apply-cogsets"
 import { getSettings } from "@/lib/db/settings"
 import { getDeviceMetadata } from "@/lib/device/device-identity"

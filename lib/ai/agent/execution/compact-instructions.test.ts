@@ -10,7 +10,7 @@ import {
   resolveCompactInstructions,
   resolveCompaction,
 } from "./compact-instructions"
-import { DEFAULT_COMPRESSION_SETTINGS } from "@/types/system/compression"
+import { DEFAULT_COMPRESSION_SETTINGS } from "@cognia/agent-config-types/compression"
 
 describe("compact-instructions", () => {
   describe("buildCompactionSummaryPrompt", () => {

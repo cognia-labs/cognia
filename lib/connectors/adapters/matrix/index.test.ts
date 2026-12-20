@@ -2,8 +2,11 @@ import { invoke } from "@tauri-apps/api/core"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
 import { recordCallbackBinding } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
 import { createMatrixAdapter } from "./index"
-import type { AdapterContext, NormalizedInboundEvent } from "@/types/connectors"
-import type { OutboundRequest } from "@/types/connectors/outbound"
+import type {
+  AdapterContext,
+  NormalizedInboundEvent,
+} from "@cognia/plugin-contract/types/connectors/index"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 import type { MatrixTimelineEvent } from "./parse"
 
 jest.mock("@/lib/connectors/adapters/_shared/a2ui-mapper", () => ({

@@ -1,4 +1,4 @@
-import { DEFAULT_LIVE2D_TRANSFORM } from "@/types/pet"
+import { DEFAULT_LIVE2D_TRANSFORM } from "@cognia/plugin-contract/types/pet/index"
 import { clamp, isDefaultTransform, normalizeTransform } from "./transform"
 
 describe("clamp", () => {

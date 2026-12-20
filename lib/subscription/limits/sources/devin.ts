@@ -34,7 +34,7 @@ import type {
   LimitsSource,
   LimitsSourceContext,
   ProviderLimits,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 
 /** Default seat-management host (`api_server_url` in credentials.toml). */
 export const DEVIN_API_BASE = "https://server.codeium.com"

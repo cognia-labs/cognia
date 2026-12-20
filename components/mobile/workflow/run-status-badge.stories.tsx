@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { RunStatusBadge } from "./run-status-badge"
-import type { RunStatus } from "@/types/workflow/visual"
+import type { RunStatus } from "@cognia/plugin-contract/types/workflow/visual"
 
 // Colored status pill for a workflow run. Pure — one prop drives both the
 // label (i18n) and the color treatment.

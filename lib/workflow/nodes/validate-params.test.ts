@@ -1,5 +1,5 @@
 import { flattenSummary, validateAllNodes, validateNodeParams } from "./validate-params"
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 
 describe("validateNodeParams", () => {
   it("validates branch params against the structured condition shape", () => {

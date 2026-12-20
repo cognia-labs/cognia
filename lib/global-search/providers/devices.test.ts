@@ -18,7 +18,7 @@ import {
   type DevicesProviderDeps,
 } from "./devices"
 import type { GlobalSearchContext } from "../types"
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 import type { RemoteHostInput, SshHostInput } from "@/lib/devices/types"
 
 function phone(overrides: Partial<PairedDeviceRow> = {}): PairedDeviceRow {

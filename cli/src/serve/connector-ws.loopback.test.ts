@@ -1,7 +1,7 @@
 import { createWeComAdapter } from "@/lib/connectors/adapters/wecom"
 import { createDingTalkAdapter } from "@/lib/connectors/adapters/dingtalk"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { PlatformAdapter } from "@/types/connectors/adapter"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
 import { ConnectorLoopback, deferred, waitFor } from "@/cli/src/test-support/connector-loopback"
 
 jest.mock("@/lib/connectors/at-gate", () => ({ gateInboundEvent: jest.fn(async () => true) }))

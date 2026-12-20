@@ -1,6 +1,6 @@
 import type { McpCapabilityCacheRow, McpServer } from "@cognia/agent-config-types"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import type { McpAuditLogRow } from "@/types/external-bridge"
+import type { McpAuditLogRow } from "@cognia/plugin-contract/types/external-bridge/index"
 
 import { deriveAdapterReadinessStatus, evaluateDelegationReadiness } from "./delegation-readiness"
 

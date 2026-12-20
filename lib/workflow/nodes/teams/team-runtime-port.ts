@@ -12,7 +12,10 @@
 
 import type { z } from "zod"
 
-import type { StepExecutionContext, StepExecutionResult } from "@/types/workflow/visual"
+import type {
+  StepExecutionContext,
+  StepExecutionResult,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import type { ParamsSchemas } from "../params-schemas"
 import { nonRetryable } from "../shared/executor-support"
 

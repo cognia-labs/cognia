@@ -25,7 +25,7 @@ import type {
   AgentTeamTask,
   AgentTeammate,
   SharedMemoryEntry,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { getPluginLifecycleHooks } from "@/lib/plugin/messaging/hooks-system"
 import { hasNoLeakingPii, hasNoLeakingPiiDeep } from "@cognia/redact"

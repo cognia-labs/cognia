@@ -13,8 +13,8 @@
  * Only engaged when `team.config.adaptiveReplan.enabled` — the runtime keeps the
  * legacy single-pass path otherwise.
  */
-import type { AgentTeamTask } from "@/types/agent/agent-team"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import type { RunWorkflowResult } from "@/lib/workflow/runtime/orchestrator"
 import type { TeamRunContext } from "./team-run-context"
 import { synthesizeTeamWorkflow, validateTeamTaskGraph } from "./synthesize-workflow"

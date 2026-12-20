@@ -29,7 +29,7 @@ import { browserDirectHeaders, getStreamingFetch } from "@/lib/runtime/streaming
 import { useSettingsStore } from "@/stores/settings"
 import { useCanvasSettingsStore } from "@/stores/canvas/canvas-settings-store"
 import { loggers } from "@cognia/logging"
-import type { CanvasActionAttachment } from "@/types/artifact/artifact"
+import type { CanvasActionAttachment } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { PromptResolutionContext } from "@/lib/prompts/types"
 
 export interface CanvasActionInvocation {

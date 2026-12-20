@@ -8,7 +8,7 @@ import {
   type CapturePersistedEvent as CaptureManagerPersistedEvent,
 } from "@/lib/capture/capture-manager"
 import { useCaptureStore } from "@/stores/capture/capture-store"
-import type { CaptureCandidate } from "@/types/capture"
+import type { CaptureCandidate } from "@cognia/plugin-contract/types/capture/index"
 import type { PetEmit } from "../pet-event-bus"
 
 export type CapturePersistedEvent = CaptureManagerPersistedEvent

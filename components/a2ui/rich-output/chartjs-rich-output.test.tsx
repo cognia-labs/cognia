@@ -7,7 +7,7 @@
 
 import React from "react"
 import { render, screen } from "@testing-library/react"
-import type { A2UIRichOutputChartData } from "@/types/a2ui/schema"
+import type { A2UIRichOutputChartData } from "@cognia/plugin-contract/types/a2ui/schema"
 
 jest.mock("react-chartjs-2", () => ({
   Line: ({ data }: { data: unknown }) => (

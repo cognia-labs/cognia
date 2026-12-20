@@ -14,7 +14,7 @@
  * for that run.
  */
 
-import type { ExecutionRunStatus } from "@/types/execution/run"
+import type { ExecutionRunStatus } from "@cognia/plugin-contract/types/execution/run"
 import type { StartSquadRunDeps, StartSquadRunInput, StartSquadRunResult } from "./start-squad-run"
 
 export type SquadRunOutcome = "completed" | "failed" | "cancelled"

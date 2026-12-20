@@ -18,7 +18,7 @@ import {
   ChartTooltipContent,
   type ChartConfig,
 } from "@/components/ui/chart"
-import type { TeamExecutionReport } from "@/types/agent/agent-team"
+import type { TeamExecutionReport } from "@cognia/plugin-contract/types/agent/agent-team"
 
 export interface ReportTokenBurnProps {
   report: TeamExecutionReport

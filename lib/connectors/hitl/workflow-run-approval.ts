@@ -34,11 +34,14 @@
  * the thread's policy changed while the card sat unanswered.
  */
 
-import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
-import type { ConversationDeliveryTarget, ConversationReference } from "@/types/connectors/event"
-import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
-import type { WorkflowDependencyBinding } from "@/types/workflow/deployment"
-import type { A2UISegmentContent } from "@/types/connectors/segment"
+import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
+import type {
+  ConversationDeliveryTarget,
+  ConversationReference,
+} from "@cognia/plugin-contract/types/connectors/event"
+import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
+import type { WorkflowDependencyBinding } from "@cognia/plugin-contract/types/workflow/deployment"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
 import { appendAudit } from "@/lib/connectors/audit"
 import { buildA2UISegment } from "@/lib/connectors/a2ui-bridge/a2ui-to-segments"
 import {
@@ -49,7 +52,7 @@ import { buildApprovalSurface } from "@/lib/ai/agent/execution/hitl/workflow-app
 import { recordCallbackBinding } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
 import { enqueueGoverned as enqueueOutbound } from "@/lib/connectors/delivery-gateway"
 import { getDb } from "@/lib/db/schema"
-import { newIdempotencyKey } from "@/types/connectors/outbound"
+import { newIdempotencyKey } from "@cognia/plugin-contract/types/connectors/outbound"
 import type { PersonalSinkContext } from "@/lib/execution/personal-sink"
 
 /** Surface-id namespace, shared with the `wf_run_workflow_by_name` card. */

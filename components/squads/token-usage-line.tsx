@@ -3,7 +3,7 @@
 import { useTranslations } from "next-intl"
 import { ArrowDownIcon, ArrowUpIcon, SigmaIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
-import type { SubAgentTokenUsage } from "@/types/agent/sub-agent"
+import type { SubAgentTokenUsage } from "@cognia/plugin-contract/types/agent/sub-agent"
 
 export interface TokenUsageLineProps {
   usage: Partial<SubAgentTokenUsage> | undefined | null

@@ -1,6 +1,6 @@
 import type { PluginRow } from "@/lib/db/plugin-types"
 import { workflowVersionDigest } from "@/lib/workflow/versioning/version-snapshot"
-import type { WorkflowExecutionBinding } from "@/types/workflow/deployment"
+import type { WorkflowExecutionBinding } from "@cognia/plugin-contract/types/workflow/deployment"
 
 export class WorkflowPluginLockError extends Error {
   readonly retryable = false

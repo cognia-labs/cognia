@@ -5,7 +5,7 @@ jest.mock("next-intl", () => ({
     values ? `${key}:${JSON.stringify(values)}` : key,
 }))
 
-import type { SiteVersionRow } from "@/types/sites"
+import type { SiteVersionRow } from "@cognia/plugin-contract/types/sites"
 import { SiteHeroStats } from "./site-hero-stats"
 
 const EMPTY = { versions: [], deployments: [], operations: [], resources: [] }

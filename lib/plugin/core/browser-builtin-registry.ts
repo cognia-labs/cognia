@@ -2,7 +2,7 @@ import type {
   ExtensionCompatibilityDiagnostic,
   PluginDefinition,
   PluginManifest,
-} from "@/types/plugin"
+} from "@cognia/plugin-contract/types/plugin/index"
 import type { PluginSharedModule } from "./shared-modules"
 import browserBuiltinAssets from "./browser-builtin-assets.generated.json"
 

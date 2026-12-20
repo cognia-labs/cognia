@@ -49,7 +49,7 @@ import type {
   ElementSelectionCore,
   ElementSourceHint,
   ParentLayout,
-} from "../../../types/element-selection"
+} from "@cognia/plugin-contract/types/element-selection"
 
 /** Budgets, matching `lib/browser/overlay.injected.js` so payloads read alike. */
 const MAX_OUTER_HTML = 4000

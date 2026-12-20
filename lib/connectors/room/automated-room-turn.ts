@@ -14,8 +14,8 @@
  */
 
 import type { AutomatedTurnProducer } from "@cognia/agent-config-types/automated-turn"
-import type { PlatformBinding } from "@/types/connectors/binding"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { PlatformBinding } from "@cognia/plugin-contract/types/connectors/binding"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 /** The `channelData` key that carries the turn's marker. */
 export const AUTOMATED_ROOM_TURN_KEY = "cogniaAutomatedTurn"

@@ -31,7 +31,7 @@ import { Button } from "@/components/ui/button"
 import type { SquadRunControl } from "@/hooks/squads/use-squad-run-control"
 import { combineHarness, harnessFromTeammateRuntime } from "@/lib/usage/run-estimate/harness"
 import { cn } from "@/lib/utils"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 /** Statuses whose controls are Pause / Resume / Stop rather than Start. */
 const START_HIDDEN_STATUSES: ReadonlySet<string> = new Set(["executing", "planning", "paused"])

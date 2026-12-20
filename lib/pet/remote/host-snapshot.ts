@@ -11,8 +11,12 @@
 // agent see: the account fingerprint, raw bones and the soul's personality
 // never leave the host through this path.
 
-import type { PetProfile, PetSettings } from "@/types/pet"
-import { DEFAULT_PET_DESKTOP_OVERLAY, DEFAULT_PET_SETTINGS, normalizeStreak } from "@/types/pet"
+import type { PetProfile, PetSettings } from "@cognia/plugin-contract/types/pet/index"
+import {
+  DEFAULT_PET_DESKTOP_OVERLAY,
+  DEFAULT_PET_SETTINGS,
+  normalizeStreak,
+} from "@cognia/plugin-contract/types/pet/index"
 import type { Platform } from "@/lib/platform/detect"
 import { detectPlatform } from "@/lib/platform/detect"
 import type { WindowRole } from "@/lib/platform/window-role"

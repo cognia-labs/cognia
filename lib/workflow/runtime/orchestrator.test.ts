@@ -82,8 +82,12 @@ import { getDb } from "@/lib/db/schema"
 import { listRecentGovernanceAuditGaps } from "@/lib/db/governance-ledger"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { listRunEvents } from "./event-log"
-import type { TriggerEvent, VisualWorkflow, WorkflowNodeKind } from "@/types/workflow/visual"
-import type { WorkflowExecutionBinding } from "@/types/workflow/deployment"
+import type {
+  TriggerEvent,
+  VisualWorkflow,
+  WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
+import type { WorkflowExecutionBinding } from "@cognia/plugin-contract/types/workflow/deployment"
 
 // Cold-opening the full schema ladder on fresh fake-indexeddb regularly
 // exceeds Jest's 5 s default on a busy machine (grew again with v95–v98).

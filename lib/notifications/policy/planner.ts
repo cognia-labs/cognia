@@ -29,15 +29,18 @@ import type {
   NotificationCategory,
   NotificationPurpose,
   NotificationPolicyContext,
-} from "@/types/notifications/decision"
-import type { NotificationSubscription } from "@/types/notifications/subscription"
+} from "@cognia/plugin-contract/types/notifications/decision"
+import type { NotificationSubscription } from "@cognia/plugin-contract/types/notifications/subscription"
 import type {
   NotificationTarget,
   NotificationDisclosureProfile,
-} from "@/types/notifications/target"
-import { disclosureProfileById, NOTIFICATION_DISCLOSURE_RANK } from "@/types/notifications/target"
-import type { NotificationPolicyStateRow } from "@/types/notifications/decision"
-import type { NotificationDeliveryIntent } from "@/types/notifications/delivery"
+} from "@cognia/plugin-contract/types/notifications/target"
+import {
+  disclosureProfileById,
+  NOTIFICATION_DISCLOSURE_RANK,
+} from "@cognia/plugin-contract/types/notifications/target"
+import type { NotificationPolicyStateRow } from "@cognia/plugin-contract/types/notifications/decision"
+import type { NotificationDeliveryIntent } from "@cognia/plugin-contract/types/notifications/delivery"
 import type { NotificationLevel } from "@/types/notifications"
 import { NOTIFICATION_LEVEL_RANK } from "@/types/notifications"
 import { evaluateQuietHours } from "./quiet-hours"

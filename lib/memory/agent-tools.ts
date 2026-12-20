@@ -22,7 +22,7 @@ import {
   mergePersonalMarks,
   type PersonalMarkV1,
 } from "@cognia/plugin-contract/types/execution/acting-identity"
-import { resolveMemoryConfig } from "@/types/memory/memory"
+import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import {
   projectHistoryToolEntries,
   runProjectHistorySearch,

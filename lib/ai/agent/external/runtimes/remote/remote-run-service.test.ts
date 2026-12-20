@@ -2,7 +2,10 @@ import {
   __resetSpawnPlacementsForTests,
   spawnOriginFor,
 } from "@/lib/sandbox/spawn-placement-registry"
-import type { ExternalAgentEvent, ExternalAgentSession } from "@/types/agent/external-agent"
+import type {
+  ExternalAgentEvent,
+  ExternalAgentSession,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { ExternalAgentSessionEntry } from "@cognia/agent-contracts/session-operations"
 import type { ExternalAgentConfigRecord } from "@/types/agent/external-agent-config-store"
 

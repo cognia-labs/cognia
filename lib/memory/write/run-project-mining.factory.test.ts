@@ -4,7 +4,10 @@
  * is mocked, so the assertions are about how the closures are wired.
  */
 
-import { DEFAULT_MEMORY_CONFIG, type MemoryConfig } from "@/types/memory/memory"
+import {
+  DEFAULT_MEMORY_CONFIG,
+  type MemoryConfig,
+} from "@cognia/plugin-contract/types/memory/memory"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
 
 const mockResolveMemoryPolicy = jest.fn()

@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { __resetRedactionKey } from "@/lib/twin/ingest/redaction-key"
 import { __resetGoalRuntimeForTesting, getGoalRuntime } from "@/lib/goal/runtime"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import { GoalStatusPill } from "./goal-status-pill"
 
 const useBreakpointMock = jest.fn().mockReturnValue("desktop")

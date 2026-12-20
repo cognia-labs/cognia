@@ -2,7 +2,7 @@ import type { ResolvedProvider, ProviderSettingsSnapshot } from "@/lib/ai/provid
 import { listProviderModels, getProviderModel } from "@/lib/ai/operations/handlers/discovery"
 import { resolveSubscriptionEndpoint, subscriptionRequestHeaders } from "./provider-policy"
 import type { ProviderOperationPersistence } from "@/lib/ai/operations/persistence"
-import type { SubscriptionProviderDefinition } from "@/types/subscription/provider-definition"
+import type { SubscriptionProviderDefinition } from "@cognia/plugin-contract/types/subscription/provider-definition"
 import { getSubscriptionProvider } from "./provider-registry"
 import { resolveManagedSubscriptionCredential } from "./managed-key-credential"
 import { useAccountStore } from "@/stores/account/account-store"

@@ -23,8 +23,11 @@ import {
 } from "@/lib/appearance"
 import { deriveOppositeVariant } from "@/lib/appearance/derive-variant"
 import { useSettingsStore } from "@/stores/settings"
-import { importedThemeSourceKey, type ImportedThemeRecord } from "@/types/appearance"
-import type { CustomTheme, ThemeColors } from "@/types/plugin/plugin"
+import {
+  importedThemeSourceKey,
+  type ImportedThemeRecord,
+} from "@cognia/plugin-contract/types/appearance/index"
+import type { CustomTheme, ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 import { cn } from "@/lib/utils"
 
 interface PendingImportItem {

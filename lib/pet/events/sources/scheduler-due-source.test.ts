@@ -1,5 +1,5 @@
 import { createSchedulerDueSource, type TaskDueSubscriber } from "./scheduler-due-source"
-import type { PetEvent } from "@/types/pet"
+import type { PetEvent } from "@cognia/plugin-contract/types/pet/index"
 import type { DaemonTaskDueEvent, ScheduledTask } from "@/types/scheduler"
 
 const flush = () => Promise.resolve().then(() => Promise.resolve())

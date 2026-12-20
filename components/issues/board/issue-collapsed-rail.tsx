@@ -20,7 +20,7 @@ import type { ReactNode } from "react"
 import type { KanbanCollapsedContext, KanbanCollapsedStrip } from "@/components/board/kanban-board"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { cn } from "@/lib/utils"
-import type { IssuePriority, IssueStatus } from "@/types/issues"
+import type { IssuePriority, IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { IssuePriorityIcon } from "../issue-glyphs"
 

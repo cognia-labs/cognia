@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from "react"
 import { usePetStore } from "@/stores/pet/pet-store"
 import { resolvePetMotion } from "@/lib/pet/animation/motion-spec"
-import type { PetOneShot, PetVisualState } from "@/types/pet"
+import type { PetOneShot, PetVisualState } from "@cognia/plugin-contract/types/pet/index"
 
 export interface PetAnimationState {
   state: PetVisualState

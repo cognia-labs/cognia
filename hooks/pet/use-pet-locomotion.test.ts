@@ -5,7 +5,7 @@ import {
   type PetLocomotionIo,
   type UsePetLocomotionArgs,
 } from "./use-pet-locomotion"
-import type { PetWanderSettings } from "@/types/pet"
+import type { PetWanderSettings } from "@cognia/plugin-contract/types/pet/index"
 
 // petSize 128 → overlay window 224×288 logical; scale 1 → ground top = 1000-288 = 712.
 const AREA = { x: 0, y: 0, width: 2000, height: 1000, scaleFactor: 1 }

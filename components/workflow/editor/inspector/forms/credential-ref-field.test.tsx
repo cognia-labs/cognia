@@ -14,7 +14,10 @@ import { fireEvent, render, screen, within } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import enMessages from "@/i18n/messages/en.json"
 import { createEditorStore, type EditorStore } from "@/lib/workflow/editor/store"
-import { DEFAULT_WORKFLOW_SETTINGS, type VisualWorkflow } from "@/types/workflow/visual"
+import {
+  DEFAULT_WORKFLOW_SETTINGS,
+  type VisualWorkflow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { InspectorExpressionProvider } from "./shared/inspector-context"
 import { CredentialRefField } from "./form-support"
 import { useTranslations } from "next-intl"

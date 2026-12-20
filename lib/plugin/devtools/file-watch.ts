@@ -35,7 +35,7 @@
  * (`isInstallSwap`), since the installer reloads the plugin itself.
  */
 
-import type { Plugin } from "@/types/plugin"
+import type { Plugin } from "@cognia/plugin-contract/types/plugin/index"
 import { isTauri } from "@/lib/tauri"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
 import {

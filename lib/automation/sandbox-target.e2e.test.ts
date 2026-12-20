@@ -7,7 +7,7 @@
 import { resolveComputerUseTarget } from "@/lib/automation/sandbox-target"
 import { defaultSandboxCapabilities } from "@/lib/sandbox/connection-capabilities"
 import { SandboxSessionRuntime } from "@/lib/sandbox/session-runtime"
-import type { SandboxConnectionRow } from "@/types/sandbox"
+import type { SandboxConnectionRow } from "@cognia/plugin-contract/types/sandbox/index"
 
 const connection: SandboxConnectionRow = {
   id: "conn-9",

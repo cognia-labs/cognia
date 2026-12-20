@@ -1,5 +1,5 @@
-import type { OutboundRequest } from "@/types/connectors/outbound"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import { buildWechatContent, serializeOutbound } from "./serialize"
 
 function req(openId: string | undefined, segments: MessageSegment[]): OutboundRequest {

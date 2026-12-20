@@ -24,8 +24,8 @@ import type {
   MemoryReviewStatus,
   MemoryScope,
   MemoryType,
-} from "@/types/memory/memory"
-import type { MemoryAuditAction, MemoryEvidenceKind } from "@/types/memory/governance"
+} from "@cognia/plugin-contract/types/memory/memory"
+import type { MemoryAuditAction, MemoryEvidenceKind } from "@cognia/memory/types/governance"
 import type { ManageMemoryResult } from "@/lib/memory/control-plane/manage"
 import type { ExternalAgentId, ExternalMemoryScope } from "@/lib/memory/external/types"
 

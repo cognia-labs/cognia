@@ -1,7 +1,7 @@
 "use client"
 
 import { useTranslations } from "next-intl"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { collectPluginRuntimeProfileDiagnostics } from "@/lib/plugin/core/runtime-compatibility"
 import { resolveAuthMethodSupport } from "@/lib/external-services/runtime-support"
 import { useExternalServiceRuntimeProfile } from "@/hooks/plugins/use-external-service-runtime-profile"

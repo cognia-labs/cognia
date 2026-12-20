@@ -17,7 +17,7 @@ import {
   AGENT_PACKAGE_HOSTS,
   type AgentPackageHost,
   type AgentPackageScope,
-} from "@/types/plugin/plugin-cogset"
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 /** Every host of the center, Pi first (the only one Cognia manages). */
 export const AGENT_HOSTS: readonly AgentPackageHost[] = AGENT_PACKAGE_HOSTS

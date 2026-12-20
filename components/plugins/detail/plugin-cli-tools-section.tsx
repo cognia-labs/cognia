@@ -17,7 +17,7 @@ import {
   getPluginBinaryStatuses,
   type PluginBinaryStatus,
 } from "@/lib/plugin/cli-tools/binary-status"
-import type { PluginCliToolDef, PluginManifest } from "@/types/plugin"
+import type { PluginCliToolDef, PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { resolvePluginI18nText } from "@/lib/plugin/i18n/config-schema-text"
 
 function binaryNameOf(def: PluginCliToolDef): string {

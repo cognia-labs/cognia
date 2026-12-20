@@ -151,12 +151,12 @@ messages only from that iframe's `contentWindow`; timeout and abort remove liste
 handlers, and the frame. Python routes to `canvas_run_python` on desktop. TypeScript, JSX, and TSX
 return the existing unsupported result because no compiler/runtime is installed.
 
-## Cross-boundary types — `types/system/sandbox.ts`
+## Cross-boundary types — `packages/plugin-contract/src/types/system/sandbox.ts`
 
 The result shape returned by sandboxed plugin script executions, plus the consumption metadata the
 scheduler uses to carry quota bookkeeping across the boundary:
 
-```ts title="types/system/sandbox.ts:6-28 (entrypoints + consumption)"
+```ts title="packages/plugin-contract/src/types/system/sandbox.ts:6-28 (entrypoints + consumption)"
 export type SandboxEntrypointId =
   | "chat-code-block"
   | "ai-code-block"
@@ -181,7 +181,7 @@ export interface SandboxConsumptionMetadata {
 }
 ```
 
-`SandboxExecutionResult` (`types/system/sandbox.ts:35-47`) — `ok`, `value?`, `logs?`, `error?`,
+`SandboxExecutionResult` (`packages/plugin-contract/src/types/system/sandbox.ts:35-47`) — `ok`, `value?`, `logs?`, `error?`,
 `durationMs?`, `consumption?` — never throws across the boundary.
 
 ## Next

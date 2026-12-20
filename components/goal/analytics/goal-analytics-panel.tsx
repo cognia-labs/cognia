@@ -43,7 +43,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { TOOLTIP_STYLE } from "@/lib/observability/chart-config"
 import { computeGoalAnalytics } from "@/lib/goal/analytics"
 import { formatGoalTokens } from "@/lib/goal/format"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 import { goalStatusChartColor } from "../goal-status-style"
 

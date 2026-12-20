@@ -2,7 +2,7 @@ import React from "react"
 import { render, screen, within, act } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { DelegationRulesSection } from "./delegation-rules-section"
-import type { ExternalAgentDelegationRule } from "@/types/agent/external-agent"
+import type { ExternalAgentDelegationRule } from "@cognia/plugin-contract/types/agent/external-agent"
 
 const addRule = jest.fn()
 const updateRule = jest.fn()

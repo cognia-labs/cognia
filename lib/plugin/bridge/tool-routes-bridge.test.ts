@@ -7,7 +7,7 @@ jest.mock("@/lib/db/tool-routes", () => ({
 }))
 
 import { registerToolRoutesForPlugin, unregisterToolRoutesForPlugin } from "./tool-routes-bridge"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 const MANIFEST = {
   id: "ripgrep-tools",

@@ -16,8 +16,12 @@
  * Desktop-only: the loop needs a real clone (`resolveIntegrationActionAvailability`).
  */
 
-import type { IssueProject, IssueRun, IssueRunArtifact } from "@/types/issues"
-import type { IntegrationActionJob } from "@/types/plugin/plugin-integration"
+import type {
+  IssueProject,
+  IssueRun,
+  IssueRunArtifact,
+} from "@cognia/plugin-contract/types/issues/index"
+import type { IntegrationActionJob } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import { getIntegrationActionJob } from "@/lib/db/integrations"
 import {
   approveIntegrationActionJob,

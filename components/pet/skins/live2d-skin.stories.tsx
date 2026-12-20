@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { live2dSkin } from "./live2d-skin"
-import type { PetSkinRenderProps } from "@/types/pet"
+import type { PetSkinRenderProps } from "@cognia/plugin-contract/types/pet/index"
 import { makePetBones } from "@/lib/storybook/fixtures/pet-core"
 
 // The Live2D skin resolves the active model (Dexie) and lazy-loads a pixi canvas

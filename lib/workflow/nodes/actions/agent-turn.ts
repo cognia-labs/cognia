@@ -13,7 +13,7 @@ import type {
   StepExecutionContext,
   StepExecutionResult,
   WorkflowPiiGateMode,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import {
   runStructuredTurn,
   type SchemaViolationMode,

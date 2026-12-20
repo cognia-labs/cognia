@@ -9,11 +9,14 @@
  */
 
 import { namespacedCallbackAction } from "@/lib/ai/agent/execution/hitl/callback-prefixes"
-import type { NormalizedInboundEvent, ConversationReference } from "@/types/connectors/event"
-import { buildConversationKey } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
-import { segmentsToPlainText } from "@/types/connectors/segment"
-import type { ConnectorCallbackEvent } from "@/types/connectors/interaction"
+import type {
+  NormalizedInboundEvent,
+  ConversationReference,
+} from "@cognia/plugin-contract/types/connectors/event"
+import { buildConversationKey } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import { segmentsToPlainText } from "@cognia/plugin-contract/types/connectors/segment"
+import type { ConnectorCallbackEvent } from "@cognia/plugin-contract/types/connectors/interaction"
 import { ilinkMediaUrl, ILINK_ITEM, ILINK_MSG, type IlinkItem, type IlinkMessage } from "./protocol"
 import { peekNumericAction } from "./numeric-action-registry"
 

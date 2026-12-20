@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import { OcrPlatformOverridesTab } from "./ocr-platform-overrides-tab"
-import { DEFAULT_OCR_SETTINGS, type UserOcrSettings } from "@/types/ocr"
+import { DEFAULT_OCR_SETTINGS, type UserOcrSettings } from "@cognia/plugin-contract/types/ocr/index"
 
 function freshSettings(): UserOcrSettings {
   return { ...DEFAULT_OCR_SETTINGS, platformOverrides: {} }

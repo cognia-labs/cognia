@@ -57,8 +57,8 @@ jest.mock("@/stores/squads/agent-team-store/store", () => {
 })
 jest.mock("@/lib/db/issue-runs", () => ({ mapIssueRunsByTarget: async () => new Map() }))
 
-import type { AgentTeam, AgentTeamTask } from "@/types/agent/agent-team"
-import type { IssueRun } from "@/types/issues"
+import type { AgentTeam, AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { IssueRun } from "@cognia/plugin-contract/types/issues/index"
 import { createIssueSourceRegistry } from "./registry"
 import {
   AGENT_TEAM_SOURCE_LABEL,

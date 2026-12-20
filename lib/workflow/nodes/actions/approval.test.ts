@@ -24,7 +24,7 @@ import {
   __resetApprovalRegistryForTesting,
 } from "@/lib/workflow/runtime/approval-registry"
 import { _clearWakeBusForTest } from "@/lib/workflow/runtime/wake-bus"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createWorkflowWaitpoint, decideWorkflowWaitpoint } from "@/lib/db/workflow-waitpoints"
 

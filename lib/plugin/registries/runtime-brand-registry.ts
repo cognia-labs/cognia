@@ -9,7 +9,7 @@
 
 import { createOverlayRegistry } from "@/lib/plugin/registries/createOverlayRegistry"
 import { clearPluginIconDataUrlCache } from "@/lib/plugin/bridge/plugin-file-path"
-import type { PluginResolvedIcon } from "@/types/plugin"
+import type { PluginResolvedIcon } from "@cognia/plugin-contract/types/plugin/index"
 
 export interface RuntimeBrandEntry {
   id: string

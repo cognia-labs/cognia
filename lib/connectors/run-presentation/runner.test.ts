@@ -24,7 +24,7 @@ import type {
   ExecutionRunBinding,
   RunPresentationDriver,
   RunProjectionSnapshot,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import {
   createExecutionRun,
@@ -37,7 +37,7 @@ import {
   unregisterRunningAdapter,
 } from "@/lib/connectors/lifecycle"
 import type { OutboundJobRow } from "@/lib/db/connector-types"
-import type { PlatformAdapter } from "@/types/connectors/adapter"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
 import {
   startOutboundRunner,
   __resetAdapterRuntimeStateForTesting,

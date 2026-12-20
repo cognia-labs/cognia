@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { PetAppearanceControls } from "./pet-appearance-controls"
-import { DEFAULT_PET_SETTINGS } from "@/types/pet"
+import { DEFAULT_PET_SETTINGS } from "@cognia/plugin-contract/types/pet/index"
 
 // Appearance controls (dock anchor, motion, skin, widget size) over the shared
 // `{ pet, patch }` interface. SVG skin keeps the Live2D model manager hidden.

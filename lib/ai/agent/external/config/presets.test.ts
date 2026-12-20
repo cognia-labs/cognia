@@ -1,6 +1,6 @@
 jest.mock("@/lib/native/external-agent", () => ({ checkExternalAgentCommandExists: jest.fn() }))
 import { checkExternalAgentCommandExists } from "@/lib/native/external-agent"
-import type { CodexAgentOptions } from "@/types/agent/external-agent"
+import type { CodexAgentOptions } from "@cognia/plugin-contract/types/agent/external-agent"
 
 import {
   EXTERNAL_AGENT_PRESETS,

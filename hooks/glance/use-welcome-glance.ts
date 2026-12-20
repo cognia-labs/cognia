@@ -46,7 +46,7 @@ import {
   isPluginEntryId,
   type GlanceHomeSettings,
   type GlanceLayoutEntry,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import { useGlanceSources } from "./use-glance-sources"
 

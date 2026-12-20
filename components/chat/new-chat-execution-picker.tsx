@@ -16,8 +16,11 @@ import {
 import { GitRefSelect } from "@/components/source-control/git-ref-select"
 import { gitRefs } from "@/lib/git/commands"
 import { cn } from "@/lib/utils"
-import type { GitRef } from "@/types/git"
-import type { SessionExecutionLocation, SessionWorkspaceBaseSpec } from "@/types/execution-context"
+import type { GitRef } from "@cognia/plugin-contract/types/git/index"
+import type {
+  SessionExecutionLocation,
+  SessionWorkspaceBaseSpec,
+} from "@cognia/plugin-contract/types/execution-context"
 
 export interface NewChatExecutionSelection {
   /**

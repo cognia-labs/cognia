@@ -27,7 +27,7 @@ import type { Character } from "@cognia/agent-config-types"
 import { hasNoLeakingPii } from "@cognia/redact"
 import type { TwinRerankerGuard } from "@/lib/twin/runtime/apply-twin-context"
 import type { TwinRuntimeDepsForBuild } from "@/lib/claude/build-options"
-import type { TwinSettings } from "@/types/twin"
+import type { TwinSettings } from "@cognia/plugin-contract/types/twin/index"
 import type { TeamTwinSummary } from "../team-run-context"
 import {
   preparePersonalHistory,
@@ -347,7 +347,7 @@ export async function searchTwinKnowledge(
       await Promise.all([
         import("@/lib/twin/runtime/apply-twin-context"),
         import("@/lib/db/twin-chunks"),
-        import("@/types/twin"),
+        import("@cognia/plugin-contract/types/twin/index"),
       ])
     const topK = Math.max(1, Math.min(MAX_TWIN_SEARCH_TOPK, input.topK ?? DEFAULT_TWIN_SEARCH_TOPK))
     const ts = Date.now()

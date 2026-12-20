@@ -1,8 +1,8 @@
 import diff from "fast-diff"
 import { sha256String } from "@/lib/utils/hash"
 import { lineRangeFromOffsets } from "@/lib/canvas/collaboration/relative-anchor"
-import type { ContextCommentAnchor } from "@/types/context-comment"
-import type { LineRange } from "@/types/canvas/collaboration"
+import type { ContextCommentAnchor } from "@cognia/plugin-contract/types/context-comment"
+import type { LineRange } from "@cognia/plugin-contract/types/canvas/collaboration"
 
 export const QUOTE_LIMIT = 8 * 1024
 export const CONTEXT_LIMIT = 128

@@ -30,7 +30,7 @@ import {
   type WallpaperRotationSettings,
   type WallpaperSlideDirection,
   type WallpaperTransition,
-} from "@/types/appearance/wallpaper-rotation"
+} from "@cognia/plugin-contract/types/appearance/wallpaper-rotation"
 
 /** Why the requested transition was not the one played. */
 export type TransitionDegradation = "reduced-motion" | "scrim"

@@ -1,7 +1,10 @@
 import { getNativeSelect, selectOption } from "@/lib/testing/select-option"
 import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import type { DecisionProvider, DecisionResult } from "@/types/decisions"
+import type {
+  DecisionProvider,
+  DecisionResult,
+} from "@cognia/plugin-contract/types/decisions/index"
 
 const save = jest.fn()
 let mockSettings: Record<string, unknown> = {}

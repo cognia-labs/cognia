@@ -20,7 +20,7 @@
  * and the agent turns those spans belong to.
  */
 
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 import { accountingSpans } from "@cognia/agent-trace/accounting"
 import { logicalTurns, type LogicalTurn } from "./aggregate-series"
 import type { TimeRange } from "./time-range"

@@ -9,7 +9,7 @@ You analyze the plugin and workflow systems of cognia-next. Focus on:
 - Plugin SDK — `packages/plugin-sdk/` (`@cognia/plugin-sdk`, TypeScript), `packages/plugin-contract/` (contract types, `contract/catalog.json`), `packages/plugin-ui/`, `plugin-sdk/python/` (Python SDK), `plugin-sdk/wit/` (WIT interface)
 - `lib/plugin/` — Plugin manager, Dexie tables, registries, WASM bridge, lifecycle, cogsets/cogpacks
 - `lib/workflow/` — Workflow engine: graph model, execution runtime, triggers (manual, cron, webhook, connector, chat, goal, plus module-owned event triggers)
-- `types/workflow/` — Host re-exports of the workflow types owned by `@cognia/plugin-contract` (`packages/plugin-contract/src/types/workflow/visual.ts`, `schemaVersion` 2)
+- `packages/plugin-contract/src/types/workflow/visual.ts` — the workflow types, owned by `@cognia/plugin-contract` (`schemaVersion` 2); `types/workflow/` holds only the host-side workflow types (`host-fields.ts`, `conditions.ts`, import and bundle shapes)
 - `components/workflow/` — React Flow editor UI
 - `crates/cognia-scheduling/src/workflow/` — Rust workflow runtime
 - `crates/cognia-plugin-runtime/` — Rust plugin runtime (wasmtime + WIT, Python runtime)

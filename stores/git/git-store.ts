@@ -22,8 +22,8 @@ import type {
   GitStashEntry,
   GitStatus,
   GitStatusGroup,
-} from "@/types/git"
-import { isWorkingDiffKey } from "@/types/git"
+} from "@cognia/plugin-contract/types/git/index"
+import { isWorkingDiffKey } from "@cognia/plugin-contract/types/git/index"
 
 /** In-flight operation keys (drive spinners + disable buttons). */
 export type GitOp =

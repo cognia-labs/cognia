@@ -20,7 +20,11 @@
  * reducer can consult it without the reducer acquiring a database import.
  */
 
-import type { ExecutionRun, ExecutionRunKind, RunControlCommand } from "@/types/execution/run"
+import type {
+  ExecutionRun,
+  ExecutionRunKind,
+  RunControlCommand,
+} from "@cognia/plugin-contract/types/execution/run"
 
 export interface RunRetryContext {
   /** The settled run being replaced. Never mutated by the handler. */

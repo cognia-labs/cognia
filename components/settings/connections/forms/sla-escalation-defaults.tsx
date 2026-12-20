@@ -25,7 +25,7 @@ import { updateAdapterConfigSection } from "@/lib/db/adapter-instances"
 import { getDb } from "@/lib/db/schema"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { validateEscalationPolicy } from "@/lib/connectors/escalation/policy"
-import type { EscalationPolicy } from "@/types/connectors/escalation"
+import type { EscalationPolicy } from "@cognia/plugin-contract/types/connectors/escalation"
 import {
   EscalationPolicyEditor,
   type EscalationCharacterOption,

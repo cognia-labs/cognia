@@ -17,7 +17,7 @@ import {
 import { withEditedHomeEntries, withHomePreset } from "@/lib/glance/layout-edit"
 import { DEFAULT_GLANCE_MOBILE_SETTINGS } from "@/lib/glance/mobile-layout"
 import { layoutFromPreset } from "@/lib/glance/presets"
-import type { GlanceHomeSettings } from "@/types/glance/layout"
+import type { GlanceHomeSettings } from "@cognia/plugin-contract/types/glance/layout"
 
 import {
   WelcomeGlanceEditor,

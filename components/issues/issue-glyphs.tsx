@@ -24,7 +24,7 @@ import {
   type LucideIcon,
 } from "lucide-react"
 
-import type { IssuePriority, IssueStatus } from "@/types/issues"
+import type { IssuePriority, IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 import { cn } from "@/lib/utils"
 
 const STATUS_ICON: Record<IssueStatus, LucideIcon> = {

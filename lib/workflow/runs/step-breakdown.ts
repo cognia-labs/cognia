@@ -10,8 +10,8 @@ import type {
   VisualWorkflow,
   WorkflowNodeCategory,
   WorkflowRunEventRow,
-} from "@/types/workflow/visual"
-import { workflowNodeCategory } from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
+import { workflowNodeCategory } from "@cognia/plugin-contract/types/workflow/visual"
 import { buildSpans } from "@/components/workflow/runs/run-timeline"
 import { aggregateRunUsage } from "./usage-aggregate"
 

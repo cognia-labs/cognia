@@ -7,7 +7,7 @@ import userEvent from "@testing-library/user-event"
 import { TaskBoardCard } from "./task-card"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { AgentTeamTask } from "@/types/agent/agent-team"
+import type { AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => {

@@ -9,7 +9,10 @@
 
 import { getSettings } from "@/lib/db/settings"
 import { clearSecret, getSecret, setSecret, type KeyringRef } from "@/lib/keyring"
-import type { DecisionHttpPresetId, DecisionSettings } from "@/types/decisions"
+import type {
+  DecisionHttpPresetId,
+  DecisionSettings,
+} from "@cognia/plugin-contract/types/decisions/index"
 
 export const DECISIONS_KEYRING_NAMESPACE = "decisions"
 

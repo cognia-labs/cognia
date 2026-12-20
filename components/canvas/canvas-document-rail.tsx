@@ -61,7 +61,7 @@ import {
 } from "@/stores/artifact/artifact-store"
 import { useCanvasLayoutStore } from "@/stores/canvas/canvas-layout-store"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { CanvasDocument } from "@/types/artifact/artifact"
+import type { CanvasDocument } from "@cognia/plugin-contract/types/artifact/artifact"
 import { LANGUAGE_OPTIONS } from "@/lib/canvas/constants"
 import { getFileExtension } from "@/lib/canvas/utils"
 import { STAGGER_CHILD, STAGGER_CONTAINER } from "@/lib/ui/motion"

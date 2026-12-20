@@ -25,7 +25,7 @@ import {
 import { synthesizeThemeSwatches } from "@/lib/appearance/synthesize-theme-icon"
 import type { ActiveThemeVariant } from "@/lib/appearance/active-theme-variant"
 import { HOVER_REVEAL_GROUP_CLASS } from "@/lib/ui/hover-reveal"
-import type { ThemeColors } from "@/types/plugin/plugin"
+import type { ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 import { cn } from "@/lib/utils"
 import { ActiveThemeBadge } from "../components/active-theme-status"
 

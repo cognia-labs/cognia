@@ -24,7 +24,7 @@ import { createAdapterInstance, updateAdapterInstance } from "@/lib/db/adapter-i
 import { emitCredentialsRotated } from "@/lib/connectors/credentials-events"
 import { getQQAccessToken, getQQGatewayUrl } from "@/lib/connectors/adapters/qq-official/auth"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import { defaultTriggerPolicyFor } from "@/types/connectors/policy"
+import { defaultTriggerPolicyFor } from "@cognia/plugin-contract/types/connectors/policy"
 import { useAdapterCredentials } from "@/hooks/connectors/use-adapter-credentials"
 import { useAdapterHealth } from "@/hooks/connectors/use-adapter-health"
 import { AdapterFormSections, type FormSection } from "./_shared/adapter-form-sections"

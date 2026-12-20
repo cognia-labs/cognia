@@ -1,5 +1,5 @@
 import { synthesizeUltracodeWorkflow } from "./synthesize-ultracode"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { UltracodePlan } from "@/types/agent/ultracode"
 
 function team(overrides: Partial<AgentTeam> = {}): AgentTeam {

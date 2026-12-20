@@ -37,11 +37,14 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import type { Team } from "@cognia/agent-config-types"
 import type { SelectedGuild } from "@/stores/ui"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import { DEFAULT_SIDEBAR_LAYOUT, DEFAULT_SIDEBAR_SIDE } from "@/types/shell/sidebar"
+import {
+  DEFAULT_SIDEBAR_LAYOUT,
+  DEFAULT_SIDEBAR_SIDE,
+} from "@cognia/plugin-contract/types/shell/sidebar"
 import { navCatalog } from "@/lib/shell/nav-catalog"
 import { CHROME_BUDGET, countControls } from "@/lib/ui/chrome-budget"
 import { SHELL_DOCK_TIMING_CLASS } from "@/lib/ui/shell-dock-motion"
-import { GUILD_RAIL_WIDTH_PX } from "@/types/shell/sidebar"
+import { GUILD_RAIL_WIDTH_PX } from "@cognia/plugin-contract/types/shell/sidebar"
 
 function withTooltipProvider(node: React.ReactNode) {
   return <TooltipProvider>{node}</TooltipProvider>

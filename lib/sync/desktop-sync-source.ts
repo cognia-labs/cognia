@@ -29,8 +29,8 @@ import type {
   SessionFolder,
 } from "@cognia/agent-config-types"
 import { CROSS_PLATFORM_SETTING_KEYS } from "@cognia/agent-config-types/settings-sync"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 import type { TerminalHistoryRow } from "@/lib/db/terminal-history"
 import { sessionStateSyncWatermark, type SessionStateRow } from "@/lib/db/session-state"
 import type {
@@ -39,10 +39,10 @@ import type {
   OutboundJobRow,
   PlatformIdentityRow,
 } from "@/lib/db/connector-types"
-import type { ConnectorCallbackBindingRow } from "@/types/connectors/interaction"
-import type { WorkflowDeployment } from "@/types/workflow/deployment"
-import type { ExecutionRunBinding } from "@/types/execution/run"
-import type { OutboundRequest } from "@/types/connectors/outbound"
+import type { ConnectorCallbackBindingRow } from "@cognia/plugin-contract/types/connectors/interaction"
+import type { WorkflowDeployment } from "@cognia/plugin-contract/types/workflow/deployment"
+import type { ExecutionRunBinding } from "@cognia/plugin-contract/types/execution/run"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 import type { BotDefinitionRow, BotEventDeliveryRow, BotInstallationRow } from "@/lib/db/bot-types"
 import type { SessionUsageRow } from "@/lib/db/session-usage"
 import { activeDatabaseName, getDb } from "@/lib/db/schema"
@@ -70,7 +70,7 @@ import { portableExecutionContext } from "@/lib/task-workspace/managed-workspace
 import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { serveModuleSyncTable } from "./module-handlers"
 import { projectGoalEventForSync } from "./handlers/goals"
-import type { GoalEvent } from "@/types/goal"
+import type { GoalEvent } from "@cognia/plugin-contract/types/goal"
 
 /** Page size for paged tables (messages). One round-trip pulls at most this many rows. */
 const MESSAGES_PAGE_SIZE = 500

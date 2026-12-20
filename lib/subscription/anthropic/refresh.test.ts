@@ -6,7 +6,11 @@ import {
 } from "./refresh"
 import { discoverAnthropicAuth, discoveredToCredential } from "./discovery"
 
-import type { Account, AnthropicCredentialData, ProviderId } from "@/types/subscription"
+import type {
+  Account,
+  AnthropicCredentialData,
+  ProviderId,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 jest.mock("@/stores/account/account-store", () => ({
   useAccountStore: { getState: () => ({ unlockedAccountId: "local-test" }) },

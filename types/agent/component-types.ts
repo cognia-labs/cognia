@@ -7,8 +7,11 @@
 
 import type { ToolState } from "@/types/core/message"
 import type { McpServerStatus } from "@/types/mcp"
-import type { AgentTraceEventType } from "@/types/agent/agent-trace"
-import type { ExternalAgentProtocol, ExternalAgentTransport } from "@/types/agent/external-agent"
+import type { AgentTraceEventType } from "@cognia/plugin-contract/types/agent/agent-trace"
+import type {
+  ExternalAgentProtocol,
+  ExternalAgentTransport,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 // ============================================================================
 // Tool Timeline Types
@@ -120,9 +123,11 @@ export interface AddAgentFormData {
   processCwd?: string
   processEnv?: Record<string, string>
   preset?: string
-  cogniaModel?: import("./external-agent").ExternalAgentCogniaModelBinding | null
+  cogniaModel?:
+    | import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentCogniaModelBinding
+    | null
   /** Sub-task models; stored only alongside `cogniaModel`. */
-  modelRoles?: import("./external-agent").AgentModelRoleOverrides
+  modelRoles?: import("@cognia/plugin-contract/types/agent/external-agent").AgentModelRoleOverrides
   /** DeepSeek key is handed only to the lifecycle keyring writer. */
   dshApiKey?: string
   dshWorkspace?: string

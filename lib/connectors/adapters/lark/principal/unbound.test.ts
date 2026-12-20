@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
 import "fake-indexeddb/auto"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import { handleUnresolvedPrincipal, type UnresolvedPrincipalDependencies } from "./unbound"
 import { hashOpenId } from "@/lib/connectors/principal/resolve"
 

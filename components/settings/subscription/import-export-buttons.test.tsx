@@ -64,7 +64,7 @@ jest.mock("@/lib/subscription/core/transport", () => ({
   setActiveAccount: (...args: unknown[]) => applyMocks.setActiveAccount(...args),
 }))
 
-jest.mock("@/types/subscription", () => ({
+jest.mock("@cognia/plugin-contract/types/subscription/index", () => ({
   ALL_PROVIDER_IDS: ["anthropic", "codex", "opencode"],
 }))
 

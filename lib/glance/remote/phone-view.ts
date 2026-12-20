@@ -19,7 +19,7 @@ import {
   type GlanceMobileEntry,
   type GlanceMobileSettings,
   type GlancePanelSettings,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import type { GlancePhoneState } from "./phone-store"
 import { isGlanceHostEntry, type GlanceHostModuleId } from "./types"

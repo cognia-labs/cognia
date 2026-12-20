@@ -32,7 +32,7 @@ import {
 } from "./entity-sources"
 import { invalidateEntityMentionCaches } from "./entity-cache"
 import { __setHostHistoryReferenceClientForTests } from "./host-references"
-import type { EntitySelectionKind } from "@/types/artifact/artifact"
+import type { EntitySelectionKind } from "@cognia/plugin-contract/types/artifact/artifact"
 import {
   preparePersonalDerivedHistory,
   prepareOwnerDerivedHistory,

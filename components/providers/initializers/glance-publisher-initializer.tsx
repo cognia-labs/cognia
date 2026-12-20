@@ -56,7 +56,7 @@ import {
   sendGlanceSnapshot,
 } from "@/lib/tauri/glance"
 import { useSettingsStore } from "@/stores/settings"
-import type { GlancePanelSettings } from "@/types/glance/layout"
+import type { GlancePanelSettings } from "@cognia/plugin-contract/types/glance/layout"
 
 /** Pushes are coalesced to at most one per this window. */
 export const GLANCE_PUSH_DEBOUNCE_MS = 120

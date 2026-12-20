@@ -5,7 +5,7 @@ import { render, screen, fireEvent } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { ExecutionSection } from "./section-execution"
 import en from "@/i18n/messages/en.json"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const updateTeamConfigMock = jest.fn()
 jest.mock("@/stores/squads/agent-team-store/store", () => ({

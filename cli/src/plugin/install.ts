@@ -24,7 +24,7 @@ import {
   type GithubPluginRef,
 } from "@/lib/plugin/package/github-source"
 import { isValidPluginId } from "@/lib/plugin/core/validation"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 import { createRuntimeHasher } from "../runtime/crypto-hasher"
 

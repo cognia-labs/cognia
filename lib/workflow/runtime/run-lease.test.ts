@@ -14,7 +14,7 @@ import {
   __resetRunLeaseForTesting,
 } from "./run-lease"
 import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 jest.setTimeout(30_000)
 

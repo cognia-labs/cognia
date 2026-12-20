@@ -6,7 +6,7 @@ import {
   isTransientState,
   reducePetVisualState,
 } from "./reducer"
-import type { PetEvent, PetEventKind, PetNeeds } from "@/types/pet"
+import type { PetEvent, PetEventKind, PetNeeds } from "@cognia/plugin-contract/types/pet/index"
 
 function needs(partial: Partial<PetNeeds> = {}): PetNeeds {
   return { energy: 70, mood: 70, bond: 50, lastTickAt: new Date(0).toISOString(), ...partial }

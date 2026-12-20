@@ -60,7 +60,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { Surface } from "@/components/surface/surface"
 import { codeOf, type AccountUnlockErrorCode } from "@/lib/accounts/account-unlock-error"
 import { readLockScreenPreferences } from "@/lib/appearance/lock-screen-preferences"
-import type { Wallpaper } from "@/types/appearance"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 import { PASSWORD_MIN_LENGTH } from "@/lib/accounts/password-policy"
 import {
   subscribeUnlockProgress,
@@ -85,7 +85,10 @@ import { isMobile } from "@/lib/capacitor/_shared"
 import { PasswordStrengthMeter } from "./password-strength-meter"
 import { QuickUnlockPanel } from "./quick-unlock/quick-unlock-panel"
 import { LockScreenBackdrop } from "./lock-screen-backdrop"
-import { DEFAULT_LOCK_SCREEN, type LockScreenSettings } from "@/types/appearance/lock-screen"
+import {
+  DEFAULT_LOCK_SCREEN,
+  type LockScreenSettings,
+} from "@cognia/plugin-contract/types/appearance/lock-screen"
 import { isEnrollmentUsable, type QuickUnlockMethod } from "@/lib/accounts/quick-unlock/types"
 import type { QuickUnlockFailure } from "@/lib/accounts/quick-unlock/client"
 

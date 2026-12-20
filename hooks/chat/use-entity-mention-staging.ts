@@ -31,7 +31,7 @@ import {
 } from "@/lib/chat/mentions/entity-sources"
 import { useChatStore } from "@/stores/chat"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
-import type { EntitySelectionRef } from "@/types/artifact/artifact"
+import type { EntitySelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 
 export interface UseEntityMentionStagingOptions {
   /** Conversation the chip belongs to; `null` uses the focused projection. */

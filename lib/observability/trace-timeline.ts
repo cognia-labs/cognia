@@ -16,7 +16,10 @@
  * the window rather than by re-deriving anything.
  */
 
-import type { AgentTraceSpan, SpanOperationName } from "@/types/agent-trace/span"
+import type {
+  AgentTraceSpan,
+  SpanOperationName,
+} from "@cognia/plugin-contract/types/agent-trace/span"
 import { accountingContributions } from "@cognia/agent-trace/accounting"
 import type {
   BuildTimelineOptions,

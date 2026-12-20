@@ -11,7 +11,7 @@
  * `getSharedXRegistry()` / `__resetSharedXRegistry()` helpers.
  */
 
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import type { BuiltInSkill, BuiltInSkillMutation } from "./types"
 
 export interface BuiltInSkillRegistry {

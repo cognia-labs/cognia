@@ -31,7 +31,10 @@ import { useCollaborativeSession } from "@/hooks/canvas"
 import { useCanvasSettingsStore } from "@/stores/canvas/canvas-settings-store"
 import type { UseCollaborativeSessionReturn } from "@/hooks/canvas"
 import { getConnectionStatusColor } from "@/lib/canvas/utils"
-import type { Participant, CanvasCollaborationSessionState } from "@/types/canvas/collaboration"
+import type {
+  Participant,
+  CanvasCollaborationSessionState,
+} from "@cognia/plugin-contract/types/canvas/collaboration"
 import type { CollaborationConnectionState } from "@/types/canvas/panel"
 
 interface CollaborationPanelProps {

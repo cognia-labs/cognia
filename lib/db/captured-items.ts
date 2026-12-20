@@ -4,7 +4,7 @@
  * Attention Radar (`listCapturedItemsSince`) and a future capture history UI.
  */
 
-import type { CapturedItem } from "@/types/capture"
+import type { CapturedItem } from "@cognia/plugin-contract/types/capture/index"
 import { getDb } from "./schema"
 
 export async function saveCapturedItem(item: CapturedItem): Promise<void> {

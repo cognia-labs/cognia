@@ -32,7 +32,7 @@ import { encodePixelBuffer } from "@/lib/images/codec"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { storeWorkflowBlob } from "@/lib/workflow/blobs/store"
 import type { PixelBuffer } from "@/lib/images/pixel-buffer"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { registerNodeExecutor } from "../registry"
 import { nonRetryable } from "../shared/executor-support"
 

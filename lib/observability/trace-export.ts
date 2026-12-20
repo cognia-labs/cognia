@@ -27,7 +27,7 @@
 import { projectSpanContent } from "@cognia/agent-trace/content-projection"
 import { spansToOtlp } from "@cognia/agent-trace/span-to-otlp"
 import { hasNoLeakingPii } from "@cognia/redact"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 import type {
   TraceExportFormat,
   TraceExportOptions,

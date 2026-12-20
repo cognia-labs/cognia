@@ -2,7 +2,7 @@ import Dexie from "dexie"
 import { createRadarSource, type RadarObserver, type RadarReportStamp } from "./radar-source"
 import { useSettingsStore } from "@/stores/settings"
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { PetEvent } from "@/types/pet"
+import type { PetEvent } from "@cognia/plugin-contract/types/pet/index"
 
 const mockLatestReport = jest.fn()
 jest.mock("@/lib/db/radar-reports", () => ({

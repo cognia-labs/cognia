@@ -9,7 +9,7 @@
  * — this is the checked-in seed of the eval flywheel.
  */
 
-import type { EvalCase, EvalSample } from "@/types/eval/eval"
+import type { EvalCase, EvalSample } from "@cognia/plugin-contract/types/eval/eval"
 
 export interface GoldenEntry {
   case: EvalCase

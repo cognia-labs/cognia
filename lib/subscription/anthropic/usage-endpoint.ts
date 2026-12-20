@@ -13,7 +13,7 @@
 
 import { balanceMeter, windowMeter } from "@/lib/subscription/limits/meters"
 
-import type { BalanceSnapshot, LimitsMeter } from "@/types/subscription"
+import type { BalanceSnapshot, LimitsMeter } from "@cognia/plugin-contract/types/subscription/index"
 
 /** The free OAuth usage endpoint. */
 export const OAUTH_USAGE_ENDPOINT = "https://api.anthropic.com/api/oauth/usage"

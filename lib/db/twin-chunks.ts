@@ -8,7 +8,7 @@
  * hits to full chunks via `getTwinChunkByVectorDocId`.
  */
 
-import type { TwinChunk } from "@/types/twin"
+import type { TwinChunk } from "@cognia/plugin-contract/types/twin/index"
 import { getDb } from "./schema"
 
 function newId(): string {

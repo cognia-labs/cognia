@@ -9,7 +9,7 @@
  */
 
 import { hostModules } from "@/lib/modules/registry"
-import { MOBILE_QUICK_ACTION_CATALOG } from "@/types/shell/mobile-home"
+import { MOBILE_QUICK_ACTION_CATALOG } from "@cognia/plugin-contract/types/shell/mobile-home"
 import {
   DEFAULT_GLANCE_MODULE_OPTIONS,
   GLANCE_MAX_PLUGIN_ENTRIES,
@@ -24,7 +24,7 @@ import {
   type GlanceModuleId,
   type GlanceModuleSize,
   type GlancePresetId,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import { normalizeGlanceModuleOptions, storedEntrySize } from "./presets"
 import { effectiveSize, glanceModule, GLANCE_MODULES } from "./registry"

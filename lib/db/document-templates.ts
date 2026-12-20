@@ -9,7 +9,7 @@
 // It is not a companion sync table: a paired phone lists and uses templates
 // through the host's Files commands instead, which is also how it saves one.
 
-import type { ArtifactLanguage } from "@/types/artifact/artifact"
+import type { ArtifactLanguage } from "@cognia/plugin-contract/types/artifact/artifact"
 import { getDb } from "./schema"
 import type { DocumentTemplateRow } from "@cognia/plugin-contract/lib/db/document-templates"
 export type { DocumentTemplateRow } from "@cognia/plugin-contract/lib/db/document-templates"

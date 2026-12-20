@@ -26,7 +26,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import type { EvalDataset } from "@/types/eval/eval"
+import type { EvalDataset } from "@cognia/plugin-contract/types/eval/eval"
 import { toJsonl, toCsv } from "@/lib/ai/eval/export"
 import { useEvalCases } from "@/hooks/eval/use-eval-data"
 import { CaseList } from "./case-list"

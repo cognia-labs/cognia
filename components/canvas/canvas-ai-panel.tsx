@@ -45,7 +45,7 @@ import {
 import { useArtifactStore, DEFAULT_CANVAS_WORKBENCH } from "@/stores/artifact/artifact-store"
 import { TRANSLATE_LANGUAGES } from "@/lib/canvas/constants"
 import { cn } from "@/lib/utils"
-import type { CanvasWorkbenchActionType } from "@/types/artifact/artifact"
+import type { CanvasWorkbenchActionType } from "@cognia/plugin-contract/types/artifact/artifact"
 import { useSharedCanvasActions } from "./canvas-actions-context"
 
 /** The presets the panel offers, in the order they are shown. */

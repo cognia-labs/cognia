@@ -24,7 +24,7 @@ import { externalAgentPresetIdOf } from "@/lib/ai/agent/external/config/preset-i
 import type {
   ExternalAgentConfig,
   ExternalAgentValiditySnapshot,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { ExternalAgentConfigRecord } from "@/types/agent/external-agent-config-store"
 import type { AgentRuntimeDescriptor, BuiltinEngine } from "./types"
 import { builtinRuntimeRef, runtimeRefKey } from "./types"

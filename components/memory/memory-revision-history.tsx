@@ -15,7 +15,7 @@ import { useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
 import { HistoryIcon, RotateCcwIcon } from "lucide-react"
 
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { ConfirmActionDialog } from "@/components/shared/confirm-action-dialog"

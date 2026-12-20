@@ -16,7 +16,7 @@ import {
   transitionManagedWorktree,
 } from "./session-execution-context"
 import type { BundleHandoffRootSelection, PatchSelection } from "./types"
-import type { SessionExecutionContext } from "@/types/execution-context"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 
 async function requireManagedSession(sessionId: string) {
   const session = await getSession(sessionId)

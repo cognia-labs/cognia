@@ -2,14 +2,14 @@
 import { z } from "zod"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { evaluateFetchTarget } from "@cognia/network-guard"
-import type { PlatformAdapter } from "@/types/connectors/adapter"
-import type { Capability } from "@/types/connectors/capability"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
+import type { Capability } from "@cognia/plugin-contract/types/connectors/capability"
 import type {
   ConnectorMenuItem,
   ConnectorManagementOperation,
   ConnectorManagementRequest,
   ConnectorLink,
-} from "@/types/connectors/management"
+} from "@cognia/plugin-contract/types/connectors/management"
 import { rememberConnectorAssets, requireConnectorAsset, forgetConnectorAsset } from "./assets"
 
 const id = z

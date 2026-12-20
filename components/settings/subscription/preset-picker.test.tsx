@@ -5,7 +5,7 @@
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-import type { ProviderPreset } from "@/types/subscription"
+import type { ProviderPreset } from "@cognia/plugin-contract/types/subscription/index"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>

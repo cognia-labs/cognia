@@ -50,16 +50,16 @@
  */
 
 import type { AdapterImplMetadata, AdapterInstanceRow } from "@/lib/db/connector-types"
-import type { TransportMode } from "@/types/connectors/adapter"
-import type { Capability } from "@/types/connectors/capability"
-import type { ChannelKind } from "@/types/connectors/event"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { TransportMode } from "@cognia/plugin-contract/types/connectors/adapter"
+import type { Capability } from "@cognia/plugin-contract/types/connectors/capability"
+import type { ChannelKind } from "@cognia/plugin-contract/types/connectors/event"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import type {
   CapabilitySuppression,
   EffectiveCapabilitySnapshot,
 } from "@/types/connectors/effective-capability"
-import type { ConnectorRuntimeCapabilityMatrix } from "@/types/connectors/runtime-capability"
-import { connectorRuntimeCapabilitiesForScope } from "@/types/connectors/runtime-capability"
+import type { ConnectorRuntimeCapabilityMatrix } from "@cognia/plugin-contract/types/connectors/runtime-capability"
+import { connectorRuntimeCapabilitiesForScope } from "@cognia/plugin-contract/types/connectors/runtime-capability"
 import type { ConnectedScopes } from "./oauth-scope-audit"
 import { getPlatformCapabilities } from "./platform-capabilities"
 

@@ -3,7 +3,7 @@ import {
   __setAgentTraceNowForTesting,
   setAgentTraceWriter,
 } from "@cognia/agent-trace/emitter"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 import { TURN_INTERRUPTED_REASON } from "@cognia/agent-config-types/turn-outcome"
 import { logicalTurns } from "@/lib/observability/aggregate-series"
 import {

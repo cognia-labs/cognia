@@ -15,7 +15,7 @@
 
 import type { Diagnostic } from "@/lib/workflow/diagnostics/types"
 import { validateNodeParams, type FieldError } from "@/lib/workflow/nodes/validate-params"
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 
 /**
  * Params that carry the content a node acts on — what an author would say the

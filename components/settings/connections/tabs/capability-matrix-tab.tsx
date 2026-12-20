@@ -36,7 +36,7 @@ import {
   A2UI_COMPONENT_KINDS,
   type A2UIComponentKind,
   type A2UIComponentSupport,
-} from "@/types/connectors/capability"
+} from "@cognia/plugin-contract/types/connectors/capability"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 
 function tierClassName(support: A2UIComponentSupport): string {

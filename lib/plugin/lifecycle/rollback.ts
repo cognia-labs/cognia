@@ -29,7 +29,7 @@ import {
   runtimeResumeStateOf,
   type RuntimeResumeState,
 } from "./runtime-state"
-import type { PluginInstallOriginRecord } from "@/types/plugin/plugin-cogset"
+import type { PluginInstallOriginRecord } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 // =============================================================================
 // Types

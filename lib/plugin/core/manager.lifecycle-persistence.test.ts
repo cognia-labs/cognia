@@ -16,7 +16,7 @@ import {
 } from "./lifecycle-state"
 import { usePluginStore, getPluginLastUsedAt } from "@/stores/plugin-runtime"
 import { isPluginSuspendEligible } from "./idle-policy"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 const TEST_MANIFEST: PluginManifest = {
   id: "dexie-parity-plugin",

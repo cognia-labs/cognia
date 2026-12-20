@@ -4,7 +4,7 @@ import type { ChatSession } from "@cognia/agent-config-types"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { GOAL_NOW, makeGoal } from "@/lib/storybook/fixtures/goal"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 // next-intl is globally mocked in jest.setup.ts (resolves keys against en.json).
 

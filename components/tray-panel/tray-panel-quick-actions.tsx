@@ -25,7 +25,7 @@ import { resolveIcon } from "@/lib/icons/resolve-icon"
 import { resolveLabel } from "@/lib/tray-panel/defaults"
 import type { TrayPanelAction } from "@/lib/tray-panel/types"
 import { cn } from "@/lib/utils"
-import type { GlanceModuleSize } from "@/types/glance/layout"
+import type { GlanceModuleSize } from "@cognia/plugin-contract/types/glance/layout"
 
 import { TrayPanelFieldControl } from "./tray-panel-field-control"
 import { useTrayPanelRunner } from "./tray-panel-runner"

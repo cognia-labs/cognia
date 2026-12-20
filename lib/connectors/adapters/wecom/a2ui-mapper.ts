@@ -15,9 +15,9 @@
  */
 
 import { namespacedCallbackAction } from "@/lib/ai/agent/execution/hitl/callback-prefixes"
-import type { A2UIMessageSegment } from "@/types/connectors/segment"
-import type { ConnectorCallbackEvent } from "@/types/connectors/interaction"
-import { buildConversationKey } from "@/types/connectors/event"
+import type { A2UIMessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import type { ConnectorCallbackEvent } from "@cognia/plugin-contract/types/connectors/interaction"
+import { buildConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import {
   walkA2UISurface,
   resolveButtonWireAction,

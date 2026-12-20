@@ -84,9 +84,12 @@ import { getBus, __resetBusForTesting } from "./bus"
 import { __resetPruneCounterForTesting } from "./dedup"
 import { __resetSiblingBotCacheForTesting, type SiblingClassification } from "./sibling-bots"
 import { __resetSiblingInterplayBudgetForTesting } from "./at-gate"
-import type { NormalizedInboundEvent, PlatformAdapter } from "@/types/connectors"
+import type {
+  NormalizedInboundEvent,
+  PlatformAdapter,
+} from "@cognia/plugin-contract/types/connectors/index"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import type { TriggerPolicy } from "@/types/connectors/policy"
+import type { TriggerPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 /** Matches every event these tests send, so routing never masks the guard. */
 const ALWAYS_TRIGGER: TriggerPolicy = {

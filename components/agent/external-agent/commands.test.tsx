@@ -6,7 +6,7 @@ import { NextIntlClientProvider } from "next-intl"
 import en from "@/i18n/messages/en.json"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { ExternalAgentCommands } from "./commands"
-import type { AcpAvailableCommand } from "@/types/agent/external-agent"
+import type { AcpAvailableCommand } from "@cognia/plugin-contract/types/agent/external-agent"
 import {
   HOVER_REVEAL_FORBIDDEN_CLASSES,
   HOVER_REVEAL_REQUIRED_VARIANTS,

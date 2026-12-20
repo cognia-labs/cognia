@@ -51,8 +51,8 @@ import {
   WALLPAPER_TRANSITION_EASINGS,
   WALLPAPER_TRANSITIONS,
   type WallpaperRotationSettings,
-} from "@/types/appearance/wallpaper-rotation"
-import type { Wallpaper } from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/wallpaper-rotation"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 
 export interface WallpaperRotationCardProps {
   rotation: WallpaperRotationSettings

@@ -4,7 +4,7 @@ import type {
   TwinSourceFormat,
   TwinSourceKind,
   VectorBackend,
-} from "@/types/twin"
+} from "@cognia/plugin-contract/types/twin/index"
 import type { DocumentSnapshot } from "@cognia/document/types"
 
 /** Original parsed text and navigation data frozen with one immutable index revision. */

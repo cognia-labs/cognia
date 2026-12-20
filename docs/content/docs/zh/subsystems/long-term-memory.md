@@ -73,7 +73,7 @@ components/mobile/memory/       # 同一 hook 之上的手机外壳
 app/(app)/memory/                     # 管理页路由
 ```
 
-内核被抽取为 `@cognia/memory` 以便独立构建；`types/memory/memory.ts` 是一个边界 shim，转导出 `@cognia/memory/types/memory`，从而让约 80 个既有导入方保持不变。
+内核被抽取为 `@cognia/memory` 以便独立构建；`packages/plugin-contract/src/types/memory/memory.ts` 是一个边界 shim，转导出 `@cognia/memory/types/memory`，从而让约 80 个既有导入方保持不变。
 
 ## 类型模型
 

@@ -5,7 +5,7 @@ import type {
   StartupDecision,
 } from "@cognia/logging/startup-policy"
 import { loggers } from "@cognia/logging"
-import type { PluginSource } from "@/types/plugin"
+import type { PluginSource } from "@cognia/plugin-contract/types/plugin/index"
 
 /**
  * Startup admission (ADR-0260 §2): whether one boot may run a plugin's code.

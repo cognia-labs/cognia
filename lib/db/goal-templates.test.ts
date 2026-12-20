@@ -1,5 +1,5 @@
 import { getDb } from "@/lib/db/schema"
-import type { GoalTemplate } from "@/types/goal"
+import type { GoalTemplate } from "@cognia/plugin-contract/types/goal"
 import { createDbTestFixture } from "./test-fixture"
 import {
   deleteGoalTemplate,

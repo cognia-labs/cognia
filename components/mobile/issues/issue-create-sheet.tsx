@@ -24,7 +24,7 @@ import {
   type IssuePriority,
   type IssueProject,
   type IssueStatus,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 
 export interface IssueCreateSheetProps {
   open: boolean

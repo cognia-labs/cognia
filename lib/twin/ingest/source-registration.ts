@@ -1,4 +1,4 @@
-import type { TwinSource } from "@/types/twin"
+import type { TwinSource } from "@cognia/plugin-contract/types/twin/index"
 import { createTwinSource, type TwinSourceDraft } from "@/lib/db/twin-sources"
 import { getDb } from "@/lib/db/schema"
 import {

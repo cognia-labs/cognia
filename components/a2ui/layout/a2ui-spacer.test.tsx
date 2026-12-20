@@ -5,7 +5,10 @@
 import React from "react"
 import { render } from "@testing-library/react"
 import { A2UISpacer } from "./a2ui-spacer"
-import type { A2UISpacerComponent, A2UIComponentProps } from "@/types/a2ui/schema"
+import type {
+  A2UISpacerComponent,
+  A2UIComponentProps,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 describe("A2UISpacer", () => {
   const mockOnAction = jest.fn()

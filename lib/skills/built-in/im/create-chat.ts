@@ -99,7 +99,8 @@ const skill: BuiltInSkill<typeof schema> = {
         firstMessage = "pii_blocked"
       } else {
         const { enqueueAuthorized } = await import("@/lib/connectors/delivery-gateway")
-        const { newIdempotencyKey } = await import("@/types/connectors/outbound")
+        const { newIdempotencyKey } =
+          await import("@cognia/plugin-contract/types/connectors/outbound")
         const runScope = resolveBuiltInSkillRunScope(ctx)
         const delivered = await enqueueAuthorized(
           {

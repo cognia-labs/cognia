@@ -21,7 +21,7 @@ import type {
   ExternalAgentDelegationRule,
   CreateExternalAgentInput,
   UpdateExternalAgentInput,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import {
   createAgentFromPreset,
   type ExternalAgentPresetId,

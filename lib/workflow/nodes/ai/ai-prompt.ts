@@ -27,7 +27,10 @@ import { resolveNodeApiKey } from "../shared/executor-support"
 import { budgetedLlmClient } from "@/lib/execution/run-budget-rail"
 import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
 import type { HostStepUsage, StepUsageTokens } from "@/lib/workflow/runs/step-cost"
-import type { StepExecutionContext, StepExecutionResult } from "@/types/workflow/visual"
+import type {
+  StepExecutionContext,
+  StepExecutionResult,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import type { ApiFlavor } from "@cognia/provider-types/provider"
 import { LOCAL_PROVIDER_NAMES } from "@cognia/provider-types/local-provider"
 import type { PiiGateMode } from "./pii-gate"

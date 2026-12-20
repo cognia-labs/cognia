@@ -18,7 +18,7 @@ import {
   localizeGeneratedComponents,
   type GeneratorFactoryKind,
 } from "./localization"
-import type { A2UIComponent } from "@/types/a2ui/schema"
+import type { A2UIComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import { generateAppFromDescription } from "./index"
 
 const factoryComponents: Record<GeneratorFactoryKind, () => A2UIComponent[]> = {

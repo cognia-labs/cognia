@@ -1,8 +1,8 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { getDb } from "@/lib/db/schema"
-import type { AgentTeam } from "@/types/agent/agent-team"
-import type { ProjectEnvironmentVersion } from "@/types/project-environment"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { ProjectEnvironmentVersion } from "@cognia/plugin-contract/types/project-environment"
 import { createLocalTauriExecutionEnvironment } from "@/lib/ai/agent/execution/local-tauri-environment"
 import { createDurableTeamCoordinator } from "./durable-runtime"
 import { beginDurableDispatch } from "./durable-dispatch"
@@ -13,7 +13,7 @@ import { childStopProof } from "@cognia/agent-orchestration/replay"
 import { createDecisionLedger } from "@cognia/agent-orchestration/decision-ledger"
 import * as runtimeDb from "@/lib/db/agent-team-runtime"
 import { createMemoryTeamRunStore } from "@cognia/agent-orchestration/memory-store"
-import type { AgentTeamExecutionConstraints } from "@/types/agent/agent-team-runtime"
+import type { AgentTeamExecutionConstraints } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 const mockLiveSidecarSessions = jest.fn<Promise<ReadonlySet<string> | undefined>, []>()
 const mockLiveExternalProcesses = jest.fn<Promise<ReadonlySet<string> | undefined>, []>()
 jest.mock("@/lib/ai/agent/external/agent-transport", () => ({

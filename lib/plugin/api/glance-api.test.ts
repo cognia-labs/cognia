@@ -7,8 +7,11 @@
 import { createGlanceAPI } from "./glance-api"
 import { GlancePluginModuleError, glancePluginModules } from "@/lib/glance/plugin-registry"
 import type { GlancePluginModuleData, GlancePluginModuleDef } from "@/lib/glance/plugin-data"
-import type { PluginGlanceModuleData, PluginManifestGlanceModuleDef } from "@/types/plugin"
-import { pluginEntryId } from "@/types/glance/layout"
+import type {
+  PluginGlanceModuleData,
+  PluginManifestGlanceModuleDef,
+} from "@cognia/plugin-contract/types/plugin/index"
+import { pluginEntryId } from "@cognia/plugin-contract/types/glance/layout"
 
 jest.mock("@cognia/logging", () => {
   const logger = { warn: jest.fn(), debug: jest.fn(), info: jest.fn(), error: jest.fn() }

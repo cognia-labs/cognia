@@ -17,7 +17,7 @@
  * than opening a second one.
  */
 
-import type { IssueCounter } from "@/types/issues"
+import type { IssueCounter } from "@cognia/plugin-contract/types/issues/index"
 import { getDb } from "./schema"
 
 /**

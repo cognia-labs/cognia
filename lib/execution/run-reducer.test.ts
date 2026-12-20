@@ -1,6 +1,10 @@
 import { reduceRunEvents, usageFrom } from "./run-reducer"
 import { __resetRunRetryHandlersForTesting, registerRunRetryHandler } from "./run-retry-registry"
-import type { ExecutionRun, ExecutionRunKind, RunEvent } from "@/types/execution/run"
+import type {
+  ExecutionRun,
+  ExecutionRunKind,
+  RunEvent,
+} from "@cognia/plugin-contract/types/execution/run"
 
 const baseRun: ExecutionRun = {
   id: "run-1",

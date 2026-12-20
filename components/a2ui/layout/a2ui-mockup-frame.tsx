@@ -2,7 +2,10 @@
 
 import { cn } from "@/lib/utils"
 import { resolveStringOrPath } from "@cognia/a2ui-core/data-model"
-import type { A2UIComponentProps, A2UIMockupFrameComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIMockupFrameComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 function getFrameClass(frameStyle: A2UIMockupFrameComponent["frameStyle"]) {
   switch (frameStyle) {

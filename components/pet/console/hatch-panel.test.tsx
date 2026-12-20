@@ -9,7 +9,7 @@ jest.mock("../pet-renderer", () => ({
 
 import { toast } from "sonner"
 import type { PetActionOutcome } from "@/lib/pet/console/outcome-messages"
-import type { PetBones } from "@/types/pet"
+import type { PetBones } from "@cognia/plugin-contract/types/pet/index"
 import { HatchPanel } from "./hatch-panel"
 
 const bones = {} as PetBones

@@ -3,7 +3,7 @@ import type {
   RunActivityCategory,
   RunActivitySnapshot,
   RunActivityTarget,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 import { hasNoLeakingPiiDeep, normalizeForRedaction, redactText } from "@cognia/redact"
 
 const LABEL_LIMIT = 120

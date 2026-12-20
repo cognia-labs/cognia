@@ -13,7 +13,10 @@ jest.mock("@/lib/automation/client", () => ({
 }))
 
 import { desktop } from "@/lib/automation/client"
-import type { StepExecutionContext, TriggerEvent } from "@/types/workflow/visual"
+import type {
+  StepExecutionContext,
+  TriggerEvent,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import "./desktop"
 import { getExecutor } from "../registry"
 

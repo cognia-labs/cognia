@@ -1,4 +1,4 @@
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { WorkflowSaveConflictError } from "./save-conflict-error"
 
 describe("WorkflowSaveConflictError", () => {

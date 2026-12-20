@@ -6,7 +6,7 @@ import {
   BUILTIN_GLACIER_AMBIENT_ID,
   DEFAULT_SEASONAL_EFFECTS,
   type SeasonalEffectsSettings,
-} from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/index"
 
 let mockSeasonal: SeasonalEffectsSettings | undefined = undefined
 let mockHighContrast: "off" | "light" | "dark" = "off"

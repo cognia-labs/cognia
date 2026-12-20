@@ -44,7 +44,7 @@ import type {
   CursorPosition,
   ContentUpdate,
   CollaborationUpdate,
-} from "@/types/canvas/collaboration"
+} from "@cognia/plugin-contract/types/canvas/collaboration"
 import * as canvasSessionsDb from "@/lib/db/canvas-sessions"
 import { registerCanvasExternalContentSync } from "@/lib/canvas/pending-edits"
 import { loggers } from "@cognia/logging"

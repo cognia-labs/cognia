@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { usePluginPreInstall } from "./use-plugin-pre-install"
 import type { RunMarketplaceInstallOpts } from "@/lib/plugin/marketplace/install-flow"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 const trackEvent = jest.fn(async () => true)
 jest.mock("@/lib/telemetry/events/track-event", () => ({

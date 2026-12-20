@@ -31,15 +31,18 @@ import type {
   ConnectorCallbackBindingKind,
   ConnectorCallbackBindingRow,
   ConnectorCallbackEvent,
-} from "@/types/connectors/interaction"
-import { parseConversationKey, type ConversationDeliveryTarget } from "@/types/connectors/event"
+} from "@cognia/plugin-contract/types/connectors/interaction"
+import {
+  parseConversationKey,
+  type ConversationDeliveryTarget,
+} from "@cognia/plugin-contract/types/connectors/event"
 import type { enqueueGoverned as EnqueueOutboundFn } from "@/lib/connectors/delivery-gateway"
 import { getDb } from "@/lib/db/schema"
 import { getLarkStrictCallbackAuthorizationMode } from "./feature-flags"
 import { hashOpenId, resolveConnectorPrincipal } from "./principal/resolve"
 import { samePersonForHost } from "@/lib/execution/personal-visibility"
 import { safeStableActivityId } from "@/lib/execution/run-activity"
-import type { ExecutionRunBinding } from "@/types/execution/run"
+import type { ExecutionRunBinding } from "@cognia/plugin-contract/types/execution/run"
 
 export type CallbackDenyReason =
   | "principal_unbound"

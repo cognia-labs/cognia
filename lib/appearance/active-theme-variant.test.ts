@@ -1,5 +1,5 @@
 import { resolveActiveThemeColors } from "@/lib/themes"
-import type { CustomTheme, ThemeColors } from "@/types/plugin/plugin"
+import type { CustomTheme, ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 
 import {
   customThemeBaseVariant,

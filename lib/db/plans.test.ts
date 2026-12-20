@@ -1,5 +1,5 @@
-import type { AgentPlan, PlanConfig } from "@/types/agent/plan"
-import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
+import type { AgentPlan, PlanConfig } from "@cognia/plugin-contract/types/agent/plan"
+import { DEFAULT_PLAN_CONFIG } from "@cognia/plugin-contract/types/agent/plan"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import {

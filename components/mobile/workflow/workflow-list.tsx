@@ -32,7 +32,7 @@ import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
 import { STAGGER_CHILD, STAGGER_CONTAINER } from "@/lib/ui/motion"
 import { useSettingsStore } from "@/stores/settings"
 import { useWorkflowLibraryStore } from "@/stores/workflow"
-import type { WorkflowRow, WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRow, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { cn } from "@/lib/utils"
 import { COMPACT_PAGE_MIN_H } from "@/lib/shell/compact-shell"
 

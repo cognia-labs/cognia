@@ -11,7 +11,7 @@ import {
   getArtifactPreviewComponent,
 } from "./artifact-api"
 import { initializePluginPermissions } from "./permission-api"
-import type { ArtifactRenderer } from "@/types/plugin/plugin"
+import type { ArtifactRenderer } from "@cognia/plugin-contract/types/plugin/plugin"
 
 // Mock artifact renderers to prevent heavy dependency chain (react-vega etc.)
 jest.mock("@/components/artifacts/artifact-renderers", () => ({

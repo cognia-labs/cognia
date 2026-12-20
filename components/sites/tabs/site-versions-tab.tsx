@@ -35,7 +35,7 @@ import type {
   SiteResourceRow,
   SiteVersionRow,
   SiteVersionStatus,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 import { SiteBuildLogViewer } from "../site-build-log-viewer"
 import { SITE_DEPLOYMENT_FACE, SITE_VERSION_FACE, SiteStatusPill } from "../site-status"
 

@@ -19,18 +19,18 @@ import { stableJson } from "@/lib/utils/stable-json"
 import type { PrincipalRefV1 } from "@cognia/plugin-contract/types/execution/acting-identity"
 import type { StoredMessage } from "@cognia/agent-config-types"
 import type { OutboundJobRow } from "@/lib/db/connector-types"
-import type { OutboundRequest } from "@/types/connectors"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/index"
 import type {
   ConnectorCallbackBindingRow,
   ConnectorCallbackEvent,
-} from "@/types/connectors/interaction"
-import type { A2UISegmentContent } from "@/types/connectors/segment"
+} from "@cognia/plugin-contract/types/connectors/interaction"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
 import { recordCallbackBinding, buildActionId } from "./adapters/_shared/a2ui-mapper"
 import { buildA2UISegment } from "./a2ui-bridge/a2ui-to-segments"
 import { resolveScheduledNoticeI18n } from "./scheduled-notice-i18n"
 import { authorizeConnectorCallback, actorScopeSatisfied } from "./callback-authorization"
 import { connectorVendor } from "./vendor-contribution"
-import { parseConversationKey } from "@/types/connectors/event"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import { normalizeToolId } from "@/lib/policy/risk/outbound-tools"
 
 const DISCLOSURE_TTL = 24 * 60 * 60 * 1000

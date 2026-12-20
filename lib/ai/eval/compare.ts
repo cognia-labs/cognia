@@ -8,9 +8,13 @@
  */
 
 import { SCORING_VERSION } from "@cognia/eval-core"
-import type { EvalReport } from "@/types/eval/eval"
+import type { EvalReport } from "@cognia/plugin-contract/types/eval/eval"
 import type { EvalRunCaseRow } from "@/lib/db/eval-run-cases"
-import type { ComparisonCell, ComparisonRow, RunComparison } from "@/types/eval/comparison"
+import type {
+  ComparisonCell,
+  ComparisonRow,
+  RunComparison,
+} from "@cognia/eval-core/domain/comparison"
 
 function criteriaKey(report: EvalReport) {
   if (report.scoringVersion !== SCORING_VERSION || (report.status && report.status !== "completed"))

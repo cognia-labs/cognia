@@ -19,7 +19,10 @@
  */
 
 import type { UIMessage } from "ai"
-import type { EntityReferenceMember, EntitySelectionRef } from "@/types/artifact/artifact"
+import type {
+  EntityReferenceMember,
+  EntitySelectionRef,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 import { estimateFallbackTokens } from "@/lib/ai/tokens/fallback-estimator"
 import {
   MAX_ENTITY_SNAPSHOT_CHARS,

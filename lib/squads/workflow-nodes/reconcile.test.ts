@@ -32,7 +32,11 @@ import { installTeamWorkflowNodeRuntime } from "./install"
 
 // The workflow engine reaches these nodes through its port (ADR-0217).
 installTeamWorkflowNodeRuntime()
-import type { StepExecutionContext, TriggerEvent, WorkflowNodeKind } from "@/types/workflow/visual"
+import type {
+  StepExecutionContext,
+  TriggerEvent,
+  WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 const trigger: TriggerEvent = { workflowId: "wf", kind: "trigger.manual", payload: {}, originAt: 1 }
 

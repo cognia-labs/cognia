@@ -5,7 +5,7 @@
 import "fake-indexeddb/auto"
 
 import { latestBalanceSnapshot, recordBalanceSnapshot } from "./store"
-import type { BalanceSnapshot } from "@/types/subscription"
+import type { BalanceSnapshot } from "@cognia/plugin-contract/types/subscription/index"
 
 import { getDb, __resetDbForTesting } from "@/lib/db/schema"
 

@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core"
-import type { AdapterContext, NormalizedInboundEvent } from "@/types/connectors"
+import type {
+  AdapterContext,
+  NormalizedInboundEvent,
+} from "@cognia/plugin-contract/types/connectors/index"
 
 const mockRecordCallbackBinding = jest.fn().mockResolvedValue(undefined)
 jest.mock("@/lib/connectors/adapters/_shared/a2ui-mapper", () => ({

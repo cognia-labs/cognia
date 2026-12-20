@@ -7,7 +7,7 @@ import { act, renderHook } from "@testing-library/react"
 
 import type { Character, Skill, Team } from "@cognia/agent-config-types"
 import type { PluginRow } from "@/lib/db/plugin-types"
-import type { TwinDraft } from "@/types/twin"
+import type { TwinDraft } from "@cognia/plugin-contract/types/twin/index"
 import { templateCatalog } from "@/lib/templates/catalog"
 import { createTemplateDefinition } from "@/lib/templates/contracts"
 
@@ -123,7 +123,7 @@ jest.mock("@/lib/slash-commands/registry", () => ({
   subscribeSlashCommands: jest.fn(() => () => {}),
   getSlashCommandsVersion: jest.fn(() => 0),
 }))
-jest.mock("@/types/agent/agent-team", () => ({
+jest.mock("@cognia/plugin-contract/types/agent/agent-team", () => ({
   BUILT_IN_TEAM_TEMPLATES: [
     {
       id: "parallel-review",

@@ -29,8 +29,8 @@ import { createAdapterInstance, updateAdapterInstance } from "@/lib/db/adapter-i
 import { connectorsHttpRequest } from "@/lib/connectors/tauri/commands"
 import { emitCredentialsRotated } from "@/lib/connectors/credentials-events"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import type { TransportMode } from "@/types/connectors/adapter"
-import { defaultTriggerPolicyFor } from "@/types/connectors/policy"
+import type { TransportMode } from "@cognia/plugin-contract/types/connectors/adapter"
+import { defaultTriggerPolicyFor } from "@cognia/plugin-contract/types/connectors/policy"
 import { connectorWebhookPath } from "@/lib/connectors/server-transport"
 import { useConnectorIngress } from "@/hooks/use-connector-ingress"
 import {

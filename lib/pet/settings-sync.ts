@@ -27,7 +27,11 @@
 
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import { petSettingsView } from "./settings"
-import { DEFAULT_PET_DESKTOP_OVERLAY, DEFAULT_PET_SETTINGS, type PetSettings } from "@/types/pet"
+import {
+  DEFAULT_PET_DESKTOP_OVERLAY,
+  DEFAULT_PET_SETTINGS,
+  type PetSettings,
+} from "@cognia/plugin-contract/types/pet/index"
 import { z } from "zod"
 import { getWindowRole } from "@/lib/platform/window-role"
 import { getDb } from "@/lib/db/schema"

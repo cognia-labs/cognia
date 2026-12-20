@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import type { IssueProjectProgress } from "@/lib/issues/project-progress"
-import type { IssueProject } from "@/types/issues"
+import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import type { LabelRow } from "@/types/labels"
 import { IssueRail } from "./issue-rail"
 

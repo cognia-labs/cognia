@@ -12,7 +12,7 @@
 import { getDb, withDbReopenRetry } from "@/lib/db/schema"
 import { decrementPetInventory, nextMonotonicPetMs } from "@/lib/db/pet"
 import { latestTombstoneAtInDb } from "@/lib/db/tombstones"
-import { normalizeCoins, type PetShopItem } from "@/types/pet"
+import { normalizeCoins, type PetShopItem } from "@cognia/plugin-contract/types/pet/index"
 import { commitPetEvent, enqueuePetWork } from "@/lib/pet/runtime/pet-controller"
 import {
   assertPetScopeCurrent,

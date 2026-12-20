@@ -20,7 +20,7 @@ jest.mock("@/lib/platform/detect", () => ({
 }))
 jest.mock("@/lib/accounts/active-account-id", () => ({ getActiveAccountId: () => "acct" }))
 
-import type { PluginCommandResult } from "@/types/plugin"
+import type { PluginCommandResult } from "@cognia/plugin-contract/types/plugin/index"
 
 import {
   __resetPluginConfigReferencesForTesting,

@@ -29,7 +29,7 @@ import {
   DEFAULT_EXTERNAL_BRIDGE_SETTINGS,
   withKnownBridgeScopes,
   type ExternalBridgeSettings,
-} from "@/types/external-bridge"
+} from "@cognia/plugin-contract/types/external-bridge/index"
 
 import { BridgeNav, type BridgeNavBadge } from "./components/bridge-nav"
 import {

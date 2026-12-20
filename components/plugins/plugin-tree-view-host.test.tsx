@@ -5,7 +5,7 @@
 import { render, screen, act, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { PluginTreeViewHost } from "./plugin-tree-view-host"
-import type { PluginTreeNode, TreeDataProvider } from "@/types/plugin/plugin-view"
+import type { PluginTreeNode, TreeDataProvider } from "@cognia/plugin-contract/types/plugin/plugin-view"
 import { registerCommand, __resetCommandRegistryForTesting } from "@/lib/plugin/commands/registry"
 
 afterEach(() => __resetCommandRegistryForTesting())

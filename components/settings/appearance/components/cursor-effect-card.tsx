@@ -32,7 +32,7 @@ import {
   type CursorEffectColorMode,
   type CursorEffectKind,
   type CursorEffectSettings,
-} from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/index"
 
 const COLOR_MODES: readonly CursorEffectColorMode[] = ["accent", "pack", "custom", "rainbow"]
 

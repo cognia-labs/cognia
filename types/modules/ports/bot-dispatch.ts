@@ -9,8 +9,8 @@
 // there are no bots: inbound and event hand-offs are no-ops, there is nothing
 // to cancel, and no desktop event is watched for bots.
 
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { BotEventProvenanceV1 } from "@/types/bot/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { BotEventProvenanceV1 } from "@cognia/plugin-contract/types/bot/event"
 
 export interface BotConnectorInboundInput {
   event: NormalizedInboundEvent

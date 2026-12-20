@@ -8,7 +8,7 @@ import {
   clearLinkMatchersForPlugin,
   registerLinkMatcher,
 } from "@/lib/plugin/api/link-matchers"
-import type { LinkMatcherProps } from "@/types/plugin/plugin-link-matcher"
+import type { LinkMatcherProps } from "@cognia/plugin-contract/types/plugin/plugin-link-matcher"
 import { chatMarkdownUrlTransform } from "./rendering-policy"
 import { notifyInlineLinksChanged, registerInlineLinkKind } from "@/lib/chat/inline-links"
 

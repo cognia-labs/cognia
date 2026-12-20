@@ -4,7 +4,7 @@ import "fake-indexeddb/auto"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
-import type { VisualWorkflow, TriggerEvent } from "@/types/workflow/visual"
+import type { VisualWorkflow, TriggerEvent } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   extractWorkflowCronConfig,
   reconcileLiveWorkflowCronEvent,

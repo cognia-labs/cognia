@@ -8,7 +8,7 @@ import { render, screen } from "@testing-library/react"
 jest.mock("@/components/ui/tooltip")
 
 import { PolicyInfo } from "./policy-info"
-import type { TriggerPolicy } from "@/types/connectors/policy"
+import type { TriggerPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 function makePolicy(overrides: Partial<TriggerPolicy> = {}): TriggerPolicy {
   return {

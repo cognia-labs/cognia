@@ -1,5 +1,5 @@
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { Artifact, CanvasDocument } from "@/types/artifact/artifact"
+import type { Artifact, CanvasDocument } from "@cognia/plugin-contract/types/artifact/artifact"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { putLibraryAsset, putSessionAsset } from "@/lib/db/session-assets"

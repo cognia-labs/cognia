@@ -55,7 +55,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { buttonVariants } from "@/components/ui/button"
-import type { Twin } from "@/types/twin"
+import type { Twin } from "@cognia/plugin-contract/types/twin/index"
 import {
   archiveTwin,
   cloneTwin,

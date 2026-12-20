@@ -19,8 +19,11 @@ import { listen } from "@tauri-apps/api/event"
 import { createLarkAdapter, partitionLarkDeliveryBatches } from "./index"
 import { normalizeLarkCardPresentation } from "./card-presentation"
 import { connectorsLarkUserAuth } from "@/lib/connectors/tauri/commands"
-import type { AdapterContext, NormalizedInboundEvent } from "@/types/connectors"
-import type { ConnectorCallbackDecision } from "@/types/connectors/interaction"
+import type {
+  AdapterContext,
+  NormalizedInboundEvent,
+} from "@cognia/plugin-contract/types/connectors/index"
+import type { ConnectorCallbackDecision } from "@cognia/plugin-contract/types/connectors/interaction"
 
 import dmTextFixture from "./fixtures/dm-text.json"
 

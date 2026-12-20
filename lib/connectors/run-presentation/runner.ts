@@ -4,7 +4,7 @@
  * text summaries across bound messaging adapters with PII redaction checks.
  */
 import { connectorVendor } from "@/lib/connectors/vendor-contribution"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import { liveQuery, type Subscription } from "dexie"
 import { getDb } from "@/lib/db/schema"
 import { waitForOutboundTerminal } from "@/lib/db/outbound-jobs"
@@ -18,7 +18,7 @@ import type {
   RunPresentationRef,
   RunProjectionSnapshot,
   RunEventType,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { appendAudit } from "@/lib/connectors/audit"
 import { buildA2UISegment } from "@/lib/connectors/a2ui-bridge/a2ui-to-segments"

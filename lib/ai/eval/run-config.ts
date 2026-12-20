@@ -10,9 +10,14 @@
  * unit-testable without Dexie / a sidecar.
  */
 
-import type { EvalCase, EvalDataset, EvalReport, Scorer } from "@/types/eval/eval"
-import type { EvalDatasetVersion } from "@/types/eval/version"
-import type { EvalRunConfig, TargetSpec, CaseSubset } from "@/types/eval/run-config"
+import type {
+  EvalCase,
+  EvalDataset,
+  EvalReport,
+  Scorer,
+} from "@cognia/plugin-contract/types/eval/eval"
+import type { EvalDatasetVersion } from "@cognia/eval-core/domain/version"
+import type { EvalRunConfig, TargetSpec, CaseSubset } from "@cognia/eval-core/domain/run-config"
 import type { SaveCaseResultInput } from "@/lib/db/eval-run-cases"
 import { runDatasetEval } from "./index"
 import { gateTextForModel } from "@cognia/redact"

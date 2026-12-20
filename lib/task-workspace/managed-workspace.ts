@@ -14,7 +14,10 @@ import { getRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
 import { assertSessionWritable } from "@/lib/chat/session-write-guard"
 import { decodeBase64, encodeBase64 } from "@/lib/share/encoding"
 import { sha256Hex } from "@/lib/share/hash"
-import type { SessionExecutionContext, SessionWorkspaceBinding } from "@/types/execution-context"
+import type {
+  SessionExecutionContext,
+  SessionWorkspaceBinding,
+} from "@cognia/plugin-contract/types/execution-context"
 import {
   createSessionExecutionContext,
   resolveSessionWorkspaceRoot,

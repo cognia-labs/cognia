@@ -22,7 +22,7 @@ import type {
   ProjectMiningRun,
   ProjectMiningRunEstimateRow,
   ProjectMiningRunStatus,
-} from "@/types/memory/governance"
+} from "@cognia/memory/types/governance"
 import { getDb } from "./schema"
 
 function newRunId(): string {

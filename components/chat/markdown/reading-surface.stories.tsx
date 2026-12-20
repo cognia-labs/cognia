@@ -9,7 +9,7 @@ import { StreamingTextPart } from "@/components/chat/streaming-text-part"
 import { MarkdownRenderer } from "@/components/chat/markdown-renderer"
 import { MessageShell } from "@/components/chat/message-shell"
 import { resolveMessageDisplayOptions } from "@/lib/chat/message-display"
-import type { MessageDisplayOverrides } from "@/types/appearance"
+import type { MessageDisplayOverrides } from "@cognia/plugin-contract/types/appearance/index"
 
 // ADR-0218 — one assistant turn exercising every part of the chat reading
 // surface: link styles and previews, inline code, highlight, an alert, a

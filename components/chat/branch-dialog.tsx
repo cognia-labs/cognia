@@ -38,7 +38,7 @@ import {
 } from "@/lib/chat/branch-session"
 import { surfaceBindingKey } from "@/lib/context-workbench/resource-session"
 import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
-import { getContextResourceKey } from "@/types/context-workbench"
+import { getContextResourceKey } from "@cognia/plugin-contract/types/context-workbench"
 import type { SessionSurfaceBinding } from "@cognia/agent-config-types"
 import { BranchMessagePicker } from "@/components/chat/branch-message-picker"
 import { usePlatform } from "@/hooks/use-platform"

@@ -4,7 +4,10 @@ import { createDiscordAdapter } from "./index"
 import { discordNonce } from "./serialize"
 import { getBus } from "@/lib/connectors/bus"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
-import type { AdapterContext, NormalizedInboundEvent } from "@/types/connectors"
+import type {
+  AdapterContext,
+  NormalizedInboundEvent,
+} from "@cognia/plugin-contract/types/connectors/index"
 
 jest.mock("@/lib/connectors/at-gate", () => ({ gateInboundEvent: jest.fn(async () => true) }))
 

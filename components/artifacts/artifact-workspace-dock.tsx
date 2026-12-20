@@ -46,7 +46,7 @@ import {
 } from "@/lib/ui/shell-dock-motion"
 import { magnetAsPercent, snapPanelSize } from "@/lib/ui/panel-snap"
 import { cn } from "@/lib/utils"
-import { WORKBENCH_RAIL_WIDTH_PX } from "@/types/shell/workbench-rail"
+import { WORKBENCH_RAIL_WIDTH_PX } from "@cognia/plugin-contract/types/shell/workbench-rail"
 import { useEffectiveWorkbenchRailPersistent as useWorkbenchRailPersistent } from "@/components/shell/use-workbench-rail-layout"
 import { useReportShellColumn } from "@/hooks/shell/use-report-shell-column"
 import { useChatRowBudget } from "@/hooks/shell/use-chat-row-budget"

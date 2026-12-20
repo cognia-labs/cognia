@@ -43,7 +43,7 @@ import {
   type MemorySortKey,
 } from "@/lib/memory/history-filter"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 
 export const MEMORY_CONSOLE_TABS = ["app", "health", "external"] as const
 export type MemoryConsoleTab = (typeof MEMORY_CONSOLE_TABS)[number]

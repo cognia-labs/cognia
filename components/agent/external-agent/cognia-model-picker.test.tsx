@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import en from "@/i18n/messages/en.json"
-import type { ExternalAgentProtocol } from "@/types/agent/external-agent"
+import type { ExternalAgentProtocol } from "@cognia/plugin-contract/types/agent/external-agent"
 import { CogniaModelPicker } from "./cognia-model-picker"
 
 const binding = { providerId: "gateway", modelId: "coder", accountId: "account-a" }

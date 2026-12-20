@@ -4,7 +4,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { dispatchPlanStepNode } from "./step-dispatch"
 import { executeAgent } from "@/lib/ai/agent/agent-executor"
-import { DEFAULT_PLAN_CONFIG, type AgentPlan } from "@/types/agent/plan"
+import { DEFAULT_PLAN_CONFIG, type AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 
 jest.mock("@/lib/ai/agent/agent-executor", () => ({ executeAgent: jest.fn() }))
 const fixture = createDbTestFixture({ seeded: false })

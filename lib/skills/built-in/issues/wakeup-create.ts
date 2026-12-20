@@ -16,7 +16,7 @@ import { z } from "zod"
 import { registerBuiltInSkill } from "../registry"
 import type { BuiltInSkill, BuiltInSkillContext } from "../types"
 import { buildConfirmSurface } from "../_shared/confirm-surface"
-import { ISSUE_STAGE_MAX, ISSUE_STATUSES } from "@/types/issues"
+import { ISSUE_STAGE_MAX, ISSUE_STATUSES } from "@cognia/plugin-contract/types/issues/index"
 import { ISSUE_WAKEUP_EVENT_KINDS, type IssueWakeupTriggerSpec } from "@/lib/issues/wakeups/model"
 import { issueRefSchema, resolveIssue, resolveIssueActor, resolveWorkspaceId } from "./_core"
 

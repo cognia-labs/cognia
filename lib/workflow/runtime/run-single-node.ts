@@ -12,7 +12,11 @@
 import { runWorkflow, type RunWorkflowResult } from "./orchestrator"
 import { getLatestRunOutputs } from "@/hooks/workflow/use-latest-run-outputs"
 import type { SecretResolver } from "./secret-resolver"
-import type { TriggerEvent, VisualWorkflow, WorkflowTriggeredFrom } from "@/types/workflow/visual"
+import type {
+  TriggerEvent,
+  VisualWorkflow,
+  WorkflowTriggeredFrom,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 export interface RunSingleNodeInput {
   workflow: VisualWorkflow

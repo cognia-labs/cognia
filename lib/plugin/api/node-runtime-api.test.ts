@@ -15,7 +15,7 @@ import { createNodeRuntimeAPI } from "./node-runtime-api"
 import { initializePluginPermissions, revokePluginPermissions } from "./permission-api"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import { invokePluginApi, isPluginGatewayAvailable } from "../core/transport"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import { getPluginApiMethodContract } from "@/lib/plugin/contracts/interface-catalog"
 import { getPluginApiWireOpContract } from "@cognia/plugin-sdk/contracts"
 

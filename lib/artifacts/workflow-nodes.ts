@@ -41,8 +41,12 @@ import {
 import { getArtifactExportFormats } from "@/components/artifacts/runtime-adapters"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { registerNodeExecutor } from "@/lib/workflow/nodes/registry"
-import type { StepExecutionContext } from "@/types/workflow/visual"
-import type { Artifact, ArtifactExportFormat, CanvasDocument } from "@/types/artifact/artifact"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
+import type {
+  Artifact,
+  ArtifactExportFormat,
+  CanvasDocument,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 /** Rasterising a large artifact is the slow one; the source formats are instant. */
 const EXPORT_TIMEOUT_MS = 2 * 60_000

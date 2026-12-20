@@ -33,7 +33,7 @@ import {
   petRemoteRefusalMessage,
   type PetActionOutcome,
 } from "@/lib/pet/console/outcome-messages"
-import type { PetConversationRow } from "@/types/pet"
+import type { PetConversationRow } from "@cognia/plugin-contract/types/pet/index"
 
 /** When to look for a reply the desktop answered `pending`, after sending. */
 export const REMOTE_CHAT_PENDING_POLLS_MS: readonly number[] = [3_000, 7_000, 15_000, 30_000]

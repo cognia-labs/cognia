@@ -29,7 +29,7 @@ import {
   unpublishWorkflowLifecycle,
 } from "./publication-lifecycle"
 import { WorkflowReadOnlyError } from "@/lib/workflow/definition/read-only"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 const dbFixture = createDbTestFixture()
 

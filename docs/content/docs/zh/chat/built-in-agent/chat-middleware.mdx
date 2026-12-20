@@ -100,7 +100,7 @@ flowchart LR
 | `ctx.chat.use(middleware)` | `lib/plugin/api/chat-api.ts:53` → `registerChatMiddleware` |
 | 桥 | `lib/plugin/bridge/chat-middleware-bridge.ts:30` |
 | 契约 | `lib/plugin/contracts/plugin-points.ts:752`（`"chat.middleware"`） |
-| 类型 | `types/plugin/plugin-chat-middleware.ts`（`ChatMiddlewareRequest:71`，签名 `:115`） |
+| 类型 | `packages/plugin-contract/src/types/plugin/plugin-chat-middleware.ts`（`ChatMiddlewareRequest:71`，签名 `:115`） |
 
 注册总在插件启用时发生；只有 **runner 调用点**查阅默认关闭的开关（`feature-flag.ts:18`），因此一次部署可让中间件以休眠态发布、再集中开启。
 

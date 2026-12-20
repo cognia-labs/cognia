@@ -1,7 +1,7 @@
 import { executeAiPrompt } from "./ai-prompt"
 import { createStreamSink } from "../../runtime/stream-sink"
 import { estimateCallCostUsd } from "@cognia/provider-core/providers/model-pricing"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 const mockStartSpan = jest.fn(() => ({ spanId: "span1", traceId: "trace1" }))
 const mockEndSpan = jest.fn()

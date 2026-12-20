@@ -6,7 +6,10 @@ import {
   GLANCE_REMOTE_HOST_OPERATIONS,
   buildLocalHostFeatureManifest,
 } from "@/lib/platform/host-feature-manifest"
-import { GLANCE_ACTIVITY_RANGES, GLANCE_MAX_PLUGIN_ENTRIES } from "@/types/glance/layout"
+import {
+  GLANCE_ACTIVITY_RANGES,
+  GLANCE_MAX_PLUGIN_ENTRIES,
+} from "@cognia/plugin-contract/types/glance/layout"
 import {
   GLANCE_REMOTE_COMMANDS,
   GLANCE_REMOTE_COMMAND_NAMES,

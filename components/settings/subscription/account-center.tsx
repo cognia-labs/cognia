@@ -39,7 +39,11 @@ import { getAccountDetail } from "@/lib/subscription/core/transport"
 import { isTauri } from "@/lib/tauri"
 import { useElementWidth } from "@/hooks/use-element-width"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import type { AccountDetail, AccountSummary, ProviderId } from "@/types/subscription"
+import type {
+  AccountDetail,
+  AccountSummary,
+  ProviderId,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 import { AccountPresetSelector } from "./account-preset-selector"
 import { AccountUsageChips, useAccountUsageIndex, type AccountUsage } from "./account-usage-chips"

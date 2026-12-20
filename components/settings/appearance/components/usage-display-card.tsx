@@ -15,7 +15,10 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { useUsageDisplayMode } from "@/hooks/usage/use-usage-display-mode"
-import { USAGE_DISPLAY_MODES, type UsageDisplayMode } from "@/types/appearance"
+import {
+  USAGE_DISPLAY_MODES,
+  type UsageDisplayMode,
+} from "@cognia/plugin-contract/types/appearance/index"
 
 export function UsageDisplayCard() {
   const t = useTranslations("settings.appearance.usageDisplay")

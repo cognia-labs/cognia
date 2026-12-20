@@ -1,8 +1,8 @@
 import { createWechatPersonalAdapter } from "@/lib/connectors/adapters/wechat-personal"
 import { createWechatOaAdapter } from "@/lib/connectors/adapters/wechat-oa"
 import { getAdapterInstance, commitWechatPersonalCheckpoint } from "@/lib/db/adapter-instances"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { PlatformAdapter } from "@/types/connectors/adapter"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
 import { createHash } from "node:crypto"
 import {
   ConnectorLoopback,

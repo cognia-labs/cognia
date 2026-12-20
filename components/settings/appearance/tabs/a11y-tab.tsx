@@ -42,7 +42,7 @@ import {
   type MotionSpeed,
   type WcagEnforcement,
   type WcagTarget,
-} from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/index"
 
 const WCAG_TARGETS: { value: WcagTarget; labelKey: string }[] = [
   { value: "off", labelKey: "wcag.target.off" },

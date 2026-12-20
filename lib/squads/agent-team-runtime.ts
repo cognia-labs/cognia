@@ -13,9 +13,13 @@
 
 import { nanoid } from "nanoid"
 import { loggers } from "@cognia/logging"
-import type { AgentTeam, AgentTeammate, AgentTeamTask } from "@/types/agent/agent-team"
-import type { AgentTeamRunStatus } from "@/types/agent/agent-team-runtime"
-import type { SubAgentTokenUsage } from "@/types/agent/sub-agent"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  AgentTeamTask,
+} from "@cognia/plugin-contract/types/agent/agent-team"
+import type { AgentTeamRunStatus } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
+import type { SubAgentTokenUsage } from "@cognia/plugin-contract/types/agent/sub-agent"
 import { openSquadReview, type SquadReviewOutcome } from "./gates/squad-review-gate"
 import {
   buildKnownCapabilityIds,
@@ -26,7 +30,10 @@ import { runWorkflow, type RunWorkflowResult } from "@/lib/workflow/runtime/orch
 import { installTeamWorkflowNodeRuntime } from "./workflow-nodes/install"
 // Re-exported for existing importers; the parser itself is a leaf (no runtime).
 export { parseProposedPlan } from "./plan-parse"
-import type { VisualWorkflow, WorkflowTriggeredFrom } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowTriggeredFrom,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { createConcurrencyController } from "@/lib/workflow/runtime/concurrency-controller"
 import { createModelPreferenceController } from "@/lib/workflow/runtime/model-preference-controller"
 import { cheapModelHintFromSettings } from "@/lib/ai/routing/cheap-model-hint"
@@ -58,7 +65,7 @@ import { isUltracodeActive, type UltracodeOverride } from "./ultracode/ultracode
 import { teamPromptContext } from "./team-prompts"
 import { squadRunReportText } from "./squad/squad-run-report"
 import { getPluginLifecycleHooks } from "@/lib/plugin/messaging/hooks-system"
-import { isTerminalRunStatus } from "@/types/execution/run"
+import { isTerminalRunStatus } from "@cognia/plugin-contract/types/execution/run"
 import { isTerminalTeamStatus, teamRunOutcome } from "@cognia/agent-orchestration/rules"
 import {
   executionEventForSettledTeamRun,
@@ -163,7 +170,7 @@ export interface RunTeamLifecycleDeps {
    */
   traceId?: string
   /** Parent IM ceiling inherited by every teammate dispatch in this run. */
-  parentPermissionCeiling?: import("@/types/agent/permission-ceiling").AgentPermissionCeiling
+  parentPermissionCeiling?: import("@cognia/plugin-contract/types/agent/permission-ceiling").AgentPermissionCeiling
   /**
    * Every teammate dispatch stays on this Host, over any host its binding
    * names (a delivery's run, ADR-0264 §5).
@@ -197,7 +204,7 @@ export interface RunTeamLifecycleDeps {
    * remote repository. Outranks `sessionWorkingDir` and the Squad's own
    * repositories, which name folders on this desktop.
    */
-  remoteWorkspace?: import("@/types/execution-context").SessionSshWorkspaceBinding
+  remoteWorkspace?: import("@cognia/plugin-contract/types/execution-context").SessionSshWorkspaceBinding
   /**
    * Depth of the team-completion → workflow → team chain that produced this
    * run (0 = root). Threaded by the `action.team.run` executor from the

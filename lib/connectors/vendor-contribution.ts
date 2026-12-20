@@ -19,16 +19,22 @@
  */
 
 import type { z } from "zod"
-import type { OutboundRequest, PlatformAdapter } from "@/types/connectors"
-import type { TransportMode } from "@/types/connectors/adapter"
-import type { Capability } from "@/types/connectors/capability"
+import type {
+  OutboundRequest,
+  PlatformAdapter,
+} from "@cognia/plugin-contract/types/connectors/index"
+import type { TransportMode } from "@cognia/plugin-contract/types/connectors/adapter"
+import type { Capability } from "@cognia/plugin-contract/types/connectors/capability"
 import type {
   ConversationReference,
   NormalizedInboundEvent,
   ParsedConversationKey,
-} from "@/types/connectors/event"
-import type { A2UISegmentContent, MessageSegment } from "@/types/connectors/segment"
-import type { RunProjectionSnapshot } from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/connectors/event"
+import type {
+  A2UISegmentContent,
+  MessageSegment,
+} from "@cognia/plugin-contract/types/connectors/segment"
+import type { RunProjectionSnapshot } from "@cognia/plugin-contract/types/execution/run"
 import type { IdentityPrincipalLinks } from "@/types/modules/ports/identity-principal-links"
 import type { PrincipalRefV1 } from "@cognia/plugin-contract/types/execution/acting-identity"
 import type { SinkAudienceV1 } from "@cognia/plugin-contract/types/execution/personal-sink"

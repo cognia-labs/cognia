@@ -17,7 +17,7 @@ import type {
   EntityExcerpt,
   EntityReferenceMember,
   EntitySelectionRef,
-} from "@/types/artifact/artifact"
+} from "@cognia/plugin-contract/types/artifact/artifact"
 import {
   entitySnapshotBody,
   fingerprintEntityRecords,

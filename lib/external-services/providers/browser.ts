@@ -17,7 +17,7 @@ import {
   updateServiceConnectionStatus,
 } from "@/lib/db/external-services"
 import { registerExternalCapabilities, registerExternalServices } from "../catalog"
-import type { ServiceConnection } from "@/types/external-service"
+import type { ServiceConnection } from "@cognia/plugin-contract/types/external-service"
 
 /** Configuration required to provision a browser-backed website service connection. */
 export interface ConnectBrowserSiteInput {

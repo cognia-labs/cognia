@@ -63,7 +63,7 @@ const resolveEnv = jest.fn()
 jest.mock("@/lib/ai/agent/external/lifecycle/isolated-terminal-env", () => ({
   resolveIsolatedTerminalEnv: (...args: unknown[]) => resolveEnv(...args),
 }))
-let mockPiAgent: import("@/types/agent/external-agent").ExternalAgentConfig
+let mockPiAgent: import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentConfig
 
 let terminalReachable = true
 jest.mock("@/lib/terminal/run-in-dock", () => ({

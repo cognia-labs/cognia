@@ -27,7 +27,7 @@ import type {
   A2UIComputedFields,
   A2UISurfaceType,
   A2UIWidgetMetadata,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 export type {
   A2UIAppRow,
   A2UIEventHistoryRow,

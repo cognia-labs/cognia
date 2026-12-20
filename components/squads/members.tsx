@@ -66,9 +66,13 @@ import { toast } from "sonner"
 
 import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import { TEAMMATE_STATUS_CONFIG } from "@/types/agent/agent-team"
-import type { AgentTeam, AgentTeammate, TeammateRuntime } from "@/types/agent/agent-team"
-import { DEFAULT_TEAMMATE_RUNTIME } from "@/types/agent/agent-team"
+import { TEAMMATE_STATUS_CONFIG } from "@cognia/plugin-contract/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  TeammateRuntime,
+} from "@cognia/plugin-contract/types/agent/agent-team"
+import { DEFAULT_TEAMMATE_RUNTIME } from "@cognia/plugin-contract/types/agent/agent-team"
 import { RuntimeBadge } from "./runtime-badge"
 import {
   RUNTIME_OPTIONS,

@@ -12,7 +12,11 @@ jest.mock("@/lib/execution/squad-start-dispatch", () => ({
   createSquadStartAttempt: jest.fn(() => ({ dispatch: () => dispatchStart() })),
 }))
 jest.mock("@/lib/platform/capabilities", () => ({ detectHostProfile: () => "desktop" }))
-import type { AgentTeam, AgentTeammate, AgentTeamTask } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  AgentTeamTask,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => {

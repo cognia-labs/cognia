@@ -15,7 +15,7 @@
  * (it also disables the write-path vector sink).
  */
 
-import type { Memory, MemoryConfig } from "@/types/memory/memory"
+import type { Memory, MemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import type { ApplyMemoryContextDeps } from "./apply-memory-context"
 import { createProviderEmbeddingAdapter } from "@cognia/memory/runtime/provider-embedding-adapter"
 import {

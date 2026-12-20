@@ -7,7 +7,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react"
-import type { PetSkin, PetSkinRenderProps } from "@/types/pet"
+import type { PetSkin, PetSkinRenderProps } from "@cognia/plugin-contract/types/pet/index"
 import { PET_SKIN_CAPABILITIES, quantizeSpriteLookDirection } from "@/lib/pet/skin-governance"
 import { isNiaAtlas, spriteAtlasRowsFor, type SpriteAtlasRows } from "@/lib/pet/sprite-v2/import"
 import { loadSpriteSkinAsset } from "@/lib/pet/skin-assets"

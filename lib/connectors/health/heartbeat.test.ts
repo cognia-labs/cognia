@@ -11,7 +11,7 @@
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
-import type { PlatformAdapter } from "@/types/connectors/adapter"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
 import {
   HEARTBEAT_INTERVAL_MS,
   HEARTBEAT_RETENTION_MS,

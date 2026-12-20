@@ -11,7 +11,7 @@
 import { nanoid } from "nanoid"
 
 import { runEventJournal, semanticRunEvent } from "@/lib/db/execution-runs"
-import type { BotLogLevel, BotProgressUpdateV1 } from "@/types/bot/run"
+import type { BotLogLevel, BotProgressUpdateV1 } from "@cognia/plugin-contract/types/bot/run"
 
 /** Append one handler log line to the run journal. */
 export function appendBotRunLog(

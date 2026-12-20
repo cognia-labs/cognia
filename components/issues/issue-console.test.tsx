@@ -294,7 +294,7 @@ jest.mock("@/stores/project/project-store", () => ({
 }))
 
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { statusCategoryOf } from "@/types/issues"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { FULL_ISSUE_CAPABILITIES, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 import { useIssueViewStore } from "@/stores/issues/issue-view-store"

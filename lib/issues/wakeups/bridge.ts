@@ -35,12 +35,12 @@ import type {
   IssueEvent,
   IssueRun,
   IssueWakeupEventKind,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 import {
   ISSUE_ACTIVITY_EVENT,
   ISSUE_WAKEUP_TASK_TYPE,
   issueWakeupEventSource,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 import type { ChildDeparture } from "@/lib/db/issues"
 import { onIssueEvent } from "@/lib/issues/event-bus"
 import {
@@ -63,7 +63,9 @@ export interface IssueWakeupBridgeDeps {
   /** Sources that at least one active `issue:activity` task listens on. */
   listenedSources: () => Promise<Set<string>>
   publish: (data: IssueActivityEventData, source: string) => Promise<void>
-  getIssue: (id: string) => Promise<import("@/types/issues").Issue | undefined>
+  getIssue: (
+    id: string
+  ) => Promise<import("@cognia/plugin-contract/types/issues/index").Issue | undefined>
   listRuns: (issueId: string) => Promise<IssueRun[]>
   pauseWakeupsForIssue: (issueId: string) => Promise<unknown>
   ensureChildrenDoneWakeup: (parentId: string) => Promise<unknown>

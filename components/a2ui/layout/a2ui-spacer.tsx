@@ -7,7 +7,10 @@
 
 import React, { memo } from "react"
 import { cn } from "@/lib/utils"
-import type { A2UIComponentProps, A2UISpacerComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UISpacerComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 export const A2UISpacer = memo(function A2UISpacer({
   component,

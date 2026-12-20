@@ -2,7 +2,7 @@ import { registerAccountStorageLifecycle } from "@/lib/accounts/account-storage-
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 import { persistLocalStorage } from "@/stores/persist-storage"
-import type { ProjectEditorSession } from "@/types/editor/project-editor"
+import type { ProjectEditorSession } from "@cognia/plugin-contract/types/editor/project-editor"
 
 const STORAGE_KEY = "cognia-project-editor-sessions"
 

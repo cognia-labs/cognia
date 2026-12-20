@@ -19,9 +19,9 @@ import {
   prepareWebhookNotificationDelivery,
 } from "./webhook-sender"
 import type { FeishuWebhookDeps } from "./feishu-webhook"
-import type { NotificationRenderedPayload } from "@/types/notifications/result"
-import type { NotificationScope } from "@/types/notifications/scope"
-import type { TauriHttpResponse } from "@/types/connectors/adapter"
+import type { NotificationRenderedPayload } from "@cognia/plugin-contract/types/notifications/result"
+import type { NotificationScope } from "@cognia/plugin-contract/types/notifications/scope"
+import type { TauriHttpResponse } from "@cognia/plugin-contract/types/connectors/adapter"
 
 const dbFixture = createDbTestFixture()
 beforeAll(dbFixture.initialize)

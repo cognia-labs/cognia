@@ -1,6 +1,6 @@
 import { registerAiProvidersForPlugin, unregisterAiProvidersForPlugin } from "./ai-providers-bridge"
 import { clearCustomAIProviders, getCustomAIProviders } from "@/lib/plugin/api/ai-provider-api"
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import {
   bindPythonRuntimeGeneration,
   __resetPythonRuntimeGenerationsForTesting,

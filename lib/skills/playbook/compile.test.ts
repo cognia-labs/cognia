@@ -5,7 +5,7 @@ import {
   type VisualWorkflow,
   type WorkflowNode,
   type WorkflowNodeKind,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 import {
   PLAYBOOK_COMPILE_MAX_NODES,

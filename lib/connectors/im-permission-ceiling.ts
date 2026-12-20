@@ -14,8 +14,8 @@ import { resolveImEffectiveConfig } from "@/lib/connectors/effective-config"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
 import { SCHEDULER_AGENT_TOOL_NAMES } from "@/lib/scheduler/agent-tool-names"
 import type { BuiltInSkill } from "@/lib/skills/built-in/types"
-import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 
 function pluginToolAliases(toolName: string): string[] {
   return [toolName, `mcp__cognia-plugin-tools__${toolName}`]

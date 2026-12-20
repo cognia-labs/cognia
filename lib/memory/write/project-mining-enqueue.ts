@@ -28,8 +28,8 @@ import {
 import { assessProjectSalience } from "@cognia/memory/extract/project-salience"
 import { enqueueMemoryJob, type MemoryPersistenceScope } from "@/lib/db/memory-governance"
 import { projectMiningMessageText } from "@/lib/memory/write/project-transcript-text"
-import type { MemoryProvenance, MemoryScope } from "@/types/memory/memory"
-import type { MemoryJob, MemoryJobCheckpoint } from "@/types/memory/governance"
+import type { MemoryProvenance, MemoryScope } from "@cognia/plugin-contract/types/memory/memory"
+import type { MemoryJob, MemoryJobCheckpoint } from "@cognia/memory/types/governance"
 
 export interface SelectProjectMiningWindowsOptions {
   /**

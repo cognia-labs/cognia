@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils"
 import { useObservabilityFormatters } from "@/hooks/observability/use-observability-formatters"
 import { useSpanLabels } from "@/hooks/observability/use-span-labels"
 import { queryByTrace } from "@/lib/db/agent-traces"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 
 interface AgentTraceTreeProps {
   traceId: string

@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
 
 import { buildOcrDeps, createOcrRuntimeStatusResolver, detectOcrOsTag } from "./deps"
-import { DEFAULT_OCR_SETTINGS, type UserOcrSettings } from "@/types/ocr"
-import type { OcrProvider } from "@/types/ocr"
+import { DEFAULT_OCR_SETTINGS, type UserOcrSettings } from "@cognia/plugin-contract/types/ocr/index"
+import type { OcrProvider } from "@cognia/plugin-contract/types/ocr/index"
 import { transport } from "@/lib/tauri"
 
 jest.mock("@/lib/tauri", () => ({ transport: { call: jest.fn() } }))

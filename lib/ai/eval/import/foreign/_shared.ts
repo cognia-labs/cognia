@@ -1,6 +1,6 @@
 /** Shared helpers for foreign eval-format adapters. */
 
-import type { EvalCase, EvalReference } from "@/types/eval/eval"
+import type { EvalCase, EvalReference } from "@cognia/plugin-contract/types/eval/eval"
 import type { MappingDeps } from "../field-mapping"
 
 export function asArray(raw: unknown): unknown[] {

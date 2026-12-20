@@ -1,6 +1,9 @@
 import { createSiteVersionDraft, putSiteArtifact } from "@/lib/db/sites"
-import type { GitStatus } from "@/types/git"
-import type { SiteEnvironmentRevisionRow, SiteProjectRow } from "@/types/sites"
+import type { GitStatus } from "@cognia/plugin-contract/types/git/index"
+import type {
+  SiteEnvironmentRevisionRow,
+  SiteProjectRow,
+} from "@cognia/plugin-contract/types/sites"
 import { buildAndSaveSiteVersion, collectSiteBuildOutput } from "./build-version"
 
 const cleanStatus: GitStatus = {

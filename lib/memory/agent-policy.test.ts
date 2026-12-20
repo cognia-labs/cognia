@@ -5,7 +5,7 @@ import {
   scopeAllowedByAgentMemoryPolicy,
   consolidationPermissionsForAgent,
 } from "./agent-policy"
-import { DEFAULT_MEMORY_CONFIG } from "@/types/memory/memory"
+import { DEFAULT_MEMORY_CONFIG } from "@cognia/plugin-contract/types/memory/memory"
 
 const restrictive = {
   operations: { recall: false, create: true, update: false, forget: false },

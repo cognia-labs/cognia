@@ -32,8 +32,12 @@ import {
   registerSessionHostRuntime,
   type PluginHostRuntime,
 } from "@/lib/plugin/runtime/host-runtime"
-import type { AIChatChunk, AIChatMessage, AIChatOptions } from "@/types/plugin"
-import type { PluginAuthorCallableHostTool } from "@/types/plugin/plugin-host-tools"
+import type {
+  AIChatChunk,
+  AIChatMessage,
+  AIChatOptions,
+} from "@cognia/plugin-contract/types/plugin/index"
+import type { PluginAuthorCallableHostTool } from "@cognia/plugin-contract/types/plugin/plugin-host-tools"
 
 import { buildCliWebToolDeps } from "../config/web-tool-deps"
 import { resolveActiveModel } from "../config/active-model"

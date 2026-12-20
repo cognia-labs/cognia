@@ -19,7 +19,7 @@ import {
   applyUnredactSelection,
   type UnredactPlaceholder,
 } from "@/lib/twin/distill/unredact-draft"
-import type { TwinDraft, TwinDraftPayload } from "@/types/twin"
+import type { TwinDraft, TwinDraftPayload } from "@cognia/plugin-contract/types/twin/index"
 
 const STATUS_VARIANT: Record<
   TwinDraft["status"],

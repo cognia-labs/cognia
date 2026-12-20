@@ -4,8 +4,8 @@ import {
   spawnSandboxField,
 } from "./environment-placement"
 import type { EnvironmentSpecResolution } from "@/lib/project-environment/resolve-environment-spec"
-import type { ProjectRuntimeSelection } from "@/types/project-environment"
-import type { EnvironmentSpec } from "@/types/sandbox/environment-spec"
+import type { ProjectRuntimeSelection } from "@cognia/plugin-contract/types/project-environment"
+import type { EnvironmentSpec } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 const DIGEST = `sha256:${"a".repeat(64)}`
 

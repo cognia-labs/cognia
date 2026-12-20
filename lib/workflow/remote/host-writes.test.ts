@@ -5,7 +5,7 @@ import {
   clearActiveRuntimeTargetContext,
   setActiveRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 let writeAuthority: "local" | "host" = "host"
 jest.mock("./write-authority", () => ({ workflowWriteAuthority: () => writeAuthority }))

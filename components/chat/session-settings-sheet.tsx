@@ -154,7 +154,7 @@ import {
 } from "@/lib/agent/agent-profile-policy"
 import { createAgentEnvSecretRef, saveAgentEnvSecret } from "@/lib/agent/agent-env-keyring"
 import { readProjectMemoryPolicy, resolveAgentMemoryPolicy } from "@/lib/memory/agent-policy"
-import { resolveMemoryConfig } from "@/types/memory/memory"
+import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import type {
   AgentEnvBinding,
   AppSettings,
@@ -162,7 +162,7 @@ import type {
   SessionPowerPolicy,
   SystemPromptPreset,
 } from "@cognia/agent-config-types"
-import type { MessageDisplayPreferences } from "@/types/appearance"
+import type { MessageDisplayPreferences } from "@cognia/plugin-contract/types/appearance/index"
 
 /**
  * Every permission mode, straight from the shared metadata rather than a local

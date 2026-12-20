@@ -19,7 +19,7 @@ import type { OnboardingConnectWay } from "@/lib/onboarding/route"
 import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
 import { loggers } from "@cognia/logging"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import type { Account } from "@/types/subscription"
+import type { Account } from "@cognia/plugin-contract/types/subscription/index"
 
 const log = loggers.ui.child("onboarding-express-sign-in")
 

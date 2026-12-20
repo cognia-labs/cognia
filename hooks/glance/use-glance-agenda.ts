@@ -27,7 +27,7 @@ import type { GlanceAgendaSlice } from "@/lib/glance/snapshot"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { isRemoteHostActive, subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import { useNotificationStore } from "@/stores/notifications/notification-store"
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 
 const EMPTY_DEVICES: PairedDeviceRow[] = []
 

@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import type { IssueActor, IssueStatus } from "@/types/issues"
+import type { IssueActor, IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 
 const mockCascadeDeleteIssueWakeups = jest.fn()
 jest.mock("@/lib/issues/wakeups/service", () => ({

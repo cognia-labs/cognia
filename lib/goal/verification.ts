@@ -11,8 +11,11 @@ import type {
   GoalVerificationInputV1,
   GoalVerificationResultV1,
   GoalVerificationState,
-} from "@/types/goal"
-import type { WorkflowDependencyBinding, WorkflowVersion } from "@/types/workflow/deployment"
+} from "@cognia/plugin-contract/types/goal"
+import type {
+  WorkflowDependencyBinding,
+  WorkflowVersion,
+} from "@cognia/plugin-contract/types/workflow/deployment"
 
 const MAX_SAFE_SUMMARY_BYTES = 8 * 1024
 const MAX_EVIDENCE_REFS = 16

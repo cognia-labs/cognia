@@ -30,12 +30,12 @@
  * caller re-read and fixed its expectation.)
  */
 
-import type { Memory, MemoryRevisionReason } from "@/types/memory/memory"
+import type { Memory, MemoryRevisionReason } from "@cognia/plugin-contract/types/memory/memory"
 import type {
   MemoryAuditAction,
   MemoryOperationRow,
   MemoryOperationResultPayload,
-} from "@/types/memory/governance"
+} from "@cognia/memory/types/governance"
 import { preserveRevisionIfTextChanges } from "./memories"
 import { activeDatabaseName, getDb, onActiveDatabaseChange } from "./schema"
 import { registerDatabaseCacheReset } from "./database-cache-reset"

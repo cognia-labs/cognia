@@ -13,8 +13,8 @@
 // default unless the user explicitly opts in when exporting.
 
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { AutoModeSettings } from "@/types/appearance"
-import { isStylePackId } from "@/types/appearance/style-pack"
+import type { AutoModeSettings } from "@cognia/plugin-contract/types/appearance/index"
+import { isStylePackId } from "@cognia/plugin-contract/types/appearance/style-pack"
 import { pickKnownTokens } from "./theme-token-catalog"
 
 const SCHEMA_URL = "https://cognia.dev/schemas/appearance-config/v1.json"

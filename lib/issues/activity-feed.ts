@@ -11,7 +11,7 @@
  * failures is hidden.
  */
 
-import type { IssueEvent } from "@/types/issues"
+import type { IssueEvent } from "@cognia/plugin-contract/types/issues/index"
 
 export interface IssueActivityRow {
   event: IssueEvent

@@ -15,7 +15,7 @@ import type {
   BridgeScope,
   ExternalBridgeSettings,
   RetrievalBridgeDomain,
-} from "@/types/external-bridge"
+} from "@cognia/plugin-contract/types/external-bridge/index"
 import {
   RETRIEVAL_SCOPE_BY_DOMAIN,
   RUNTIME_ENTITY_TO_SCOPE,

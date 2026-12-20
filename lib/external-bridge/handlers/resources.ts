@@ -12,7 +12,7 @@
 
 import { listSkills, getSkill } from "@/lib/db/skills"
 import { listCharacters, resolveCharacterById } from "@/lib/db/characters"
-import type { BridgeScope } from "@/types/external-bridge"
+import type { BridgeScope } from "@cognia/plugin-contract/types/external-bridge/index"
 import { parseResourceUri } from "../mcp-server/resource-uri"
 
 export { parseResourceUri } from "../mcp-server/resource-uri"

@@ -14,8 +14,8 @@ import {
   type VisualWorkflow,
   type WorkflowEdge,
   type WorkflowNode,
-} from "@/types/workflow/visual"
-import type { PluginWorkflowTemplateDef } from "@/types/plugin/plugin-workflow-template"
+} from "@cognia/plugin-contract/types/workflow/visual"
+import type { PluginWorkflowTemplateDef } from "@cognia/plugin-contract/types/plugin/plugin-workflow-template"
 
 export interface WorkflowTemplateEntry {
   id: string

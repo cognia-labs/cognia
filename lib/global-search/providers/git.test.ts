@@ -6,7 +6,7 @@ import {
   type GitSearchSnapshot,
 } from "./git"
 import type { GlobalSearchContext, GlobalSearchItem, GlobalSearchProvider } from "../types"
-import type { GitBranch, GitWorktree } from "@/types/git"
+import type { GitBranch, GitWorktree } from "@cognia/plugin-contract/types/git/index"
 
 const ctx = {
   now: 10_000,

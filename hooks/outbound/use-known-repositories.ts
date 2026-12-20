@@ -23,7 +23,7 @@ import {
   type OutboundTarget,
 } from "@/lib/policy/action-review/outbound-targets"
 import { stackedDeliveryOn } from "@/lib/stack/team-policy"
-import type { AgentTeamGithubDeliveryPolicy } from "@/types/agent/agent-team-runtime"
+import type { AgentTeamGithubDeliveryPolicy } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 
 export interface KnownRepository {
   /** The repository target a list entry names. */

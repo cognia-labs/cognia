@@ -2,7 +2,11 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { PetDesktopControls } from "./pet-desktop-controls"
-import { DEFAULT_PET_SETTINGS, DEFAULT_PET_DESKTOP_OVERLAY, DEFAULT_PET_WANDER } from "@/types/pet"
+import {
+  DEFAULT_PET_SETTINGS,
+  DEFAULT_PET_DESKTOP_OVERLAY,
+  DEFAULT_PET_WANDER,
+} from "@cognia/plugin-contract/types/pet/index"
 
 // Desktop overlay ("desktop pet") controls — normally Tauri-only. Pure render
 // over `{ pet, patch }`; the window side-effects only fire on toggle. Enabling

@@ -45,7 +45,7 @@ import {
   _seedTriggerSubscriptionsForTest,
   disposeTriggerSubscriptions,
 } from "./trigger-subscriptions"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 function wf(id: string, params: Record<string, unknown>): WorkflowRow {
   return {

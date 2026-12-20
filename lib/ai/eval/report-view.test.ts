@@ -9,7 +9,7 @@ import type {
   EvalScoreRow,
   EvalTaskRow,
 } from "@/lib/db/eval-lab"
-import type { EvalCase, EvalSample } from "@/types/eval/eval"
+import type { EvalCase, EvalSample } from "@cognia/plugin-contract/types/eval/eval"
 import { encryptEvalArtifact } from "./artifact-crypto"
 import { filterEvalReportCases, loadEvalReportView } from "./report-view"
 import { createEvalExperiment } from "@/lib/db/eval-lab"

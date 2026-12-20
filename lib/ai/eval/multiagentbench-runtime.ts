@@ -1,7 +1,7 @@
 /** Public research tasks over Cognia's production model and private Squad paths. */
 import type { AppSettings } from "@cognia/agent-config-types"
 import type { ProviderName } from "@cognia/provider-types/provider"
-import type { EvalSample, EvalCase } from "@/types/eval/eval"
+import type { EvalSample, EvalCase } from "@cognia/plugin-contract/types/eval/eval"
 import { createPureModelEvalTarget } from "./targets/model"
 import { assembleSampleFromSpans } from "./targets/chat"
 import { runIsolatedTeamEval, type TeamEvalCallEvent } from "./team-execution"

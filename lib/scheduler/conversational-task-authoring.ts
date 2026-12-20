@@ -25,7 +25,7 @@ import type {
   TaskTrigger,
 } from "@/types/scheduler"
 import type { SendOptions, BuiltinToolsConfig } from "@cognia/agent-config-types"
-import type { AcpPermissionMode } from "@/types/agent/external-agent"
+import type { AcpPermissionMode } from "@cognia/plugin-contract/types/agent/external-agent"
 import { SchedulerError } from "./errors"
 import { loggers } from "@cognia/logging"
 

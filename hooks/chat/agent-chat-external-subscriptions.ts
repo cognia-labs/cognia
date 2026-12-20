@@ -2,7 +2,7 @@
 
 import type { RefObject } from "react"
 
-import type { ExternalAgentEvent } from "@/types/agent/external-agent"
+import type { ExternalAgentEvent } from "@cognia/plugin-contract/types/agent/external-agent"
 import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
 import { useChatStore } from "@/stores/chat"
 

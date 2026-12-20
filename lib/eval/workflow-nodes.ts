@@ -18,9 +18,9 @@
 
 import type { ModuleWorkflowNodesModule } from "@/lib/modules/manifest-types"
 import { registerNodeExecutor } from "@/lib/workflow/nodes/registry"
-import type { StepExecutionContext } from "@/types/workflow/visual"
-import type { TargetSpec } from "@/types/eval/run-config"
-import type { GateThresholds } from "@/types/eval/gate"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
+import type { TargetSpec } from "@cognia/eval-core/domain/run-config"
+import type { GateThresholds } from "@cognia/eval-core/domain/gate"
 import { resolveEvalSettings } from "@/lib/ai/eval/settings"
 import { evaluateGate } from "@cognia/eval-core"
 

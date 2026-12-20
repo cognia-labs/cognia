@@ -37,7 +37,7 @@ import {
   clearPendingDelegationParent,
   registerPendingDelegationParent,
 } from "@/lib/execution/direct-chat-run"
-import { isTerminalRunStatus, type ExecutionRun } from "@/types/execution/run"
+import { isTerminalRunStatus, type ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 import { screenLiveVoiceText } from "./reducer"
 

@@ -1,8 +1,8 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { createMemoryTeamRunStore } from "@cognia/agent-orchestration/memory-store"
-import type { AgentTeam } from "@/types/agent/agent-team"
-import type { AgentTeamExecutionConstraints } from "@/types/agent/agent-team-runtime"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { AgentTeamExecutionConstraints } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import { beginDurableDispatch } from "../durable/durable-dispatch"
 import { createDurableTeamCoordinator } from "../durable/durable-runtime"
 import { WorkerRpcPool } from "../workers/worker-rpc-pool"

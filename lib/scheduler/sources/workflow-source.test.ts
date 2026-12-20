@@ -6,7 +6,7 @@ import {
   WorkflowSourceWriteNotSupportedError,
   type WorkflowScheduleEntry,
 } from "./workflow-source"
-import type { VisualWorkflow, WorkflowNode } from "@/types/workflow/visual"
+import type { VisualWorkflow, WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { getDb } from "@/lib/db/schema"
 

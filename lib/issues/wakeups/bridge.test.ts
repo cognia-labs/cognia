@@ -1,4 +1,9 @@
-import type { Issue, IssueActivityEventData, IssueEvent, IssueRun } from "@/types/issues"
+import type {
+  Issue,
+  IssueActivityEventData,
+  IssueEvent,
+  IssueRun,
+} from "@cognia/plugin-contract/types/issues/index"
 import { emitIssueEvent } from "@/lib/issues/event-bus"
 import {
   buildActivityData,

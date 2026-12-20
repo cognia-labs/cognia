@@ -2,7 +2,10 @@ jest.mock("./phone-store", () => ({}))
 
 import { DEFAULT_GLANCE_PANEL_SETTINGS } from "@/lib/glance/presets"
 import { GLANCE_SNAPSHOT_VERSION, type GlanceSnapshotV1 } from "@/lib/glance/snapshot"
-import type { GlanceMobileEntry, GlanceMobileSettings } from "@/types/glance/layout"
+import type {
+  GlanceMobileEntry,
+  GlanceMobileSettings,
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import { DEFAULT_GLANCE_MOBILE_SETTINGS, mobileLayoutFromPreset } from "../mobile-layout"
 

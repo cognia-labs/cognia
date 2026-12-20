@@ -11,7 +11,7 @@ jest.mock("next-intl", () => ({
 
 import { CursorRolePreview, formatRoleList, splitRoles } from "./cursor-role-preview"
 import { CURSOR_PACKS_BY_ID } from "@/lib/appearance/cursor/cursor-packs"
-import { CURSOR_ROLES } from "@/types/appearance"
+import { CURSOR_ROLES } from "@cognia/plugin-contract/types/appearance/index"
 
 const AERO = CURSOR_PACKS_BY_ID.get("aero")!
 const GRAPHITE = CURSOR_PACKS_BY_ID.get("graphite")!

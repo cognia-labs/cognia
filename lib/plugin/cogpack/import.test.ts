@@ -6,8 +6,8 @@ import type {
   CogpackInstallRow,
   CogsetMember,
   CogsetRow,
-} from "@/types/plugin/plugin-cogset"
-import type { PluginManifest } from "@/types/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 import {
   applyCogpackImport,

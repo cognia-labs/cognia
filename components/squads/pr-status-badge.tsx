@@ -12,7 +12,10 @@ import { useTranslations } from "next-intl"
 
 import { StatusBadge } from "@/components/status-badge"
 import { cn } from "@/lib/utils"
-import { PR_STATUS_CONFIG, type PrDerivedStatus } from "@/types/agent/agent-team"
+import {
+  PR_STATUS_CONFIG,
+  type PrDerivedStatus,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 type BadgeVariant = "default" | "secondary" | "destructive" | "outline"
 

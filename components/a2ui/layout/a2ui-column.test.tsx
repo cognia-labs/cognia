@@ -5,7 +5,10 @@
 import React from "react"
 import { render } from "@testing-library/react"
 import { A2UIColumn } from "./a2ui-column"
-import type { A2UIColumnComponent, A2UIComponentProps } from "@/types/a2ui/schema"
+import type {
+  A2UIColumnComponent,
+  A2UIComponentProps,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 // Mock the A2UI renderer
 jest.mock("../a2ui-child-renderer", () => ({

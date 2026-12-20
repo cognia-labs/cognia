@@ -13,7 +13,7 @@ import {
   collectRendererBackgroundResult,
   startRendererBackgroundRun,
 } from "@/lib/background-tasks/renderer-subagent-registry"
-import type { PluginSubagentDispatchResult } from "@/types/plugin/plugin-agent-sdk"
+import type { PluginSubagentDispatchResult } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 
 const database = createDbTestFixture()
 beforeAll(database.initialize)

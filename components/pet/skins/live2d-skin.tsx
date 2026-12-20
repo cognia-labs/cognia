@@ -8,7 +8,7 @@
 "use client"
 
 import { Component, lazy, Suspense, useState, useSyncExternalStore, type ReactNode } from "react"
-import type { PetSkin, PetSkinRenderProps } from "@/types/pet"
+import type { PetSkin, PetSkinRenderProps } from "@cognia/plugin-contract/types/pet/index"
 import { PET_SKIN_CAPABILITIES } from "@/lib/pet/skin-governance"
 import { getPetSkinRuntime } from "@/lib/pet/skin-runtime"
 // Import the SVG skin directly (not via the registry) — the registry imports

@@ -15,7 +15,7 @@
  */
 
 import Dexie from "dexie"
-import type { PluginManifestDexieBlock } from "@/types/plugin"
+import type { PluginManifestDexieBlock } from "@cognia/plugin-contract/types/plugin/index"
 import { createMutex } from "@cognia/primitives"
 import { toNamespacedTableName, MAX_TABLES_PER_PLUGIN } from "./namespace"
 import {

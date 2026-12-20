@@ -15,7 +15,7 @@ import { extractJson } from "@/lib/twin/distill/llm"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { definePrompt } from "@/lib/prompts/types"
-import type { GitFileChange, HunkFindingSeverity } from "@/types/git"
+import type { GitFileChange, HunkFindingSeverity } from "@cognia/plugin-contract/types/git/index"
 
 export interface DiffReviewConfig {
   /** Optional extra steering appended to the system prompt. */

@@ -70,7 +70,7 @@ import type {
   SiteSecretReference,
   SiteVersionRow,
   SiteVisitorPolicy,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 import {
   CloudflareSitesClient,
   CloudflareSitesError,

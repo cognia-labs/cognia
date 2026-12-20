@@ -24,7 +24,7 @@ import { enqueueOnChannel } from "@/lib/db/mobile-outbound-queue"
 import type { MobileOutboundJobRow, MobileOutboundStatus } from "@/lib/db/mobile-outbound-types"
 import { createWorkflow, type CreateWorkflowOptions, type WorkflowDraft } from "@/lib/db/workflows"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
-import type { VisualWorkflow, WorkflowRow } from "@/types/workflow/visual"
+import type { VisualWorkflow, WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import { workflowWriteAuthority } from "./write-authority"
 

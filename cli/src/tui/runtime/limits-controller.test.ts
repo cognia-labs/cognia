@@ -4,7 +4,7 @@
 import { runLimits, type LimitsDeps } from "./limits-controller"
 import { DEFAULT_RESOLVED_CONFIG, type ResolvedConfig } from "../../config/schema"
 import type { TuiAction } from "../state/types"
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 const NOW = 1_700_000_000_000
 

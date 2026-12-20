@@ -1,4 +1,4 @@
-import type { SandboxConnectionRow } from "@/types/sandbox"
+import type { SandboxConnectionRow } from "@cognia/plugin-contract/types/sandbox/index"
 import { adapterPairs, hasSandboxAdapter, sandboxAdapterFactoryFor } from "./adapter-registry"
 import { defaultSandboxCapabilities } from "./connection-capabilities"
 

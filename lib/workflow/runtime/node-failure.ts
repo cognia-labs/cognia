@@ -13,7 +13,7 @@
  * orchestrator tests.
  */
 
-import type { WorkflowNode } from "@/types/workflow/visual"
+import type { WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 import { supportsErrorHandling } from "@/lib/workflow/editor/node-handles"
 
 export interface NodeFailureResolution {

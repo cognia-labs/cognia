@@ -1,7 +1,7 @@
 import { DEFAULT_GLANCE_PANEL_SETTINGS } from "./presets"
 import { homeFleetSummary, speaksOnHome } from "./home-view"
 import { GLANCE_SNAPSHOT_VERSION, type GlanceFleetSlice, type GlanceSnapshotV1 } from "./snapshot"
-import type { GlanceLayoutEntry, GlanceModuleId } from "@/types/glance/layout"
+import type { GlanceLayoutEntry, GlanceModuleId } from "@cognia/plugin-contract/types/glance/layout"
 
 function makeFleet(overrides: Partial<GlanceFleetSlice> = {}): GlanceFleetSlice {
   return {

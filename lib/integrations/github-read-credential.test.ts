@@ -16,7 +16,7 @@ import { listAllIntegrationAccounts } from "@/lib/db/integrations"
 import { getProvider } from "@/lib/plugin/auth/auth-provider-registry"
 import { githubHostForSession } from "./github-auth"
 import { GITHUB_DOT_COM, parseGithubHost, type GithubHost } from "@/lib/github/host"
-import type { IntegrationAccount } from "@/types/plugin/plugin-integration"
+import type { IntegrationAccount } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import {
   githubReadAccountsFor,
   resolveGithubAccountGitAccess,

@@ -10,7 +10,7 @@ import type { Character, ChatSession } from "@cognia/agent-config-types"
 import type { AgentCatalogs } from "@/hooks/agents/use-agent-catalogs"
 import type { AgentActivity } from "@/lib/agents/agent-activity"
 import type { AgentTask } from "@/types/agent/agent-task"
-import type { Issue } from "@/types/issues"
+import type { Issue } from "@cognia/plugin-contract/types/issues/index"
 
 jest.mock("@/hooks/agent/use-agent-runtime-catalog", () => ({
   useAgentRuntimeCatalog: () => ({ runtimes: [] }),

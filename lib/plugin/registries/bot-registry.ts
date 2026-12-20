@@ -15,8 +15,11 @@
  * Per-plugin cleanup: `unregisterBotsByPlugin(pluginId)`.
  */
 
-import type { PluginBotDef, PluginBotLifecycleHookName } from "@/types/plugin/plugin-bot"
-import type { BotHandlerV1, BotLifecycleHookV1 } from "@/types/bot/run"
+import type {
+  PluginBotDef,
+  PluginBotLifecycleHookName,
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
+import type { BotHandlerV1, BotLifecycleHookV1 } from "@cognia/plugin-contract/types/bot/run"
 
 import { reportRegistryConflict } from "@/lib/plugin/contracts/conflict-reporter"
 import { createOverlayRegistry } from "./createOverlayRegistry"

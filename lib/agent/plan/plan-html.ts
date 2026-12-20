@@ -26,7 +26,7 @@
 // Direct module import (not the `@/lib/artifacts` barrel) so this stays a
 // lean pure-string module usable from the node-env jest project.
 import { escapeHtml } from "@/lib/artifacts/preview-utils"
-import type { PlanStepStatus } from "@/types/agent/plan"
+import type { PlanStepStatus } from "@cognia/plugin-contract/types/agent/plan"
 
 /** postMessage protocol between the plan document and its host. */
 export const PLAN_HTML_MSG = {

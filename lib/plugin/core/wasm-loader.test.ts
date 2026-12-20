@@ -9,7 +9,7 @@ import "fake-indexeddb/auto"
 
 import { addTransport, removeTransport } from "@cognia/logging"
 import { withGovernedPluginContext } from "@/lib/plugin/contracts/governed-context"
-import type { PluginContext, PluginManifest } from "@/types/plugin"
+import type { PluginContext, PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import {
   HOST_BACKGROUND,
   pluginExecutionContext,
@@ -41,8 +41,8 @@ import {
   buildWasmNodeDefs,
   updateWasmPluginConfig,
 } from "./wasm-loader"
-import type { PluginToolContext } from "@/types/plugin"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { PluginToolContext } from "@cognia/plugin-contract/types/plugin/index"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 const baseManifest: PluginManifest = {
   id: "demo.wasm",

@@ -1,5 +1,5 @@
 import { botConditionMismatch } from "./conditions"
-import type { BotEventEnvelopeV1 } from "@/types/bot/event"
+import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
 
 const event = (payload: unknown = {}, extra = {}) => ({ payload, ...extra }) as BotEventEnvelopeV1
 

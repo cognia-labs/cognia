@@ -132,7 +132,7 @@ import {
   isOwnedElsewhere,
   resolveItemTimingAuthority,
 } from "@/lib/placement/ownership"
-import type { ItemOwner } from "@/types/placement/item-owner"
+import type { ItemOwner } from "@cognia/plugin-contract/types/placement/item-owner"
 import {
   payloadWithTrustedProvenance,
   withoutScheduleProvenance,
@@ -203,7 +203,7 @@ import {
 import type {
   CreateSystemTaskInput,
   TaskOperationResponse,
-} from "@/types/scheduler/system-scheduler"
+} from "@cognia/plugin-contract/types/scheduler/system-scheduler"
 import type { CancelExecutionOutcome } from "@cognia/plugin-contract/lib/scheduler/task-scheduler"
 export type { CancelExecutionOutcome } from "@cognia/plugin-contract/lib/scheduler/task-scheduler"
 

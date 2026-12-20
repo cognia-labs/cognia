@@ -96,7 +96,7 @@ import "."
 import { getExecutor } from "../registry"
 import { __resetBrowserEnginePrimingForTesting } from "./engine"
 import { __resetRunBrowserSessionsForTesting } from "./session-registry"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 let runCounter = 0
 

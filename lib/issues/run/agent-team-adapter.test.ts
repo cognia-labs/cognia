@@ -2,9 +2,9 @@
  * @jest-environment jsdom
  */
 
-import type { AgentTeam, AgentTeamTask } from "@/types/agent/agent-team"
-import type { AgentTeamRunRecord } from "@/types/agent/agent-team-runtime"
-import type { Issue, IssueProject, IssueRun } from "@/types/issues"
+import type { AgentTeam, AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { AgentTeamRunRecord } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
+import type { Issue, IssueProject, IssueRun } from "@cognia/plugin-contract/types/issues/index"
 import type { WorkspaceBundle } from "@/lib/task-workspace/types"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import {

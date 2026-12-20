@@ -9,7 +9,10 @@ import React, { useState, memo } from "react"
 import { resolveIcon } from "@/lib/icons/resolve-icon"
 import { cn } from "@/lib/utils"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import type { A2UIComponentProps, A2UITabsComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UITabsComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { useA2UIData } from "../a2ui-context"
 import { resolveStringOrPath, getBindingPath } from "@cognia/a2ui-core/data-model"
 import { A2UIChildRenderer } from "../a2ui-child-renderer"

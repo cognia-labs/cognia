@@ -30,7 +30,7 @@ import type {
   RetrievalSearchRow,
   RetrievalToolHitSource,
 } from "@/types/modules/ports/retrieval-domain"
-import type { RetrievedTwinChunk, TwinChunk } from "@/types/twin"
+import type { RetrievedTwinChunk, TwinChunk } from "@cognia/plugin-contract/types/twin/index"
 import { rebuildTwinIndex } from "./lifecycle"
 import { createTwinFragmentReader } from "./reading"
 

@@ -4,7 +4,7 @@
 import "fake-indexeddb/auto"
 
 import type { Transport } from "@/lib/tauri/transport-types"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { getDb } from "@/lib/db/schema"
 
 import { RETRIEVAL_CONTENT_PROTOCOL_VERSION } from "./base"

@@ -5,7 +5,7 @@
 import React from "react"
 import { render, screen } from "@testing-library/react"
 import { A2UILoading, A2UILoadingComponent } from "./a2ui-loading"
-import type { A2UIComponentProps } from "@/types/a2ui/schema"
+import type { A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
 
 describe("A2UILoading", () => {
   const mockOnAction = jest.fn()

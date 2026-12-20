@@ -13,7 +13,7 @@
  * Best-effort contract (mirrors the capture loop's own): a throwing `emit`
  * sink is swallowed and never affects the dispatch.
  */
-import type { AgentTeamEvent } from "@/types/agent/agent-team"
+import type { AgentTeamEvent } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { CaptureStreamEvent } from "@/lib/ai/agent/execution/capture-types"
 import type { TeammateChannel } from "./dispatch-teammate"
 import {

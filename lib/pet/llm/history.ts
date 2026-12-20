@@ -4,7 +4,7 @@
 // operation degrades to "no history".
 
 import { hasNoLeakingPii } from "@cognia/redact"
-import type { PetConversationRow } from "@/types/pet"
+import type { PetConversationRow } from "@cognia/plugin-contract/types/pet/index"
 
 export interface PetHistoryDeps {
   append: (row: Omit<PetConversationRow, "id">) => Promise<unknown>

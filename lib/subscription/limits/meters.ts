@@ -10,7 +10,7 @@ import type {
   LimitsMeterStatus,
   LimitsSourceContext,
   ProviderLimits,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 
 const WARN_PCT = 90
 

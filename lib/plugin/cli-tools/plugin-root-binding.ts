@@ -21,7 +21,10 @@
  * refused with a template error instead of running with a dangling path.
  */
 
-import type { PluginCliArgvToken, PluginCliToolDef } from "@/types/plugin"
+import type {
+  PluginCliArgvToken,
+  PluginCliToolDef,
+} from "@cognia/plugin-contract/types/plugin/index"
 import { PLUGIN_ROOT_TOKENS, replacePluginRootTokens } from "@/lib/plugin/utils/plugin-root-tokens"
 import { CliTemplateError } from "./template"
 

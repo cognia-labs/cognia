@@ -4,7 +4,7 @@ Domain language and load-bearing decisions for turning the Visual Workflow engin
 into cognia's **orchestration harness**, and for how **skills** relate to it.
 Keep this glossary stable; flag any usage that conflicts with it. Scope is the
 visual workflow subsystem (`lib/workflow/`, `components/workflow/`,
-`types/workflow/visual.ts`, `src-tauri/src/workflow/`) and its seam with
+`packages/plugin-contract/src/types/workflow/visual.ts`, `src-tauri/src/workflow/`) and its seam with
 `lib/skills/`. Companion ADRs: 0011 / 0017 / 0022 / 0034 / 0077.
 
 > **Status note (2026-07, updated 2026-12):** the D3 / D5 / D6 build targets

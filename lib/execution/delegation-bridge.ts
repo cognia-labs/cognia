@@ -34,7 +34,7 @@ import type {
   ExecutionRunCompletionReceipt,
   ExecutionRunStatus,
   RunEventType,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 
 import { currentDelegationAttempts, settleDelegation } from "./delegation"
 

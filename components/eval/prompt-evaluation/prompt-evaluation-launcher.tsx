@@ -50,7 +50,7 @@ import { listCases } from "@/lib/db/eval-datasets"
 import { saveEvalProject } from "@/lib/db/eval-lab"
 import { useEvalSettingsView } from "@/lib/eval/settings"
 import { useEvalRunStore } from "@/stores/eval/eval-run-store"
-import type { EvalCase, EvalReport } from "@/types/eval/eval"
+import type { EvalCase, EvalReport } from "@cognia/plugin-contract/types/eval/eval"
 import type { PromptEvaluationLauncherProps } from "@/types/modules/ports/prompt-evaluation"
 
 const MODEL_KEY_SEPARATOR = "\u0000"

@@ -6,8 +6,8 @@ import type {
   CanvasDocument,
   CanvasDocumentVersion,
   CanvasSuggestion,
-} from "@/types/artifact/artifact"
-import type { CanvasComment } from "@/types/canvas/collaboration"
+} from "@cognia/plugin-contract/types/artifact/artifact"
+import type { CanvasComment } from "@cognia/plugin-contract/types/canvas/collaboration"
 
 let docSeq = 0
 let suggestionSeq = 0

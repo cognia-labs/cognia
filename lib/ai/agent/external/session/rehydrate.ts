@@ -11,7 +11,7 @@
  * same commands whether they resolve to Tauri `invoke` or a companion RPC call.
  */
 
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 import { getExternalAgentManager, type ExternalAgentManager } from "../manager"
 import {
   getExternalAgentExecutionBlockReason,

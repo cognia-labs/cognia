@@ -1,5 +1,5 @@
 import { __resetPortsForTesting, __setPortForTesting } from "@/lib/modules/ports"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { readFreshWorkflow } from "./fresh-workflow"
 
 const mockGetWorkflow = jest.fn()

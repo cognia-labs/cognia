@@ -37,7 +37,7 @@ import type {
   AgentTeammate,
   CreateTaskInput,
   CreateTeamInput,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 export const SQUAD_TOOL_NAMES = {
   list: "squad_list",

@@ -1,8 +1,11 @@
 "use client"
 
 import { converter, formatHex, parse } from "culori"
-import type { CustomTheme, ThemeColors } from "@/types/plugin/plugin"
-import type { WallpaperPosition, WallpaperSource } from "@/types/appearance"
+import type { CustomTheme, ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
+import type {
+  WallpaperPosition,
+  WallpaperSource,
+} from "@cognia/plugin-contract/types/appearance/index"
 import { rgbRelativeLuminance } from "./contrast"
 import { ensureForegroundContrast } from "./ensure-contrast"
 import { DEFAULT_FALLBACKS } from "./vscode-theme/token-mapping"

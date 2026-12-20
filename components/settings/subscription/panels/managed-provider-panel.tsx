@@ -19,7 +19,7 @@ import {
   isDescriptorUsageDefinition,
   isVolcengineUsageDefinition,
   volcengineUsageDestination,
-} from "@/types/subscription/provider-definition"
+} from "@cognia/plugin-contract/types/subscription/provider-definition"
 import { providerSettingsHref } from "@/lib/settings/deep-link"
 import { isTauri } from "@/lib/tauri"
 import { ManagedKeyAccountDialog } from "../add-account-dialog/managed-key"

@@ -5,7 +5,7 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 
 import type { MemoryInsights } from "@/hooks/memory/use-memory-insights"
-import { DEFAULT_MEMORY_CONFIG } from "@/types/memory/memory"
+import { DEFAULT_MEMORY_CONFIG } from "@cognia/plugin-contract/types/memory/memory"
 import { ProjectContextPanel } from "./project-context-panel"
 
 jest.mock("@/components/chat/motion/motion-reveal", () => ({

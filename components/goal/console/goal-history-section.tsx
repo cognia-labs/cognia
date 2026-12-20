@@ -59,7 +59,7 @@ import { useGoalRowContext } from "@/hooks/goal/use-goal-row-context"
 import { countAllGoals, listAllGoals } from "@/lib/db/goals"
 import { formatGoalDuration, formatGoalTokens, goalRunDurationMs } from "@/lib/goal/format"
 import { filterAndSortGoals, type GoalSortKey, type SortDir } from "@/lib/goal/history-filter"
-import type { GoalStatus } from "@/types/goal"
+import type { GoalStatus } from "@cognia/plugin-contract/types/goal"
 
 import { GoalActionsMenu } from "../goal-actions-menu"
 import { GoalConversationLink } from "../goal-conversation-link"

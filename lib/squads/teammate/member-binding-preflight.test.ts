@@ -11,7 +11,10 @@ jest.mock("@/lib/db/characters", () => ({
   resolveCharacterById: (id: string) => mockResolveCharacterById(id),
 }))
 
-import type { AgentTeamConfig, TeammateConfig } from "@/types/agent/agent-team"
+import type {
+  AgentTeamConfig,
+  TeammateConfig,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { __resetDeploymentCooldownsForTests, coolDownDeployment } from "./member-execution-target"
 import {
   loadMemberBindingIssues,

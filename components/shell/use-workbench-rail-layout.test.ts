@@ -12,11 +12,11 @@ import {
 } from "./use-workbench-rail-layout"
 import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import { CONTEXT_ACTIVITY_RAIL_ORDER } from "@/types/context-workbench"
+import { CONTEXT_ACTIVITY_RAIL_ORDER } from "@cognia/plugin-contract/types/context-workbench"
 import {
   DEFAULT_WORKBENCH_RAIL_LAYOUT,
   type WorkbenchRailLayout,
-} from "@/types/shell/workbench-rail"
+} from "@cognia/plugin-contract/types/shell/workbench-rail"
 
 const saveMock = jest.fn(async (_patch?: { workbenchRail?: WorkbenchRailLayout }) => {})
 

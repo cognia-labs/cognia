@@ -26,7 +26,7 @@
  * so a recovered run keeps it.
  */
 
-import type { AgentTeamExecutionConstraints } from "@/types/agent/agent-team-runtime"
+import type { AgentTeamExecutionConstraints } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import type { CheckoutState } from "@/lib/scm/runtime"
 
 /** Where a delivery's Squad run works: the delivery worktree's root on this Host. */

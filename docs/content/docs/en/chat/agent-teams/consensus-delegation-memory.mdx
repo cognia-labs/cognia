@@ -49,7 +49,7 @@ flowchart TB
 
 ## Consensus orchestrator
 
-Vote collection, quorum evaluation, and auto/manual resolution over `ConsensusRequest` records (`types/agent/agent-team.ts:750`). Each entry persists through the store's `upsertConsensus` action.
+Vote collection, quorum evaluation, and auto/manual resolution over `ConsensusRequest` records (`packages/plugin-contract/src/types/agent/agent-team.ts:750`). Each entry persists through the store's `upsertConsensus` action.
 
 | Symbol | Location | Purpose |
 |---|---|---|
@@ -93,7 +93,7 @@ Votes are **deduped by voterId**: a re-cast replaces the prior vote rather than 
 
 ## Delegation orchestrator
 
-Bridges a team task into either the background-agent runtime or an external-agent runtime, persisting a `TeamDelegationRecord` (`types/agent/agent-team.ts:828`) through `upsertDelegation` / `updateDelegationStatus`.
+Bridges a team task into either the background-agent runtime or an external-agent runtime, persisting a `TeamDelegationRecord` (`packages/plugin-contract/src/types/agent/agent-team.ts:828`) through `upsertDelegation` / `updateDelegationStatus`.
 
 | Symbol | Location | Purpose |
 |---|---|---|
@@ -116,7 +116,7 @@ function isDelegationQuietGated(sourceTeamId: string, nowMs: number = Date.now()
 }
 ```
 
-`isInQuietHours` is imported from `lib/connectors/outbound-runner`, and `quietHours` lives on `TeamGovernancePolicy.delivery` (`types/agent/agent-team.ts:135`).
+`isInQuietHours` is imported from `lib/connectors/outbound-runner`, and `quietHours` lives on `TeamGovernancePolicy.delivery` (`packages/plugin-contract/src/types/agent/agent-team.ts:135`).
 
 ### Background lifecycle & status machine
 
@@ -128,7 +128,7 @@ The full `TeamDelegationRecord.status` machine is **pending → awaiting_approva
 
 ## Shared-memory orchestrator
 
-A team knowledge store with a deep PII gate on writes, a monotonic version counter, ACL-aware reads, and an optional bidirectional plugin-adapter mirror. Entries are `SharedMemoryEntry` records (`types/agent/agent-team.ts:678`) persisted under `writeSharedMemory` / `deleteSharedMemory`.
+A team knowledge store with a deep PII gate on writes, a monotonic version counter, ACL-aware reads, and an optional bidirectional plugin-adapter mirror. Entries are `SharedMemoryEntry` records (`packages/plugin-contract/src/types/agent/agent-team.ts:678`) persisted under `writeSharedMemory` / `deleteSharedMemory`.
 
 | Symbol | Location | Purpose |
 |---|---|---|
@@ -202,7 +202,7 @@ The cursor is the one piece of shared-memory state that **is** persisted (store 
 Plugins register a mirror by implementing this interface:
 
 ```typescript
-// types/plugin/plugin-shared-memory-adapter.ts:26-47
+// packages/plugin-contract/src/types/plugin/plugin-shared-memory-adapter.ts:26-47
 export interface PluginSharedMemoryAdapterDef {
   id: string
   name: string

@@ -16,7 +16,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { createIssueProject } from "@/lib/db/issue-projects"
 import { createIssue } from "@/lib/db/issues"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { disposeIssueEventTrigger, initIssueEventTrigger } from "./issue-event-trigger"
 import { _seedTriggerSubscriptionsForTest } from "./trigger-subscriptions"
 

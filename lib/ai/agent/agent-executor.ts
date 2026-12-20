@@ -47,8 +47,8 @@ import { resolveAgentModel } from "@/lib/agent/agent-profile-policy"
 import type { CaptureStreamEvent } from "@/lib/ai/agent/execution/capture-types"
 import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import type { DispatchContext } from "@/lib/ai/agent/execution/delegation/dispatch-context-registry"
-import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
-import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
+import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
+import type { SessionSshWorkspaceBinding } from "@cognia/plugin-contract/types/execution-context"
 import { buildJsonInstruction, parseStructured } from "@/lib/workflow/nodes/ai/structured"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { EXECUTOR_FALLBACK_PROMPT } from "@/lib/agent/prompts/executor"
@@ -68,8 +68,8 @@ import {
 import type {
   PluginAgentOutputFormat,
   PluginToolPermissionFn,
-} from "@/types/plugin/plugin-agent-sdk"
-import type { PluginPostToolUseFn } from "@/types/plugin/plugin-agent-hooks"
+} from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
+import type { PluginPostToolUseFn } from "@cognia/plugin-contract/types/plugin/plugin-agent-hooks"
 import { routingPlanTraceAttributes } from "@/lib/routing/plan-trace-attributes"
 import { decideAgentTurn, transformModelStreamPart } from "@/lib/plugin/interceptors/consumers"
 import { withholdForReaders } from "@cognia/plugin-contract/types/execution/personal-visibility"
@@ -318,7 +318,7 @@ export interface ExecuteAgentConfig {
    * re-bucket asks into the PARENT chat session instead of auto-denying against
    * the unopened ephemeral session. Set by the `dispatch_agent` host tool.
    */
-  approvalRoute?: import("@/types/plugin/plugin-agent-sdk").PluginDispatchApprovalRoute
+  approvalRoute?: import("@cognia/plugin-contract/types/plugin/plugin-agent-sdk").PluginDispatchApprovalRoute
   /**
    * Router + Fusion attribution for this run's completion-rail calls (ADR-0188
    * D27). An Agent's generations sit on the `agentsWorkflows` surface: with that

@@ -4,7 +4,7 @@
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { PluginSurface } from "./plugin-surface"
-import type { PluginSurfaceFormFactor } from "@/types/plugin/plugin-surface"
+import type { PluginSurfaceFormFactor } from "@cognia/plugin-contract/types/plugin/plugin-surface"
 import { recordPluginPointDiagnostic } from "@/lib/plugin/contracts/diagnostics-store"
 
 jest.mock("@/lib/plugin/contracts/diagnostics-store", () => ({

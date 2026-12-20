@@ -19,7 +19,7 @@ import { useCallback, useMemo } from "react"
 import { useShallow } from "zustand/react/shallow"
 
 import type { EditorState, EditorStore } from "@/lib/workflow/editor/store"
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 
 /** The largest graph the search will scan. Matches the previous inline cap. */
 const MAX_SCANNED_NODES = 200

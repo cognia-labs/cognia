@@ -4,7 +4,7 @@ import { act, fireEvent, render, renderHook, screen } from "@testing-library/rea
 import { Suspense, useState } from "react"
 import type { SelectedGuild } from "@/stores/ui"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import { DEFAULT_SIDEBAR_LAYOUT } from "@/types/shell/sidebar"
+import { DEFAULT_SIDEBAR_LAYOUT } from "@cognia/plugin-contract/types/shell/sidebar"
 
 const logInfo = jest.fn()
 jest.mock("@cognia/logging", () => {

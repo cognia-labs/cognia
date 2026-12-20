@@ -22,7 +22,7 @@ import { PlaybookWorkflowOpener } from "@/components/workflow/editor/playbook-wo
 import { useStableCallback } from "@/hooks/ui/use-stable-callback"
 import { loadFreshWorkflow } from "@/lib/playbooks/derived-workflow"
 import { viewReadiness } from "@/lib/perf/view-readiness"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 function WorkflowEditorInner() {
   const router = useRouter()

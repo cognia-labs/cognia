@@ -31,7 +31,7 @@
 import type { StructuredLogEntry, Transport, TransportHealthSnapshot } from "@/types/logging"
 import { recordDrop, type LogDropCounts, type LogDropReason } from "@cognia/logging/types/transport"
 import { buildSpanTags } from "@cognia/agent-trace/span-to-log-entry"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 import {
   matchesOnlineEvalPolicy,
   type OnlineEvalCandidate,

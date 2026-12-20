@@ -15,7 +15,7 @@ import { ArrowRightIcon, ExternalLinkIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { ToolRowShell } from "@/components/chat/message-parts/tool-row"
 import type { AgentTeamDispatchPart as DispatchPartType } from "@/lib/chat/parts-extensions"
-import type { AgentFlowMode } from "@/types/appearance"
+import type { AgentFlowMode } from "@cognia/plugin-contract/types/appearance/index"
 
 interface Props {
   part: DispatchPartType

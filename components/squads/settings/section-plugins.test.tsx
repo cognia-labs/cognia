@@ -95,7 +95,7 @@ jest.mock("@/components/settings/presets/preset-editor-state", () => ({
 }))
 
 import { PluginsSection } from "./section-plugins"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 function makeTeam(capabilities?: AgentTeam["config"]["capabilities"]): AgentTeam {
   return {

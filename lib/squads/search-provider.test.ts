@@ -12,7 +12,7 @@ import {
   SQUADS_PROVIDER_ID,
   type SquadsProviderDeps,
 } from "./search-provider"
-import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { GlobalSearchContext } from "@/lib/global-search/types"
 
 const squad = (over: Partial<AgentTeam> = {}) =>

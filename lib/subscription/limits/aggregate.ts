@@ -10,7 +10,7 @@ import {
   listAccounts as defaultListAccounts,
   listSubscriptionProviderIds,
 } from "@/lib/subscription/core/transport"
-import { ALL_PROVIDER_IDS } from "@/types/subscription"
+import { ALL_PROVIDER_IDS } from "@cognia/plugin-contract/types/subscription/index"
 
 import { runCustomLimitsSources } from "./custom/runner"
 import { queryAccountLimits, type LimitsRunnerDeps } from "./runner"
@@ -21,7 +21,7 @@ import type {
   CustomLimitsSource,
   ProviderId,
   ProviderLimits,
-} from "@/types/subscription"
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export interface AggregateDeps extends Partial<LimitsRunnerDeps> {
   listProviders?: () => Promise<ProviderId[]>

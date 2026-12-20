@@ -1,5 +1,5 @@
 import { isUltracodeActive } from "./ultracode-trigger"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 function team(
   ultracode?: AgentTeam["config"]["ultracode"],

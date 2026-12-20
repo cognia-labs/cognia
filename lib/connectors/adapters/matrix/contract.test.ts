@@ -7,7 +7,7 @@
 // stub cannot silently pretend to support it.
 
 import { invoke } from "@tauri-apps/api/core"
-import type { OutboundRequest } from "@/types/connectors/outbound"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 import { createMatrixAdapter } from "./index"
 
 // The adapter constructs its E2EE runtime eagerly; a passthrough stub lets

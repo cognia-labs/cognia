@@ -2,7 +2,7 @@
 
 import { useLiveQuery } from "dexie-react-hooks"
 import { getOpenGoalForSession } from "@/lib/db/goals"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 /**
  * Live-query the open goal (status `"active"` or `"paused"`) for a session —

@@ -4,7 +4,7 @@ import type { UIMessage } from "ai"
 import type { BackgroundTaskJournalRecord } from "@/lib/background-tasks/registry-core"
 import { SQUAD_HANDOFF_RECONCILE_WINDOW_MS } from "@/lib/background-tasks/squad-handoff-outbox"
 import type { ChildRunOutcome } from "@/types/execution/child-run"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 import type { RoomHandoffAttempt } from "./decide"
 import {
   __setRoomHandoffSettleDepsForTesting,

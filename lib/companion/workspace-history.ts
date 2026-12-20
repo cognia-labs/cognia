@@ -14,7 +14,7 @@ import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-cont
 import { resolveSessionWorkspaceRoot } from "@/lib/task-workspace/session-execution-context"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import type { Project } from "@/types"
-import type { WorkspaceRoot } from "@/types/workspace"
+import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 
 function rootKey(path: string) {
   return path.trim().replaceAll("\\", "/").replace(/\/+$/, "")

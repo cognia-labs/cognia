@@ -10,7 +10,7 @@ import type { LlmClient } from "@/lib/twin/distill/llm"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { renderPromptTemplate } from "@/lib/prompts/template"
 import { definePrompt, type PromptResolutionContext } from "@/lib/prompts/types"
-import type { GitFileChange } from "@/types/git"
+import type { GitFileChange } from "@cognia/plugin-contract/types/git/index"
 
 export interface CommitMessageAIConfig {
   /** Constrain output to the Conventional Commits format. */

@@ -19,7 +19,7 @@ jest.mock("next-intl", () => ({
 
 import { MoreMenuContent } from "./more-menu"
 import type { SidebarCatalogItem } from "@/lib/shell/sidebar-nav"
-import type { SidebarNavCategory } from "@/types/shell/sidebar"
+import type { SidebarNavCategory } from "@cognia/plugin-contract/types/shell/sidebar"
 
 const Icon = (() => null) as unknown as LucideIcon
 

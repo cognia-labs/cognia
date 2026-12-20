@@ -21,7 +21,7 @@
 // context), not a module singleton, so tests can't leak state into each other.
 
 import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from "react"
-import type { ResolvedThemeColors } from "@/types/plugin/plugin"
+import type { ResolvedThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 
 export interface AppearanceDraftSnapshot {
   /**

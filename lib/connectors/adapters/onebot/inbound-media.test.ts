@@ -1,6 +1,6 @@
 import { enrichOneBotInboundMedia, isHttpUrl, operatorHostAllowance } from "./inbound-media"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 const CDN = "https://gchat.qpic.cn/gchatpic_new/1/2/0"
 

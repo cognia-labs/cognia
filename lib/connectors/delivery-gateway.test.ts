@@ -17,7 +17,7 @@ import type {
   OutboundAuthorization,
 } from "@/lib/policy/action-review/plan-delivery"
 import { personTarget } from "@/lib/policy/action-review/outbound-targets"
-import type { PlatformAdapter } from "@/types/connectors"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/index"
 import {
   CONNECTOR_DELIVERY_DENIED_CODE,
   ConnectorDeliveryDeniedError,

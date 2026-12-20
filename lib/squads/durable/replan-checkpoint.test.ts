@@ -14,7 +14,7 @@ jest.mock("../memory/shared-memory-orchestrator", () => ({
 import { runReplanCheckpoint } from "./replan-checkpoint"
 import { continueDecision, type ReplanDecision } from "../gates/replan-schema"
 import type { TeamRunContext } from "../team-run-context"
-import type { AgentTeamTask, CreateTaskInput } from "@/types/agent/agent-team"
+import type { AgentTeamTask, CreateTaskInput } from "@cognia/plugin-contract/types/agent/agent-team"
 import { REPLAN_LEAD_PROMPT } from "../team-prompts"
 import {
   __setPromptOverrideSnapshotForTests,

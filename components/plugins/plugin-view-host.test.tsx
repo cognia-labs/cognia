@@ -4,8 +4,8 @@
 
 import { render, screen } from "@testing-library/react"
 import { PluginViewHost } from "./plugin-view-host"
-import type { ResolvedPluginView } from "@/types/plugin/plugin-view"
-import type { ResolvedPluginWebview } from "@/types/plugin/plugin-webview"
+import type { ResolvedPluginView } from "@cognia/plugin-contract/types/plugin/plugin-view"
+import type { ResolvedPluginWebview } from "@cognia/plugin-contract/types/plugin/plugin-webview"
 
 jest.mock("./plugin-tree-view-host", () => ({
   PluginTreeViewHost: () => <span>tree body</span>,

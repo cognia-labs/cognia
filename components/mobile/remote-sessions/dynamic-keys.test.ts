@@ -23,7 +23,7 @@ import {
   type ChangeDiffAvailability,
 } from "@/lib/task-workspace/run-changes"
 import type { ChangeKind } from "@/lib/task-workspace/types"
-import type { RunVerificationConclusion } from "@/types/execution/run"
+import type { RunVerificationConclusion } from "@cognia/plugin-contract/types/execution/run"
 
 /** Fails to compile when `Union` has a member `List` does not cover. */
 type Covers<Union, List extends readonly Union[]> =

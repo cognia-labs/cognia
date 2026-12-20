@@ -63,7 +63,11 @@ import { listPetModels } from "@/lib/db/pet-models"
 import { listPetSpritePacks } from "@/lib/db/pet-sprite-packs"
 import { listPetMediaPacks } from "@/lib/db/pet-media-packs"
 import { ALL_PET_SPECIES } from "@/lib/pet/skins/species-traits"
-import type { PetCharacterBinding, PetSkinSelection, PetSpecies } from "@/types/pet"
+import type {
+  PetCharacterBinding,
+  PetSkinSelection,
+  PetSpecies,
+} from "@cognia/plugin-contract/types/pet/index"
 import { PetTabSkeleton } from "./pet-console-skeleton"
 
 const INHERIT = "__inherit__"

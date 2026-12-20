@@ -21,7 +21,10 @@ import { SettingsCard } from "@/components/settings/common/settings-section"
 import { cn } from "@/lib/utils"
 import { useAccountBalance } from "@/lib/subscription/balance/hooks"
 
-import type { ProviderId, SubscriptionBalanceRow } from "@/types/subscription"
+import type {
+  ProviderId,
+  SubscriptionBalanceRow,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export interface BalanceCardProps {
   provider: ProviderId

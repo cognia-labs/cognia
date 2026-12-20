@@ -23,7 +23,7 @@ import {
 } from "@/lib/plugin/cogset/config-scopes"
 import type { PluginConfigPath } from "@/lib/plugin/core/config-references"
 import { useProjectStore } from "@/stores/project/project-store"
-import { COGSET_STATE_ID } from "@/types/plugin/plugin-cogset"
+import { COGSET_STATE_ID } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 export interface UsePluginConfigScopes {
   /** Null while the first load runs, without a plugin, or after a failed load. */

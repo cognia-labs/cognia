@@ -16,7 +16,10 @@ import {
   listScheduledTaskDefs,
   __resetScheduledTaskRegistryForTesting,
 } from "@/lib/plugin/scheduler/scheduled-task-registry"
-import type { PluginManifest, PluginScheduledTaskDef } from "@/types/plugin/plugin"
+import type {
+  PluginManifest,
+  PluginScheduledTaskDef,
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import type { CreateScheduledTaskInput, ScheduledTask } from "@/types/scheduler"
 
 function makeManifest(scheduledTasks: PluginScheduledTaskDef[]): PluginManifest {

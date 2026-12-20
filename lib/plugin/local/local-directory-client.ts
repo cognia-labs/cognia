@@ -15,7 +15,7 @@
  * itself) to the host, which refuses a directory that changed in between.
  */
 
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import {
   installPluginFromDirectory,
   previewLocalManifest,

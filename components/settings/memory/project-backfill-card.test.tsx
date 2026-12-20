@@ -4,7 +4,7 @@
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-import type { ProjectMiningRun } from "@/types/memory/governance"
+import type { ProjectMiningRun } from "@cognia/memory/types/governance"
 import { ProjectBackfillCard, type ProjectBackfillService } from "./project-backfill-card"
 
 const mockToastError = jest.fn()

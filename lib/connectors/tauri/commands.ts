@@ -21,8 +21,8 @@ import {
   connectorDeviceLease,
   isDevicePlaneConnectorCommand,
 } from "@/lib/connectors/device-plane"
-import type { MatrixEncryptedFile } from "@/types/connectors/segment"
-import type { PluginWebhookVerification } from "@/types/plugin/plugin"
+import type { MatrixEncryptedFile } from "@cognia/plugin-contract/types/connectors/segment"
+import type { PluginWebhookVerification } from "@cognia/plugin-contract/types/plugin/plugin"
 import type { RuntimeLeaseAcquireResult } from "@/lib/connectors/runtime-lease"
 
 /**

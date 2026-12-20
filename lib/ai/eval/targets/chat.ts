@@ -11,9 +11,14 @@
  */
 
 import type { Character, SendContent, SendContentBlock } from "@cognia/agent-config-types"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 import { accountingContributions } from "@cognia/agent-trace/accounting"
-import type { EvalCase, EvalSample, EvalToolCall, EvalRetrievedChunk } from "@/types/eval/eval"
+import type {
+  EvalCase,
+  EvalSample,
+  EvalToolCall,
+  EvalRetrievedChunk,
+} from "@cognia/plugin-contract/types/eval/eval"
 import { evalInputParts, missingToolTrace, type EvalTarget } from "@cognia/eval-core"
 import type { EvalPersistenceScope } from "@/lib/db/eval-lab"
 import Dexie from "dexie"

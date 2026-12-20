@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import type { IssueActor, IssueRun } from "@/types/issues"
+import type { IssueActor, IssueRun } from "@cognia/plugin-contract/types/issues/index"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { createIssueProject, updateIssueProject } from "@/lib/db/issue-projects"
@@ -23,7 +23,7 @@ import {
 } from "@/lib/db/issue-runs"
 import { listIssueEvents } from "@/lib/db/issue-events"
 import { createExecutionRun } from "@/lib/db/execution-runs"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 import {
   CANCEL_AWAITING_ENGINE,
   ISSUE_FINISHED_DURING_DISPATCH,

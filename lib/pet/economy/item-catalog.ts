@@ -3,7 +3,7 @@
 // Plugin-contributed items union in via the overlay registry (static-first;
 // plugin ids are namespaced `plugin:<pluginId>:<id>` so they can't shadow).
 
-import type { PetShopItem } from "@/types/pet"
+import type { PetShopItem } from "@cognia/plugin-contract/types/pet/index"
 import {
   getPetItemsRevision,
   getProjectedPluginItem,

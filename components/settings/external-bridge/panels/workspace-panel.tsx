@@ -34,7 +34,7 @@ import {
   RETRIEVAL_SCOPE_BY_DOMAIN,
   type BridgeScope,
   type ExternalBridgeSettings,
-} from "@/types/external-bridge"
+} from "@cognia/plugin-contract/types/external-bridge/index"
 
 /** The scopes a root grant is useful for: the code and project retrieval domains follow it too. */
 export const WORKSPACE_SCOPES: BridgeScope[] = [

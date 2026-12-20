@@ -42,8 +42,12 @@ import { buildAgentRoleLlmClient } from "@/lib/ai/generation/agent-role-client"
 import { redactText } from "@cognia/redact"
 import { getGoalRuntime } from "@/lib/goal/runtime"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { AgentPlan, CreatePlanInput, CreatePlanStepInput } from "@/types/agent/plan"
-import { isRejectablePlanStatus } from "@/types/agent/plan"
+import type {
+  AgentPlan,
+  CreatePlanInput,
+  CreatePlanStepInput,
+} from "@cognia/plugin-contract/types/agent/plan"
+import { isRejectablePlanStatus } from "@cognia/plugin-contract/types/agent/plan"
 import { listPlanEvents } from "@/lib/db/plans"
 import { getRuntimeTranslator } from "@/lib/i18n/runtime-translator"
 

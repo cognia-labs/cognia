@@ -33,7 +33,7 @@ import {
 } from "@/lib/appearance/cursor/effects/particle-sim"
 import { drawFrame } from "@/lib/appearance/cursor/effects/effect-renderer"
 import { useSettingsStore } from "@/stores/settings"
-import { DEFAULT_CURSOR, type CursorSettings } from "@/types/appearance"
+import { DEFAULT_CURSOR, type CursorSettings } from "@cognia/plugin-contract/types/appearance/index"
 
 /** Longest frame delta the simulation will integrate, in ms. */
 const MAX_FRAME_MS = 64

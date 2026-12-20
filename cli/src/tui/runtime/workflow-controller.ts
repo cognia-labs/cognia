@@ -12,7 +12,7 @@ import type {
   WorkflowRow,
   WorkflowRunEventRow,
   WorkflowRunRow,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import type { RunWorkflowResult } from "@/lib/workflow/runtime/orchestrator"
 import {
   executeDeployedWorkflow,

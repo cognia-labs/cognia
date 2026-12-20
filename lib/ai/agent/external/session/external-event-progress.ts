@@ -21,7 +21,7 @@
  */
 
 import type { CaptureStreamEvent } from "@/lib/ai/agent/execution/capture-types"
-import type { ExternalAgentEvent } from "@/types/agent/external-agent"
+import type { ExternalAgentEvent } from "@cognia/plugin-contract/types/agent/external-agent"
 
 /**
  * Translate one `ExternalAgentEvent` into zero or more `CaptureStreamEvent`s.

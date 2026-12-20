@@ -1,7 +1,10 @@
 import React from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 import { A2UIRichOutput } from "./a2ui-rich-output"
-import type { A2UIComponentProps, A2UIRichOutputComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIRichOutputComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { richOutputFixtures } from "@/lib/a2ui/rich-output-fixtures"
 
 const mockRuntimeSettings = {

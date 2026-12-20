@@ -21,7 +21,10 @@ import Dexie from "dexie"
 
 import { getDb } from "@/lib/db/schema"
 import { getExecutionRun } from "@/lib/db/execution-runs"
-import { isTerminalRunStatus, type ExecutionRunStatus } from "@/types/execution/run"
+import {
+  isTerminalRunStatus,
+  type ExecutionRunStatus,
+} from "@cognia/plugin-contract/types/execution/run"
 
 /** Backstop poll, in case a Dexie change event is missed or unavailable. */
 const POLL_INTERVAL_MS = 5_000

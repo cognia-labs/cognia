@@ -56,7 +56,7 @@ import type {
 } from "@/hooks/chat/use-conversation-row-actions"
 import type { RowDecorations } from "@/components/desktop/channel-list/row-decorations"
 import type { SessionUsageSummary } from "@/lib/usage/session-analytics"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import {
   ConversationManagerRow,
   type ConversationManagerRowProps,

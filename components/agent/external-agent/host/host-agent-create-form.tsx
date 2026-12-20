@@ -76,7 +76,10 @@ import {
   hostSupportsModelRolesV2,
 } from "@/lib/ai/agent/external/runtimes/remote/remote-host-configs"
 import type { StoredExternalAgentConfig } from "@/stores/agent/external-agent-store/types"
-import type { AcpPermissionMode, ExternalAgentStateIsolation } from "@/types/agent/external-agent"
+import type {
+  AcpPermissionMode,
+  ExternalAgentStateIsolation,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 import {
   PERMISSION_MODE_LABEL_KEY,

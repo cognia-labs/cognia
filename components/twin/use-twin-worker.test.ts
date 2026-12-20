@@ -41,7 +41,7 @@ jest.mock("@/lib/twin/worker-runtime", () => ({
   buildTwinWorkerConfig: (...args: unknown[]) => buildConfigMock(...args),
 }))
 
-import { DEFAULT_TWIN_RUNTIME_SETTINGS } from "@/types/twin"
+import { DEFAULT_TWIN_RUNTIME_SETTINGS } from "@cognia/plugin-contract/types/twin/index"
 import { useBackgroundTwinWorker, useTwinWorkerStatus } from "./use-twin-worker"
 
 const DISTILLING = {

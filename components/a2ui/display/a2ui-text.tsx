@@ -7,7 +7,10 @@
 
 import React, { memo } from "react"
 import { cn } from "@/lib/utils"
-import type { A2UIComponentProps, A2UITextComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UITextComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { useA2UIData } from "../a2ui-context"
 
 const variantStyles: Record<string, string> = {

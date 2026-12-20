@@ -4,7 +4,7 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import type { Transport } from "@/lib/tauri/transport-types"
-import type { WorkflowDeployment } from "@/types/workflow/deployment"
+import type { WorkflowDeployment } from "@cognia/plugin-contract/types/workflow/deployment"
 import { getDb } from "@/lib/db/schema"
 
 import { syncWorkflowDeployments } from "./workflow-deployments"

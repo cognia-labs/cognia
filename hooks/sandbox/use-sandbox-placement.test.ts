@@ -35,7 +35,7 @@ import {
 import {
   SANDBOX_PLACEMENT_CHANNEL,
   WORKSPACE_PUBLISH_CHANNEL,
-} from "@/types/sandbox/environment-spec"
+} from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 const initialHostTransport = transport
 

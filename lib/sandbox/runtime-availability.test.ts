@@ -4,7 +4,7 @@ import {
   projectSandboxConnectionCapabilities,
 } from "./runtime-availability"
 import { defaultSandboxCapabilities, managedDesktopCapabilities } from "./connection-capabilities"
-import type { SandboxConnectionRow } from "@/types/sandbox"
+import type { SandboxConnectionRow } from "@cognia/plugin-contract/types/sandbox/index"
 
 afterEach(__resetSandboxRuntimeAvailabilityForTesting)
 

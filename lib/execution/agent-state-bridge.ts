@@ -13,15 +13,15 @@ import {
 import { readForResolution } from "@/lib/db/conversation-overrides"
 import { recordedRunMetadata } from "./acting-authority"
 import { getConnectorConversationState } from "@/lib/db/connector-conversation-state"
-import type { Goal } from "@/types/goal"
-import type { AgentPlan, PlanStepStatus } from "@/types/agent/plan"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
+import type { AgentPlan, PlanStepStatus } from "@cognia/plugin-contract/types/agent/plan"
 import {
   isTerminalRunStatus,
   type ExecutionRunKind,
   type ExecutionRunStatus,
   type RunEventType,
   type RunStepStatus,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 
 type AgentStateKind = Extract<ExecutionRunKind, "goal" | "plan">
 

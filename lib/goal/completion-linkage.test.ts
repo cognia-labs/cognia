@@ -1,4 +1,4 @@
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 const notifyMock = jest.fn().mockResolvedValue(undefined)
 jest.mock("@/lib/tauri/notification", () => ({

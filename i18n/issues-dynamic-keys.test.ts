@@ -31,7 +31,7 @@ import type {
   IssueEventKind,
   IssueWakeupDelivery,
   IssueWakeupPauseReason,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 import {
   ISSUE_WAKEUP_EVENT_KINDS,
   WAKEUP_CHECK_RESULTS,
@@ -45,7 +45,7 @@ import {
   ISSUE_RUN_KINDS,
   ISSUE_RUN_STATUSES,
   ISSUE_STATUSES,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 import { ISSUE_SOURCE_KINDS } from "@/types/issues/unified"
 
 /**

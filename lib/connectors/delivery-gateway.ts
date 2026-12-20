@@ -36,9 +36,12 @@ import type {
   OutboundResult,
   PlatformAdapter,
   UrgentChannel,
-} from "@/types/connectors"
-import { buildConversationKey, parseConversationKey } from "@/types/connectors/event"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+} from "@cognia/plugin-contract/types/connectors/index"
+import {
+  buildConversationKey,
+  parseConversationKey,
+} from "@cognia/plugin-contract/types/connectors/event"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import {
   checkPersonalSink,
   withPersonalSinkAttempt,

@@ -2,7 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core"
 import { isTauri } from "@/lib/tauri"
-import type { Wallpaper, WallpaperSource } from "@/types/appearance"
+import type { Wallpaper, WallpaperSource } from "@cognia/plugin-contract/types/appearance/index"
 
 const INDEXEDDB_NAME = "cognia-wallpapers"
 const INDEXEDDB_STORE = "blobs"

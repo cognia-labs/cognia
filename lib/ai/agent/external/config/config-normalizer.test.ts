@@ -21,7 +21,7 @@ import type {
   ExternalAgentConfig,
   ExternalAgentEvent,
   ExternalAgentSession,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 function baseConfig(overrides: Partial<ExternalAgentConfig> = {}): ExternalAgentConfig {
   return {

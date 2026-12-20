@@ -14,7 +14,7 @@ import type {
   MemoryContaminationState,
   MemoryProvenance,
   MemoryScope,
-} from "@/types/memory/memory"
+} from "@cognia/plugin-contract/types/memory/memory"
 import {
   runEpisodicDistill,
   type RunEpisodicDistillDeps,

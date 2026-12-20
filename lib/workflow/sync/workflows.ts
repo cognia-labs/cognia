@@ -9,7 +9,7 @@ import { getDb } from "@/lib/db/schema"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { SyncCursor, SyncOutcome } from "@/lib/sync/types"
 import { runSyncHandler, type SyncApplyHold } from "@/lib/sync/handlers/base"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import { pendingWorkflowHostWriteIds } from "../remote/host-writes"
 

@@ -15,7 +15,10 @@
  */
 
 import { enqueueUnlessQueued } from "@/lib/db/mobile-outbound-queue"
-import type { VisualWorkflow, WorkflowTriggeredFrom } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowTriggeredFrom,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 import type { startWorkflowPreviewRun, triggerPublishedWorkflowRun } from "./host-commands"
 import { workflowRunRefusalOf } from "./run-rejection"

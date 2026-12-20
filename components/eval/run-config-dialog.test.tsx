@@ -20,7 +20,7 @@ jest.mock("@/hooks/eval/use-eval-data", () => ({
   useEvalCases: () => evalCases(),
 }))
 
-import type { EvalRunConfig } from "@/types/eval/run-config"
+import type { EvalRunConfig } from "@cognia/eval-core/domain/run-config"
 
 const buildConfiguredRunDeps = jest.fn(() => ({
   deps: { sentinel: true },

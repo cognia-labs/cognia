@@ -6,7 +6,7 @@
 // (SSR / tests / unsupported browser) is a no-op.
 
 import { isLiveVoiceFocusActive } from "@/lib/runtime/audio-focus"
-import type { PetSoundSettings } from "@/types/pet"
+import type { PetSoundSettings } from "@cognia/plugin-contract/types/pet/index"
 import {
   effectiveGain,
   resolveSfxCue,

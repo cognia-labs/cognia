@@ -5,8 +5,12 @@ import {
   teammateToPresetState,
 } from "./teammate-preset-adapter"
 import { emptyEditorState } from "@/components/settings/presets/preset-editor-state"
-import type { AgentTeam, AgentTeammate, TeammateConfig } from "@/types/agent/agent-team"
-import { DEFAULT_TEAM_CONFIG } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  TeammateConfig,
+} from "@cognia/plugin-contract/types/agent/agent-team"
+import { DEFAULT_TEAM_CONFIG } from "@cognia/plugin-contract/types/agent/agent-team"
 
 function makeTeammate(
   overrides: Partial<AgentTeammate> = {},

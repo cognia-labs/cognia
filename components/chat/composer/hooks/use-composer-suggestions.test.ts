@@ -8,7 +8,7 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import { useComposerSuggestions, type ComposerSuggestionsInput } from "./use-composer-suggestions"
 import { makeSessionSlice, useChatStore } from "@/stores/chat"
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
-import type { SubAgent } from "@/types/agent/sub-agent"
+import type { SubAgent } from "@cognia/plugin-contract/types/agent/sub-agent"
 
 const dismiss = jest.fn()
 const useFollowUpSuggestions = jest.fn((..._args: unknown[]) => ({

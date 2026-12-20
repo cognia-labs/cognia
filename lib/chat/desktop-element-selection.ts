@@ -13,7 +13,7 @@ import type {
   ContextSelectionRef,
   DesktopElementReference,
   DesktopElementSelectionRef,
-} from "@/types/artifact"
+} from "@cognia/plugin-contract/types/artifact/index"
 import { isDesktopElementReference } from "@/lib/chat/mentions/selection-guard"
 
 /**

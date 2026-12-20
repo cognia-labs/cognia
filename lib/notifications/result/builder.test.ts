@@ -10,8 +10,8 @@ import {
   payloadContentHash,
   RUN_RESULT_SUMMARY_SCHEMA_VERSION,
 } from "./builder"
-import type { RunProjectionSnapshot } from "@/types/execution/run"
-import type { NotificationScope } from "@/types/notifications/scope"
+import type { RunProjectionSnapshot } from "@cognia/plugin-contract/types/execution/run"
+import type { NotificationScope } from "@cognia/plugin-contract/types/notifications/scope"
 
 const scope: NotificationScope = {
   namespaceId: "ns",

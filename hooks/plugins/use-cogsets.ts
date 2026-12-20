@@ -17,7 +17,7 @@ import {
   type CogsetRow,
   type CogsetStateRow,
   type EffectiveCogsetSource,
-} from "@/types/plugin/plugin-cogset"
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 export interface CogsetsView {
   cogsets: CogsetRow[]

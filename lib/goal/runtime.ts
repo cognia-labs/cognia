@@ -38,8 +38,8 @@ import type {
   GoalDefaults,
   GoalRunOrigin,
   GoalStatus,
-} from "@/types/goal"
-import { isTerminalGoalStatus, statusForExit } from "@/types/goal"
+} from "@cognia/plugin-contract/types/goal"
+import { isTerminalGoalStatus, statusForExit } from "@cognia/plugin-contract/types/goal"
 import {
   appendGoalEvent,
   createGoal,

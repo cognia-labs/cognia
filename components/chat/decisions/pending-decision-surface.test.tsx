@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event"
 
 import { PendingDecisionSurface, type PendingDecisionStatus } from "./pending-decision-surface"
 import type { PendingApproval, PendingOutboundTarget } from "@cognia/agent-config-types"
-import type { AcpElicitationRequest } from "@/types/agent/external-agent"
+import type { AcpElicitationRequest } from "@cognia/plugin-contract/types/agent/external-agent"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>

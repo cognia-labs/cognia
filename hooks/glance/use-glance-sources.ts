@@ -56,7 +56,10 @@ import type { UsageGlanceQuery } from "@/lib/usage/usage-glance"
 import { useChatStore } from "@/stores/chat"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"
-import type { GlanceModuleId, GlancePanelSettings } from "@/types/glance/layout"
+import type {
+  GlanceModuleId,
+  GlancePanelSettings,
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import { useGlanceActivity } from "./use-glance-activity"
 import { useGlanceAgenda } from "./use-glance-agenda"

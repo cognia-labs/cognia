@@ -13,7 +13,11 @@
  * use `denominator`; inventory counts use `total`.
  */
 
-import { statusCategoryOf, type Issue, type IssueStatus } from "@/types/issues"
+import {
+  statusCategoryOf,
+  type Issue,
+  type IssueStatus,
+} from "@cognia/plugin-contract/types/issues/index"
 
 export interface IssueProjectProgress {
   /** Every issue in the container, cancelled included. */

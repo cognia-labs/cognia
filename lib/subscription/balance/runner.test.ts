@@ -1,4 +1,4 @@
-import type { Account, ProviderPreset } from "@/types/subscription"
+import type { Account, ProviderPreset } from "@cognia/plugin-contract/types/subscription/index"
 
 import { accessTokenOf, queryAccountBalance } from "./runner"
 

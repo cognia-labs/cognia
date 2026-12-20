@@ -25,7 +25,7 @@ jest.mock("./index", () => ({
 import { buildLarkAdapter, refreshSelfBotOpenId } from "./build"
 import { createLarkAdapter } from "./index"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import { defaultPrivateChatPolicy } from "@/types/connectors/policy"
+import { defaultPrivateChatPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 const mockInvoke = invoke as jest.Mock
 const mockCreateLarkAdapter = createLarkAdapter as jest.Mock

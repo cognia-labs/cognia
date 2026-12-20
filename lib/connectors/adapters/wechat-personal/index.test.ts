@@ -3,8 +3,8 @@ jest.mock("@/lib/network/proxy-fetch", () => ({
   proxyFetch: (...args: unknown[]) => mockCdnFetch(...args),
 }))
 import { createWechatPersonalAdapter } from "./index"
-import type { AdapterContext } from "@/types/connectors/adapter"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { AdapterContext } from "@cognia/plugin-contract/types/connectors/adapter"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { WechatPersonalConversationRef } from "./parse"
 import { ILINK_ITEM, ILINK_MSG } from "./protocol"
 import { encryptIlinkMedia } from "./media"

@@ -3,7 +3,7 @@ import {
   wallpaperBinding,
   wallpaperUnavailableReason,
 } from "./wallpaper-availability"
-import type { WallpaperSource } from "@/types/appearance"
+import type { WallpaperSource } from "@cognia/plugin-contract/types/appearance/index"
 
 const DISK: WallpaperSource = {
   kind: "image",

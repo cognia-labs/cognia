@@ -14,7 +14,7 @@ import { Badge } from "@/components/ui/badge"
 import { usePluginDisplayName } from "@/hooks/plugins/use-plugin-display-name"
 import { listPlugins } from "@/lib/db/plugins"
 import { detectCli, satisfiesMinVersion } from "@/lib/cli-bridge/detect-cli"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 type ManifestDeps = Pick<
   PluginManifest,

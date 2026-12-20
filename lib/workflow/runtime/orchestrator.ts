@@ -35,11 +35,11 @@ import {
   WORKSPACE_ARCHIVED_CODE,
 } from "@/lib/workspace/archived-workspace"
 import { isInteractiveRun } from "./risk-gate"
-import { DEFAULT_MAX_CONCURRENCY } from "@/types/workflow/visual"
-import type { PersistRunStateInput } from "@/types/workflow/visual"
+import { DEFAULT_MAX_CONCURRENCY } from "@cognia/plugin-contract/types/workflow/visual"
+import type { PersistRunStateInput } from "@cognia/plugin-contract/types/workflow/visual"
 import { validateWorkflow, type ValidatedVisualWorkflow } from "@/lib/workflow/definition/validate"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
-import type { WorkflowHookRun } from "@/types/plugin"
+import type { WorkflowHookRun } from "@cognia/plugin-contract/types/plugin/index"
 import { generateWorkflowRunTitle } from "@/lib/workflow/runtime/run-title"
 import type {
   VisualWorkflow,
@@ -49,7 +49,7 @@ import type {
   WorkflowRunRow,
   WorkflowRunLineage,
   WorkflowRunSecurityContext,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 // Importing the built-ins triggers their registration side effect.
 import "@/lib/workflow/nodes/built-ins"
 import { createRunLogger, isFormalProductionWorkflowRun } from "./event-log"

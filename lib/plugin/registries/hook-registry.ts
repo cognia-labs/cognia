@@ -26,7 +26,7 @@
  */
 
 import { markPluginSynchronousCallback } from "@/lib/plugin/core/invocation-identity"
-import type { PluginHooksAll } from "@/types/plugin/plugin-hooks"
+import type { PluginHooksAll } from "@cognia/plugin-contract/types/plugin/plugin-hooks"
 import { isPluginHooksEnabled } from "./plugin-liveness"
 import {
   interceptorsFromLegacyHooks,

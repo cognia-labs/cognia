@@ -3,7 +3,7 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { getDb } from "@/lib/db/schema"
 import { deriveLastRunSummary, loadLastRunSummaryByStep, withStepUsage } from "./last-run-summary"
-import type { WorkflowRunEventRow } from "@/types/workflow/visual"
+import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 function ev(
   ts: number,

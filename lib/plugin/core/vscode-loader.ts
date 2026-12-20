@@ -20,7 +20,7 @@ import { nanoid } from "nanoid"
 import { isHeadlessHost, isTauri } from "@/lib/platform/detect"
 import { getRemoteLspTransport, listenToLspHostEvents } from "@/lib/lsp/host-transport"
 import { loggers } from "@cognia/logging"
-import type { PluginDefinition, PluginManifest } from "@/types/plugin"
+import type { PluginDefinition, PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import {
   configureRpcDispatcher,
   subscribeToVscodeEvents,

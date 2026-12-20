@@ -11,7 +11,7 @@
  */
 
 import type { RawSource } from "@/lib/retrieval/ingest/parse"
-import type { TwinChunkMetadata } from "@/types/twin"
+import type { TwinChunkMetadata } from "@cognia/plugin-contract/types/twin/index"
 
 /**
  * Parse a chat-export JSON body, turning a raw `SyntaxError` into a clear,

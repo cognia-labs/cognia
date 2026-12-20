@@ -62,7 +62,7 @@ import { openBranchPullRequest, pullRequestTextOf } from "@/lib/scm/pull-request
 import { openExternal } from "@/lib/tauri/opener"
 import { formatKeybinding, toAriaKeyShortcuts } from "@/lib/shortcuts/utils"
 import { cn } from "@/lib/utils"
-import { DEFAULT_GIT_SETTINGS } from "@/types/git"
+import { DEFAULT_GIT_SETTINGS } from "@cognia/plugin-contract/types/git/index"
 import { GitIdentityDialog } from "./git-identity-dialog"
 
 /** The chord that commits from the message box, in the stored-chord form. */

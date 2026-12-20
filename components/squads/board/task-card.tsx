@@ -38,7 +38,7 @@ import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
 import { cn } from "@/lib/utils"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import type { DependencyLockInfo } from "@/lib/squads/board-model"
-import type { AgentTeamTask } from "@/types/agent/agent-team"
+import type { AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
 import { TaskComments } from "../task-comments"
 
 /** Left-border accent color keyed to task priority (matches the list view). */

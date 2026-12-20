@@ -10,7 +10,7 @@ import {
   takeExpectedRuntimeEvent,
 } from "@/lib/plugin/lifecycle/host-package-change"
 import { packageOwnerOf, replacePluginPackage } from "@/lib/plugin/lifecycle/replace-package"
-import type { PluginManifest, PluginStatus } from "@/types/plugin"
+import type { PluginManifest, PluginStatus } from "@cognia/plugin-contract/types/plugin/index"
 
 import {
   defaultDiscoverDiskPlugins,

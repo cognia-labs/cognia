@@ -15,7 +15,7 @@ import {
   EMPTY_RESOLVED_CAPABILITIES,
   type AgentTeam,
   type AgentTeammate,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 function makeTeam(
   overrides: Partial<AgentTeam["config"]> = {}

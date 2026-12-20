@@ -35,8 +35,11 @@
  */
 
 import type { Project } from "@/types"
-import type { SessionExecutionLocation, SessionWorkspaceBaseSpec } from "@/types/execution-context"
-import type { WorkspaceRoot } from "@/types/workspace"
+import type {
+  SessionExecutionLocation,
+  SessionWorkspaceBaseSpec,
+} from "@cognia/plugin-contract/types/execution-context"
+import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 import type { WorkspaceProvisioning } from "@/lib/task-workspace/types"
 
 import {

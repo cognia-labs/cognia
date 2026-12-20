@@ -1,4 +1,4 @@
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 const gitStage = jest.fn().mockResolvedValue(undefined)
 const gitCommit = jest.fn().mockResolvedValue("hash123")

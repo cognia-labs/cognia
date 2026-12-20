@@ -21,8 +21,11 @@
  * clobbered by a stale cleanup.
  */
 
-import type { ConversationDeliveryTarget, ConversationReference } from "@/types/connectors/event"
-import type { CallbackActorScope } from "@/types/connectors/interaction"
+import type {
+  ConversationDeliveryTarget,
+  ConversationReference,
+} from "@cognia/plugin-contract/types/connectors/event"
+import type { CallbackActorScope } from "@cognia/plugin-contract/types/connectors/interaction"
 
 /** Everything `runImAskUser` needs to project + suspend on an IM card. */
 export interface ImElicitationContext {

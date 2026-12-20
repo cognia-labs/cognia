@@ -43,7 +43,7 @@ import {
   type RunArtifactSnapshot,
   type RunProgressSnapshot,
   type RunStepSnapshot,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 
 /** How long a handoff may sit before the surface starts calling it overdue. */
 export const HANDOFF_SLA_MS = 24 * 60 * 60 * 1_000

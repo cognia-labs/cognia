@@ -1,7 +1,7 @@
 // The overlay is painted after the face. Keep reactions at the edges and
 // below the feet so a jumping pet never has to look through a particle.
 import { motion } from "motion/react"
-import type { PetOneShot, PetRarity, PetVisualState } from "@/types/pet"
+import type { PetOneShot, PetRarity, PetVisualState } from "@cognia/plugin-contract/types/pet/index"
 import { resolvePetMotion } from "@/lib/pet/animation/motion-spec"
 import { resolveRarityVfx, resolveShinyVfx } from "@/lib/pet/skins/rarity-vfx"
 

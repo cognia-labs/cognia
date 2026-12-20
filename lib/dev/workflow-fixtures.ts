@@ -8,7 +8,11 @@
 
 import type { WorkflowDraft } from "@/lib/db/workflows"
 import { defaultTypeVersionFor } from "@/lib/workflow/editor/node-handles"
-import type { WorkflowEdge, WorkflowNode, WorkflowNodeKind } from "@/types/workflow/visual"
+import type {
+  WorkflowEdge,
+  WorkflowNode,
+  WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 type Params = Record<string, unknown>
 type Position = { x: number; y: number }

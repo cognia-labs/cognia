@@ -44,7 +44,7 @@ import type {
   WorkflowCronMissedSummary,
   WorkflowNode,
   WorkflowRunRow,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import type { TaskMissedRunPolicy } from "@/types/scheduler"
 import {
   makeUnifiedId,

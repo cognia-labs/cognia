@@ -12,7 +12,10 @@
  */
 
 import { nanoid } from "nanoid"
-import type { PluginWebviewMessage, ResolvedPluginWebview } from "@/types/plugin/plugin-webview"
+import type {
+  PluginWebviewMessage,
+  ResolvedPluginWebview,
+} from "@cognia/plugin-contract/types/plugin/plugin-webview"
 import { wrapWebviewHtml } from "@/lib/plugin/security/webview-csp"
 import {
   registerWebview,

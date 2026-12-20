@@ -1,7 +1,7 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { getDb } from "@/lib/db/schema"
-import type { AgentTeamRunRecord } from "@/types/agent/agent-team-runtime"
+import type { AgentTeamRunRecord } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import {
   agentTeamExecutionRunId,
   ensureAgentTeamExecutionRun,

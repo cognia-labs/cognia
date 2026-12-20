@@ -34,7 +34,7 @@ import type {
   StepExecutionContext,
   TriggerEvent,
   WorkflowTriggerBinding,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 function ctxWith(
   options: {

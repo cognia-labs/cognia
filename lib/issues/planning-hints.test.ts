@@ -1,5 +1,5 @@
-import { statusCategoryOf } from "@/types/issues"
-import type { Issue, IssueCycle, IssueStatus } from "@/types/issues"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
+import type { Issue, IssueCycle, IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { FULL_ISSUE_CAPABILITIES, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 import {

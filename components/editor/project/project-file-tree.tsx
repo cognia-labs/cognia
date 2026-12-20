@@ -81,7 +81,7 @@ import type { WorkspaceEntry } from "@/lib/files/types"
 import { isTauri } from "@/lib/platform/detect"
 import { onTransportChange } from "@/lib/tauri/transport-instance"
 import { isRemoteHostActive, subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
-import type { GitFileStatus } from "@/types/git"
+import type { GitFileStatus } from "@cognia/plugin-contract/types/git/index"
 import { toast } from "sonner"
 import type {
   listWorkspaceDir,

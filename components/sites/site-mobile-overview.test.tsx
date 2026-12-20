@@ -26,7 +26,7 @@ import type {
   SiteOperationRow,
   SiteProjectRow,
   SiteVersionRow,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 import { SiteMobileOverview, SiteMobileOverviewView } from "./site-mobile-overview"
 
 const useSitesHostMirrorMock = useSitesHostMirror as jest.Mock

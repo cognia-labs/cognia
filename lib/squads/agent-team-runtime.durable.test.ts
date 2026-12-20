@@ -1,4 +1,8 @@
-import type { AgentTeam, AgentTeamTask, AgentTeammate } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeamTask,
+  AgentTeammate,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 const prepareRun = jest.fn(async () => "run-durable")
 const prepareEnvironment = jest.fn(async (): Promise<{ runtime: string }> => {

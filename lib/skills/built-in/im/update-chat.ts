@@ -50,7 +50,8 @@ const skill: BuiltInSkill<typeof schema> = {
           "chatId is required outside an IM conversation — pass the platform chat id explicitly."
         )
       }
-      const { parseConversationKey } = await import("@/types/connectors/event")
+      const { parseConversationKey } =
+        await import("@cognia/plugin-contract/types/connectors/event")
       chatId = parseConversationKey(ctx.imBinding.conversationKey).remoteChatId
     }
     await withScopeCapture(resolved.adapterId, () =>

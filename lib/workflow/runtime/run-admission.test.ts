@@ -2,7 +2,7 @@ import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createWorkflow } from "@/lib/db/workflows"
 import { assertWorkflowRunCapacity, WorkflowRunCapacityError } from "./run-admission"
-import type { RunStatus, WorkflowRunRow } from "@/types/workflow/visual"
+import type { RunStatus, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 const fixture = createDbTestFixture()
 beforeAll(fixture.initialize)

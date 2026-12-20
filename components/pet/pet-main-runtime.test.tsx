@@ -44,7 +44,11 @@ import { PetMainRuntime } from "./pet-main-runtime"
 import { usePetStore } from "@/stores/pet/pet-store"
 import { createDefaultProfile } from "@/lib/pet/defaults"
 import { computePetView } from "@/lib/pet/runtime/pet-view"
-import { DEFAULT_PET_SETTINGS, type PetProfile, type PetSettings } from "@/types/pet"
+import {
+  DEFAULT_PET_SETTINGS,
+  type PetProfile,
+  type PetSettings,
+} from "@cognia/plugin-contract/types/pet/index"
 
 const profile: PetProfile = {
   ...createDefaultProfile("acct-1", 0),

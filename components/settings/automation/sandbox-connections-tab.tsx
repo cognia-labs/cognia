@@ -49,7 +49,10 @@ import {
 } from "@/lib/sandbox/docker-adapter"
 import { hasSandboxAdapter } from "@/lib/sandbox/adapter-registry"
 import type { SandboxHealthStatus } from "@/lib/db/sandbox-connections"
-import type { SandboxConnectionRow, SandboxLifecycleState } from "@/types/sandbox"
+import type {
+  SandboxConnectionRow,
+  SandboxLifecycleState,
+} from "@cognia/plugin-contract/types/sandbox/index"
 import { ManagedDesktopSettings } from "./managed-desktop-settings"
 import { DirectoryField } from "@/components/settings/common/directory-field"
 import { isLoopbackHostname } from "@/lib/connectivity/loopback-hostname"

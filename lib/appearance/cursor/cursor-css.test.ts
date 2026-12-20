@@ -5,7 +5,7 @@ import {
   CURSOR_ROOT_ATTR,
   CURSOR_STYLE_ELEMENT_ID,
 } from "./cursor-css"
-import { CURSOR_ROLES, type CursorRole } from "@/types/appearance"
+import { CURSOR_ROLES, type CursorRole } from "@cognia/plugin-contract/types/appearance/index"
 
 function value(role: CursorRole): string {
   return `url("data:image/svg+xml,${role}") 1 2, ${role}`

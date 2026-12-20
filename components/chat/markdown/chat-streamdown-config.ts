@@ -15,7 +15,7 @@ import { createMathPlugin } from "@streamdown/math"
 import type { PluginConfig, StreamdownProps } from "streamdown"
 
 import { selectStreamdownPlugins } from "./streamdown-plugins"
-import type { MessageMarkdownOptions } from "@/types/appearance"
+import type { MessageMarkdownOptions } from "@cognia/plugin-contract/types/appearance/index"
 
 import { resolveChatMarkdownConfig, type ChatMarkdownConfig } from "./chat-markdown-config"
 import { chatMarkdownUrlTransform, chatStreamdownRehypePlugins } from "./rendering-policy"

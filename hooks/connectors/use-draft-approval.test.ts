@@ -7,7 +7,7 @@ import { renderHook, act } from "@testing-library/react"
 import { useDraftApproval } from "./use-draft-approval"
 import { approveInboxDraft, rejectInboxDraft } from "@/lib/connectors/inbox-writes"
 import type { ConnectorDraftRow } from "@/lib/db/connector-types"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 // ADR-0131: the hook delegates to the shell-agnostic inbox-write facade
 // instead of poking Dexie directly, so the route (local host vs. relayed to a

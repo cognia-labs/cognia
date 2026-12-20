@@ -85,7 +85,7 @@ plugins/sre-agent/
 
 ```ts
 import { defineSubagent } from "@cognia/plugin-sdk"
-import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
+import type { PluginSubagentDef } from "@cognia/plugin-contract/types/plugin/plugin-subagent"
 
 export const SRE_TOOL_NAMES = [
   "sre_query_logs",
@@ -328,8 +328,8 @@ pnpm lint:i18n
 - `plugins/cognia-work-mode/`：Subagent、工具注册和生命周期的完整一方插件示例。
 - `plugins/deep-research/`：`ctx.network`、`ctx.secrets` 和配置读取示例。
 - `plugins/external-agent-preset-example/`：可分发插件的声明式 manifest 示例。
-- `types/plugin/plugin.ts`：`PluginManifest`、`PluginContext` 和权限类型。
-- `types/plugin/plugin-subagent.ts`：`PluginSubagentDef`。
+- `packages/plugin-contract/src/types/plugin/plugin.ts`：`PluginManifest`、`PluginContext` 和权限类型。
+- `packages/plugin-contract/src/types/plugin/plugin-subagent.ts`：`PluginSubagentDef`。
 - `lib/plugin/core/context.ts`：`ctx.agent` API 的宿主实现。
 - `lib/plugin/registries/subagent-registry.ts`：Subagent overlay registry。
 - `lib/claude/agents/subagents/index.ts`：插件 Subagent 的运行时投影和解析。

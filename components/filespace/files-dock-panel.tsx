@@ -10,7 +10,10 @@
 import { useEffect } from "react"
 import { FolderOpenIcon } from "lucide-react"
 import { contextPanelRegistry } from "@/lib/context-workbench/panel-registry"
-import type { ContextPanelDefinition, ContextPanelRenderProps } from "@/types/context-workbench"
+import type {
+  ContextPanelDefinition,
+  ContextPanelRenderProps,
+} from "@cognia/plugin-contract/types/context-workbench"
 import { CONVERSATION_FILES_PANEL_ID } from "@/stores/filespace/filespace-panel-store"
 import { ConversationFilesPanel } from "./conversation-files-panel"
 

@@ -33,8 +33,8 @@
 
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
-import type { EscalationAction } from "@/types/connectors/escalation"
-import { isUrgentCapablePlatform } from "@/types/connectors/escalation"
+import type { EscalationAction } from "@cognia/plugin-contract/types/connectors/escalation"
+import { isUrgentCapablePlatform } from "@cognia/plugin-contract/types/connectors/escalation"
 import type { NotificationInput } from "@/types/notifications"
 import { notify as notifyCenter } from "@/lib/notifications/runtime"
 import {

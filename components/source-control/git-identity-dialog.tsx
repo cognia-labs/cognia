@@ -17,7 +17,7 @@ import { Label } from "@/components/ui/label"
 import { Spinner } from "@/components/ui/spinner"
 import { gitIdentity, gitSetIdentity, runGitUserAction } from "@/lib/git/commands"
 import { isRemoteGitTarget } from "@/lib/git/target"
-import { asGitError } from "@/types/git"
+import { asGitError } from "@cognia/plugin-contract/types/git/index"
 
 interface GitIdentityDialogProps {
   open: boolean

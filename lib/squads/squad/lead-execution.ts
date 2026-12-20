@@ -15,7 +15,7 @@
 
 import type { AgentEffortLevel, AppSettings, Character } from "@cognia/agent-config-types"
 import type { ProviderSettingsEntry, RichCustomProviderEntry } from "@/lib/ai/provider-consumption"
-import type { AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
 import {
   resolveTeammateModelSelection,

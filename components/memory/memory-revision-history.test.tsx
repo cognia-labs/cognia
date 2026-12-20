@@ -3,7 +3,7 @@
  */
 import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import { MemoryRevisionHistory } from "./memory-revision-history"
 
 const NOW = 1_700_000_000_000

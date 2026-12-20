@@ -6,9 +6,9 @@
 // Why not `tsx cli/src/cli/entry.ts` (what this used to do)?
 // The repo root `package.json` has no `"type": "module"`, so Node/tsx treat the
 // app's `.ts` files (lib/**, types/**) as CommonJS, while `cli/` is ESM
-// (cli/package.json sets `"type": "module"`). The app exposes the extracted
-// `@cognia/*` packages through thin boundary shims like
-// `types/ocr/index.ts` → `export * from "@cognia/ocr/types"`. A CommonJS module
+// (cli/package.json sets `"type": "module"`). App files still re-export the
+// extracted `@cognia/*` packages in places, like `types/agent/index.ts` →
+// `export * from "@cognia/plugin-contract/types/agent/plan"`. A CommonJS module
 // that `export *`s an ESM package produces a runtime re-export that
 // cjs-module-lexer cannot see statically, so an ESM consumer in `cli/` importing
 // a named value through the shim crashes at startup with

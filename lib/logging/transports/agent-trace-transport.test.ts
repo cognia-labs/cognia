@@ -3,8 +3,8 @@
  */
 
 import type { StructuredLogEntry } from "@/types/logging"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
-import { AGENT_TRACE_SPAN_KIND } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
+import { AGENT_TRACE_SPAN_KIND } from "@cognia/plugin-contract/types/agent-trace/span"
 import { AgentTraceTransport } from "./agent-trace-transport"
 
 function makeSpan(over: Partial<AgentTraceSpan> = {}): AgentTraceSpan {

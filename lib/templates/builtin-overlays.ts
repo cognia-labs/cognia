@@ -1,5 +1,5 @@
-import { BUILT_IN_TEAM_TEMPLATES } from "@/types/agent/agent-team"
-import { BUILT_IN_SUBAGENT_TEMPLATES } from "@/types/agent/sub-agent"
+import { BUILT_IN_TEAM_TEMPLATES } from "@cognia/plugin-contract/types/agent/agent-team"
+import { BUILT_IN_SUBAGENT_TEMPLATES } from "@cognia/plugin-contract/types/agent/sub-agent"
 import { MODE_TEMPLATES } from "@/stores/agent/custom-mode-store"
 import { listCharacters } from "@/lib/db/characters"
 import { listSkills } from "@/lib/db/skills"

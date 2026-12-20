@@ -6,7 +6,7 @@
  */
 
 import { parse as parseYaml } from "yaml"
-import type { ParsedRows } from "@/types/eval/import"
+import type { ParsedRows } from "@cognia/eval-core/domain/import"
 
 function toRows(value: unknown): Record<string, unknown>[] {
   if (Array.isArray(value)) {

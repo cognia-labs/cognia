@@ -45,8 +45,8 @@ import {
   type PersonalResponsibilityItem,
   type ResponsibilityKind,
 } from "@/hooks/inbox/use-personal-responsibilities"
-import { parseConversationKey } from "@/types/connectors/event"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import { DraftEditor } from "./draft-editor"
 import { PlatformBadge } from "./platform-badge"
 import { StateCard } from "./state/state-card"

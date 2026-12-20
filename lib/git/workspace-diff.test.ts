@@ -1,6 +1,6 @@
 import { readWorkspaceDiff, readTurnDiff, type WorkspaceDiffReaderDeps } from "./workspace-diff"
 import type { CodeAdoptionFile, CodeAdoptionTurnRow } from "@/lib/code-adoption/types"
-import type { GitDiff, GitFileChange, GitStatus } from "@/types/git"
+import type { GitDiff, GitFileChange, GitStatus } from "@cognia/plugin-contract/types/git/index"
 
 function change(path: string, staged: boolean): GitFileChange {
   return { path, origPath: null, status: "modified", staged, group: staged ? "staged" : "changes" }

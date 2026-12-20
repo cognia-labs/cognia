@@ -5,8 +5,8 @@ import {
   serializeOutbound,
   serializeRecall,
 } from "./serialize"
-import type { OutboundRequest } from "@/types/connectors/outbound"
-import type { A2UISegmentContent } from "@/types/connectors/segment"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
 
 function req(segments: OutboundRequest["segments"]): OutboundRequest {
   return {

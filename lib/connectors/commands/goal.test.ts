@@ -1,5 +1,8 @@
 import type { PermissionRequestEvent } from "@cognia/agent-config-types"
-import type { ConversationDeliveryTarget, NormalizedInboundEvent } from "@/types/connectors/event"
+import type {
+  ConversationDeliveryTarget,
+  NormalizedInboundEvent,
+} from "@cognia/plugin-contract/types/connectors/event"
 import type { RunGoalLoopInput } from "@/lib/scheduler/executors/goal-headless-runner"
 import type { ConnectorGoalDriverArgs } from "./goal"
 

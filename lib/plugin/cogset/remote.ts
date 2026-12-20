@@ -8,7 +8,7 @@
  */
 
 import { enqueue } from "@/lib/db/mobile-outbound-queue"
-import type { PluginInstallOriginRecord } from "@/types/plugin/plugin-cogset"
+import type { PluginInstallOriginRecord } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 /** Ask the host to switch to `cogsetId`. */
 export async function queueCogsetActivation(cogsetId: string): Promise<void> {

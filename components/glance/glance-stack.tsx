@@ -24,7 +24,7 @@ import {
   type GlanceLayoutEntry,
   type GlanceModuleId,
   type GlanceModuleSize,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 import { cn } from "@/lib/utils"
 
 import { useGlance } from "./glance-context"

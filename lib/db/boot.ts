@@ -1,4 +1,4 @@
-import type { PluginManifestDexieBlock } from "@/types/plugin"
+import type { PluginManifestDexieBlock } from "@cognia/plugin-contract/types/plugin/index"
 import { createMutex } from "@cognia/primitives"
 
 import { restorePluginTables } from "@/lib/plugin/dexie/bridge"

@@ -32,7 +32,7 @@ import { useSessionTurnReviews, type TurnReviewOption } from "@/hooks/git/use-se
 import { gitBranches, gitDefaultBranch, gitLog } from "@/lib/git/commands"
 import { sameScopeChoice } from "@/lib/review/scope"
 import { cn } from "@/lib/utils"
-import type { GitCommit } from "@/types/git"
+import type { GitCommit } from "@cognia/plugin-contract/types/git/index"
 import type { ReviewScopeChoice } from "@/types/review"
 
 /** How many recent commits the Committed submenu offers. */

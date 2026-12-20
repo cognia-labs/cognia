@@ -8,7 +8,10 @@
 //   4. On `Granted` → call `tokenResponseToCredential` and persist via
 //      `subscription_save_account` → `subscription_set_active`.
 
-import type { CodexCredentialData, ProviderCredential } from "@/types/subscription"
+import type {
+  CodexCredentialData,
+  ProviderCredential,
+} from "@cognia/plugin-contract/types/subscription/index"
 import {
   codexOauthPollDeviceCode,
   codexOauthCancelDeviceCode,

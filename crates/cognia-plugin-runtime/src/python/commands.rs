@@ -49,7 +49,7 @@ const PYTHON_EXECUTE_PERMISSION: &str = "python:execute";
 
 /// Host-level per-plugin settings (user state persisted renderer-side in
 /// Dexie; Rust stays stateless — settings ride on every `plugin_python_load`).
-/// Wire-exact counterpart of `PythonHostSettings` in `types/plugin/plugin.ts`.
+/// Wire-exact counterpart of `PythonHostSettings` in `packages/plugin-contract/src/types/plugin/plugin.ts`.
 ///
 /// There is deliberately no `lazySpawn` knob: the first load must be eager
 /// (dependency validation + tool/hook collection); the perf win comes from

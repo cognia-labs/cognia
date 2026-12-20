@@ -11,7 +11,7 @@ import {
 import type {
   ExternalAgentBenchmarkCapabilityEntry,
   ExternalAgentValiditySnapshot,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 describe("createUnknownSessionExtensionSupport", () => {
   it("returns the three method slots all in 'unknown' state", () => {

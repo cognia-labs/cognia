@@ -1,5 +1,5 @@
 import { getSkin, registerSkin, listSkinIds, DEFAULT_SKIN_ID } from "./registry"
-import type { PetSkin } from "@/types/pet"
+import type { PetSkin } from "@cognia/plugin-contract/types/pet/index"
 
 describe("skin registry", () => {
   it("returns the svg skin by default and for unknown ids", () => {

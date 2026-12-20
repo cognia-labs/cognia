@@ -1,4 +1,4 @@
-import type { AgentTeamExecutionConstraints } from "@/types/agent/agent-team-runtime"
+import type { AgentTeamExecutionConstraints } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import {
   checkSquadDelivery,
   deliveryRunTeamConfig,

@@ -26,7 +26,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { cn } from "@/lib/utils"
-import type { TeamExecutionPattern } from "@/types/agent/agent-team"
+import type { TeamExecutionPattern } from "@cognia/plugin-contract/types/agent/agent-team"
 
 /** Hard bounds for the team-size control (incl. the lead). */
 export const MIN_AUTO_ROSTER = 2

@@ -13,8 +13,8 @@ import type {
   PetEventKind,
   PetProfile,
   PetVisualState,
-} from "@/types/pet"
-import { effectiveStats } from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
+import { effectiveStats } from "@cognia/plugin-contract/types/pet/index"
 import { nextMonotonicPetMs, PET_ACTIVITY_CAP } from "@/lib/db/pet"
 import { getDb, onActiveDatabaseChange } from "@/lib/db/schema"
 import { latestTombstoneAtInDb, recordTombstones } from "@/lib/db/tombstones"

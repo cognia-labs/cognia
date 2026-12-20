@@ -5,7 +5,7 @@ import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import { TwinDraftCard } from "./twin-draft-card"
-import type { TwinDraft } from "@/types/twin"
+import type { TwinDraft } from "@cognia/plugin-contract/types/twin/index"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,

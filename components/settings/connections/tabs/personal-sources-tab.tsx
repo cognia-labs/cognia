@@ -49,7 +49,10 @@ import { isMcpSecretRef } from "@/lib/mcp/credentials"
 import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
 import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { getSettings, saveSettings } from "@/lib/db/settings"
-import { DEFAULT_RADAR_SETTINGS, type RadarExternalSourcesSettings } from "@/types/radar"
+import {
+  DEFAULT_RADAR_SETTINGS,
+  type RadarExternalSourcesSettings,
+} from "@cognia/plugin-contract/types/radar/index"
 
 export interface PersonalSourcesTabProps {
   hostAvailable?: boolean

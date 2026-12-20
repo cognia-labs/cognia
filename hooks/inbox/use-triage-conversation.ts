@@ -23,8 +23,8 @@ import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/conne
 import { useAdapterInstance } from "@/hooks/connectors/use-adapter-instance"
 import { useConversationOverride } from "@/hooks/connectors/use-conversation-overrides"
 import { useResolvedBinding } from "@/hooks/connectors/use-resolved-binding"
-import type { TriggerPolicy } from "@/types/connectors/policy"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import type { TriggerPolicy } from "@cognia/plugin-contract/types/connectors/policy"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 
 export interface TriageConversation {
   session: ChatSession

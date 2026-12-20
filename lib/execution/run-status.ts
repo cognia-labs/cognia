@@ -16,8 +16,11 @@
  */
 
 import { isTerminalTeamStatus, type TerminalTeamStatus } from "@cognia/agent-orchestration/rules"
-import type { AgentTeamRunStatus } from "@/types/agent/agent-team-runtime"
-import { isTerminalRunStatus, type ExecutionRunStatus } from "@/types/execution/run"
+import type { AgentTeamRunStatus } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
+import {
+  isTerminalRunStatus,
+  type ExecutionRunStatus,
+} from "@cognia/plugin-contract/types/execution/run"
 
 /**
  * A run that can still change: queued, running, waiting, paused or waiting

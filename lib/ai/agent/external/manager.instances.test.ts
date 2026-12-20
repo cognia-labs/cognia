@@ -20,13 +20,13 @@ jest.mock("@/lib/ai/agent/recovery/canonical-log", () => ({
 import { ExternalAgentManager } from "./manager"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { protocolAdapterRegistry } from "./protocol-adapter"
-import { ExternalAgentLifecycleError } from "@/types/agent/external-agent-lifecycle"
+import { ExternalAgentLifecycleError } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 import type {
   AcpPermissionResponse,
   ExternalAgentConfig,
   ExternalAgentEvent,
   ExternalAgentSession,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 class InstanceMockAdapter {
   readonly protocol = "mock"

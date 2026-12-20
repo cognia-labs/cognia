@@ -13,7 +13,10 @@ import {
   AsideParentGoneError,
 } from "@/lib/context-workbench/resource-session"
 import { createResourceSessionRepository } from "@/lib/db/resource-workbench-sessions"
-import { getContextResourceKey, type ContextResource } from "@/types/context-workbench"
+import {
+  getContextResourceKey,
+  type ContextResource,
+} from "@cognia/plugin-contract/types/context-workbench"
 import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
 import { useSessionAsideIdentity } from "./use-session-aside-identity"
 import { useChatStore } from "@/stores/chat"

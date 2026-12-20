@@ -5,7 +5,7 @@
  * connection the desktop is not holding.
  */
 
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 
 import {
   WAN_DORMANCY_WINDOW_MS,

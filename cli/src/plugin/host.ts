@@ -19,7 +19,7 @@ import { resolveLoadOrder } from "@/lib/plugin/core/load-order"
 import { discoverPlugins, type PluginFs } from "./discover-plugins"
 import type { StagedInstall } from "./install"
 import { frontendApprovalHint } from "./plugin-trust"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 export type PluginOrigin = "builtin" | "disk" | "marketplace"
 
@@ -125,7 +125,9 @@ export async function registerDiskPlugins(deps: RegisterDeps): Promise<void> {
     .map((row) => ({
       id: row.id,
       version: row.version,
-      status: (row.status as import("@/types/plugin").PluginStatus) ?? "enabled",
+      status:
+        (row.status as import("@cognia/plugin-contract/types/plugin/index").PluginStatus) ??
+        "enabled",
     }))
   const { order, blocked, cycles } = resolveLoadOrder([
     ...existingInputs,

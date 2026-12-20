@@ -58,8 +58,8 @@ import { hasNoLeakingPii, redactText } from "@cognia/redact"
 import { notifyConversationOverIM } from "@/lib/notifications/conversation-notify"
 import { registerRunningAdapter, __resetLifecycleForTesting } from "./lifecycle"
 import { getBus, __resetBusForTesting } from "./bus"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import { buildApprovalSurface } from "@/lib/ai/agent/execution/hitl/workflow-approval-surface"
 import type { RouteDecision } from "./mode-router"
 import type { ResolvedBinding } from "./policy-resolve"
@@ -3241,7 +3241,7 @@ it.each(["direct", "team", "workflow"] as const)(
         ? (
             mockStartTeamRunFromIM.mock.calls[0]?.[0] as
               | {
-                  permissionCeiling?: import("@/types/agent/permission-ceiling").AgentPermissionCeiling
+                  permissionCeiling?: import("@cognia/plugin-contract/types/agent/permission-ceiling").AgentPermissionCeiling
                 }
               | undefined
           )?.permissionCeiling
@@ -3249,7 +3249,7 @@ it.each(["direct", "team", "workflow"] as const)(
           ? (
               mockStartWorkflowFromIM.mock.calls[0]?.[0] as
                 | {
-                    permissionCeiling?: import("@/types/agent/permission-ceiling").AgentPermissionCeiling
+                    permissionCeiling?: import("@cognia/plugin-contract/types/agent/permission-ceiling").AgentPermissionCeiling
                   }
                 | undefined
             )?.permissionCeiling

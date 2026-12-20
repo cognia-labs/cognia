@@ -47,7 +47,7 @@ import { isFilterEmpty, spanMatchesFilters, type TraceFilters } from "@/lib/obse
 import type { LogicalTurn } from "@/lib/observability/aggregate-series"
 import type { TimeRange } from "@/lib/observability/time-range"
 import { projectWindow, tracesToComplete } from "@/lib/observability/window-projection"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 
 const EMPTY: AgentTraceSpan[] = []
 const NO_TURNS: LogicalTurn[] = []

@@ -11,7 +11,10 @@ import type { SessionUsageRow } from "@/lib/db/session-usage"
 import { collectActivityStats } from "@/lib/usage/activity-stats"
 import { localDay } from "@/lib/usage/session-analytics"
 import { rowInScope } from "@/lib/usage/usage-glance"
-import type { GlanceActivityRange, GlanceUsageScope } from "@/types/glance/layout"
+import type {
+  GlanceActivityRange,
+  GlanceUsageScope,
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import { lastLocalDays } from "./build-usage"
 import type { GlanceActivityDay, GlanceActivitySlice } from "./snapshot"

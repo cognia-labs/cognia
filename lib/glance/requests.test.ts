@@ -4,7 +4,7 @@ import {
   GLANCE_MAX_PLUGIN_ENTRIES,
   GLANCE_MODULE_IDS,
   GLANCE_PRESET_IDS,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import { GLANCE_PET_COMMANDS, parseGlanceRequest } from "./requests"
 

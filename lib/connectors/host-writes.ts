@@ -14,8 +14,8 @@ import {
   upsertByConversationKey,
   type ConversationOverrideInput,
 } from "@/lib/db/conversation-overrides"
-import type { OutboundRequest } from "@/types/connectors/outbound"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import { parseAdapterPolicyRelay } from "./adapter-policy-relay"
 import { isConnectorRuntimeOwnedHere } from "./bootstrap/install-connector-runtime"
 

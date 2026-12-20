@@ -1,5 +1,5 @@
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { ExternalAgentInstance } from "@/types/agent/external-agent"
+import type { ExternalAgentInstance } from "@cognia/plugin-contract/types/agent/external-agent"
 
 import { externalAgentPresetIdOf } from "@/lib/ai/agent/external/config/preset-identity"
 import { presetIdsSharingEcosystem } from "@/lib/agent-ecosystem/runtime-link"

@@ -31,7 +31,7 @@ import {
   type GlancePluginEntryId,
   type GlancePresetId,
   type GlanceWidthStep,
-} from "@/types/glance/layout"
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import { effectiveSize, glanceModule, GLANCE_MODULES } from "./registry"
 

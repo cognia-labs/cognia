@@ -11,7 +11,7 @@ import type {
   AcpPermissionRequest,
   ExternalAgentEvent,
   ExternalAgentResult,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 function result(overrides: Partial<ExternalAgentResult> = {}): ExternalAgentResult {
   return {

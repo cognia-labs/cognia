@@ -5,8 +5,11 @@ import "fake-indexeddb/auto"
 import { installBot } from "@/lib/db/bot-installations"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { __resetBotsForTesting, registerBot } from "@/lib/plugin/registries/bot-registry"
-import type { PluginBotDef, PluginBotTriggerDef } from "@/types/plugin/plugin-bot"
-import type { IntegrationEventEnvelope } from "@/types/plugin/plugin-integration"
+import type {
+  PluginBotDef,
+  PluginBotTriggerDef,
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
+import type { IntegrationEventEnvelope } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import { enqueueBotDelivery } from "@/lib/db/bot-event-deliveries"
 import { buildBotEventEnvelope } from "@/lib/bot/events/envelope"
 

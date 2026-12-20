@@ -8,7 +8,7 @@
  * applied to nodes that were never emitted. So both read this.
  */
 
-import type { AgentTeamConfig } from "@/types/agent/agent-team"
+import type { AgentTeamConfig } from "@cognia/plugin-contract/types/agent/agent-team"
 
 /**
  * Worker revision attempts after a `changes_requested`, when the config leaves

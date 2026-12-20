@@ -18,8 +18,8 @@ jest.mock("@/lib/scheduler/event-integration", () => ({
 
 import * as detect from "@/lib/platform/detect"
 import { emitPlanCompletedSchedulerEvent, emitPlanStatus } from "./notify"
-import type { AgentPlan } from "@/types/agent/plan"
-import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
+import { DEFAULT_PLAN_CONFIG } from "@cognia/plugin-contract/types/agent/plan"
 
 const isTauriMock = detect.isTauri as jest.Mock
 

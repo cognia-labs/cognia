@@ -49,7 +49,11 @@ import { resolveLucideIcon } from "@/lib/icons/lucide-catalog"
 import type { RuntimeSnapshot } from "@/lib/runtime/operation-availability"
 import { getSurfaceContract, shouldShowSurface } from "@/lib/runtime/surface-contract"
 import { navCatalog, type NavCatalogEntry } from "@/lib/shell/nav-catalog"
-import { CANVAS_MODE_ID, type SidebarLayout, type SidebarModesLayout } from "@/types/shell/sidebar"
+import {
+  CANVAS_MODE_ID,
+  type SidebarLayout,
+  type SidebarModesLayout,
+} from "@cognia/plugin-contract/types/shell/sidebar"
 
 /**
  * id → rail icon. Must cover every id in `SIDEBAR_NAV_META`; a module's

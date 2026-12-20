@@ -19,7 +19,10 @@ import {
 } from "@/lib/subscription/retry/breaker"
 
 import { clampCadence, PROBE_CADENCE_FLOOR_MS, startUsageScheduler } from "./scheduler"
-import type { AnthropicCredentialData, UsageSnapshot } from "@/types/subscription"
+import type {
+  AnthropicCredentialData,
+  UsageSnapshot,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 const credential: AnthropicCredentialData = {
   accessToken: "oat-1",

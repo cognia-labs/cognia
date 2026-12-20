@@ -26,7 +26,7 @@ import {
   subscribeWorkflowWaitpointChanges,
   WORKFLOW_WAIT_EVENT_TTL_MS,
 } from "./workflow-waitpoints"
-import type { WorkflowWaitpoint } from "@/types/workflow/waitpoint"
+import type { WorkflowWaitpoint } from "@cognia/plugin-contract/types/workflow/waitpoint"
 import {
   createNativeWorkflowWaitpoint,
   decideNativeWorkflowWaitpoint,

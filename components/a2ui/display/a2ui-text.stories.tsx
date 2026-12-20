@@ -2,7 +2,7 @@ import type { Meta, StoryObj, Decorator } from "@storybook/nextjs"
 
 import { A2UIText } from "./a2ui-text"
 import { A2UIProvider } from "@/components/a2ui/a2ui-context"
-import type { A2UITextComponent } from "@/types/a2ui/schema"
+import type { A2UITextComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
 
 const text = (over: Partial<A2UITextComponent> = {}): A2UITextComponent => ({

@@ -10,7 +10,10 @@ import { createStore } from "zustand/vanilla"
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
-import type { ContextPanelMode, ContextWorkbenchMode } from "@/types/context-workbench"
+import type {
+  ContextPanelMode,
+  ContextWorkbenchMode,
+} from "@cognia/plugin-contract/types/context-workbench"
 
 export interface ContextWorkbenchLayout {
   mode: ContextWorkbenchMode

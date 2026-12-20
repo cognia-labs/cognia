@@ -13,7 +13,7 @@ import {
 import type { TemplateRepository } from "@/lib/templates/repository"
 import { DexieTemplateRepository } from "@/lib/db/template-platform"
 import { parseExpression, tokenize } from "@/lib/workflow/runtime/expression"
-import type { VisualWorkflow, WorkflowNode } from "@/types/workflow/visual"
+import type { VisualWorkflow, WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 
 const FORBIDDEN_KEYS = new Set(["apiKey", "token", "secret", "credentialId", "localPath"])
 

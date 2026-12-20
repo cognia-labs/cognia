@@ -4,7 +4,7 @@ import { CodexReauthenticationRequiredError, refreshCodexAccountIfStale } from "
 import { discoverCodexAuth, discoveredToCredential } from "./discovery"
 import { reauthenticateManagedCodexAccount } from "@/lib/subscription/core/transport"
 
-import type { Account, CodexCredentialData } from "@/types/subscription"
+import type { Account, CodexCredentialData } from "@cognia/plugin-contract/types/subscription/index"
 
 // The token-endpoint block is process-wide by design, so a case that makes a
 // refresh fail would otherwise gate every later case for the same account id.

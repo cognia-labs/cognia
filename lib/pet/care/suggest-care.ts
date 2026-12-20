@@ -9,7 +9,7 @@
 // applies, so the suggestion is always the action that restores that need the
 // most. `talked` is left out: it is owned by the speak pipeline, not a button.
 
-import type { PetNeedKind, PetNeeds } from "@/types/pet"
+import type { PetNeedKind, PetNeeds } from "@cognia/plugin-contract/types/pet/index"
 import { INTERACTION_EFFECTS, type PetInteractionKind } from "@/lib/pet/needs/decay"
 import { NEUTRAL_MOOD_CEILING, UNWELL_NEED_THRESHOLD } from "./condition"
 

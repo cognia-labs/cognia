@@ -22,7 +22,10 @@ import {
 } from "@/components/ui/field"
 import { Switch } from "@/components/ui/switch"
 import { listTwins } from "@/lib/db/twins"
-import { DEFAULT_PET_TWIN_AWARENESS, type PetTwinAwarenessSettings } from "@/types/pet"
+import {
+  DEFAULT_PET_TWIN_AWARENESS,
+  type PetTwinAwarenessSettings,
+} from "@cognia/plugin-contract/types/pet/index"
 
 import type { PetControlsProps } from "./pet-appearance-controls"
 

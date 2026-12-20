@@ -3,7 +3,7 @@
  */
 import { render, screen } from "@testing-library/react"
 
-import type { WorkflowRow, WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRow, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import { RecentRunsFeed } from "./recent-runs-feed"
 

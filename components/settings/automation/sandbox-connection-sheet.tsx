@@ -45,7 +45,7 @@ import type {
   DockerSandboxConfig,
   SandboxConnectionRow,
   SandboxLifecycleOperation,
-} from "@/types/sandbox"
+} from "@cognia/plugin-contract/types/sandbox/index"
 
 export interface SandboxConnectionActions {
   provision(id: string): Promise<void>

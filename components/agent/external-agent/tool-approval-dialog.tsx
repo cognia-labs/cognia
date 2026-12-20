@@ -35,7 +35,7 @@ import {
   type DecisionTone,
 } from "@/components/shared/decision-dialog-shell"
 import { cn } from "@/lib/utils"
-import type { AcpPermissionOption } from "@/types/agent/external-agent"
+import type { AcpPermissionOption } from "@cognia/plugin-contract/types/agent/external-agent"
 
 /** One interactive question shared by Codex and OpenCode agent requests. */
 export interface ToolApprovalUserInputQuestion {

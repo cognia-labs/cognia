@@ -16,7 +16,7 @@
 
 import { createContext, useContext } from "react"
 
-import type { SidebarSide } from "@/types/shell/sidebar"
+import type { SidebarSide } from "@cognia/plugin-contract/types/shell/sidebar"
 
 export type OverlaySide = "left" | "right"
 

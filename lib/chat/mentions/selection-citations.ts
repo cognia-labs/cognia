@@ -16,7 +16,10 @@
  * (`desktop-element-selection.ts`).
  */
 
-import type { ContextSelectionRef, EntitySelectionRef } from "@/types/artifact/artifact"
+import type {
+  ContextSelectionRef,
+  EntitySelectionRef,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 import type { ContextRef } from "./types"
 import { mergeContextRefs } from "./merge-refs"
 

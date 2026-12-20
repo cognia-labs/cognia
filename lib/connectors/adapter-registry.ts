@@ -12,7 +12,7 @@
  * under `<adapterId>:onebotBearer`.
  */
 
-import type { PlatformAdapter } from "@/types/connectors"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/index"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { connectorsKeyringGet, connectorsKeyringGetSnapshot } from "@/lib/connectors/tauri/commands"
 import { connectorsHttpRequest } from "@/lib/connectors/tauri/commands"

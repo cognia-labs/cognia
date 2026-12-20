@@ -12,7 +12,7 @@
  */
 
 import { useMemo, useSyncExternalStore } from "react"
-import type { ContextMenuClickContext, ContextMenuContext } from "@/types/plugin"
+import type { ContextMenuClickContext, ContextMenuContext } from "@cognia/plugin-contract/types/plugin/index"
 import {
   getContextMenuSnapshot,
   subscribeContextMenuItems,

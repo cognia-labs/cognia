@@ -3,7 +3,7 @@ import {
   SIDEBAR_NAV_META,
   DEFAULT_SIDEBAR_LAYOUT,
   DEFAULT_PINNED_IDS,
-} from "@/types/shell/sidebar"
+} from "@cognia/plugin-contract/types/shell/sidebar"
 import {
   SIDEBAR_NAV_ICONS,
   applyDragReorder,

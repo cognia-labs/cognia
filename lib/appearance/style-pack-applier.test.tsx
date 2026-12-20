@@ -1,7 +1,7 @@
 import { act, render } from "@testing-library/react"
 import { useSettingsStore } from "@/stores/settings"
 import { DEFAULT_BUILTIN_TOOLS } from "@cognia/agent-config-types"
-import type { StylePackSettings } from "@/types/appearance/style-pack"
+import type { StylePackSettings } from "@cognia/plugin-contract/types/appearance/style-pack"
 import { StylePackApplier, resolveStylePackDom } from "./style-pack-applier"
 
 const baseSettings = {

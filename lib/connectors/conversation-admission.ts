@@ -6,10 +6,13 @@ import {
   touchConnectorConversation,
 } from "@/lib/db/connector-conversation-state"
 import { readForResolution } from "@/lib/db/conversation-overrides"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import { deliveryTargetFromEvent, isReplyToSelf } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import {
+  deliveryTargetFromEvent,
+  isReplyToSelf,
+} from "@cognia/plugin-contract/types/connectors/event"
 import { findSessionByConversationKey } from "./session-bindings"
-import type { InboundActivationPolicy } from "@/types/connectors/policy"
+import type { InboundActivationPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 import type { ConversationAdmissionReason } from "@cognia/plugin-contract/lib/connectors/conversation-admission"
 export type { ConversationAdmissionReason } from "@cognia/plugin-contract/lib/connectors/conversation-admission"
 

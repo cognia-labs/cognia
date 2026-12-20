@@ -8,7 +8,7 @@ import {
   recordAbsorbedRequester,
 } from "@/lib/execution/acting-authority"
 import type { ChatSession, AppSettings } from "@cognia/agent-config-types"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import { createRecording } from "@/lib/db/skill-recordings"
 
 const fixture = createDbTestFixture({ seeded: false })

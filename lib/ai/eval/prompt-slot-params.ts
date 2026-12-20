@@ -1,5 +1,5 @@
-import type { EvalCase } from "@/types/eval/eval"
-import type { PromptSlotTargetSpec, PromptSlotVariable } from "@/types/eval/run-config"
+import type { EvalCase } from "@cognia/plugin-contract/types/eval/eval"
+import type { PromptSlotTargetSpec, PromptSlotVariable } from "@cognia/eval-core/domain/run-config"
 import { renderPromptTemplate } from "@/lib/prompts/template"
 
 export class PromptSlotVariableMissingError extends Error {

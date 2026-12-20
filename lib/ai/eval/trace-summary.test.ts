@@ -1,4 +1,4 @@
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 import { summarizeTraces } from "./trace-summary"
 
 function span(o: Partial<AgentTraceSpan>): AgentTraceSpan {

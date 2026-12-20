@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react"
 import { getPetCursorPosition } from "@/lib/tauri/pet-window"
 import { getPetSkinRuntime } from "@/lib/pet/skin-runtime"
-import type { PetLookTarget } from "@/types/pet"
+import type { PetLookTarget } from "@cognia/plugin-contract/types/pet/index"
 
 export interface PetLookBounds {
   left: number

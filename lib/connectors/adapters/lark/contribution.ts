@@ -6,7 +6,7 @@
  * only light constants eagerly; each hook loads the code it needs.
  */
 
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { ConversationRoomRoster } from "@/lib/db/connector-types"
 import type { ConnectorVendorContribution } from "@/lib/connectors/vendor-contribution"
 import { LARK_CAPS } from "./capability"
@@ -711,7 +711,8 @@ export const larkContribution: ConnectorVendorContribution = {
             : undefined
       )
       if (!text.every((value) => value !== undefined)) return undefined
-      const { buildConversationKey } = await import("@/types/connectors/event")
+      const { buildConversationKey } =
+        await import("@cognia/plugin-contract/types/connectors/event")
       return {
         conversationKey: buildConversationKey("lark", adapter.id, conversation.remoteChatId),
         request: {
@@ -747,7 +748,8 @@ export const larkContribution: ConnectorVendorContribution = {
     },
     narrowToDirect: async ({ adapter, person, segments, metadata }) => {
       if (!LARK_OPEN_ID.test(person.remoteUserId)) return undefined
-      const { buildConversationKey } = await import("@/types/connectors/event")
+      const { buildConversationKey } =
+        await import("@cognia/plugin-contract/types/connectors/event")
       return {
         conversationKey: buildConversationKey("lark", adapter.id, person.remoteUserId),
         request: {

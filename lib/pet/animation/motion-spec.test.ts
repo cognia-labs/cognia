@@ -1,5 +1,5 @@
 import { resolvePetMotion } from "./motion-spec"
-import type { PetOneShot, PetVisualState } from "@/types/pet"
+import type { PetOneShot, PetVisualState } from "@cognia/plugin-contract/types/pet/index"
 
 const STATES: PetVisualState[] = [
   "idle",

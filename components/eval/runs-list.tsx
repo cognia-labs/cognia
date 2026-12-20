@@ -12,7 +12,7 @@ import { useEvalRuns } from "@/hooks/eval/use-eval-data"
 import { SCORING_VERSION, evaluateGate } from "@cognia/eval-core"
 import { isPartialRun } from "@cognia/eval-core"
 import type { EvalRunRow } from "@/lib/db/eval-runs"
-import type { GateThresholds } from "@/types/eval/gate"
+import type { GateThresholds } from "@cognia/eval-core/domain/gate"
 
 export interface RunsListProps {
   datasetId: string

@@ -26,7 +26,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { assertFieldsClean, DraftPiiError } from "@/lib/twin/distill/draft-pii-guard"
-import type { Playbook, PlaybookStep } from "@/types/twin"
+import type { Playbook, PlaybookStep } from "@cognia/plugin-contract/types/twin/index"
 
 export interface PlaybookEditorDialogProps {
   open: boolean

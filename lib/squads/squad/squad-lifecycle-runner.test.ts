@@ -1,5 +1,5 @@
 import { contractChild } from "@cognia/agent-orchestration/store-contract"
-import type { AgentTeamChildRun } from "@/types/agent/agent-team-runtime"
+import type { AgentTeamChildRun } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 const recoveryChildren = jest.fn(async () => [] as AgentTeamChildRun[])
 const getAgentTeamRun = jest.fn(async (_runId: string) => undefined as unknown)
 const updateAgentTeamRun = jest.fn(async (_runId: string, _patch: unknown) => true)
@@ -64,7 +64,11 @@ jest.mock("../agent-team-runtime-deps", () => ({
 }))
 
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { AgentTeam, AgentTeammate, AgentTeamTask } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  AgentTeamTask,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import type { RunTeamLifecycleDeps } from "../agent-team-runtime"
 import {
   __resetAgentTeamRuntimeForTesting,

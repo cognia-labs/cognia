@@ -12,8 +12,8 @@ jest.mock("@/lib/automation/ocr-screen", () => ({
 import "./ocr"
 import { resolveOcrNodeSource } from "./ocr"
 import { getExecutor } from "../registry"
-import type { StepExecutionContext } from "@/types/workflow/visual"
-import type { OcrResult } from "@/types/ocr"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
+import type { OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 
 function result(text: string): OcrResult {
   return {

@@ -1,4 +1,4 @@
-import type { SiteVisitorPolicy } from "@/types/sites"
+import type { SiteVisitorPolicy } from "@cognia/plugin-contract/types/sites"
 
 export type CloudflareAccessRule =
   | { email: { email: string } }

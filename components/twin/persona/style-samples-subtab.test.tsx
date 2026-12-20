@@ -39,7 +39,7 @@ jest.mock("@/components/ui/dialog", () => ({
 
 import { StyleSamplesSubtab } from "./style-samples-subtab"
 import { appendStyleSamples, getTwinProfile } from "@/lib/db/twin-profile"
-import type { StyleSample } from "@/types/twin"
+import type { StyleSample } from "@cognia/plugin-contract/types/twin/index"
 
 const TWIN_ID = "twin_style"
 

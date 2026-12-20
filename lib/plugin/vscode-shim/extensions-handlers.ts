@@ -12,7 +12,7 @@
  */
 
 import { usePluginStore } from "@/stores/plugin-runtime"
-import type { PluginStatus } from "@/types/plugin/plugin"
+import type { PluginStatus } from "@cognia/plugin-contract/types/plugin/plugin"
 
 import { registerMethod } from "./rpc-dispatcher"
 import { rpcOwnedPayload as owned } from "./rpc-payload"

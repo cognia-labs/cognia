@@ -13,18 +13,18 @@
 import { z } from "zod"
 import { computerUseTargetSchema } from "@/lib/automation/sandbox-target"
 import { uiActionSchema } from "@/lib/automation/action-schemas"
-import { CONNECTOR_SYSTEM_EVENT_KINDS } from "@/types/connectors/event"
+import { CONNECTOR_SYSTEM_EVENT_KINDS } from "@cognia/plugin-contract/types/connectors/event"
 import {
   DELEGATE_DELIVERY_CHOICES,
   FUSION_ACTION_CHOICES,
 } from "@/lib/router-fusion/gate/explicit-run"
-import { TEAM_EXECUTION_PATTERNS } from "@/types/agent/agent-team"
+import { TEAM_EXECUTION_PATTERNS } from "@cognia/plugin-contract/types/agent/agent-team"
 import {
   OPEN_PLAN_STATUSES,
   TERMINAL_PLAN_STATUSES,
   type PlanEventKind,
   type PlanStatus as PlanStatusValue,
-} from "@/types/agent/plan"
+} from "@cognia/plugin-contract/types/agent/plan"
 import {
   VIDEO_ASPECT_RATIOS,
   VIDEO_GENERATION_PROVIDER_IDS,
@@ -36,8 +36,11 @@ import {
   ISSUE_STAGE_MAX,
   ISSUE_STATUSES,
   ISSUE_TRIAGE_STATES,
-} from "@/types/issues"
-import { WORKFLOW_NODE_KINDS, type WorkflowNodeKind } from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/issues/index"
+import {
+  WORKFLOW_NODE_KINDS,
+  type WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 /**
  * Cron field accepts the standard 5-field expression (minute hour dom mon dow).
@@ -97,7 +100,7 @@ const CronParams = z.object({
   maxMissedRuns: z.number().int().min(0).max(100).optional(),
 })
 
-export { CONNECTOR_SYSTEM_EVENT_KINDS } from "@/types/connectors/event"
+export { CONNECTOR_SYSTEM_EVENT_KINDS } from "@cognia/plugin-contract/types/connectors/event"
 
 const ConnectorSystemTriggerParams = z.object({
   adapterId: requiredString("required"),

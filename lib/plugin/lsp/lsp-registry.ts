@@ -31,7 +31,7 @@
 
 import { loggers } from "@cognia/logging"
 import { getRemoteLspTransport, subscribeRemoteLspTransport } from "@/lib/lsp/host-transport"
-import type { PluginLspServerDef } from "@/types/plugin"
+import type { PluginLspServerDef } from "@cognia/plugin-contract/types/plugin/index"
 import {
   evaluateLspBinary,
   type LspBinaryEvaluation,

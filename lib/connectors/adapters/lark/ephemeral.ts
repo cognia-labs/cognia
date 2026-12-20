@@ -1,4 +1,8 @@
-import type { OutboundError, OutboundRequest, OutboundResult } from "@/types/connectors/outbound"
+import type {
+  OutboundError,
+  OutboundRequest,
+  OutboundResult,
+} from "@cognia/plugin-contract/types/connectors/outbound"
 import type { TenantTokenPurposeV1 } from "@cognia/plugin-contract/types/execution/acting-identity"
 
 type EphemeralRequest = (

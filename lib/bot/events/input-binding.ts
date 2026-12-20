@@ -1,7 +1,10 @@
 /** Pure input-account resolution shared by intake, execution and credential brokers. */
 import type { BotInstallationRow } from "@/lib/db/bot-types"
-import type { PluginBotRequirementsV1, PluginBotTriggerDef } from "@/types/plugin/plugin-bot"
-import type { BotEventEnvelopeV1 } from "@/types/bot/event"
+import type {
+  PluginBotRequirementsV1,
+  PluginBotTriggerDef,
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
+import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
 
 export type BotInputBinding =
   | { kind: "unscoped" }

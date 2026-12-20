@@ -16,7 +16,13 @@ import type { PetRefusal } from "@/lib/pet/access/gate"
 import type { PetUnavailableReason } from "@/lib/pet/access/availability"
 import { PET_INTERACTION_KINDS, type PetInteractionKind } from "@/lib/pet/access/limits"
 import type { PetChatDegradeReason } from "@/lib/pet/chat/respond"
-import type { PetCondition, PetMood, PetNeeds, PetOneShot, PetStage } from "@/types/pet"
+import type {
+  PetCondition,
+  PetMood,
+  PetNeeds,
+  PetOneShot,
+  PetStage,
+} from "@cognia/plugin-contract/types/pet/index"
 
 /** Why the host pet cannot be cared for from this device right now. */
 export type PetRemoteUnavailableReason =

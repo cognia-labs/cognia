@@ -4,7 +4,7 @@
 // keeps expressing the emotion while the legs do the walking (falling and
 // climbing override the face too: mid-air composure would look wrong).
 
-import type { PetSpecies } from "@/types/pet"
+import type { PetSpecies } from "@cognia/plugin-contract/types/pet/index"
 import type { PetBodyKeyframes, PetMotionSpec } from "./motion-spec"
 
 /** Default walk-bob cycle when no speed is known (px/s → two bobs per step). */

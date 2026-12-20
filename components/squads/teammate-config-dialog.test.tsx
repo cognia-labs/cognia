@@ -145,8 +145,8 @@ jest.mock("./use-squad-app-settings", () => ({
 
 import { TeammateConfigDialog } from "./teammate-config-dialog"
 import { listTwins } from "@/lib/db/twins"
-import { DEFAULT_TEAM_CONFIG } from "@/types/agent/agent-team"
-import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
+import { DEFAULT_TEAM_CONFIG } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const listTwinsMock = listTwins as jest.Mock
 

@@ -6,7 +6,7 @@ import {
   attestsExternalPermissionMode,
   enforceExternalPermissionCeiling,
 } from "./permission-ceiling"
-import type { ExternalAgentProtocol } from "@/types/agent/external-agent"
+import type { ExternalAgentProtocol } from "@cognia/plugin-contract/types/agent/external-agent"
 
 describe("external hard permission ceilings", () => {
   it("meets a workflow MCP id with a named session ceiling without dropping github", () => {

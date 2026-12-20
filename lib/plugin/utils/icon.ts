@@ -1,4 +1,4 @@
-import type { PluginResolvedIcon } from "@/types/plugin"
+import type { PluginResolvedIcon } from "@cognia/plugin-contract/types/plugin/index"
 
 interface ResolvePluginIconOptions {
   icon?: string | null

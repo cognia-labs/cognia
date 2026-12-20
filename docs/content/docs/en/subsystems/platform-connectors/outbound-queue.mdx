@@ -43,7 +43,7 @@ export async function enqueueOutbound(input: EnqueueInput): Promise<OutboundJobR
   }
 ```
 
-The request body is an `OutboundRequest` (`types/connectors/outbound.ts:4`): `conversationRef`, `segments`, optional `replyTo` / `threadId` / `editTargetMessageId` (`types/connectors/outbound.ts:17`), and a `metadata` object whose `idempotencyKey` is **required** (`types/connectors/outbound.ts:20`). The adapter answers with an `OutboundResult` (`types/connectors/outbound.ts:43`): `ok`, optional `platformMessageId`, an `OutboundError` (`code`, `message`, `retryable`, `retryAfterMs?`, `types/connectors/outbound.ts:28`), and any segment `downgrades`. `newIdempotencyKey()` (`types/connectors/outbound.ts:54`) wraps `crypto.randomUUID()` for callers that don't bring their own.
+The request body is an `OutboundRequest` (`packages/plugin-contract/src/types/connectors/outbound.ts:4`): `conversationRef`, `segments`, optional `replyTo` / `threadId` / `editTargetMessageId` (`packages/plugin-contract/src/types/connectors/outbound.ts:17`), and a `metadata` object whose `idempotencyKey` is **required** (`packages/plugin-contract/src/types/connectors/outbound.ts:20`). The adapter answers with an `OutboundResult` (`packages/plugin-contract/src/types/connectors/outbound.ts:43`): `ok`, optional `platformMessageId`, an `OutboundError` (`code`, `message`, `retryable`, `retryAfterMs?`, `packages/plugin-contract/src/types/connectors/outbound.ts:28`), and any segment `downgrades`. `newIdempotencyKey()` (`packages/plugin-contract/src/types/connectors/outbound.ts:54`) wraps `crypto.randomUUID()` for callers that don't bring their own.
 
 ### The EventTarget wake bus
 
@@ -118,7 +118,7 @@ Constants: `MAX_ATTEMPTS=5` (`outbound-runner.ts:137`), `BASE_BACKOFF_MS=1_000` 
 
 ## Platform Idempotency
 
-The in-memory LRU and the row-evidence dedupe (gate 4 above) cannot close the crash window between a successful `adapter.send()` and `markSent` — the ack died with the runner, so no local evidence exists. That window is closed **platform-side** by the contract each adapter declares in `ambiguousDelivery` (`types/connectors/runtime-capability.ts`), and every shipped platform must declare it explicitly (`hasExplicitRuntimeCapabilityOverride`, pinned by `runtime-capability.test.ts`):
+The in-memory LRU and the row-evidence dedupe (gate 4 above) cannot close the crash window between a successful `adapter.send()` and `markSent` — the ack died with the runner, so no local evidence exists. That window is closed **platform-side** by the contract each adapter declares in `ambiguousDelivery` (`packages/plugin-contract/src/types/connectors/runtime-capability.ts`), and every shipped platform must declare it explicitly (`hasExplicitRuntimeCapabilityOverride`, pinned by `runtime-capability.test.ts`):
 
 | platform | `ambiguousDelivery` | per-message token the adapter forwards | retry after a lost ack |
 | --- | --- | --- | --- |

@@ -19,8 +19,8 @@
  */
 
 import type { KeyringStore } from "@/lib/credentials/keyring-store"
-import { ExternalAgentLifecycleError } from "@/types/agent/external-agent-lifecycle"
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import { ExternalAgentLifecycleError } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 
 import { isIsolatedLaunch } from "@cognia/agent-contracts/engine-launch-profile"
 

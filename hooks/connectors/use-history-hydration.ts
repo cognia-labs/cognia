@@ -24,7 +24,7 @@ import { getBus } from "@/lib/connectors/bus"
 import { findSessionByConversationKey, insertInboundMessage } from "@/lib/connectors/runtime"
 import { getDb } from "@/lib/db/schema"
 import { isTauri } from "@/lib/tauri"
-import type { PlatformHistoryCursor } from "@/types/connectors/adapter"
+import type { PlatformHistoryCursor } from "@cognia/plugin-contract/types/connectors/adapter"
 
 /** Max events pulled per hydrate() call. Adapters also cap their own pages. */
 export const HISTORY_PAGE_MAX = 50

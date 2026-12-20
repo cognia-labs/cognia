@@ -4,7 +4,7 @@ import { render, screen } from "@testing-library/react"
 
 import { SquadContextPanel } from "./squad-context-panel"
 import type { ChatExecutor } from "@/components/agent/composition/use-chat-executor"
-import type { AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 
 let pendingReviews: Array<{ teamId: string; status: "open" }> = []

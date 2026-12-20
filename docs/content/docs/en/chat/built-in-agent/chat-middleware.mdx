@@ -104,7 +104,7 @@ flowchart LR
 | `ctx.chat.use(middleware)` | `lib/plugin/api/chat-api.ts:53` → `registerChatMiddleware` |
 | Bridge | `lib/plugin/bridge/chat-middleware-bridge.ts:30` |
 | Contract | `lib/plugin/contracts/plugin-points.ts:752` (`"chat.middleware"`) |
-| Types | `types/plugin/plugin-chat-middleware.ts` (`ChatMiddlewareRequest:71`, signature `:115`) |
+| Types | `packages/plugin-contract/src/types/plugin/plugin-chat-middleware.ts` (`ChatMiddlewareRequest:71`, signature `:115`) |
 
 Registration always happens on plugin enable; only the **runner call-site** consults the default-off feature flag (`feature-flag.ts:18`), so a deployment can ship middlewares dormant and flip them on centrally.
 

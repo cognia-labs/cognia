@@ -20,8 +20,8 @@ import {
   subscribeToPluginI18n,
 } from "@/lib/i18n/plugin-i18n-registry"
 import { useSettingsLanguage } from "@/stores/settings/view"
-import type { LimitsMeter } from "@/types/subscription"
-import type { SubscriptionProviderDefinition } from "@/types/subscription/provider-definition"
+import type { LimitsMeter } from "@cognia/plugin-contract/types/subscription/index"
+import type { SubscriptionProviderDefinition } from "@cognia/plugin-contract/types/subscription/provider-definition"
 
 export interface HostMessageTranslator {
   (key: string): string

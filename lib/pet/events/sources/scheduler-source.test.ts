@@ -3,7 +3,7 @@ import {
   createSchedulerSource,
   type MessageSubscriber,
 } from "./scheduler-source"
-import type { PetEvent } from "@/types/pet"
+import type { PetEvent } from "@cognia/plugin-contract/types/pet/index"
 
 describe("schedulerMessageToPetEvent", () => {
   const base = { type: "execution-update", executionId: "e1", taskName: "T" }

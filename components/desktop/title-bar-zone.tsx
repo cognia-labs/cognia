@@ -26,7 +26,7 @@ import { TitleBarSearchPill } from "@/components/desktop/title-bar-search-pill"
 import type { BarCatalogItem } from "@/lib/shell/bar-items"
 import { fitsTier, type TitleBarTier } from "@/lib/desktop/title-bar-density"
 import { cn } from "@/lib/utils"
-import type { BarZone } from "@/types/shell/bars"
+import type { BarZone } from "@cognia/plugin-contract/types/shell/bars"
 
 /** Everything a title-bar segment can need from the bar that hosts it. */
 export interface TitleBarItemContext {

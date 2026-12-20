@@ -6,7 +6,7 @@
  * already-loaded `Goal[]` (the table holds them via `useLiveQuery`).
  */
 
-import type { Goal, GoalStatus } from "@/types/goal"
+import type { Goal, GoalStatus } from "@cognia/plugin-contract/types/goal"
 import type { GoalSortKey, SortDir } from "@cognia/plugin-contract/lib/goal/history-filter"
 export type { GoalSortKey, SortDir } from "@cognia/plugin-contract/lib/goal/history-filter"
 

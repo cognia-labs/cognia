@@ -5,8 +5,8 @@ import {
   wireTwinActivitySource,
 } from "./twin-activity-source"
 import type { RowObserver } from "./goal-source"
-import type { TwinJob } from "@/types/twin"
-import type { PetEvent } from "@/types/pet"
+import type { TwinJob } from "@cognia/plugin-contract/types/twin/index"
+import type { PetEvent } from "@cognia/plugin-contract/types/pet/index"
 
 function job(overrides: Partial<TwinJob> = {}): TwinJob {
   return {

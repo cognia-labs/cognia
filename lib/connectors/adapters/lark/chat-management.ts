@@ -16,14 +16,14 @@
 
 import { observeTenantServiceData } from "@/lib/execution/acting-authority"
 import { LarkApiError } from "@cognia/feishu-protocol"
-import type { ConversationDeliveryTarget } from "@/types/connectors/event"
+import type { ConversationDeliveryTarget } from "@cognia/plugin-contract/types/connectors/event"
 import type {
   RoomMember,
   RoomMemberRead,
   RoomMemberReadOptions,
-} from "@/types/connectors/room-members"
+} from "@cognia/plugin-contract/types/connectors/room-members"
 import { collectRoomMemberPages } from "../_shared/room-member-pages"
-import { ChatManagementScopeError } from "@/types/connectors/chat-management"
+import { ChatManagementScopeError } from "@cognia/plugin-contract/types/connectors/chat-management"
 import type {
   ChatMembersInput,
   ChatMembersResult,
@@ -32,7 +32,7 @@ import type {
   CreateChatResult,
   ResolveContactsInput,
   UpdateChatInput,
-} from "@/types/connectors/chat-management"
+} from "@cognia/plugin-contract/types/connectors/chat-management"
 import { classifyScopeError, larkTenantRequest, larkUserRequest } from "./http"
 import type { LarkCredentials } from "./http"
 import type { BuiltInSkillContext } from "@/lib/skills/built-in/types"

@@ -9,8 +9,8 @@
  * real isolated wiring lives in `team-default-deps.ts`.
  */
 
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
-import type { EvalCase, EvalSample } from "@/types/eval/eval"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
+import type { EvalCase, EvalSample } from "@cognia/plugin-contract/types/eval/eval"
 import type { EvalTarget } from "@cognia/eval-core"
 import { assembleSampleFromSpans, renderEvalTextPrompt, personalEvalSampleForRun } from "./chat"
 import { newEvalTraceId } from "./span-scope"

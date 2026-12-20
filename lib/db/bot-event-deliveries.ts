@@ -18,8 +18,8 @@ import { isBotTriggerArmed } from "./bot-installations"
 import { deleteBotRunStepsForRuns } from "./bot-run-steps"
 import { recordTombstones } from "./tombstones"
 import type { BotDeliveryStatus, BotEventDeliveryRow, BotEventWait } from "@/lib/db/bot-types"
-import type { PluginBotRetryPolicy } from "@/types/plugin/plugin-bot"
-import type { BotEventEnvelopeV1 } from "@/types/bot/event"
+import type { PluginBotRetryPolicy } from "@cognia/plugin-contract/types/plugin/plugin-bot"
+import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
 import { decideNextAttempt } from "@/lib/queue/retry-policy"
 
 /** How long a runner may hold a delivery before another may take it. */

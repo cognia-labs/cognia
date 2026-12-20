@@ -11,7 +11,7 @@ import { RunEstimateHint } from "@/components/usage/run-estimate-hint"
 
 import { SquadMasthead } from "./squad-masthead"
 import type { SquadRunControl } from "@/hooks/squads/use-squad-run-control"
-import { DEFAULT_TEAM_CONFIG, type AgentTeam } from "@/types/agent/agent-team"
+import { DEFAULT_TEAM_CONFIG, type AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 jest.mock("@/components/usage/run-estimate-hint", () => ({ RunEstimateHint: jest.fn(() => null) }))
 const hintMock = RunEstimateHint as unknown as jest.Mock

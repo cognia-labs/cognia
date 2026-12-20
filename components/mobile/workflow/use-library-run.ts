@@ -18,7 +18,7 @@ import { toast } from "sonner"
 import { impact } from "@/lib/capacitor/haptics"
 import { runWorkflowFromLibrary, type LibraryRunOutcome } from "@/lib/workflow/remote/library-run"
 import { workflowRunHref } from "@/lib/workflow/runs/run-href"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 export type LibraryRunTarget = Pick<VisualWorkflow, "id" | "name" | "published">
 

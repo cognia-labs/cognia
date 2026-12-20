@@ -31,7 +31,7 @@ import { describeCronExpression, validateCronExpression } from "@/lib/scheduler/
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { syncTwinCronToScheduler, CRON_PRESETS } from "@/lib/twin/cron/cron-bridge"
 import type { ScheduledTask } from "@/types/scheduler"
-import type { TwinCronSettings } from "@/types/twin"
+import type { TwinCronSettings } from "@cognia/plugin-contract/types/twin/index"
 
 const DEFAULTS: TwinCronSettings = {
   enabled: false,

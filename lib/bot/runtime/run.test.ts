@@ -18,7 +18,7 @@ import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import type { InstalledBot } from "@/lib/bot/installed-bot"
 import { liveBotRun } from "@/lib/policy/action-review/configured-grants"
 import { outboundFingerprint } from "@/lib/policy/action-review/outbound-targets"
-import type { BotEventEnvelopeV1 } from "@/types/bot/event"
+import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
 
 import { BotExecutorUnavailableError, type BotExecutorContext } from "./executors/types"
 import { BotRunParkedError } from "./step"

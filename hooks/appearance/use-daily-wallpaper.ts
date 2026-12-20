@@ -23,13 +23,13 @@ import {
   selectExpiredDailyWallpapers,
 } from "@/lib/appearance/daily-wallpaper/fetch-daily-wallpaper"
 import { isLikelyMeteredConnection, isOnline } from "@/lib/appearance/daily-wallpaper/network-cost"
-import type { Wallpaper } from "@/types/appearance"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 import {
   clampKeepCount,
   clampRefreshHours,
   DEFAULT_DAILY_WALLPAPER,
   type DailyWallpaperSettings,
-} from "@/types/appearance/daily-wallpaper"
+} from "@cognia/plugin-contract/types/appearance/daily-wallpaper"
 
 /** See the note on the rotation hook: setTimeout overflows past ~24.8 days. */
 const MAX_TIMEOUT_MS = 60 * 60 * 1000

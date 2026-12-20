@@ -14,7 +14,7 @@ import {
   type GlancePluginCatalogEntry,
   type GlanceSnapshotV1,
 } from "@/lib/glance/snapshot"
-import type { GlanceModuleSize } from "@/types/glance/layout"
+import type { GlanceModuleSize } from "@cognia/plugin-contract/types/glance/layout"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 
 import { GlanceProvider, type GlanceContextValue } from "../glance-context"

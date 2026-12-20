@@ -13,7 +13,7 @@ import {
   putOcrCacheRow,
   type OcrResultRow,
 } from "./ocr-results"
-import type { OcrResult } from "@/types/ocr"
+import type { OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 
 const sampleResult: OcrResult = {
   providerId: "mistral-ocr",

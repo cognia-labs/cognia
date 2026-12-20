@@ -7,14 +7,14 @@ import type {
   AcpPermissionMode,
   ExternalAgentExecutionOptions,
   ExternalAgentProtocol,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import {
   isCapabilityUsable,
   type ExternalAgentCapabilityProfileV1,
 } from "@cognia/agent-config-types/external-agent-capability"
 import { deriveExternalSessionPermission } from "./permission-cascade"
 import { exceedsPermissionMode } from "@cognia/agent-contracts/permission-lattice"
-import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
+import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
 import { adaptPermissionMode, PROTOCOL_PERMISSION_MODE_SUPPORT } from "./permission-modes"
 
 /** A hard policy is distinct from the manager's best-effort mode override. */
@@ -22,7 +22,7 @@ export interface PermissionBoundExternalExecutionOptions extends ExternalAgentEx
   permissionCeiling?: AgentPermissionCeiling
   /** Hard turn-count ceiling enforced via externalAuthorityOptions + step guard. */
   maxTurnsCeiling?: number
-  inheritedRunAuthority?: import("@/types/execution/run").RunAuthorityV1
+  inheritedRunAuthority?: import("@cognia/plugin-contract/types/execution/run").RunAuthorityV1
   /**
    * ADR-0243: this execution's own dollar share of its run tree's ledger (a
    * harness rollout's remaining budget). Without it the execution takes all

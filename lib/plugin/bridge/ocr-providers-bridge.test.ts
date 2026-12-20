@@ -4,8 +4,8 @@ import {
 } from "./ocr-providers-bridge"
 import { __resetSharedOcrRegistry, getSharedOcrRegistry } from "@cognia/ocr/registry"
 import { __resetOcrApiForTesting } from "@/lib/plugin/api/ocr-api"
-import type { PluginManifest } from "@/types/plugin/plugin"
-import type { OcrProvider } from "@/types/ocr"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { OcrProvider } from "@cognia/plugin-contract/types/ocr/index"
 import { createDescribedPythonContribution } from "@/lib/plugin/bridge/_shared/python-backed-proxy"
 
 jest.mock("@/lib/plugin/bridge/_shared/python-backed-proxy", () => ({

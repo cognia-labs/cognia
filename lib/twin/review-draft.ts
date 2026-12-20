@@ -2,7 +2,7 @@ import { createCharacter } from "@/lib/db/characters"
 import { createSkill } from "@/lib/db/skills"
 import { getTwinDraft, markTwinDraftAccepted, markTwinDraftRejected } from "@/lib/db/twin-drafts"
 import { getTwinProfile, updatePlaybook } from "@/lib/db/twin-profile"
-import type { TwinDraftPayload } from "@/types/twin"
+import type { TwinDraftPayload } from "@cognia/plugin-contract/types/twin/index"
 
 export type TwinDraftReviewInput =
   | { action: "accept"; draftId: string; payload?: TwinDraftPayload; reviewerNote?: string }

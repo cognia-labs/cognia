@@ -13,7 +13,10 @@
  * have answered.
  */
 
-import type { StepExecutionContext, StepExecutionResult } from "@/types/workflow/visual"
+import type {
+  StepExecutionContext,
+  StepExecutionResult,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { listRunEvents, appendEvent } from "@/lib/workflow/runtime/event-log"
 import { findApprovalCheckpoint } from "@/lib/workflow/runtime/long-step-runner"
 import {

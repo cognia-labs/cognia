@@ -1,13 +1,13 @@
 ---
 title: 数据模型
-description: types/twin/index.ts 中的七个类型簇、六张 Dexie 表及其精确索引串与 schema 历史，以及其它所有模块所依赖的 lib/db/twin-* CRUD 层。
+description: packages/plugin-contract/src/types/twin/index.ts 中的七个类型簇、六张 Dexie 表及其精确索引串与 schema 历史，以及其它所有模块所依赖的 lib/db/twin-* CRUD 层。
 ---
 
 # 数据模型
 
 <Status variant="stable" />
 
-本子系统使用 `types/twin/index.ts`（`packages/plugin-contract/src/types/twin/index.ts` 的再导出，716 行）中的类型模型，以及对应的六张 Dexie 表。建议先阅读本页。
+本子系统使用 `packages/plugin-contract/src/types/twin/index.ts`（`packages/plugin-contract/src/types/twin/index.ts` 的再导出，716 行）中的类型模型，以及对应的六张 Dexie 表。建议先阅读本页。
 
 ## 七个类型簇
 
@@ -74,7 +74,7 @@ erDiagram
 
 ### 为什么 chunk 存两份文本
 
-```ts title="types/twin/index.ts:154-161"
+```ts title="packages/plugin-contract/src/types/twin/index.ts:154-161"
   /**
    * Original chunk text (UI display, citation snippets). Kept alongside
    * `contentRedacted` so the workbench shows the user's own data while

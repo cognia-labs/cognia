@@ -25,7 +25,7 @@
  * anything with no directory to run in parallel as before.
  */
 
-import type { AgentPlan } from "@/types/agent/plan"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 
 /** The directory a plan run works in, and how it was found. */
 export interface PlanExecutionRoot {

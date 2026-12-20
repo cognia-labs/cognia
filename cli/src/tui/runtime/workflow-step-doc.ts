@@ -4,7 +4,7 @@
  * the raw run events — reusing `aggregateRunUsage` for the per-step token/cost
  * breakdown so the figures match the desktop Runs panel. No Dexie, no Ink.
  */
-import type { WorkflowRunEventRow } from "@/types/workflow/visual"
+import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { aggregateRunUsage } from "@/lib/workflow/runs/usage-aggregate"
 
 import { formatRunDuration } from "./workflow-doc"

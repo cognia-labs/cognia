@@ -17,7 +17,7 @@ import { motion, useReducedMotion } from "motion/react"
 import { AlertTriangle } from "lucide-react"
 
 import { cn } from "@/lib/utils"
-import type { DependencyGraph } from "@/types/scheduler/dependency"
+import type { DependencyGraph } from "@cognia/plugin-contract/types/scheduler/dependency"
 import { graphNodeVariants, listContainerVariants, staticIf } from "./scheduler-motion"
 
 const NODE_W = 150

@@ -15,7 +15,7 @@ import React from "react"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { CustomModeSettings } from "./custom-mode-settings"
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 import type { CustomModeConfig } from "@/stores/agent/custom-mode-store"
 
 // ---- Mocks -----------------------------------------------------------------

@@ -16,7 +16,7 @@ import {
   __resetBinaryConsentForTesting,
 } from "@/lib/plugin/security/binary-consent"
 import type { BinaryConsentOutcome } from "@/lib/plugin/security/binary-consent"
-import type { PluginCliToolDef } from "@/types/plugin"
+import type { PluginCliToolDef } from "@cognia/plugin-contract/types/plugin/index"
 import type { ApprovedBinaryRow, AutomationAuditLogRow } from "@/lib/db/schema"
 
 function makeDeps(overrides: Partial<CliToolDeps> = {}) {

@@ -2,7 +2,7 @@ import os from "node:os"
 import nodeFs from "node:fs"
 import nodeFsP from "node:fs/promises"
 import path from "node:path"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import {
   __resetAuthRegistryForTesting,
   getProvider,

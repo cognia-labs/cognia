@@ -15,7 +15,7 @@
  * in its `finally`.
  */
 
-import type { PluginDispatchApprovalRoute } from "@/types/plugin/plugin-agent-sdk"
+import type { PluginDispatchApprovalRoute } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 
 /** Serializable approval channel captured before the originating turn ends. */
 export interface SubagentApprovalOrigin {

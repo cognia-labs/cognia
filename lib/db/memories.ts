@@ -22,7 +22,7 @@ import {
   type MemoryScope,
   type MemoryStatus,
   type MemoryType,
-} from "@/types/memory/memory"
+} from "@cognia/plugin-contract/types/memory/memory"
 import {
   applyRetrievalFeedback,
   type RetrievalFeedbackVerdict,

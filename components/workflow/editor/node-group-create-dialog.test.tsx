@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import enMessages from "@/i18n/messages/en.json"
 import { createEditorStore } from "@/lib/workflow/editor/store"
-import { DEFAULT_WORKFLOW_SETTINGS } from "@/types/workflow/visual"
+import { DEFAULT_WORKFLOW_SETTINGS } from "@cognia/plugin-contract/types/workflow/visual"
 
 const createNodeGroupFromSelection = jest.fn()
 jest.mock("@/lib/workflow/node-groups/authoring", () => ({

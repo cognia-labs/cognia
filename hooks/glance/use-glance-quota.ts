@@ -37,7 +37,11 @@ import { isLimitsQueryEnabled, setLimitsQueryEnabled } from "@/lib/subscription/
 import { recordLimitsSnapshot } from "@/lib/subscription/limits/store"
 import { isTauri } from "@/lib/tauri"
 import { useSettingsStore } from "@/stores/settings"
-import type { AccountSummary, ProviderId, ProviderLimitsRow } from "@/types/subscription"
+import type {
+  AccountSummary,
+  ProviderId,
+  ProviderLimitsRow,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 export const GLANCE_DISCOVERY_INTERVAL_MS = 10 * 60_000
 

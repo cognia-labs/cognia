@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react"
 import { LspServerStatusBadge } from "./lsp-server-status-badge"
-import type { LspServerStatus } from "@/types/lsp/config"
+import type { LspServerStatus } from "@cognia/plugin-contract/types/lsp/config"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,

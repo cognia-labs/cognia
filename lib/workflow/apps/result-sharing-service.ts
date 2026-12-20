@@ -10,7 +10,7 @@ import {
 } from "@/lib/share/client"
 import { sha256Hex } from "@/lib/share/hash"
 import type { ResolvedWorkflowAppRelease } from "@/types/workflow/app"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { authorizeWorkflowAppRequest, type WorkflowAppRequestActor } from "./app-execution"
 import { getWorkflowAppRun, judgeWorkflowAppRunDisclosure } from "./app-api-service"
 import { judgePlacedWorkflowAppRunDisclosure } from "./app-run-placement"

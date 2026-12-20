@@ -50,7 +50,7 @@ import {
   type ApprovalDecision,
 } from "@/lib/workflow/runtime/approval-registry"
 import { workflowRunHref } from "@/lib/workflow/runs/run-href"
-import type { WorkflowWaitpointStatus } from "@/types/workflow/waitpoint"
+import type { WorkflowWaitpointStatus } from "@cognia/plugin-contract/types/workflow/waitpoint"
 
 function statusBadgeVariant(
   status: WorkflowWaitpointStatus

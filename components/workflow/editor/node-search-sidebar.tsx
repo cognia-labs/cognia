@@ -33,7 +33,7 @@ import type { PaletteSection } from "@/lib/workflow/nodes/palette-sections"
 import { tNodeField } from "@/lib/workflow/i18n/node-translate"
 import { CapabilityBadge, useMissingNodeCapabilities } from "./capability-badge"
 import { usePalettePreferencesStore } from "@/stores/workflow"
-import type { WorkflowNodeKind } from "@/types/workflow/visual"
+import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 
 export const NODE_DRAG_MIME = "application/x-workflow-kind"
 

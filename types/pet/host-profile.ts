@@ -4,7 +4,7 @@
 // is stored and synced whole, so a mirror sees them like any other field,
 // while a plugin reading the profile simply never names them.
 
-import type { PetProfile } from "./profile"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/profile"
 
 /**
  * One span during which the pet's care stands still (ADR-0058): needs do

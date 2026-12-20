@@ -31,7 +31,7 @@
  * here (same convention as `buildToolApprovalSurface`).
  */
 
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import { hasNoLeakingPii, normalizeForRedaction } from "@cognia/redact"
 import {
   normalizeLarkCardPresentation,

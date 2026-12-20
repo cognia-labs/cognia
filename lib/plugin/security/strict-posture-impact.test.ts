@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
 import type { PluginPermissionRow } from "@/lib/db/plugin-types"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import { createPermissionGuard, resetPermissionGuard } from "./permission-guard"
 import { computeStrictPostureImpact, loadStrictPostureImpact } from "./strict-posture-impact"
 

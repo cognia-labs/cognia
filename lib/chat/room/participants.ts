@@ -35,7 +35,7 @@ import {
   type RoomParticipant,
 } from "@/lib/chat/room-roster"
 import { makeSpeaker, type SpeakerContext, type SpeakerSource } from "@/lib/chat/speaker"
-import type { RoomMember } from "@/types/connectors/room-members"
+import type { RoomMember } from "@cognia/plugin-contract/types/connectors/room-members"
 import type { RoomKind, RoomRosterCompleteness } from "./types"
 
 export type { RoomRosterCompleteness } from "./types"

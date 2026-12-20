@@ -10,7 +10,10 @@ import "fake-indexeddb/auto"
 import { getDb, __resetDbForTesting } from "@/lib/db/schema"
 import { enqueueOutboundMany } from "@/lib/db/outbound-jobs"
 import { startOutboundRunner } from "./outbound-runner"
-import type { PlatformAdapter, OutboundResult } from "@/types/connectors"
+import type {
+  PlatformAdapter,
+  OutboundResult,
+} from "@cognia/plugin-contract/types/connectors/index"
 
 // ── Module mocks (hoisted) ───────────────────────────────────────────────────
 

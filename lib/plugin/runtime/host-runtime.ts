@@ -25,8 +25,13 @@
  * name.
  */
 
-import type { AIChatChunk, AIChatMessage, AIChatOptions, AIEmbedOptions } from "@/types/plugin"
-import type { PluginAuthorCallableHostTool } from "@/types/plugin/plugin-host-tools"
+import type {
+  AIChatChunk,
+  AIChatMessage,
+  AIChatOptions,
+  AIEmbedOptions,
+} from "@cognia/plugin-contract/types/plugin/index"
+import type { PluginAuthorCallableHostTool } from "@cognia/plugin-contract/types/plugin/plugin-host-tools"
 
 import { createRendererHostRuntime } from "./renderer-host-runtime"
 

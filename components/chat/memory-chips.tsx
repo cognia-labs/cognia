@@ -51,7 +51,7 @@ import type { SourcesPart } from "@/lib/chat/parts-extensions"
 import type { ManageMemoryResult } from "@/lib/memory/control-plane/manage"
 import { runMemoryCommand, type RoutedMemoryResult } from "@/lib/memory/control-plane/routed-manage"
 import { cn } from "@/lib/utils"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 
 const CHIP_MOTION = {
   initial: { opacity: 0, scale: 0.92 },

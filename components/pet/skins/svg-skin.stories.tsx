@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { svgSkin } from "./svg-skin"
-import type { PetSkinRenderProps } from "@/types/pet"
+import type { PetSkinRenderProps } from "@cognia/plugin-contract/types/pet/index"
 import { makePetBones } from "@/lib/storybook/fixtures/pet-core"
 
 // The default SVG skin is exported as a `PetSkin` object, not a component. This

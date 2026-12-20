@@ -2,7 +2,7 @@
 // `tokens.{light, dark}` shape.
 
 import { resolveActiveThemeColors } from "./index"
-import type { CustomTheme, ThemeColors } from "@/types/plugin/plugin"
+import type { CustomTheme, ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 
 // 27-key fixture builder, mirroring `lib/appearance/derive-variant.test.ts`.
 function buildTokens(overrides: Partial<ThemeColors> = {}): ThemeColors {

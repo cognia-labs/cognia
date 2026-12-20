@@ -24,8 +24,8 @@ import type {
   ExternalAgentLastRunSnapshot,
   ExternalAgentSupportState,
   ExternalAgentValiditySnapshot,
-} from "@/types/agent/external-agent"
-import type { SessionObservationSummary } from "@/types/agent/agent-trace"
+} from "@cognia/plugin-contract/types/agent/external-agent"
+import type { SessionObservationSummary } from "@cognia/plugin-contract/types/agent/agent-trace"
 import { ExternalAgentCapabilityMatrix } from "./capability-matrix"
 import { TraceHealthBadge } from "./trace-health-badge"
 

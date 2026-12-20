@@ -112,7 +112,7 @@ export function PluginDetailData({ pluginId }: { pluginId: string }) {
     providesServices?: Record<string, string>
     requiresServices?: Record<string, string>
     optionalServices?: Record<string, string>
-    library?: import("@/types/plugin/plugin-library").PluginLibraryContract
+    library?: import("@cognia/plugin-contract/types/plugin/plugin-library").PluginLibraryContract
   }
   const declaredDependencies =
     Object.keys(manifest.dependencies ?? {}).length +

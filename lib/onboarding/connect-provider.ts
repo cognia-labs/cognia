@@ -2,7 +2,7 @@ import { describeConnectedAccount, type ConnectedAccountSummary } from "./connec
 import { getBuiltInProviderReadiness } from "@/components/settings/provider/provider-readiness"
 import { setActiveAccount } from "@/lib/subscription/core/transport"
 import { setProviderDefaultAccount } from "@/lib/subscription/core/account-lifecycle"
-import type { Account } from "@/types/subscription"
+import type { Account } from "@cognia/plugin-contract/types/subscription/index"
 
 /**
  * The two ways first-run hands Cognia a credential, in one place.

@@ -11,7 +11,7 @@ jest.mock("@/lib/network/proxy-fetch", () => ({
   proxyFetch: (...args: unknown[]) => mockProxyFetch(...args),
 }))
 import { createCipheriv } from "node:crypto"
-import type { AdapterContext } from "@/types/connectors/adapter"
+import type { AdapterContext } from "@cognia/plugin-contract/types/connectors/adapter"
 import { encryptIlinkMedia, uploadIlinkMedia } from "./media"
 const mockAttachmentRead = jest.fn(async (..._a: unknown[]): Promise<string | null> => null)
 jest.mock("@/lib/connectors/tauri/commands", () => ({

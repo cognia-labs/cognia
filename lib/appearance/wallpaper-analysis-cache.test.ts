@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 // jsdom: the cache mirrors into localStorage.
-import type { Wallpaper } from "@/types/appearance"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 import {
   __INTERNALS__,
   analysisCacheKey,

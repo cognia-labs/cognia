@@ -23,7 +23,7 @@ import { notifySubscriptionChanged } from "@/lib/subscription/core/subscription-
 import { useSettingsStore } from "@/stores/settings"
 
 import type { FailoverDeps, FailoverOutcome } from "@/lib/subscription/retry/failover"
-import type { ProviderId } from "@/types/subscription"
+import type { ProviderId } from "@cognia/plugin-contract/types/subscription/index"
 
 export interface QuotaFailoverInput {
   provider: ProviderId

@@ -53,7 +53,7 @@ import {
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { listSubagentEntries } from "@/lib/plugin/registries/subagent-registry"
-import type { SubAgentTemplate } from "@/types/agent/sub-agent"
+import type { SubAgentTemplate } from "@cognia/plugin-contract/types/agent/sub-agent"
 
 import { SubagentsNav } from "./subagents-nav"
 import { SubagentImportDialog } from "./subagent-import-dialog"

@@ -76,7 +76,7 @@ jest.mock("@/stores/project/project-store", () => ({
   useProjectStore: { getState: () => ({ activeProjectId: "w1" }) },
 }))
 
-import type { Issue } from "@/types/issues"
+import type { Issue } from "@cognia/plugin-contract/types/issues/index"
 import {
   acceptIssueCompletionFromDecisionRecord,
   applyIssueAction,

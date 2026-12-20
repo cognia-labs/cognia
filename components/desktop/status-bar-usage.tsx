@@ -21,7 +21,10 @@ import { MeterRow } from "@/components/settings/subscription/limits-meters-card"
 import { subscribeSubscriptionChanged } from "@/lib/subscription/core/subscription-events"
 import { useAllConfiguredLimits } from "@/lib/subscription/limits/hooks"
 import { useUIStore } from "@/stores/ui/ui-store"
-import type { LimitsMeter, LimitsMeterStatus } from "@/types/subscription"
+import type {
+  LimitsMeter,
+  LimitsMeterStatus,
+} from "@cognia/plugin-contract/types/subscription/index"
 
 const STATUS_TEXT: Record<LimitsMeterStatus, string> = {
   ok: "text-emerald-500",

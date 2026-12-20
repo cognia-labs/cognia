@@ -1,6 +1,6 @@
 import { runEvaluator } from "./evaluator"
 import type { LlmClient } from "../llm"
-import type { TwinDraft, TwinDraftPayload } from "@/types/twin"
+import type { TwinDraft, TwinDraftPayload } from "@cognia/plugin-contract/types/twin/index"
 
 function makeDraft(id: string, payload: TwinDraftPayload): TwinDraft {
   return {

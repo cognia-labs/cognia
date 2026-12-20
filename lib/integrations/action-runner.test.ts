@@ -14,7 +14,7 @@ import {
   finishToolExecutionRun,
 } from "@/lib/execution/acting-authority"
 import { liveQuery } from "dexie"
-import type { IntegrationActionHandlerContext } from "@/types/plugin/plugin-integration"
+import type { IntegrationActionHandlerContext } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 
 import { getDb } from "@/lib/db/schema"
 import * as botBinding from "@/lib/plugin/api/bot-integration-binding"

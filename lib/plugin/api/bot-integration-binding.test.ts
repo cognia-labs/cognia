@@ -12,7 +12,7 @@ import {
   assertBotIntegrationAction,
   canonicalIntegrationValue,
 } from "./bot-integration-binding"
-import type { PluginBotDef } from "@/types/plugin/plugin-bot"
+import type { PluginBotDef } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 const mockPlugins = {
   bot: { manifest: { dependencies: { "github-delivery": "*" } as Record<string, string> } },

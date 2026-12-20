@@ -1,4 +1,4 @@
-import type { Goal, GoalConfig } from "@/types/goal"
+import type { Goal, GoalConfig } from "@cognia/plugin-contract/types/goal"
 import { evaluateExitConditions } from "./exit-conditions"
 
 const SAMPLE_CONFIG: GoalConfig = {

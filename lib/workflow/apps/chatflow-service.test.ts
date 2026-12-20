@@ -12,7 +12,7 @@ import { executePublishedWorkflowApp } from "./app-execution"
 import { matchWorkflowAnnotation } from "@/lib/workflow/quality/quality-service"
 import { sendChatflowMessage, WorkflowChatflowError } from "./chatflow-service"
 import type { WorkflowApp, WorkflowAppRelease } from "@/types/workflow/app"
-import type { WorkflowVersion } from "@/types/workflow/deployment"
+import type { WorkflowVersion } from "@cognia/plugin-contract/types/workflow/deployment"
 
 const dbFixture = createDbTestFixture()
 const execute = executePublishedWorkflowApp as jest.MockedFunction<

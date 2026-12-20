@@ -5,7 +5,7 @@
 import { CanvasWebSocketProvider, CanvasTransportUnavailableError } from "./websocket-provider"
 import { CanvasCRDTStore, type CRDTOperation } from "./crdt-store"
 import type { PlatformWebSocket, PlatformWebSocketHandlers } from "@/lib/network/platform-websocket"
-import type { Participant } from "@/types/canvas/collaboration"
+import type { Participant } from "@cognia/plugin-contract/types/canvas/collaboration"
 
 interface FakeSocket extends PlatformWebSocket {
   handlers: PlatformWebSocketHandlers

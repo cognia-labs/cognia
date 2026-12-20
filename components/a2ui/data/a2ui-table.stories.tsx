@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { A2UITable } from "./a2ui-table"
-import type { A2UITableColumn, A2UITableComponent } from "@/types/a2ui/schema"
+import type { A2UITableColumn, A2UITableComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
 
 const COLUMNS: A2UITableColumn[] = [

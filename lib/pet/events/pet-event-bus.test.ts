@@ -4,7 +4,7 @@ import {
   PetEventBus,
   __resetPetEventBusForTesting,
 } from "./pet-event-bus"
-import type { PetEvent } from "@/types/pet"
+import type { PetEvent } from "@cognia/plugin-contract/types/pet/index"
 
 afterEach(() => __resetPetEventBusForTesting())
 

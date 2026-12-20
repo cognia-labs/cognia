@@ -25,7 +25,7 @@
 import { runShellViewTransition } from "@/lib/ui/shell-view-transition"
 import { useSettingsStore } from "@/stores/settings"
 import { useShellColumnsStore } from "@/stores/ui/shell-columns-store"
-import { DEFAULT_SIDEBAR_SIDE } from "@/types/shell/sidebar"
+import { DEFAULT_SIDEBAR_SIDE } from "@cognia/plugin-contract/types/shell/sidebar"
 
 const TITLE_BAR_ZONES = ["start", "center", "end"] as const
 

@@ -20,7 +20,7 @@ import { deviceConsoleHref } from "@/lib/devices/device-console-href"
 import { isOwnedElsewhere } from "@/lib/placement/ownership"
 import { cn } from "@/lib/utils"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
-import type { ItemOwner } from "@/types/placement/item-owner"
+import type { ItemOwner } from "@cognia/plugin-contract/types/placement/item-owner"
 
 export interface RunsOnHostBadgeProps {
   owner: ItemOwner | undefined

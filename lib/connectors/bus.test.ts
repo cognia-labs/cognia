@@ -23,7 +23,7 @@ import type {
   PlatformAdapter,
   OutboundRequest,
   ConnectorCallbackEvent,
-} from "@/types/connectors"
+} from "@cognia/plugin-contract/types/connectors/index"
 
 const mockTrackEvent = jest.fn().mockResolvedValue(true)
 jest.mock("@/lib/telemetry/events/track-event", () => ({
@@ -34,7 +34,7 @@ import { getBus, __resetBusForTesting } from "./bus"
 import { appendAudit } from "./audit"
 import { resolveCallbackBinding } from "./adapters/_shared/a2ui-mapper"
 import { evaluatePolicy } from "./policy-eval"
-import type { TriggerPolicy } from "@/types/connectors/policy"
+import type { TriggerPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 import { resolveBuiltInSkillContext } from "@/lib/skills/built-in/context"
 import { runBuiltInSkill } from "@/lib/skills/built-in/dispatcher"
 import { authorizeConnectorCallback } from "./callback-authorization"

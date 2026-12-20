@@ -1,4 +1,4 @@
-import type { PlatformAdapter } from "@/types/connectors"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/index"
 import type { AuditEntryInput } from "./audit"
 import { ConnectorRuntimeSupervisor, type ConnectorRuntimeDefinition } from "./runtime-supervisor"
 import { confirmSelfIdentityOnStart } from "./self-identity"

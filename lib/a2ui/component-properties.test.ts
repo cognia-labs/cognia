@@ -1,4 +1,4 @@
-import type { A2UIComponent } from "@/types/a2ui/schema"
+import type { A2UIComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import {
   getA2UIEnumPropertyDefinition,
   getA2UIEnumPropertyDefinitions,

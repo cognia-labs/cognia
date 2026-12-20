@@ -21,7 +21,7 @@ import { duplicateCharacter } from "@/lib/db/characters"
 import type {
   PluginCharacterDef,
   PluginCharacterPackDef,
-} from "@/types/plugin/plugin-character-pack"
+} from "@cognia/plugin-contract/types/plugin/plugin-character-pack"
 
 const PLUGIN_ID = "demo"
 const PACK_ID = "demo-pack"

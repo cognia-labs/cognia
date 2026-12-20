@@ -9,7 +9,7 @@ import type { LlmClient } from "@/lib/twin/distill/llm"
 import { extractJson } from "@/lib/twin/distill/llm"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { RADAR_SYSTEM_PROMPT, buildRadarUserMessage } from "./prompts"
-import type { RadarDataItem, RadarLlmOutput } from "@/types/radar"
+import type { RadarDataItem, RadarLlmOutput } from "@cognia/plugin-contract/types/radar/index"
 
 /** Thrown when the radar request still carries PII; nothing was sent. */
 export class RadarPiiBlockedError extends Error {

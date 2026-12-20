@@ -8,7 +8,7 @@ import {
   registerModalMountsForPlugin as registerPortableModalMounts,
   type RegisterModalMountsOptions,
 } from "@cognia/plugin-contract/lib/plugin/bridge/modal-mount-bridge"
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import { markPluginSynchronousRenderer } from "@/lib/plugin/core/invocation-identity"
 
 export function registerModalMountsForPlugin(

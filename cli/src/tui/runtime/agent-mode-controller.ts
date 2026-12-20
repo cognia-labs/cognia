@@ -9,7 +9,7 @@ import {
   listAgentModes,
   type ModeFs,
 } from "../../config/agent-mode"
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 import type { SelectItem, TuiAction } from "../state/types"
 
 export interface AgentModeDeps {

@@ -174,7 +174,7 @@ function computeHitlRequired(skill, isImSession, requireHitlForWrites, bypass): 
 
 ### 审计种类
 
-每条分发器和总线路径都会发出六种审计种类之一（`types/connectors/audit.ts:79-84`），以便运维人员能够精确重建一个技能为何触发或未触发：
+每条分发器和总线路径都会发出六种审计种类之一（`packages/plugin-contract/src/types/connectors/audit.ts:79-84`），以便运维人员能够精确重建一个技能为何触发或未触发：
 
 | 审计种类 | 写入位置 | 含义 |
 | --- | --- | --- |
@@ -290,7 +290,7 @@ sidecar 把每次 `cognia-builtin-skills` 工具调用通过已有的 `plugin_to
 
 ### 经总线的 HITL 往返
 
-当分发器要求 HITL 时，它经 `recordCallbackBinding`（`a2ui-mapper.ts:171`）持久化一条回调绑定，带 `kind: "skill_invoke"` 和 `payload: { skillId, args }`（`dispatcher.ts:191`）；绑定行 id 为 `` `${adapterId}:${actionId}` ``，默认 30 天 TTL（`a2ui-mapper.ts:169`）。`skill_invoke` 种类是 `ConnectorCallbackBindingKind`（`types/connectors/interaction.ts:189-200`，`skill_invoke` 在 `:194`）十一个联合成员之一。
+当分发器要求 HITL 时，它经 `recordCallbackBinding`（`a2ui-mapper.ts:171`）持久化一条回调绑定，带 `kind: "skill_invoke"` 和 `payload: { skillId, args }`（`dispatcher.ts:191`）；绑定行 id 为 `` `${adapterId}:${actionId}` ``，默认 30 天 TTL（`a2ui-mapper.ts:169`）。`skill_invoke` 种类是 `ConnectorCallbackBindingKind`（`packages/plugin-contract/src/types/connectors/interaction.ts:189-200`，`skill_invoke` 在 `:194`）十一个联合成员之一。
 
 当用户点击按钮时，适配器规范化该回调，连接器总线在绑定种类上短路（`bus.ts:893`）：`cancel` / 忽略会审计 `builtin_skill_hitl_rejected`（`bus.ts:899`），否则重新触发 `runBuiltInSkill(skillId, args, { …, hitlBypass: true })`（`bus.ts:913-922`），错误审计为 `builtin_skill_failed`（`bus.ts:924`）。
 

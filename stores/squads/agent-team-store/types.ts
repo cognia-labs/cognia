@@ -25,7 +25,7 @@ import {
   type AddTeammateInput,
   type CreateTaskInput,
   type SendMessageInput,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import type { TaskMoveError } from "@/lib/squads/gates/task-move-guard"
 
 export interface AgentTeamState {

@@ -57,7 +57,7 @@ import { flushPendingSyncInvalidates, publishSyncInvalidate } from "@/lib/sync/h
 import type { SyncableTable } from "@/lib/sync/types"
 import { isRemoteHostActive, subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import { cn } from "@/lib/utils"
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 
 /** Re-read the in-memory event-plane registry (and relative times) on this cadence. */
 const REFRESH_MS = 15_000

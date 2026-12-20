@@ -7,8 +7,8 @@ import {
   DEFAULT_DISCLOSURE_PROFILES,
   disclosureProfileById,
   type NotificationDisclosureProfile,
-} from "@/types/notifications/target"
-import type { RunResultFact } from "@/types/notifications/result"
+} from "@cognia/plugin-contract/types/notifications/target"
+import type { RunResultFact } from "@cognia/plugin-contract/types/notifications/result"
 
 const profile = (id: string): NotificationDisclosureProfile =>
   disclosureProfileById(id, DEFAULT_DISCLOSURE_PROFILES)

@@ -12,7 +12,11 @@
 import type { Page } from "@playwright/test"
 
 import { expect } from "@/tests/e2e/fixtures/test"
-import { DEFAULT_A11Y, DEFAULT_BACKGROUND_SETTINGS, type Wallpaper } from "@/types/appearance"
+import {
+  DEFAULT_A11Y,
+  DEFAULT_BACKGROUND_SETTINGS,
+  type Wallpaper,
+} from "@cognia/plugin-contract/types/appearance/index"
 import { ensureCogniaAccount } from "./db-reset"
 
 export function stripes(id: string, a: string, b: string): Wallpaper {

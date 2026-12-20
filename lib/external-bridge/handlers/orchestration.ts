@@ -218,7 +218,7 @@ export interface TeamRunInput {
    * defaults to `{ kind: "external-agent", id: "external-bridge" }`; future
    * device-originated claims pass their paired-device identity.
    */
-  claimant?: import("@/types/agent/agent-team").TeamPickupClaimant
+  claimant?: import("@cognia/plugin-contract/types/agent/agent-team").TeamPickupClaimant
 }
 
 /** How long a claim may sit undispatched before the pickup re-advertises. */
@@ -230,7 +230,7 @@ const CLAIM_LEASE_MS = 10 * 60_000
  * claim and dispatch (ADR 0061 P4 contention rule).
  */
 export function isPickupFree(
-  pickup: import("@/types/agent/agent-team").TeamExternalPickup | undefined,
+  pickup: import("@cognia/plugin-contract/types/agent/agent-team").TeamExternalPickup | undefined,
   teamStatus: string,
   nowMs: number = Date.now()
 ): boolean {

@@ -17,7 +17,10 @@ import userEvent from "@testing-library/user-event"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { ExternalAgentSettings } from "./external-agent-settings"
 import type { LifecycleExternalAgentConfig } from "@/stores/agent/external-agent-store"
-import type { CreateExternalAgentInput, ExternalAgentConfig } from "@/types/agent/external-agent"
+import type {
+  CreateExternalAgentInput,
+  ExternalAgentConfig,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 // The app mounts one TooltipProvider at the root; the badges and trait chips
 // in the rail and inspector rely on it.

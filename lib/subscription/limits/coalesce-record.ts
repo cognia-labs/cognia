@@ -27,7 +27,7 @@ import {
 import { classifyThrownFailure } from "@/lib/subscription/retry/failure-class"
 
 import type { SubscriptionFailure } from "@/lib/subscription/retry/failure-class"
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 /** Mutable coalescer fields both runner entries share. */
 export interface CoalesceResultState {

@@ -33,7 +33,7 @@ import { getBotInstallation } from "@/lib/db/bot-installations"
 import { bootReplayAllowed, whenBootReplayAllowed } from "@/lib/runtime/boot-replay"
 import type { BotEventDeliveryRow } from "@/lib/db/bot-types"
 import { awaitsBotRegistration, isRunnableBot, resolveInstalledBot } from "@/lib/bot/installed-bot"
-import type { PluginBotPolicyV1 } from "@/types/plugin/plugin-bot"
+import type { PluginBotPolicyV1 } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import { resolveBotInstallationCwd } from "./resolve-cwd"
 import { botRunId, cancelLiveBotRun, runBotDelivery, type BotRunOutcome } from "./run"

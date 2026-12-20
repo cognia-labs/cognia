@@ -5,7 +5,7 @@ import { render, screen, fireEvent, act } from "@testing-library/react"
 
 import { MobileTabCustomizer, MobileTabCustomizerBody } from "./mobile-tab-customizer"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import { DEFAULT_MOBILE_TAB_LAYOUT, type MobileTabLayout } from "@/types/shell/mobile-tabs"
+import { DEFAULT_MOBILE_TAB_LAYOUT, type MobileTabLayout } from "@cognia/plugin-contract/types/shell/mobile-tabs"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,

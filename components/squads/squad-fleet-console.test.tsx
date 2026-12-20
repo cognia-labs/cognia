@@ -16,7 +16,11 @@ import { SquadFleetConsole } from "./squad-fleet-console"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { usePendingGatesStore } from "@/stores/agent/pending-gates-store"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { AgentTeam, AgentTeammate, TeamStatus } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  TeamStatus,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import type { SquadRouteState } from "@/hooks/squads/use-squad-route-state"
 import { __resetTopicsForTesting, publishTopic } from "@/lib/runtime/topics"
 

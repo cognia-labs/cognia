@@ -11,7 +11,7 @@ import {
   siteOperationNotification,
 } from "./notify"
 import { dispatchNotificationCommand } from "@/lib/notifications/action-registry"
-import type { SiteOperationRow } from "@/types/sites"
+import type { SiteOperationRow } from "@cognia/plugin-contract/types/sites"
 
 const SITE = { id: "site_1", name: "Docs" }
 

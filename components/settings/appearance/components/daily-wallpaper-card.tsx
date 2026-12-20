@@ -45,7 +45,7 @@ import {
   MIN_DAILY_KEEP_COUNT,
   type CustomDailyWallpaperSource,
   type DailyWallpaperSettings,
-} from "@/types/appearance/daily-wallpaper"
+} from "@cognia/plugin-contract/types/appearance/daily-wallpaper"
 
 export interface DailyWallpaperCardProps {
   daily: DailyWallpaperSettings

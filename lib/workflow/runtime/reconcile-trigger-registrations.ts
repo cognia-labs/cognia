@@ -4,7 +4,7 @@
  * ACTIVE DEPLOYMENT's version; the draft row only contributes its runtime
  * pause overrides (`triggerPauses`), never its graph.
  */
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { listWorkflows } from "@/lib/db/workflows"
 import { resolveWorkflowDeployment } from "@/lib/db/workflow-deployments"
 import { syncWorkflowTriggers, unsyncWorkflowTriggers } from "./webhook-bridge"

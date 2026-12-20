@@ -43,7 +43,7 @@ import type {
   TriggerBlocker,
   TriggerPolicy,
   TriggerRule,
-} from "@/types/connectors/policy"
+} from "@cognia/plugin-contract/types/connectors/policy"
 
 export interface AdapterPolicySectionPatch {
   section: AdapterConfigSection

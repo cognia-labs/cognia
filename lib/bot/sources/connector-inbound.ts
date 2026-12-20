@@ -19,7 +19,10 @@
 import { buildBotEventEnvelope } from "@/lib/bot/events/envelope"
 import { dispatchBotEvent, type DispatchBotEventResult } from "@/lib/bot/events/dispatch"
 import { externalProvenance } from "@/lib/bot/events/provenance"
-import { deliveryTargetFromEvent, type NormalizedInboundEvent } from "@/types/connectors/event"
+import {
+  deliveryTargetFromEvent,
+  type NormalizedInboundEvent,
+} from "@cognia/plugin-contract/types/connectors/event"
 
 /** The one event type an `interaction` trigger matches. */
 export const CONNECTOR_INBOUND_EVENT_TYPE = "connector.inbound"

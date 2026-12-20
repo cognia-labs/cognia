@@ -11,7 +11,7 @@ import {
   parseConstraint,
   satisfiesConstraint,
 } from "./dependency-resolver"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 describe("Version Parsing", () => {
   describe("parseVersion", () => {

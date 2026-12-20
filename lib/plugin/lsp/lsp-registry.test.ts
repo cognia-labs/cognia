@@ -27,7 +27,7 @@ import {
   type LspBridgeAdapter,
   type LspClientAdapter,
 } from "./lsp-registry"
-import type { PluginLspServerDef } from "@/types/plugin"
+import type { PluginLspServerDef } from "@cognia/plugin-contract/types/plugin/index"
 import { setActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import type { Transport } from "@/lib/tauri/transport-types"
 import {

@@ -32,7 +32,7 @@ import type {
   A2UIBadgeComponent,
   A2UISliderComponent,
   A2UITextAreaComponent,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import type { A2UIAppTemplate } from "@/lib/a2ui/templates"
 
 // ---------------------------------------------------------------------------

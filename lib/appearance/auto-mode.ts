@@ -13,8 +13,11 @@
 //   - wallpaper → follow the active wallpaper: the caller resolves which
 //                 variant suits it and passes it in; `system` without one.
 
-import { DEFAULT_AUTOMODE } from "@/types/appearance"
-import type { AutoModeLocation, AutoModeSettings } from "@/types/appearance"
+import { DEFAULT_AUTOMODE } from "@cognia/plugin-contract/types/appearance/index"
+import type {
+  AutoModeLocation,
+  AutoModeSettings,
+} from "@cognia/plugin-contract/types/appearance/index"
 
 export type AutoPhase = "light" | "dark"
 

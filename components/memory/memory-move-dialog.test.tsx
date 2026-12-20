@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import { useProjectStore } from "@/stores/project/project-store"
 
 jest.mock("@/hooks/data/use-client-live-query", () => ({ useClientLiveQuery: () => [] }))

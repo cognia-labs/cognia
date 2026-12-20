@@ -15,8 +15,8 @@ import {
   prepareGovernedNotificationDelivery,
   persistGovernedNotificationInsideTransaction,
 } from "./governed"
-import type { NotificationRenderedPayload } from "@/types/notifications/result"
-import type { NotificationScope } from "@/types/notifications/scope"
+import type { NotificationRenderedPayload } from "@cognia/plugin-contract/types/notifications/result"
+import type { NotificationScope } from "@cognia/plugin-contract/types/notifications/scope"
 jest.mock("@/lib/policy/action-review/plan-context", () => ({
   readAppSettings: jest.fn(async () => ({})),
 }))

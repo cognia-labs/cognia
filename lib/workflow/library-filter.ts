@@ -2,7 +2,7 @@
 // library upgrade). Kept side-effect free so the orchestrator can run them in
 // a single `useMemo` and so they're unit-testable without Dexie or React.
 
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 import type { WorkflowLibraryFilters, WorkflowSortMode } from "@/stores/workflow"
 
 /** Case-insensitive match on name, description, or any tag. Empty query passes. */

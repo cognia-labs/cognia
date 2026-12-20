@@ -36,7 +36,7 @@ import {
   qqInteractionAckId,
   qqInteractionResultCode,
 } from "./interactions"
-import type { ConnectorCallbackDecision } from "@/types/connectors/interaction"
+import type { ConnectorCallbackDecision } from "@cognia/plugin-contract/types/connectors/interaction"
 import type {
   AdapterContext,
   AdapterSendOptions,
@@ -44,10 +44,13 @@ import type {
   AdapterHealthState,
   PlatformAdapter,
   TransportMode,
-} from "@/types/connectors/adapter"
-import type { OutboundRequest, OutboundResult } from "@/types/connectors/outbound"
-import type { ReactionRef } from "@/types/connectors/adapter"
-import { builtInConnectorRuntimeCapabilities } from "@/types/connectors/runtime-capability"
+} from "@cognia/plugin-contract/types/connectors/adapter"
+import type {
+  OutboundRequest,
+  OutboundResult,
+} from "@cognia/plugin-contract/types/connectors/outbound"
+import type { ReactionRef } from "@cognia/plugin-contract/types/connectors/adapter"
+import { builtInConnectorRuntimeCapabilities } from "@cognia/plugin-contract/types/connectors/runtime-capability"
 import { conversationBoundRoute } from "@/lib/connectors/adapters/_shared/message-route"
 import {
   connectorsHttpRequest,
@@ -59,7 +62,7 @@ import {
 } from "@/lib/connectors/tauri/commands"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
 import { recordDeliveredMessage } from "@/lib/connectors/delivered-messages"
-import { buildConversationKey } from "@/types/connectors/event"
+import { buildConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import { QQ_OFFICIAL_A2UI_CAPABILITY, QQ_OFFICIAL_CAPS } from "./capability"
 import { readQQRoomMembers } from "./room-members"
 import { QQ_API_BASE, clearQQTokenCacheByToken, getQQGatewayUrl, qqAuthHeaders } from "./auth"

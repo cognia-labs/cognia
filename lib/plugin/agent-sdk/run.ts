@@ -37,7 +37,7 @@ import type {
   PluginAgentRunOptions,
   PluginAgentRunResult,
   PluginToolPermissionFn,
-} from "@/types/plugin/plugin-agent-sdk"
+} from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 
 export interface RunPluginAgentMeta {
   /** Owning plugin id (telemetry + bulk cancel). */

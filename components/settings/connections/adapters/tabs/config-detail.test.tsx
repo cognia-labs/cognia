@@ -243,7 +243,7 @@ jest.mock("@/components/settings/connections/forms/adapter-outbound-recipients",
 
 import { ConfigDetail } from "./config-detail"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import { defaultPrivateChatPolicy } from "@/types/connectors/policy"
+import { defaultPrivateChatPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 // ---------------------------------------------------------------------------
 // i18n messages

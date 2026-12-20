@@ -18,7 +18,7 @@ import type {
   TeamMemberRole,
   TeamRoutingAssessment,
   TeammateCapabilityOverlay,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 /**
  * The capabilities currently resolvable by the runtime, flattened to arrays so

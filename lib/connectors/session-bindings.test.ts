@@ -20,7 +20,7 @@ import { SshWorkspaceChannelRefusal } from "./ssh-workspace-channel"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import { createManagedWorkspaceContext } from "@/lib/task-workspace/managed-workspace"
 
 const dbFixture = createDbTestFixture()

@@ -8,11 +8,11 @@ description: Five-stage plugin security chain — manifest declaration, install/
 <Status variant="experimental" />
 
 <TLDR>
-A plugin's `plugin.json` declares `PluginPermission` strings (canonical union at `types/plugin/plugin.ts:262`). At registration the guard records each as `manifest`-granted and stamps `DANGEROUS_PERMISSIONS` to the `confirm` tier (`permission-guard.ts:280`). Central enforcement is `createGuardedAPI` (`permission-guard.ts:777`) — a `Proxy` wrapping every plugin-facing namespace that calls `guard.require()` on each method and routes `confirm`-tier methods through the per-call consent broker. Signature verification (`signature.ts:157`) gates load. The token-bucket rate limiter (`rate-limiter.ts:56`) caps frequency.
+A plugin's `plugin.json` declares `PluginPermission` strings (canonical union at `packages/plugin-contract/src/types/plugin/plugin.ts:262`). At registration the guard records each as `manifest`-granted and stamps `DANGEROUS_PERMISSIONS` to the `confirm` tier (`permission-guard.ts:280`). Central enforcement is `createGuardedAPI` (`permission-guard.ts:777`) — a `Proxy` wrapping every plugin-facing namespace that calls `guard.require()` on each method and routes `confirm`-tier methods through the per-call consent broker. Signature verification (`signature.ts:157`) gates load. The token-bucket rate limiter (`rate-limiter.ts:56`) caps frequency.
 </TLDR>
 
 <StatGrid>
-  <Stat label="Canonical permissions" value="~55" hint="types/plugin/plugin.ts:262-318" />
+  <Stat label="Canonical permissions" value="~55" hint="packages/plugin-contract/src/types/plugin/plugin.ts:262-318" />
   <Stat label="Dangerous permissions" value="confirm tier" hint="permission-guard.ts:177-221" />
   <Stat label="Consent timeout" value="30s auto-reject" hint="consent-broker.ts:54" />
   <Stat label="Signing" value="Ed25519" hint="signature.ts:71" />
@@ -24,7 +24,7 @@ A plugin's `plugin.json` declares `PluginPermission` strings (canonical union at
 
 Security is a five-stage pipeline. Declared permissions in the manifest flow into consent at install/runtime, then into guard enforcement on every gated API call, then rate limiting, then code signing and verification at load. Everything lives under `lib/plugin/security/`.
 
-A plugin's `plugin.json` lists `PluginPermission` strings (canonical union at `types/plugin/plugin.ts:262`). At registration the guard records each one as `manifest`-granted and stamps `DANGEROUS_PERMISSIONS` to the `confirm` tier (`permission-guard.ts:280`). Central enforcement is `createGuardedAPI` (`permission-guard.ts:777`), a `Proxy` wrapping every plugin-facing API namespace, calling `guard.require()` (which throws `PermissionError`) on each method and routing `confirm`-tier methods through the per-call consent broker. Signature verification (`signature.ts`) gates load. Rate limiting (`rate-limiter.ts`) caps frequency.
+A plugin's `plugin.json` lists `PluginPermission` strings (canonical union at `packages/plugin-contract/src/types/plugin/plugin.ts:262`). At registration the guard records each one as `manifest`-granted and stamps `DANGEROUS_PERMISSIONS` to the `confirm` tier (`permission-guard.ts:280`). Central enforcement is `createGuardedAPI` (`permission-guard.ts:777`), a `Proxy` wrapping every plugin-facing API namespace, calling `guard.require()` (which throws `PermissionError`) on each method and routing `confirm`-tier methods through the per-call consent broker. Signature verification (`signature.ts`) gates load. Rate limiting (`rate-limiter.ts`) caps frequency.
 
 ## 2. The guard — `permission-guard.ts`
 
@@ -143,7 +143,7 @@ The snapshot is persisted to `localStorage` under `cognia.plugins.policy` and ap
 
 ## 9. Permission taxonomy
 
-The canonical type is the `PluginPermission` union at `types/plugin/plugin.ts:262-318` (~55 strings), mirrored as the runtime validator `VALID_PERMISSIONS` in `lib/plugin/core/validation.ts:63`. Categories come from `PERMISSION_GROUPS` (`permission-guard.ts:83-119`).
+The canonical type is the `PluginPermission` union at `packages/plugin-contract/src/types/plugin/plugin.ts:262-318` (~55 strings), mirrored as the runtime validator `VALID_PERMISSIONS` in `lib/plugin/core/validation.ts:63`. Categories come from `PERMISSION_GROUPS` (`permission-guard.ts:83-119`).
 
 | Group | Representative permissions |
 | --- | --- |
@@ -220,7 +220,7 @@ flowchart TD
   classDef deny fill:#4c1d1d,stroke:#ef4444,color:#fee2e2
   classDef verify fill:#1f3d2f,stroke:#22c55e,color:#dcfce7
 
-  M["manifest perms (plugin.json)<br/>types/plugin/plugin.ts:262"] --> REG["registerPlugin grant + dangerous to confirm tier<br/>permission-guard.ts:263"]
+  M["manifest perms (plugin.json)<br/>packages/plugin-contract/src/types/plugin/plugin.ts:262"] --> REG["registerPlugin grant + dangerous to confirm tier<br/>permission-guard.ts:263"]
   REG --> INST["install consent / WASM grant<br/>wasm-grant.ts:76"]
   INST --> STORE["persist grant Dexie pluginId+permission<br/>lib/db/plugin-permissions.ts:30"]
 

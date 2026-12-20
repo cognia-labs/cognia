@@ -31,7 +31,7 @@ import { listPetActivity } from "@/lib/db/pet"
 import { INTERACTION_COOLDOWN_MS } from "@/lib/pet/interaction/gate"
 import { XP_AWARD } from "@/lib/pet/xp/award-table"
 import { loggers } from "@cognia/logging"
-import type { PetEvent } from "@/types/pet"
+import type { PetEvent } from "@cognia/plugin-contract/types/pet/index"
 
 afterEach(() => {
   __resetPetEventBusForTesting()

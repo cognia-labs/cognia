@@ -39,8 +39,8 @@ import type {
   PluginCommandContext,
   PluginCommandResult,
   WorkflowHookRun,
-} from "@/types/plugin"
-import type { A2UISurfaceType } from "@/types/artifact/a2ui"
+} from "@cognia/plugin-contract/types/plugin/index"
+import type { A2UISurfaceType } from "@cognia/plugin-contract/types/artifact/a2ui"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { getSlashCommand, listSlashCommands } from "@/lib/slash-commands/registry"
 import { recordPluginTelemetry } from "@/lib/plugin/telemetry/recorder"
@@ -63,7 +63,7 @@ import { loggers } from "../core/logger"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import { getHookPointPermission } from "@/lib/plugin/contracts/plugin-points"
 import type { ExternalAgentChangeEvent } from "@/lib/plugin/api/external-agents-changes"
-import type { PluginGlanceVisibilityEvent } from "@/types/plugin/plugin-glance"
+import type { PluginGlanceVisibilityEvent } from "@cognia/plugin-contract/types/plugin/plugin-glance"
 import type {
   PluginHooksAll,
   PluginWorkflowRegistryHookEvent,
@@ -82,10 +82,10 @@ import type {
   PetEvolvedHookPayload,
   PetAchievementUnlockedHookPayload,
   PetUnwellHookPayload,
-} from "@/types/plugin/plugin-hooks"
-import type { Project, KnowledgeFile } from "@/types/plugin/_compat"
-import type { Artifact } from "@/types/artifact/artifact"
-import type { PluginCanvasDocument } from "@/types/plugin/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin-hooks"
+import type { Project, KnowledgeFile } from "@cognia/plugin-contract/types/plugin/_compat"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
+import type { PluginCanvasDocument } from "@cognia/plugin-contract/types/plugin/plugin"
 
 // =============================================================================
 // Plugin hook failure telemetry — re-exported from the leaf module
@@ -103,7 +103,7 @@ import { extractSessionIdFromPayload, recordPluginHookEvent } from "./hook-telem
 import { dispatchTransform } from "@/lib/plugin/interceptors/dispatch"
 import type { ToolResultProjectValue } from "@/lib/plugin/interceptors/normalize"
 import { capInboundLabels, normalizeInboundLabels } from "@/lib/chat/inbound-labels"
-import type { InboundLabel } from "@/types/connectors/inbound-label"
+import type { InboundLabel } from "@cognia/plugin-contract/types/connectors/inbound-label"
 
 // =============================================================================
 // Unified Types
@@ -122,9 +122,9 @@ export enum HookPriority {
 
 /** Shared in-process and Sidecar broadcast compaction semantics. */
 export function mergePreCompactResults(
-  results: readonly import("@/types/plugin/plugin-hooks").PreCompactResult[]
-): import("@/types/plugin/plugin-hooks").PreCompactResult {
-  const merged: import("@/types/plugin/plugin-hooks").PreCompactResult = {}
+  results: readonly import("@cognia/plugin-contract/types/plugin/plugin-hooks").PreCompactResult[]
+): import("@cognia/plugin-contract/types/plugin/plugin-hooks").PreCompactResult {
+  const merged: import("@cognia/plugin-contract/types/plugin/plugin-hooks").PreCompactResult = {}
   for (const result of results) {
     if (result.skipCompaction === true) merged.skipCompaction = true
     if (typeof result.contextToInject === "string" && result.contextToInject) {
@@ -189,7 +189,7 @@ export function priorityToString(priority: HookPriority): string {
 }
 
 // Re-export HookSandboxExecutionResult from types
-export type { HookSandboxExecutionResult } from "@/types/plugin/plugin-hooks"
+export type { HookSandboxExecutionResult } from "@cognia/plugin-contract/types/plugin/plugin-hooks"
 
 // =============================================================================
 // PluginLifecycleHooks - Core Plugin Lifecycle Management
@@ -1556,11 +1556,11 @@ export class PluginEventHooks {
    * use `onBuildOptions` for option tweaks, the runner for control flow.
    */
   async dispatchBuildOptions(
-    options: import("@/types/plugin/plugin-hooks").BuildOptionsHookInput,
+    options: import("@cognia/plugin-contract/types/plugin/plugin-hooks").BuildOptionsHookInput,
     execution?: PersonalCredentialContext
-  ): Promise<import("@/types/plugin/plugin-hooks").BuildOptionsHookInput> {
+  ): Promise<import("@cognia/plugin-contract/types/plugin/plugin-hooks").BuildOptionsHookInput> {
     const { value } = await dispatchTransform<
-      import("@/types/plugin/plugin-hooks").BuildOptionsHookInput
+      import("@cognia/plugin-contract/types/plugin/plugin-hooks").BuildOptionsHookInput
     >("agent.context.prepare", options, {
       operationId: `build-options:${options.sessionId}`,
       sessionId: options.sessionId,
@@ -1660,9 +1660,9 @@ export class PluginEventHooks {
   async dispatchUserPromptSubmit(
     prompt: string,
     sessionId: string,
-    context: import("@/types/plugin/plugin-hooks").PromptSubmitContext,
+    context: import("@cognia/plugin-contract/types/plugin/plugin-hooks").PromptSubmitContext,
     execution?: PersonalCredentialContext
-  ): Promise<import("@/types/plugin/plugin-hooks").PromptSubmitResult> {
+  ): Promise<import("@cognia/plugin-contract/types/plugin/plugin-hooks").PromptSubmitResult> {
     const results = await this.executeHook(
       "onUserPromptSubmit",
       async (hooks) => {
@@ -1692,7 +1692,7 @@ export class PluginEventHooks {
     toolArgs: unknown,
     sessionId: string,
     execution?: PersonalCredentialContext
-  ): Promise<import("@/types/plugin/plugin-hooks").PreToolUseResult> {
+  ): Promise<import("@cognia/plugin-contract/types/plugin/plugin-hooks").PreToolUseResult> {
     const results = await this.executeHook(
       "onPreToolUse",
       async (hooks) => {
@@ -1724,7 +1724,7 @@ export class PluginEventHooks {
     sessionId: string,
     call: { isError?: boolean; turnId?: string } = {},
     execution?: PersonalCredentialContext
-  ): Promise<import("@/types/plugin/plugin-hooks").PostToolUseResult> {
+  ): Promise<import("@cognia/plugin-contract/types/plugin/plugin-hooks").PostToolUseResult> {
     const { value } = await dispatchTransform<ToolResultProjectValue>(
       "tool.result.project",
       {
@@ -1753,8 +1753,8 @@ export class PluginEventHooks {
    * plugin_hook_exec; both paths use mergePreCompactResults.
    */
   async dispatchPreCompact(
-    context: import("@/types/plugin/plugin-hooks").PreCompactContext
-  ): Promise<import("@/types/plugin/plugin-hooks").PreCompactResult> {
+    context: import("@cognia/plugin-contract/types/plugin/plugin-hooks").PreCompactContext
+  ): Promise<import("@cognia/plugin-contract/types/plugin/plugin-hooks").PreCompactResult> {
     const results = await this.executeHook("onPreCompact", async (hooks) => {
       if (hooks.onPreCompact) {
         return hooks.onPreCompact(context)
@@ -1771,9 +1771,9 @@ export class PluginEventHooks {
    * Dispatch post-chat-receive hook - allows plugins to process AI responses
    */
   async dispatchPostChatReceive(
-    response: import("@/types/plugin/plugin-hooks").ChatResponseData,
+    response: import("@cognia/plugin-contract/types/plugin/plugin-hooks").ChatResponseData,
     execution?: PersonalCredentialContext
-  ): Promise<import("@/types/plugin/plugin-hooks").PostChatReceiveResult> {
+  ): Promise<import("@cognia/plugin-contract/types/plugin/plugin-hooks").PostChatReceiveResult> {
     const results = await this.executeHook(
       "onPostChatReceive",
       async (hooks) => {
@@ -1787,7 +1787,8 @@ export class PluginEventHooks {
     )
 
     // Merge all results
-    const finalResult: import("@/types/plugin/plugin-hooks").PostChatReceiveResult = {}
+    const finalResult: import("@cognia/plugin-contract/types/plugin/plugin-hooks").PostChatReceiveResult =
+      {}
     for (const result of results) {
       if (result.success && result.result) {
         if (result.result.modifiedContent !== undefined) {

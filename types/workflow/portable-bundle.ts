@@ -1,5 +1,8 @@
 import type { TemplateDefinitionEnvelope } from "@cognia/plugin-contract/lib/templates/contracts"
-import type { VisualWorkflow, WorkflowInterface } from "./visual"
+import type {
+  VisualWorkflow,
+  WorkflowInterface,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 export interface WorkflowPortableDependency {
   kind: "plugin" | "model" | "tool" | "knowledge" | "secret"

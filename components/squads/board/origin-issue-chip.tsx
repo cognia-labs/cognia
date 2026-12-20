@@ -18,7 +18,7 @@ import { Badge } from "@/components/ui/badge"
 import { originIssuesOfTasks } from "@/lib/squads/board-model"
 import { issueHref } from "@/lib/issues/hrefs"
 import { cn } from "@/lib/utils"
-import type { AgentTeamTask } from "@/types/agent/agent-team"
+import type { AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
 
 export interface OriginIssueChipsProps {
   tasks: readonly AgentTeamTask[]

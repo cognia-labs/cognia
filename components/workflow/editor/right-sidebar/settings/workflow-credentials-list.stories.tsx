@@ -3,7 +3,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
 import { WorkflowCredentialsList } from "./workflow-credentials-list"
-import type { WorkflowCredentialRef } from "@/types/workflow/visual"
+import type { WorkflowCredentialRef } from "@cognia/plugin-contract/types/workflow/visual"
 
 // Manages workflow credential references (id / name / kind) — never the secret
 // values, which the orchestrator resolves from the OS keyring at run time. Pure

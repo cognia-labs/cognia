@@ -13,7 +13,7 @@
  * `unattributed` group, so old runs still render.
  */
 
-import type { WorkflowRunEventRow } from "@/types/workflow/visual"
+import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 export type StepExecutionStatus = "running" | "completed" | "failed" | "skipped"
 

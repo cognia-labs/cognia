@@ -14,9 +14,9 @@
  * pinned without a database.
  */
 
-import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
-import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
-import type { ProjectEnvironmentVersion } from "@/types/project-environment"
+import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { SessionSshWorkspaceBinding } from "@cognia/plugin-contract/types/execution-context"
+import type { ProjectEnvironmentVersion } from "@cognia/plugin-contract/types/project-environment"
 import type { MemberBindingIssue } from "./teammate/member-binding-preflight"
 import type { MemberBindingDiagnosticCode } from "./teammate/member-execution-target"
 

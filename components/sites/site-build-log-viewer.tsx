@@ -40,7 +40,7 @@ import { useCopy } from "@/hooks/ui"
 import { useSitesHostMirror } from "@/hooks/sites/use-site-action-gate"
 import { useSiteBuildLogs } from "@/hooks/sites/use-site-build-logs"
 import { cn } from "@/lib/utils"
-import type { SiteBuildLogRow } from "@/types/sites"
+import type { SiteBuildLogRow } from "@cognia/plugin-contract/types/sites"
 
 export interface SiteBuildLogViewerProps {
   versionId: string

@@ -32,9 +32,9 @@ import {
 } from "@/lib/execution/squad-start-dispatch"
 import { dispatchRunControl } from "@/lib/execution/run-control-dispatch"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { AgentTeam } from "@/types/agent/agent-team"
-import type { AgentTeamRunRecord } from "@/types/agent/agent-team-runtime"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { AgentTeamRunRecord } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 export type SquadControlAction = "pause" | "resume" | "stop"
 export type SquadStartBlocker = NonNullable<SquadStartOutcome["blockers"]>[number]

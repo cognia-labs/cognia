@@ -8,7 +8,10 @@ import {
   toTriggerPolicyDraft,
   type TriggerPolicyDraft,
 } from "@/lib/connectors/trigger-policy-draft"
-import { defaultGroupChatPolicy, type TriggerPolicy } from "@/types/connectors/policy"
+import {
+  defaultGroupChatPolicy,
+  type TriggerPolicy,
+} from "@cognia/plugin-contract/types/connectors/policy"
 
 import { TriggerPolicyEditor } from "./trigger-policy-editor"
 

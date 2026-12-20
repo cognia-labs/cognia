@@ -10,7 +10,7 @@
 
 import { localDay } from "@/lib/usage/session-analytics"
 import type { UsageGlanceSnapshotV1 } from "@/lib/usage/usage-glance"
-import type { GlanceUsageScope } from "@/types/glance/layout"
+import type { GlanceUsageScope } from "@cognia/plugin-contract/types/glance/layout"
 
 import type { GlanceUsageDay, GlanceUsageSlice, GlanceUsageTotals } from "./snapshot"
 

@@ -33,13 +33,13 @@ import type {
   AgentModelRoleOverrides,
   ExternalAgentCogniaModelBinding,
   ExternalAgentConfig,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import { gatewayModelSlots } from "./model-slots"
 import { compileTaskModelPlan, type TaskModelPlanResult } from "./model-plan"
 import { nativeSubagentModelBindings } from "./gateway-task"
 import { overlayHostProviderKeys } from "@/lib/host-secrets/provider-key-store"
 import { listSubscriptionProviders } from "@/lib/subscription/core/provider-registry"
-import type { SubscriptionProviderDefinition } from "@/types/subscription/provider-definition"
+import type { SubscriptionProviderDefinition } from "@cognia/plugin-contract/types/subscription/provider-definition"
 
 export interface CogniaGatewayModelOption {
   id: string

@@ -11,7 +11,10 @@ import { useTranslations } from "next-intl"
 
 import { summarizeRunBudget } from "@/lib/workflow/runs/budget-summary"
 import { formatCostUsd } from "@/lib/workflow/runs/usage-aggregate"
-import type { WorkflowRunEventRow, WorkflowRunRow } from "@/types/workflow/visual"
+import type {
+  WorkflowRunEventRow,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 export function RunBudgetLine({
   run,

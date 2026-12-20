@@ -10,7 +10,7 @@
  * re-enters it with the same reading scope and loop guard.
  */
 
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import type { SquadImConversation, SquadStartSurface } from "../squad/build-start-input"
 
 export type WorkflowSquadSurface = Extract<SquadStartSurface, { kind: "workflow" }>

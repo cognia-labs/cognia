@@ -28,7 +28,7 @@ jest.mock("sonner", () => ({ toast: { error: (...a: unknown[]) => mockToastError
 
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import type { IssueCycle } from "@/types/issues"
+import type { IssueCycle } from "@cognia/plugin-contract/types/issues/index"
 import { CycleEditorList } from "./cycle-editor-list"
 
 const cycle: IssueCycle = {

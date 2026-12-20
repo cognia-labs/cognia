@@ -3,7 +3,7 @@
 // shared domain types so importing it from a story never drags a store/db graph
 // into the bundle. Stories pass overrides to shape each scenario.
 import type { McpCapabilityCacheRow, McpServer } from "@cognia/agent-config-types"
-import type { McpAuditLogRow } from "@/types/external-bridge"
+import type { McpAuditLogRow } from "@cognia/plugin-contract/types/external-bridge/index"
 
 let seq = 0
 

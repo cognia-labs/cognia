@@ -9,7 +9,10 @@
  * orchestrator starts. Failures never crash the listener.
  */
 
-import type { TriggerEvent, WorkflowTriggeredFrom } from "@/types/workflow/visual"
+import type {
+  TriggerEvent,
+  WorkflowTriggeredFrom,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { WorkflowAdmissionError } from "./execution-authority"
 import { reconcileLiveWorkflowCronEvent } from "./cron-catchup"

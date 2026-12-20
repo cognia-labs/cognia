@@ -42,7 +42,7 @@ import {
   type SidebarLayout,
   type SidebarModesLayout,
   type SidebarSide,
-} from "@/types/shell/sidebar"
+} from "@cognia/plugin-contract/types/shell/sidebar"
 
 export interface UseSidebarLayout {
   catalog: SidebarCatalogItem[]

@@ -134,7 +134,7 @@ import type {
   ProjectEnvironment,
   ProjectEnvironmentAction,
   ProjectEnvironmentScript,
-} from "@/types/project-environment"
+} from "@cognia/plugin-contract/types/project-environment"
 
 interface VariableRow {
   name: string

@@ -1,5 +1,5 @@
 import fixtures from "@/protocol/environment-spec-fixtures.json"
-import type { EnvironmentSpec } from "@/types/sandbox/environment-spec"
+import type { EnvironmentSpec } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 import {
   canonicalEnvironmentSpec,

@@ -3,7 +3,10 @@
 // (zero duplication between built-in and plugin seasonal looks).
 
 import type { RegisteredThemePack } from "@/lib/theme/theme-pack-registry"
-import { BUILTIN_GLACIER_AMBIENT_ID, BUILTIN_GLACIER_DECORATION_ID } from "@/types/appearance"
+import {
+  BUILTIN_GLACIER_AMBIENT_ID,
+  BUILTIN_GLACIER_DECORATION_ID,
+} from "@cognia/plugin-contract/types/appearance/index"
 
 function encodePreviewSvg(svg: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.replace(/\s+/g, " ").trim())}`

@@ -6,7 +6,7 @@
  * upload bytes.
  */
 
-import type { Artifact, CanvasDocument } from "@/types/artifact/artifact"
+import type { Artifact, CanvasDocument } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { MediaGenerationJobRow } from "@/lib/ai/media/video-jobs/types"
 import { generatedVideoRecord, listVideoJobsByStatus } from "@/lib/db/media-generation-jobs"
 import { getDb } from "@/lib/db/schema"

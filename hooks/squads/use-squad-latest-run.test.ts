@@ -5,7 +5,7 @@
 
 import { renderHook } from "@testing-library/react"
 
-import type { ExecutionRun } from "@/types/execution/run"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 let liveValue: unknown = undefined
 jest.mock("@/hooks/data/use-client-live-query", () => ({

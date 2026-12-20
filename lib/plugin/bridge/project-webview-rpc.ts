@@ -1,7 +1,7 @@
 /** Mirrors existing ctx.project document operations over the sandboxed webview transport. */
 import { createProjectAPI } from "@/lib/plugin/api/project-api"
 import { onWebviewMessage, postMessageToWebview } from "@/lib/plugin/registries/webview-registry"
-import type { PluginProjectAPI } from "@/types/plugin/plugin"
+import type { PluginProjectAPI } from "@cognia/plugin-contract/types/plugin/plugin"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 
 export const PROJECT_WEBVIEW_CHANNEL = "cognia.project"
@@ -15,7 +15,7 @@ export const PROJECT_WEBVIEW_METHODS = [
   "removeKnowledgeFile",
 ] as const satisfies ReadonlyArray<keyof PluginProjectAPI>
 export type ProjectWebviewMethod = (typeof PROJECT_WEBVIEW_METHODS)[number]
-export type { PluginProjectWebviewAPI } from "@/types/plugin/plugin"
+export type { PluginProjectWebviewAPI } from "@cognia/plugin-contract/types/plugin/plugin"
 interface Attachment {
   refs: number
   dispose: () => void

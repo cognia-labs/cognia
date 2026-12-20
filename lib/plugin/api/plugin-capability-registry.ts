@@ -20,8 +20,8 @@
  * `lib/plugin/core/invoke-plugin-tool.ts`.
  */
 
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
-import type { PluginCommand, PluginTool } from "@/types/plugin"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
+import type { PluginCommand, PluginTool } from "@cognia/plugin-contract/types/plugin/index"
 
 import { listMcpServerPresetEntries } from "@/lib/plugin/registries/mcp-server-preset-registry"
 import { listSkillEntries } from "@/lib/plugin/registries/skill-registry"

@@ -6,7 +6,7 @@
 // app versions without surprise migrations: the importer reads `manifest.version`
 // and `manifest.schemaVersion` and refuses anything it doesn't understand.
 
-import type { IssueCounter } from "@/types/issues"
+import type { IssueCounter } from "@cognia/plugin-contract/types/issues/index"
 import type { AuthoredContentPayload } from "./authored-content"
 import type { SessionAsset } from "@/lib/db/session-assets"
 import type { SessionAssetSourceChunk, MessageMediaBackupRow } from "./session-assets-backup"
@@ -35,17 +35,27 @@ import type { ArtifactRow, ArtifactVersionRow } from "@/lib/db/artifact-types"
 import type { ArtifactPublication } from "@/types/artifact/publication"
 import type { ArtifactAppDataRow, ArtifactAppDataSnapshot } from "@/types/artifact-app/install"
 import type { A2UIAppRow, A2UITemplateRow, A2UIEventHistoryRow } from "@/lib/db/a2ui-types"
-import type { Twin, TwinChunk, TwinDraft, TwinJob, TwinProfile, TwinSource } from "@/types/twin"
-import type { Memory } from "@/types/memory/memory"
+import type {
+  Twin,
+  TwinChunk,
+  TwinDraft,
+  TwinJob,
+  TwinProfile,
+  TwinSource,
+} from "@cognia/plugin-contract/types/twin/index"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import type {
   PetAchievementRecord,
   PetCharacterBinding,
   PetInventoryRow,
   PetProfile,
-} from "@/types/pet"
+} from "@cognia/plugin-contract/types/pet/index"
 import type { PetModelRow } from "@/lib/db/pet-models"
-import type { MissingPetAsset, PetAssetBackupRow } from "@/types/pet/assets-backup"
-import type { MemoryAuditEvent, MemoryEvidence, MemoryJob } from "@/types/memory/governance"
+import type {
+  MissingPetAsset,
+  PetAssetBackupRow,
+} from "@cognia/plugin-contract/types/pet/assets-backup"
+import type { MemoryAuditEvent, MemoryEvidence, MemoryJob } from "@cognia/memory/types/governance"
 import type { LocalStorageSnapshot } from "./snapshots/types"
 import type { ChatTemplateRow } from "@/lib/db/chat-templates"
 import type { DocumentTemplateRow } from "@/lib/db/document-templates"
@@ -55,20 +65,24 @@ import type {
   LibrarySmartCollection,
 } from "@/lib/db/files-library-types"
 import type { BotDefinitionRow, BotInstallationRow } from "@/lib/db/bot-types"
-import type { SiteProjectRow, SiteResourceRow, SiteVersionRow } from "@/types/sites"
-import type { EvalCase, EvalDataset } from "@/types/eval/eval"
-import type { EvalDatasetVersion } from "@/types/eval/version"
+import type {
+  SiteProjectRow,
+  SiteResourceRow,
+  SiteVersionRow,
+} from "@cognia/plugin-contract/types/sites"
+import type { EvalCase, EvalDataset } from "@cognia/plugin-contract/types/eval/eval"
+import type { EvalDatasetVersion } from "@cognia/eval-core/domain/version"
 import type { TraceAnnotationRow } from "@/lib/db/trace-annotations"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import type { Loop } from "@/types/loop"
-import type { AgentPlan } from "@/types/agent/plan"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 import type { WorkflowApp } from "@/types/workflow/app"
 import type { MediaGenerationJobRow } from "@/lib/ai/media/video-jobs/types"
 import type { TemplateDefinitionRow, TemplatePackageRow } from "@/lib/db/template-platform"
 import type { TemplateInstanceRecord } from "@/lib/templates/repository"
 import type { BrowserRecordingRow } from "@/lib/db/browser-recordings"
 import type { ProfilesExport } from "@cognia/provider-types/profile-migration"
-import type { ContextCommentRow } from "@/types/context-comment"
+import type { ContextCommentRow } from "@cognia/plugin-contract/types/context-comment"
 import type { PortableProfileDekEnvelopeV1 } from "@/lib/rag/profile-dek-store"
 import type {
   RetrievalEncryptedContentRow,

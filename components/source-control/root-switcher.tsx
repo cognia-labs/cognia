@@ -27,7 +27,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { useGitStore } from "@/stores/git/git-store"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { WorkspaceRoot } from "@/types/workspace"
+import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 import type { RemoteGitWorkspace } from "@/lib/git/commands"
 import { gitTargetFromRemote } from "@/lib/git/target"
 

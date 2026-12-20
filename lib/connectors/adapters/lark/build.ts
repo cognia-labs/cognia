@@ -5,7 +5,7 @@
  * "Refresh bot open_id" affordance.
  */
 
-import type { PlatformAdapter } from "@/types/connectors"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/index"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { connectorsHttpRequest, connectorsKeyringGet } from "@/lib/connectors/tauri/commands"
 import { getAdapterInstance, updateAdapterInstance } from "@/lib/db/adapter-instances"

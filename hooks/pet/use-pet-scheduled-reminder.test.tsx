@@ -3,7 +3,7 @@ import { renderHook, waitFor } from "@testing-library/react"
 import { usePetScheduledReminder } from "./use-pet-scheduled-reminder"
 import { getPetEventBus } from "@/lib/pet/events/pet-event-bus"
 import { usePetStore } from "@/stores/pet/pet-store"
-import type { PetEvent } from "@/types/pet"
+import type { PetEvent } from "@cognia/plugin-contract/types/pet/index"
 import type { ScheduledTask } from "@/types/scheduler"
 
 // next-intl: echo the key back (and stringify vars) so we can assert routing

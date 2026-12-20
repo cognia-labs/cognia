@@ -4,7 +4,7 @@
 
 import { render, screen } from "@testing-library/react"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import { A2UI_COMPONENT_KINDS } from "@/types/connectors/capability"
+import { A2UI_COMPONENT_KINDS } from "@cognia/plugin-contract/types/connectors/capability"
 
 // ---------------------------------------------------------------------------
 // Mocks

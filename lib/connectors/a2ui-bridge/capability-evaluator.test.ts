@@ -1,5 +1,8 @@
 import { buildCapabilityPromptSection, CONNECTOR_CAPABILITY_PROMPTS } from "./capability-evaluator"
-import { buildA2UICapabilityMatrix, componentKindsByLevel } from "@/types/connectors/capability"
+import {
+  buildA2UICapabilityMatrix,
+  componentKindsByLevel,
+} from "@cognia/plugin-contract/types/connectors/capability"
 import {
   __overridePromptsForTests,
   __setPromptOverrideSnapshotForTests,

@@ -26,7 +26,11 @@ import { useCubismCoreAvailable } from "@/hooks/pet/use-active-live2d-model"
 import { installNia } from "@/lib/pet/sprite-v2/install"
 import nia from "@/public/pets/nia/pet.json"
 import styles from "./pet-appearance-controls.module.css"
-import type { PetMotionPreference, PetSettings, PetSkinId } from "@/types/pet"
+import type {
+  PetMotionPreference,
+  PetSettings,
+  PetSkinId,
+} from "@cognia/plugin-contract/types/pet/index"
 
 const MOTIONS: PetMotionPreference[] = ["auto", "full", "reduced"]
 const SKINS: PetSkinId[] = ["svg", "live2d", "sprite-v2", "media"]

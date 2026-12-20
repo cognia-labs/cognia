@@ -2,7 +2,7 @@ import { persistCapture, detectSourceApp, subscribeCapturePersisted } from "./ca
 import { findCapturedByFingerprint, saveCapturedItem } from "@/lib/db/captured-items"
 import { isTauri } from "@/lib/native/utils"
 import { invoke } from "@tauri-apps/api/core"
-import type { CaptureCandidate } from "@/types/capture"
+import type { CaptureCandidate } from "@cognia/plugin-contract/types/capture/index"
 import { recordCaptureGovernance } from "@/lib/governance/producers/capture"
 import { reportGovernanceProjectionFailure } from "@/lib/db/governance-ledger"
 

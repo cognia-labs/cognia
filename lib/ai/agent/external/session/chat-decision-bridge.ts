@@ -51,7 +51,7 @@ import type {
   ExternalAgentAsyncQuestionsEvent,
   ExternalAgentElicitationRequestEvent,
   ExternalAgentPermissionRequestEvent,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { PendingExternalElicitation } from "@/stores/agent/external-elicitation-store"
 import type { ApprovalDecision, PendingApproval } from "@cognia/agent-config-types"
 

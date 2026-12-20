@@ -1,4 +1,10 @@
-import type { EvalCase, EvalDataset, EvalSample, Score, Scorer } from "@/types/eval/eval"
+import type {
+  EvalCase,
+  EvalDataset,
+  EvalSample,
+  Score,
+  Scorer,
+} from "@cognia/plugin-contract/types/eval/eval"
 import { runDatasetEval } from "./index"
 import type { EvalTarget } from "@cognia/eval-core"
 

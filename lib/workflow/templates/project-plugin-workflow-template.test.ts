@@ -1,6 +1,6 @@
 import { projectPluginWorkflowTemplate } from "./project-plugin-workflow-template"
 import { validateWorkflow } from "@/lib/workflow/definition/validate"
-import type { PluginWorkflowTemplateDef } from "@/types/plugin/plugin-workflow-template"
+import type { PluginWorkflowTemplateDef } from "@cognia/plugin-contract/types/plugin/plugin-workflow-template"
 
 function makeDef(overrides: Partial<PluginWorkflowTemplateDef> = {}): PluginWorkflowTemplateDef {
   return {

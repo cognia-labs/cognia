@@ -68,8 +68,8 @@ export function extractAnthropicCitations(blocks: BetaContentBlock[]): SourcesPa
  * Twin-RAG retrieved chunk → SourcesPartItem. Shape mirrors what
  * `applyTwinContext` returns (chunk row + score + optional source title).
  */
-export type { RetrievedTwinChunk as TwinRetrievedChunk } from "@/types/twin"
-import type { RetrievedTwinChunk } from "@/types/twin"
+export type { RetrievedTwinChunk as TwinRetrievedChunk } from "@cognia/plugin-contract/types/twin/index"
+import type { RetrievedTwinChunk } from "@cognia/plugin-contract/types/twin/index"
 
 export function extractTwinRagSources(
   chunks: readonly RetrievedTwinChunk[] | undefined | null

@@ -42,7 +42,7 @@ jest.mock("@/components/shared/confirm-action-dialog", () => ({
 }))
 
 import { MemoryEntryDetail } from "./memory-entry-detail"
-import type { SharedMemoryEntry } from "@/types/agent/agent-team"
+import type { SharedMemoryEntry } from "@cognia/plugin-contract/types/agent/agent-team"
 
 function makeEntry(over: Partial<SharedMemoryEntry> = {}): SharedMemoryEntry {
   return {

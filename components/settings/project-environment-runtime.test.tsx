@@ -5,7 +5,10 @@ import type {
   ProjectRuntimeEnvironmentState,
   UseProjectRuntimeEnvironmentInput,
 } from "@/hooks/sandbox/use-project-runtime-environment"
-import type { ProjectEnvironment, ProjectRuntimeSelection } from "@/types/project-environment"
+import type {
+  ProjectEnvironment,
+  ProjectRuntimeSelection,
+} from "@cognia/plugin-contract/types/project-environment"
 import type { EnvironmentCatalogView } from "@/types/sandbox/environment-catalog"
 import en from "@/i18n/messages/en/projectEnvironment.json"
 import zh from "@/i18n/messages/zh-CN/projectEnvironment.json"

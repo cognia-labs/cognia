@@ -2,7 +2,7 @@
 
 import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
-import type { Plugin } from "@/types/plugin"
+import type { Plugin } from "@cognia/plugin-contract/types/plugin/index"
 import { resourceKey } from "../resources"
 import { customModePromptAdapter } from "./custom-modes"
 

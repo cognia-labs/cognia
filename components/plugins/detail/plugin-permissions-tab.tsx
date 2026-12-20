@@ -35,7 +35,7 @@ import { cn } from "@/lib/utils"
 import { usePlugins, usePluginPermissions } from "@/hooks/plugins"
 import { localizePluginText } from "@/hooks/plugins/use-localized-plugin-text"
 import { usePluginsStore } from "@/stores/plugins"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import type { PluginRow } from "@/lib/db/plugin-types"
 
 /** A plugin as the matrix shows it: its id and its name in the UI language. */

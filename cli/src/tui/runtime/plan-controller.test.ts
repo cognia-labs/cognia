@@ -10,7 +10,7 @@ import path from "node:path"
 import { planList, planShow, planDelete, planDiff, planExplore } from "./plan-controller"
 import { plansDir, type PlanStoreDeps } from "./plan-store"
 import type { TuiAction } from "../state/types"
-import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
+import type { PluginSubagentDef } from "@cognia/plugin-contract/types/plugin/plugin-subagent"
 
 const HOME = "/home/.cognia"
 

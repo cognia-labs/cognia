@@ -3,7 +3,10 @@
  * text (the `ocr` port). Deps are injected so it unit-tests without network/OCR.
  */
 
-import type { CaptureCandidate, CaptureEnrichment } from "@/types/capture"
+import type {
+  CaptureCandidate,
+  CaptureEnrichment,
+} from "@cognia/plugin-contract/types/capture/index"
 
 export interface EnrichDeps {
   readUrl?: (url: string) => Promise<{ markdown: string; title?: string } | null>

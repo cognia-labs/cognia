@@ -62,7 +62,7 @@ describe("ConflictResolver dynamic Monaco loader", () => {
   })
 })
 import { guardDiffEditorModelDisposal } from "@/lib/canvas/monaco-diff-disposal"
-import type { GitConflict } from "@/types/git"
+import type { GitConflict } from "@cognia/plugin-contract/types/git/index"
 
 const conflict: GitConflict = {
   path: "a.ts",

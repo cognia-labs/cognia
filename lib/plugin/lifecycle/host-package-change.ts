@@ -31,7 +31,7 @@
 import { z } from "zod"
 
 import { isHeadlessHost } from "@/lib/platform/detect"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 import {
   packageOwnerOf,

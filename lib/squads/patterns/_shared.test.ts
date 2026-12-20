@@ -16,7 +16,7 @@ import {
   __resetTeamRunContextForTesting,
   type TeamRunContext,
 } from "../team-run-context"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import type { Finding } from "@/types/agent/ultracode"
 
 afterEach(() => __resetTeamRunContextForTesting())

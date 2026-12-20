@@ -16,11 +16,11 @@ import { assessStoredTaskRecovery } from "@cognia/agent-orchestration/coordinato
 import { isTerminalTeamStatus, rejectedEpochEvent } from "@cognia/agent-orchestration/rules"
 import { recordRunUsage } from "@cognia/agent-orchestration/usage"
 import { reportTeamRunUsage } from "@/lib/execution/agent-team-bridge"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 import type {
   AgentTeamSideEffect,
   AgentTeamTrajectoryEvent,
-} from "@/types/agent/agent-team-runtime"
+} from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import { createEvidenceBundle } from "@cognia/agent-orchestration/evidence"
 import { createDecisionLedger } from "@cognia/agent-orchestration/decision-ledger"
 import type { AgentExecutionEnvironment } from "@/lib/ai/agent/execution/local-tauri-environment"
@@ -39,7 +39,7 @@ export interface BeginDurableDispatchInput {
   repositoryId: string
   fileOwnership?: string[]
   runtime?: string
-  executorRegistry?: import("@/types/agent/agent-team-runtime").AgentTeamChildRun["executorRegistry"]
+  executorRegistry?: import("@cognia/plugin-contract/types/agent/agent-team-runtime").AgentTeamChildRun["executorRegistry"]
   /** Independent attempts retain child recovery gates without parking sibling tasks. */
   isolateFailure?: boolean
   now?: () => number
@@ -1091,7 +1091,7 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
       workspaceRevision?: string
       diffContent?: string
       environmentEvidence?: Array<{
-        kind: import("@/types/agent/agent-team-runtime").AgentTeamEvidenceKind
+        kind: import("@cognia/plugin-contract/types/agent/agent-team-runtime").AgentTeamEvidenceKind
         title: string
         content?: string | Uint8Array
         url?: string

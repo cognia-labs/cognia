@@ -24,7 +24,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { ChangesView, ROW_MOTION_LIMIT } from "./changes-view"
 import { useGitStore } from "@/stores/git/git-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import type { GitStatus } from "@/types/git"
+import type { GitStatus } from "@cognia/plugin-contract/types/git/index"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
 
 /** Tooltips need their provider, which the app mounts in its root layout. */

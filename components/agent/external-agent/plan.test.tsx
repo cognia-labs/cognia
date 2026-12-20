@@ -7,7 +7,7 @@ import { NextIntlClientProvider } from "next-intl"
 import en from "@/i18n/messages/en.json"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { ExternalAgentPlan } from "./plan"
-import type { AcpPlanEntry } from "@/types/agent/external-agent"
+import type { AcpPlanEntry } from "@cognia/plugin-contract/types/agent/external-agent"
 
 // --------------------------------------------------------------------------
 // Helpers

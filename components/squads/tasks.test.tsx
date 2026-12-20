@@ -12,7 +12,7 @@ import React from "react"
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { AgentTeamTasks } from "./tasks"
-import type { AgentTeamTask, AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeamTask, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 
 // ── motion mock ──────────────────────────────────────────────────────────────
 const mockUseReducedMotion = jest.fn(() => true)

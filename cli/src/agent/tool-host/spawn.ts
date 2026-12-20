@@ -15,7 +15,7 @@ import path from "node:path"
 import fs from "node:fs"
 import { fileURLToPath } from "node:url"
 
-import type { AcpMcpServerConfig } from "@/types/agent/external-agent"
+import type { AcpMcpServerConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 
 import { isPackaged } from "../../runtime/bootstrap"
 import {

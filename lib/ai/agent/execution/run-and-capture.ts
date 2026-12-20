@@ -56,14 +56,14 @@ import type {
 } from "@cognia/agent-config-types"
 import { applyExternalAgentEventToParts } from "@/lib/ai/agent/external/session/event-to-parts"
 import type { CanonicalAgentEvent } from "@cognia/agent-config-types/agent-execution"
-import type { A2UISegmentContent } from "@/types/connectors/segment"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
 import { extractUsage, sdkMediaPart, type UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import { mainChainEntryOf, type EngineEntry } from "@/lib/chat/native-rewind"
 import { runChatMiddlewareChain } from "@/lib/plugin/messaging/chat-middleware/runner"
 import { hasInterceptors } from "@/lib/plugin/interceptors"
 import { isChatMiddlewareExecutionEnabled } from "@/lib/plugin/messaging/chat-middleware/feature-flag"
-import type { ChatMiddlewareRequest } from "@/types/plugin/plugin-chat-middleware"
-import type { PluginMessage } from "@/types/plugin/plugin"
+import type { ChatMiddlewareRequest } from "@cognia/plugin-contract/types/plugin/plugin-chat-middleware"
+import type { PluginMessage } from "@cognia/plugin-contract/types/plugin/plugin"
 import { runWithExecutionLease, combineAbortSignals } from "@/lib/execution/admit"
 import { ExecutionAbortError } from "@/lib/execution/broker"
 import type { RemoteExecutionContext } from "@/lib/ai/agent/execution/remote-execution"
@@ -87,7 +87,7 @@ import type {
   A2UIComponent,
   A2UIComputedFields,
   A2UIComputedFieldsUpdate,
-} from "@/types/a2ui/schema"
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import type { CaptureStreamEvent } from "@cognia/plugin-contract/lib/claude/run-and-capture"
 import {
   RunAndCaptureError,

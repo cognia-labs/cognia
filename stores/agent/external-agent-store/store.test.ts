@@ -20,7 +20,7 @@ jest.mock("@cognia/logging", () => {
 })
 
 import type { ExternalAgentStore } from "./types"
-import type { ExternalAgentValiditySnapshot } from "@/types/agent/external-agent"
+import type { ExternalAgentValiditySnapshot } from "@cognia/plugin-contract/types/agent/external-agent"
 import { useExternalAgentStore } from "./store"
 
 const reset = () => {

@@ -4,8 +4,8 @@ import {
   mergeTelegramAlbumEdit,
   TELEGRAM_ALBUM_MAX_PARTS,
 } from "./album"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 function part(
   messageId: string,

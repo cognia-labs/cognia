@@ -29,7 +29,10 @@ import {
 } from "@/components/settings/presets/preset-editor-state"
 import { listSkills } from "@/lib/db/skills"
 import { listMcpServers } from "@/lib/db/mcp-servers"
-import type { AgentTeam, TeamCapabilityBundle } from "@/types/agent/agent-team"
+import type {
+  AgentTeam,
+  TeamCapabilityBundle,
+} from "@cognia/plugin-contract/types/agent/agent-team"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { markSettingsSaved } from "./settings-save-indicator"
 

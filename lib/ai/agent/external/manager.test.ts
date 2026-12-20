@@ -204,7 +204,7 @@ import {
   spawnPlacementFor,
   withSpawnPlacement,
 } from "@/lib/sandbox/spawn-placement-registry"
-import type { SandboxPlacement } from "@/types/sandbox/environment-spec"
+import type { SandboxPlacement } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 import {
   __resetRunEnvironmentForTests,
   recordRunEnvironmentOutcome,
@@ -217,7 +217,7 @@ import type {
   ExternalAgentResult,
   ExternalAgentExecutionOptions,
   AcpPermissionResponse,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 /** The mocked ACP client class above takes no host ports. */
 const newMockedAcpClient = () => new (AcpClientAdapter as unknown as new () => AcpClientAdapter)()

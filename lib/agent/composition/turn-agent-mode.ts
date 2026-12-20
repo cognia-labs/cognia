@@ -26,7 +26,7 @@ import { permissionPreference } from "./resolve-composition"
 import { appPresetCatalog } from "@/lib/agent/composition/app-preset-catalog"
 import { compositionForSession } from "@/stores/agent/agent-runtime-store"
 import { STANDARD_PRESET, presetFromAgentMode } from "@/lib/agent/composition/preset-catalog"
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 import type {
   AgentPermissionMode,
   AppSettings,

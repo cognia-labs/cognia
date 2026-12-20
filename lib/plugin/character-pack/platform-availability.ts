@@ -8,7 +8,7 @@
  */
 
 import { detectPlatform } from "@/lib/platform/detect"
-import type { PluginRuntimeProfile } from "@/types/plugin/plugin"
+import type { PluginRuntimeProfile } from "@cognia/plugin-contract/types/plugin/plugin"
 
 /**
  * The host profile the renderer is currently running in. Maps the platform

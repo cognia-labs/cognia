@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import { OcrTextOverlay } from "./ocr-text-overlay"
-import type { OcrDocumentPage } from "@/types/ocr"
+import type { OcrDocumentPage } from "@cognia/plugin-contract/types/ocr/index"
 
 const page: OcrDocumentPage = {
   pageNumber: 1,

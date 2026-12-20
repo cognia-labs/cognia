@@ -20,8 +20,8 @@ import type {
   CreateArtifactOptions,
   ArtifactFilter,
   ArtifactRenderer,
-} from "@/types/plugin/plugin"
-import type { Artifact } from "@/types/artifact"
+} from "@cognia/plugin-contract/types/plugin/plugin"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/index"
 import { createPluginSystemLogger } from "../core/logger"
 import { createApiGuardedAPI } from "./api-permission-gate"
 import dynamic from "next/dynamic"

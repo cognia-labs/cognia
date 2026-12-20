@@ -20,7 +20,11 @@ import { onClaudeMessage } from "@/lib/ai/agent/execution/sidecar-client"
 import { isAgentTraceSpanEvent, type AgentTraceSpanEvent } from "@cognia/agent-config-types"
 import { emitFinishedSpan, providerNameFromId } from "@cognia/agent-trace"
 import { LOCAL_ONLY_METADATA_KEY } from "@cognia/agent-trace/span-locality"
-import type { AgentTraceSpan, SpanOperationName, SpanUsage } from "@/types/agent-trace/span"
+import type {
+  AgentTraceSpan,
+  SpanOperationName,
+  SpanUsage,
+} from "@cognia/plugin-contract/types/agent-trace/span"
 
 import { parseTraceparent } from "./trace-context"
 

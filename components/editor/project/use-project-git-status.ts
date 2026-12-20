@@ -18,7 +18,11 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import { gitRepoState, gitStatus } from "@/lib/git/commands"
 import { subscribeGitStatusChanged } from "@/lib/git/events"
 import { parseGitTarget } from "@/lib/git/target"
-import { EMPTY_REPO_STATE, type GitFileStatus, type GitStatus } from "@/types/git"
+import {
+  EMPTY_REPO_STATE,
+  type GitFileStatus,
+  type GitStatus,
+} from "@cognia/plugin-contract/types/git/index"
 
 export interface ProjectGitStatusDeps {
   gitStatus: typeof gitStatus

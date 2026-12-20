@@ -1,4 +1,4 @@
-import type { SubscriptionUsageRow } from "@/types/subscription"
+import type { SubscriptionUsageRow } from "@cognia/plugin-contract/types/subscription/index"
 import {
   buildUtilizationSeries,
   levelForUtilizationPct,

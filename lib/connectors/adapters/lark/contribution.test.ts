@@ -86,14 +86,17 @@ import { buildLarkClosedApprovalSegment } from "./approval-card"
 import { larkReplyLocale } from "./card-kit"
 import { buildLarkResultCardSegment, withLarkResultCard } from "./result-card"
 import { buildLarkRunFallbackSegment } from "./run-presentation/driver"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import { resolveLarkPrincipal } from "./principal/resolve"
 import { resolveLarkInboundPrincipal } from "./principal/inbound"
 import { handleUnresolvedPrincipal } from "./principal/unbound"
 import { attachSignInToFeishuPrincipals, unlinkSelfBoundPrincipals } from "./principal/login-link"
-import type { RunProjectionSnapshot } from "@/types/execution/run"
+import type { RunProjectionSnapshot } from "@cognia/plugin-contract/types/execution/run"
 import type { StatusView } from "@/lib/connectors/commands/render"
-import type { OutboundRequest, PlatformAdapter } from "@/types/connectors"
+import type {
+  OutboundRequest,
+  PlatformAdapter,
+} from "@cognia/plugin-contract/types/connectors/index"
 import { buildLarkA2UICard } from "./card"
 
 function event(overrides: {

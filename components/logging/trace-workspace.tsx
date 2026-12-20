@@ -161,7 +161,10 @@ import type { TimelineWindow } from "@/lib/observability/trace-timeline"
 import { cn } from "@/lib/utils"
 import { useObservabilityStore } from "@/stores/observability/observability-store"
 import { TRACE_SUB_VIEWS, type TraceSubView } from "@/stores/logging/log-workspace-store"
-import type { AgentTraceSpan, SpanOperationName } from "@/types/agent-trace/span"
+import type {
+  AgentTraceSpan,
+  SpanOperationName,
+} from "@cognia/plugin-contract/types/agent-trace/span"
 
 /** Bar color is keyed off operation so the same kind of work reads the same
  * across traces. Mirrors the timeline's lane ordering deliberately. */

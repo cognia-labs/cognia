@@ -6,7 +6,7 @@ import {
   CONNECTOR_AUDIT_OPERATIONAL_RETENTION_MS,
   CONNECTOR_AUDIT_DIAGNOSTIC_RETENTION_MS,
 } from "./connector-audit"
-import type { AuditEntry } from "@/types/connectors/audit"
+import type { AuditEntry } from "@cognia/plugin-contract/types/connectors/audit"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 

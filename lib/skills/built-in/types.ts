@@ -25,13 +25,13 @@
 import type { z, ZodTypeAny } from "zod"
 
 import type { OutboundAuthorization } from "@/lib/policy/action-review/plan-delivery"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
-import type { Capability } from "@/types/connectors/capability"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
+import type { Capability } from "@cognia/plugin-contract/types/connectors/capability"
 import type {
   BuiltInSkillMutation,
   PlatformSkillCapability,
-} from "@/types/connectors/skill-capability"
-import type { A2UISegmentContent } from "@/types/connectors/segment"
+} from "@cognia/plugin-contract/types/connectors/skill-capability"
+import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
 export type { BuiltInSkillResult } from "@cognia/plugin-contract/lib/skills/built-in/types"
 

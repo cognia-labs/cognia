@@ -19,7 +19,7 @@ import {
   usageOfResult,
   type BeginLedgeredGenerationInput,
 } from "@/lib/ai/ledgered-model-call"
-import type { CanvasActionAttachment } from "@/types/artifact/artifact"
+import type { CanvasActionAttachment } from "@cognia/plugin-contract/types/artifact/artifact"
 import { createTextStreamTerminal, TextStreamFinishError } from "@/lib/ai/text-stream-terminal"
 import { webviewSafeTelemetry } from "@/lib/ai/webview-safe-telemetry"
 import { hasNoLeakingPii } from "@cognia/redact"

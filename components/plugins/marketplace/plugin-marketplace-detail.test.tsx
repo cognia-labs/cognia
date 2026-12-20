@@ -70,7 +70,7 @@ jest.mock("@/components/chat/renderers/code-block", () => ({
 }))
 
 import { PluginMarketplaceDetail } from "./plugin-marketplace-detail"
-import type { PluginManifest, PluginPermission } from "@/types/plugin"
+import type { PluginManifest, PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 
 const detail = {
   id: "p1",

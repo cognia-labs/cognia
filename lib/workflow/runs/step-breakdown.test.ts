@@ -3,7 +3,7 @@ import {
   DEFAULT_WORKFLOW_SETTINGS,
   type VisualWorkflow,
   type WorkflowRunEventRow,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 function node(id: string, type: string, label: string): VisualWorkflow["nodes"][number] {
   return {

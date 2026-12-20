@@ -6,8 +6,8 @@ import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { PlanTrackerPanel } from "./plan-tracker-panel"
 import { useSettingsStore } from "@/stores/settings"
-import type { AgentPlan, PlanStep } from "@/types/agent/plan"
-import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
+import type { AgentPlan, PlanStep } from "@cognia/plugin-contract/types/agent/plan"
+import { DEFAULT_PLAN_CONFIG } from "@cognia/plugin-contract/types/agent/plan"
 
 let collabWorkspace: { id: string; orgId: string } | undefined
 jest.mock("@/hooks/data", () => ({

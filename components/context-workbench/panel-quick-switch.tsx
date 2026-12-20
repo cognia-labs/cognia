@@ -51,8 +51,11 @@ import {
   contextPanelRecoveryLabelKey,
   useContextPanelRecovery,
 } from "@/components/context-workbench/context-panel-unavailable"
-import type { ContextActivity } from "@/types/context-workbench"
-import { CANONICAL_CONTEXT_ACTIVITIES, contextActivityRailIndex } from "@/types/context-workbench"
+import type { ContextActivity } from "@cognia/plugin-contract/types/context-workbench"
+import {
+  CANONICAL_CONTEXT_ACTIVITIES,
+  contextActivityRailIndex,
+} from "@cognia/plugin-contract/types/context-workbench"
 import { cn } from "@/lib/utils"
 
 /** Groups panels by activity, ordered by the canonical rail order. */

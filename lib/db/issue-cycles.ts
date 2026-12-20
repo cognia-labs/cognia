@@ -15,8 +15,13 @@
  * would strand some is refused here.
  */
 
-import type { IssueCycle, IssueCycleKind, IssueCycleStatus, IssueExternalRef } from "@/types/issues"
-import { externalKeyOf } from "@/types/issues"
+import type {
+  IssueCycle,
+  IssueCycleKind,
+  IssueCycleStatus,
+  IssueExternalRef,
+} from "@cognia/plugin-contract/types/issues/index"
+import { externalKeyOf } from "@cognia/plugin-contract/types/issues/index"
 import { getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
 

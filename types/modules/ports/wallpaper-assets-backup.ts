@@ -10,7 +10,7 @@
 // it as a payload section.
 
 import type { WallpaperAssetBackupRow } from "@/lib/data/types"
-import type { Wallpaper } from "@/types/appearance"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 
 export type { WallpaperAssetBackupRow } from "@/lib/data/types"
 

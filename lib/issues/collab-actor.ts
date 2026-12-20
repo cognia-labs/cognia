@@ -15,7 +15,7 @@
  */
 
 import type { UserBindingRegistry } from "@/lib/identity/user-binding"
-import type { IssueActor } from "@/types/issues"
+import type { IssueActor } from "@cognia/plugin-contract/types/issues/index"
 import {
   resolveCollabActor,
   type CollabActorRefusal,

@@ -22,7 +22,11 @@ import { generateDiffReview } from "@/lib/git/ai-review"
 import { hunkContentHash, normalizeReviewKey } from "@/lib/git/hunk-review"
 import { useDiffReviewStore } from "@/stores/git/diff-review-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import { DEFAULT_GIT_SETTINGS, type GitDiff, type GitFileChange } from "@/types/git"
+import {
+  DEFAULT_GIT_SETTINGS,
+  type GitDiff,
+  type GitFileChange,
+} from "@cognia/plugin-contract/types/git/index"
 
 export interface UseAiDiffReviewResult {
   reviewing: boolean

@@ -11,7 +11,7 @@ import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "./schem
 import { enqueueHostStateIntentIfAvailable } from "./mobile-outbound-queue"
 import type { ChatTemplateBinding } from "@/lib/chat/template/binding"
 import type { ContextRef } from "@/lib/chat/mentions/types"
-import type { ContextSelectionRef } from "@/types/artifact/artifact"
+import type { ContextSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 import { contextSelectionVersion } from "@/lib/chat/mentions/selection-identity"
 import type { VideoPreprocessSettings } from "@/lib/chat/attachments/video/settings"
 import type { AttachmentExtractedContent } from "@cognia/agent-config-types/attachment"

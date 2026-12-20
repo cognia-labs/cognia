@@ -1,7 +1,7 @@
 import { deleteGoalEventsForGoals, pruneGoalEvents } from "@/lib/db/goals"
 import { getDb } from "@/lib/db/schema"
 import type { Transport } from "@/lib/tauri/transport-types"
-import type { Goal, GoalEvent } from "@/types/goal"
+import type { Goal, GoalEvent } from "@cognia/plugin-contract/types/goal"
 
 import type { SyncCursor, SyncOutcome } from "../types"
 import { runSyncHandler } from "./base"

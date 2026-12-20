@@ -8,7 +8,10 @@
 import React, { memo } from "react"
 import { spacing } from "./spacing"
 import { cn } from "@/lib/utils"
-import type { A2UIComponentProps, A2UIColumnComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIColumnComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { A2UIChildRenderer } from "../a2ui-child-renderer"
 
 const alignStyles: Record<string, string> = {

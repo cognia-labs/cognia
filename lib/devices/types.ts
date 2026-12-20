@@ -28,8 +28,14 @@ import type {
   EventPlaneState,
   EventStreamConnection,
 } from "@/lib/companion/device-presence-registry"
-import type { DevicePlatform, PairedDeviceRow } from "@/types/mobile/paired-device"
-import type { SandboxConnectionRow, SandboxShellTier } from "@/types/sandbox"
+import type {
+  DevicePlatform,
+  PairedDeviceRow,
+} from "@cognia/plugin-contract/types/mobile/paired-device"
+import type {
+  SandboxConnectionRow,
+  SandboxShellTier,
+} from "@cognia/plugin-contract/types/sandbox/index"
 
 /**
  * Which candidate space a row belongs to.

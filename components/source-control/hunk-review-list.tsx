@@ -31,7 +31,7 @@ import { useAiDiffReview } from "@/hooks/git/use-ai-diff-review"
 import type { GitActionResult } from "@/hooks/git/use-git-actions"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { cn } from "@/lib/utils"
-import type { GitDiff, GitFileChange } from "@/types/git"
+import type { GitDiff, GitFileChange } from "@cognia/plugin-contract/types/git/index"
 import type { HunkAction } from "./hunk-actions"
 import { HunkReviewItem } from "./hunk-review-item"
 

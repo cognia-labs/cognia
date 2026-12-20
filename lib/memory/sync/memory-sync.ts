@@ -1,7 +1,7 @@
 import { loggers } from "@cognia/logging"
 import { getDb } from "@/lib/db/schema"
 import type { Transport } from "@/lib/tauri/transport-types"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import {
   createProfileDekStore,
   ProfileDekProtocolError,

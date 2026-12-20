@@ -3,7 +3,7 @@ import { act, renderHook } from "@testing-library/react"
 
 import type { AttachmentsContext, TextInputContext } from "@/components/ai-elements/prompt-input"
 import type { StagedAttachmentsValue } from "@/components/chat/composer/staged-attachment-store"
-import type { OcrResult } from "@/types/ocr"
+import type { OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 
 import { useComposerOcr } from "./use-composer-ocr"
 

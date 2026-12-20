@@ -14,7 +14,7 @@
 
 import { getDb } from "@/lib/db/schema"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { enqueueRunEvent, isFormalProductionWorkflowRun, workflowRunSamplingKey } from "./event-log"
 import { requestCancelRun } from "./run-cancel-registry"
 import { getExecutorId } from "./run-lease"

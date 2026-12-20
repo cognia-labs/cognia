@@ -27,7 +27,7 @@ import type {
   AutonomyLevel,
   EngagementMode,
 } from "@cognia/agent-config-types/agent-composition"
-import type { ConnectorMode } from "@/types/connectors/policy"
+import type { ConnectorMode } from "@cognia/plugin-contract/types/connectors/policy"
 
 /** The execution-target kinds the connector can route to. */
 export type ImTargetKind = "direct" | "team" | "workflow"

@@ -23,8 +23,8 @@
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import { squadRunIdFromExecutionRunId } from "@/hooks/squads/use-pending-squad-reviews"
 import { getDb } from "@/lib/db/schema"
-import type { AgentTeamRunRecord } from "@/types/agent/agent-team-runtime"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { AgentTeamRunRecord } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 export interface SquadLatestRun {
   /** The newest execution run for the Squad, or `null` when it has none. */

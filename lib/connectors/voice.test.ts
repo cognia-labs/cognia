@@ -10,7 +10,7 @@ jest.mock("@/lib/modules/ports", () => ({
   loadPort: async (id: string) => (id === "speech" && mockSpeechProvided ? mockSpeech : null),
 }))
 import { synthesizeConnectorVoice, connectorVoiceFormats } from "./voice"
-import type { PlatformAdapter } from "@/types/connectors/adapter"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
 const adapter = {
   meta: { capabilities: ["send.voice"] },
   voiceFormats: () => ["audio/mpeg", "audio/wav"],

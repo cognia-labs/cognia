@@ -1,5 +1,9 @@
 import type { ChatSession, StoredMessage } from "@cognia/agent-config-types"
-import type { VisualWorkflow, WorkflowRunEventRow, WorkflowRunRow } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowRunEventRow,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { assertPersonalShareSnapshot } from "@/lib/share/personal-snapshot"
 import { PersonalSinkWithheldError } from "@/lib/execution/personal-sink"
 import type { ExecutionPageLabels } from "./types"

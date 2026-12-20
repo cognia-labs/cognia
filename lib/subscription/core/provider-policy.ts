@@ -1,5 +1,5 @@
 import { restBaseOf } from "@/lib/ai/operations/handlers/http"
-import type { SubscriptionProviderDefinition } from "@/types/subscription/provider-definition"
+import type { SubscriptionProviderDefinition } from "@cognia/plugin-contract/types/subscription/provider-definition"
 
 /** Keep a subscription account on the declared billing endpoint, including protocol normalization. */
 export function resolveSubscriptionEndpoint(

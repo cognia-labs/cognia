@@ -56,7 +56,7 @@ import {
   listRunSessions,
   registerRunSession,
 } from "@/lib/terminal/headless-session-registry"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 const { __mockUnattended } = jest.requireMock("@/stores/settings") as {
   __mockUnattended: { allowUnattendedExecution: boolean }

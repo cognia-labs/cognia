@@ -35,7 +35,7 @@ import { getDb } from "@/lib/db/schema"
 import { loadPort } from "@/lib/modules/ports"
 import { elementRef, type EventFilter, type EventKind } from "@/lib/automation/types"
 import { loggers } from "@cognia/logging"
-import type { WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 const log = loggers.scheduler
 

@@ -6,7 +6,7 @@ import { useTranslations } from "next-intl"
 import { Badge } from "@/components/ui/badge"
 import { resolveIssueResourceSource } from "@/lib/issues/sync/kept-copy-source"
 import { isSyncedResource } from "@/lib/issues/sync/bindings"
-import type { IssueProject, IssueProjectResource } from "@/types/issues"
+import type { IssueProject, IssueProjectResource } from "@cognia/plugin-contract/types/issues/index"
 import type { KeptCopySourceStatus } from "@/lib/docs-providers/kept-copy-source"
 
 export function issueSourceStateKey(status: KeptCopySourceStatus) {

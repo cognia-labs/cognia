@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react"
 import type { TaskExecution } from "@/types/scheduler"
-import type { WorkflowRunRow } from "@/types/workflow/visual"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 // Controlled liveQuery value — set per test before render.
 let liveValue:

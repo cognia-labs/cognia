@@ -24,7 +24,7 @@ import type {
   TwinPageMapEntry,
   TwinSourceFormat,
   TwinSourceKind,
-} from "@/types/twin"
+} from "@cognia/plugin-contract/types/twin/index"
 import { dispatchSource } from "./dispatch"
 
 export interface RawSource {

@@ -2,7 +2,10 @@
 
 import React, { memo, createContext } from "react"
 import { InputGroup, InputGroupAddon, InputGroupText } from "@/components/ui/input-group"
-import type { A2UIComponentProps, A2UIBaseComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIBaseComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 export interface A2UIInputGroupComponent extends A2UIBaseComponent {
   component: "InputGroup"

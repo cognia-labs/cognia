@@ -9,7 +9,7 @@
 
 import type { DiffLine } from "@/types"
 import type { DiffRow } from "@/lib/artifacts/diff"
-import type { GitDiff, GitHunk, GitStatus } from "@/types/git"
+import type { GitDiff, GitHunk, GitStatus } from "@cognia/plugin-contract/types/git/index"
 
 /**
  * Above either limit a diff opens in the hunk view instead of the Monaco

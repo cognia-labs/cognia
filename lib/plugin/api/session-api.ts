@@ -26,7 +26,7 @@ import type {
   SessionFilter,
   MessageQueryOptions,
   SendMessageOptions,
-} from "@/types/plugin/plugin"
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import type { Session, UIMessage } from "@/types"
 import { createPluginSystemLogger } from "../core/logger"
 import { nanoid } from "nanoid"

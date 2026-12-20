@@ -32,7 +32,7 @@ import {
   type DeliveryDecisionRequest,
 } from "@/lib/execution/delivery-decision-request"
 import { dispatchRunControl, type RunControlOutcome } from "@/lib/execution/run-control-dispatch"
-import type { DeliveryDecisionAnswer } from "@/types/execution/run"
+import type { DeliveryDecisionAnswer } from "@cognia/plugin-contract/types/execution/run"
 
 import { DeliveryDecisionForm, isPendingDeliveryDecision } from "./delivery-decision-form"
 

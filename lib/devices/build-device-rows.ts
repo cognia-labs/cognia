@@ -18,7 +18,7 @@
 import { RECENTLY_ACTIVE_WINDOW_MS } from "@/lib/companion/device-presence-registry"
 import { isPlaceable, type PlacementLiveness } from "@/lib/placement/liveness"
 import { isWanBlocked, isWanDormant, lastWanEvidenceAt } from "@/lib/signaling/wan-dormancy"
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 
 import {
   baselinePlatformFor,

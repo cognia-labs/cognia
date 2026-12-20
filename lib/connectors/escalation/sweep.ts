@@ -19,7 +19,7 @@ import { getAdapterInstance as getAdapterInstanceDb } from "@/lib/db/adapter-ins
 import { readForResolution } from "@/lib/db/conversation-overrides"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { appendAudit as appendAuditDefault } from "@/lib/connectors/audit"
-import { parseConversationKey } from "@/types/connectors/event"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import { loggers } from "@cognia/logging"
 import { dueSteps, overdueMinutesAt, resolveEscalationPolicy } from "./policy"
 import { runEscalationAction as runEscalationActionDefault } from "./actions"

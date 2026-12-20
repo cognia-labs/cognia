@@ -6,7 +6,7 @@ import {
   runPluginMigrations,
   type MigrationContext,
 } from "./migration-runner"
-import type { PluginDexieMigrationDef } from "@/types/plugin"
+import type { PluginDexieMigrationDef } from "@cognia/plugin-contract/types/plugin/index"
 import { loggers } from "@/lib/plugin/core/logger"
 import { HOST_BACKGROUND, pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import { CURRENT_SCHEMA } from "@/lib/db/schema"

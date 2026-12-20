@@ -7,10 +7,13 @@
  * resolver can download + decrypt lazily without re-parsing.
  */
 
-import type { NormalizedInboundEvent, ConversationReference } from "@/types/connectors/event"
-import { buildConversationKey } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
-import { segmentsToPlainText } from "@/types/connectors/segment"
+import type {
+  NormalizedInboundEvent,
+  ConversationReference,
+} from "@cognia/plugin-contract/types/connectors/event"
+import { buildConversationKey } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import { segmentsToPlainText } from "@cognia/plugin-contract/types/connectors/segment"
 import type { WeComInboundMsgBody, WeComChatType } from "./protocol"
 
 /**

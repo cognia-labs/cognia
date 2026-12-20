@@ -2,7 +2,7 @@ import type {
   ExternalAgentBinaryDistribution,
   ExternalAgentJsDistribution,
   ExternalAgentRuntimeCatalogEntry,
-} from "@/types/agent/external-agent-lifecycle"
+} from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 
 import {
   EXTERNAL_AGENT_RUNTIMES,

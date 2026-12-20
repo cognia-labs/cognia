@@ -22,7 +22,7 @@ import {
   type IssueProjectStatus,
   type IssuePriority,
   type IssueActor,
-} from "@/types/issues"
+} from "@cognia/plugin-contract/types/issues/index"
 import { deriveProjectKey, isValidProjectKey } from "@/lib/issues/identifier"
 import { getDb } from "./schema"
 import { retireIssueCounter } from "./issue-counters"

@@ -7,7 +7,7 @@ import type {
   AgentTeammate,
   TeamExecutionCheckpoint,
   TeamExecutionReport,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 const ZERO_TOKENS = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
 

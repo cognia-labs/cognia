@@ -49,7 +49,7 @@ import { resolveSendOptions, type InboxSendPolicy } from "@/lib/claude/build-opt
 import { resolveInboxSuppression } from "./policy-resolve"
 import { tryBuildRetrievalVectorDeps } from "@/lib/retrieval/runtime"
 import { tryBuildMemoryDeps } from "@/lib/memory/runtime/build-deps"
-import { resolveMemoryConfig } from "@/types/memory/memory"
+import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import { assistantReplyToSegments } from "@/lib/connectors/a2ui-bridge/a2ui-to-segments"
 import { buildOutboundDeliverableGroups } from "@/lib/connectors/outbound-deliverables"
 import { sanitizeOutboundSegments } from "@cognia/a2ui-core/segment-sanitize"
@@ -77,13 +77,13 @@ import {
 } from "@cognia/agent-config-types/agent-capability-grant"
 import type { PermissionRequestEvent } from "@cognia/agent-config-types"
 import { appendAudit } from "./audit"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import {
   parseConversationKey,
   type ConversationDeliveryTarget,
   type ConversationReference,
-} from "@/types/connectors/event"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+} from "@cognia/plugin-contract/types/connectors/event"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 import type { OutboundJobSource, OutboundJobWorkflowSource } from "@/lib/db/connector-types"
 import { getConnectorConversationState } from "@/lib/db/connector-conversation-state"

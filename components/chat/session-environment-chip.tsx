@@ -31,7 +31,10 @@ import {
 } from "@/lib/sandbox/runtime-availability"
 import { cn } from "@/lib/utils"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
-import type { SessionExecutionContext, SessionWorkspaceBaseSpec } from "@/types/execution-context"
+import type {
+  SessionExecutionContext,
+  SessionWorkspaceBaseSpec,
+} from "@cognia/plugin-contract/types/execution-context"
 import { resolveSessionWorkspaceRoot } from "@/lib/task-workspace/session-execution-context"
 
 /**

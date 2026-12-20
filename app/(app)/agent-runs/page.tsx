@@ -6,7 +6,7 @@ import { AgentRunsPanel } from "@/components/agent-runs/agent-runs-panel"
 import { AttentionSection } from "@/components/attention/attention-panel"
 import { COCKPIT_STATUS_GROUPS, type CockpitStatusGroup } from "@/lib/execution/cockpit-model"
 import { EXECUTION_FILTER_KINDS, type ExecutionFilterKind } from "@/lib/execution/monitor-model"
-import type { ExecutionRunOrigin } from "@/types/execution/run"
+import type { ExecutionRunOrigin } from "@cognia/plugin-contract/types/execution/run"
 
 /**
  * The task cockpit route. Static-export-safe: the selection and both filters

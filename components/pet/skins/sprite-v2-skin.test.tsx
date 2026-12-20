@@ -1,5 +1,5 @@
 import { act, cleanup, render, screen } from "@testing-library/react"
-import type { PetSkinRenderProps } from "@/types/pet"
+import type { PetSkinRenderProps } from "@cognia/plugin-contract/types/pet/index"
 
 const loadSpriteSkinAsset = jest.fn()
 jest.mock("@/lib/pet/skin-assets", () => ({

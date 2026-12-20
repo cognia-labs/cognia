@@ -16,8 +16,12 @@
 // `headless-host` there instead of pretending to run.
 
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { PetActivityRow, PetProfile, PetSettings } from "@/types/pet"
-import { normalizeCoins } from "@/types/pet"
+import type {
+  PetActivityRow,
+  PetProfile,
+  PetSettings,
+} from "@cognia/plugin-contract/types/pet/index"
+import { normalizeCoins } from "@cognia/plugin-contract/types/pet/index"
 import type { Platform } from "@/lib/platform/detect"
 import { detectPlatform } from "@/lib/platform/detect"
 import {

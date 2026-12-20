@@ -10,7 +10,10 @@ import { cn } from "@/lib/utils"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Clock } from "lucide-react"
-import type { A2UIComponentProps, A2UITimePickerComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UITimePickerComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 import { useA2UIData } from "../a2ui-context"
 import { getBindingPath } from "@cognia/a2ui-core/data-model"
 

@@ -41,7 +41,7 @@ import {
   putSandboxConnection,
   deleteSandboxConnection,
 } from "@/lib/db/sandbox-connections"
-import type { SandboxConnectionRow } from "@/types/sandbox"
+import type { SandboxConnectionRow } from "@cognia/plugin-contract/types/sandbox/index"
 import {
   bindManagedDesktop,
   unbindManagedDesktop,

@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { TwinSourcePreviewDialog } from "./twin-source-preview-dialog"
-import type { TwinSource } from "@/types/twin"
+import type { TwinSource } from "@cognia/plugin-contract/types/twin/index"
 
 function makeSource(overrides: Partial<TwinSource> = {}): TwinSource {
   return {

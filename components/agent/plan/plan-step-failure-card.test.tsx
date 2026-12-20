@@ -5,8 +5,8 @@
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { PlanStepFailureCard } from "./plan-step-failure-card"
-import type { AgentPlan, PlanStepHalt } from "@/types/agent/plan"
-import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
+import type { AgentPlan, PlanStepHalt } from "@cognia/plugin-contract/types/agent/plan"
+import { DEFAULT_PLAN_CONFIG } from "@cognia/plugin-contract/types/agent/plan"
 
 // Echo the key and its values so the assertions pin which message and which
 // interpolation the card chose.

@@ -55,7 +55,7 @@ const mockToastError = toast.error as jest.Mock
 
 import { TelegramConfigDialog } from "./telegram-config"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import { defaultPrivateChatPolicy } from "@/types/connectors/policy"
+import { defaultPrivateChatPolicy } from "@cognia/plugin-contract/types/connectors/policy"
 
 const makeMockGetMeResponse = (ok: boolean, username = "testbot", id = 123) =>
   ({

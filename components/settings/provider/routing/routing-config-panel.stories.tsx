@@ -12,7 +12,7 @@ import {
 import {
   DEFAULT_DIFFICULTY_ROUTING,
   DEFAULT_SEMANTIC_TOOL_ROUTING,
-} from "@/types/routing/tool-route"
+} from "@cognia/plugin-contract/types/routing/tool-route"
 import { makeAppSettings } from "@/lib/storybook/fixtures/settings-system"
 
 // Orchestrator for the whole routing tab: global-scope banner + presets +

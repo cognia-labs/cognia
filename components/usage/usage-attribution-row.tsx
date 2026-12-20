@@ -24,7 +24,7 @@
 import { useCountUp } from "@/hooks/usage/use-count-up"
 import { QuotaBar } from "@/components/settings/subscription/quota-bar"
 import { UNKNOWN_COST, formatBucketCost } from "@/lib/usage/session-analytics"
-import type { LimitsMeterStatus } from "@/types/subscription"
+import type { LimitsMeterStatus } from "@cognia/plugin-contract/types/subscription/index"
 
 export interface UsageAttributionRowProps {
   /** Stable id, used only to build the test id. */

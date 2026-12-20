@@ -38,7 +38,7 @@ import type {
   TaskExecution,
   TaskExecutorResult,
 } from "@/types/scheduler"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { loggers } from "@cognia/logging"
 import { assertTaskTypeSupportedOnHost } from "@/lib/scheduler/host-support"

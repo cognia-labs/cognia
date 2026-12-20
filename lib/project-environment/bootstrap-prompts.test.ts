@@ -7,7 +7,7 @@ import {
   type ActivePromptOverride,
 } from "@/lib/prompts/snapshot"
 import { validatePromptBody } from "@/lib/prompts/template"
-import type { ProjectEnvironmentBootstrapAgent } from "@/types/project-environment"
+import type { ProjectEnvironmentBootstrapAgent } from "@cognia/plugin-contract/types/project-environment"
 import {
   BOOTSTRAP_PROMPT_SOURCES,
   BOOTSTRAP_SYSTEM_PROMPTS,

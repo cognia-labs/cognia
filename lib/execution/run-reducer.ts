@@ -13,7 +13,7 @@ import {
   type RunStepStatus,
   type RunUsageSnapshot,
   type RunVerificationSummary,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 import {
   safeActivityTarget,
   safeStableActivityId,

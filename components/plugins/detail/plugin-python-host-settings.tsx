@@ -47,7 +47,7 @@ import { PythonPrepareDialog } from "@/components/plugins/python/python-prepare-
 import { usePluginDisplayName } from "@/hooks/plugins/use-plugin-display-name"
 import { usePythonEnvironment } from "@/hooks/plugins/use-python-environment"
 import { usePythonReadinessText } from "@/hooks/plugins/use-python-readiness-text"
-import type { PythonHostSettings } from "@/types/plugin"
+import type { PythonHostSettings } from "@cognia/plugin-contract/types/plugin/index"
 
 const ENV_LINE = /^[A-Za-z_][A-Za-z0-9_]*=.*$/
 

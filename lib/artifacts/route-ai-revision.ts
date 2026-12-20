@@ -6,7 +6,7 @@
  * whether to stage a pending-review proposal or fall back to auto-creation.
  */
 
-import type { ArtifactType } from "@/types/artifact/artifact"
+import type { ArtifactType } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { DetectedArtifact } from "@/lib/ai/generation/artifact-detector"
 import type { ArtifactEditTarget } from "@/stores/chat/chat-store"
 

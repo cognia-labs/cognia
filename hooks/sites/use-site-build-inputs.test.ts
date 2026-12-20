@@ -2,7 +2,7 @@
 import { act, renderHook } from "@testing-library/react"
 
 import { useSiteBuildInputs } from "./use-site-build-inputs"
-import type { SiteVersionRow } from "@/types/sites"
+import type { SiteVersionRow } from "@cognia/plugin-contract/types/sites"
 
 function version(runtime: string): SiteVersionRow {
   return {

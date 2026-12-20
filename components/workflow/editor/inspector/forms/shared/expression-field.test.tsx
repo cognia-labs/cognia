@@ -5,7 +5,7 @@
 import "@testing-library/jest-dom"
 import { fireEvent, render, waitFor } from "@testing-library/react"
 import { createEditorStore } from "@/lib/workflow/editor/store"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { EXPRESSION_FIELD_ATTR, findFieldControl } from "@/lib/workflow/editor/field-focus"
 import { ExpressionField } from "./expression-field"
 

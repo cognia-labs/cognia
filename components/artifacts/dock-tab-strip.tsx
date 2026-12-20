@@ -125,7 +125,7 @@ import {
   resolveRightPanelLayout,
 } from "@/lib/telemetry/right-panel-telemetry"
 import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
-import type { ContextPanelMode } from "@/types/context-workbench"
+import type { ContextPanelMode } from "@cognia/plugin-contract/types/context-workbench"
 
 import { getArtifactTypeIcon } from "./artifact-icons"
 import { DOCK_SESSION_PANEL_META, NEW_TAB_PANEL_ID } from "./dock-panel-meta"

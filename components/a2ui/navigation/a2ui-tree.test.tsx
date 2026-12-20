@@ -1,8 +1,8 @@
 import React from "react"
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import type { A2UIComponentProps } from "@/types/a2ui/schema"
-import type { A2UITreeComponent } from "@/types/artifact/a2ui"
+import type { A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
+import type { A2UITreeComponent } from "@cognia/plugin-contract/types/artifact/a2ui"
 
 jest.mock("../a2ui-context", () => ({
   useA2UIData: () => ({

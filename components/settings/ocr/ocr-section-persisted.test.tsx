@@ -1,6 +1,6 @@
 import { render, screen, waitFor, fireEvent } from "@testing-library/react"
 import { OcrSectionPersisted } from "./ocr-section-persisted"
-import { DEFAULT_OCR_SETTINGS } from "@/types/ocr"
+import { DEFAULT_OCR_SETTINGS } from "@cognia/plugin-contract/types/ocr/index"
 
 // --- mocks ---------------------------------------------------------------
 

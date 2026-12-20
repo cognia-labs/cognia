@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react"
 
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
-import type { ItemOwner } from "@/types/placement/item-owner"
+import type { ItemOwner } from "@cognia/plugin-contract/types/placement/item-owner"
 
 import { RunsOnHostBadge } from "./runs-on-host-badge"
 

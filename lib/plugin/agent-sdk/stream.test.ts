@@ -1,5 +1,5 @@
 import { createPluginAgentRun } from "./stream"
-import type { PluginAgentRunResult } from "@/types/plugin/plugin-agent-sdk"
+import type { PluginAgentRunResult } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 
 const RESULT: PluginAgentRunResult = {
   text: "done",

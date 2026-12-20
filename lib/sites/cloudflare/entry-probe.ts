@@ -14,7 +14,7 @@
  * `protected`.
  */
 import { proxyFetch } from "@/lib/network/proxy-fetch"
-import type { SiteEntryOutcome, SiteEntryVerification } from "@/types/sites"
+import type { SiteEntryOutcome, SiteEntryVerification } from "@cognia/plugin-contract/types/sites"
 
 type ProbeFetch = (
   url: string,

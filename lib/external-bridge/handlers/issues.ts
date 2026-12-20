@@ -33,7 +33,12 @@ import {
   type IssueBulkOutcome,
   type IssueWire,
 } from "@/lib/issues/service"
-import { ISSUE_STAGE_MAX, type IssueActor, type IssueEvent, type IssueStatus } from "@/types/issues"
+import {
+  ISSUE_STAGE_MAX,
+  type IssueActor,
+  type IssueEvent,
+  type IssueStatus,
+} from "@cognia/plugin-contract/types/issues/index"
 
 export type { IssueWire }
 

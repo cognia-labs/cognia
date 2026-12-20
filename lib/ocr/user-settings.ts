@@ -14,7 +14,7 @@
  * caller already falls back on `DEFAULT_OCR_SETTINGS` for.
  */
 
-import type { UserOcrSettings } from "@/types/ocr"
+import type { UserOcrSettings } from "@cognia/plugin-contract/types/ocr/index"
 
 export async function loadUserOcrSettings(): Promise<UserOcrSettings | undefined> {
   try {

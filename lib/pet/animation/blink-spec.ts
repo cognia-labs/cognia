@@ -5,7 +5,7 @@
 // shapes where a lid read wrong (closed/expressive shapes) and for still
 // frames (reduced motion / paused / quiescent).
 
-import type { PetEyes } from "@/types/pet"
+import type { PetEyes } from "@cognia/plugin-contract/types/pet/index"
 
 export interface BlinkSpec {
   /** Full cycle length in seconds (open → blink → open). */

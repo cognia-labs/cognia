@@ -22,7 +22,7 @@
 import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import { builtInPresetCatalog, presetFromAgentMode } from "./preset-catalog"
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
+import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 import type { AgentPresetDefinitionV1 } from "@cognia/agent-config-types/agent-composition"
 
 export interface AppPresetCatalogInput {

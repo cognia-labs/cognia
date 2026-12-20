@@ -15,7 +15,7 @@ import {
 } from "@/lib/squads/durable/durable-runtime"
 import { beginDurableDispatch } from "@/lib/squads/durable/durable-dispatch"
 import { awaitSquadRunSettlement } from "@/lib/squads/squad/watch-squad-run"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const mockLiveSidecarSessions = jest.fn<Promise<ReadonlySet<string> | undefined>, []>()
 jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({

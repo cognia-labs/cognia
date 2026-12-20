@@ -16,8 +16,16 @@
  * confirmation) applies to wakeups exactly as to any task.
  */
 
-import type { Issue, IssueActor, IssueWakeupEvidence, IssueWakeupPauseReason } from "@/types/issues"
-import { ISSUE_WAKEUP_PAUSE_TERMINAL_REASONS, ISSUE_WAKEUP_TASK_TYPE } from "@/types/issues"
+import type {
+  Issue,
+  IssueActor,
+  IssueWakeupEvidence,
+  IssueWakeupPauseReason,
+} from "@cognia/plugin-contract/types/issues/index"
+import {
+  ISSUE_WAKEUP_PAUSE_TERMINAL_REASONS,
+  ISSUE_WAKEUP_TASK_TYPE,
+} from "@cognia/plugin-contract/types/issues/index"
 import type { ScheduledTask, ScheduledTaskCreator } from "@/types/scheduler"
 import { DEFAULT_EXECUTION_CONFIG } from "@/types/scheduler"
 import type { TaskWriteSource } from "@/lib/scheduler/write-authority"

@@ -3,8 +3,8 @@ import { createWechatOaAdapter } from "./index"
 import { clearWechatOaTokenCache, getWechatOaAccessToken } from "./auth"
 import { startWechatOaWebhook } from "./transport-webhook"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
-import type { AdapterContext } from "@/types/connectors/adapter"
-import type { OutboundRequest } from "@/types/connectors/outbound"
+import type { AdapterContext } from "@cognia/plugin-contract/types/connectors/adapter"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 import { isTauri } from "@/lib/tauri"
 import {
   setConnectorCommandInvoker,

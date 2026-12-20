@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import enMessages from "@/i18n/messages/en.json"
 import { ErrorHandlingSection } from "./error-handling-section"
-import type { WorkflowNodeErrorHandling } from "@/types/workflow/visual"
+import type { WorkflowNodeErrorHandling } from "@cognia/plugin-contract/types/workflow/visual"
 
 function wrap(
   errorHandling: WorkflowNodeErrorHandling | undefined,

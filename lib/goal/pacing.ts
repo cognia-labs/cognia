@@ -14,7 +14,7 @@
  * passed in so the gate is deterministic and unit-testable.
  */
 
-import type { ContinuationGate, Goal } from "@/types/goal"
+import type { ContinuationGate, Goal } from "@cognia/plugin-contract/types/goal"
 import { isInQuietRange, msUntilQuietRangeEnd } from "@/lib/notifications/policy/quiet-hours"
 
 /** Bounds for the model-suggested delay (adaptive pacing). */

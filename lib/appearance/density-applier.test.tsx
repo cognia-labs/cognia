@@ -12,7 +12,7 @@ import {
   __resetDensityPresetRegistryForTesting,
 } from "./density-preset-registry"
 import { DEFAULT_BUILTIN_TOOLS } from "@cognia/agent-config-types"
-import type { DensitySettings } from "@/types/appearance"
+import type { DensitySettings } from "@cognia/plugin-contract/types/appearance/index"
 
 const baseSettings = {
   id: "singleton" as const,

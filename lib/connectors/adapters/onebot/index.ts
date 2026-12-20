@@ -28,11 +28,14 @@ import type {
   AdapterHealthState,
   ForwardMessageInput,
   ReactionRef,
-} from "@/types/connectors/adapter"
-import type { OutboundRequest, OutboundResult } from "@/types/connectors/outbound"
-import { builtInConnectorRuntimeCapabilities } from "@/types/connectors/runtime-capability"
+} from "@cognia/plugin-contract/types/connectors/adapter"
+import type {
+  OutboundRequest,
+  OutboundResult,
+} from "@cognia/plugin-contract/types/connectors/outbound"
+import { builtInConnectorRuntimeCapabilities } from "@cognia/plugin-contract/types/connectors/runtime-capability"
 import { conversationBoundRoute } from "@/lib/connectors/adapters/_shared/message-route"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import { ONEBOT_A2UI_CAPABILITY, ONEBOT_CAPS } from "./capability"
 import { readOneBotRoomMembers } from "./room-members"
 import { parseOneBotEvent, clearVariantCache } from "./parse"

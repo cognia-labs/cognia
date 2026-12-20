@@ -3,7 +3,7 @@
  */
 
 import { render, screen, fireEvent } from "@testing-library/react"
-import type { ConsensusRequest } from "@/types/agent/agent-team"
+import type { ConsensusRequest } from "@cognia/plugin-contract/types/agent/agent-team"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>

@@ -13,8 +13,11 @@ import { createAppMessages, type GeneratedApp } from "@/lib/a2ui/app-generator"
 import { aggregateRunUsage, formatCostUsd } from "@/lib/workflow/runs/usage-aggregate"
 import { formatTokens } from "@/types/system/usage"
 import { computeStepBreakdown } from "@/lib/workflow/runs/step-breakdown"
-import type { A2UIChartDataPoint, A2UITableColumn } from "@/types/a2ui/schema"
-import type { WorkflowRunEventRow, WorkflowRunRow } from "@/types/workflow/visual"
+import type { A2UIChartDataPoint, A2UITableColumn } from "@cognia/plugin-contract/types/a2ui/schema"
+import type {
+  WorkflowRunEventRow,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 import { PageAssembler } from "./builders"
 import type { ExecutionPageLabels, WorkflowRunPageSource } from "./types"

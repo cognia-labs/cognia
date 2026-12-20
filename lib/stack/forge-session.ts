@@ -22,7 +22,7 @@
  * exist.
  */
 
-import type { GitRemote } from "@/types/git"
+import type { GitRemote } from "@cognia/plugin-contract/types/git/index"
 import type { OctokitLike } from "@/lib/github/pr-observe/types"
 
 import { createGithubStackAdapter } from "./forge/github"

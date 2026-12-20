@@ -9,7 +9,7 @@ import {
   activityApprovalRequestId,
   foldToolApprovals,
 } from "./run-activity"
-import type { RunActivitySnapshot } from "@/types/execution/run"
+import type { RunActivitySnapshot } from "@cognia/plugin-contract/types/execution/run"
 
 describe("tool approval projection", () => {
   const tool: RunActivitySnapshot = {

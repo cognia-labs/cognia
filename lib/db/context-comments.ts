@@ -1,12 +1,12 @@
 import { nanoid } from "nanoid"
-import type { CanvasComment } from "@/types/canvas/collaboration"
+import type { CanvasComment } from "@cognia/plugin-contract/types/canvas/collaboration"
 import type {
   ContextComment,
   ContextCommentAnchor,
   ContextCommentResourceKind,
   ContextCommentResourceRef,
   ContextCommentRow,
-} from "@/types/context-comment"
+} from "@cognia/plugin-contract/types/context-comment"
 import type { CanvasCommentRow } from "./canvas-types"
 import { contextCommentRowFromCanvas } from "./context-comments-backfill"
 import { getDb } from "./schema"

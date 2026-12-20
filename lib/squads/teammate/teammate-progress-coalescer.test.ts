@@ -2,7 +2,7 @@ import {
   createTeammateProgressReporter,
   type TeammateProgressMeta,
 } from "./teammate-progress-coalescer"
-import type { AgentTeamEvent } from "@/types/agent/agent-team"
+import type { AgentTeamEvent } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { CaptureStreamEvent } from "@/lib/ai/agent/execution/capture-types"
 
 const META: TeammateProgressMeta = {

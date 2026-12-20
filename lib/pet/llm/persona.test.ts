@@ -7,7 +7,7 @@ import {
 import { __resetPromptVerdictsForTests } from "@/lib/prompts/resolve"
 import { validatePromptBody } from "@/lib/prompts/template"
 import type { PromptDefinitionV1 } from "@/lib/prompts/types"
-import type { PetBones, PetSoul } from "@/types/pet"
+import type { PetBones, PetSoul } from "@cognia/plugin-contract/types/pet/index"
 import { MEMORY_RECALL_PREAMBLE } from "@cognia/memory/runtime/recall-framing"
 
 const soul: PetSoul = { name: "Boba", personality: "curious and gentle", hatchDate: "2026-01-01" }

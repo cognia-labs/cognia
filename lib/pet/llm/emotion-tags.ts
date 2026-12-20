@@ -4,7 +4,7 @@
 // bounded bracket-prefix scan — no regex backtracking — and never throws:
 // an unknown token simply yields `emotion: null` with the text untouched.
 
-import type { PetOneShot } from "@/types/pet"
+import type { PetOneShot } from "@cognia/plugin-contract/types/pet/index"
 
 export const EMOTION_VOCAB = [
   "happy",

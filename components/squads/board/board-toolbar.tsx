@@ -32,8 +32,12 @@ import {
   EMPTY_BOARD_FILTER,
   type BoardFilter,
 } from "@/lib/squads/board-model"
-import type { AgentTeam, AgentTeammate, AgentTeamTask } from "@/types/agent/agent-team"
-import type { SubAgentPriority } from "@/types/agent/sub-agent"
+import type {
+  AgentTeam,
+  AgentTeammate,
+  AgentTeamTask,
+} from "@cognia/plugin-contract/types/agent/agent-team"
+import type { SubAgentPriority } from "@cognia/plugin-contract/types/agent/sub-agent"
 
 const PRIORITY_OPTIONS: readonly SubAgentPriority[] = [
   "critical",

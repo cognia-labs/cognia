@@ -5,7 +5,7 @@ import {
   DEFAULT_WORKFLOW_SETTINGS,
   type VisualWorkflow,
   type WorkflowRunRow,
-} from "@/types/workflow/visual"
+} from "@cognia/plugin-contract/types/workflow/visual"
 import {
   DEFAULT_FAILURE_DETAIL_RETENTION_DAYS,
   DEFAULT_SUCCESS_SUMMARY_RETENTION_DAYS,

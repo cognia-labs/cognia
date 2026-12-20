@@ -9,7 +9,7 @@ import { createKeyringStore } from "@/lib/credentials/keyring-store"
 import { getProvider } from "@/lib/plugin/auth/auth-provider-registry"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { integrationApiBaseUrl } from "./action-runner"
-import type { IntegrationAccount } from "@/types/plugin/plugin-integration"
+import type { IntegrationAccount } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import {
   configureGithubRepoWebhook,
   GithubRepoWebhookError,

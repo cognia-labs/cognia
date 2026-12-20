@@ -9,7 +9,7 @@ import {
   type PluginRegistration,
   createPluginRegistration,
 } from "./conflict-detector"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 describe("ConflictDetector", () => {
   let detector: ConflictDetector

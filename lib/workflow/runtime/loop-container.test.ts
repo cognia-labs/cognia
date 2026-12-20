@@ -19,8 +19,8 @@ import type {
   VisualWorkflow,
   WorkflowEdge,
   WorkflowNode,
-} from "@/types/workflow/visual"
-import type { WorkflowExecutionBinding } from "@/types/workflow/deployment"
+} from "@cognia/plugin-contract/types/workflow/visual"
+import type { WorkflowExecutionBinding } from "@cognia/plugin-contract/types/workflow/deployment"
 
 const dbFixture = createDbTestFixture()
 

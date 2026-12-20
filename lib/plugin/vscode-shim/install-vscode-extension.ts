@@ -39,7 +39,7 @@ import type {
   CogpackProvenance,
   PluginInstallOrigin,
   PluginInstallOriginRecord,
-} from "@/types/plugin/plugin-cogset"
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import { loggers } from "@cognia/logging"
 import { deletePlugin, getPlugin, upsertPlugin } from "@/lib/db/plugins"
 import { getInstallOrigin } from "@/lib/db/plugin-install-origins"
@@ -56,11 +56,15 @@ import { usePluginStore } from "@/stores/plugin-runtime"
 // `PluginRow` lives in `plugin-types`; `schema.ts` imports it for its table
 // declarations but does not re-export it.
 import type { PluginRow } from "@/lib/db/plugin-types"
-import type { Plugin, PluginManifest, PluginSource } from "@/types/plugin/plugin"
+import type {
+  Plugin,
+  PluginManifest,
+  PluginSource,
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import type {
   VsCodeExtensionAdapterResult,
   VsCodeExtensionBlock,
-} from "@/types/plugin/plugin-vscode"
+} from "@cognia/plugin-contract/types/plugin/plugin-vscode"
 import { adaptVscodeManifest } from "./manifest-adapter"
 import { inferPermissions } from "./permission-inference"
 import { installVsix, type VsixInstallResult } from "./vsix-installer"

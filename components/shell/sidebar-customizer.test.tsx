@@ -9,7 +9,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { SIDEBAR_WIDTH_DEFAULT, useUIStore } from "@/stores/ui"
 import { navCatalog } from "@/lib/shell/nav-catalog"
-import { DEFAULT_SIDEBAR_LAYOUT } from "@/types/shell/sidebar"
+import { DEFAULT_SIDEBAR_LAYOUT } from "@cognia/plugin-contract/types/shell/sidebar"
 
 jest.mock("next-intl", () => ({
   // Return the leaf key so assertions can target stable strings, and item

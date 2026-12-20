@@ -2,7 +2,7 @@
 
 import { act, renderHook, waitFor } from "@testing-library/react"
 
-import type { Wallpaper } from "@/types/appearance"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 import type { WallpaperThemeAnalysis } from "@/lib/appearance/wallpaper-theme-generator"
 
 const analyzeWallpaperSource = jest.fn<

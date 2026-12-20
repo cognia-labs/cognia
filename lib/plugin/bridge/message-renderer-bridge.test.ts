@@ -7,7 +7,7 @@ import {
   clearAllMessagePartRenderers,
   getMessagePartRenderer,
 } from "@/lib/plugin/api/message-part-renderers"
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 
 const manifest = (overrides: Partial<PluginManifest>): PluginManifest =>
   ({

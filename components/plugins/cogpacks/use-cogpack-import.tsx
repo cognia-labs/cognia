@@ -7,7 +7,7 @@ import { toast } from "sonner"
 import { useCogsetSwitch } from "@/components/plugins/cogsets/use-cogset-switch"
 import { useCogsetDisplayName, useInstalledPluginSummaries } from "@/hooks/plugins/use-cogsets"
 import { getCogset } from "@/lib/db/plugin-cogsets"
-import { COGPACK_FILE_EXTENSION, COGPACK_MIME_TYPE } from "@/types/plugin/plugin-cogset"
+import { COGPACK_FILE_EXTENSION, COGPACK_MIME_TYPE } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { CogpackImportDialog, type CogpackImportFile } from "./cogpack-import-dialog"
 

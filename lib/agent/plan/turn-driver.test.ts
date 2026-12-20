@@ -53,8 +53,8 @@ import {
   currentInProgressStep,
   handlePlanTurnComplete,
 } from "./turn-driver"
-import type { AgentPlan, PlanStep, PlanStepStatus } from "@/types/agent/plan"
-import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
+import type { AgentPlan, PlanStep, PlanStepStatus } from "@cognia/plugin-contract/types/agent/plan"
+import { DEFAULT_PLAN_CONFIG } from "@cognia/plugin-contract/types/agent/plan"
 
 const getPlanMock = getPlan as jest.Mock
 const updatePlanMock = updatePlan as jest.Mock

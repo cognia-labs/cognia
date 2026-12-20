@@ -22,7 +22,12 @@ jest.mock("@/lib/modules/ports", () => ({
 import { __resetSharedOcrRegistry, getSharedOcrRegistry } from "@cognia/ocr/registry"
 import { __resetOcrApiForTesting, clearOcrProvidersForPlugin, createOcrAPI } from "./ocr-api"
 import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security/permission-guard"
-import type { OcrProvider, OcrInput, OcrProviderContext, OcrResult } from "@/types/ocr"
+import type {
+  OcrProvider,
+  OcrInput,
+  OcrProviderContext,
+  OcrResult,
+} from "@cognia/plugin-contract/types/ocr/index"
 
 function makeProvider(id: string): OcrProvider {
   return {

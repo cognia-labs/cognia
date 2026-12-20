@@ -6,7 +6,11 @@ import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp
 import { Label } from "@/components/ui/label"
 import { useA2UIData } from "../a2ui-context"
 import { getBindingPath } from "@cognia/a2ui-core/data-model"
-import type { A2UIComponentProps, A2UIBaseComponent, A2UIStringOrPath } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIBaseComponent,
+  A2UIStringOrPath,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 export interface A2UIInputOTPComponent extends A2UIBaseComponent {
   component: "InputOTP"

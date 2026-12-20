@@ -42,7 +42,7 @@ import type {
   SiteProjectRow,
   SiteResourceRow,
   SiteDeploymentRow,
-} from "@/types/sites"
+} from "@cognia/plugin-contract/types/sites"
 import { SiteOperationsTab } from "./site-operations-tab"
 
 function site(overrides: Partial<SiteProjectRow> = {}): SiteProjectRow {

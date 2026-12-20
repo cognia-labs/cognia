@@ -39,7 +39,10 @@ import {
   pluginConnectorSecretFields,
 } from "@/lib/connectors/plugin-connector-registry"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import { defaultTriggerPolicyFor, type TriggerPolicy } from "@/types/connectors/policy"
+import {
+  defaultTriggerPolicyFor,
+  type TriggerPolicy,
+} from "@cognia/plugin-contract/types/connectors/policy"
 
 import { AdapterForm, type JsonSchema } from "./adapter-form"
 import { useCreatePlacementSlot } from "./_shared/create-placement-slot"

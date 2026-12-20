@@ -18,8 +18,8 @@ import {
   __resetTeamRunContextForTesting,
   type TeamRunContext,
 } from "./team-run-context"
-import type { ConsensusVote } from "@/types/agent/agent-team"
-import type { StepExecutionContext } from "@/types/workflow/visual"
+import type { ConsensusVote } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 const dispatchStructured = jest.fn()
 jest.mock("./teammate/structured-dispatch", () => ({

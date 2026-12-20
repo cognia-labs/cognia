@@ -31,7 +31,7 @@ import {
 } from "@/lib/memory/agent-policy"
 import { useSettingsStore } from "@/stores/settings"
 import { useProjectStore } from "@/stores/project/project-store"
-import { resolveMemoryConfig, type MemoryConfig } from "@/types/memory/memory"
+import { resolveMemoryConfig, type MemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import {
   SETTINGS_DETAIL_PANE_CLASS,
   SettingsMasterDetail,

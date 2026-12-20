@@ -40,8 +40,8 @@ jest.mock("@/lib/connectors/at-gate", () => ({
 }))
 
 import { createDingTalkAdapter } from "./index"
-import type { AdapterContext } from "@/types/connectors/adapter"
-import type { OutboundRequest } from "@/types/connectors/outbound"
+import type { AdapterContext } from "@cognia/plugin-contract/types/connectors/adapter"
+import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 
 function makeAdapter() {
   return createDingTalkAdapter({
@@ -815,7 +815,8 @@ describe("DingTalk media resolution and processing acknowledgments", () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
     expect(ack).toHaveBeenCalledWith(true)
     expect(emitted).toHaveLength(1)
-    const event = emitted[0] as import("@/types/connectors/event").NormalizedInboundEvent
+    const event =
+      emitted[0] as import("@cognia/plugin-contract/types/connectors/event").NormalizedInboundEvent
     expect(event.segments[1]).toMatchObject({
       type: "image",
       url: "https://example.com/one.jpg",

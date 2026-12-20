@@ -12,7 +12,7 @@ import type { SlashContext } from "../builtin"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { __resetRedactionKey } from "@/lib/twin/ingest/redaction-key"
 import { __resetGoalRuntimeForTesting, getGoalRuntime } from "@/lib/goal/runtime"
-import type { GoalEventKind } from "@/types/goal"
+import type { GoalEventKind } from "@cognia/plugin-contract/types/goal"
 import { dispatchGoalSubcommand } from "./goal"
 
 let mockLocale: "en" | "zh-CN" = "en"

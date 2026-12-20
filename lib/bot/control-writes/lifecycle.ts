@@ -61,7 +61,7 @@ import type {
   BotInstallationScope,
 } from "@/lib/db/bot-types"
 import type { OperationAvailability } from "@/lib/runtime/operation-availability"
-import type { PluginBotCredentialSlot } from "@/types/plugin/plugin-bot"
+import type { PluginBotCredentialSlot } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 import { z } from "zod"
 import type { OutboundRecipientGrant } from "@cognia/agent-config-types/action-review"
 import { tightenedPermissionClasses } from "@cognia/agent-config-types/unattended-permission"

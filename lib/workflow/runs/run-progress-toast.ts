@@ -7,7 +7,7 @@
  * testable. Mirrors the module-helper style of `lib/chat/over-budget-toast.ts`.
  */
 
-import type { RunStatus } from "@/types/workflow/visual"
+import type { RunStatus } from "@cognia/plugin-contract/types/workflow/visual"
 
 export type RunToastKind = "start" | "success" | "error" | "none"
 

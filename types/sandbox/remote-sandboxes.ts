@@ -10,7 +10,7 @@
  * back.
  */
 
-import type { IsolationTier } from "./environment-spec"
+import type { IsolationTier } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 export type SandboxProviderKind = "e2b" | "kubernetes"
 

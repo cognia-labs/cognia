@@ -24,7 +24,7 @@ import type {
   BotDeliveryStatus as ApiBotDeliveryStatus,
   BotInstallationStatus as ApiBotInstallationStatus,
   BotScopeKind as ApiBotScopeKind,
-} from "@/types/bot/api"
+} from "@cognia/plugin-contract/types/bot/api"
 import type {
   BotDefinitionRow,
   BotDefinitionSource,

@@ -3,7 +3,7 @@
  * dialog and the inspector share, so a new resource kind is described once.
  */
 
-import type { IssueProjectResource } from "@/types/issues"
+import type { IssueProjectResource } from "@cognia/plugin-contract/types/issues/index"
 import { pluginResourceState } from "./plugin-resources"
 
 /** A stable identity for a resource within its container (React keys, dedup). */

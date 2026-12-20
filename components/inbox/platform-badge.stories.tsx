@@ -1,7 +1,10 @@
 import type { Meta, StoryObj } from "@storybook/nextjs-vite"
 
 import { PlatformBadge } from "./platform-badge"
-import { ALL_PLATFORM_KINDS, type PlatformKind } from "@/types/connectors/platform-kind"
+import {
+  ALL_PLATFORM_KINDS,
+  type PlatformKind,
+} from "@cognia/plugin-contract/types/connectors/platform-kind"
 
 const meta = {
   title: "Inbox/PlatformBadge",

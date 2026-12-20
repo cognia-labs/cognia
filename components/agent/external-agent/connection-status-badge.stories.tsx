@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs-vite"
 
 import { ConnectionStatusBadge } from "./connection-status-badge"
-import type { ExternalAgentConnectionStatus } from "@/types/agent/external-agent"
+import type { ExternalAgentConnectionStatus } from "@cognia/plugin-contract/types/agent/external-agent"
 
 const STATUSES: ExternalAgentConnectionStatus[] = [
   "disconnected",

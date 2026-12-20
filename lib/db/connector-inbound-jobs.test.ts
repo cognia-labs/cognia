@@ -31,7 +31,7 @@ import {
   INBOUND_HISTORY_RETENTION_MS,
   INBOUND_RECOVERY_RETENTION_MS,
 } from "./connector-inbound-jobs"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { ConnectorInboundJobRow } from "./connector-types"
 
 function event(messageId: string, timestamp: number): NormalizedInboundEvent {

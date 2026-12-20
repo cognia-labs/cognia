@@ -6,8 +6,8 @@
  */
 
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { EvalSettings } from "@/types/eval/settings"
-import { DEFAULT_EVAL_SETTINGS, MAX_STORED_OUTPUT_CHARS } from "@/types/eval/settings"
+import type { EvalSettings } from "@cognia/eval-core/domain/settings"
+import { DEFAULT_EVAL_SETTINGS, MAX_STORED_OUTPUT_CHARS } from "@cognia/eval-core/domain/settings"
 import { sanitizeScorerIds } from "@cognia/eval-core/scorers/catalog"
 
 const MIN_K = 1

@@ -2,7 +2,7 @@ import { render } from "@testing-library/react"
 import { useSettingsStore } from "@/stores/settings"
 import { RadiusApplier, resolveRadiusVar } from "./radius-applier"
 import { DEFAULT_BUILTIN_TOOLS } from "@cognia/agent-config-types"
-import type { RadiusSettings } from "@/types/appearance"
+import type { RadiusSettings } from "@cognia/plugin-contract/types/appearance/index"
 
 const baseSettings = {
   id: "singleton" as const,

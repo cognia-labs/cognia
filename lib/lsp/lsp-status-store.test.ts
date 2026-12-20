@@ -4,7 +4,7 @@ import {
   __resetLspStatusStoreForTesting,
   type LspStatusDeps,
 } from "./lsp-status-store"
-import type { ResolvedLspServer } from "@/types/lsp/config"
+import type { ResolvedLspServer } from "@cognia/plugin-contract/types/lsp/config"
 import type {
   LspDetectResultEntry,
   LspInstallProgressEvent,

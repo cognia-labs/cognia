@@ -31,7 +31,7 @@ import {
 import { useGlanceSources } from "@/hooks/glance/use-glance-sources"
 import { GLANCE_SNAPSHOT_VERSION, type GlanceSnapshotV1 } from "@/lib/glance/snapshot"
 import { splitPanelActions } from "@/lib/tray-panel/resolve"
-import { GLANCE_WIDTH_PX } from "@/types/glance/layout"
+import { GLANCE_WIDTH_PX } from "@cognia/plugin-contract/types/glance/layout"
 
 const inertSend = async () => null
 const inertRoute = () => {}

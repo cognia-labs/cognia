@@ -51,11 +51,11 @@ import {
 import type {
   IntegrationEventEnvelope,
   PluginIntegrationDef,
-} from "@/types/plugin/plugin-integration"
-import type { BotHandlerV1 } from "@/types/bot/run"
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
+import type { BotHandlerV1 } from "@cognia/plugin-contract/types/bot/run"
 import type { RegisterIntegrationDefinitionsInput } from "./registry"
-import type { PluginContext } from "@/types/plugin"
-import type { PluginBotDef } from "@/types/plugin/plugin-bot"
+import type { PluginContext } from "@cognia/plugin-contract/types/plugin/index"
+import type { PluginBotDef } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 jest.mock("@/lib/workflow/runtime/trigger-subscriptions", () => ({
   findMatchingWorkflows: () => [],

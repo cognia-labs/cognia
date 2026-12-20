@@ -2,7 +2,7 @@
 
 import "fake-indexeddb/auto"
 
-import type { BotEventEnvelopeV1 } from "@/types/bot/event"
+import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
 
 import {
   BOT_DELIVERY_LEASE_MS,

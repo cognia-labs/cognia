@@ -16,7 +16,7 @@ import { sanitizeReply } from "@/lib/pet/bubbles/speak"
 import { getSpeakLimiter } from "@/lib/pet/bubbles/speak-limiter"
 import type { PetBubbleAction } from "@/lib/pet/bubbles/action"
 import { usePetStore, type PetBubble } from "@/stores/pet/pet-store"
-import type { PetOneShot } from "@/types/pet"
+import type { PetOneShot } from "@cognia/plugin-contract/types/pet/index"
 import { hasNoLeakingPii } from "@cognia/redact"
 
 /** How long an authored bubble stays up when the caller names no duration. */

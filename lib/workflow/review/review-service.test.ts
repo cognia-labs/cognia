@@ -3,7 +3,7 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { addContextComment, resolveContextComment } from "@/lib/db/context-comments"
 import { getDb } from "@/lib/db/schema"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   applyStoredWorkflowSuggestion,
   approveWorkflowReview,

@@ -22,7 +22,10 @@ import type { GlanceUsageTotals } from "@/lib/glance/snapshot"
 import { formatCompactUsd } from "@/lib/usage/status-snapshot"
 import { formatTokens } from "@/types/system/usage"
 import { cn } from "@/lib/utils"
-import type { GlanceModuleSize, GlanceUsageScope } from "@/types/glance/layout"
+import type {
+  GlanceModuleSize,
+  GlanceUsageScope,
+} from "@cognia/plugin-contract/types/glance/layout"
 
 import { useGlance } from "../glance-context"
 import {

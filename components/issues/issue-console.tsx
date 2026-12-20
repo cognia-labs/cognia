@@ -112,7 +112,11 @@ import {
 } from "@/lib/issues/views"
 import { useIssueViewStore } from "@/stores/issues/issue-view-store"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { IssueCycle, IssueActor, IssueStatus } from "@/types/issues"
+import type {
+  IssueCycle,
+  IssueActor,
+  IssueStatus,
+} from "@cognia/plugin-contract/types/issues/index"
 import type { IssueSourceKind, UnifiedIssueItem } from "@/types/issues/unified"
 import { makeUnifiedIssueId, parseUnifiedIssueId } from "@/types/issues/unified"
 import { DeleteIssueDialog } from "./delete-issue-dialog"

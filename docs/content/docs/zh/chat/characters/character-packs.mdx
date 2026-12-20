@@ -8,7 +8,7 @@ description: 插件将角色打包为可移植角色包，并注册到内存覆�
 **角色包**（character pack）是一组开箱即用角色的可移植捆绑包（系统提示词 + 模型默认值 + 技能 / MCP / 原生工具的接线），由插件通过其清单贡献。ADR-0030 将 `character-pack` 设为 `OVERLAY_REGISTRY_CAPABILITIES` 中的第 5 个条目：角色包在插件启用时注册进内存中的覆盖层注册表，并在禁用时被丢弃。插件贡献的角色**永不持久化到 Dexie**——只有用户对覆盖层角色的*克隆*才会成为一条 Dexie 行。宿主在投影时派生一个合成的运行时 id，因此不可能与用户的 `char_*` id 发生冲突。
 
 <TLDR>
-- 清单字段 `characterPacks: PluginCharacterPackDef[]` —— `types/plugin/plugin.ts:572`；能力 `"character-pack"` 在 `lib/plugin/contracts/capability-bridge-map.ts:228` 处分发。
+- 清单字段 `characterPacks: PluginCharacterPackDef[]` —— `packages/plugin-contract/src/types/plugin/plugin.ts:572`；能力 `"character-pack"` 在 `lib/plugin/contracts/capability-bridge-map.ts:228` 处分发。
 - 覆盖层注册表（内存中，永不进 Dexie）：`lib/plugin/registries/character-pack-registry.ts:37`。
 - 运行时 id `cognia-pack:<pluginId>:<packId>:<localId>` —— `buildOverlayCharacterId` 位于 `character-pack-registry.ts:162`。
 - SDK 作者辅助函数 `defineCharacterPack` —— `lib/plugin/sdk/define-character-pack.ts:46`（软上限 50，64 KB 头像警告）。
@@ -21,7 +21,7 @@ description: 插件将角色打包为可移植角色包，并注册到内存覆�
 角色包包含一个或多个角色。每个角色都采用 Dexie `Character` 结构的严格、可移植子集。宿主托管的身份、生命周期和 Twin 绑定字段由宿主在投影时填充，作者不声明这些字段。
 
 ```ts
-// types/plugin/plugin-character-pack.ts:37-42
+// packages/plugin-contract/src/types/plugin/plugin-character-pack.ts:37-42
 export interface PluginCharacterAvatarImage {
   /** Filesystem-style path relative to the plugin bundle (Tauri only). */
   tauriPath?: string
@@ -31,7 +31,7 @@ export interface PluginCharacterAvatarImage {
 ```
 
 ```ts
-// types/plugin/plugin-character-pack.ts:48-57
+// packages/plugin-contract/src/types/plugin/plugin-character-pack.ts:48-57
 export interface PluginCharacterPersona {
   /** Free-form tone descriptor (e.g. "warm, encouraging"). */
   tone?: string
@@ -45,7 +45,7 @@ export interface PluginCharacterPersona {
 ```
 
 ```ts
-// types/plugin/plugin-character-pack.ts:69-76
+// packages/plugin-contract/src/types/plugin/plugin-character-pack.ts:69-76
 export interface PluginCharacterVoiceProfile {
   provider: TTSProvider
   voiceId: string
@@ -57,7 +57,7 @@ export interface PluginCharacterVoiceProfile {
 ```
 
 ```ts
-// types/plugin/plugin-character-pack.ts:88-141 (trimmed)
+// packages/plugin-contract/src/types/plugin/plugin-character-pack.ts:88-141 (trimmed)
 export interface PluginCharacterDef {
   /** Unique id within the pack. Host derives the runtime id from this. */
   localId: string
@@ -99,7 +99,7 @@ export interface PluginCharacterDef {
 ```
 
 ```ts
-// types/plugin/plugin-character-pack.ts:147-176
+// packages/plugin-contract/src/types/plugin/plugin-character-pack.ts:147-176
 export interface PluginCharacterPackDef {
   /** Pack id; must be unique within the contributing plugin's manifest. */
   id: string
@@ -233,7 +233,7 @@ export function isOverlayCharacterId(id: string): boolean {
 
 ## 清单接线与分发
 
-清单声明 `characterPacks`（`types/plugin/plugin.ts:572`）并列出 `"character-pack"` 能力。插件管理器遍历 `OVERLAY_REGISTRY_CAPABILITY_KEYS`，**无需任何针对单个能力的手术式改动**——`capability-bridge-map.ts:228` 处的描述符把清单字段映射到注册表，并在每次注册 / 注销时刷新同级模板警告。
+清单声明 `characterPacks`（`packages/plugin-contract/src/types/plugin/plugin.ts:572`）并列出 `"character-pack"` 能力。插件管理器遍历 `OVERLAY_REGISTRY_CAPABILITY_KEYS`，**无需任何针对单个能力的手术式改动**——`capability-bridge-map.ts:228` 处的描述符把清单字段映射到注册表，并在每次注册 / 注销时刷新同级模板警告。
 
 ```ts
 // lib/plugin/contracts/capability-bridge-map.ts:228-245

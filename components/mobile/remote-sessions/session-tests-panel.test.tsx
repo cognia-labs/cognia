@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react"
 
 import { SessionTestsPanel } from "./session-tests-panel"
 import type { SessionVerificationsState } from "./use-session-verifications"
-import type { RunVerificationSummary } from "@/types/execution/run"
+import type { RunVerificationSummary } from "@cognia/plugin-contract/types/execution/run"
 
 const state = jest.fn()
 jest.mock("./use-session-verifications", () => ({

@@ -11,12 +11,12 @@
  * one Dexie write per advance.
  */
 
-import type { Wallpaper } from "@/types/appearance"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 import {
   clampRotationInterval,
   type WallpaperRotationOrder,
   type WallpaperRotationSettings,
-} from "@/types/appearance/wallpaper-rotation"
+} from "@cognia/plugin-contract/types/appearance/wallpaper-rotation"
 
 /**
  * Wallpapers eligible for rotation when the playlist is empty.

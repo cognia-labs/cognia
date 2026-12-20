@@ -7,9 +7,9 @@
  */
 
 import { mergeTelegramAlbumEdit } from "@/lib/connectors/adapters/telegram/album"
-import type { ActiveRunDispatchMode } from "@/types/connectors/policy"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import { CONVERSATION_KEY_SEP } from "@/types/connectors/event"
+import type { ActiveRunDispatchMode } from "@cognia/plugin-contract/types/connectors/policy"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import { CONVERSATION_KEY_SEP } from "@cognia/plugin-contract/types/connectors/event"
 import type { ConnectorInboundJobRow } from "./connector-types"
 import { append as appendAudit } from "./connector-audit"
 import { getDb, withDbReopenRetry } from "./schema"

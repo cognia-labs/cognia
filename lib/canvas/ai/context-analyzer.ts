@@ -11,7 +11,7 @@ import { loggers } from "@cognia/logging"
 import { symbolParser } from "@/lib/canvas/symbols/symbol-parser"
 import type { DocumentSymbol, SymbolKind } from "@/types/canvas/symbols"
 import type { CanvasActionType } from "@/lib/ai/generation/canvas-actions"
-import type { CursorPosition } from "@/types/canvas/collaboration"
+import type { CursorPosition } from "@cognia/plugin-contract/types/canvas/collaboration"
 
 export type { CursorPosition }
 

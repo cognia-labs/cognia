@@ -30,7 +30,7 @@ import { Badge } from "@/components/ui/badge"
 import { upsertPlugin } from "@/lib/db/plugins"
 import { recordInstallOrigin } from "@/lib/plugin/origin/install-origin"
 import { usePluginsStore } from "@/stores/plugins"
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import { PermissionListCard } from "./plugin-pre-install-dialog"
 
 /** Manifest fields the review read-out surfaces, all optional and untrusted. */

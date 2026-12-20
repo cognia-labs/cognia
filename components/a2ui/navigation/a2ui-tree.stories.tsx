@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import * as React from "react"
 
 import { A2UITree } from "./a2ui-tree"
-import type { A2UITreeComponent } from "@/types/artifact/a2ui"
+import type { A2UITreeComponent } from "@cognia/plugin-contract/types/artifact/a2ui"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
 
 const tree = (over: Partial<A2UITreeComponent> = {}): A2UITreeComponent => ({

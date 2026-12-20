@@ -38,8 +38,8 @@ import {
   XIcon,
 } from "lucide-react"
 
-import type { Memory } from "@/types/memory/memory"
-import type { MemoryAuditEvent, MemoryEvidence } from "@/types/memory/governance"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
+import type { MemoryAuditEvent, MemoryEvidence } from "@cognia/memory/types/governance"
 import { cn } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"

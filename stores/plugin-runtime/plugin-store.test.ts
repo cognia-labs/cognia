@@ -27,7 +27,7 @@ import {
 } from "./plugin-store"
 import { PERSIST_COALESCE_MAX_WAIT_MS } from "@/stores/persist-storage"
 import * as barrel from "./"
-import type { PluginStatus } from "@/types/plugin/plugin"
+import type { PluginStatus } from "@cognia/plugin-contract/types/plugin/plugin"
 import { createStorageAPI } from "@/lib/plugin/api/storage-api"
 import {
   activatePluginRuntimeAccount,
@@ -288,7 +288,7 @@ describe("independent plugin identity", () => {
     main: "dist/index.js",
     capabilities: [],
     author: { name: "Test" },
-  } as import("@/types/plugin").PluginManifest
+  } as import("@cognia/plugin-contract/types/plugin/index").PluginManifest
   beforeEach(() => usePluginStore.getState().reset())
 
   it("keeps an independently installed version when the bundled fallback is rediscovered", () => {

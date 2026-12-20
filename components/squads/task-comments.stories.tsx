@@ -3,7 +3,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { TaskComments } from "./task-comments"
 import { resetStore, seedStore } from "@/lib/storybook/seed-stores"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { AgentTeamTask } from "@/types/agent/agent-team"
+import type { AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const withComments: AgentTeamTask = {
   id: "task-1",

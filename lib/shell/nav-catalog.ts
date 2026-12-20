@@ -21,7 +21,7 @@
 
 import { activeHostModules, hostModules } from "@/lib/modules/registry"
 import type { HostModuleManifest, ModuleNavEntry } from "@/lib/modules/manifest-types"
-import { SIDEBAR_NAV_META, type SidebarNavMeta } from "@/types/shell/sidebar"
+import { SIDEBAR_NAV_META, type SidebarNavMeta } from "@cognia/plugin-contract/types/shell/sidebar"
 
 /** The namespace the built-in destinations' labels and aliases live in. */
 export const BUILTIN_NAV_NAMESPACE = "desktop.guildRail"

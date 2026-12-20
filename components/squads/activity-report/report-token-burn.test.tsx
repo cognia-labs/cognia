@@ -27,7 +27,7 @@ jest.mock("@/components/ui/chart", () => ({
 
 import React from "react"
 import { ReportTokenBurn } from "./report-token-burn"
-import type { TeamExecutionReport } from "@/types/agent/agent-team"
+import type { TeamExecutionReport } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const report = (checkpoints: TeamExecutionReport["checkpoints"]): TeamExecutionReport => ({
   id: "r1",

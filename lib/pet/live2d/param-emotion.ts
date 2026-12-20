@@ -6,7 +6,7 @@
 // `use-live2d-param-emotion.ts`, so they win over the idle motion's own values.
 // Standard Cubism parameter ids; models lacking one simply ignore the write.
 
-import type { PetVisualState } from "@/types/pet"
+import type { PetVisualState } from "@cognia/plugin-contract/types/pet/index"
 
 export interface ParamWrite {
   id: string

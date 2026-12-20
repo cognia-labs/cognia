@@ -1,5 +1,5 @@
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-import type { GitRemote } from "@/types/git"
+import type { GitRemote } from "@cognia/plugin-contract/types/git/index"
 import type { OctokitLike } from "@/lib/github/pr-observe/types"
 import { GITHUB_DOT_COM, parseGithubHost, type GithubHost } from "@/lib/github/host"
 

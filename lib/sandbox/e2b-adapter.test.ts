@@ -1,7 +1,7 @@
 jest.mock("@/lib/tauri/transport-instance", () => ({ localTransport: { call: jest.fn() } }))
 import { localTransport } from "@/lib/tauri/transport-instance"
 jest.mock("@/lib/automation/managed-desktop-client", () => ({ managedDesktopClient: {} }))
-import type { SandboxConnectionRow } from "@/types/sandbox"
+import type { SandboxConnectionRow } from "@cognia/plugin-contract/types/sandbox/index"
 import type { ManagedDesktopClient } from "@/lib/automation/managed-desktop-client"
 import { defaultSandboxCapabilities } from "./connection-capabilities"
 import { buildE2bSandboxAdapter } from "./e2b-adapter"

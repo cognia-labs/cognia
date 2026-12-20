@@ -2,7 +2,7 @@
 import { createRecreatedDbTestFixture } from "./test-fixture"
 import Dexie from "dexie"
 import * as schema from "./schema"
-import type { ExecutionRun, RunEvent } from "@/types/execution/run"
+import type { ExecutionRun, RunEvent } from "@cognia/plugin-contract/types/execution/run"
 import { reduceRunEvents } from "@/lib/execution/run-reducer"
 
 import { __resetDbForTesting, getDb } from "./schema"

@@ -14,11 +14,17 @@
 
 import { getDb, type CogniaDB } from "@/lib/db/schema"
 import { nanoid } from "nanoid"
-import { isWholeIntent, type WholeNotificationDeliveryIntent } from "@/types/notifications/delivery"
-import type { NotificationTarget } from "@/types/notifications/target"
-import type { NotificationRenderedPayload } from "@/types/notifications/result"
-import type { NotificationCategory, NotificationPurpose } from "@/types/notifications/decision"
-import { scopeKeyOf } from "@/types/notifications/scope"
+import {
+  isWholeIntent,
+  type WholeNotificationDeliveryIntent,
+} from "@cognia/plugin-contract/types/notifications/delivery"
+import type { NotificationTarget } from "@cognia/plugin-contract/types/notifications/target"
+import type { NotificationRenderedPayload } from "@cognia/plugin-contract/types/notifications/result"
+import type {
+  NotificationCategory,
+  NotificationPurpose,
+} from "@cognia/plugin-contract/types/notifications/decision"
+import { scopeKeyOf } from "@cognia/plugin-contract/types/notifications/scope"
 import { getNotificationTarget } from "@/lib/db/notification-targets"
 import { getNotificationSubscription } from "@/lib/db/notification-subscriptions"
 import { appendDeliveryAttempt, transitionIntent } from "@/lib/db/notification-delivery"

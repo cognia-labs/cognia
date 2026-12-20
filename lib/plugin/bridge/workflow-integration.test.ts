@@ -10,7 +10,7 @@ import {
 } from "./workflow-integration"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { HOST_BACKGROUND, pluginExecutionContext } from "../core/invocation-identity"
-import type { PluginMessage } from "@/types/plugin"
+import type { PluginMessage } from "@cognia/plugin-contract/types/plugin/index"
 
 // Mock dependencies
 const mockHooksManager = {

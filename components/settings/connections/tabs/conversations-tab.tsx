@@ -35,7 +35,7 @@ import { ConversationOverrideDialog } from "@/components/inbox/overrides/convers
 import { getDb } from "@/lib/db/schema"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import { mutateConversationOverride } from "@/lib/connectors/inbox-writes"
-import { parseConversationKey } from "@/types/connectors/event"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import {
   useConversationStandings,
   type ConversationStanding,

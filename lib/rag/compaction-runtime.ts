@@ -14,7 +14,7 @@ import { getSession } from "@/lib/db/sessions"
 import { getGoalRuntime } from "@/lib/goal/runtime"
 import { createProfileDekStore } from "@/lib/rag/profile-dek-store"
 import { storeCompactionCheckpoint } from "@/lib/rag/compaction-checkpoint"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import { contextSourcesOf } from "@/lib/ai/agent/execution/contributions/context-sources"
 
 /** Token counts recorded immediately before and after a context compaction step. */

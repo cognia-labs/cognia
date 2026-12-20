@@ -2,9 +2,9 @@
  * @jest-environment jsdom
  */
 import { act, render } from "@testing-library/react"
-import type { BackgroundSettings, Wallpaper } from "@/types/appearance"
-import { DEFAULT_BACKGROUND_SETTINGS } from "@/types/appearance"
-import { DEFAULT_WALLPAPER_ROTATION } from "@/types/appearance/wallpaper-rotation"
+import type { BackgroundSettings, Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
+import { DEFAULT_BACKGROUND_SETTINGS } from "@cognia/plugin-contract/types/appearance/index"
+import { DEFAULT_WALLPAPER_ROTATION } from "@cognia/plugin-contract/types/appearance/wallpaper-rotation"
 
 // Mock the storage module so we control resolveSourceToCss output. The real
 // sameWallpaperSource comes along for the ride — it's a pure comparator the

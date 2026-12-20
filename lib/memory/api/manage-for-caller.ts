@@ -25,7 +25,7 @@
 
 import type { TrustedMemoryCaller } from "@cognia/memory/types/caller"
 import { memoryRowWithinNamespaces } from "@cognia/memory/types/caller"
-import type { Memory } from "@/types/memory/memory"
+import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import type {
   ManageMemoryCommand,
   ManageMemoryResult,
@@ -106,7 +106,7 @@ export async function manageMemoryForCaller(
   const scope = captureDatabaseScope()
   const [{ getSettings }, { resolveMemoryConfig }, memDb, { manageMemory }] = await Promise.all([
     import("@/lib/db/settings"),
-    import("@/types/memory/memory"),
+    import("@cognia/plugin-contract/types/memory/memory"),
     import("@/lib/db/memories"),
     import("@/lib/memory/control-plane/manage"),
   ])

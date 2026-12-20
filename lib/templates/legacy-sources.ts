@@ -1,6 +1,6 @@
 import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
-import type { AgentTeamTemplate } from "@/types/agent/agent-team"
+import type { AgentTeamTemplate } from "@cognia/plugin-contract/types/agent/agent-team"
 import { listCharacters } from "@/lib/db/characters"
 import { loadPort } from "@/lib/modules/ports"
 import { listSkills } from "@/lib/db/skills"

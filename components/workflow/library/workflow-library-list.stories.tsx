@@ -6,7 +6,7 @@ import { resetStore } from "@/lib/storybook/seed-stores"
 import { useWorkflowLibraryStore } from "@/stores/workflow"
 import { makeWorkflow } from "@/lib/storybook/fixtures/mobile-workflow"
 import { ROOT_FOLDER_ID, type WorkflowFolder } from "@/types/workflow/folder"
-import type { RunStatus } from "@/types/workflow/visual"
+import type { RunStatus } from "@cognia/plugin-contract/types/workflow/visual"
 
 const folders: WorkflowFolder[] = [
   {

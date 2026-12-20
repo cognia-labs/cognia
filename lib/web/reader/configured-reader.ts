@@ -71,7 +71,7 @@ import {
 } from "@cognia/web-search/bounded-response"
 import { recordKeyFailure, recordKeySuccess } from "@cognia/web-search/key-rotation"
 import { opaqueDigest } from "@cognia/web-search/search-cache"
-import type { PluginHostToolErrorCode } from "@/types/plugin/plugin-host-tools"
+import type { PluginHostToolErrorCode } from "@cognia/plugin-contract/types/plugin/plugin-host-tools"
 import { assertFetchTargetAllowed, FetchTargetBlockedError } from "@/lib/web/fetch-guard"
 import { fetchCacheKey, representationSize, type FetchCacheLike } from "@/lib/web/fetch-cache"
 import { resolvePrompt } from "@/lib/prompts/resolve"

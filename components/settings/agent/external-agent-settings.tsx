@@ -106,7 +106,7 @@ import { AgentInspector } from "./agent-inspector"
 import { AgentMobileDetail } from "./agent-mobile-detail"
 import { DuplicateAgentDialog } from "./duplicate-agent-dialog"
 import type { AgentReadinessAction } from "@/lib/ai/agent/external/agent-readiness"
-import type { CreateExternalAgentInput } from "@/types/agent/external-agent"
+import type { CreateExternalAgentInput } from "@cognia/plugin-contract/types/agent/external-agent"
 import type { ExternalAgentDuplicateOptions } from "@/lib/ai/agent/external/config/duplicate-config"
 
 /** Focus follows the pane only when stacked navigation changes its contents. */

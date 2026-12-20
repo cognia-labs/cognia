@@ -20,7 +20,7 @@ jest.mock("@/lib/git/commands", () => ({
 
 import { gitErrorDetail, loadGitRepo, refreshGitStatus } from "./load"
 import { useGitStore } from "@/stores/git/git-store"
-import type { GitStatus } from "@/types/git"
+import type { GitStatus } from "@cognia/plugin-contract/types/git/index"
 
 const repoState = { isRepo: true, rootDir: "/r", detachedHead: false, operationInProgress: null }
 

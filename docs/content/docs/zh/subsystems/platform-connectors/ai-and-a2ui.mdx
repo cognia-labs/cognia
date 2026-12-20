@@ -91,7 +91,7 @@ if (!ids.has(resolvedRoot)) {
 
 ## 感知能力的降级
 
-并非每个平台都渲染每种 A2UI 种类。每个适配器声明一份 `A2UICapabilityMatrix`（`../<platform>/capability.ts`），把 `A2UI_COMPONENT_KINDS` 里的每个种类评为 `native` / `simulated` / `fallback` / `unsupported`；`componentKindsByLevel(matrix, level)`（`types/connectors/capability.ts:177`）是对它的唯一查询。桥接层里刻意**没有**逐 surface 的评估器 —— 每个适配器在渲染时于自己的出站映射器（`../<platform>/a2ui-mapper.ts`、飞书 `card.ts`、Slack `block-kit.ts`）内按自身矩阵分支，共享的 `generatePlainTextMirror` 为映射器无法原生绘制的一切保证尽力的镜像。桥接层拥有的是*提示词侧*那一半：`buildCapabilityPromptSection`（`capability-evaluator.ts:30`）把矩阵渲染成精简的系统提示段落，由 `build-options.ts:resolveSendOptions`（`build-options.ts:1935`）追加到 `appendSystemPrompt`：
+并非每个平台都渲染每种 A2UI 种类。每个适配器声明一份 `A2UICapabilityMatrix`（`../<platform>/capability.ts`），把 `A2UI_COMPONENT_KINDS` 里的每个种类评为 `native` / `simulated` / `fallback` / `unsupported`；`componentKindsByLevel(matrix, level)`（`packages/plugin-contract/src/types/connectors/capability.ts:177`）是对它的唯一查询。桥接层里刻意**没有**逐 surface 的评估器 —— 每个适配器在渲染时于自己的出站映射器（`../<platform>/a2ui-mapper.ts`、飞书 `card.ts`、Slack `block-kit.ts`）内按自身矩阵分支，共享的 `generatePlainTextMirror` 为映射器无法原生绘制的一切保证尽力的镜像。桥接层拥有的是*提示词侧*那一半：`buildCapabilityPromptSection`（`capability-evaluator.ts:30`）把矩阵渲染成精简的系统提示段落，由 `build-options.ts:resolveSendOptions`（`build-options.ts:1935`）追加到 `appendSystemPrompt`：
 
 ```ts
 // lib/connectors/a2ui-bridge/capability-evaluator.ts:35 — one bullet per support level
@@ -277,7 +277,7 @@ if (existing && !isExpired(existing, now)) {
 
 ## 通用资源、发送意图与语音
 
-可选资源由 `types/connectors/management.ts` 和 `PlatformAdapter.management` 定义，经 `lib/connectors/management.ts` 发现及校验。插件 read/manage 权限与需显式启用的 `im.query_resource`／`im.manage_resource` 共用此入口，平台路径只留在各自适配器中。具名操作覆盖添加联系人邀请链接、素材、全局菜单、指令面板、成员／黑名单、成员禁言、入群审批及策略。不支持的适配器会在副作用前拒绝，能力声明不等于平台批准。[QQ 接入文档](../../connectors/qq-official-setup)列出当前定制实现和边界。
+可选资源由 `packages/plugin-contract/src/types/connectors/management.ts` 和 `PlatformAdapter.management` 定义，经 `lib/connectors/management.ts` 发现及校验。插件 read/manage 权限与需显式启用的 `im.query_resource`／`im.manage_resource` 共用此入口，平台路径只留在各自适配器中。具名操作覆盖添加联系人邀请链接、素材、全局菜单、指令面板、成员／黑名单、成员禁言、入群审批及策略。不支持的适配器会在副作用前拒绝，能力声明不等于平台批准。[QQ 接入文档](../../connectors/qq-official-setup)列出当前定制实现和边界。
 
 共享 dispatcher 将 IM 审批卡真正放入受治理队列，使用标准 Text／Button 字段、独立确认／取消绑定及捕获的目标。回调重新读取原会话、当前技能权限上限和允许列表；卡片创建保留操作者限制及取消状态，入队失败时清理本次绑定。插件只读观察者收到隔离的事件副本，不能修改后续路由所用事件。
 

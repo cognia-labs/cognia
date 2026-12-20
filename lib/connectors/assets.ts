@@ -1,6 +1,6 @@
 /** Durable, adapter-scoped inventory of reusable platform assets. */
 import { getDb } from "@/lib/db/schema"
-import type { ConnectorAsset } from "@/types/connectors/management"
+import type { ConnectorAsset } from "@cognia/plugin-contract/types/connectors/management"
 const key = (adapterId: string, id: string) => `${adapterId}:connector-asset:${id}`
 export async function rememberConnectorAssets(adapterId: string, assets: ConnectorAsset[]) {
   if (assets.some((asset) => asset.adapterId !== adapterId || !asset.id || !asset.reference))

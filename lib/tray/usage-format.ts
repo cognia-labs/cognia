@@ -12,7 +12,7 @@ import {
   type GlanceSeverity,
 } from "@/lib/usage/usage-glance-format"
 import type { UsageGlanceMetric } from "@/lib/usage/usage-glance"
-import type { LimitsMeter, ProviderLimits } from "@/types/subscription"
+import type { LimitsMeter, ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 import type { TrayUsageAccount, TrayUsageMeterSummary, TrayUsageSnapshot } from "./types"
 
 /** Stable selection key for one limits snapshot (account or custom source). */

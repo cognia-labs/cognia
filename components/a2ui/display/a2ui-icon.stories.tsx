@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { A2UIIcon } from "./a2ui-icon"
-import type { A2UIIconComponent } from "@/types/a2ui/schema"
+import type { A2UIIconComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import { makeA2UIProps } from "@/lib/storybook/fixtures/a2ui"
 
 const icon = (over: Partial<A2UIIconComponent> = {}): A2UIIconComponent => ({

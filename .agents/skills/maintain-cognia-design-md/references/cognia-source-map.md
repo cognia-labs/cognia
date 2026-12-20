@@ -10,7 +10,7 @@ Read the smallest relevant set, but always include the first four entries.
 | Shared component geometry and states | `components/ui/button.tsx`, `input.tsx`, `card.tsx`, `tabs.tsx`, `sidebar.tsx` |
 | Runtime theme precedence | `lib/appearance/custom-theme-applier.tsx`, `plugin-theme-applier.tsx`, `resolve-app-palette.ts` |
 | Built-in optional palettes | `lib/themes/index.ts`, `preset-meta.ts`, `built-in-themes.ts` |
-| Typography, density, radius, motion, and accessibility defaults | `types/appearance/index.ts`, `lib/appearance/*-applier.tsx` |
+| Typography, density, radius, motion, and accessibility defaults | `packages/plugin-contract/src/types/appearance/index.ts`, `lib/appearance/*-applier.tsx` |
 | Component surface overrides | `lib/appearance/component-style-applier.tsx` |
 | Mobile shell, safe areas, and navigation | `components/app-shell-mobile.tsx`, `components/mobile/shell/` |
 | Product identity and supported surfaces | `README.md`, `docs/content/docs/en/index.mdx` |

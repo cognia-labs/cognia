@@ -54,8 +54,8 @@ import {
 } from "@/lib/plugin/core/plugin-user-overrides"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { PluginConfigSchema, PluginManifest } from "@/types/plugin"
-import type { CogsetMember, CogsetRow } from "@/types/plugin/plugin-cogset"
+import type { PluginConfigSchema, PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
+import type { CogsetMember, CogsetRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 export type PluginConfigScope = "global" | "workspace"
 

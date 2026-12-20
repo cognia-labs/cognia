@@ -26,7 +26,10 @@
 import { codeServerClient } from "@/lib/codeserver/client"
 import { resolveProIdeRoot } from "@/lib/codeserver/resolve-root"
 import { screenActiveEditorContext } from "@/lib/files/active-editor-screen"
-import type { StepExecutionContext, WorkflowNodeKind } from "@/types/workflow/visual"
+import type {
+  StepExecutionContext,
+  WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { nonRetryable } from "../shared/executor-support"
 import { registerNodeExecutor } from "../registry"
 

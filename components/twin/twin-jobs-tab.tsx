@@ -21,7 +21,7 @@ import { listTwinSourcesByTwinAndStatus } from "@/lib/db/twin-sources"
 import { enqueueIngestJob } from "@/lib/twin/ingest"
 import { enqueueDistillJob } from "@/lib/twin/distill"
 import { parseDeadLetter } from "@/lib/twin/job-retry"
-import type { TwinJob, TwinJobStatus } from "@/types/twin"
+import type { TwinJob, TwinJobStatus } from "@cognia/plugin-contract/types/twin/index"
 
 const STATUS_VARIANT: Record<TwinJobStatus, "default" | "secondary" | "destructive" | "outline"> = {
   queued: "outline",

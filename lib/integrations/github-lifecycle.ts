@@ -1,4 +1,4 @@
-import type { IntegrationEventEnvelope } from "@/types/plugin/plugin-integration"
+import type { IntegrationEventEnvelope } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import {
   getIntegrationAccount,
   listIntegrationSubscriptions,

@@ -18,7 +18,7 @@
  */
 
 import { hasNoLeakingPii, hasNoLeakingPiiDeep } from "@cognia/redact"
-import type { AgentPlan, PlanStep } from "@/types/agent/plan"
+import type { AgentPlan, PlanStep } from "@cognia/plugin-contract/types/agent/plan"
 
 /** All the user-facing string fields of a step that could leak. */
 function stepStrings(step: PlanStep): string[] {

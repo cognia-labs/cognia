@@ -17,7 +17,7 @@ import {
   type CogpackInstallRow,
   type CogsetRow,
   type CogsetStateRow,
-} from "@/types/plugin/plugin-cogset"
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import type { ImportOptions, ImportSummary } from "./types"
 

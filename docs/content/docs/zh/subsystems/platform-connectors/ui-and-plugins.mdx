@@ -222,10 +222,10 @@ for (const def of defs) {
 
 ### PluginConnectorDef 契约
 
-`manifest.connectors` 中的每个条目（由 `PluginManifest.connectors` 在 `types/plugin/plugin.ts:555` 引用）是一个五字段的 `PluginConnectorDef`（`types/plugin/plugin.ts:928-942`）：
+`manifest.connectors` 中的每个条目（由 `PluginManifest.connectors` 在 `packages/plugin-contract/src/types/plugin/plugin.ts:555` 引用）是一个五字段的 `PluginConnectorDef`（`packages/plugin-contract/src/types/plugin/plugin.ts:928-942`）：
 
 ```ts
-// types/plugin/plugin.ts:928-942
+// packages/plugin-contract/src/types/plugin/plugin.ts:928-942
 export interface PluginConnectorDef {
   /** Platform kind string (e.g. "telegram", "discord", or a custom string). */
   type: string

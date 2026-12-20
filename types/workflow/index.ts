@@ -8,5 +8,5 @@
  *   • `./conditions` — the condition operators the graph's branch nodes use.
  */
 
-export * from "./visual"
+export * from "@cognia/plugin-contract/types/workflow/visual"
 export * from "./conditions"

@@ -19,8 +19,8 @@ import { dispatchIntegrationEventToBots } from "@/lib/bot/sources/integration-ev
 import { __resetBotsForTesting, registerBot } from "@/lib/plugin/registries/bot-registry"
 
 import { loadBuiltinArtifactExports } from "@/lib/plugin/core/builtin-artifact-fixture"
-import type { PluginHandlerBotDef } from "@/types/plugin/plugin-bot"
-import type { BotHandlerV1 } from "@/types/bot/run"
+import type { PluginHandlerBotDef } from "@cognia/plugin-contract/types/plugin/plugin-bot"
+import type { BotHandlerV1 } from "@cognia/plugin-contract/types/bot/run"
 
 // The plugin's real normalizer and Bot, from the chunk the app ships.
 let INCIDENT_RESPONDER_BOT: PluginHandlerBotDef

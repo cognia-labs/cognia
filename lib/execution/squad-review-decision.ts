@@ -14,7 +14,7 @@ import {
   type SquadReviewDecision,
   type SquadReviewKind,
   type TeamRecoveryChoice,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 
 export type SquadReviewDecisionProblem =
   /** The interrupt is a Squad review and an approve carried no decision. */

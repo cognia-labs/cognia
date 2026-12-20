@@ -1,5 +1,5 @@
-import type { AgentTeam, AgentTeamTask } from "@/types/agent/agent-team"
-import type { Goal, GoalSubgoal } from "@/types/goal"
+import type { AgentTeam, AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { Goal, GoalSubgoal } from "@cognia/plugin-contract/types/goal"
 import {
   planInputFromGoal,
   planInputFromTeam,

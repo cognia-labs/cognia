@@ -11,8 +11,8 @@ import type {
   RoomMember,
   RoomMemberRead,
   RoomMemberReadOptions,
-} from "@/types/connectors/room-members"
-import { clampRoomMemberRead } from "@/types/connectors/room-members"
+} from "@cognia/plugin-contract/types/connectors/room-members"
+import { clampRoomMemberRead } from "@cognia/plugin-contract/types/connectors/room-members"
 import type { SerializedOneBotCall } from "./serialize"
 import { assertOneBotSuccess, type OneBotTransport } from "./transport"
 

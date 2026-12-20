@@ -1,6 +1,6 @@
 import { render } from "@testing-library/react"
 import { PetEyesGroup, PetMouth } from "./pet-face"
-import type { PetEyes } from "@/types/pet"
+import type { PetEyes } from "@cognia/plugin-contract/types/pet/index"
 import type { PetMouthShape } from "@/lib/pet/animation/motion-spec"
 
 const EYES: PetEyes[] = ["dot", "sleepy", "wide", "wink", "star", "spiral"]

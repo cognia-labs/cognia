@@ -27,7 +27,7 @@ import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { listTakenProjectKeys } from "@/lib/db/issue-projects"
 import { createIssueProjectRecord } from "@/lib/issues/service"
-import type { IssueProject } from "@/types/issues"
+import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import {
   EMPTY_PROJECT_IDENTITY,
   ProjectIdentityFields,

@@ -55,7 +55,7 @@ import {
 } from "./host-state-store"
 import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
 import { mediaRef } from "@/lib/db/message-media"
-import type { ContextSelectionRef } from "@/types/artifact/artifact"
+import type { ContextSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 import { getExecutionBroker } from "@/lib/execution/broker"
 
 const scope = { accountId: "acct-host-state", targetId: "desktop-a", hostId: "host-opaque-a" }

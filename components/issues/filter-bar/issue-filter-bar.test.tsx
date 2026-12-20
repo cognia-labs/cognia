@@ -10,7 +10,7 @@ jest.mock("next-intl", () => ({
 import userEvent from "@testing-library/user-event"
 import { render, screen } from "@testing-library/react"
 import { EMPTY_ISSUE_FILTER } from "@/lib/issues/board-model"
-import { statusCategoryOf } from "@/types/issues"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { FULL_ISSUE_CAPABILITIES, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 import { IssueFilterBar } from "./issue-filter-bar"

@@ -3,7 +3,7 @@
 // the first time a user asks for the port, on any host: the providers it
 // dispatches to are the ones the module's runtime installed there.
 
-import { DEFAULT_OCR_SETTINGS } from "@/types/ocr"
+import { DEFAULT_OCR_SETTINGS } from "@cognia/plugin-contract/types/ocr/index"
 import type { OcrPort } from "@/types/modules/ports/ocr"
 import { listProviderCandidates } from "./auto-router"
 import { buildOcrDeps } from "./deps"

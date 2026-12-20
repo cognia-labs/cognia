@@ -8,7 +8,11 @@ import { findCapturedByFingerprint, saveCapturedItem } from "@/lib/db/captured-i
 import { reportGovernanceProjectionFailure } from "@/lib/db/governance-ledger"
 import { recordCaptureGovernance } from "@/lib/governance/producers/capture"
 import { enrichCandidate, buildEnrichDeps, type EnrichDeps } from "./enrich"
-import type { CaptureCandidate, CapturedItem, CaptureKind } from "@/types/capture"
+import type {
+  CaptureCandidate,
+  CapturedItem,
+  CaptureKind,
+} from "@cognia/plugin-contract/types/capture/index"
 
 export interface CapturePersistedEvent {
   captureId: string

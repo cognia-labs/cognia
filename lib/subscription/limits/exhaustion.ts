@@ -8,7 +8,7 @@
  * was taken. Anything else is "cannot say", which never raises a notice.
  */
 
-import type { ProviderLimits } from "@/types/subscription"
+import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
 
 import { LIMITS_QUERY_MIN_INTERVAL_MS } from "./coalesce"
 

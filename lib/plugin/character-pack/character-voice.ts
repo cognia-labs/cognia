@@ -18,7 +18,7 @@
  */
 
 import type { Character } from "@cognia/agent-config-types"
-import type { PluginCharacterDef } from "@/types/plugin/plugin-character-pack"
+import type { PluginCharacterDef } from "@cognia/plugin-contract/types/plugin/plugin-character-pack"
 import {
   type SelectableTTSProvider,
   type SpeechSettings,

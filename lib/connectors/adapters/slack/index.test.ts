@@ -8,7 +8,10 @@ import { waitFor } from "@testing-library/react"
 import { getBus, registerInboundAcceptanceHook } from "@/lib/connectors/bus"
 import { enrichSlackInboundMedia } from "./inbound-media"
 import { createSlackAdapter } from "./index"
-import type { AdapterContext, NormalizedInboundEvent } from "@/types/connectors"
+import type {
+  AdapterContext,
+  NormalizedInboundEvent,
+} from "@cognia/plugin-contract/types/connectors/index"
 
 jest.mock("@/lib/connectors/bus", () => {
   const bus = {

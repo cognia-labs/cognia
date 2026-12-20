@@ -1,4 +1,4 @@
-import type { TwinProfile } from "@/types/twin"
+import type { TwinProfile } from "@cognia/plugin-contract/types/twin/index"
 
 jest.mock("@/lib/db/eval-datasets", () => ({
   createDataset: jest.fn(async () => ({ id: "dataset-1" })),

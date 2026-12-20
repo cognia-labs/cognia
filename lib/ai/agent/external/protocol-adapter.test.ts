@@ -20,7 +20,7 @@ import type {
   ExternalAgentEvent,
   ExternalAgentExecutionOptions,
   AcpPermissionResponse,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 class TestAdapter extends BaseProtocolAdapter {
   readonly protocol = "test"

@@ -24,8 +24,8 @@ import { ChevronRight } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { cn } from "@/lib/utils"
 import { resolveIcon } from "@/lib/icons/resolve-icon"
-import type { A2UIComponentProps } from "@/types/a2ui/schema"
-import type { A2UITreeComponent, A2UITreeNode } from "@/types/artifact/a2ui"
+import type { A2UIComponentProps } from "@cognia/plugin-contract/types/a2ui/schema"
+import type { A2UITreeComponent, A2UITreeNode } from "@cognia/plugin-contract/types/artifact/a2ui"
 import { useA2UIData } from "../a2ui-context"
 
 export type { A2UITreeComponent, A2UITreeNode }

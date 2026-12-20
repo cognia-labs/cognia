@@ -16,7 +16,7 @@
  * `satisfiesConstraint` version-math helper rather than reimplement semver.
  */
 
-import type { PluginStatus } from "@/types/plugin"
+import type { PluginStatus } from "@cognia/plugin-contract/types/plugin/index"
 import { satisfiesConstraint } from "@/lib/plugin/package/dependency-resolver"
 
 /** Why a plugin can't have one of its required dependencies satisfied. */

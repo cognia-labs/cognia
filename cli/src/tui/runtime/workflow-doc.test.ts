@@ -1,4 +1,4 @@
-import type { WorkflowRow, WorkflowRunRow } from "@/types/workflow/visual"
+import type { WorkflowRow, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import {
   buildRunsDocument,

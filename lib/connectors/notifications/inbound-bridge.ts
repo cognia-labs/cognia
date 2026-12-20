@@ -7,7 +7,7 @@
 // suppressed while the center still records — Slack/Notion behaviour.
 
 import * as personalSinkHost from "@/lib/execution/personal-sink"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { NotificationChannel } from "@/types/notifications"
 import { getBus } from "../bus"
 import { isNotifiableInboundEvent as isNotifiable } from "../inbound-notifiability"

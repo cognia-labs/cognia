@@ -1,6 +1,6 @@
 import { render, waitFor } from "@testing-library/react"
 import { PetRenderer } from "./pet-renderer"
-import type { PetBones } from "@/types/pet"
+import type { PetBones } from "@cognia/plugin-contract/types/pet/index"
 import { getSkin, registerSkin } from "./skins/registry"
 import { getPetSkinRuntime, resetPetSkinRuntimeForTests } from "@/lib/pet/skin-runtime"
 

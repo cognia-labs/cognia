@@ -20,8 +20,8 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { getDb } from "@/lib/db/schema"
-import type { WorkflowVersion } from "@/types/workflow/deployment"
-import type { WorkflowNodeKind, WorkflowRow } from "@/types/workflow/visual"
+import type { WorkflowVersion } from "@cognia/plugin-contract/types/workflow/deployment"
+import type { WorkflowNodeKind, WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import {
   disposeTriggerSubscriptions,

@@ -8,7 +8,7 @@
  * are what trends and gating consume.
  */
 
-import type { EvalReport } from "@/types/eval/eval"
+import type { EvalReport } from "@cognia/plugin-contract/types/eval/eval"
 import { getDb } from "./schema"
 import { deleteCaseResultsForRun } from "./eval-run-cases"
 import type { EvalRunRow } from "@cognia/plugin-contract/lib/db/eval-runs"

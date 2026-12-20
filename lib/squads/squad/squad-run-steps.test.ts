@@ -1,5 +1,5 @@
 import { squadRunSteps } from "./squad-run-steps"
-import type { RunEvent, RunEventType } from "@/types/execution/run"
+import type { RunEvent, RunEventType } from "@cognia/plugin-contract/types/execution/run"
 
 let seq = 0
 function ev(type: RunEventType, payload: Record<string, unknown>, ts = ++seq): RunEvent {

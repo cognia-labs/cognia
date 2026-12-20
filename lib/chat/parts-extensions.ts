@@ -77,7 +77,10 @@ export function isA2UIPart(part: unknown): part is A2UIPart {
 
 // ---- Phase 8 chat-render parts -----------------------------------------
 
-import type { SubAgentStatus, SubAgentToolCall } from "@/types/agent/sub-agent"
+import type {
+  SubAgentStatus,
+  SubAgentToolCall,
+} from "@cognia/plugin-contract/types/agent/sub-agent"
 
 /**
  * SubagentPart — emitted by `lib/chat/subagent-bridge.ts` whenever the

@@ -14,7 +14,7 @@ import type {
   IntegrationIngressEndpoint,
   IntegrationSubscription,
   IntegrationSubscriptionInput,
-} from "@/types/plugin/plugin-integration"
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import {
   validateOutboundRecipientGrants,
   type OutboundRecipientGrant,

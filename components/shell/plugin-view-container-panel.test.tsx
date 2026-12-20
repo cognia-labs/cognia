@@ -14,7 +14,7 @@ import {
   __resetWebviewsForTesting,
 } from "@/lib/plugin/registries/webview-registry"
 import { __resetContextKeysForTesting } from "@/lib/plugin/context-keys/context-key-store"
-import type { TreeDataProvider } from "@/types/plugin/plugin-view"
+import type { TreeDataProvider } from "@cognia/plugin-contract/types/plugin/plugin-view"
 
 // Echoes the key so host strings assert as stable text, but carries a real
 // `has`/lookup pair for one plugin key so the `titleKey`-before-literal

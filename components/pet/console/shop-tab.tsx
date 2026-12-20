@@ -28,7 +28,11 @@ import { cn } from "@/lib/utils"
 import { getPetProfile, listPetInventory } from "@/lib/db/pet"
 import { isPluginPetId, pluginItemText } from "@/lib/pet/plugin-display"
 import { canAfford } from "@/lib/pet/economy/shop"
-import { normalizeCoins, normalizeStreak, type PetItemCategory } from "@/types/pet"
+import {
+  normalizeCoins,
+  normalizeStreak,
+  type PetItemCategory,
+} from "@cognia/plugin-contract/types/pet/index"
 import { usePetItemCatalog } from "@/hooks/pet/use-pet-item-catalog"
 import { usePetItemActions } from "@/hooks/pet/use-pet-item-actions"
 import { petItemIcon } from "../item-icons"

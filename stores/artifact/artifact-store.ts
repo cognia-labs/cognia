@@ -60,7 +60,7 @@ function activeProjectId(): string | null {
 function focusedSessionId(): string | null {
   return useChatStore.getState().activeSessionId
 }
-import type { PluginCanvasDocument } from "@/types/plugin/plugin"
+import type { PluginCanvasDocument } from "@cognia/plugin-contract/types/plugin/plugin"
 import {
   buildArtifactSourceMetadata,
   buildDerivedArtifactMetadata,

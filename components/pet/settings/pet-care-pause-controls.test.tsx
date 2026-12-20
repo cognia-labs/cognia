@@ -13,7 +13,7 @@ jest.mock("sonner", () => ({
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { createDefaultProfile } from "@/lib/pet/defaults"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 import { carePauseUntilForDate, PetCarePauseControls } from "./pet-care-pause-controls"
 
 const NOW = Date.parse("2026-12-04T12:00:00.000Z")

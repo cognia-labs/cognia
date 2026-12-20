@@ -26,7 +26,7 @@ import {
   type FileSrcConverter,
   type PluginIconRender,
 } from "@/lib/plugin/utils/icon-src"
-import type { PluginResolvedIcon } from "@/types/plugin"
+import type { PluginResolvedIcon } from "@cognia/plugin-contract/types/plugin/index"
 
 let cachedConverter: FileSrcConverter | null = null
 let converterPromise: Promise<FileSrcConverter> | null = null

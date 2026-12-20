@@ -1,4 +1,7 @@
-import type { AcpConfigOption, AcpSessionModelState } from "@/types/agent/external-agent"
+import type {
+  AcpConfigOption,
+  AcpSessionModelState,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import type { EngineSession, EngineSessionLink } from "@cognia/agent-config-types"
 import { gatewaySessionId } from "@/lib/ai/agent/external/config/gateway-task"
 

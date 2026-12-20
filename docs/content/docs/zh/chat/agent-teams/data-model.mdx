@@ -1,11 +1,11 @@
 ---
 title: 数据模型与 Store
-description: types/agent/agent-team.ts 中的小队类型、persist-v8 Zustand store、从 v215 起作为权威数据源的 Dexie 定义表，以及 ADR-0140 移除的内容。
+description: packages/plugin-contract/src/types/agent/agent-team.ts 中的小队类型、persist-v8 Zustand store、从 v215 起作为权威数据源的 Dexie 定义表，以及 ADR-0140 移除的内容。
 ---
 
 # 数据模型与 Store
 
-`types/agent/agent-team.ts` 定义小队类型，`stores/squads/agent-team-store/` 下的 Zustand store 管理运行时状态。自 **persist v8** 起，Dexie 是小队、队友和任务的权威数据源；`localStorage` 中只保留模板、默认配置和少数视图偏好。
+`packages/plugin-contract/src/types/agent/agent-team.ts` 定义小队类型，`stores/squads/agent-team-store/` 下的 Zustand store 管理运行时状态。自 **persist v8** 起，Dexie 是小队、队友和任务的权威数据源；`localStorage` 中只保留模板、默认配置和少数视图偏好。
 
 <Callout title="两个名词，一个子系统">
   ADR-0140 把产品名词改成了 **Squad（小队）**，并刻意没有动代码里的名词。下文每一个类型、store、
@@ -15,7 +15,7 @@ description: types/agent/agent-team.ts 中的小队类型、persist-v8 Zustand s
 </Callout>
 
 <TLDR>
-  `types/agent/agent-team.ts` 是权威 schema：`AgentTeam`（`:1409`）、`AgentTeamConfig`
+  `packages/plugin-contract/src/types/agent/agent-team.ts` 是权威 schema：`AgentTeam`（`:1409`）、`AgentTeamConfig`
   （`:410`）、`AgentTeammate`（`:955`）、`AgentTeamTask`（`:1018`）。store
   （`stores/squads/agent-team-store/store.ts:83`）是 `persist` **v8**，其 `partialize`
   （`:263`）只保留 `templates`、`defaultConfig`、`tasksView`、`editorSession`、
@@ -34,7 +34,7 @@ description: types/agent/agent-team.ts 中的小队类型、persist-v8 Zustand s
 
 ## 类型清单
 
-`types/agent/agent-team.ts` 有 2103 行。下面这些是子系统其余部分会点名的实体。
+`packages/plugin-contract/src/types/agent/agent-team.ts` 有 2103 行。下面这些是子系统其余部分会点名的实体。
 
 | 类型 | 行 | 描述 |
 | --- | --- | --- |

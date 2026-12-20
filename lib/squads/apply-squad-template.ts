@@ -39,7 +39,7 @@ import type {
   AgentTeammate,
   CreateTaskInput,
   CreateTeamInput,
-} from "@/types/agent/agent-team"
+} from "@cognia/plugin-contract/types/agent/agent-team"
 
 import { instantiateAgentTeamTemplate } from "./instantiate-template"
 import { resolveSquadTemplateDefinition, type SquadTemplateOrigin } from "./squad-template-platform"

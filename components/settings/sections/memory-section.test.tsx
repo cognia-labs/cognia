@@ -5,7 +5,7 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 
 import type { MemoryInsights } from "@/hooks/memory/use-memory-insights"
-import type { MemoryConfig } from "@/types/memory/memory"
+import type { MemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import { MemorySection } from "./memory-section"
 
 const mockSave = jest.fn()

@@ -13,7 +13,7 @@ description: Agent-to-UI protocol — Claude emits a declarative component tree 
   browser renderer turns it into a live React panel. User clicks return to the agent as
   `userAction` events. The protocol is shared across three runtimes — the in-app Claude session,
   external CLI agents (Cursor / Codex / Gemini / Claude Code), and IM connectors (Lark / Telegram /
-  Discord …) — through one schema (`types/a2ui/schema.ts`, v0.9) and one Zustand store
+  Discord …) — through one schema (`packages/plugin-contract/src/types/a2ui/schema.ts`, v0.9) and one Zustand store
   (`stores/a2ui/a2ui-store.ts:processMessage`).
 </TLDR>
 
@@ -23,7 +23,7 @@ description: Agent-to-UI protocol — Claude emits a declarative component tree 
   <Stat label="Component types" value="70" hint="builtInComponents dispatch map · 61 in standard catalog" />
   <Stat label="Output profiles" value="22" hint="lib/a2ui/output-profiles.ts" />
   <Stat label="Built-in templates" value="13" hint="lib/a2ui/templates/" />
-  <Stat label="Schema version" value="v0.9" hint="types/a2ui/schema.ts:3" />
+  <Stat label="Schema version" value="v0.9" hint="packages/plugin-contract/src/types/a2ui/schema.ts:3" />
 </StatGrid>
 
 ## What It Solves
@@ -35,7 +35,7 @@ Models can do more than emit markdown — they can emit **UI**. A2UI standardize
 3. User clicks a button or edits a field → the renderer emits a `userAction` / `dataModelChange` to the event bus.
 4. The chat loop folds those events into the next turn → the agent continues orchestrating.
 
-Everything below is one declarative contract (`types/a2ui/schema.ts`) realized by one parser, one
+Everything below is one declarative contract (`packages/plugin-contract/src/types/a2ui/schema.ts`) realized by one parser, one
 catalog, one renderer, and one store — then projected onto whichever runtime the agent lives in.
 
 ## Module Map
@@ -139,7 +139,7 @@ sequenceDiagram
 
 ## Five Server Messages
 
-The contract is five message types (`types/a2ui/schema.ts`), not four. Each maps 1:1 to a store
+The contract is five message types (`packages/plugin-contract/src/types/a2ui/schema.ts`), not four. Each maps 1:1 to a store
 action through a parser type guard.
 
 | Message `type` | Guard (`parser.ts`) | Store action (`a2ui-store.ts`) | Effect |

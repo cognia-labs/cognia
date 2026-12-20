@@ -7,7 +7,11 @@
  * depend on its own accessors.
  */
 
-import type { IssueRunArtifact, IssueRunKind, IssueRunStatus } from "@/types/issues"
+import type {
+  IssueRunArtifact,
+  IssueRunKind,
+  IssueRunStatus,
+} from "@cognia/plugin-contract/types/issues/index"
 import type { CollabIssueActor } from "@/types/issues/collab"
 
 /**

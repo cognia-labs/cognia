@@ -22,7 +22,7 @@ import { fleetStreamStore } from "@/lib/fleet/fleet-stream-store"
 import { getDb, onActiveDatabaseChange } from "@/lib/db/schema"
 import { projectAttention } from "./project"
 import type { AttentionItem } from "./types"
-import type { ExecutionRunInterrupt } from "@/types/execution/run"
+import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 
 const EMPTY_ITEMS: readonly AttentionItem[] = Object.freeze([])
 

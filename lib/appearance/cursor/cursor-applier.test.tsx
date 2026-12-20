@@ -4,7 +4,7 @@ import { CursorApplier, resolveCursorStyle } from "./cursor-applier"
 import { CURSOR_ROOT_ATTR, CURSOR_STYLE_ELEMENT_ID } from "./cursor-css"
 import { CURSOR_PACKS_BY_ID } from "./cursor-packs"
 import { useSettingsStore } from "@/stores/settings"
-import { DEFAULT_CURSOR, type CursorSettings } from "@/types/appearance"
+import { DEFAULT_CURSOR, type CursorSettings } from "@cognia/plugin-contract/types/appearance/index"
 
 // The accent hook pulls in next-themes + the whole palette resolver; the
 // applier's contract is "whatever accent it is handed reaches the art", so it

@@ -5,7 +5,7 @@ import {
   registerWeComLiveConnection,
   weComCredentialFingerprint,
 } from "./live-connection"
-import type { AdapterHealth } from "@/types/connectors/adapter"
+import type { AdapterHealth } from "@cognia/plugin-contract/types/connectors/adapter"
 
 const mockWsOpen = jest.fn()
 const mockWsSend = jest.fn()

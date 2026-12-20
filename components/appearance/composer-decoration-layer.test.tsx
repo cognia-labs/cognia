@@ -2,7 +2,10 @@
 
 import { fireEvent, render, screen } from "@testing-library/react"
 import { ComposerDecorationLayer } from "./composer-decoration-layer"
-import { BUILTIN_GLACIER_DECORATION_ID, DEFAULT_SEASONAL_EFFECTS } from "@/types/appearance"
+import {
+  BUILTIN_GLACIER_DECORATION_ID,
+  DEFAULT_SEASONAL_EFFECTS,
+} from "@cognia/plugin-contract/types/appearance/index"
 
 let mockReduce = false
 

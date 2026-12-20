@@ -38,7 +38,7 @@ import {
   type A2UIComponentPlacement,
 } from "@cognia/a2ui-core/component-tree"
 import { getRegisteredTypes, getStandardComponentTypes } from "@/lib/a2ui/catalog"
-import type { A2UIComponent } from "@/types/a2ui/schema"
+import type { A2UIComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 import { useWorkspaceContext } from "./a2ui-workspace-context"
 import { ComponentPlacementDialog } from "./component-placement-dialog"
 

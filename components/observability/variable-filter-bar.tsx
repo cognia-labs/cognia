@@ -41,7 +41,7 @@ import {
   toggleFilterValue,
   type TraceFilters,
 } from "@/lib/observability/filters"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { AgentTraceSpan } from "@cognia/plugin-contract/types/agent-trace/span"
 
 // Re-exported for backward compatibility — the pure toggle now lives in
 // `lib/observability/filters.ts` so the click-to-filter breakdown panels can

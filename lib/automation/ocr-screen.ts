@@ -18,7 +18,7 @@ import { OcrError } from "@cognia/ocr/errors"
 import { loadPort } from "@/lib/modules/ports"
 import { desktop, type CallContext } from "./client"
 import type { ImageFormat, Screenshot, ScreenshotOpts } from "./types"
-import type { OcrInput, OcrResult } from "@/types/ocr"
+import type { OcrInput, OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 
 function mimeForFormat(format: ImageFormat): string {
   return format === "jpeg" ? "image/jpeg" : "image/png"

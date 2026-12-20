@@ -6,7 +6,10 @@
 import React from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 import { A2UIWidgetStatus } from "./a2ui-widget-status"
-import type { A2UIComponentProps, A2UIWidgetStatusComponent } from "@/types/a2ui/schema"
+import type {
+  A2UIComponentProps,
+  A2UIWidgetStatusComponent,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 function createProps(
   component: Partial<A2UIWidgetStatusComponent> & {

@@ -74,10 +74,10 @@ const skill: BuiltInSkill<typeof schema> = {
       }
     }
 
-    const { parseConversationKey } = await import("@/types/connectors/event")
+    const { parseConversationKey } = await import("@cognia/plugin-contract/types/connectors/event")
     const { findSessionByConversationKey } = await import("@/lib/connectors/session-bindings")
     const { enqueueGovernedMany } = await import("@/lib/connectors/delivery-gateway")
-    const { newIdempotencyKey } = await import("@/types/connectors/outbound")
+    const { newIdempotencyKey } = await import("@cognia/plugin-contract/types/connectors/outbound")
     const { appendAudit } = await import("@/lib/connectors/audit")
 
     const outcomes: TargetOutcome[] = []

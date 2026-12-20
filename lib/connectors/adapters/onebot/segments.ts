@@ -9,7 +9,7 @@
  * Lossy on unknown segment types: emits a `text` segment with a placeholder.
  */
 
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 export interface OneBotSegment {
   type: string

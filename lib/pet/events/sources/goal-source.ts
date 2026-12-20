@@ -13,7 +13,7 @@
 
 import Dexie from "dexie"
 import { getDb } from "@/lib/db/schema"
-import type { GoalEvent, GoalEventPayload } from "@/types/goal"
+import type { GoalEvent, GoalEventPayload } from "@cognia/plugin-contract/types/goal"
 import type { PetEmit } from "../pet-event-bus"
 
 export type RowObserver<T> = (onRows: (rows: T[]) => void) => () => void

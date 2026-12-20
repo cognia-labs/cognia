@@ -21,7 +21,7 @@ import { Loader2Icon, PencilIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { useGoalControls } from "@/hooks/goal/use-goal-controls"
-import { isTerminalGoalStatus, type Goal } from "@/types/goal"
+import { isTerminalGoalStatus, type Goal } from "@cognia/plugin-contract/types/goal"
 
 export interface GoalObjectiveEditorProps {
   goal: Pick<Goal, "id" | "status" | "config" | "rawObjective" | "safeObjective">

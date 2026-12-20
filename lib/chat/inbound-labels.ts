@@ -10,7 +10,10 @@
  */
 
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
-import type { InboundLabel, InboundLabelSeverity } from "@/types/connectors/inbound-label"
+import type {
+  InboundLabel,
+  InboundLabelSeverity,
+} from "@cognia/plugin-contract/types/connectors/inbound-label"
 
 export const MAX_LABELS_PER_PLUGIN = 8
 export const MAX_LABELS_PER_MESSAGE = 16

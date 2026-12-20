@@ -1,4 +1,4 @@
-import type { EvalCase, EvalSample } from "@/types/eval/eval"
+import type { EvalCase, EvalSample } from "@cognia/plugin-contract/types/eval/eval"
 import {
   createPureModelEvalTarget,
   type PureModelEvalTargetConfig,

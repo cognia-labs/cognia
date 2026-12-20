@@ -5,7 +5,10 @@
 import React from "react"
 import { render } from "@testing-library/react"
 import { A2UIIcon } from "./a2ui-icon"
-import type { A2UIIconComponent, A2UIComponentProps } from "@/types/a2ui/schema"
+import type {
+  A2UIIconComponent,
+  A2UIComponentProps,
+} from "@cognia/plugin-contract/types/a2ui/schema"
 
 describe("A2UIIcon", () => {
   const mockOnAction = jest.fn()

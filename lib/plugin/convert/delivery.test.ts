@@ -1,5 +1,5 @@
 import { PLUGIN_ECOSYSTEMS, assessPluginDelivery } from "./delivery"
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import type { PluginConversionReport } from "./ecosystem"
 
 const manifest = {

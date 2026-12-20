@@ -1,4 +1,4 @@
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 jest.mock("@/lib/notifications/runtime", () => ({ notify: jest.fn().mockResolvedValue("id") }))
 jest.mock("../bus", () => {

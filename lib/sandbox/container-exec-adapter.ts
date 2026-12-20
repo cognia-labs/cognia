@@ -28,7 +28,7 @@ import {
   type SandboxRuntimeRef,
 } from "@cognia/plugin-sdk/api/sandbox"
 import { isHeadlessHost, isTauri } from "@/lib/platform/detect"
-import type { SandboxPlacement } from "@/types/sandbox/environment-spec"
+import type { SandboxPlacement } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 import { isPathUnderRoot } from "./policy-bridge"
 
 /** The default command timeout when a tool call names none, in seconds. */

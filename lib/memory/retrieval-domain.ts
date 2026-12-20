@@ -22,7 +22,7 @@
 import { createContextManager } from "@cognia/rag/context-manager"
 import type { ContextTurnContext } from "@/lib/modules/manifest-types"
 import { RetrievalDomainUnavailableError } from "@/lib/retrieval/domain-errors"
-import { resolveMemoryConfig, type Memory } from "@/types/memory/memory"
+import { resolveMemoryConfig, type Memory } from "@cognia/plugin-contract/types/memory/memory"
 import type {
   RetrievalDomainPortBase,
   RetrievalScopeMap,

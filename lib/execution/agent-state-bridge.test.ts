@@ -11,8 +11,8 @@ import {
   EXECUTION_RUN_EVENT_RETENTION_MS,
   sweepExecutionRunEventRetention,
 } from "@/lib/db/execution-runs"
-import type { Goal } from "@/types/goal"
-import type { AgentPlan } from "@/types/agent/plan"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 import {
   agentStateExecutionRunId,
   startAgentStateExecutionBridge,

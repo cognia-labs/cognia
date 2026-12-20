@@ -12,7 +12,7 @@ import {
   enqueuePetWork,
   type PetScopeToken,
 } from "@/lib/pet/runtime/pet-scope"
-import type { PetProfile } from "@/types/pet"
+import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
 
 export const MAX_PET_NAME = MAX_NAME
 

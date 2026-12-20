@@ -6,7 +6,7 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 
 import { createEditorStore } from "@/lib/workflow/editor/store"
 import type { EditorPreviewOutcome } from "@/lib/workflow/remote/editor-preview-run"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 const startEditorPreviewRun = jest.fn<Promise<EditorPreviewOutcome>, unknown[]>()
 jest.mock("@/lib/workflow/remote/editor-preview-run", () => ({

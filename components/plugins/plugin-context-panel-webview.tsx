@@ -29,8 +29,8 @@ import {
   onWebviewMessage,
   subscribeWebviews,
 } from "@/lib/plugin/registries/webview-registry"
-import type { ContextPanelRenderProps } from "@/types/context-workbench"
-import type { PluginContextPanelRenderer } from "@/types/plugin/plugin-context-panel"
+import type { ContextPanelRenderProps } from "@cognia/plugin-contract/types/context-workbench"
+import type { PluginContextPanelRenderer } from "@cognia/plugin-contract/types/plugin/plugin-context-panel"
 
 interface WebviewPanelProps extends ContextPanelRenderProps {
   pluginId: string

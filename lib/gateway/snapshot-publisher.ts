@@ -32,7 +32,10 @@ import type {
   GatewaySubscriptionWindow,
   GatewayTransportSnapshot,
 } from "@/types/gateway"
-import type { AccountSummary, ProviderLimits } from "@/types/subscription"
+import type {
+  AccountSummary,
+  ProviderLimits,
+} from "@cognia/plugin-contract/types/subscription/index"
 import type { ModelMapping } from "@cognia/provider-types/model-mapping"
 import type { RoutingStrategy } from "@cognia/provider-types/auto-router"
 import { getCatalogModelMetadata } from "@/lib/ai/providers/models-dev-sync"
@@ -887,7 +890,7 @@ export async function buildEnrichedGatewaySnapshot(
     { latestLimitsSnapshot },
   ] = await Promise.all([
     import("@/lib/subscription/core/provider-registry"),
-    import("@/types/subscription/opencode"),
+    import("@cognia/plugin-contract/types/subscription/opencode"),
     import("@/lib/ai/providers/provider-attempt-options"),
     import("@/lib/subscription/core/transport"),
     import("@/lib/subscription/limits/store"),

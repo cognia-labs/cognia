@@ -19,7 +19,7 @@ import { Card } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
 import { listTwins } from "@/lib/db/twins"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 export interface TeamKnowledgeTwinsCardProps {
   team: AgentTeam

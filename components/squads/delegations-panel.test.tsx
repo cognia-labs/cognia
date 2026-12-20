@@ -3,8 +3,8 @@
  */
 
 import { render, screen, fireEvent } from "@testing-library/react"
-import type { TeamDelegationRecord } from "@/types/agent/agent-team"
-import type { ExecutionRun } from "@/types/execution/run"
+import type { TeamDelegationRecord } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 // The child runs a launched delegation links to, read as the live query would.
 jest.mock("@/hooks/data/use-client-live-query", () => {

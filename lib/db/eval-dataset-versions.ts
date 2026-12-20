@@ -12,8 +12,8 @@
  * their `cases` array and are still readable.
  */
 
-import type { EvalDatasetVersion } from "@/types/eval/version"
-import type { EvalCase } from "@/types/eval/eval"
+import type { EvalDatasetVersion } from "@cognia/eval-core/domain/version"
+import type { EvalCase } from "@cognia/plugin-contract/types/eval/eval"
 import { getDb } from "./schema"
 import { listCases, reconcileAssetReferences } from "./eval-datasets"
 

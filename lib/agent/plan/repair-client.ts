@@ -1,4 +1,4 @@
-import type { AgentPlan } from "@/types/agent/plan"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import { sessionWorkspaceId } from "@/lib/workspace/session-workspace"
 import { loggers } from "@cognia/logging"

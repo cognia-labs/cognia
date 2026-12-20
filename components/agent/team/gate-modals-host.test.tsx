@@ -7,7 +7,7 @@ import en from "@/i18n/messages/en.json"
 import { GateModalsHost } from "./gate-modals-host"
 import { usePendingGatesStore } from "@/stores/agent/pending-gates-store"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
-import type { AgentTeammate } from "@/types/agent/agent-team"
+import type { AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { RecordGateAnswerInput } from "@/lib/squads/gates/record-gate-answer"
 
 const approveMock = jest.fn()

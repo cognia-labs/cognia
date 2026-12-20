@@ -13,7 +13,7 @@
 
 import { z } from "zod"
 
-import { ISSUE_PRIORITIES } from "@/types/issues"
+import { ISSUE_PRIORITIES } from "@cognia/plugin-contract/types/issues/index"
 
 import { registerBuiltInSkill } from "../registry"
 import type { BuiltInSkill } from "../types"

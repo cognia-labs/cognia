@@ -1,4 +1,4 @@
-import type { IssueRun } from "@/types/issues"
+import type { IssueRun } from "@cognia/plugin-contract/types/issues/index"
 /**
  * @jest-environment jsdom
  */
@@ -169,8 +169,8 @@ jest.mock("@/components/plugins/plugin-extension-slot", () => ({
 
 import userEvent from "@testing-library/user-event"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { statusCategoryOf } from "@/types/issues"
-import type { IssueProject } from "@/types/issues"
+import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
+import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import type { LabelRow } from "@/types/labels"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { FULL_ISSUE_CAPABILITIES, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"

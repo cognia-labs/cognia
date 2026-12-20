@@ -20,8 +20,8 @@
 //   - Tritanopia: Krzywinski/Birol (2024) "Visualizing biological data" —
 //     8-color tritan-safe palette. Re-encoded in oklch.
 
-import type { ThemeColors } from "@/types/plugin/plugin"
-import type { ColorblindMode } from "@/types/appearance"
+import type { ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { ColorblindMode } from "@cognia/plugin-contract/types/appearance/index"
 
 /**
  * The categorical tokens every CVD palette re-colours. `workflowAnnotation` and

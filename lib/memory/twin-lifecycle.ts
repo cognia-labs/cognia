@@ -2,7 +2,7 @@ import { appendMemoryAuditEvent } from "@/lib/db/memory-governance"
 import { invalidateMemory, listMemories } from "@/lib/db/memories"
 import { getSettings } from "@/lib/db/settings"
 import { tryBuildMemoryVectorSink } from "@/lib/memory/runtime/build-deps"
-import { resolveMemoryConfig } from "@/types/memory/memory"
+import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 
 interface TwinMemoryLifecycleDeps {
   list: typeof listMemories

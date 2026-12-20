@@ -5,7 +5,7 @@ import { render, screen, act } from "@testing-library/react"
 import { useNodeDecoration } from "./use-node-decoration"
 import { createEditorStore, type EditorStore } from "./store"
 import { EditorStoreProvider } from "./store-context"
-import type { VisualWorkflow } from "@/types/workflow/visual"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 function makeWorkflow(): VisualWorkflow {
   return {

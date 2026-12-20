@@ -1,6 +1,6 @@
 ---
 title: Type & Contract
-description: types/agent/external-agent.ts (2168 lines) — the single source of truth for the external-agent runtime. The protocol/transport taxonomy, the full ACP type surface, the config/session/message/event models, the canonical validity & branch-reason types, and the serialization helpers and type guards every other module depends on.
+description: packages/plugin-contract/src/types/agent/external-agent.ts (2168 lines) — the single source of truth for the external-agent runtime. The protocol/transport taxonomy, the full ACP type surface, the config/session/message/event models, the canonical validity & branch-reason types, and the serialization helpers and type guards every other module depends on.
 ---
 
 # Type & Contract
@@ -8,7 +8,7 @@ description: types/agent/external-agent.ts (2168 lines) — the single source of
 <Status variant="stable" />
 
 <TLDR>
-  `types/agent/external-agent.ts` is the contract the whole runtime is typed against — 2168 lines,
+  `packages/plugin-contract/src/types/agent/external-agent.ts` is the contract the whole runtime is typed against — 2168 lines,
   zero runtime logic beyond serialization helpers and type guards. It declares **six** type
   families: the **protocol/transport taxonomy** (`ExternalAgentProtocol`, `:16`), the **canonical
   diagnostics model** (`ExternalAgentBranchReasonCode` `:36`, `ExternalAgentBranchOutcome` `:59`,
@@ -20,7 +20,7 @@ description: types/agent/external-agent.ts (2168 lines) — the single source of
 </TLDR>
 
 <StatGrid>
-  <Stat label="File size" value="2168 lines" hint="types/agent/external-agent.ts — types + guards + serializers only" />
+  <Stat label="File size" value="2168 lines" hint="packages/plugin-contract/src/types/agent/external-agent.ts — types + guards + serializers only" />
   <Stat label="Protocols / transports" value="6 / 4" hint="ExternalAgentProtocol :16 · ExternalAgentTransport :27" />
   <Stat label="Branch reason codes" value="18" hint="ExternalAgentBranchReasonCode :36" />
   <Stat label="Event variants" value="21" hint="ExternalAgentEvent union :1673" />
@@ -68,7 +68,7 @@ The product-surface layer (see [Ecosystem & presets](./ecosystem-presets)) is ty
 ## The ACP Wire Surface
 
 `@cognia/agent-contracts/external-agent` (`packages/agent-contracts/src/external-agent.ts`,
-re-exported by `types/agent/external-agent.ts`) mirrors the
+re-exported by `packages/plugin-contract/src/types/agent/external-agent.ts`) mirrors the
 [Agent Client Protocol v1 (schema v1.38.0)](https://agentclientprotocol.com) spec alongside
 `@agentclientprotocol/sdk@2.15.0` so [`@cognia/agent-acp/client`](./acp-client) stays strictly
 typed across every host port. The major groups:

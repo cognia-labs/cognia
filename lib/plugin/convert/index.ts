@@ -16,7 +16,7 @@ import { mergeContribution, parseExistingManifest } from "./merge"
 import { renderProject } from "./scaffold"
 import { buildSkill, listSkillCandidates } from "./skill-source"
 import type { ConvertCandidate, ConvertInput, ConvertResult, ConvertSourceKind } from "./types"
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 
 export * from "./types"
 export { CONVERTED_MAIN } from "./manifest"

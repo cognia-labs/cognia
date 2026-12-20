@@ -28,7 +28,7 @@ import { pluginInstall, pluginUpdate } from "../tui/runtime/plugin-controller"
 import { recordOrigin, getOrigin } from "./plugin-origins"
 import type { HostManager } from "./host"
 import type { TuiAction } from "../tui/state/types"
-import type { PluginManifest } from "@/types/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 /** A live manager that holds `demo.plugin` at `status` and records calls. */
 function recordingHost(home: string, status: string) {

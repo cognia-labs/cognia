@@ -57,7 +57,7 @@ import {
   selectAgents,
   selectConnectionStatus,
 } from "@/stores/agent/external-agent-store"
-import type { ExternalAgentDelegationRule } from "@/types/agent/external-agent"
+import type { ExternalAgentDelegationRule } from "@cognia/plugin-contract/types/agent/external-agent"
 
 type DelegationCondition = ExternalAgentDelegationRule["condition"]
 

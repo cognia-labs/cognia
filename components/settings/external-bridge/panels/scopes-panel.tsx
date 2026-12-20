@@ -16,7 +16,7 @@ import {
   ALL_BRIDGE_SCOPES,
   type BridgeScope,
   type ExternalBridgeSettings,
-} from "@/types/external-bridge"
+} from "@cognia/plugin-contract/types/external-bridge/index"
 
 import { groupBridgeScopes } from "../nav-config"
 

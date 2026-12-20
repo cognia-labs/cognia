@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event"
 import { updateGoal } from "@/lib/db/goals"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import type { Goal } from "@/types/goal"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 const isMobileMock = jest.fn(() => false)
 const resolveGoalAcceptanceMock = jest.fn().mockResolvedValue(undefined)

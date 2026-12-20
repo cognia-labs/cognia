@@ -6,9 +6,9 @@ import { hasNoLeakingPii } from "@cognia/redact"
 import { loadPort } from "@/lib/modules/ports"
 import type { CharacterVoiceSource } from "@/lib/plugin/character-pack/character-voice"
 import { canTranscodeAudio, normalizeAudioMime, transcodeAudio } from "@/lib/audio/transcode"
-import type { PlatformAdapter } from "@/types/connectors/adapter"
-import type { ConversationReference } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
+import type { ConversationReference } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
 export function connectorVoiceFormats(adapter: PlatformAdapter, target: ConversationReference) {
   const formats = adapter.voiceFormats?.(target) ?? []

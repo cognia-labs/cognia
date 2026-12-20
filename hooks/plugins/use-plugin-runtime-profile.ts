@@ -18,7 +18,7 @@ import { useSyncExternalStore } from "react"
 
 import { pluginRuntimeProfileFor } from "@/lib/plugin/core/bootstrap"
 import { isNativeMobile, isTauri } from "@/lib/platform/detect"
-import type { PluginRuntimeProfile } from "@/types/plugin"
+import type { PluginRuntimeProfile } from "@cognia/plugin-contract/types/plugin/index"
 
 const NEVER_CHANGES = () => () => {}
 const getServerSnapshot = (): PluginRuntimeProfile => "browser"

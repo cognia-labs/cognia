@@ -24,13 +24,13 @@ import {
 } from "@cognia/agent-config-types/agent-composition"
 import { resolveComposition } from "@/lib/agent/composition/resolve-composition"
 import { appPresetCatalog } from "@/lib/agent/composition/app-preset-catalog"
-import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
+import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
 import {
   narrowPermissionProfile,
   widenedPermissionClasses,
 } from "@cognia/agent-config-types/unattended-permission"
 
-import type { PluginBotPolicyV1 } from "@/types/plugin/plugin-bot"
+import type { PluginBotPolicyV1 } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 /**
  * The layers, outermost first. Order is the audit story, not the arithmetic:

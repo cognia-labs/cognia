@@ -7,7 +7,7 @@
  * (`startExternalAgentRehydration`) and its lazy-manager guard.
  */
 
-import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 import type { ExternalAgentManager } from "@/lib/ai/agent/external/manager"
 import type { ProtocolAdapterRegistryChange } from "@/lib/ai/agent/external/protocol-adapter"
 

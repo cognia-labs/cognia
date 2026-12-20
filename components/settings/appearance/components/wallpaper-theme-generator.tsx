@@ -30,7 +30,7 @@ import {
   recommendBackgroundTuning,
   type WallpaperThemeAnalysis,
 } from "@/lib/appearance/wallpaper-theme-generator"
-import type { Wallpaper } from "@/types/appearance"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 
 export interface WallpaperTuning {
   opacity: number

@@ -118,7 +118,7 @@ describe("destination contribution permissions", () => {
     const manifest = {
       id: PLUGIN,
       backupDestinations: [{ id: "archive", label: "Archive" }],
-    } as import("@/types/plugin").PluginManifest
+    } as import("@cognia/plugin-contract/types/plugin/index").PluginManifest
     const contribution = {
       id: "archive",
       label: "Archive",

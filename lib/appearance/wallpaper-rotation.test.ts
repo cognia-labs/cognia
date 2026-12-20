@@ -9,8 +9,8 @@ import {
 import {
   DEFAULT_WALLPAPER_ROTATION,
   type WallpaperRotationSettings,
-} from "@/types/appearance/wallpaper-rotation"
-import type { Wallpaper } from "@/types/appearance"
+} from "@cognia/plugin-contract/types/appearance/wallpaper-rotation"
+import type { Wallpaper } from "@cognia/plugin-contract/types/appearance/index"
 
 function image(id: string): Wallpaper {
   return {

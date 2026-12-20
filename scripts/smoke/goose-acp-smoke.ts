@@ -14,7 +14,7 @@ import { assessRuntimeVersion } from "@/lib/ai/agent/external/config/runtime-ver
 import type {
   AcpMcpServerConfig,
   ExternalAgentExecutionOptions,
-} from "@/types/agent/external-agent"
+} from "@cognia/plugin-contract/types/agent/external-agent"
 
 class SmokeFailure extends Error {}
 function check(condition: unknown, message: string): asserts condition {

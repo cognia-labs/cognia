@@ -30,7 +30,7 @@ jest.mock("@/stores/squads/agent-team-store/store", () => ({
 }))
 
 import { TeamKnowledgeTwinsCard } from "./team-knowledge-twins-card"
-import type { AgentTeam } from "@/types/agent/agent-team"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 const TWINS = [
   { id: "tw1", name: "Alice", createdAt: 0, updatedAt: 0 },

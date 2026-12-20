@@ -1,4 +1,4 @@
-import type { ProviderId } from "@/types/subscription"
+import type { ProviderId } from "@cognia/plugin-contract/types/subscription/index"
 
 /** Stable persisted key for one vault account's quota-network permission. */
 export function limitsQueryAccountKey(provider: ProviderId, accountId: string): string {

@@ -56,7 +56,7 @@ import {
   runGitUserAction,
 } from "@/lib/git/commands"
 import { cn } from "@/lib/utils"
-import type { GitBranch } from "@/types/git"
+import type { GitBranch } from "@cognia/plugin-contract/types/git/index"
 import { createLogger } from "@cognia/logging"
 
 const log = createLogger("workspace.agentBranches")

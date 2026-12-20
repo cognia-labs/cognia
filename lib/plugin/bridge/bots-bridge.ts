@@ -28,19 +28,19 @@
  * identity, so the host never depends on it.
  */
 
-import type { PluginManifest } from "@/types/plugin/plugin"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import type {
   PluginBotDef,
   PluginBotLifecycleHookName,
   PluginHandlerBotDef,
-} from "@/types/plugin/plugin-bot"
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
 import type {
   BotHandlerResultV1,
   BotHandlerV1,
   BotLifecycleContextV1,
   BotLifecycleHookV1,
   BotRunSnapshotV1,
-} from "@/types/bot/run"
+} from "@cognia/plugin-contract/types/bot/run"
 
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"

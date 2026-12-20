@@ -1,4 +1,4 @@
-import type { PluginCharacterPackDef } from "@/types/plugin/plugin-character-pack"
+import type { PluginCharacterPackDef } from "@cognia/plugin-contract/types/plugin/plugin-character-pack"
 import { getBuiltinPrebootManifest } from "@/lib/plugin/core/builtin-preboot-manifests"
 import { buildOverlayCharacterId } from "@/lib/plugin/registries/character-pack-registry"
 

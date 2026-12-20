@@ -3,7 +3,7 @@ import type {
   IntegrationEventEnvelope,
   IntegrationInboxProjectionDef,
   IntegrationSubscription,
-} from "@/types/plugin/plugin-integration"
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import { createDiagnostic } from "@cognia/diagnostics"
 import {
   appendIntegrationAudit,

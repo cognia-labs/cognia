@@ -17,7 +17,7 @@
  * both are easy to write by accident, so the composition lives here.
  */
 
-import { DEFAULT_MOTION, type MotionSettings } from "@/types/appearance"
+import { DEFAULT_MOTION, type MotionSettings } from "@cognia/plugin-contract/types/appearance/index"
 
 /** The media query both the CSS and this module key off. */
 export const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)"

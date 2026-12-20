@@ -10,7 +10,10 @@ import {
   reduceStepStream,
   useStepStream,
 } from "./use-step-stream"
-import type { WorkflowRunEventRow, WorkflowRunRow } from "@/types/workflow/visual"
+import type {
+  WorkflowRunEventRow,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 function ev(partial: Partial<WorkflowRunEventRow> & Pick<WorkflowRunEventRow, "ts" | "type">) {
   return {

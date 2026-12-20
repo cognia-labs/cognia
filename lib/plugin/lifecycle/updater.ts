@@ -74,8 +74,8 @@ import {
   runtimeResumeStateOf,
   type RuntimeResumeState,
 } from "./runtime-state"
-import type { Plugin, PluginManifest } from "@/types/plugin"
-import type { PluginInstallOrigin } from "@/types/plugin/plugin-cogset"
+import type { Plugin, PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
+import type { PluginInstallOrigin } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import type { StagedPluginUpdate } from "../package/marketplace"
 import type { PluginGraphReservation } from "../core/lifecycle-coordinator"
 // Type-only: erased at compile time, so the Open VSX modules stay behind the

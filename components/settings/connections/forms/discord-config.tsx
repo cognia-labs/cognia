@@ -36,8 +36,8 @@ import {
   WebhookUrlCard,
 } from "@/components/settings/connections/forms/shared/webhook-url-card"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import type { TransportMode } from "@/types/connectors/adapter"
-import { defaultTriggerPolicyFor } from "@/types/connectors/policy"
+import type { TransportMode } from "@cognia/plugin-contract/types/connectors/adapter"
+import { defaultTriggerPolicyFor } from "@cognia/plugin-contract/types/connectors/policy"
 import { useAdapterCredentials } from "@/hooks/connectors/use-adapter-credentials"
 import { AdapterFormSections, type FormSection } from "./_shared/adapter-form-sections"
 import { CredentialInput } from "./_shared/credential-input"

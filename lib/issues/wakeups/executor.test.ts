@@ -15,7 +15,7 @@ jest.mock("@/lib/scheduler/task-scheduler", () => ({
   registerTaskExpiryHandler: jest.fn(),
 }))
 
-import type { IssueActor, IssueWakeupEvidence } from "@/types/issues"
+import type { IssueActor, IssueWakeupEvidence } from "@cognia/plugin-contract/types/issues/index"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createIssueProject, updateIssueProject } from "@/lib/db/issue-projects"

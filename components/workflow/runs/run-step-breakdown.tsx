@@ -10,7 +10,10 @@ import { useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { FlameIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
-import type { VisualWorkflow, WorkflowRunEventRow } from "@/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowRunEventRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import {
   Table,
   TableBody,

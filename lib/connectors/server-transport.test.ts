@@ -12,7 +12,7 @@ import {
   resolveConnectorApiBase,
   resolveConnectorsIngressBase,
 } from "./server-transport"
-import type { TransportMode } from "@/types/connectors/adapter"
+import type { TransportMode } from "@cognia/plugin-contract/types/connectors/adapter"
 
 function adapter(modes: TransportMode[]) {
   return { meta: { transportModes: modes } } as unknown as Parameters<

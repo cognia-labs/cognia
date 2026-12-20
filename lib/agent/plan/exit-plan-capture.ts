@@ -23,7 +23,7 @@ import type {
   CreatePlanInput,
   CreatePlanStepInput,
   PlanConfig,
-} from "@/types/agent/plan"
+} from "@cognia/plugin-contract/types/agent/plan"
 
 /**
  * Split a markdown plan body into ordered step titles. Recognises `-`/`*`

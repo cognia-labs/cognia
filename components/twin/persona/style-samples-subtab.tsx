@@ -29,7 +29,7 @@ import {
   setStyleSamplePinned,
   updateStyleSample,
 } from "@/lib/db/twin-profile"
-import type { StyleSample } from "@/types/twin"
+import type { StyleSample } from "@cognia/plugin-contract/types/twin/index"
 import { StyleSampleEditorDialog } from "./style-sample-editor-dialog"
 
 export interface StyleSamplesSubtabProps {

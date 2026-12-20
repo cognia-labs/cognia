@@ -35,7 +35,7 @@ import { getCatalogModelsForProvider } from "@cognia/provider-core/providers/mod
 import { discoverBedrockModelsViaSidecar } from "@/lib/ai/providers/sidecar-models"
 import type { ProviderSettingsSnapshot, ResolvedProvider } from "@/lib/ai/provider-consumption"
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
-import type { SubscriptionProviderDefinition } from "@/types/subscription/provider-definition"
+import type { SubscriptionProviderDefinition } from "@cognia/plugin-contract/types/subscription/provider-definition"
 
 import { credentialAffinityOf } from "../credential-affinity"
 import { ProviderOperationFailureError } from "../failure"

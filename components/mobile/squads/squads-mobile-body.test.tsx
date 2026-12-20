@@ -11,7 +11,7 @@ import { SquadsMobileBody } from "./squads-mobile-body"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { usePendingGatesStore } from "@/stores/agent/pending-gates-store"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { AgentTeam, TeamStatus } from "@/types/agent/agent-team"
+import type { AgentTeam, TeamStatus } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { SquadRouteState } from "@/hooks/squads/use-squad-route-state"
 
 jest.mock("@/hooks/squads/use-squad-readiness", () => ({

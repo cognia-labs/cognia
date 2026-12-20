@@ -30,8 +30,8 @@ import type {
   ConsensusType,
   CreateConsensusInput,
   SharedMemoryEntry,
-} from "@/types/agent/agent-team"
-import type { AuditKind } from "@/types/connectors/audit"
+} from "@cognia/plugin-contract/types/agent/agent-team"
+import type { AuditKind } from "@cognia/plugin-contract/types/connectors/audit"
 import { conversationChannelFor } from "@/lib/chat/conversation-channel"
 import type { OutboundAuthorization } from "@/lib/policy/action-review/plan-delivery"
 import type {
@@ -632,7 +632,7 @@ export async function defaultTeamToolDeps(): Promise<TeamToolDeps> {
       if (caller.executionRunId) {
         const [{ getExecutionRun }, { isTerminalRunStatus }] = await Promise.all([
           import("@/lib/db/execution-runs"),
-          import("@/types/execution/run"),
+          import("@cognia/plugin-contract/types/execution/run"),
         ])
         const execRun = await getExecutionRun(caller.executionRunId).catch(() => undefined)
         if (execRun && isTerminalRunStatus(execRun.status)) {

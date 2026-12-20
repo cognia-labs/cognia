@@ -16,7 +16,10 @@ import { useFormatter, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { exportCanvasDocument, type CanvasExportOutcome } from "@/lib/canvas/document-export"
 import type { DocumentLoss } from "@/lib/files/document-writer/blocks"
-import type { ArtifactExportFormat, CanvasDocument } from "@/types/artifact/artifact"
+import type {
+  ArtifactExportFormat,
+  CanvasDocument,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 /**
  * A message key under `canvas.exportMenu` and its values. A `warning` names

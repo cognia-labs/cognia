@@ -5,7 +5,7 @@ import { renderHook } from "@testing-library/react"
 
 import { requireHostFeature, requirePlatform } from "@/lib/devices/placement-directory"
 import type { RemoteHostInput } from "@/lib/devices/types"
-import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 
 import { useDeviceOptions } from "./use-device-options"
 

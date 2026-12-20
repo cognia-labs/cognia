@@ -1,11 +1,11 @@
 import * as personalSinkHost from "@/lib/execution/personal-sink"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type {
   ExecutionRun,
   ExecutionRunBinding,
   RunControlAction,
   RunControlCommand,
-} from "@/types/execution/run"
+} from "@cognia/plugin-contract/types/execution/run"
 import { safeStableActivityId } from "@/lib/execution/run-activity"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { getDb } from "@/lib/db/schema"

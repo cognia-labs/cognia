@@ -45,9 +45,9 @@ import { useCharacter } from "@/lib/data-hooks/context"
 import { avatarColor, avatarGlyph } from "@/lib/ui/avatar"
 import type { ImModePresetId } from "@/lib/connectors/composition/im-mode-presets"
 import { ConversationModeControl } from "./conversation-mode-control"
-import { parseConversationKey } from "@/types/connectors/event"
-import type { TriggerPolicy } from "@/types/connectors/policy"
-import type { PlatformKind } from "@/types/connectors/platform-kind"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
+import type { TriggerPolicy } from "@cognia/plugin-contract/types/connectors/policy"
+import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 
 interface ConversationHeaderProps {
   conversationKey: string

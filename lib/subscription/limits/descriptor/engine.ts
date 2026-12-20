@@ -27,8 +27,8 @@ import type {
   SourceDescriptor,
   WindowSelect,
   WindowSpec,
-} from "@/types/subscription"
-import type { SubscriptionUsageResponseParser } from "@/types/subscription/provider-definition"
+} from "@cognia/plugin-contract/types/subscription/index"
+import type { SubscriptionUsageResponseParser } from "@cognia/plugin-contract/types/subscription/provider-definition"
 
 export type RunnableDescriptor = Omit<SourceDescriptor, "extract"> & {
   extract?: DescriptorExtract

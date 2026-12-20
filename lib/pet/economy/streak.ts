@@ -4,7 +4,7 @@
 // are backfilled once from the (≤2000-row) activity ledger — a bounded full
 // scan, deliberately index-free.
 
-import { normalizeStreak, type PetStreak } from "@/types/pet"
+import { normalizeStreak, type PetStreak } from "@cognia/plugin-contract/types/pet/index"
 import type { PetCarePauseWindow } from "@/types/pet/host-profile"
 import { streakGapExcused } from "@/lib/pet/care/pause"
 
