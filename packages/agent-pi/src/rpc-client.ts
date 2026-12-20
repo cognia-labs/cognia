@@ -82,7 +82,7 @@ import {
 } from "./rpc-events"
 import { promptInputPassesGate } from "@cognia/agent-runtime-kit/prompt-gate"
 import {
-  PI_BUILTIN_TOOLS,
+  PI_ALL_RUNTIME_TOOLS,
   PI_TOOL_POLICY_ENV,
   applyConfiguredApprovalToPiPolicy,
   type PiToolPatternMatcher,
@@ -113,8 +113,10 @@ import { PI_RPC_EXECUTION_SEMANTICS, PI_RPC_PROTOCOL } from "./manifest"
 // Version policy
 // ============================================================================
 
-/** The one version this integration is certified against (ADR-0119). */
-export const PI_CERTIFIED_VERSION = "1.0.2"
+/** The release this integration is certified against (ADR-0119, matches agent-versions.json). */
+export const PI_CERTIFIED_VERSION = "1.10.0"
+/** Earliest Pi release supporting the extended RPC session-operations and user_bash contract. */
+export const PI_SESSION_OPS_MIN_VERSION = "1.0.2"
 /** Retain compatibility with the original RPC contract, including responses without disposition. */
 export const PI_MINIMUM_VERSION = "0.85.1"
 
@@ -225,7 +227,22 @@ export function extensionPolicyArgs(policy: PiExtensionPolicy): string[] {
 }
 
 const PI_READ_ONLY_FLOOR = ["read", "grep", "find", "ls"]
-const PI_BUILTIN_TOOL_NAMES = new Set([...PI_READ_ONLY_FLOOR, "edit", "write", "bash"])
+const PI_RUNTIME_TOOL_NAMES = new Set<string>(PI_ALL_RUNTIME_TOOLS)
+
+/** Extract Pi's `--agent-dir <dir>` value from argv (space-separated, last one wins, stops at `--`). */
+export function extractPiAgentDirArg(args: readonly string[] | undefined): string | undefined {
+  if (!args?.length) return undefined
+  let agentDir: string | undefined
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === "--") break
+    if (arg === "--agent-dir" && args[i + 1]) {
+      const value = args[++i]?.trim()
+      if (value) agentDir = value
+    }
+  }
+  return agentDir
+}
 
 /**
  * Tools Pi may keep loaded, per permission mode. Empty means "no restriction".
@@ -263,7 +280,7 @@ export function processToolFloor(
   if (permissionMode === "dontAsk") {
     const declared = new Set(options.extensionTools ?? [])
     return (allowedTools ?? []).filter(
-      (tool) => PI_BUILTIN_TOOL_NAMES.has(tool) || declared.has(tool)
+      (tool) => PI_RUNTIME_TOOL_NAMES.has(tool) || declared.has(tool)
     )
   }
   if (permissionMode === "bypassPermissions") return []
@@ -401,6 +418,9 @@ export type PiPackageResolver = (
   refs: readonly string[],
   context: PiPackageResolverContext
 ) => Promise<PiHostedPackage[]>
+
+/** Env var explicitly enabling trusted-project settings in `user_bash` (`SettingsManager`). */
+export const PI_TRUST_PROJECT_ENV = "COGNIA_TOOLHOST_PI_TRUST_PROJECT"
 
 /**
  * Env key carrying the package directories the desktop sandbox wrapper must
@@ -831,6 +851,11 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     cleanupFailed: boolean
   }> {
     const command = config.process?.command ?? "pi"
+    const configuredAgentDir = extractPiAgentDirArg(config.process?.args)
+    const effectiveArgs =
+      configuredAgentDir && !args.includes("--agent-dir")
+        ? ["--agent-dir", configuredAgentDir, ...args]
+        : args
     const probeId = `${config.id}:${label}-probe:${Date.now()}:${++this.probeSeq}`
     let stdout = ""
     let exitCode: number | null = null
@@ -865,7 +890,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
         id: probeId,
         sandboxPolicy: config.sandboxPolicy,
         command,
-        args,
+        args: effectiveArgs,
         cwd: config.process?.cwd,
         // A probe that answers about the user's Pi has to run as the user's
         // Pi runs. Provider credentials and base URLs live in this env, so a
@@ -922,8 +947,18 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
 
   private sessionListOverrides(): PiSessionListOptions | undefined {
     const env = this._config?.process?.env
-    const agentDir = env?.PI_CODING_AGENT_DIR?.trim() || undefined
-    const sessionDir = env?.PI_CODING_AGENT_SESSION_DIR?.trim() || undefined
+    const args = this._config?.process?.args ?? []
+    const argAgentDir = extractPiAgentDirArg(args)
+    let argSessionDir: string | undefined
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i]
+      if (arg === "--") break
+      if (arg === "--session-dir" && args[i + 1]) {
+        argSessionDir = args[++i]?.trim() || undefined
+      }
+    }
+    const agentDir = argAgentDir ?? (env?.PI_CODING_AGENT_DIR?.trim() || undefined)
+    const sessionDir = argSessionDir ?? (env?.PI_CODING_AGENT_SESSION_DIR?.trim() || undefined)
     return agentDir || sessionDir ? { agentDir, sessionDir } : undefined
   }
 
@@ -1091,12 +1126,13 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     }
     const source = this.processes.get(sessionId)
     const sourcePiId = source?.piSessionId ?? sessionId
+    // Always spawn with `--fork <sourcePiId>`: Pi 1.10.0 has no `--fork-at`
+    // CLI flag, and `--session <sourcePiId>` both opens the live source file
+    // writable and blocks on interactive `promptConfirm` when `cwd` differs.
     const forked = await this.startSession(
       this.newSessionId(),
       { ...(source?.createOptions ?? this.sessionOptions.get(sessionId) ?? {}), ...options },
-      {
-        forkFrom: sourcePiId,
-      }
+      { forkFrom: sourcePiId }
     )
     if (!targetEntryId) return forked
     try {
@@ -1118,21 +1154,13 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     sessionId: string,
     options?: SessionCreateOptions
   ): Promise<ExternalAgentSession> {
-    const forked = await this.forkSession(sessionId, {
+    // `--fork <sourcePiId> --session-id <newId>` already creates a new session
+    // copy on disk without risking an orphan intermediate JSONL file.
+    return this.forkSession(sessionId, {
       ...options,
       forkAtEntryId: undefined,
       forkAt: undefined,
     })
-    try {
-      const result = await this.requireProcess(forked.id).peer.sendCommand<{ cancelled: boolean }>(
-        "clone"
-      )
-      if (result.cancelled) throw new Error("Pi session clone was cancelled")
-      return await this.refreshSessionIdentity(forked.id)
-    } catch (error) {
-      await this.closeSession(forked.id)
-      throw error
-    }
   }
 
   private sessionOptions = new Map<string, SessionCreateOptions>()
@@ -1141,7 +1169,11 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
   private async startSession(
     piSessionId: string,
     options: SessionCreateOptions,
-    extra: { forkFrom?: string; resumed?: boolean; startEpoch?: number } = {}
+    extra: {
+      forkFrom?: string
+      resumed?: boolean
+      startEpoch?: number
+    } = {}
   ): Promise<ExternalAgentSession> {
     if (!this._config || !this.isConnected()) throw new Error("Pi adapter is not connected")
     const generation = this.connectionGeneration
@@ -1224,7 +1256,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
           resolvePiToolPolicy(options.permissionMode, options.allowedTools, packages.tools),
           config,
           this.matchToolPattern,
-          [...PI_BUILTIN_TOOLS, ...packages.tools]
+          [...PI_ALL_RUNTIME_TOOLS, ...packages.tools]
         )
         // Managed PreToolUse hooks apply (ADR-0040, D24): no native call runs
         // before the host's hooks have seen it.
@@ -1345,6 +1377,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
 
         ensureConnected()
         if (createdRecord.disposing) throw new Error("Pi session closed during startup")
+        const trustProject = !restrictDiscovery && this.extensionPolicy() === "trusted-project"
         const spawnConfig: { config: AgentProcessSpawnSpec } = {
           config: {
             id: agentId,
@@ -1353,10 +1386,13 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
             args,
             cwd,
             env: {
-              // The package-roots request is set ONLY from resolved packages
-              // below — a value typed into the agent's own env is discarded.
+              // The package-roots and project-trust flags are set ONLY by
+              // Cognia below — values typed into the agent's own env are dropped.
               ...withPiSubagentExtensions(
-                withoutKey(config.process?.env, PI_PACKAGE_ROOTS_ENV),
+                withoutKey(
+                  withoutKey(config.process?.env, PI_PACKAGE_ROOTS_ENV),
+                  PI_TRUST_PROJECT_ENV
+                ),
                 managed?.extensions ?? [],
                 extension
               ),
@@ -1366,6 +1402,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
               COGNIA_TOOLHOST_PI_MCP_SERVERS: JSON.stringify(mcpServers),
               COGNIA_TOOLHOST_PI_MCP_TOOL_POLICY: JSON.stringify(options.nativePolicy?.tools ?? {}),
               COGNIA_TOOLHOST_PI_ADDITIONAL_DIRECTORIES: JSON.stringify(additionalDirectories),
+              ...(trustProject ? { [PI_TRUST_PROJECT_ENV]: "1" } : {}),
               ...(packages.readableRoots.length > 0
                 ? { [PI_PACKAGE_ROOTS_ENV]: JSON.stringify(packages.readableRoots) }
                 : {}),
@@ -1494,16 +1531,27 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     if (extra.forkFrom) args.push("--fork", extra.forkFrom)
     args.push("--session-id", piSessionId)
 
-    args.push(
-      ...extensionPolicyArgs(
-        options.nativePolicy?.tools ||
-          options.nativePolicy?.skills ||
-          options.nativePolicy?.subagents ||
-          options.nativePolicy?.mcpServers
-          ? "isolated"
-          : this.extensionPolicy()
-      )
+    const restrictDiscovery = Boolean(
+      options.nativePolicy?.tools ||
+      options.nativePolicy?.skills ||
+      options.nativePolicy?.subagents ||
+      options.nativePolicy?.mcpServers
     )
+    args.push(...extensionPolicyArgs(restrictDiscovery ? "isolated" : this.extensionPolicy()))
+
+    // Disable Pi 1.x's built-in MCP extension (`builtin:mcp`) whenever Cognia
+    // projects MCP servers (preventing duplicate connections & name collisions
+    // with `~/.pi/agent/mcp.json`) or when running under restrictive modes
+    // (`plan` / `dontAsk` / `nativePolicy`) where `--tools` alone does not stop
+    // `builtin:mcp` from dialing servers and injecting prompt sections.
+    const disableBuiltinMcp =
+      Boolean(options.mcpServers?.length) ||
+      options.permissionMode === "plan" ||
+      options.permissionMode === "dontAsk" ||
+      restrictDiscovery
+    if (disableBuiltinMcp && !args.includes("--no-mcp")) {
+      args.push("--no-mcp")
+    }
 
     // `assertExtensionReady` guarantees interception is available by the time
     // we get here, so this is now always the "intercepted" floor. The
@@ -1514,9 +1562,21 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
       interceptionAvailable: true,
       extensionTools: packages.tools,
     })
+    const excludedTools = new Set<string>()
+    let usedNoTools = false
+
+    // Gateway tasks enforce strict model allowlists and outbound PII checks.
+    // Pi 1.x `codemode` exposes `models.classify()` / `models.generateImages()`
+    // directly from its QuickJS host, bypassing `tool_call` and Cognia's
+    // outbound gate, so exclude `codemode` on Gateway runs even under allowlists.
+    const isGatewayTask = Boolean(this._config?.metadata?.cogniaGatewayTask)
+    if (isGatewayTask) {
+      floor = floor.filter((tool) => tool !== "codemode")
+    }
+
     if (options.nativePolicy?.tools) {
       const policy = options.nativePolicy.tools
-      const available = floor.length ? floor : [...PI_BUILTIN_TOOL_NAMES, ...packages.tools]
+      const available = floor.length ? floor : [...PI_ALL_RUNTIME_TOOLS, ...packages.tools]
       const nativeName = (name: string) =>
         ({ Read: "read", Bash: "bash", Write: "write", Edit: "edit", Glob: "find", Grep: "grep" })[
           name
@@ -1529,19 +1589,36 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
             )) &&
           !policy.deny?.some((rule) => this.matchToolPattern(nativeName(rule), name))
       )
-      const excluded = [...PI_BUILTIN_TOOL_NAMES, ...packages.tools].filter(
-        (name) => !floor.includes(name)
-      )
-      if (excluded.length) args.push("--exclude-tools", excluded.join(","))
+      for (const name of [...PI_ALL_RUNTIME_TOOLS, ...packages.tools]) {
+        if (!floor.includes(name)) excludedTools.add(name)
+      }
     } else if (
       options.mcpServers?.length &&
       (floor.length > 0 || options.permissionMode === "dontAsk")
     ) {
       // Latest Pi applies --tools to dynamically registered extension tools
-      // too. Exclude refused native tools without hiding the MCP projection.
-      const excluded = [...PI_BUILTIN_TOOL_NAMES].filter((name) => !floor.includes(name))
-      if (excluded.length) args.push("--exclude-tools", excluded.join(","))
-    } else if (floor.length > 0) args.push("--tools", floor.join(","))
+      // too. Exclude refused built-in & built-in-extension tools (including
+      // `codemode`, `tool_search`, `powershell`, and MCP resource tools)
+      // without hiding Cognia's MCP projection.
+      for (const name of PI_ALL_RUNTIME_TOOLS) {
+        if (!floor.includes(name)) excludedTools.add(name)
+      }
+    } else if (floor.length > 0) {
+      args.push("--tools", floor.join(","))
+    } else if (options.permissionMode === "dontAsk") {
+      // `dontAsk` with an empty pre-approval list and no MCP servers must
+      // enforce a process-level zero-tool floor rather than leaving Pi's
+      // default built-ins active.
+      args.push("--no-tools")
+      usedNoTools = true
+    }
+
+    if (isGatewayTask && !usedNoTools) {
+      excludedTools.add("codemode")
+    }
+    if (excludedTools.size > 0) {
+      args.push("--exclude-tools", [...excludedTools].join(","))
+    }
 
     // Plugin Pi packages the agent opted into (ADR-0210), in reference order
     // and before Cognia's own extension, so Cognia's interception is still the
@@ -2635,7 +2712,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     const record = this.requireProcess(sessionId)
     if (
       !record.shellInterception ||
-      compareVersions(this.versionVerdict?.version ?? "0", PI_CERTIFIED_VERSION) < 0
+      compareVersions(this.versionVerdict?.version ?? "0", PI_SESSION_OPS_MIN_VERSION) < 0
     )
       throw new Error("Pi shell requires the Cognia user-bash interception extension")
     if (record.busy || record.nativeRunning) throw new Error("Pi shell requires an idle session")
@@ -2673,6 +2750,8 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
         exitCode?: number
         cancelled: boolean
         truncated: boolean
+        fullOutputPath?: string
+        fullOutputError?: string
       }>("bash", { command, excludeFromContext: options.excludeFromContext ?? false }, 120000)
       return {
         output: result.output,
@@ -2680,6 +2759,12 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
         cancelled: result.cancelled,
         truncated:
           result.truncated || result.output.startsWith("[Earlier shell output truncated]\n"),
+        ...(typeof result.fullOutputPath === "string" && result.fullOutputPath
+          ? { fullOutputPath: result.fullOutputPath }
+          : {}),
+        ...(typeof result.fullOutputError === "string" && result.fullOutputError
+          ? { fullOutputError: result.fullOutputError }
+          : {}),
       }
     } catch (error) {
       if (record.shellStopped)
@@ -2728,7 +2813,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
   ): Promise<Partial<ExternalAgentSessionOperationCapabilities>> {
     const record = this.requireProcess(sessionId)
     const currentContract =
-      compareVersions(this.versionVerdict?.version ?? "0", PI_CERTIFIED_VERSION) >= 0
+      compareVersions(this.versionVerdict?.version ?? "0", PI_SESSION_OPS_MIN_VERSION) >= 0
     // Older accepted Pi releases keep their original integration, but do not
     // acquire an unverified claim for APIs only exercised against 1.0.2.
     const extensions: Partial<ExternalAgentSessionOperationCapabilities> = currentContract
@@ -3252,7 +3337,14 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
         id: probeId,
         sandboxPolicy: config.sandboxPolicy,
         command: config.process?.command ?? "pi",
-        args: ["--mode", "rpc", "--no-session", ...extensionPolicyArgs(this.extensionPolicy())],
+        args: [
+          "--mode",
+          "rpc",
+          "--no-session",
+          "--no-mcp",
+          "--no-tools",
+          ...extensionPolicyArgs(this.extensionPolicy()),
+        ],
         cwd: config.process?.cwd,
         // The same env a session gets. Provider credentials live here, and
         // reading the catalog under a different environment is exactly how

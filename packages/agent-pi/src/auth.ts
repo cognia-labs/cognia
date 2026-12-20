@@ -134,6 +134,25 @@ const AUTH_TYPES = new Set<PiAuthType>(["api_key", "oauth"])
  * appended by accident and the `--no-refresh` read-only guarantee cannot be
  * dropped by an edit somewhere else.
  */
+/**
+ * Build argv for `pi auth login <provider>` (Pi 1.5.1+), which authenticates
+ * one provider in an interactive terminal and exits without starting a session.
+ */
+export function buildPiAuthLoginArgs(
+  provider: string,
+  options?: { apiKey?: boolean; noBrowser?: boolean }
+): string[] {
+  const args = ["auth", "login", provider]
+  if (options?.apiKey) args.push("--api-key")
+  else if (options?.noBrowser) args.push("--no-browser")
+  return args
+}
+
+/** Build argv for `pi auth logout <provider>` (Pi 1.5.1+). */
+export function buildPiAuthLogoutArgs(provider: string): string[] {
+  return ["auth", "logout", provider]
+}
+
 export function buildPiAuthCheckArgs(target: { provider: string } | { model: string }): string[] {
   const selector =
     "provider" in target ? ["--provider", target.provider] : ["--model", target.model]
@@ -251,7 +270,13 @@ export type PiModelListing = { status: "ok"; models: PiListedModel[] } | { statu
 export function parsePiModelListing(stdout: string): PiModelListing {
   const lines = stdout.split("\n").map((line) => line.trimEnd())
   const headerIndex = lines.findIndex((line) => /^\s*provider\s+model\b/.test(line))
-  if (headerIndex < 0) return { status: "unreadable" }
+  if (headerIndex < 0) {
+    // Pi 1.x prints `No models available. Use /login ...` (without a table
+    // header) when zero providers have usable credentials. Recognize that
+    // explicit empty state instead of misreporting it as unreadable.
+    if (/^\s*no models available\b/im.test(stdout)) return { status: "ok", models: [] }
+    return { status: "unreadable" }
+  }
   const columns = lines[headerIndex].trim().split(/\s+/)
   const col = (name: string) => columns.indexOf(name)
   const yes = (value: string | undefined) =>

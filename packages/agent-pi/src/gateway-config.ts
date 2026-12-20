@@ -34,6 +34,7 @@ export const piGatewayProfile: GatewayRuntimeProfile = {
   },
   arguments: (_config, _entry) => ({
     values: [
+      "--agent-dir",
       "--skill",
       "--prompt-template",
       "--system-prompt",
@@ -51,6 +52,7 @@ export const piGatewayProfile: GatewayRuntimeProfile = {
       "-nc",
       "--no-extensions",
       "-ne",
+      "--no-mcp",
       "--no-skills",
       "-ns",
       "--no-prompt-templates",

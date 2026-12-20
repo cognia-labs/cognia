@@ -122,7 +122,8 @@ describe("readPiSession", () => {
       createdAt: Date.parse(at(2)),
       usage: {
         inputTokens: 10,
-        outputTokens: 5,
+        // `reasoning` (1) is already included inside Pi's `output` (4); never double-count.
+        outputTokens: 4,
         cacheReadInputTokens: 2,
         cacheCreationInputTokens: 3,
         totalCostUsd: 0.5,
@@ -222,6 +223,7 @@ describe("readPiSession", () => {
     // A model with no counts keeps the model; the notes ride the first message.
     expect(full.session.messages[2]!.annotations).toEqual({ model: "m3" })
     expect(full.session.messages[0]!.annotations).toEqual({
+      contextCleared: true,
       piImport: {
         sessionVersion: 3,
         notes: { "custom:todo": 2, "unknown:mystery": 1, corrupt_lines: 1 },
@@ -543,5 +545,276 @@ describe("Pi 1.8+ session entries, system messages and failed bashExecution", ()
         "/s/empty.jsonl"
       )
     ).toBeNull()
+  })
+
+  it("accepts native Pi custom/hookMessage roles, honors compaction firstKeptEntryId, excludeFromContext, context_edit, toolResult.usage, hidden custom_message, and session_info title/clear", () => {
+    const transcript = jsonl(
+      header(),
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: at(1),
+        message: { role: "user", content: "Old pre-compaction prompt" },
+      },
+      {
+        type: "message",
+        id: "h1",
+        parentId: "u1",
+        timestamp: at(2),
+        message: { role: "hookMessage", content: "v2 hook context" },
+      },
+      {
+        type: "message",
+        id: "a1",
+        parentId: "h1",
+        timestamp: at(3),
+        message: {
+          role: "assistant",
+          provider: "openai",
+          model: "gpt-6",
+          usage: { input: 10, output: 5 },
+          content: [{ type: "toolCall", id: "tc1", name: "codemode", arguments: {} }],
+        },
+      },
+      {
+        type: "message",
+        id: "tr1",
+        parentId: "a1",
+        timestamp: at(4),
+        message: {
+          role: "toolResult",
+          toolCallId: "tc1",
+          toolName: "codemode",
+          content: [{ type: "text", text: "nested ok" }],
+          usage: { input: 3, output: 2, cost: { total: 0.004 } },
+        },
+      },
+      {
+        type: "compaction",
+        id: "cmp1",
+        parentId: "tr1",
+        timestamp: at(5),
+        summary: "Summary up to a1",
+        firstKeptEntryId: "a1",
+      },
+      {
+        type: "message",
+        id: "b1",
+        parentId: "cmp1",
+        timestamp: at(6),
+        message: {
+          role: "bashExecution",
+          command: "cat secret.env",
+          output: "LOCAL_ONLY",
+          exitCode: 0,
+          excludeFromContext: true,
+        },
+      },
+      {
+        type: "message",
+        id: "u2",
+        parentId: "b1",
+        timestamp: at(7),
+        message: { role: "user", content: "Original user text" },
+      },
+      {
+        type: "context_edit",
+        id: "ce-replace",
+        parentId: "u2",
+        timestamp: at(8),
+        targetId: "u2",
+        replacement: "Edited user text for model",
+      },
+      {
+        type: "custom_message",
+        id: "cm-hidden",
+        parentId: "ce-replace",
+        timestamp: at(9),
+        customType: "ext",
+        content: "Hidden extension payload",
+        display: false,
+      },
+      {
+        type: "session_info",
+        id: "si1",
+        parentId: "cm-hidden",
+        timestamp: at(10),
+        name: "My Pi Refactor",
+      }
+    )
+
+    // Legitimate Pi files carrying `hookMessage` / `custom` must NOT be misclassified as OMP.
+    expect(detectPiSession([{ path: "/tmp/s.jsonl", name: "s.jsonl", content: transcript }])).toBe(
+      "match"
+    )
+    const summary = summarizePiSession(transcript, "/tmp/s.jsonl")
+    expect(summary?.title).toBe("My Pi Refactor")
+
+    const read = readPiSession(transcript, "pi-1")
+    expect(read.session.title).toBe("My Pi Refactor")
+    // u1 and h1 precede compaction.firstKeptEntryId ("a1") → marked contextCleared.
+    expect(read.session.messages[0]!.annotations?.contextCleared).toBe(true)
+    expect(read.session.messages[1]!.annotations?.contextCleared).toBe(true)
+    // a1 is kept and receives folded toolResult.usage (10+3=13 input, 5+2=7 output).
+    expect(read.session.messages[2]!.annotations?.contextCleared).toBeUndefined()
+    expect(read.session.messages[2]!.usage).toEqual({
+      inputTokens: 13,
+      outputTokens: 7,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
+      totalCostUsd: 0.004,
+    })
+    // bashExecution with excludeFromContext=true is marked contextCleared.
+    expect(read.session.messages[4]!.annotations?.contextCleared).toBe(true)
+    // u2 retains raw text in parts and carries piContextEditReplacement for continuation seeds.
+    expect(read.session.messages[5]!.parts).toEqual([{ type: "text", text: "Original user text" }])
+    expect(read.session.messages[5]!.annotations?.piContextEditReplacement).toBe(
+      "Edited user text for model"
+    )
+    // Hidden custom_message (display=false) is omitted from visible turns with a loss note.
+    expect(read.session.messages.some((m) => JSON.stringify(m).includes("Hidden extension"))).toBe(
+      false
+    )
+    expect(read.session.losses.map((l) => l.path)).toContain("entries.custom_message")
+
+    // Clearing session_info with empty/blank name falls back to derived user title.
+    const cleared = `${transcript}\n${JSON.stringify({
+      type: "session_info",
+      id: "si2",
+      parentId: "si1",
+      timestamp: at(11),
+      name: "   ",
+    })}`
+    expect(summarizePiSession(cleared, "/tmp/s.jsonl")?.title).toBe("Old pre-compaction prompt")
+    expect(readPiSession(cleared, "pi-1").session.title).toBe("Old pre-compaction prompt")
+  })
+
+  it("preserves Pi 1.5+ concrete responseModel and cost.totalFromProvider metadata", () => {
+    const read = readPiSession(
+      jsonl(
+        header(),
+        {
+          type: "message",
+          id: "u1",
+          parentId: null,
+          timestamp: at(1),
+          message: { role: "user", content: "Route this" },
+        },
+        {
+          type: "message",
+          id: "a1",
+          parentId: "u1",
+          timestamp: at(2),
+          message: {
+            role: "assistant",
+            provider: "radius",
+            model: "radius/auto",
+            responseModel: "deepseek-v4.1-flash",
+            content: [{ type: "text", text: "Routed." }],
+            usage: {
+              input: 20,
+              output: 8,
+              cost: { total: 0.001, totalFromProvider: true },
+            },
+          },
+        }
+      ),
+      "pi-virtual"
+    )
+    expect(read.session.messages[1]!.usageModel).toBe("deepseek-v4.1-flash")
+    expect(read.session.messages[1]!.annotations).toEqual({
+      requestedModel: "radius/auto",
+      costFromProvider: true,
+    })
+  })
+
+  it("never lets context_edit resurrect compacted or excludeFromContext messages, supports toolResult edits, and fails closed on unresolved compaction firstKeptEntryId", () => {
+    const transcript = jsonl(
+      header(),
+      {
+        type: "message",
+        id: "pre-u",
+        parentId: null,
+        timestamp: at(1),
+        message: { role: "user", content: "Pre-compaction secret" },
+      },
+      {
+        type: "compaction",
+        id: "cmp",
+        parentId: "pre-u",
+        timestamp: at(2),
+        summary: "Compacted summary",
+        firstKeptEntryId: "missing-entry-id",
+      },
+      {
+        type: "context_edit",
+        id: "ce-resurrect",
+        parentId: "cmp",
+        timestamp: at(3),
+        targetId: "pre-u",
+        replacement: "Attempted resurrection",
+      },
+      {
+        type: "message",
+        id: "b-excl",
+        parentId: "ce-resurrect",
+        timestamp: at(4),
+        message: {
+          role: "bashExecution",
+          command: "secret",
+          output: "HIDDEN",
+          exitCode: 0,
+          excludeFromContext: true,
+        },
+      },
+      {
+        type: "context_edit",
+        id: "ce-excl",
+        parentId: "b-excl",
+        timestamp: at(5),
+        targetId: "b-excl",
+        replacement: "Should not resurrect !!",
+      },
+      {
+        type: "message",
+        id: "a-tool",
+        parentId: "ce-excl",
+        timestamp: at(6),
+        message: {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "x" } }],
+        },
+      },
+      {
+        type: "message",
+        id: "tr-1",
+        parentId: "a-tool",
+        timestamp: at(7),
+        message: {
+          role: "toolResult",
+          toolCallId: "call-1",
+          toolName: "read",
+          content: [{ type: "text", text: "RAW_SENSITIVE_OUTPUT" }],
+        },
+      },
+      {
+        type: "context_edit",
+        id: "ce-tool",
+        parentId: "tr-1",
+        timestamp: at(8),
+        targetId: "tr-1",
+        replacement: "REDACTED_TOOL_OUTPUT",
+      }
+    )
+    const read = readPiSession(transcript, "pi-edge")
+    // Unresolved firstKeptEntryId fails closed: pre-u stays contextCleared even after non-null context_edit.
+    expect(read.session.messages[0]!.annotations?.contextCleared).toBe(true)
+    // excludeFromContext stays contextCleared even after non-null context_edit.
+    expect(read.session.messages[2]!.annotations?.contextCleared).toBe(true)
+    // Matched toolResult edit is recorded on the owning assistant message.
+    expect(read.session.messages[3]!.annotations?.piToolResultContextEdits).toEqual({
+      "call-1": "REDACTED_TOOL_OUTPUT",
+    })
   })
 })

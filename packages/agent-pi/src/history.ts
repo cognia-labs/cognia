@@ -52,8 +52,8 @@ import { piSessionTree } from "./session-tree"
 /** The Pi version this reader was last verified against. */
 export const PI_HISTORY_FORMAT: HistoryFormatInfo = Object.freeze({
   sourceId: PI_SESSION_SOURCE_ID,
-  verifiedVersion: "1.0.2",
-  verifiedAt: "2026-10-05",
+  verifiedVersion: "1.10.0",
+  verifiedAt: "2026-12-19",
   acceptedExtensions: Object.freeze([".jsonl"]),
 })
 
@@ -95,11 +95,15 @@ export interface PiMessage {
   nestedCalls?: { calls: unknown[]; complete: boolean }
   provider?: string
   model?: string
+  /** Pi 1.5.0+ concrete model reported by the provider (e.g. behind a virtual model). */
+  responseModel?: string
   usage?: Record<string, unknown>
   command?: string
   output?: string
   exitCode?: number | null
   cancelled?: boolean
+  excludeFromContext?: boolean
+  display?: boolean
   fullOutputError?: string
 }
 
@@ -114,6 +118,12 @@ export interface PiEntry {
   model?: string
   thinkingLevel?: string
   summary?: string
+  firstKeptEntryId?: string
+  /** Legacy Pi v1 compaction boundary (0-based entry index). */
+  firstKeptEntryIndex?: number
+  targetId?: string
+  replacement?: unknown
+  display?: boolean
   usage?: Record<string, unknown>
   kind?: string
   customType?: string
@@ -238,9 +248,10 @@ function plainText(parts: readonly HistoryPart[]): string {
  * figure was ZERO while the session still reported imported usage, so the
  * Insights sheet showed Pi sessions an imported-spend section full of zeros.
  *
- * Reasoning tokens are folded into output, matching the OpenCode reader and
- * the live adapters (they are billed as output). A turn with a model but no
- * counts keeps the model as a `model` annotation.
+ * In Pi (`@earendil-works/pi-ai`), `usage.reasoning` is a subset of
+ * `usage.output` — `output` already includes reasoning tokens, so it must
+ * never be added a second time. A turn with a model but no counts keeps the
+ * model as a `model` annotation.
  */
 function usageFields(
   message: PiMessage
@@ -253,32 +264,88 @@ function usageFields(
     }
     return 0
   }
+  const concreteModel = message.responseModel || message.model
   const hasUsage = !!raw && typeof raw === "object" && Object.keys(raw).length > 0
-  if (!hasUsage) return message.model ? { annotations: { model: message.model } } : {}
+  if (!hasUsage) {
+    return concreteModel
+      ? {
+          annotations: {
+            model: concreteModel,
+            ...(message.responseModel && message.model && message.responseModel !== message.model
+              ? { requestedModel: message.model }
+              : {}),
+          },
+        }
+      : {}
+  }
 
   const nativeCost = raw?.cost
-  const cost = [
-    raw?.costUsd,
-    raw?.totalCostUsd,
+  const costObj =
     nativeCost && typeof nativeCost === "object"
-      ? (nativeCost as Record<string, unknown>).total
-      : nativeCost,
-  ].find(
+      ? (nativeCost as Record<string, unknown>)
+      : undefined
+  const cost = [raw?.costUsd, raw?.totalCostUsd, costObj ? costObj.total : nativeCost].find(
     (value): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0
   )
   const usage: HistoryUsage = {
     inputTokens: num("input", "inputTokens", "promptTokens"),
-    outputTokens: num("output", "outputTokens", "completionTokens") + num("reasoning"),
+    outputTokens: num("output", "outputTokens", "completionTokens"),
     cacheReadInputTokens: num("cacheRead", "cacheReadInputTokens"),
     cacheCreationInputTokens: num("cacheWrite", "cacheCreationInputTokens"),
     ...(cost !== undefined ? { totalCostUsd: cost } : {}),
   }
-  return { usage, ...(message.model ? { usageModel: message.model } : {}) }
+  const extraAnnotations: Record<string, unknown> = {}
+  if (message.responseModel && message.model && message.responseModel !== message.model) {
+    extraAnnotations.requestedModel = message.model
+  }
+  if (typeof costObj?.totalFromProvider === "boolean") {
+    extraAnnotations.costFromProvider = costObj.totalFromProvider
+  }
+  return {
+    usage,
+    ...(concreteModel ? { usageModel: concreteModel } : {}),
+    ...(Object.keys(extraAnnotations).length > 0 ? { annotations: extraAnnotations } : {}),
+  }
+}
+
+function foldUsageIntoMessage(target: HistoryMessage, added: HistoryUsage, model?: string): void {
+  const prev = target.usage ?? {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadInputTokens: 0,
+    cacheCreationInputTokens: 0,
+  }
+  const totalCostUsd =
+    prev.totalCostUsd !== undefined || added.totalCostUsd !== undefined
+      ? (prev.totalCostUsd ?? 0) + (added.totalCostUsd ?? 0)
+      : undefined
+  target.usage = {
+    inputTokens: prev.inputTokens + added.inputTokens,
+    outputTokens: prev.outputTokens + added.outputTokens,
+    cacheReadInputTokens: (prev.cacheReadInputTokens ?? 0) + (added.cacheReadInputTokens ?? 0),
+    cacheCreationInputTokens:
+      (prev.cacheCreationInputTokens ?? 0) + (added.cacheCreationInputTokens ?? 0),
+    ...(totalCostUsd !== undefined ? { totalCostUsd } : {}),
+  }
+  if (!target.usageModel && model) target.usageModel = model
+}
+
+function extractContextEditText(replacement: unknown): string {
+  if (typeof replacement === "string") return replacement
+  if (Array.isArray(replacement)) {
+    return plainText(blocksToParts(replacement as PiContentBlock[]))
+  }
+  if (replacement && typeof replacement === "object") {
+    const content = (replacement as { content?: string | PiContentBlock[] }).content
+    if (content !== undefined) return plainText(blocksToParts(contentBlocks(content)))
+  }
+  return ""
 }
 
 interface BuiltTurns {
   messages: HistoryMessage[]
   firstUserText: string
+  sessionName?: string
   model?: string
   /** Count per kind of entry the transcript could not represent exactly. */
   lossy: Map<string, number>
@@ -294,19 +361,84 @@ function isToolPart(part: HistoryPart): part is HistoryToolPart {
  * Tool results are folded back onto the assistant turn that called them, so a
  * transcript renders as one assistant message with resolved tool parts rather
  * than an assistant turn followed by orphan "tool" rows.
+ *
+ * Entries excluded from Pi's active LLM context (summarized away before the
+ * latest `compaction.firstKeptEntryId`, `bashExecution` with
+ * `excludeFromContext: true`, or `context_edit` with `replacement: null`) stay
+ * in the visible transcript for review, marked `annotations.contextCleared: true`
+ * so continuation `branchSeed` / handoff context omits them just like Pi does.
  */
 function buildTurns(chain: readonly PiEntry[]): BuiltTurns {
   const messages: HistoryMessage[] = []
   const lossy = new Map<string, number>()
   let firstUserText = ""
+  let sessionName: string | undefined
   let model: string | undefined
+
+  // Mirror Pi's `buildContextEntries`: when one or more `compaction` entries
+  // exist on the active chain, only the latest compaction summary, entries from
+  // its `firstKeptEntryId` onward, and entries after the compaction enter LLM
+  // context. Earlier entries stay visible in raw history as `contextCleared`.
+  let lastCompactionIdx = -1
+  for (let i = chain.length - 1; i >= 0; i--) {
+    if (chain[i]?.type === "compaction") {
+      lastCompactionIdx = i
+      break
+    }
+  }
+  let firstKeptIdx = -1
+  if (lastCompactionIdx >= 0) {
+    const compaction = chain[lastCompactionIdx]
+    const firstKeptId = compaction?.firstKeptEntryId
+    if (firstKeptId) {
+      firstKeptIdx = chain.findIndex((e, i) => i <= lastCompactionIdx && e.id === firstKeptId)
+    } else if (
+      typeof compaction?.firstKeptEntryIndex === "number" &&
+      Number.isInteger(compaction.firstKeptEntryIndex) &&
+      compaction.firstKeptEntryIndex >= 0 &&
+      compaction.firstKeptEntryIndex <= lastCompactionIdx
+    ) {
+      firstKeptIdx = compaction.firstKeptEntryIndex
+    }
+  }
+  // Match Pi's `buildContextEntries`: if `firstKeptEntryId` is missing or not
+  // found before the compaction, fail closed and omit all entries before it.
+  const isClearedByCompaction = (index: number, type: string | undefined): boolean => {
+    if (lastCompactionIdx < 0 || index >= lastCompactionIdx) return false
+    if (type === "compaction") return true
+    return firstKeptIdx < 0 || index < firstKeptIdx
+  }
 
   /** toolCallId → the message index holding its call part. */
   const toolOwner = new Map<string, number>()
+  /** entry.id → message target metadata, for `context_edit`. */
+  const messageTargetByEntryId = new Map<string, { msgIndex: number; immutableCleared: boolean }>()
+  /** entry.id → matched `toolResult` target metadata, for `context_edit`. */
+  const toolResultTargetByEntryId = new Map<
+    string,
+    { ownerIndex: number; toolCallId: string; immutableCleared: boolean }
+  >()
 
   const note = (kind: string) => lossy.set(kind, (lossy.get(kind) ?? 0) + 1)
 
-  for (const entry of chain) {
+  const pushMessage = (
+    entryIndex: number,
+    entry: PiEntry,
+    msg: HistoryMessage,
+    extraCleared = false
+  ) => {
+    const immutableCleared = extraCleared || isClearedByCompaction(entryIndex, entry.type)
+    if (immutableCleared) {
+      msg.annotations = { ...msg.annotations, contextCleared: true }
+    }
+    const index = messages.length
+    messages.push(msg)
+    if (entry.id) messageTargetByEntryId.set(entry.id, { msgIndex: index, immutableCleared })
+    return index
+  }
+
+  for (let entryIndex = 0; entryIndex < chain.length; entryIndex++) {
+    const entry = chain[entryIndex]!
     const createdAt = Date.parse(entry.timestamp ?? "") || Date.now()
 
     switch (entry.type) {
@@ -327,6 +459,9 @@ function buildTurns(chain: readonly PiEntry[]): BuiltTurns {
             ? { text: resultText, nestedCalls: message.nestedCalls }
             : resultText
           if (message.nestedCalls?.complete === false) note("incomplete_nested_calls")
+          const toolUsage = message.usage
+            ? usageFields({ usage: message.usage, model: message.model }).usage
+            : undefined
           if (owner) {
             owner.parts = owner.parts.flatMap((part) => {
               if (!isToolPart(part) || part.toolCallId !== message.toolCallId) return [part]
@@ -343,16 +478,28 @@ function buildTurns(chain: readonly PiEntry[]): BuiltTurns {
                 ...attachments,
               ]
             })
+            if (toolUsage) foldUsageIntoMessage(owner, toolUsage, message.model)
+            if (entry.id && message.toolCallId && ownerIndex !== undefined) {
+              toolResultTargetByEntryId.set(entry.id, {
+                ownerIndex,
+                toolCallId: message.toolCallId,
+                immutableCleared: isClearedByCompaction(entryIndex, entry.type),
+              })
+            }
           } else {
             // No matching call — keep the output rather than dropping it.
-            messages.push({
+            const msg: HistoryMessage = {
               role: "assistant",
               parts: [
                 historyText(typeof output === "string" ? output : JSON.stringify(output)),
                 ...attachments,
               ],
               createdAt,
-            })
+              ...(toolUsage
+                ? { usage: toolUsage, ...(message.model ? { usageModel: message.model } : {}) }
+                : {}),
+            }
+            pushMessage(entryIndex, entry, msg)
             note("orphan_tool_result")
           }
           break
@@ -364,9 +511,23 @@ function buildTurns(chain: readonly PiEntry[]): BuiltTurns {
           break
         }
 
+        if (role === "custom" || role === "hookMessage") {
+          // Native Pi v1–v3 extension message roles (v3 renamed `hookMessage` to `custom`).
+          if (message.display === false) {
+            note("hidden_custom_message")
+            break
+          }
+          const parts = blocksToParts(contentBlocks(message.content))
+          if (parts.length > 0) {
+            pushMessage(entryIndex, entry, { role: "user", parts, createdAt })
+          }
+          break
+        }
+
         if (role === "bashExecution") {
-          // A direct `!command` the user ran; Pi records it as its own role.
-          // The fallback call id counts from 1 at the first message.
+          // A direct `!command` / `!!command` the user ran; Pi records it as its
+          // own role. `excludeFromContext: true` (`!!`) stays visible in history
+          // while marked `contextCleared` so it never enters continuation seeds.
           const failed =
             message.cancelled === true ||
             (typeof message.exitCode === "number" && message.exitCode !== 0)
@@ -376,24 +537,29 @@ function buildTurns(chain: readonly PiEntry[]): BuiltTurns {
             (message.cancelled === true
               ? "Command cancelled"
               : `Command exited with code ${message.exitCode}`)
-          messages.push({
-            role: "assistant",
-            parts: [
-              historyTool({
-                name: "bash",
-                toolCallId: entry.id ?? `bash-${messages.length + 1}`,
-                input: { command: message.command ?? "" },
-                ...(message.output !== undefined || failed
-                  ? {
-                      result: failed
-                        ? { ok: false as const, errorText: errorDetail }
-                        : { ok: true as const, output: outputText },
-                    }
-                  : {}),
-              }),
-            ],
-            createdAt,
-          })
+          pushMessage(
+            entryIndex,
+            entry,
+            {
+              role: "assistant",
+              parts: [
+                historyTool({
+                  name: "bash",
+                  toolCallId: entry.id ?? `bash-${messages.length + 1}`,
+                  input: { command: message.command ?? "" },
+                  ...(message.output !== undefined || failed
+                    ? {
+                        result: failed
+                          ? { ok: false as const, errorText: errorDetail }
+                          : { ok: true as const, output: outputText },
+                      }
+                    : {}),
+                }),
+              ],
+              createdAt,
+            },
+            message.excludeFromContext === true
+          )
           break
         }
 
@@ -405,30 +571,36 @@ function buildTurns(chain: readonly PiEntry[]): BuiltTurns {
         }
         if (role === "user" && !firstUserText) firstUserText = plainText(parts)
 
-        messages.push({
+        const msgIdx = pushMessage(entryIndex, entry, {
           role: role === "user" ? "user" : "assistant",
           parts,
           createdAt,
           ...usageFields(message),
         })
         for (const part of parts) {
-          if (isToolPart(part)) toolOwner.set(part.toolCallId, messages.length - 1)
+          if (isToolPart(part)) toolOwner.set(part.toolCallId, msgIdx)
         }
         break
       }
 
       case "custom_message": {
-        // Extension-injected context that DID reach the model, so it belongs
-        // in the transcript.
+        // Extension-injected context: hidden entries (`display: false`) are
+        // omitted from visible chat turns with a loss note (matching OMP).
+        if (entry.display === false) {
+          note("hidden_custom_message")
+          break
+        }
         const parts = blocksToParts(contentBlocks(entry.content))
-        if (parts.length > 0) messages.push({ role: "assistant", parts, createdAt })
+        if (parts.length > 0) {
+          pushMessage(entryIndex, entry, { role: "user", parts, createdAt })
+        }
         break
       }
 
       case "compaction":
       case "branch_summary":
         if (entry.summary) {
-          messages.push({
+          pushMessage(entryIndex, entry, {
             role: "assistant",
             parts: [historyText(entry.summary)],
             createdAt,
@@ -446,36 +618,67 @@ function buildTurns(chain: readonly PiEntry[]): BuiltTurns {
           : undefined
         const target = [...messages].reverse().find((m) => m.role === "assistant")
         if (added && target) {
-          const prev = target.usage ?? {
-            inputTokens: 0,
-            outputTokens: 0,
-            cacheReadInputTokens: 0,
-            cacheCreationInputTokens: 0,
-          }
-          const totalCostUsd =
-            prev.totalCostUsd !== undefined || added.totalCostUsd !== undefined
-              ? (prev.totalCostUsd ?? 0) + (added.totalCostUsd ?? 0)
-              : undefined
-          target.usage = {
-            inputTokens: prev.inputTokens + added.inputTokens,
-            outputTokens: prev.outputTokens + added.outputTokens,
-            cacheReadInputTokens:
-              (prev.cacheReadInputTokens ?? 0) + (added.cacheReadInputTokens ?? 0),
-            cacheCreationInputTokens:
-              (prev.cacheCreationInputTokens ?? 0) + (added.cacheCreationInputTokens ?? 0),
-            ...(totalCostUsd !== undefined ? { totalCostUsd } : {}),
-          }
-          if (!target.usageModel && entry.model) target.usageModel = entry.model
+          foldUsageIntoMessage(target, added, entry.model)
         } else if (added) {
           note("unattributed_usage")
         }
         break
       }
 
-      case "context_edit":
-        // Append-only context projection override; raw transcript stays intact.
+      case "context_edit": {
+        // Append-only context projection override: raw transcript stays intact
+        // in UI, while continuation context (`branchSeed`) applies the edit
+        // (last edit per targetId wins). Edits that were themselves compacted
+        // away or target an immutably cleared entry (compacted / `!!`) never
+        // resurrect hidden context.
         note("context_edit")
+        if (entry.targetId && !isClearedByCompaction(entryIndex, entry.type)) {
+          const msgTarget = messageTargetByEntryId.get(entry.targetId)
+          if (msgTarget !== undefined && !msgTarget.immutableCleared) {
+            const targetMsg = messages[msgTarget.msgIndex]!
+            if (entry.replacement === null) {
+              const nextAnnotations: Record<string, unknown> = {
+                ...targetMsg.annotations,
+                contextCleared: true,
+              }
+              delete nextAnnotations.piContextEditReplacement
+              targetMsg.annotations = nextAnnotations
+            } else if (entry.replacement !== undefined) {
+              const replacementText = extractContextEditText(entry.replacement)
+              const nextAnnotations: Record<string, unknown> = {
+                ...targetMsg.annotations,
+                piContextEditReplacement: replacementText,
+              }
+              delete nextAnnotations.contextCleared
+              targetMsg.annotations = nextAnnotations
+            }
+          } else {
+            const toolTarget = toolResultTargetByEntryId.get(entry.targetId)
+            if (toolTarget !== undefined && !toolTarget.immutableCleared) {
+              const ownerMsg = messages[toolTarget.ownerIndex]!
+              const existingEdits =
+                (ownerMsg.annotations?.piToolResultContextEdits as
+                  Record<string, string | null> | undefined) ?? {}
+              const nextValue =
+                entry.replacement === null
+                  ? null
+                  : entry.replacement !== undefined
+                    ? extractContextEditText(entry.replacement)
+                    : undefined
+              if (nextValue !== undefined) {
+                ownerMsg.annotations = {
+                  ...ownerMsg.annotations,
+                  piToolResultContextEdits: {
+                    ...existingEdits,
+                    [toolTarget.toolCallId]: nextValue,
+                  },
+                }
+              }
+            }
+          }
+        }
         break
+      }
 
       case "model_change":
         if (entry.modelId) {
@@ -483,9 +686,14 @@ function buildTurns(chain: readonly PiEntry[]): BuiltTurns {
         }
         break
 
+      case "session_info": {
+        const trimmed = typeof entry.name === "string" ? entry.name.trim() : ""
+        sessionName = trimmed || undefined
+        break
+      }
+
       case "thinking_level_change":
       case "label":
-      case "session_info":
         // Metadata with no transcript equivalent, and no model-visible content.
         break
 
@@ -501,7 +709,7 @@ function buildTurns(chain: readonly PiEntry[]): BuiltTurns {
     }
   }
 
-  return { messages, firstUserText, model, lossy }
+  return { messages, firstUserText, sessionName, model, lossy }
 }
 
 /** The import notes of one transcript as loss entries. */
@@ -528,11 +736,18 @@ function lossesFromNotes(notes: Readonly<Record<string, number>>): SessionLossEn
         detail: `${count} tool result(s) whose call is not on this branch import as assistant text.`,
       }
     }
+    if (note === "hidden_custom_message") {
+      return {
+        path: "entries.custom_message",
+        kind: "dropped",
+        detail: `${count} hidden Pi custom_message entr(ies) (display=false) were omitted from visible chat turns.`,
+      }
+    }
     if (note === "context_edit") {
       return {
         path: "entries.context_edit",
-        kind: "dropped",
-        detail: `${count} Pi context_edit entr(ies) only alter future model context; the original transcript entries are preserved.`,
+        kind: "approximated",
+        detail: `${count} Pi context_edit entr(ies) were applied to continuation context while preserving original history.`,
       }
     }
     if (note === "unattributed_usage") {
@@ -640,7 +855,7 @@ export function readPiSession(content: string, fallbackSessionId: string): Parse
     originalSessionId: nativeSessionId,
     ...(header?.cwd ? { cwd: header.cwd } : {}),
     ...(main.model ? { model: main.model } : {}),
-    title: deriveTitle(main.firstUserText, "Pi session"),
+    title: main.sessionName || deriveTitle(main.firstUserText, "Pi session"),
     messages: main.messages,
     createdAt,
     updatedAt,
@@ -675,7 +890,7 @@ export function readPiSession(content: string, fallbackSessionId: string): Parse
         originalSessionId: nativeSessionId,
         ...(header?.cwd ? { cwd: header.cwd } : {}),
         ...(branch.model ? { model: branch.model } : {}),
-        title: deriveTitle(branch.firstUserText, "Pi branch"),
+        title: branch.sessionName || deriveTitle(branch.firstUserText, "Pi branch"),
         messages: branch.messages,
         createdAt,
         updatedAt: branch.messages[branch.messages.length - 1]!.createdAt,
@@ -707,7 +922,9 @@ const OMP_ONLY_ENTRY_TYPES = new Set([
   "session_init",
   "model_usage",
 ])
-const OMP_ONLY_MESSAGE_ROLES = new Set(["pythonExecution", "custom", "hookMessage", "fileMention"])
+// Only roles unique to Oh My Pi. Do NOT include `"custom"` or `"hookMessage"`,
+// which are native Pi v1–v3 extension message roles.
+const OMP_ONLY_MESSAGE_ROLES = new Set(["pythonExecution", "fileMention"])
 
 function isOmpNativePath(normalizedPath: string): boolean {
   return /(?:^|\/)(?:\.omp|omp\/(?:sessions|profiles))(?:\/|$)/.test(normalizedPath)
@@ -757,11 +974,17 @@ export function summarizePiSession(content: string, locator: string): HistorySes
   if (!isSupportedPiHeader(header)) return null
 
   let firstUserText = ""
+  let sessionName: string | undefined
   let messageCount = 0
   let lastTimestamp = header?.timestamp ?? ""
 
   for (const entry of entries) {
     if (entry.timestamp) lastTimestamp = entry.timestamp
+    if (entry.type === "session_info") {
+      const trimmed = typeof entry.name === "string" ? entry.name.trim() : ""
+      sessionName = trimmed || undefined
+      continue
+    }
     if (entry.type !== "message") continue
     if (entry.message?.role === "system") continue
     messageCount++
@@ -776,7 +999,7 @@ export function summarizePiSession(content: string, locator: string): HistorySes
   return {
     sourceId: PI_SESSION_SOURCE_ID,
     originalSessionId: header?.id ?? locator,
-    title: deriveTitle(firstUserText, "Pi session"),
+    title: sessionName || deriveTitle(firstUserText, "Pi session"),
     messageCount,
     updatedAt: Date.parse(lastTimestamp) || createdAt,
     ...(header?.cwd ? { cwd: header.cwd } : {}),

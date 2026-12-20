@@ -158,7 +158,7 @@ describe("classifyPiVersion", () => {
     // A Pi upgrade must degrade to a warning, not an outage.
     expect(classifyPiVersion("0.85.1").status).toBe("unverified")
     expect(classifyPiVersion("1.0.3").status).toBe("unverified")
-    expect(classifyPiVersion("1.0.2-beta.1").status).toBe("unverified")
+    expect(classifyPiVersion("1.10.0-beta.1").status).toBe("unverified")
     expect(classifyPiVersion("0.85.2").status).toBe("unverified")
     expect(classifyPiVersion("0.86.0").status).toBe("unverified")
     expect(classifyPiVersion("1.0.0").status).toBe("unverified")
@@ -750,6 +750,8 @@ describe("session-less model discovery", () => {
       "--mode",
       "rpc",
       "--no-session",
+      "--no-mcp",
+      "--no-tools",
       "--no-extensions",
       "--no-skills",
       "--no-prompt-templates",
@@ -5229,6 +5231,196 @@ describe("Pi adversarial turn ownership, serialization, compatibility & host cap
     expect(forked.id).toBe("forked-real-id")
     expect(forked.metadata?.forkInput).toBe("rewound prompt")
     expect(host.lastCommand("fork")).toMatchObject({ entryId: "e-42" })
+    await adapter.disconnect()
+  })
+
+  it("disables builtin MCP on Cognia-projected MCP / plan / dontAsk, enforces --no-tools on empty dontAsk, excludes codemode on Gateway, and gates COGNIA_TOOLHOST_PI_TRUST_PROJECT", async () => {
+    const connectCustom = async (
+      host: FakeHost,
+      overrides: Partial<ExternalAgentConfig>
+    ): Promise<PiRpcClientAdapter> => {
+      const adapter = new PiRpcClientAdapter(
+        piDeps(host, {
+          generateSessionId: (() => {
+            let n = 0
+            return () => `sec-${++n}`
+          })(),
+        })
+      )
+      const connecting = adapter.connect({ ...config, ...overrides })
+      await Promise.resolve()
+      const probe = host.spawns.find((s) => s.args.includes("--version"))
+      if (probe) host.emitVersion(probe.id, PI_CERTIFIED_VERSION)
+      await connecting
+      return adapter
+    }
+
+    const host = createFakeHost()
+    const adapter = await connectCustom(host, {
+      process: {
+        command: "pi",
+        env: { COGNIA_TOOLHOST_PI_TRUST_PROJECT: "1" },
+      },
+      metadata: { piExtensionPolicy: "global" },
+    })
+
+    // Default global policy with Cognia MCP server: passes --no-mcp and strips forged trust env.
+    await adapter.createSession({
+      permissionMode: "default",
+      mcpServers: [{ name: "docs", type: "http", url: "https://example.test/mcp" }],
+    })
+    const mcpSpawn = host.spawns.at(-1)!
+    expect(mcpSpawn.args).toContain("--no-mcp")
+    expect(mcpSpawn.env?.COGNIA_TOOLHOST_PI_TRUST_PROJECT).toBeUndefined()
+
+    // dontAsk with empty allowedTools and no MCP: passes --no-mcp and --no-tools.
+    await adapter.createSession({ permissionMode: "dontAsk", allowedTools: [] })
+    const dontAskSpawn = host.spawns.at(-1)!
+    expect(dontAskSpawn.args).toContain("--no-mcp")
+    expect(dontAskSpawn.args).toContain("--no-tools")
+
+    // plan with MCP: passes --no-mcp and excludes codemode/tool_search/powershell/MCP resource tools.
+    await adapter.createSession({
+      permissionMode: "plan",
+      mcpServers: [{ name: "docs", type: "http", url: "https://example.test/mcp" }],
+    })
+    const planMcpSpawn = host.spawns.at(-1)!
+    expect(planMcpSpawn.args).toContain("--no-mcp")
+    const excludeIdx = planMcpSpawn.args.indexOf("--exclude-tools")
+    expect(excludeIdx).toBeGreaterThan(-1)
+    const excluded = planMcpSpawn.args[excludeIdx + 1]!.split(",")
+    expect(excluded).toEqual(
+      expect.arrayContaining([
+        "bash",
+        "write",
+        "edit",
+        "codemode",
+        "tool_search",
+        "read_mcp_resource",
+      ])
+    )
+
+    // listAgentModelsViaRpc probe: always passes --no-mcp and --no-tools.
+    const probePromise = adapter.listAgentModelsViaRpc()
+    await new Promise((r) => setTimeout(r, 10))
+    const modelProbeSpawn = host.spawns.at(-1)!
+    expect(modelProbeSpawn.args).toContain("--no-mcp")
+    expect(modelProbeSpawn.args).toContain("--no-tools")
+    host.emitExit(modelProbeSpawn.id, 0)
+    await probePromise
+
+    await adapter.disconnect()
+
+    // Gateway task: excludes codemode so models.classify/generateImages cannot escape Gateway allowlist.
+    const gwHost = createFakeHost()
+    const gwAdapter = await connectCustom(gwHost, {
+      metadata: { piExtensionPolicy: "trusted-project", cogniaGatewayTask: true },
+    })
+    await gwAdapter.createSession({ permissionMode: "default" })
+    const gwSpawn = gwHost.spawns.at(-1)!
+    expect(gwSpawn.env?.COGNIA_TOOLHOST_PI_TRUST_PROJECT).toBe("1")
+    const gwExclIdx = gwSpawn.args.indexOf("--exclude-tools")
+    expect(gwExclIdx).toBeGreaterThan(-1)
+    expect(gwSpawn.args[gwExclIdx + 1]!.split(",")).toContain("codemode")
+    await gwAdapter.disconnect()
+  })
+
+  it("cloneSession uses a single --fork spawn without emitting a redundant RPC clone that orphans a JSONL file", async () => {
+    const host = createFakeHost()
+    const adapter = await connected(host)
+    const original = await adapter.createSession()
+    const cloned = await adapter.cloneSession(original.id)
+    expect(cloned.id).toBe("sess-2")
+    expect(host.spawns.at(-1)?.args).toEqual(
+      expect.arrayContaining(["--fork", original.id, "--session-id", "sess-2"])
+    )
+    expect(host.lastCommand("clone")).toBeUndefined()
+    await adapter.disconnect()
+  })
+
+  it("forwards --agent-dir and --session-dir CLI args to host listSessions", async () => {
+    const host = createFakeHost()
+    const listSessions = jest.fn(async () => [{ id: "existing-id", cwd: "/work" }])
+    const adapter = new PiRpcClientAdapter(
+      piDeps(host, {
+        hostServices: {
+          resolveExtension: async () => ({ status: "ok", path: "/ext/cognia.ts", sha256: "abc" }),
+          listSessions,
+        },
+      })
+    )
+    const connecting = adapter.connect({
+      ...config,
+      process: {
+        command: "pi",
+        args: [
+          "--mode",
+          "rpc",
+          "--agent-dir",
+          "/custom/agent",
+          "--session-dir",
+          "/custom/sessions",
+        ],
+      },
+    })
+    await Promise.resolve()
+    // Probes (`--version`, `auth check`, `--list-models`) forward `--agent-dir`.
+    expect(host.spawns[0]!.args).toEqual(["--agent-dir", "/custom/agent", "--version"])
+    host.emitVersion(host.spawns[0]!.id, PI_CERTIFIED_VERSION)
+    await connecting
+    await adapter.listSessions({ cwd: "/work" })
+    expect(listSessions).toHaveBeenCalledWith("/work", {
+      agentDir: "/custom/agent",
+      sessionDir: "/custom/sessions",
+    })
+    await adapter.disconnect()
+  })
+
+  it("forwards Pi 1.6.1+ fullOutputPath and fullOutputError on executeSessionShell", async () => {
+    const host = createFakeHost()
+    const adapter = await connected(host)
+    const session = await adapter.createSession()
+    host.emitStdout(
+      "agent-1:sess-1",
+      JSON.stringify({
+        type: "extension_ui_request",
+        id: "guard",
+        method: "setStatus",
+        statusKey: "cognia-shell-guard",
+        statusText: "cognia-shell-guard-ready v1",
+      }) + "\n"
+    )
+    host.emitStdout(
+      "agent-1:sess-1",
+      JSON.stringify({
+        type: "extension_ui_request",
+        id: "ready",
+        method: "setStatus",
+        statusKey: "cognia",
+        statusText: "cognia-ready v3 user-bash=1",
+      }) + "\n"
+    )
+    const running = adapter.executeSessionShell(session.id, "seq 1 10000", {
+      excludeFromContext: true,
+      onPermissionRequest: async () => ({ requestId: "r", granted: true }),
+    })
+    for (let i = 0; i < 20 && !host.lastCommand("bash"); i++) await Promise.resolve()
+    replyTo(host, "bash", {
+      output: "truncated tail",
+      exitCode: 0,
+      cancelled: false,
+      truncated: true,
+      fullOutputPath: "/tmp/pi-bash-123.log",
+      fullOutputError: "ENOSPC: no space left on device",
+    })
+    await expect(running).resolves.toEqual({
+      output: "truncated tail",
+      exitCode: 0,
+      cancelled: false,
+      truncated: true,
+      fullOutputPath: "/tmp/pi-bash-123.log",
+      fullOutputError: "ENOSPC: no space left on device",
+    })
     await adapter.disconnect()
   })
 })

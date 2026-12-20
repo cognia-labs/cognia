@@ -4,17 +4,9 @@
 // list: every entry after the header carries an 8-char `id` and a `parentId`,
 // and `/fork`, `/clone` and `/tree` all branch in place rather than writing a
 // new file. Read in file order, an abandoned branch interleaves into the
-// conversation.
-//
-// The structural work is shared with `@cognia/agent-runtime-kit/history-dag`:
-// the active-leaf walk there already handles the two things that are easy to
-// get wrong (a cycle guard so a corrupt file cannot hang the importer, and
-// degradation to file order when no entry carries an id). That helper is
-// reused via a view object rather than reimplemented; only the parts Pi needs
-// and Claude does not — enumerating EVERY leaf, because Pi's alternate
-// branches import as nested conversations — live here.
-
-import { linearizeActiveLeaf, type DagNode } from "@cognia/agent-runtime-kit/history-dag"
+// conversation. Pi defines the active leaf strictly by append order (the last
+// non-header entry in the file), and enumerating every alternate leaf lets
+// Cognia import abandoned branches as nested conversations.
 
 /** The structural fields a Pi session entry contributes to the tree. */
 export interface PiEntryNode {
@@ -23,28 +15,26 @@ export interface PiEntryNode {
   timestamp?: string
 }
 
-/** A Pi entry projected onto the shared DAG shape, carrying the entry along. */
-interface PiNodeView<T> extends DagNode {
-  entry: T
-}
-
-function toViews<T extends PiEntryNode>(entries: T[]): PiNodeView<T>[] {
-  return entries.map((entry) => ({
-    uuid: entry.id,
-    parentUuid: entry.parentId ?? null,
-    timestamp: entry.timestamp,
-    entry,
-  }))
-}
-
 /**
- * The chain ending at the newest leaf — Pi's "current position in the tree".
+ * The chain ending at Pi's active leaf — the last entry appended to the JSONL
+ * file (`SessionManager._buildIndex`: `leaf = entries[entries.length - 1]`).
  *
- * Delegates to the shared linearizer so the cycle guard and the no-id
- * fallback stay in one place.
+ * Unlike timestamp-ordered DAGs, Pi defines the active leaf strictly by append
+ * order so clock skew or tail entries with preserved timestamps never flip the
+ * active branch. Falls back to file order when no entry carries an `id` (v1).
  */
 export function piActiveChain<T extends PiEntryNode>(entries: T[]): T[] {
-  return linearizeActiveLeaf(toViews(entries)).map((view) => view.entry)
+  return activeChainOf(entries, indexEntries(entries))
+}
+
+function activeChainOf<T extends PiEntryNode>(entries: T[], byId: ReadonlyMap<string, T>): T[] {
+  if (entries.length === 0) return []
+  if (byId.size === 0) return [...entries]
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const id = entries[i]?.id
+    if (id && byId.has(id)) return chainToLeaf(byId, id)
+  }
+  return [...entries]
 }
 
 /**
@@ -76,7 +66,7 @@ function alternateLeafIds<T extends PiEntryNode>(
 
   const activeLeafId = active.length > 0 ? active[active.length - 1].id : undefined
 
-  return entries
+  return [...byId.values()]
     .filter((entry) => entry.id && !claimed.has(entry.id) && entry.id !== activeLeafId)
     .sort((a, b) => parseTs(b.timestamp) - parseTs(a.timestamp))
     .map((entry) => entry.id!)
@@ -111,7 +101,7 @@ function chainToLeaf<T extends PiEntryNode>(byId: ReadonlyMap<string, T>, leafId
 /** One parse-local index; alternate branches only walk their own ancestors. */
 export function piSessionTree<T extends PiEntryNode>(entries: T[]) {
   const byId = indexEntries(entries)
-  const activeChain = piActiveChain(entries)
+  const activeChain = activeChainOf(entries, byId)
   return {
     activeChain,
     alternateLeafIds: alternateLeafIds(entries, byId, activeChain),

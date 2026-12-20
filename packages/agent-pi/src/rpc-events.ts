@@ -53,7 +53,7 @@ export interface PiAssistantMessageEvent {
 }
 
 export interface PiToolResultPayload {
-  content?: Array<{ type?: string; text?: string }>
+  content?: Array<{ type?: string; text?: string; data?: string; mimeType?: string }>
   details?: Record<string, unknown>
 }
 
@@ -87,6 +87,7 @@ export interface PiEvent {
 export interface PiStreamState {
   toolCallsByIndex: Map<number, string>
   startedToolCalls: Set<string>
+  lastStopReason?: string
 }
 
 export interface PiEventMapContext {
@@ -110,6 +111,29 @@ export function piResultToText(result: PiToolResultPayload | undefined): string 
     .filter((block) => block?.type === "text" && typeof block.text === "string")
     .map((block) => block.text as string)
     .join("")
+}
+
+/**
+ * Project a Pi tool result payload onto `ExternalAgentToolResultEvent.result`.
+ * Pure-text payloads stay flat strings; payloads carrying rich image blocks
+ * preserve `{ content }` so Cognia's tool-card renderer displays the images.
+ */
+function piResultToCanonical(
+  result: PiToolResultPayload | undefined
+): string | Record<string, unknown> {
+  const blocks = result?.content
+  const hasImage =
+    Array.isArray(blocks) &&
+    blocks.some(
+      (block) =>
+        block?.type === "image" &&
+        typeof block.data === "string" &&
+        typeof block.mimeType === "string"
+    )
+  if (hasImage && blocks) {
+    return { content: blocks }
+  }
+  return piResultToText(result)
 }
 
 /** Project Pi's `get_session_stats` payload onto canonical token usage. */
@@ -197,6 +221,7 @@ export function mapPiEvent(event: PiEvent, ctx: PiEventMapContext): ExternalAgen
       const role =
         message?.role === "user" ? "user" : message?.role === "toolResult" ? "tool" : "assistant"
       if (role === "assistant") ctx.streamState?.toolCallsByIndex.clear()
+      if (role === "user" && ctx.streamState) ctx.streamState.lastStopReason = undefined
       if (role !== "user") return [{ ...base, type: "message_start", role }]
       const messageId =
         asString(message?.id) ?? `pi-user-${message?.timestamp ?? timestamp.getTime()}`
@@ -245,6 +270,10 @@ export function mapPiEvent(event: PiEvent, ctx: PiEventMapContext): ExternalAgen
       // unnoticed on the shape that was not checked.
       const message = asRecord(event.message)
       const stopReason = asString(event.stopReason) ?? asString(message?.stopReason)
+      if (ctx.streamState) {
+        if (stopReason) ctx.streamState.lastStopReason = stopReason
+        else if (message?.role === "assistant") ctx.streamState.lastStopReason = undefined
+      }
       if (stopReason !== "error") return [{ ...base, type: "message_end" }]
       const detail = asString(event.errorMessage) ?? asString(message?.errorMessage)
       return [
@@ -268,6 +297,8 @@ export function mapPiEvent(event: PiEvent, ctx: PiEventMapContext): ExternalAgen
     case "tool_execution_start": {
       const toolUseId = asString(event.toolCallId)
       if (!toolUseId) return []
+      const parentToolCallId = asString(event.parentToolCallId)
+      const toolMetadata = parentToolCallId ? { parentToolCallId } : undefined
       if (ctx.streamState?.startedToolCalls.has(toolUseId)) {
         return [
           {
@@ -276,6 +307,7 @@ export function mapPiEvent(event: PiEvent, ctx: PiEventMapContext): ExternalAgen
             toolCallId: toolUseId,
             status: "in_progress",
             rawInput: asRecord(event.args),
+            ...(toolMetadata ? { toolMetadata } : {}),
           },
         ]
       }
@@ -286,6 +318,7 @@ export function mapPiEvent(event: PiEvent, ctx: PiEventMapContext): ExternalAgen
           toolUseId,
           toolName: asString(event.toolName) ?? "unknown",
           rawInput: asRecord(event.args),
+          ...(toolMetadata ? { toolMetadata } : {}),
         },
       ]
     }
@@ -314,15 +347,32 @@ export function mapPiEvent(event: PiEvent, ctx: PiEventMapContext): ExternalAgen
       ctx.streamState?.startedToolCalls.delete(toolUseId)
       const isError = event.isError === true
       const result = event.result as PiToolResultPayload | undefined
+      const parentToolCallId = asString(event.parentToolCallId)
+      const durationMs =
+        typeof event.durationMs === "number" &&
+        Number.isFinite(event.durationMs) &&
+        event.durationMs >= 0
+          ? event.durationMs
+          : undefined
+      const toolMetadata =
+        parentToolCallId || durationMs !== undefined
+          ? {
+              ...(parentToolCallId ? { parentToolCallId } : {}),
+              ...(durationMs !== undefined ? { durationMs } : {}),
+            }
+          : undefined
       return [
         {
           ...base,
           type: "tool_result",
           toolUseId,
           toolName: asString(event.toolName),
-          result: piResultToText(result),
+          // On error, flatten to text so downstream `errorTextOf()` never dumps
+          // raw JSON / base64 image payloads into error banners.
+          result: isError ? piResultToText(result) : piResultToCanonical(result),
           isError,
           rawOutput: asRecord(event.result),
+          ...(toolMetadata ? { toolMetadata } : {}),
           status: isError ? "failed" : "completed",
         },
       ]
@@ -331,10 +381,34 @@ export function mapPiEvent(event: PiEvent, ctx: PiEventMapContext): ExternalAgen
     // The ONLY completion signal. `agent_end` and `turn_end` both precede
     // possible retries and queued continuations. Pi 1.1.0+ reports `aborted`
     // so cancelled runs settle as `success: false` instead of clean completion.
-    case "agent_settled":
+    // Surface terminal `length` (output truncated without overflow recovery) or
+    // `deferred` only here at settle time so auto-recovered compactions never
+    // emit false-positive errors.
+    case "agent_settled": {
+      const terminalStopReason = ctx.streamState?.lastStopReason
       ctx.streamState?.toolCallsByIndex.clear()
       ctx.streamState?.startedToolCalls.clear()
-      return [{ ...base, type: "done", success: event.aborted !== true }]
+      if (ctx.streamState) ctx.streamState.lastStopReason = undefined
+      const aborted = event.aborted === true
+      const out: ExternalAgentEvent[] = []
+      if (!aborted && terminalStopReason === "length") {
+        out.push({
+          ...base,
+          type: "error",
+          error: "Pi response stopped at the model output token limit (truncated)",
+          recoverable: true,
+        })
+      } else if (!aborted && terminalStopReason === "deferred") {
+        out.push({
+          ...base,
+          type: "error",
+          error: "Pi response is deferred by the provider and did not finish inline",
+          recoverable: true,
+        })
+      }
+      out.push({ ...base, type: "done", success: !aborted })
+      return out
+    }
 
     case "session_info_changed":
       return [

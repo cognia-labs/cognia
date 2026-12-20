@@ -1,5 +1,8 @@
 import {
+  PI_ALL_RUNTIME_TOOLS,
   PI_BUILTIN_TOOLS,
+  PI_MCP_RESOURCE_TOOLS,
+  PI_META_TOOLS,
   applyConfiguredApprovalToPiPolicy,
   PI_PERMISSION_MARKER,
   PI_TOOL_POLICY_ENV,
@@ -60,6 +63,20 @@ describe("resolvePiToolPolicy — the five canonical modes", () => {
     // Refused without a prompt — asking would defeat the mode.
     expect(decide("dontAsk", "bash", ["read", "grep"])).toBe("deny")
     expect(decide("dontAsk", "edit", [])).toBe("deny")
+  })
+
+  it("governs Pi 1.x codemode, tool_search, powershell, and MCP resource tools explicitly", () => {
+    for (const tool of [...PI_META_TOOLS, ...PI_MCP_RESOURCE_TOOLS, "powershell"]) {
+      expect(decide("plan", tool)).toBe("deny")
+      expect(decide("default", tool)).toBe("ask")
+      expect(decide("acceptEdits", tool)).toBe("ask")
+      expect(decide("dontAsk", tool)).toBe("deny")
+      expect(decide("dontAsk", tool, [tool])).toBe("allow")
+      expect(decide("bypassPermissions", tool)).toBe("allow")
+    }
+    expect(PI_ALL_RUNTIME_TOOLS).toEqual(
+      expect.arrayContaining(["codemode", "tool_search", "powershell", "read_mcp_resource"])
+    )
   })
 
   it("treats an unknown mode as the default", () => {

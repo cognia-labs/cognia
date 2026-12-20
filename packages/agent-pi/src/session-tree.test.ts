@@ -29,6 +29,16 @@ describe("piActiveChain", () => {
     expect(piActiveChain(forked).map((x) => x.id)).toEqual(["a", "b", "c"])
   })
 
+  it("follows Pi append-order active leaf even when the tail entry has an older timestamp", () => {
+    const skewed: Node[] = [
+      n("a", null, "2026-08-14T10:00:00Z"),
+      n("b", "a", "2026-08-14T10:09:00Z"),
+      n("c", "a", "2026-08-14T10:02:00Z"),
+    ]
+    expect(piActiveChain(skewed).map((x) => x.id)).toEqual(["a", "c"])
+    expect(piAlternateLeafIds(skewed)).toEqual(["b"])
+  })
+
   it("keeps a linear session intact", () => {
     const linear = [n("a", null, "1"), n("b", "a", "2"), n("c", "b", "3")]
     expect(piActiveChain(linear).map((x) => x.id)).toEqual(["a", "b", "c"])

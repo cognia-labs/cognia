@@ -764,4 +764,121 @@ describe("Pi 1.1+ settled abort, post-compaction null context, and session_info_
       },
     ])
   })
+
+  it("preserves parentToolCallId, durationMs, and image blocks in tool results", () => {
+    const start = map({
+      type: "tool_execution_start",
+      toolCallId: "cm_1/0",
+      parentToolCallId: "cm_1",
+      toolName: "read",
+      args: { path: "shot.png" },
+    })
+    expect(start).toEqual([
+      expect.objectContaining({
+        type: "tool_use_start",
+        toolUseId: "cm_1/0",
+        toolMetadata: { parentToolCallId: "cm_1" },
+      }),
+    ])
+
+    const end = map({
+      type: "tool_execution_end",
+      toolCallId: "cm_1/0",
+      parentToolCallId: "cm_1",
+      toolName: "read",
+      durationMs: 42,
+      isError: false,
+      result: {
+        content: [
+          { type: "text", text: "Image loaded" },
+          { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
+        ],
+      },
+    })
+    expect(end).toEqual([
+      expect.objectContaining({
+        type: "tool_result",
+        toolUseId: "cm_1/0",
+        toolMetadata: { parentToolCallId: "cm_1", durationMs: 42 },
+        result: {
+          content: [
+            { type: "text", text: "Image loaded" },
+            { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
+          ],
+        },
+      }),
+    ])
+
+    // Error tool results carrying images flatten to text so errorText never dumps base64 JSON.
+    const errEnd = map({
+      type: "tool_execution_end",
+      toolCallId: "cm_1/1",
+      toolName: "read",
+      isError: true,
+      result: {
+        content: [
+          { type: "text", text: "Image read failed" },
+          { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
+        ],
+      },
+    })
+    expect(errEnd).toEqual([
+      expect.objectContaining({
+        type: "tool_result",
+        toolUseId: "cm_1/1",
+        isError: true,
+        result: "Image read failed",
+      }),
+    ])
+  })
+
+  it("surfaces terminal stopReason length/deferred at settle time without false-positiving auto-recovered turns", () => {
+    const state = {
+      toolCallsByIndex: new Map<number, string>(),
+      startedToolCalls: new Set<string>(),
+    }
+    const statefulCtx = { ...ctx, streamState: state }
+    // A mid-turn `length` that Pi recovers via compaction and finishes with `stop` produces NO error.
+    expect(
+      mapPiEvent(
+        { type: "message_end", message: { role: "assistant", stopReason: "length" } },
+        statefulCtx
+      ).map((e) => e.type)
+    ).toEqual(["message_end"])
+    mapPiEvent(
+      { type: "message_end", message: { role: "assistant", stopReason: "stop" } },
+      statefulCtx
+    )
+    expect(
+      mapPiEvent({ type: "agent_settled", aborted: false }, statefulCtx).map((e) => e.type)
+    ).toEqual(["done"])
+
+    // A turn that genuinely settles with `length` emits a recoverable truncation notice before `done`.
+    mapPiEvent(
+      { type: "message_end", message: { role: "assistant", stopReason: "length" } },
+      statefulCtx
+    )
+    expect(mapPiEvent({ type: "agent_settled", aborted: false }, statefulCtx)).toEqual([
+      expect.objectContaining({
+        type: "error",
+        recoverable: true,
+        error: expect.stringMatching(/token limit/i),
+      }),
+      expect.objectContaining({ type: "done", success: true }),
+    ])
+
+    // A turn settling with `deferred` emits a recoverable error before `done`.
+    mapPiEvent(
+      { type: "message_end", message: { role: "assistant", stopReason: "deferred" } },
+      statefulCtx
+    )
+    expect(mapPiEvent({ type: "agent_settled", aborted: false }, statefulCtx)).toEqual([
+      expect.objectContaining({
+        type: "error",
+        recoverable: true,
+        error: expect.stringMatching(/deferred/i),
+      }),
+      expect.objectContaining({ type: "done", success: true }),
+    ])
+  })
 })

@@ -3,6 +3,8 @@ import {
   PI_AUTH_FORBIDDEN_FLAGS,
   PI_AUTH_FORBIDDEN_SUBCOMMANDS,
   buildPiAuthCheckArgs,
+  buildPiAuthLoginArgs,
+  buildPiAuthLogoutArgs,
   classifyPiAuthProbe,
   parsePiModelListing,
   parsePiModelProviders,
@@ -34,6 +36,23 @@ describe("buildPiAuthCheckArgs", () => {
       "--json",
       "--no-refresh",
     ])
+  })
+
+  it("builds Pi 1.5.1+ auth login/logout args for a provider", () => {
+    expect(buildPiAuthLoginArgs("openai")).toEqual(["auth", "login", "openai"])
+    expect(buildPiAuthLoginArgs("openai", { apiKey: true })).toEqual([
+      "auth",
+      "login",
+      "openai",
+      "--api-key",
+    ])
+    expect(buildPiAuthLoginArgs("openai", { noBrowser: true })).toEqual([
+      "auth",
+      "login",
+      "openai",
+      "--no-browser",
+    ])
+    expect(buildPiAuthLogoutArgs("openai")).toEqual(["auth", "logout", "openai"])
   })
 
   it("never emits a credential-printing subcommand or flag", () => {
@@ -237,6 +256,18 @@ describe("parsePiModelListing", () => {
       status: "ok",
       models: [{ provider: "deepseek", id: "deepseek-v4-pro" }],
     })
+    // Pi 1.10.0 prints auth guidance without a table header when zero models
+    // are available; treat it as an empty listing rather than unreadable.
+    expect(
+      parsePiModelListing(
+        "No models available. Use /login to log into a provider via OAuth or API key. See: https://docs.pi.dev/latest/models\n"
+      )
+    ).toEqual({ status: "ok", models: [] })
+    expect(
+      parsePiModelProviders(
+        "No models available. Use /login to log into a provider via OAuth or API key.\n"
+      )
+    ).toEqual({ status: "ok", providers: [] })
     expect(parsePiModelListing("")).toEqual({ status: "unreadable" })
   })
 })

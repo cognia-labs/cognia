@@ -18,9 +18,30 @@
  *      which holds even if the extension never loads.
  */
 
-/** Pi's built-in tools, as reported by `pi --help` and `tool-policy.ts`. */
+/** Pi's core cross-platform built-in tools, as reported by `pi --help`. */
 export const PI_BUILTIN_TOOLS = ["read", "grep", "find", "ls", "edit", "write", "bash"] as const
 export type PiBuiltinTool = (typeof PI_BUILTIN_TOOLS)[number]
+
+/** Pi's Windows shell built-in tool. */
+export const PI_WINDOWS_BUILTIN_TOOLS = ["powershell"] as const
+
+/** Pi 1.x built-in extension meta-tools (`builtin:codemode`, `builtin:tool-search`). */
+export const PI_META_TOOLS = ["codemode", "tool_search"] as const
+
+/** Pi 1.x built-in MCP resource tools (`builtin:mcp`). */
+export const PI_MCP_RESOURCE_TOOLS = [
+  "list_mcp_resources",
+  "list_mcp_resource_templates",
+  "read_mcp_resource",
+] as const
+
+/** All built-in and built-in-extension tools Pi 1.x can expose. */
+export const PI_ALL_RUNTIME_TOOLS = [
+  ...PI_BUILTIN_TOOLS,
+  ...PI_WINDOWS_BUILTIN_TOOLS,
+  ...PI_META_TOOLS,
+  ...PI_MCP_RESOURCE_TOOLS,
+] as const
 
 /** Tools that only observe. Safe to auto-allow in every mode but `dontAsk`. */
 export const PI_READ_ONLY_TOOLS: readonly PiBuiltinTool[] = ["read", "grep", "find", "ls"]
@@ -85,15 +106,18 @@ export function resolvePiToolPolicy(
     case "bypassPermissions":
       // Still inside the strict sandbox — "bypass" means no prompts, never
       // no containment (ADR-0077).
-      set(PI_BUILTIN_TOOLS, "allow")
+      set(PI_ALL_RUNTIME_TOOLS, "allow")
       return { mode: "bypassPermissions", decisions, fallback: "allow" }
 
     case "acceptEdits":
       set(PI_READ_ONLY_TOOLS, "allow")
       set(PI_EDIT_TOOLS, "allow")
-      // A shell can do everything `edit` can and more, so accepting edits is
-      // not consent to arbitrary commands.
+      // A shell or codemode script can do everything `edit` can and more, so
+      // accepting edits is not consent to arbitrary commands or nested calls.
       decisions.bash = "ask"
+      set(PI_WINDOWS_BUILTIN_TOOLS, "ask")
+      set(PI_META_TOOLS, "ask")
+      set(PI_MCP_RESOURCE_TOOLS, "ask")
       return { mode: "acceptEdits", decisions, fallback: "ask" }
 
     case "plan":
@@ -102,17 +126,20 @@ export function resolvePiToolPolicy(
       // Denied rather than asked: plan mode's promise is that nothing changes,
       // and a prompt the user can accept would break that promise.
       decisions.bash = "deny"
+      set(PI_WINDOWS_BUILTIN_TOOLS, "deny")
+      set(PI_META_TOOLS, "deny")
+      set(PI_MCP_RESOURCE_TOOLS, "deny")
       return { mode: "plan", decisions, fallback: "deny" }
 
     case "dontAsk": {
       const preapproved = new Set(allowedTools)
-      for (const tool of PI_BUILTIN_TOOLS) {
+      for (const tool of PI_ALL_RUNTIME_TOOLS) {
         decisions[tool] = preapproved.has(tool) ? "allow" : "deny"
       }
       for (const tool of extensionTools) {
         // A package can never re-declare a built-in into "allow": built-ins
         // were decided above from the pre-approval list alone.
-        if ((PI_BUILTIN_TOOLS as readonly string[]).includes(tool)) continue
+        if ((PI_ALL_RUNTIME_TOOLS as readonly string[]).includes(tool)) continue
         decisions[tool] = preapproved.has(tool) ? "allow" : "deny"
       }
       return { mode: "dontAsk", decisions, fallback: "deny" }
@@ -122,6 +149,9 @@ export function resolvePiToolPolicy(
       set(PI_READ_ONLY_TOOLS, "allow")
       set(PI_EDIT_TOOLS, "ask")
       decisions.bash = "ask"
+      set(PI_WINDOWS_BUILTIN_TOOLS, "ask")
+      set(PI_META_TOOLS, "ask")
+      set(PI_MCP_RESOURCE_TOOLS, "ask")
       return { mode: "default", decisions, fallback: "ask" }
   }
 }

@@ -56,13 +56,13 @@ export const PI_RUNTIMES: readonly ExternalAgentRuntimeCatalogEntry[] = [
       timeoutMs: 10000,
     },
     supportedRange: ">=0.85.1",
-    certifiedVersions: ["1.0.2"],
+    certifiedVersions: ["1.10.0"],
     distributions: [],
     sandbox: {
       required: true,
       windowsExceptionEligible: false,
     },
-    docsUrl: "https://pi.dev/docs/latest/rpc",
+    docsUrl: "https://docs.pi.dev/latest/rpc",
   },
 ]
 
