@@ -1,0 +1,445 @@
+{
+  "w": 1728,
+  "h": 820,
+  "accent": "blue",
+  "title": "Cognia 网络与系统信息获取 — 现状割裂 vs 优化后统一架构全景",
+  "subtitle": "从 8 套碎片化模型 + 24 项已验证缺口，收敛为 NetworkSnapshotV1 + SystemProfileV1 双底座与统一脱敏导出",
+  "legend": {
+    "title": "图例",
+    "x": 1510,
+    "y": 112,
+    "w": 192,
+    "items": [
+      {
+        "color": "red",
+        "label": "现状痛点 / P0 阻断"
+      },
+      {
+        "color": "amber",
+        "label": "现状碎片采集源"
+      },
+      {
+        "color": "blue",
+        "label": "网络统一底座 v2"
+      },
+      {
+        "color": "teal",
+        "label": "系统统一底座 v2"
+      },
+      {
+        "color": "green",
+        "label": "全端一致消费面"
+      }
+    ]
+  },
+  "groups": [
+    {
+      "x": 32,
+      "y": 112,
+      "w": 690,
+      "h": 676,
+      "title": "Before · 现状：多源割裂、口径漂移、跨壳失效（N1–N12 / S1–S12）",
+      "color": "red"
+    },
+    {
+      "x": 760,
+      "y": 112,
+      "w": 728,
+      "h": 676,
+      "title": "After · 优化方案：统一双底座 + 隐私脱敏网关 + 全端自愈",
+      "color": "green"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "b_ip",
+      "x": 56,
+      "y": 162,
+      "w": 230,
+      "h": 68,
+      "title": "ipinfo.io 单源无缓存",
+      "sub": "N3 429 限流 / N4 白屏 15s",
+      "color": "red"
+    },
+    {
+      "id": "b_det",
+      "x": 56,
+      "y": 246,
+      "w": 230,
+      "h": 68,
+      "title": "4 客户端 + 7 端口扫描",
+      "sub": "N2 漏系统代理 / N6 漏 TUN",
+      "color": "amber"
+    },
+    {
+      "id": "b_test",
+      "x": 56,
+      "y": 330,
+      "w": 230,
+      "h": 68,
+      "title": "proxy_test 仅认 2xx/3xx",
+      "sub": "N1 默认 URL 返 405 必红",
+      "color": "red"
+    },
+    {
+      "id": "b_onl",
+      "x": 56,
+      "y": 414,
+      "w": 230,
+      "h": 68,
+      "title": "27 处裸 navigator.onLine",
+      "sub": "N9 假在线盲区 / N7 手机锁死",
+      "color": "amber"
+    },
+    {
+      "id": "b_os",
+      "x": 56,
+      "y": 508,
+      "w": 230,
+      "h": 68,
+      "title": "Tauri plugin-os 单独读",
+      "sub": "S1 Web/移动坍缩「不可用」",
+      "color": "red"
+    },
+    {
+      "id": "b_sys",
+      "x": 56,
+      "y": 592,
+      "w": 230,
+      "h": 68,
+      "title": "Rust / Node / Cap / Sidecar",
+      "sub": "S4 8套模型 / S7 缺磁盘GPU电量",
+      "color": "amber"
+    },
+    {
+      "id": "b_dup",
+      "x": 56,
+      "y": 676,
+      "w": 230,
+      "h": 80,
+      "title": "4 种剪贴板与 Agent 直出",
+      "sub": "S2 缺版本号 / S9 裸主机名路径",
+      "color": "red"
+    },
+    {
+      "id": "b_u1",
+      "x": 420,
+      "y": 175,
+      "w": 274,
+      "h": 74,
+      "title": "设置 → 网络 (4 Tab)",
+      "sub": "默认测速红错 · 无双路IP · 无DNS",
+      "color": "rose"
+    },
+    {
+      "id": "b_u2",
+      "x": 420,
+      "y": 272,
+      "w": 274,
+      "h": 74,
+      "title": "状态栏 & 手机 /me/network",
+      "sub": "Web隐藏 · 未配对手机被锁死",
+      "color": "rose"
+    },
+    {
+      "id": "b_u3",
+      "x": 420,
+      "y": 374,
+      "w": 274,
+      "h": 74,
+      "title": "关于 / 桌面偏好 / 手机设备",
+      "sub": "Web只剩1行 · 桌面重复缺版本",
+      "color": "rose"
+    },
+    {
+      "id": "b_u4",
+      "x": 420,
+      "y": 478,
+      "w": 274,
+      "h": 74,
+      "title": "性能 → 系统 & Host 系统",
+      "sub": "S3 误拦 Node 主机 · 内存静态冻结",
+      "color": "rose"
+    },
+    {
+      "id": "b_u5",
+      "x": 420,
+      "y": 582,
+      "w": 274,
+      "h": 74,
+      "title": "错误页诊断 & 支持报告",
+      "sub": "S11 两格为「—」 · 无网络诊断段",
+      "color": "rose"
+    },
+    {
+      "id": "b_u6",
+      "x": 420,
+      "y": 680,
+      "w": 274,
+      "h": 74,
+      "title": "Sidecar Agent system_info",
+      "sub": "N12 无网络工具 · S12 缺发行版/盘",
+      "color": "rose"
+    },
+    {
+      "id": "a_c1",
+      "x": 786,
+      "y": 168,
+      "w": 205,
+      "h": 86,
+      "title": "Rust 原生采集",
+      "sub": "sysproxy · TUN · 10+代理\nDisk · GPU · Battery · Swap",
+      "color": "orange"
+    },
+    {
+      "id": "a_c2",
+      "x": 786,
+      "y": 280,
+      "w": 205,
+      "h": 86,
+      "title": "Node / Headless 采集",
+      "sub": "os-release · statfs · uptime\n全能力开放 perf_system_details",
+      "color": "purple"
+    },
+    {
+      "id": "a_c3",
+      "x": 786,
+      "y": 392,
+      "w": 205,
+      "h": 86,
+      "title": "Capacitor 移动采集",
+      "sub": "Device · Network · getAppInfo\n5 项系统权限状态",
+      "color": "cyan"
+    },
+    {
+      "id": "a_c4",
+      "x": 786,
+      "y": 504,
+      "w": 205,
+      "h": 86,
+      "title": "Web 浏览器采集",
+      "sub": "detectOsFamily · Engine\nnavigator.connection · Screen",
+      "color": "indigo"
+    },
+    {
+      "id": "a_c5",
+      "x": 786,
+      "y": 618,
+      "w": 205,
+      "h": 120,
+      "title": "多源容错 & 分段探针",
+      "sub": "ipinfo → CF Trace → ip.sb\n60s 缓存 + 直连/代理双路\nDNS/TCP/TLS/TTFB + 405可达",
+      "color": "blue"
+    },
+    {
+      "id": "a_net",
+      "x": 1054,
+      "y": 200,
+      "w": 186,
+      "h": 148,
+      "title": "NetworkSnapshotV1",
+      "sub": "唯一网络事实源\n可达三态 · 网卡/LAN/DNS\n系统代理 · TUN · 双路IP",
+      "color": "blue"
+    },
+    {
+      "id": "a_sys",
+      "x": 1054,
+      "y": 386,
+      "w": 186,
+      "h": 148,
+      "title": "SystemProfileV1",
+      "sub": "唯一系统画像\nOS/内核 · CPU/RAM/Swap\n磁盘/GPU/电池 · 构建/权限",
+      "color": "teal"
+    },
+    {
+      "id": "a_red",
+      "x": 1054,
+      "y": 572,
+      "w": 186,
+      "h": 142,
+      "title": "统一脱敏导出网关",
+      "sub": "formatUnifiedDiagnostics\n移植 crash_privacy 脱敏规则\n+ 叠加 packages/redact",
+      "color": "purple"
+    },
+    {
+      "id": "a_s1",
+      "x": 1296,
+      "y": 170,
+      "w": 172,
+      "h": 108,
+      "title": "网络设置 & 状态栏\n& 手机 /me/network",
+      "sub": "系统代理跟随 · 双路IP\n全端芯片 · 未配对可用",
+      "color": "green"
+    },
+    {
+      "id": "a_s2",
+      "x": 1296,
+      "y": 306,
+      "w": 172,
+      "h": 108,
+      "title": "关于 & 桌面偏好\n& 手机设备信息",
+      "sub": "三端完整 · 消除重复\n一键脱敏复制 · 5权限",
+      "color": "green"
+    },
+    {
+      "id": "a_s3",
+      "x": 1296,
+      "y": 442,
+      "w": 172,
+      "h": 108,
+      "title": "性能系统 & Host\n& 全局错误页",
+      "sub": "Rust+Node+Web 全通\n动态资源条 · 零空值",
+      "color": "green"
+    },
+    {
+      "id": "a_s4",
+      "x": 1296,
+      "y": 578,
+      "w": 172,
+      "h": 136,
+      "title": "支持报告 & Agent\n双工具升级",
+      "sub": "system_info v2\n+ 新增 network_info\n全链路默认脱敏",
+      "color": "green"
+    }
+  ],
+  "edges": [
+    {
+      "from": "b_ip",
+      "to": "b_u1",
+      "color": "red"
+    },
+    {
+      "from": "b_det",
+      "to": "b_u1",
+      "color": "amber"
+    },
+    {
+      "from": "b_test",
+      "to": "b_u1",
+      "color": "red",
+      "label": "405 误红"
+    },
+    {
+      "from": "b_onl",
+      "to": "b_u2",
+      "color": "amber"
+    },
+    {
+      "from": "b_os",
+      "to": "b_u3",
+      "color": "red",
+      "label": "Web=null"
+    },
+    {
+      "from": "b_sys",
+      "to": "b_u4",
+      "color": "red",
+      "label": "Node被拦",
+      "dash": true
+    },
+    {
+      "from": "b_dup",
+      "to": "b_u5",
+      "color": "red"
+    },
+    {
+      "from": "b_dup",
+      "to": "b_u6",
+      "color": "red"
+    },
+    {
+      "from": "a_c1",
+      "to": "a_net",
+      "color": "blue",
+      "fromT": 0.35,
+      "toT": 0.2
+    },
+    {
+      "from": "a_c1",
+      "to": "a_sys",
+      "color": "teal",
+      "fromT": 0.72,
+      "toT": 0.2
+    },
+    {
+      "from": "a_c2",
+      "to": "a_sys",
+      "color": "teal",
+      "toT": 0.42
+    },
+    {
+      "from": "a_c3",
+      "to": "a_net",
+      "color": "blue",
+      "fromT": 0.3,
+      "toT": 0.55
+    },
+    {
+      "from": "a_c3",
+      "to": "a_sys",
+      "color": "teal",
+      "fromT": 0.7,
+      "toT": 0.65
+    },
+    {
+      "from": "a_c4",
+      "to": "a_sys",
+      "color": "teal",
+      "toT": 0.85
+    },
+    {
+      "from": "a_c5",
+      "to": "a_net",
+      "color": "blue",
+      "toT": 0.88
+    },
+    {
+      "from": "a_net",
+      "to": "a_s1",
+      "color": "green",
+      "fromT": 0.35
+    },
+    {
+      "from": "a_net",
+      "to": "a_red",
+      "color": "purple",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "fromT": 0.25,
+      "toT": 0.25,
+      "dash": true
+    },
+    {
+      "from": "a_sys",
+      "to": "a_s2",
+      "color": "green",
+      "fromT": 0.3
+    },
+    {
+      "from": "a_sys",
+      "to": "a_s3",
+      "color": "green",
+      "fromT": 0.7
+    },
+    {
+      "from": "a_sys",
+      "to": "a_red",
+      "color": "purple",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "a_red",
+      "to": "a_s4",
+      "color": "green"
+    },
+    {
+      "from": "a_red",
+      "to": "a_s2",
+      "color": "purple",
+      "fromT": 0.25,
+      "toT": 0.8,
+      "dash": true
+    }
+  ]
+}

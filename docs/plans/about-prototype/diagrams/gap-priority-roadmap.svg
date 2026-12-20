@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 640" width="1500" height="640">
+<rect x="0" y="0" width="1500" height="640" fill="#ffffff"/>
+<rect x="40" y="120" width="335" height="248" rx="14" fill="#fef2f2" stroke="#ef4444" stroke-width="1.4" stroke-opacity="0.45"/>
+<rect x="40" y="132" width="5" height="20" rx="2.5" fill="#ef4444"/>
+<text x="56" y="148" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="16" font-weight="700" fill="#ef4444">Phase 1 · P0 止血（1–2 天）</text>
+<rect x="54" y="160" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="207.5" y="180.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">G01 修「打开更新中心」死链+幽灵跳转</text>
+<rect x="54" y="200" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="207.5" y="220.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">G02 改用 getAppInfo() 修移动 Build 号</text>
+<rect x="54" y="240" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="207.5" y="260.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">G03 诊断复制接入 @cognia/redact</text>
+<rect x="54" y="280" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="207.5" y="300.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">G04 统一 AGPL-3.0 废除 /me/help MIT</text>
+<rect x="54" y="320" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="207.5" y="340.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">合入单元测试 + 回归断言锁定</text>
+<rect x="402" y="120" width="335" height="288" rx="14" fill="#fff7ed" stroke="#f97316" stroke-width="1.4" stroke-opacity="0.45"/>
+<rect x="402" y="132" width="5" height="20" rx="2.5" fill="#f97316"/>
+<text x="418" y="148" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="16" font-weight="700" fill="#f97316">Phase 2 · 更新与诊断收敛（3–4 天）</text>
+<rect x="416" y="160" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="569.5" y="180.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">G05 合并双自动下载开关至 updateCenter</text>
+<rect x="416" y="200" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="569.5" y="220.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">G06 macOS 隐藏无效开关 + DMG 说明卡</text>
+<rect x="416" y="240" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="569.5" y="260.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">G07 平台自适应更新卡 + /me/updates</text>
+<rect x="416" y="280" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="569.5" y="300.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">G08 lastChecked 响应式 + locale 日期</text>
+<rect x="416" y="320" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="569.5" y="340.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">G10 DesktopSection 去重 + 统一反馈弹窗</text>
+<rect x="416" y="360" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="569.5" y="380.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">G11 Web/Mobile 真实诊断 + 探活错误捕获</text>
+<rect x="764" y="120" width="335" height="248" rx="14" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.4" stroke-opacity="0.45"/>
+<rect x="764" y="132" width="5" height="20" rx="2.5" fill="#3b82f6"/>
+<text x="780" y="148" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="16" font-weight="700" fill="#3b82f6">Phase 3 · 视觉与移动统一（2–3 天）</text>
+<rect x="778" y="160" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="931.5" y="180.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">G12 解耦 [data-settings-panel] 拍扁冲突</text>
+<rect x="778" y="200" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="931.5" y="220.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">G13 Web 消除 50% 空洞 + 6 格资源平衡</text>
+<rect x="778" y="240" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="931.5" y="260.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">G09 移动 /me 6 页收口为 4 清晰入口</text>
+<rect x="778" y="280" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="931.5" y="300.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">Hero 升级：状态徽标 + 一键复制版本</text>
+<rect x="778" y="320" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="931.5" y="340.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">补齐 /me/about 正确 backAria 键</text>
+<rect x="1126" y="120" width="335" height="248" rx="14" fill="#ecfdf5" stroke="#10b981" stroke-width="1.4" stroke-opacity="0.45"/>
+<rect x="1126" y="132" width="5" height="20" rx="2.5" fill="#10b981"/>
+<text x="1142" y="148" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="16" font-weight="700" fill="#10b981">Phase 4 · 体验与门禁闭环（2–3 天）</text>
+<rect x="1140" y="160" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="1293.5" y="180.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">G14 ExternalLink + 中文隐私条款 + 依赖搜索</text>
+<rect x="1140" y="200" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="1293.5" y="220.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">G15 macOS 原生 About 补全与联动</text>
+<rect x="1140" y="240" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="1293.5" y="260.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">G16 托盘 Toast 国际化 + 中文搜索关键词</text>
+<rect x="1140" y="280" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="1293.5" y="300.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">G17 What's New 分类标签与详述渲染</text>
+<rect x="1140" y="320" width="307" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="1293.5" y="340.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">G18 补齐 Desktop/Web/Mobile 三端 E2E</text>
+<rect x="40" y="510" width="1421" height="86" rx="12" fill="#f0fdfa" stroke="#14b8a6" stroke-width="2"/>
+<text x="750.5" y="548.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">验收门禁（每阶段必过）</text>
+<text x="750.5" y="569.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">pnpm test (co-located unit tests) · pnpm i18n:build:check &amp; lint:i18n · pnpm audit:colocated-tests · pnpm test:e2e (Desktop / Web / Mobile)</text>
+
+<rect x="40" y="34" width="6" height="30" rx="3" fill="#f97316"/>
+<text x="58" y="58" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="25" font-weight="700" fill="#1f2d3d">G01–G18 缺口优先级与四阶段实施路线图</text>
+<text x="58" y="84" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="14.5" fill="#64748b">先止血 P0 功能/隐私/法律漏洞，再收敛架构与三端布局，最后完善体验细节与 E2E 门禁</text>
+
+</svg>

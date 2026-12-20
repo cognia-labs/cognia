@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 696" width="1500" height="696">
+<rect x="0" y="0" width="1500" height="696" fill="#ffffff"/>
+<rect x="36" y="158" width="1428" height="225" rx="16" fill="#fef2f2" stroke="#ef4444" stroke-width="1.2" stroke-opacity="0.35"/>
+<text x="56" y="185" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15" font-weight="700" fill="#ef4444">Before · 现状更新链路（点击无响应 + 幽灵回跳 + 双配置打架）</text>
+<rect x="36" y="412" width="1428" height="248" rx="16" fill="#ecfdf5" stroke="#10b981" stroke-width="1.2" stroke-opacity="0.35"/>
+<text x="56" y="439" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15" font-weight="700" fill="#10b981">After · 收敛后更新架构（统一 Router + settings.updateCenter 单一真源 + 4 端原生适配）</text>
+<polyline points="294.0,276.0 332.0,276.0 332.0,276.0 362.0,276.0" fill="none" stroke="#ef4444" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="370.0,276.0 362.0,280.6 362.0,271.4" fill="#ef4444"/>
+<rect x="312.8" y="256.0" width="38.4" height="21" rx="5" fill="#ffffff" fill-opacity="0.92"/>
+<text x="332.0" y="269.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12" fill="#475569" text-anchor="middle">① 失联</text>
+<polyline points="620.0,276.0 663.0,276.0 663.0,276.0 698.0,276.0" fill="none" stroke="#f97316" stroke-width="2" stroke-dasharray="5 5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="706.0,276.0 698.0,280.6 698.0,271.4" fill="#f97316"/>
+<rect x="643.8" y="256.0" width="38.4" height="21" rx="5" fill="#ffffff" fill-opacity="0.92"/>
+<text x="663.0" y="269.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12" fill="#475569" text-anchor="middle">② 割裂</text>
+<polyline points="976.0,276.0 1020.0,276.0 1020.0,276.0 1056.0,276.0" fill="none" stroke="#ef4444" stroke-width="2" stroke-dasharray="5 5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="1064.0,276.0 1056.0,280.6 1056.0,271.4" fill="#ef4444"/>
+<rect x="1000.8" y="256.0" width="38.4" height="21" rx="5" fill="#ffffff" fill-opacity="0.92"/>
+<text x="1020.0" y="269.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12" fill="#475569" text-anchor="middle">③ 误植</text>
+<polyline points="334.0,548.0 377.0,548.0 377.0,548.0 412.0,548.0" fill="none" stroke="#10b981" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="420.0,548.0 412.0,552.6 412.0,543.4" fill="#10b981"/>
+<rect x="367.7" y="528.0" width="18.6" height="21" rx="5" fill="#ffffff" fill-opacity="0.92"/>
+<text x="377.0" y="541.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12" fill="#475569" text-anchor="middle">①</text>
+<polyline points="650.0,548.0 683.0,548.0 683.0,548.0 708.0,548.0" fill="none" stroke="#3b82f6" stroke-width="2" stroke-dasharray="5 5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="716.0,548.0 708.0,552.6 708.0,543.4" fill="#3b82f6"/>
+<rect x="673.7" y="528.0" width="18.6" height="21" rx="5" fill="#ffffff" fill-opacity="0.92"/>
+<text x="683.0" y="541.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12" fill="#475569" text-anchor="middle">②</text>
+<polyline points="936.0,548.0 969.0,548.0 969.0,548.0 994.0,548.0" fill="none" stroke="#14b8a6" stroke-width="2" stroke-dasharray="5 5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="1002.0,548.0 994.0,552.6 994.0,543.4" fill="#14b8a6"/>
+<rect x="959.7" y="528.0" width="18.6" height="21" rx="5" fill="#ffffff" fill-opacity="0.92"/>
+<text x="969.0" y="541.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12" fill="#475569" text-anchor="middle">③</text>
+<polyline points="1206.0,548.0 1236.0,548.0 1236.0,548.0 1258.0,548.0" fill="none" stroke="#8b5cf6" stroke-width="2" stroke-dasharray="5 5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="1266.0,548.0 1258.0,552.6 1258.0,543.4" fill="#8b5cf6"/>
+<rect x="1226.7" y="528.0" width="18.6" height="21" rx="5" fill="#ffffff" fill-opacity="0.92"/>
+<text x="1236.0" y="541.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12" fill="#475569" text-anchor="middle">④</text>
+<rect x="64" y="216" width="230" height="120" rx="12" fill="#fef2f2" stroke="#ef4444" stroke-width="2"/>
+<text x="179" y="254.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">About / UpdateCard</text>
+<text x="179" y="276.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">点击「打开更新中心」</text>
+<text x="179" y="292.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">写 pendingSettingsRequest</text>
+<text x="179" y="309.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">并托管 settings.updates</text>
+
+<rect x="370" y="216" width="250" height="120" rx="12" fill="#fef2f2" stroke="#ef4444" stroke-width="2"/>
+<text x="495" y="254.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">SettingsShell / /me/about</text>
+<text x="495" y="276.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">无人订阅 pendingRequest！</text>
+<text x="495" y="292.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">当前页点击毫无响应 (G01)</text>
+<text x="495" y="309.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">离开回首页才被强行拉回</text>
+
+<rect x="706" y="216" width="270" height="120" rx="12" fill="#fff7ed" stroke="#f97316" stroke-width="2"/>
+<text x="841" y="254.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">双开关互相打架 (G05)</text>
+<text x="841" y="276.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">updates.autoDownload (关)</text>
+<text x="841" y="292.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">≠ updateCenter.bgDownload (开)</text>
+<text x="841" y="309.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">macOS 直接置灰无解释 (G06)</text>
+
+<rect x="1064" y="216" width="366" height="120" rx="12" fill="#fef2f2" stroke="#ef4444" stroke-width="2"/>
+<text x="1247" y="254.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">Web &amp; Mobile 残废卡 (G07)</text>
+<text x="1247" y="276.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">强渲染灰掉的桌面检查按钮</text>
+<text x="1247" y="292.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">Web SW 就绪态不进 About</text>
+<text x="1247" y="309.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">Mobile 缺 /me/updates 路由</text>
+
+<path d="M64 492 A135 14 0 0 1 334 492 L334 604 A135 14 0 0 1 64 604 Z" fill="#ecfdf5" stroke="#10b981" stroke-width="2"/><ellipse cx="199" cy="492" rx="135" ry="14" fill="#ecfdf5" stroke="#10b981" stroke-width="2"/>
+<text x="199" y="522.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">单一真源与全局导航</text>
+<text x="199" y="543.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">settings.updateCenter 托管全部策略</text>
+<text x="199" y="560.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">openUpdateCenter() 直接路由：</text>
+<text x="199" y="576.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">Desktop→?section=updates</text>
+<text x="199" y="593.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">Mobile→/me/updates (G01)</text>
+
+<rect x="420" y="478" width="230" height="140" rx="12" fill="#eff6ff" stroke="#3b82f6" stroke-width="2"/>
+<text x="535" y="526.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">Desktop Win / Linux</text>
+<text x="535" y="548.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">原地静默下载 + 安装重启</text>
+<text x="535" y="564.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">仅展示单一后台下载开关</text>
+<text x="535" y="581.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">实时同步更新中心 (G05)</text>
+
+<rect x="716" y="478" width="220" height="140" rx="12" fill="#f0fdfa" stroke="#14b8a6" stroke-width="2"/>
+<text x="826" y="526.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">Desktop macOS</text>
+<text x="826" y="548.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">隐藏不可用原地开关</text>
+<text x="826" y="564.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">显式「签名 DMG」说明条</text>
+<text x="826" y="581.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">一键跳转公证发布页 (G06)</text>
+
+<rect x="1002" y="478" width="204" height="140" rx="12" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="2"/>
+<text x="1104" y="526.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">Web PWA</text>
+<text x="1104" y="548.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">合并 InstallAppCard</text>
+<text x="1104" y="564.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">内联 SW 待刷新横幅</text>
+<text x="1104" y="581.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">零 Bento 空洞 (G07/G13)</text>
+
+<rect x="1266" y="478" width="170" height="140" rx="12" fill="#eef2ff" stroke="#6366f1" stroke-width="2"/>
+<text x="1351" y="526.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">Mobile iOS/And</text>
+<text x="1351" y="548.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">App Store / Play 卡片</text>
+<text x="1351" y="564.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">直达 /me/updates</text>
+<text x="1351" y="581.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">插件热更新 (G07)</text>
+
+<rect x="40" y="34" width="6" height="30" rx="3" fill="#3b82f6"/>
+<text x="58" y="58" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="25" font-weight="700" fill="#1f2d3d">更新链路与配置收敛：从双套冲突 &amp; 按钮死链到单一真源</text>
+<text x="58" y="84" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="14.5" fill="#64748b">闭环解决 G01（打开更新中心无响应+幽灵跳转）、G05（双自动下载开关）、G06（macOS 静默置灰）、G07（Web/Mobile 残废卡）</text>
+<rect x="1260" y="20" width="205" height="120" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<text x="1278" y="50" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="13" font-weight="700" fill="#334155">图例</text>
+<rect x="1278" y="66" width="16" height="16" rx="4" fill="#fef2f2" stroke="#ef4444" stroke-width="1.6"/>
+<text x="1302" y="79" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="13" fill="#334155">现状断裂 / 冲突</text>
+<rect x="1278" y="92" width="16" height="16" rx="4" fill="#ecfdf5" stroke="#10b981" stroke-width="1.6"/>
+<text x="1302" y="105" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="13" fill="#334155">单一真源 / 路由闭环</text>
+<rect x="1278" y="118" width="16" height="16" rx="4" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.6"/>
+<text x="1302" y="131" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="13" fill="#334155">平台专属更新体验</text>
+</svg>

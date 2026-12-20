@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cognia 网络信息 &amp; 系统信息 — 前后对照交互原型入口</title>
+  <style>
+    :root { --bg:#fcfcfb; --card:#fff; --text:#171717; --muted:#737373; --border:#eaeae7; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif; background:var(--bg); color:var(--text); }
+    .top { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding:12px 20px; background:var(--card); border-bottom:1px solid var(--border); }
+    .title { font-size:14px; font-weight:700; }
+    .bar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+    select, a.btn, button.btn { height:32px; padding:0 12px; border-radius:7px; border:1px solid var(--border); background:var(--card); color:var(--text); font-size:12.5px; font-weight:500; text-decoration:none; display:inline-flex; align-items:center; cursor:pointer; }
+    a.btn.primary { background:#171717; color:#fff; border-color:#171717; }
+    .split { display:grid; grid-template-columns:1fr 1fr; height:calc(100vh - 57px); }
+    .pane { display:flex; flex-direction:column; border-right:1px solid var(--border); min-width:0; }
+    .pane:last-child { border-right:none; }
+    .pane-head { padding:8px 14px; font-size:12px; font-weight:700; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; }
+    .head-before { background:#fef2f2; color:#dc2626; }
+    .head-after { background:#f0fdf4; color:#16a34a; }
+    iframe { flex:1; width:100%; border:none; }
+    @media (max-width: 1100px) { .split { grid-template-columns:1fr; height:auto; } iframe { height:720px; } }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <div class="title">Cognia 网络信息 &amp; 系统信息获取 — 10 大界面 Before / After 同屏交互对照</div>
+    <div class="bar">
+      <select id="viewSel" onchange="sync()">
+        <option value="net-general">1. 设置 → 网络 → 通用</option>
+        <option value="net-detection">2. 设置 → 网络 → 自动检测</option>
+        <option value="net-test" selected>3. 设置 → 网络 → 连通性测试（N1 P0）</option>
+        <option value="net-ip">4. 设置 → 网络 → IP / 网络详情</option>
+        <option value="statusbar-net">5. 状态栏 → 实时网速与延迟</option>
+        <option value="mobile-net">6. 移动端 /me/network（N7）</option>
+        <option value="about-system">7. 设置 → 关于（系统诊断卡 · S1/S5）</option>
+        <option value="desktop-system">8. 设置 → 桌面偏好（系统卡 · S2 P0）</option>
+        <option value="mobile-device">9. 移动端 /me/device-info（S10）</option>
+        <option value="perf-host-error">10. 性能/Host/错误页/Agent（S3/S7/S8/N12）</option>
+      </select>
+      <a class="btn" href="./cognia-net-sys-current-replica.html" target="_blank">单独打开现状复刻 ↗</a>
+      <a class="btn primary" href="./cognia-net-sys-redesign-prototype.html" target="_blank">单独打开优化方案 ↗</a>
+    </div>
+  </div>
+  <div class="split">
+    <div class="pane">
+      <div class="pane-head head-before"><span>Before · 现状 1:1 复刻（含问题标注）</span><span>N1–N12 / S1–S12</span></div>
+      <iframe id="fBefore"></iframe>
+    </div>
+    <div class="pane">
+      <div class="pane-head head-after"><span>After · 优化方案 v2（统一双底座）</span><span>NetworkSnapshotV1 + SystemProfileV1</span></div>
+      <iframe id="fAfter"></iframe>
+    </div>
+  </div>
+  <script>
+    function sync() {
+      const v = document.getElementById("viewSel").value;
+      document.getElementById("fBefore").src = `./cognia-net-sys-current-replica.html?view=${encodeURIComponent(v)}&shot=1&annot=1`;
+      document.getElementById("fAfter").src = `./cognia-net-sys-redesign-prototype.html?view=${encodeURIComponent(v)}&shot=1&annot=1`;
+    }
+    sync();
+  </script>
+</body>
+</html>

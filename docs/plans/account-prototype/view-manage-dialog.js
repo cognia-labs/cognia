@@ -9,8 +9,8 @@
   const C = window.COGNIA
 
   function renderStrengthMeter(pw) {
-    const { score, label } = C.passwordStrength(pw)
     if (!pw) return ""
+    const { score, label } = C.passwordStrength(pw)
     return `
       <div>
         <div class="strength-bars">
@@ -976,6 +976,7 @@
   }
 
   window.COGNIA_VIEWS_MANAGE = {
+    renderStrengthMeter,
     renderAccountManageDialog,
     renderAccountIdentityTab,
     renderCloudDeploymentCard,

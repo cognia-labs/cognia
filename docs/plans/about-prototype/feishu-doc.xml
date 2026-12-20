@@ -1,0 +1,354 @@
+<title>Cognia 关于页面全景体检与重构优化方案｜现状 1:1 复刻与前后对比</title>
+
+<p><span text-color="gray"><b>版本</b>：设计与工程评审稿（2026-12-18）　｜　<b>适用端</b>：Tauri 桌面（macOS / Win / Linux）· Web PWA · Capacitor 移动（iOS / Android）　｜　<b>仓库计划</b>：</span><code>docs/plans/2026-12-18-about-surface-redesign-and-gaps.md</code></p>
+
+<callout emoji="🎯" background-color="light-blue" border-color="blue">
+  <p><b>一页看懂本次排查结论（共定位 18 项真实代码缺口：4 个 P0 · 9 个 P1 · 5 个 P2）</b></p>
+  <ul>
+    <li><b>4 项 P0 立即止血</b>：<b>G01</b> 关于页「打开更新中心」点击毫无响应且离页后幽灵回跳；<b>G02</b> 移动端 Build 号动态导入必挂；<b>G03</b> 复制诊断跳过 <code>@cognia/redact</code> 直接裸露主机名与本机用户名路径；<b>G04</b> 许可证三处打架（根 <code>LICENSE</code>=AGPL-3.0 / About=null / 手机 Help=MIT）。</li>
+    <li><b>更新与诊断双收敛</b>：消灭 About 与 Update Center 两套不互通的自动下载开关（<b>G05</b>），为 macOS 补齐签名 DMG 说明（<b>G06</b>），让 Web/Mobile 告别残废桌面更新卡与满屏「不可用」（<b>G07/G11</b>），统一脱敏报告与 <code>ReportProblemDialog</code>（<b>G03/G10</b>）。</li>
+    <li><b>视觉与移动生态重塑</b>：解决 <code>[data-settings-panel]</code> 拍扁错位（<b>G12</b>）与 Web 端 50% Bento 空洞（<b>G13</b>），将手机端 <code>/me</code> 关于区从 <b>6 个重叠子页收敛为 4 个清晰入口</b>并补齐 <code>/me/updates</code>（<b>G09</b>）。</li>
+  </ul>
+</callout>
+
+<callout emoji="🔍" background-color="light-green" border-color="green">
+  <p><b>独立 Subagent 对抗复查结论（两个零上下文只读 Reviewer 逐条证伪核验）</b></p>
+  <ul>
+    <li><b>结论：15/18 完全确认 · 3/18 精准修正口径 · 0 伪问题</b>（其中 G12 经实跑 <code>tailwind-merge</code> + <code>tailwindcss v4.3.5</code> 编译实证，确认除 <code>py-5</code>/<code>px-0</code> 外 <code>gap-4</code> 同样覆盖 <code>gap-0</code>）。</li>
+    <li><b>3 处精准修正</b>：<b>G08</b> 冷启动已由 <code>FullLocaleGate</code> 拦截，真实陈旧触发点为挂载后同步/切号/切语言；<b>G09</b> <code>appearanceBackAria</code> 属全仓 31 页共用历史键名（文案已是通用「返回个人」），<code>device-info/logs/diagnostics</code> 各自独立，真正 100% 冗余为 <code>/me/help</code>；<b>G14</b> <code>void openExternal()</code> 为未捕获 Promise 拒绝（非静默吞错）且 <code>LegalCreditsCard</code> 漏 <code>type="button"</code>。</li>
+    <li><b>4 处附带新发现</b>：<code>DesktopSection.handleCopyDebug</code> 版本号输出为空字符串（line 215）；<code>PredefinedMenuItem::about</code> 挂在 Help 子菜单绕过已有 <code>menu://about</code> 路由；托盘自启动提示（line 235）亦硬编码英文。</li>
+  </ul>
+</callout>
+
+<h1>零、可交互 HTML 原型直接体验（下载双击即开）</h1>
+
+<p>两份原型均为<b>零依赖单文件 HTML</b>（内嵌真实图标、<code>app/globals.css</code> 精确 oklch 深浅色变量、全量 238 项 JS 运行依赖与 72 个 Rust Crates），下载后双击用浏览器打开即可交互体验全部状态、切换中英文与深浅色：</p>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><b>🔎 现状 1:1 完整复刻原型（Before · 含 G01–G18 红标）</b></p>
+    <p><span text-color="gray">完整还原桌面 macOS/Win、Web PWA、更新双开关割裂、手机 /me 6 页碎片与托盘/原生菜单；点击红标直查代码证据。</span></p>
+    <figure view-type="Card"><source path="@./docs/plans/about-prototype/cognia-about-current-replica.html" name="Cognia-关于页现状1比1复刻原型-Before.html"/></figure>
+  </column>
+  <column width-ratio="0.5">
+    <p><b>✅ 重构优化交互原型（After · 全部 18 项已闭环）</b></p>
+    <p><span text-color="gray">体验升级版 Hero、脱敏诊断预览、macOS DMG 提示、Web PWA 融合卡、移动 4 入口整合枢纽与可搜索 JS+Rust 依赖浏览器。</span></p>
+    <figure view-type="Card"><source path="@./docs/plans/about-prototype/cognia-about-redesign-prototype.html" name="Cognia-关于页重构优化原型-After.html"/></figure>
+  </column>
+</grid>
+
+<h1>一、全景架构对比：为什么现状割裂？重构后怎么统一？</h1>
+
+<p>核心问题不是某个样式小瑕疵，而是<b>元数据、更新策略、诊断脱敏、法律声明、移动端路由</b>在多处分叉维护。下图一图看清重构前后的跨端拓扑收敛：</p>
+
+<whiteboard type="svg" path="@./docs/plans/about-prototype/diagrams/ia-before-vs-after.svg"></whiteboard>
+
+<h2>1.1 更新链路与配置收敛（解决 G01 · G05 · G06 · G07）</h2>
+
+<p>将 About 与 Update Center 的双套更新开关收口到单一真源 <code>settings.updateCenter</code>，修复跨路由点击失联，并为四大平台提供原生语义的更新卡片：</p>
+
+<whiteboard type="svg" path="@./docs/plans/about-prototype/diagrams/update-flow-before-vs-after.svg"></whiteboard>
+
+<h2>1.2 诊断脱敏闭环与法律声明统一（解决 G03 · G04 · G10 · G11 · G14）</h2>
+
+<p>所有端的诊断复制统一接入 fail-closed 脱敏管线 <code>@cognia/redact</code>；许可证、隐私条款与双维度开源依赖全部收敛至唯一真源：</p>
+
+<whiteboard type="svg" path="@./docs/plans/about-prototype/diagrams/diagnostics-legal-flow.svg"></whiteboard>
+
+<h1>二、逐屏前后对比画廊（真实渲染截图 1:1 对照）</h1>
+
+<h2>2.1 桌面设置 · 关于上半屏：卡片视觉层次、Hero 效率与诊断探活</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 现状（桌面 macOS）</b></span></p>
+    <p><span text-color="gray"><code>[data-settings-panel]</code> 将下方卡片拍扁并加入 <code>py-5</code> 空白与 <code>px-3/px-0</code> 错位（G12）；构建时间忽略中文 locale、崩溃时间裸吐 ISO（G08）；错误捕获为假状态（G11）。</span></p>
+    <img path="@./docs/plans/about-prototype/screenshots/before-1-desktop-about.png" caption="现状：Hero 为浮卡而下方被拍扁错位，时间未本地化，诊断裸复制"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 重构后（桌面 macOS）</b></span></p>
+    <p><span text-color="gray">统一 Bento 卡片语言（G12）；Hero 新增状态徽标 + 点击复制版本 + 可用更新中心/反馈直达（G01/G10）；数据目录以 <code>~/</code> 脱敏展示，错误捕获真实探活，新增直达崩溃日志入口。</span></p>
+    <img path="@./docs/plans/about-prototype/screenshots/after-1-desktop-about.png" caption="重构后：统一卡片层级、可交互 Hero、脱敏路径与真实探活状态"/>
+  </column>
+</grid>
+
+<h2>2.2 更新日志 &amp; 资源入口：信息密度与网格均衡</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 现状</b></span></p>
+    <p><span text-color="gray">macOS 上两个开关静默置灰无解释（G06）；更新日志丢弃已有 <code>category</code>/<code>description</code> 字段（G17）；资源卡 5 个入口留 1 个孤儿空位（G13），且反馈问题绕过统一报告弹窗（G10）。</span></p>
+    <img path="@./docs/plans/about-prototype/screenshots/before-2-desktop-lower.png" caption="现状：macOS 开关盲灰、干瘪单版更新日志、5 格孤儿资源卡"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 重构后</b></span></p>
+    <p><span text-color="gray">macOS 显式说明签名 DMG 机制（G06）；更新日志展示分类标签（新增/修复/安全）与详述（G17）；资源卡补齐「服务状态（在线绿点）」形成工整 6 格（G13），反馈直唤应用内脱敏向导（G10）。</span></p>
+    <img path="@./docs/plans/about-prototype/screenshots/after-2-desktop-lower.png" caption="重构后：macOS DMG 说明条、分类更新日志、均衡 6 格资源卡"/>
+  </column>
+</grid>
+
+<h2>2.3 法律声明与开源依赖：AGPL-3.0 对齐、中文条款与 JS+Rust 双维检索</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 现状</b></span></p>
+    <p><span text-color="gray"><code>LICENSE_NAME = null</code> 隐藏真实 AGPL-3.0（G04）；隐私/条款硬编码 <code>/en/docs/privacy</code>（G14）；重复第 3 次展示 Cognia 0.1.0；238 条 JS 依赖无法搜索且遗漏 72 个 Rust Crates。</span></p>
+    <img path="@./docs/plans/about-prototype/screenshots/before-2b-legal.png" caption="现状：许可证为空、强制英文条款、238 条无搜索裸列表"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 重构后</b></span></p>
+    <p><span text-color="gray">准确展示 <code>AGPL-3.0</code> 与正确分支外链（G04）；隐私/条款随语言切至 <code>/zh/docs/privacy</code>（G14）；提供 <b>JS/TS (238)</b> + <b>Rust Workspace (72)</b> 双 Tab 实时搜索过滤。</span></p>
+    <img path="@./docs/plans/about-prototype/screenshots/after-2b-legal.png" caption="重构后：AGPL-3.0 徽标、中文条款路由、JS+Rust 双维可搜索浏览器"/>
+  </column>
+</grid>
+<h2>2.4 Web 预览 · 关于：消灭「不可用」占位、残废桌面更新卡与 50% Bento 空洞</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 现状（Web 预览）</b></span></p>
+    <p><span text-color="gray">系统卡显示「区域设置：不可用」「崩溃报告：不可用」（G11）；硬塞灰掉的桌面更新卡（G07）；<code>InstallAppCard</code> 未设 <code>xl:col-span-2</code> 留下右侧 50% 永久空洞（G13）。</span></p>
+    <img path="@./docs/plans/about-prototype/screenshots/before-3-web-about.png" caption="现状 Web：禁用桌面更新卡 + 5 格孤儿 + 底部 50% 空洞"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 重构后（Web PWA）</b></span></p>
+    <p><span text-color="gray">展示真实 <code>navigator.language</code> / Service Worker / IndexedDB 存储占用（G11）；将 PWA 安装与 SW 新版本就绪刷新合二为一，彻底消灭空洞与残废按钮（G07/G13）。</span></p>
+    <img path="@./docs/plans/about-prototype/screenshots/after-3-web-about.png" caption="重构后 Web：真实浏览器诊断 + PWA 安装与 SW 刷新融合卡，零空洞"/>
+  </column>
+</grid>
+
+<h2>2.5 诊断信息复制隐私安全：PII 裸奔 vs @cognia/redact 闭环脱敏</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 现状（G03 · P0 泄露）</b></span></p>
+    <p><span text-color="gray"><code>SystemDiagnosticsCard</code> 手拼字符串直接写入剪贴板，明文暴露 <code>Alice-MacBook-Pro.corp.local</code> 与 <code>/Users/alice/...</code>，完全绕过 <code>@cognia/redact</code>。</span></p>
+    <img path="@./docs/plans/about-prototype/screenshots/before-4-pii-leak.png" caption="现状：直接暴露企业主机名与本机系统用户名路径"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 重构后（Fail-Closed 脱敏预览）</b></span></p>
+    <p><span text-color="gray">统一经由 <code>lib/support-report/build.ts</code>（<code>redactText</code> + <code>hasNoLeakingPii</code>）擦除主机名与路径用户名，并提供复制前透明预览。</span></p>
+    <img path="@./docs/plans/about-prototype/screenshots/after-4-pii-redacted.png" caption="重构后：[REDACTED_HOST] 与 ~/ 脱敏预览，通过 fail-closed 校验"/>
+  </column>
+</grid>
+
+<h2>2.6 更新配置割裂 vs 统一单源 &amp; 深色模式表面阶梯验证</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 现状（G05 双开关打架）</b></span></p>
+    <p><span text-color="gray">左侧 About 读写 <code>settings.updates.autoDownload</code>（关），右侧更新中心读写 <code>settings.updateCenter.backgroundDownloadDesktop</code>（开），两处互不同步。</span></p>
+    <img path="@./docs/plans/about-prototype/screenshots/before-5-update-split.png" caption="现状：同一设备的自动下载在 About 与更新中心各自为政"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 重构后（Win/Linux 单源 + 深色模式）</b></span></p>
+    <p><span text-color="gray">收口至单一 <code>settings.updateCenter</code>，支持 Windows/Linux 原地安装并严格遵循 <code>app/globals.css</code> 深色阶梯（<code>#0b0b0a → #151515 → #20201e</code>）。</span></p>
+    <img path="@./docs/plans/about-prototype/screenshots/after-5-desktop-win-dark.png" caption="重构后：单一真源原地更新 + 深色模式高对比度卡片层级"/>
+  </column>
+</grid>
+
+<h2>2.7 移动端 /me 关于生态：从 6 页碎片 &amp; 假 MIT 到 4 入口整合枢纽</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · /me 关于分组（6 页碎片 · G09）</b></span></p>
+    <p><span text-color="gray">拆散为关于、帮助与文档、反馈与诊断、设备信息、日志、诊断 6 个重叠入口，却唯独缺少 <code>/me/updates</code>。</span></p>
+    <img path="@./docs/plans/about-prototype/screenshots/before-6-mobile-me.png" caption="现状 /me：6 个互相重叠的子页面，缺失更新中心入口"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · /me 整合（4 个边界清晰入口）</b></span></p>
+    <p><span text-color="gray">收敛为「关于与法律 / 应用与内容更新 / 设备与权限 / 日志诊断与反馈」，新增 <code>/me/updates</code> 并废弃冗余 <code>/me/help</code>。</span></p>
+    <img path="@./docs/plans/about-prototype/screenshots/after-6-mobile-me.png" caption="重构后 /me：4 清晰入口，红点直达 /me/updates"/>
+  </column>
+</grid>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · /me/about 与 /me/help 双重故障</b></span></p>
+    <p><span text-color="gray"><code>/me/about</code> 裸导入读不到 Build 号（G02）、满屏「不可用」（G11）；隔壁 <code>/me/help</code> 更直接写出错误的 <b>MIT 许可证</b>声明（G04）。</span></p>
+    <img path="@./docs/plans/about-prototype/screenshots/before-7a-mobile-about.png" caption="现状 /me/about：缺失 Build 号、系统不可用、桌面按钮置灰"/>
+    <img path="@./docs/plans/about-prototype/screenshots/before-7b-mobile-help-mit.png" caption="现状 /me/help：声称 MIT 协议，与根目录 AGPL-3.0 严重冲突"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 移动原生 /me/about 整合枢纽</b></span></p>
+    <p><span text-color="gray">通过 <code>getAppInfo()</code> 准确读取构建号 <code>1042</code>（G02）；直接呈现 iPhone 型号、Face ID/通知权限摘要、App Store 更新卡与直达 <code>/me/updates</code> 按钮。</span></p>
+    <img path="@./docs/plans/about-prototype/screenshots/after-7-mobile-about.png" caption="重构后 /me/about：原生 Build 号、真实设备权限、可点更新中心"/>
+  </column>
+</grid>
+
+<h2>2.8 桌面设置重复诊断 &amp; 原生菜单/托盘入口同步（G10 · G15 · G16）</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 现状（重复与脱节）</b></span></p>
+    <p><span text-color="gray"><code>DesktopSection</code> 重复一套 OS/数据目录卡片（G10）；托盘复制诊断在中文环境仍硬弹英文 Toast（G16）；macOS 原生 About 仅有名称与版本号（G15）。</span></p>
+    <img path="@./docs/plans/about-prototype/screenshots/before-8-native-dup.png" caption="现状：桌面设置重复诊断、托盘英文 Toast、简陋原生框"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 重构后（去重与全端同步）</b></span></p>
+    <p><span text-color="gray"><code>DesktopSection</code> 改为锚点直达 About 系统诊断（G10）；托盘 Toast 接入 <code>settings.about.system.copySuccess</code>（G16）；macOS About 补齐 Commit/渠道/AGPL/版权与应用内直达按钮（G15）。</span></p>
+    <img path="@./docs/plans/about-prototype/screenshots/after-8-native-synced.png" caption="重构后：去重锚点跳转、托盘中文本地化、完整 macOS About"/>
+  </column>
+</grid>
+
+<h1>三、全量 18 项优化前后对比总表（G01–G18）</h1>
+
+<table>
+  <colgroup>
+    <col width="62"/>
+    <col width="62"/>
+    <col width="145"/>
+    <col width="275"/>
+    <col width="276"/>
+  </colgroup>
+  <thead>
+    <tr>
+      <th background-color="light-gray"><p><b>编号</b></p></th>
+      <th background-color="light-gray"><p><b>级别</b></p></th>
+      <th background-color="light-gray"><p><b>维度与代码锚点</b></p></th>
+      <th background-color="light-red"><p><b>优化前（Before）</b></p></th>
+      <th background-color="light-green"><p><b>优化后（After）</b></p></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><p><b>G01</b></p></td>
+      <td background-color="light-red"><p><b>P0</b></p></td>
+      <td><p>更新中心跳转<br/><span text-color="gray"><code>update-card.tsx:318</code></span></p></td>
+      <td><p>点击「打开更新中心」毫无反应；离开回首页时触发旧请求幽灵跳回更新页</p></td>
+      <td><p><code>SettingsShell</code> 消费请求即时切换；移动端新增 <code>/me/updates</code> 直达，零幽灵跳转</p></td>
+    </tr>
+    <tr>
+      <td><p><b>G02</b></p></td>
+      <td background-color="light-red"><p><b>P0</b></p></td>
+      <td><p>移动构建号<br/><span text-color="gray"><code>app-metadata.ts:138</code></span></p></td>
+      <td><p>裸动态导入 <code>@capacitor/app</code> 在静态导出 WebView 必失败，Build 号缺失</p></td>
+      <td><p>统一复用 <code>lib/capacitor/app.ts#getAppInfo()</code>，Hero 与版本卡同步显示原生构建号</p></td>
+    </tr>
+    <tr>
+      <td><p><b>G03</b></p></td>
+      <td background-color="light-red"><p><b>P0</b></p></td>
+      <td><p>诊断脱敏安全<br/><span text-color="gray"><code>system-diagnostics-card.tsx:96</code></span></p></td>
+      <td><p>跳过 <code>@cognia/redact</code> 裸拼 <code>hostname</code> 与 <code>/Users/&lt;name&gt;</code> 直接写入剪贴板</p></td>
+      <td><p>全部走 <code>buildSupportReport</code>（<code>redactText</code> + <code>hasNoLeakingPii</code>）+ 复制前透明预览</p></td>
+    </tr>
+    <tr>
+      <td><p><b>G04</b></p></td>
+      <td background-color="light-red"><p><b>P0</b></p></td>
+      <td><p>许可证一致性<br/><span text-color="gray"><code>LICENSE</code> / <code>mobile/me.json:123</code></span></p></td>
+      <td><p>三处打架：根文件=AGPL-3.0，About=null（链 <code>master</code>），<code>/me/help</code>=MIT</p></td>
+      <td><p>统一 <code>LICENSE_NAME = "AGPL-3.0"</code>、修分支为 <code>dev</code>、重定向废除 <code>/me/help</code> 假 MIT</p></td>
+    </tr>
+    <tr>
+      <td><p><b>G05</b></p></td>
+      <td background-color="light-yellow"><p><b>P1</b></p></td>
+      <td><p>双自动下载开关<br/><span text-color="gray"><code>update-card.tsx:485</code></span></p></td>
+      <td><p><code>updates.autoDownload</code> 与 <code>updateCenter.backgroundDownloadDesktop</code> 互不同步</p></td>
+      <td><p>收敛为单一真源 <code>settings.updateCenter</code>，About 同步展示发布渠道徽标</p></td>
+    </tr>
+    <tr>
+      <td><p><b>G06</b></p></td>
+      <td background-color="light-yellow"><p><b>P1</b></p></td>
+      <td><p>macOS 更新体验<br/><span text-color="gray"><code>update-card.tsx:491</code></span></p></td>
+      <td><p>macOS 上自动下载与自动重启开关静默置灰，无任何解释</p></td>
+      <td><p>隐藏不可用原地开关，改为显式「macOS 签名 DMG 交付说明」与发布页直达</p></td>
+    </tr>
+    <tr>
+      <td><p><b>G07</b></p></td>
+      <td background-color="light-yellow"><p><b>P1</b></p></td>
+      <td><p>Web/Mobile 更新卡<br/><span text-color="gray"><code>about-section.tsx:53</code></span></p></td>
+      <td><p>非桌面端强渲染灰掉的桌面检查按钮；Web SW 待刷新仅靠瞬时 Toast；移动无更新页</p></td>
+      <td><p>Web 合并 PWA 安装+SW 内联刷新卡；Mobile 渲染商店状态卡 + <code>/me/updates</code></p></td>
+    </tr>
+    <tr>
+      <td><p><b>G08</b></p></td>
+      <td background-color="light-yellow"><p><b>P1</b></p></td>
+      <td><p>状态水合与时间<br/><span text-color="gray"><code>update-card.tsx:99</code></span></p></td>
+      <td><p><code>lastChecked</code> 惰性 <code>useState</code> 冻结挂载后同步/切号/切语言更新；时间忽略语言；崩溃时间裸吐 ISO</p></td>
+      <td><p><code>lastChecked</code> 响应式派生自 Store；所有时间统一 <code>Intl.DateTimeFormat(locale)</code></p></td>
+    </tr>
+    <tr>
+      <td><p><b>G09</b></p></td>
+      <td background-color="light-yellow"><p><b>P1</b></p></td>
+      <td><p>移动 /me 碎片化<br/><span text-color="gray"><code>me-entries.ts:535</code></span></p></td>
+      <td><p>关于区含 100% 冗余 <code>/me/help</code>（假 MIT）与重叠反馈页、缺 <code>/me/updates</code>（<code>appearanceBackAria</code> 为 31 页共用历史键名）</p></td>
+      <td><p>收口为 4 个边界清晰的入口；旧路由平滑重定向；补齐专属 <code>backToMeAria</code></p></td>
+    </tr>
+    <tr>
+      <td><p><b>G10</b></p></td>
+      <td background-color="light-yellow"><p><b>P1</b></p></td>
+      <td><p>桌面重复诊断与反馈<br/><span text-color="gray"><code>desktop-section.tsx:215</code></span></p></td>
+      <td><p><code>DesktopSection</code> 重复诊断卡且版本号输出为空串（line 215）；About 无崩溃日志入口；反馈问题绕过 <code>ReportProblemDialog</code></p></td>
+      <td><p><code>DesktopSection</code> 去重改跳锚点；About 直唤 <code>ReportProblemDialog</code> 与 <code>/logs?channel=incidents</code></p></td>
+    </tr>
+    <tr>
+      <td><p><b>G11</b></p></td>
+      <td background-color="light-yellow"><p><b>P1</b></p></td>
+      <td><p>非桌面诊断与假状态<br/><span text-color="gray"><code>system-diagnostics-card.tsx:133</code></span></p></td>
+      <td><p>Web/Mobile 满屏「不可用」；「全局错误捕获：已就绪」为写死静态文本</p></td>
+      <td><p>Web 展示语言/SW/存储，Mobile 展示设备与权限摘要；错误捕获改为真实探活</p></td>
+    </tr>
+    <tr>
+      <td><p><b>G12</b></p></td>
+      <td background-color="light-yellow"><p><b>P1</b></p></td>
+      <td><p>卡片拍扁冲突<br/><span text-color="gray"><code>card.tsx:37</code> / <code>globals.css:1593</code></span></p></td>
+      <td><p><code>[data-settings-panel]</code> 拍扁 <code>AboutCard</code> 造成 <code>py-5</code> 20px 顶空、<code>gap-4</code> 覆盖 <code>gap-0</code> 与 <code>px-3/px-0</code> 错位</p></td>
+      <td><p>引入 <code>data-about-bento</code> 统一圆角浮卡层级，与 <code>AboutHero</code> 视觉严丝合缝</p></td>
+    </tr>
+    <tr>
+      <td><p><b>G13</b></p></td>
+      <td background-color="light-yellow"><p><b>P1</b></p></td>
+      <td><p>网格空洞与孤儿格<br/><span text-color="gray"><code>about-section.tsx:58</code></span></p></td>
+      <td><p>Web <code>InstallAppCard</code> 右侧留 50% 空洞；资源卡 5 项形成 2+2+1 孤儿格</p></td>
+      <td><p>Web 融合更新卡彻底消除空洞；资源卡补齐「服务状态」形成工整 6 格</p></td>
+    </tr>
+    <tr>
+      <td><p><b>G14</b></p></td>
+      <td background-color="light-blue"><p><b>P2</b></p></td>
+      <td><p>外链/条款/开源致谢<br/><span text-color="gray"><code>external-urls.ts:62</code> / <code>tech-stack.tsx</code></span></p></td>
+      <td><p><code>&lt;Button&gt;</code> 遗留未捕获 Promise 拒绝且 <code>LegalCreditsCard</code> 缺 <code>type=&quot;button&quot;</code>；隐私/条款死锁 <code>/en/</code>；238 依赖无搜索缺 Rust</p></td>
+      <td><p>统一 <code>&lt;AboutExternalLink&gt;</code>；中英文动态条款；Hero 复制版本；JS 238 + Rust 72 可搜索</p></td>
+    </tr>
+    <tr>
+      <td><p><b>G15</b></p></td>
+      <td background-color="light-blue"><p><b>P2</b></p></td>
+      <td><p>macOS 原生菜单<br/><span text-color="gray"><code>src-tauri/src/menu.rs:280</code></span></p></td>
+      <td><p><code>PredefinedMenuItem::about</code> 挂在 Help 子菜单仅显名称+版本，绕过已有 <code>menu://about</code> 路由</p></td>
+      <td><p>补全 <code>AboutMetadataBuilder</code>（Commit/渠道/AGPL/版权）或统一路由至应用内 About</p></td>
+    </tr>
+    <tr>
+      <td><p><b>G16</b></p></td>
+      <td background-color="light-blue"><p><b>P2</b></p></td>
+      <td><p>国际化与搜索检索<br/><span text-color="gray"><code>use-tauri-events.ts:202</code></span></p></td>
+      <td><p>托盘复制 Toast 硬编码英文；设置搜索 <code>about</code> 零中文词；含 3 个废弃 i18n Key</p></td>
+      <td><p>Toast 改用 <code>tRef</code>；补全双语关键词（版本/许可/开源/诊断）；清理废弃 Key</p></td>
+    </tr>
+    <tr>
+      <td><p><b>G17</b></p></td>
+      <td background-color="light-blue"><p><b>P2</b></p></td>
+      <td><p>What's New 展示深度<br/><span text-color="gray"><code>whats-new-card.tsx:50</code></span></p></td>
+      <td><p>丢弃 <code>release-notes.generated.json</code> 已有的 <code>category</code> 与 <code>description</code> 字段</p></td>
+      <td><p>渲染分类徽标（新增/修复/安全/破坏性）与双语详述，联动多版本发布同步</p></td>
+    </tr>
+    <tr>
+      <td><p><b>G18</b></p></td>
+      <td background-color="light-blue"><p><b>P2</b></p></td>
+      <td><p>端到端测试 E2E<br/><span text-color="gray"><code>tests/e2e/web/pwa-install.spec.ts:130</code></span></p></td>
+      <td><p>全仓仅 1 处间接访问，桌面与移动 About 无独立 Playwright E2E</p></td>
+      <td><p>新增 Desktop/Web/Mobile 三端 E2E 套件，固化路由、脱敏、AGPL 与响应式门禁</p></td>
+    </tr>
+  </tbody>
+</table>
+
+<h1>四、四阶段落地路线图与待确认决策</h1>
+
+<p>按<b>风险优先级</b>分 4 个独立可合入的阶段推进，每阶段均配套同目录单测（<code>pnpm audit:colocated-tests</code>）与双语门禁（<code>pnpm i18n:build:check</code>）：</p>
+
+<whiteboard type="svg" path="@./docs/plans/about-prototype/diagrams/gap-priority-roadmap.svg"></whiteboard>
+
+<callout emoji="❓" background-color="light-yellow" border-color="yellow">
+  <p><b>两项轻量决策待团队拍板（不阻塞 Phase 1 立即开工）</b></p>
+  <ol>
+    <li><b>版权主体名称（G16）</b>：<code>lib/app-metadata.ts</code> 当前写 <code>AstroAir</code>，而仓库与 Tauri 标识使用 <code>cognia-labs/cognia</code> / <code>com.cognia.desktop</code>，确认保留 <code>AstroAir</code> 还是统一为 <code>Cognia Labs</code>？</li>
+    <li><b>macOS 菜单栏「About Cognia」交互（G15）</b>：确认是直接跳转应用内 <code>/settings?section=about</code>（与 Win/Linux 标题栏一致），还是保留增强版 macOS 原生 About 弹窗 +「打开完整关于页」入口？</li>
+  </ol>
+</callout>

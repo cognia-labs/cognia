@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1480 640" width="1480" height="640">
+<rect x="0" y="0" width="1480" height="640" fill="#ffffff"/>
+<rect x="36" y="124" width="680" height="480" rx="16" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.2" stroke-opacity="0.35"/>
+<text x="56" y="151" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15" font-weight="700" fill="#3b82f6">左：诊断与反馈管线统一（G03 / G10 / G11）</text>
+<rect x="756" y="124" width="688" height="480" rx="16" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.2" stroke-opacity="0.35"/>
+<text x="776" y="151" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15" font-weight="700" fill="#8b5cf6">右：法律声明与开源依赖单源对齐（G04 / G14 / G16）</text>
+<polyline points="221.0,276.0 221.0,301.0 199.0,301.0 199.0,318.0" fill="none" stroke="#3b82f6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="199.0,326.0 194.4,318.0 203.6,318.0" fill="#3b82f6"/>
+<rect x="186.4" y="281.0" width="25.2" height="21" rx="5" fill="#ffffff" fill-opacity="0.92"/>
+<text x="199.0" y="294.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12" fill="#475569" text-anchor="middle">重构</text>
+<polyline points="332.0,382.0 374.0,382.0 374.0,382.0 408.0,382.0" fill="none" stroke="#10b981" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="416.0,382.0 408.0,386.6 408.0,377.4" fill="#10b981"/>
+<rect x="354.8" y="362.0" width="38.4" height="21" rx="5" fill="#ffffff" fill-opacity="0.92"/>
+<text x="374.0" y="375.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12" fill="#475569" text-anchor="middle">① 脱敏</text>
+<polyline points="551.0,438.0 551.0,461.0 470.4,461.0 470.4,476.0" fill="none" stroke="#14b8a6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="470.4,484.0 465.8,476.0 475.0,476.0" fill="#14b8a6"/>
+<rect x="451.2" y="441.0" width="38.4" height="21" rx="5" fill="#ffffff" fill-opacity="0.92"/>
+<text x="470.4" y="454.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12" fill="#475569" text-anchor="middle">② 交付</text>
+<polyline points="199.0,438.0 199.0,461.0 281.6,461.0 281.6,476.0" fill="none" stroke="#3b82f6" stroke-width="2" stroke-dasharray="5 5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="281.6,484.0 277.0,476.0 286.2,476.0" fill="#3b82f6"/>
+<polyline points="943.0,276.0 943.0,301.0 926.0,301.0 926.0,318.0" fill="none" stroke="#8b5cf6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="926.0,326.0 921.4,318.0 930.6,318.0" fill="#8b5cf6"/>
+<rect x="913.4" y="281.0" width="25.2" height="21" rx="5" fill="#ffffff" fill-opacity="0.92"/>
+<text x="926.0" y="294.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12" fill="#475569" text-anchor="middle">对齐</text>
+<polyline points="1066.0,382.0 1105.0,382.0 1105.0,382.0 1136.0,382.0" fill="none" stroke="#6366f1" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="1144.0,382.0 1136.0,386.6 1136.0,377.4" fill="#6366f1"/>
+<rect x="1085.8" y="362.0" width="38.4" height="21" rx="5" fill="#ffffff" fill-opacity="0.92"/>
+<text x="1105.0" y="375.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12" fill="#475569" text-anchor="middle">① 扩展</text>
+<polyline points="926.0,438.0 926.0,461.0 1004.0,461.0 1004.0,476.0" fill="none" stroke="#8b5cf6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="1004.0,484.0 999.4,476.0 1008.6,476.0" fill="#8b5cf6"/>
+<polyline points="1279.0,438.0 1279.0,461.0 1196.0,461.0 1196.0,476.0" fill="none" stroke="#10b981" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="1196.0,484.0 1191.4,476.0 1200.6,476.0" fill="#10b981"/>
+<rect x="1176.8" y="441.0" width="38.4" height="21" rx="5" fill="#ffffff" fill-opacity="0.92"/>
+<text x="1196.0" y="454.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12" fill="#475569" text-anchor="middle">② 呈现</text>
+<rect x="66" y="174" width="620" height="102" rx="12" fill="#fef2f2" stroke="#ef4444" stroke-width="2"/>
+<text x="376" y="211.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">Before：3 套割裂实现 + PII 裸奔 (G03)</text>
+<text x="376" y="233.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">SystemDiagnosticsCard 裸拼 hostname + /Users/{user} 直接写剪贴板</text>
+<text x="376" y="249.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">ResourcesCard「反馈问题」跳裸 GitHub Issues · Web/Mobile 满屏「不可用」</text>
+
+<rect x="66" y="326" width="266" height="112" rx="12" fill="#eff6ff" stroke="#3b82f6" stroke-width="2"/>
+<text x="199" y="360.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">平台自适应事实采集</text>
+<text x="199" y="382.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">Desktop: OS + crashDiag + 日志</text>
+<text x="199" y="398.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">Web: navigator + SW + IDB</text>
+<text x="199" y="415.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">Mobile: getDeviceInfo() (G11)</text>
+
+<path d="M416 340 A135 14 0 0 1 686 340 L686 424 A135 14 0 0 1 416 424 Z" fill="#ecfdf5" stroke="#10b981" stroke-width="2"/><ellipse cx="551" cy="340" rx="135" ry="14" fill="#ecfdf5" stroke="#10b981" stroke-width="2"/>
+<text x="551" y="364.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">@cognia/redact 脱敏守卫</text>
+<text x="551" y="386.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">redactText() + hasNoLeakingPii()</text>
+<text x="551" y="402.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">擦除主机名 / 用户名路径 / 密钥</text>
+<text x="551" y="419.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">Fail-Closed 拒绝泄露 (G03)</text>
+
+<rect x="140" y="484" width="472" height="92" rx="12" fill="#f0fdfa" stroke="#14b8a6" stroke-width="2"/>
+<text x="376" y="525.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">统一出口：脱敏预览复制 + ReportProblemDialog + /logs</text>
+<text x="376" y="546.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">About / Tray / Mobile / DesktopSection 四端输出完全一致 (G10/G16)</text>
+
+<rect x="786" y="174" width="628" height="102" rx="12" fill="#fef2f2" stroke="#ef4444" stroke-width="2"/>
+<text x="1100" y="211.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">Before：三处互相打架 (G04/G14)</text>
+<text x="1100" y="233.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">根 LICENSE = AGPL-3.0  ≠  About LICENSE_NAME = null  ≠  /me/help = MIT</text>
+<text x="1100" y="249.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">PRIVACY_URL 硬编码 /en/ · 238 依赖无搜索无 Rust 致谢</text>
+
+<path d="M786 340 A140 14 0 0 1 1066 340 L1066 424 A140 14 0 0 1 786 424 Z" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="2"/><ellipse cx="926" cy="340" rx="140" ry="14" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="2"/>
+<text x="926" y="364.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">app-metadata + external-urls</text>
+<text x="926" y="386.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">LICENSE_NAME = 'AGPL-3.0'</text>
+<text x="926" y="402.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">LICENSE_URL → /blob/dev/LICENSE</text>
+<text x="926" y="419.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">privacyUrl(locale) / termsUrl(locale)</text>
+
+<rect x="1144" y="326" width="270" height="112" rx="12" fill="#eef2ff" stroke="#6366f1" stroke-width="2"/>
+<text x="1279" y="360.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">双维度开源依赖浏览器</text>
+<text x="1279" y="382.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">JS/TS 直接运行依赖 (238)</text>
+<text x="1279" y="398.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">Rust Cargo Workspace (72)</text>
+<text x="1279" y="415.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">实时关键字过滤搜索 (G14)</text>
+
+<rect x="860" y="484" width="480" height="92" rx="12" fill="#ecfdf5" stroke="#10b981" stroke-width="2"/>
+<text x="1100" y="525.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">三端零矛盾法律展示 + 语义化 ExternalLink</text>
+<text x="1100" y="546.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">支持右键复制/中键打开/失败 Toast · 废弃 /me/help 假 MIT 文案</text>
+
+<rect x="40" y="34" width="6" height="30" rx="3" fill="#14b8a6"/>
+<text x="58" y="58" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="25" font-weight="700" fill="#1f2d3d">诊断脱敏闭环与法律声明统一管线（解决 G03 PII 泄露 &amp; G04 许可证打架）</text>
+<text x="58" y="84" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="14.5" fill="#64748b">消灭三套分叉诊断复制，全部接入 fail-closed @cognia/redact；三端许可证严格对齐根目录 AGPL-3.0</text>
+
+</svg>

@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1460 520" width="1460" height="520">
+<rect x="0" y="0" width="1460" height="520" fill="#ffffff"/>
+<rect x="34" y="120" width="326" height="288" rx="14" fill="#fef2f2" stroke="#ef4444" stroke-width="1.4" stroke-opacity="0.45"/>
+<rect x="34" y="132" width="5" height="20" rx="2.5" fill="#ef4444"/>
+<text x="50" y="148" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="16" font-weight="700" fill="#ef4444">Phase 0 · P0 止血修复（1–2 天）</text>
+<rect x="48" y="160" width="298" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="197" y="180.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">N1：连通性测试 401/405 判可达</text>
+<rect x="48" y="200" width="298" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="197" y="220.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">N3/N4：IP 多源兜底 + 60s缓存 + 骨架</text>
+<rect x="48" y="240" width="298" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="197" y="260.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">N7：解除手机 /me/network 配对封锁</text>
+<rect x="48" y="280" width="298" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="197" y="300.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">S1/S5：修复关于页 Web 降级与构建号</text>
+<rect x="48" y="320" width="298" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="197" y="340.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">S2：修复桌面偏好复制丢失版本号</text>
+<rect x="48" y="360" width="298" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="197" y="380.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">S3/S6/S11：放行Node主机+指纹+错误页</text>
+<rect x="390" y="120" width="326" height="288" rx="14" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.4" stroke-opacity="0.45"/>
+<rect x="390" y="132" width="5" height="20" rx="2.5" fill="#3b82f6"/>
+<text x="406" y="148" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="16" font-weight="700" fill="#3b82f6">Phase 1 · 双底座与原生补齐（3–5 天）</text>
+<rect x="404" y="160" width="298" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="553" y="180.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">N2/N10：OS 系统代理 + 10+客户端 + 9097</text>
+<rect x="404" y="200" width="298" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="553" y="220.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">N6/N11：TUN/VPN 感知 + 网卡 IP/类型</text>
+<rect x="404" y="240" width="298" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="553" y="260.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">N8：原生 DNS/TCP/TLS/TTFB 分段耗时</text>
+<rect x="404" y="280" width="298" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="553" y="300.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">S7：Rust/Node 磁盘/GPU/电池/Swap/Uptime</text>
+<rect x="404" y="320" width="298" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="553" y="340.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">S4/N9：NetworkSnapshotV1 + SystemProfileV1</text>
+<rect x="404" y="360" width="298" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="553" y="380.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">S9：统一脱敏导出 formatUnifiedDiagnostics</text>
+<rect x="746" y="120" width="326" height="288" rx="14" fill="#f0fdfa" stroke="#14b8a6" stroke-width="1.4" stroke-opacity="0.45"/>
+<rect x="746" y="132" width="5" height="20" rx="2.5" fill="#14b8a6"/>
+<text x="762" y="148" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="16" font-weight="700" fill="#14b8a6">Phase 2 · 10 大界面收敛升级（3–4 天）</text>
+<rect x="760" y="160" width="298" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="909" y="180.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">设置→网络：跟随系统代理 + 双路IP对照</text>
+<rect x="760" y="200" width="298" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="909" y="220.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">设置→网络：批量测速瀑布条 + 网卡/DNS表</text>
+<rect x="760" y="240" width="298" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="909" y="260.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">状态栏：桌面分段条 + Web/移动质量芯片</text>
+<rect x="760" y="280" width="298" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="909" y="300.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">手机 /me/network：实时中继/主机 RTT</text>
+<rect x="760" y="320" width="298" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="909" y="340.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">关于/桌面/手机设备：去重+5权限+进度条</text>
+<rect x="760" y="360" width="298" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="909" y="380.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">性能/Host系统：动态刷新+Web本机降级</text>
+<rect x="1102" y="120" width="324" height="288" rx="14" fill="#ecfdf5" stroke="#10b981" stroke-width="1.4" stroke-opacity="0.45"/>
+<rect x="1102" y="132" width="5" height="20" rx="2.5" fill="#10b981"/>
+<text x="1118" y="148" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="16" font-weight="700" fill="#10b981">Phase 3 · Agent / 报告 / 门禁（2 天）</text>
+<rect x="1116" y="160" width="296" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="1264" y="180.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">S12：system_info v2 含发行版/磁盘/GPU</text>
+<rect x="1116" y="200" width="296" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="1264" y="220.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">N12：新增只读脱敏 network_info 工具</text>
+<rect x="1116" y="240" width="296" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="1264" y="260.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">N12：注册支持报告 network 脱敏段</text>
+<rect x="1116" y="280" width="296" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="1264" y="300.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">N9：清理全库 20+ 处裸 navigator.onLine</text>
+<rect x="1116" y="320" width="296" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="1264" y="340.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">补齐共置单测 + Rust tests + i18n 门禁</text>
+<rect x="1116" y="360" width="296" height="32" rx="8" fill="#ffffff" stroke="#e5e9f0" stroke-width="1"/>
+<text x="1264" y="380.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.8" fill="#334155" text-anchor="middle">执行 tauri-smoke 与三端 E2E 回归</text>
+<rect x="40" y="34" width="6" height="30" rx="3" fill="#6366f1"/>
+<text x="58" y="58" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="25" font-weight="700" fill="#1f2d3d">四阶段交付路线图 — 24 项已验证缺口（N1–N12 / S1–S12）分期清零计划</text>
+<text x="58" y="84" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="14.5" fill="#64748b">先止血修复 6 项 P0 显性缺陷，再落地统一底座、10 大界面升级与 Agent/E2E 门禁，总周期约 9–13 人日</text>
+
+</svg>

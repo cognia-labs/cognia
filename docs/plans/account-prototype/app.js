@@ -1382,12 +1382,7 @@
     const S = C.STATE
     if (el.dataset.action === "preview-strength") {
       const meter = document.getElementById("sec-pw-meter")
-      if (meter) {
-        const { score, label } = C.passwordStrength(el.value)
-        meter.innerHTML = el.value
-          ? `<div class="strength-bars">${[1, 2, 3, 4].map((n) => `<div class="strength-bar ${score >= n ? "s" + score : ""}"></div>`).join("")}</div><div class="text-11 text-muted mt-1">${label}</div>`
-          : ""
-      }
+      if (meter) meter.innerHTML = VM.renderStrengthMeter(el.value)
       return
     }
     if (el.dataset.action === "sync-rk-char") {

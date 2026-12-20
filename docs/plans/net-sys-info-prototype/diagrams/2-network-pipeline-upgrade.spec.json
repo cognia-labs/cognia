@@ -1,0 +1,298 @@
+{
+  "w": 1676,
+  "h": 660,
+  "accent": "blue",
+  "title": "网络信息获取 v2 — 五层自动发现、多源 IP 兜底与分段连通性探测链路",
+  "subtitle": "关闭 N1–N12：系统代理与 TUN 透明感知 · 401/405 准确判可达 · DNS/TCP/TLS/TTFB 拆解 · 直连 vs 代理双路校验",
+  "legend": {
+    "title": "通道色标",
+    "x": 1452,
+    "y": 116,
+    "w": 198,
+    "items": [
+      {
+        "color": "orange",
+        "label": "Rust cognia-net 原生层"
+      },
+      {
+        "color": "blue",
+        "label": "TS NetworkSnapshotV1"
+      },
+      {
+        "color": "purple",
+        "label": "容错/缓存策略"
+      },
+      {
+        "color": "green",
+        "label": "多端 UI / Agent 输出"
+      }
+    ]
+  },
+  "groups": [
+    {
+      "x": 32,
+      "y": 116,
+      "w": 310,
+      "h": 510,
+      "title": "① 代理与通道五层发现（N2 / N6 / N10）",
+      "color": "orange"
+    },
+    {
+      "x": 392,
+      "y": 116,
+      "w": 330,
+      "h": 510,
+      "title": "② 多源 IP & 分段探测（N1/N3/N4/N5/N8）",
+      "color": "purple"
+    },
+    {
+      "x": 772,
+      "y": 116,
+      "w": 280,
+      "h": 510,
+      "title": "③ 统一状态与三态可达性（N9 / N11）",
+      "color": "blue"
+    },
+    {
+      "x": 1102,
+      "y": 116,
+      "w": 324,
+      "h": 510,
+      "title": "④ 全端一致消费面（N7 / N8 / N12）",
+      "color": "green"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "n_sysp",
+      "x": 54,
+      "y": 164,
+      "w": 266,
+      "h": 74,
+      "title": "Layer 1 · OS 系统代理",
+      "sub": "macOS scutil · Win 注册表\nLinux gsettings · PAC URL",
+      "color": "orange"
+    },
+    {
+      "id": "n_env",
+      "x": 54,
+      "y": 254,
+      "w": 266,
+      "h": 68,
+      "title": "Layer 2 · 环境变量",
+      "sub": "启动早期快照继承 ENV\n复用 ProxyConfig::from_environment",
+      "color": "orange"
+    },
+    {
+      "id": "n_tun",
+      "x": 54,
+      "y": 338,
+      "w": 266,
+      "h": 76,
+      "title": "Layer 3 · TUN / VPN 虚拟隧道",
+      "sub": "识别 utun / tun / wg / tailscale\n物理网卡速率仍不重复计数",
+      "color": "cyan"
+    },
+    {
+      "id": "n_cli",
+      "x": 54,
+      "y": 430,
+      "w": 266,
+      "h": 82,
+      "title": "Layer 4 · 10+ 代理客户端",
+      "sub": "Clash Verge (9097) · FlClash · Mihomo\nSurge · Sing-box · Proxyman · Charles",
+      "color": "orange"
+    },
+    {
+      "id": "n_port",
+      "x": 54,
+      "y": 528,
+      "w": 266,
+      "h": 76,
+      "title": "Layer 5 · 端口握手实测",
+      "sub": "HTTP CONNECT / SOCKS5 真实转发校验",
+      "color": "slate"
+    },
+    {
+      "id": "n_ipchain",
+      "x": 414,
+      "y": 164,
+      "w": 286,
+      "h": 116,
+      "title": "多源 IP 提供链 + 60s 缓存",
+      "sub": "ipinfo.io → Cloudflare Trace → ip.sb\n并发去重 · 代理 revision 变更自动失效\n首屏立显骨架 · 关闭开关严格零外呼",
+      "color": "purple"
+    },
+    {
+      "id": "n_dual",
+      "x": 414,
+      "y": 300,
+      "w": 286,
+      "h": 98,
+      "title": "直连 vs 代理双路对比",
+      "sub": "同时查「当前代理出口」与「本机直连」\n一眼验证代理是否真正生效 + IPv4/IPv6",
+      "color": "purple"
+    },
+    {
+      "id": "n_seg",
+      "x": 414,
+      "y": 418,
+      "w": 286,
+      "h": 186,
+      "title": "智能连通性与分段耗时探针",
+      "sub": "200/3xx → 绿·可达\n401/405 → 绿·可达（端点需鉴权）\n仅传输错误/超时判红（修复 N1）\n拆出 DNS / TCP / TLS / TTFB 耗时",
+      "color": "blue"
+    },
+    {
+      "id": "n_store",
+      "x": 794,
+      "y": 176,
+      "w": 236,
+      "h": 146,
+      "title": "useNetworkSnapshot()",
+      "sub": "替换 27 处裸 navigator.onLine\n三态：online-verified\n/ online-degraded / offline\n+ 复用 network-cost 计费态",
+      "color": "blue"
+    },
+    {
+      "id": "n_nics",
+      "x": 794,
+      "y": 356,
+      "w": 236,
+      "h": 124,
+      "title": "NetworkInterfaceDetail[]",
+      "sub": "网卡类型(Wi-Fi/有线/VPN)\nLAN IPv4/IPv6 · 上下线\n网关 · DNS 服务器列表",
+      "color": "blue"
+    },
+    {
+      "id": "n_cache",
+      "x": 794,
+      "y": 508,
+      "w": 236,
+      "h": 94,
+      "title": "脱敏网络诊断块",
+      "sub": "IP 后两段掩码 · 隐藏 MAC\n严禁输出任何代理凭据",
+      "color": "teal",
+      "shape": "cyl"
+    },
+    {
+      "id": "n_ui1",
+      "x": 1126,
+      "y": 168,
+      "w": 276,
+      "h": 82,
+      "title": "设置 → 网络与代理 (4 Tab)",
+      "sub": "跟随系统代理 · 双路IP · 分段测速矩阵",
+      "color": "green"
+    },
+    {
+      "id": "n_ui2",
+      "x": 1126,
+      "y": 270,
+      "w": 276,
+      "h": 82,
+      "title": "全端状态栏网络质量芯片",
+      "sub": "桌面 Sparkline+分段条+TUN\nWeb/移动轻量 RTT 芯片",
+      "color": "green"
+    },
+    {
+      "id": "n_ui3",
+      "x": 1126,
+      "y": 372,
+      "w": 276,
+      "h": 86,
+      "title": "移动端 /me/network v2",
+      "sub": "解除 PairedOnly 封锁 · 未配对可查网\n实时测中继/主机 RTT + LAN IP",
+      "color": "green"
+    },
+    {
+      "id": "n_ui4",
+      "x": 1126,
+      "y": 478,
+      "w": 276,
+      "h": 124,
+      "title": "支持报告 & Agent 工具",
+      "sub": "注册 support-report network 段\n新增只读脱敏 network_info 工具\nProvider 引导复用缓存不重发",
+      "color": "green"
+    }
+  ],
+  "edges": [
+    {
+      "from": "n_sysp",
+      "to": "n_ipchain",
+      "color": "orange",
+      "label": "路由策略"
+    },
+    {
+      "from": "n_tun",
+      "to": "n_dual",
+      "color": "cyan"
+    },
+    {
+      "from": "n_cli",
+      "to": "n_seg",
+      "color": "orange"
+    },
+    {
+      "from": "n_ipchain",
+      "to": "n_store",
+      "color": "purple"
+    },
+    {
+      "from": "n_dual",
+      "to": "n_store",
+      "color": "purple"
+    },
+    {
+      "from": "n_seg",
+      "to": "n_store",
+      "color": "blue",
+      "toT": 0.8
+    },
+    {
+      "from": "n_tun",
+      "to": "n_nics",
+      "color": "cyan",
+      "waypoints": [
+        [362, 376],
+        [362, 622],
+        [750, 622],
+        [750, 418]
+      ]
+    },
+    {
+      "from": "n_store",
+      "to": "n_ui1",
+      "color": "green",
+      "fromT": 0.25
+    },
+    {
+      "from": "n_store",
+      "to": "n_ui2",
+      "color": "green",
+      "fromT": 0.55
+    },
+    {
+      "from": "n_store",
+      "to": "n_ui3",
+      "color": "green",
+      "fromT": 0.85
+    },
+    {
+      "from": "n_nics",
+      "to": "n_ui1",
+      "color": "blue",
+      "toT": 0.8
+    },
+    {
+      "from": "n_nics",
+      "to": "n_ui2",
+      "color": "blue",
+      "toT": 0.8
+    },
+    {
+      "from": "n_cache",
+      "to": "n_ui4",
+      "color": "teal"
+    }
+  ]
+}

@@ -1,0 +1,1090 @@
+/* ============================================================================
+ * Cognia Conversation Detail Page — Before / After Comparison Studio & Redesign CSS
+ * ============================================================================ */
+
+/* ---------- Comparison Studio Top Bar ---------- */
+.cmp-header {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  z-index: 95;
+  background: color-mix(in oklab, var(--card) 96%, transparent);
+  border-bottom: 1px solid var(--border);
+  backdrop-filter: blur(12px);
+}
+.cmp-bar-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  flex-wrap: wrap;
+}
+.cmp-brand {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.cmp-brand img {
+  width: 19px;
+  height: 19px;
+  border-radius: 5px;
+}
+
+/* Big Tactile Before / After / Split Switcher */
+.cmp-mode-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  gap: 2px;
+}
+.cmp-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: all 150ms ease;
+}
+.cmp-mode-btn:hover {
+  color: var(--foreground);
+}
+.cmp-mode-btn.active-before {
+  background: #dc2626;
+  color: #fff;
+  box-shadow: var(--elevation-1);
+}
+.cmp-mode-btn.active-after {
+  background: #059669;
+  color: #fff;
+  box-shadow: var(--elevation-1);
+}
+.cmp-mode-btn.active-split {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  box-shadow: var(--elevation-1);
+}
+.cmp-space-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+/* Optimization Tour Bar (O1–O7) */
+.cmp-tour-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 14px 7px;
+  border-top: 1px solid var(--border-subtle);
+  background: color-mix(in oklab, var(--muted) 32%, transparent);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.cmp-tour-bar::-webkit-scrollbar {
+  display: none;
+}
+.cmp-tour-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  margin-right: 2px;
+}
+.cmp-opt-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: all 140ms ease;
+}
+.cmp-opt-chip:hover {
+  background: var(--muted);
+  border-color: color-mix(in oklab, var(--foreground) 24%, var(--border));
+}
+.cmp-opt-chip.active {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-color: var(--primary);
+}
+.cmp-opt-num {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  opacity: 0.85;
+}
+
+/* ---------- Annotation Callout Pins (Before = Red, After = Emerald) ---------- */
+.pin-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  border: 1px solid transparent;
+  box-shadow: var(--elevation-1);
+  z-index: 35;
+  flex-shrink: 0;
+  transition: transform 130ms ease;
+}
+.pin-badge:hover {
+  transform: scale(1.05);
+}
+.pin-badge.before {
+  background: #fee2e2;
+  color: #b91c1c;
+  border-color: #fca5a5;
+}
+.dark .pin-badge.before {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.45);
+}
+.pin-badge.after {
+  background: #dcfce7;
+  color: #047857;
+  border-color: #86efac;
+}
+.dark .pin-badge.after {
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+  border-color: rgba(52, 211, 153, 0.45);
+}
+
+/* Spotlight Ring on Focused Optimization Area */
+@keyframes spotlight-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px var(--spot-color),
+      0 0 0 5px color-mix(in oklab, var(--spot-color) 20%, transparent);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px var(--spot-color),
+      0 0 0 9px color-mix(in oklab, var(--spot-color) 10%, transparent);
+  }
+}
+.spotlight-before {
+  --spot-color: #ef4444;
+  position: relative;
+  border-radius: 10px;
+  animation: spotlight-pulse 2.2s ease-in-out infinite;
+  z-index: 12;
+}
+.spotlight-after {
+  --spot-color: #10b981;
+  position: relative;
+  border-radius: 10px;
+  animation: spotlight-pulse 2.2s ease-in-out infinite;
+  z-index: 12;
+}
+
+/* ---------- Zero-Occlusion Collapsible Optimization Diff Ribbon ---------- */
+.diff-ribbon {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border-subtle);
+  background: color-mix(in oklab, var(--card) 96%, var(--muted));
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+.diff-ribbon-col {
+  flex: 1;
+  min-width: 240px;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  line-height: 1.45;
+}
+.diff-ribbon-col.before {
+  background: color-mix(in oklab, #ef4444 7%, var(--card));
+  border: 1px solid color-mix(in oklab, #ef4444 24%, var(--border));
+}
+.diff-ribbon-col.after {
+  background: color-mix(in oklab, #10b981 8%, var(--card));
+  border: 1px solid color-mix(in oklab, #10b981 26%, var(--border));
+}
+.diff-ribbon-actions {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-end;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+/* ---------- O8: Codex-Style Compact Source Citations ---------- */
+.codex-sources-bar {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.codex-sources-summary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--muted) 65%, var(--card));
+  color: var(--foreground);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: all 140ms ease;
+}
+.codex-sources-summary-btn:hover {
+  background: var(--muted);
+  border-color: color-mix(in oklab, var(--foreground) 22%, var(--border));
+}
+.codex-icon-stack {
+  display: inline-flex;
+  align-items: center;
+}
+.codex-icon-dot {
+  width: 17px;
+  height: 17px;
+  border-radius: 999px;
+  border: 1.5px solid var(--card);
+  background: var(--background);
+  color: var(--muted-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: -4px;
+}
+.codex-icon-dot:first-child {
+  margin-left: 0;
+}
+.codex-icon-dot.file {
+  color: var(--verb-read);
+}
+.codex-icon-dot.web {
+  color: var(--info-ink);
+}
+.codex-icon-dot.memory {
+  color: var(--effort-ultra);
+}
+
+.codex-cite-pill-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.codex-cite-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  transition: all 130ms ease;
+}
+.codex-cite-pill:hover,
+.codex-cite-pill.open {
+  background: var(--muted);
+  border-color: var(--border);
+  color: var(--foreground);
+}
+.codex-cite-pill.file {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.codex-cite-popover {
+  position: absolute;
+  bottom: calc(100% + 7px);
+  left: 0;
+  width: 310px;
+  z-index: 85;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--overlay-shadow);
+  padding: 11px 12px;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.codex-cite-pop-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.codex-cite-quote {
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: color-mix(in oklab, var(--muted) 65%, transparent);
+  color: var(--foreground);
+  font-size: 11.5px;
+  line-height: 1.5;
+  border-left: 2px solid color-mix(in oklab, var(--foreground) 22%, transparent);
+}
+.codex-cite-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* ---------- Side-by-Side Split Compare Stage ---------- */
+.cmp-split-stage {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--border);
+  gap: 1px;
+}
+.cmp-split-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--background);
+}
+.cmp-split-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 11.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border);
+}
+.cmp-split-banner.before {
+  background: color-mix(in oklab, #ef4444 10%, var(--card));
+  color: #b91c1c;
+}
+.dark .cmp-split-banner.before {
+  color: #fca5a5;
+}
+.cmp-split-banner.after {
+  background: color-mix(in oklab, #10b981 11%, var(--card));
+  color: #047857;
+}
+.dark .cmp-split-banner.after {
+  color: #6ee7b7;
+}
+
+.cmp-mobile-dual {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  padding: 18px 24px;
+  background: color-mix(in oklab, var(--muted) 50%, var(--background));
+  flex-wrap: wrap;
+}
+.cmp-mobile-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ============================================================================
+ * AFTER Redesign Components (O1–O7) — Calm, Native Cognia Aesthetic
+ * ============================================================================ */
+
+/* O1: Consolidated Provenance Pill */
+.after-lineage-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--background) 78%, var(--muted));
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  flex-shrink: 0;
+  transition: all 140ms ease;
+}
+.after-lineage-pill:hover {
+  background: var(--card);
+  color: var(--foreground);
+}
+
+/* O4: Codex-Style Docked Right Summary Sidebar (pure calm background + hairline border-l, matching Codex App!) */
+.codex-summary-sidebar {
+  width: 280px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--border);
+  background: var(--background);
+  overflow: hidden;
+}
+.codex-summary-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: var(--chrome-h);
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.codex-summary-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+.codex-sum-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.codex-sum-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  margin-bottom: 2px;
+}
+.codex-sum-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 7px;
+  margin: 0 -7px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 12.5px;
+  text-align: left;
+  transition: background 130ms ease;
+}
+.codex-sum-row:hover {
+  background: color-mix(in oklab, var(--foreground) 6%, transparent);
+}
+.codex-sum-row .sub-muted {
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+}
+.codex-sum-row .diff-stat {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  display: inline-flex;
+  gap: 4px;
+}
+.codex-agent-dots {
+  display: inline-flex;
+  align-items: center;
+}
+.codex-agent-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  border: 1.5px solid var(--background);
+  margin-left: -3px;
+}
+.codex-agent-dot:first-child {
+  margin-left: 0;
+}
+.codex-sum-alert-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in oklab, var(--warning) 40%, var(--border));
+  background: color-mix(in oklab, var(--warning) 11%, var(--card));
+  color: var(--warning-ink);
+  font-size: 12px;
+  font-weight: 500;
+  width: 100%;
+  text-align: left;
+}
+.codex-sum-alert-banner:hover {
+  background: color-mix(in oklab, var(--warning) 16%, var(--card));
+}
+
+/* Codex Summary Sidebar — Context Breakdown (backed by lib/usage/context-breakdown.ts) */
+.codex-ctx-trigger {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 4px 6px;
+  margin: 0 -6px;
+  border-radius: 7px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--foreground);
+  transition: background 120ms ease;
+}
+.codex-ctx-trigger:hover {
+  background: color-mix(in oklab, var(--muted) 65%, transparent);
+}
+.codex-ctx-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+}
+.codex-ctx-badge {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: color-mix(in oklab, var(--muted) 90%, transparent);
+  color: var(--muted-foreground);
+}
+.codex-ctx-bar {
+  position: relative;
+  height: 5px;
+  width: 100%;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--muted-foreground) 16%, transparent);
+  display: flex;
+  overflow: hidden;
+  gap: 1px;
+}
+.codex-ctx-seg {
+  height: 100%;
+  min-width: 2px;
+  transition: width 220ms ease;
+}
+.codex-ctx-seg.c-msg {
+  background: var(--chart-1, #2563eb);
+}
+.codex-ctx-seg.c-tools {
+  background: var(--chart-3, #0d9488);
+}
+.codex-ctx-seg.c-mem {
+  background: var(--chart-5, #d97706);
+}
+.codex-ctx-seg.c-sys {
+  background: var(--chart-2, #7c3aed);
+}
+
+.codex-ctx-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 5px;
+  padding-top: 3px;
+}
+.codex-ctx-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 6px;
+  margin: 0 -6px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--foreground);
+}
+.codex-ctx-row:hover {
+  background: color-mix(in oklab, var(--muted) 55%, transparent);
+}
+.codex-ctx-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.codex-ctx-dot.c-msg {
+  background: var(--chart-1, #2563eb);
+}
+.codex-ctx-dot.c-tools {
+  background: var(--chart-3, #0d9488);
+}
+.codex-ctx-dot.c-mem {
+  background: var(--chart-5, #d97706);
+}
+.codex-ctx-dot.c-sys {
+  background: var(--chart-2, #7c3aed);
+}
+.codex-ctx-dot.c-free {
+  background: color-mix(in oklab, var(--muted-foreground) 32%, transparent);
+}
+
+.codex-ctx-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--border-subtle);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.codex-inline-link {
+  border: none;
+  background: transparent;
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--foreground);
+}
+.codex-inline-link:hover {
+  background: color-mix(in oklab, var(--muted) 80%, transparent);
+}
+
+/* Codex Summary Sidebar — Progress & Environment */
+.codex-prog-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 6px;
+  margin: 0 -6px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--foreground);
+}
+.codex-prog-row.done {
+  color: var(--muted-foreground);
+}
+.codex-env-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 3px;
+  padding-left: 16px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.codex-env-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 0;
+}
+.codex-status-pip {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--success);
+  flex-shrink: 0;
+}
+
+/* Browser Frame Chrome Hint for Web Shell Mode */
+.web-browser-chrome {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 12px;
+  background: color-mix(in oklab, var(--muted) 70%, var(--background));
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+  user-select: none;
+}
+.web-url-pill {
+  flex: 1;
+  max-width: 420px;
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--background);
+  border: 1px solid var(--border);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+}
+
+/* Shell Switcher Pills in Compare Studio */
+.cmp-shell-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  gap: 2px;
+}
+.cmp-shell-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.cmp-shell-btn:hover {
+  color: var(--foreground);
+}
+.cmp-shell-btn.active {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: var(--elevation-1);
+}
+
+/* O3: Ultra-Quiet Borderless Typographic Process Line (Codex-style, zero pill farm!) */
+.after-process-wrap {
+  margin-bottom: 10px;
+}
+.after-process-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: -6px;
+  padding: 3px 7px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  line-height: 1.4;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
+}
+.after-process-line:hover {
+  background: color-mix(in oklab, var(--foreground) 5%, transparent);
+  color: var(--foreground);
+}
+.after-process-sep {
+  opacity: 0.45;
+}
+.after-process-expanded {
+  margin-top: 6px;
+  padding: 6px 0 6px 12px;
+  border-left: 1.5px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* O2: Quiet Single-Line Follow-Up Suggestion (zero mid-sentence horizontal truncation!) */
+.after-followup-single {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  padding: 0 2px;
+}
+.after-followup-main {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  text-align: left;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
+}
+.after-followup-main:hover {
+  background: color-mix(in oklab, var(--muted) 75%, transparent);
+  color: var(--foreground);
+}
+.after-composer-slim {
+  padding: 6px 10px !important;
+  gap: 6px !important;
+  align-items: center !important;
+}
+.after-composer-slim .composer-textarea-wrap {
+  flex: 1;
+  width: auto;
+}
+.after-composer-slim .composer-textarea {
+  min-height: 28px !important;
+  padding: 4px 4px !important;
+  font-size: 13px;
+}
+.after-decision-run-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  font-size: 11.5px;
+  background: color-mix(in oklab, var(--muted) 55%, transparent);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* O5: Codex-Style Calm Left Sidebar (flat ghost New Chat row + whisper-quiet filter/search, zero 3-box stacking!) */
+.codex-sidebar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 6px 8px 2px;
+  flex-shrink: 0;
+}
+.codex-sidebar-top.web-aligned {
+  height: var(--chrome-h);
+  padding: 0 8px 0 10px;
+  border-bottom: 1px solid var(--border);
+}
+.codex-ghost-nav-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% - 12px);
+  height: 32px;
+  margin: 4px 6px 2px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  transition: background 140ms ease;
+}
+.codex-ghost-nav-row:hover {
+  background: color-mix(in oklab, var(--foreground) 6%, transparent);
+}
+.codex-sidebar-search-inline {
+  margin: 2px 8px 6px;
+}
+
+/* O6: Quiet Unified Workbench Tabs */
+.after-wb-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+/* O8: Toolbar-Integrated Sources Trigger & Clean Popover (lives INSIDE .msg-actions-line!) */
+.toolbar-sources-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--border);
+  margin: 0 3px;
+  flex-shrink: 0;
+}
+.toolbar-sources-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.toolbar-sources-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
+}
+.toolbar-sources-btn:hover,
+.toolbar-sources-btn.open {
+  background: color-mix(in oklab, var(--muted) 80%, transparent);
+  color: var(--foreground);
+}
+.toolbar-sources-dots {
+  display: inline-flex;
+  align-items: center;
+}
+.toolbar-sources-dot {
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  border: 1.5px solid var(--background);
+  background: var(--muted);
+  color: var(--muted-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: -4px;
+}
+.toolbar-sources-dot:first-child {
+  margin-left: 0;
+}
+
+.toolbar-sources-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  width: 348px;
+  max-height: 304px;
+  overflow: hidden;
+  z-index: 85;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--overlay-shadow);
+  display: flex;
+  flex-direction: column;
+}
+.src-pop-header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px 7px 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  background: var(--popover);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.src-pop-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 5px 6px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.toolbar-reactions-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.toolbar-reactions-inline .reaction-pill {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+  border-radius: 999px;
+}
+.src-pop-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  transition: background 120ms ease;
+}
+.src-pop-item:hover {
+  background: color-mix(in oklab, var(--muted) 65%, transparent);
+}
+.src-pop-item-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+}
+.src-pop-snippet {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+  padding-left: 20px;
+}
+.src-pop-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 20px;
+  margin-top: 2px;
+}
+
+/* O7: Mobile Quick Picker Bar */
+.after-mobile-model-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: none;
+  background: color-mix(in oklab, var(--muted) 80%, transparent);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.after-mobile-model-pill:hover {
+  color: var(--foreground);
+}

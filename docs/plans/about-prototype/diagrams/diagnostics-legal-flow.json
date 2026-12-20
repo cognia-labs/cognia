@@ -1,0 +1,180 @@
+{
+  "w": 1480,
+  "h": 640,
+  "accent": "teal",
+  "title": "诊断脱敏闭环与法律声明统一管线（解决 G03 PII 泄露 & G04 许可证打架）",
+  "subtitle": "消灭三套分叉诊断复制，全部接入 fail-closed @cognia/redact；三端许可证严格对齐根目录 AGPL-3.0",
+  "groups": [
+    {
+      "x": 36,
+      "y": 124,
+      "w": 680,
+      "h": 480,
+      "title": "左：诊断与反馈管线统一（G03 / G10 / G11）",
+      "color": "blue"
+    },
+    {
+      "x": 756,
+      "y": 124,
+      "w": 688,
+      "h": 480,
+      "title": "右：法律声明与开源依赖单源对齐（G04 / G14 / G16）",
+      "color": "purple"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "d-old",
+      "x": 66,
+      "y": 174,
+      "w": 620,
+      "h": 102,
+      "title": "Before：3 套割裂实现 + PII 裸奔 (G03)",
+      "sub": "SystemDiagnosticsCard 裸拼 hostname + /Users/{user} 直接写剪贴板\nResourcesCard「反馈问题」跳裸 GitHub Issues · Web/Mobile 满屏「不可用」",
+      "color": "red"
+    },
+    {
+      "id": "d-src",
+      "x": 66,
+      "y": 326,
+      "w": 266,
+      "h": 112,
+      "title": "平台自适应事实采集",
+      "sub": "Desktop: OS + crashDiag + 日志\nWeb: navigator + SW + IDB\nMobile: getDeviceInfo() (G11)",
+      "color": "blue"
+    },
+    {
+      "id": "d-red",
+      "x": 416,
+      "y": 326,
+      "w": 270,
+      "h": 112,
+      "title": "@cognia/redact 脱敏守卫",
+      "sub": "redactText() + hasNoLeakingPii()\n擦除主机名 / 用户名路径 / 密钥\nFail-Closed 拒绝泄露 (G03)",
+      "color": "green",
+      "shape": "cyl"
+    },
+    {
+      "id": "d-out",
+      "x": 140,
+      "y": 484,
+      "w": 472,
+      "h": 92,
+      "title": "统一出口：脱敏预览复制 + ReportProblemDialog + /logs",
+      "sub": "About / Tray / Mobile / DesktopSection 四端输出完全一致 (G10/G16)",
+      "color": "teal"
+    },
+    {
+      "id": "l-old",
+      "x": 786,
+      "y": 174,
+      "w": 628,
+      "h": 102,
+      "title": "Before：三处互相打架 (G04/G14)",
+      "sub": "根 LICENSE = AGPL-3.0  ≠  About LICENSE_NAME = null  ≠  /me/help = MIT\nPRIVACY_URL 硬编码 /en/ · 238 依赖无搜索无 Rust 致谢",
+      "color": "red"
+    },
+    {
+      "id": "l-sot",
+      "x": 786,
+      "y": 326,
+      "w": 280,
+      "h": 112,
+      "title": "app-metadata + external-urls",
+      "sub": "LICENSE_NAME = 'AGPL-3.0'\nLICENSE_URL → /blob/dev/LICENSE\nprivacyUrl(locale) / termsUrl(locale)",
+      "color": "purple",
+      "shape": "cyl"
+    },
+    {
+      "id": "l-dep",
+      "x": 1144,
+      "y": 326,
+      "w": 270,
+      "h": 112,
+      "title": "双维度开源依赖浏览器",
+      "sub": "JS/TS 直接运行依赖 (238)\nRust Cargo Workspace (72)\n实时关键字过滤搜索 (G14)",
+      "color": "indigo"
+    },
+    {
+      "id": "l-out",
+      "x": 860,
+      "y": 484,
+      "w": 480,
+      "h": 92,
+      "title": "三端零矛盾法律展示 + 语义化 ExternalLink",
+      "sub": "支持右键复制/中键打开/失败 Toast · 废弃 /me/help 假 MIT 文案",
+      "color": "green"
+    }
+  ],
+  "edges": [
+    {
+      "from": "d-old",
+      "to": "d-src",
+      "label": "重构",
+      "color": "blue",
+      "fromSide": "bottom",
+      "fromT": 0.25,
+      "toSide": "top"
+    },
+    {
+      "from": "d-src",
+      "to": "d-red",
+      "label": "① 脱敏",
+      "color": "green",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "from": "d-red",
+      "to": "d-out",
+      "label": "② 交付",
+      "color": "teal",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "toT": 0.7
+    },
+    {
+      "from": "d-src",
+      "to": "d-out",
+      "color": "blue",
+      "dash": true,
+      "fromSide": "bottom",
+      "toSide": "top",
+      "toT": 0.3
+    },
+    {
+      "from": "l-old",
+      "to": "l-sot",
+      "label": "对齐",
+      "color": "purple",
+      "fromSide": "bottom",
+      "fromT": 0.25,
+      "toSide": "top"
+    },
+    {
+      "from": "l-sot",
+      "to": "l-dep",
+      "label": "① 扩展",
+      "color": "indigo",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "from": "l-sot",
+      "to": "l-out",
+      "color": "purple",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "toT": 0.3
+    },
+    {
+      "from": "l-dep",
+      "to": "l-out",
+      "label": "② 呈现",
+      "color": "green",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "toT": 0.7
+    }
+  ]
+}

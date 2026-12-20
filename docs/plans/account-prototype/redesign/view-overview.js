@@ -137,7 +137,9 @@
               ${
                 prof.rememberOnDevice
                   ? `<span class="badge badge-warning">自动解锁已开启 · 空闲锁定未生效（修 G10）</span>`
-                  : `<span class="badge badge-success">密码保护 · 闲置 ${prof.autoLockMinutes} 分钟自动锁定</span>`
+                  : lockEffective
+                    ? `<span class="badge badge-success">密码保护 · 闲置 ${prof.autoLockMinutes} 分钟自动锁定</span>`
+                    : `<span class="badge badge-muted">密码保护 · 未启用空闲锁定</span>`
               }
             </div>
             <div class="flex items-center gap-2">

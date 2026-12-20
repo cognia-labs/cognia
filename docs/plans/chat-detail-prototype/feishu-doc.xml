@@ -1,0 +1,256 @@
+<title>Cognia 对话详情页 · 现状 1:1 复刻与 O1–O8 前后可视化优化对照</title>
+
+<callout emoji="⚡" background-color="light-blue" border-color="blue">
+  <p><b>一页速览（零长文 · 纯图解 + 可交互原型 · 覆盖桌面 / 网页 / 移动三端）</b></p>
+  <ul>
+    <li><b>2 份零依赖交互原型</b>：下方直接下载双击打开（支持 <b>Space 一键闪切 Before/After</b>、<b>桌面 Tauri / 网页 Web / 移动 390px 三端切换</b>、<b>左右分屏对比</b>、<b>O1–O8 导览</b>）。</li>
+    <li><b>8 项克制极简优化（O1–O8）</b>：三端顶栏原生减负（标题宽 <b>+2.4×</b>） · 审批态阅读区 <b>+150px</b> · <b>O3 主流 Agent 读折写显</b>（对齐 Cursor / Claude Code / Codex，探索折叠、改文件轻显） · <b>O4 纯净 Codex 右侧 Summary 侧栏</b> · <b>O5 扁平幽灵态侧栏</b> · <b>O6 静谧单轨工作台（+48px）</b> · <b>O8 来源直接融进消息底部工具栏</b>（零额外占位行）。</li>
+    <li><b>2 项顺手修复</b>：思考块 Markdown 排版对齐真实 <code>Streamdown</code> · 滚动跨 Jump Pill 阈值零顿卡。</li>
+  </ul>
+</callout>
+
+<h1>一、可交互 HTML 原型（下载后双击浏览器直接体验）</h1>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>🔎 现状 1:1 完整复刻原型（Before）</b></span></p>
+    <p><span text-color="gray">完整还原 Tauri/Web 壳、8 大场景、10 个右侧面板、6 个弹窗与 390px 移动壳。</span></p>
+    <figure view-type="Card"><source path="@./docs/plans/chat-detail-prototype/cognia-chat-detail-current-replica.html" name="Cognia-对话详情页-现状1比1复刻原型-Before.html"/></figure>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>⚡ Before / After 三端对照工作台（推荐先看）</b></span></p>
+    <p><span text-color="gray">顶部一键切 <b>桌面 Tauri / 网页 Web / 移动 390px</b> · 按 <code>Space</code> 闪切对比 · 含 Codex 风格摘要侧栏与来源胶囊。</span></p>
+    <figure view-type="Card"><source path="@./docs/plans/chat-detail-prototype/cognia-chat-detail-compare.html" name="Cognia-对话详情页-三端Before-After对比原型.html"/></figure>
+  </column>
+</grid>
+
+<h1>二、一图看懂 O1–O8 优化全景与三端顶栏架构</h1>
+
+<h2>2.1 对话详情页 O1–O8 优化前后空间对照</h2>
+
+<whiteboard type="svg" path="@./docs/plans/chat-detail-prototype/diagrams/chat-detail-o1-o8-overview.svg"></whiteboard>
+
+<h2>2.2 三端顶部栏差异化架构（Tauri 桌面 · Web 网页 · Capacitor 移动）</h2>
+
+<whiteboard type="svg" path="@./docs/plans/chat-detail-prototype/diagrams/three-shell-topbar-comparison.svg"></whiteboard>
+
+<table>
+  <colgroup>
+    <col width="64"/>
+    <col width="145"/>
+    <col width="215"/>
+    <col width="235"/>
+    <col width="145"/>
+  </colgroup>
+  <thead>
+    <tr>
+      <th background-color="light-gray"><p><b>编号</b></p></th>
+      <th background-color="light-gray"><p><b>优化区域</b></p></th>
+      <th background-color="light-red"><p><b>Before · 现状痛点</b></p></th>
+      <th background-color="light-green"><p><b>After · 优化方案</b></p></th>
+      <th background-color="light-blue"><p><b>量化收益</b></p></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><p><b>O1</b></p></td>
+      <td><p>三端顶部栏差异化</p></td>
+      <td><p>Tauri 全局栏 20+ 控件挤碎标题；Web 三列行内栏过载；移动 3 图标压窄标题</p></td>
+      <td><p>Tauri 投射单溯源胶囊；Web 零全局栏+三列齐平；移动 3→2 图标</p></td>
+      <td><p><span text-color="green"><b>标题宽 +2.4× · 控件 −45%</b></span></p></td>
+    </tr>
+    <tr>
+      <td><p><b>O2</b></p></td>
+      <td><p>底部追问与审批收敛</p></td>
+      <td><p>3 行竖排追问 + 独立技能行 + 审批双卡 = 275~470px</p></td>
+      <td><p>保留原版沉静输入框；追问收为单行（1/3 切换不截断）；审批单卡化</p></td>
+      <td><p><span text-color="green"><b>阅读区 +96px ~ +150px</b></span></p></td>
+    </tr>
+    <tr>
+      <td><p><b>O3</b></p></td>
+      <td><p>执行过程 (主流Agent)</p></td>
+      <td><p>思考/只读工具/子代理多层展开 200px 抢正文焦点</p></td>
+      <td><p>对齐 Cursor / Claude Code / Codex：探索与思考折为 1 行无框文字，文件改动轻显为 1 行「✎ file +38 −14」</p></td>
+      <td><p><span text-color="green"><b>零卡片噪音 · 省 140px 且不丢改动感知</b></span></p></td>
+    </tr>
+    <tr>
+      <td><p><b>O4</b></p></td>
+      <td><p>Codex 上下文摘要侧栏</p></td>
+      <td><p>上下文拆分藏在 hover 浮层；进度/变更/技能 MCP 散落；1440px 下浮卡遮盖消息</p></td>
+      <td><p>产物收起→280px Codex 风格 Summary 侧栏（<b>上下文 Token 拆分+压缩阈值 / 任务进度 / 代码变更 / 子代理 / 产物 / 来源 / 运行环境</b>）；产物展开→退回浮卡</p></td>
+      <td><p><span text-color="green"><b>0px 遮挡 · 7 类核心情报一栏可见</b></span></p></td>
+    </tr>
+    <tr>
+      <td><p><b>O5</b></p></td>
+      <td><p>左侧对话栏降噪</p></td>
+      <td><p>5 个灰图标拥挤 + 搜索框 + 筛选条多层盒体堆叠</p></td>
+      <td><p>对齐 Codex：扁平无框「✎ 新建对话 ⌘N」幽灵行 + 右上角 2 个安静图标（筛选/搜索按需展开）</p></td>
+      <td><p><span text-color="green"><b>零多盒堆叠 · 杂散图标 5 → 2</b></span></p></td>
+    </tr>
+    <tr>
+      <td><p><b>O6</b></p></td>
+      <td><p>右侧上下文工作台</p></td>
+      <td><p>48px 无字竖轨 + 顶横签双导航冗余</p></td>
+      <td><p>去 48px 竖轨，留 3 个纯净单色页签（产物·变更·文件）+ <code>⋯</code></p></td>
+      <td><p><span text-color="green"><b>画布宽 +48px (+13%)</b></span></p></td>
+    </tr>
+    <tr>
+      <td><p><b>O7</b></p></td>
+      <td><p>移动端 390px</p></td>
+      <td><p>底部占 45% 屏高，切模型需进设置页</p></td>
+      <td><p>3→2 顶栏图标 + 单行追问 + 底部一键模型/深度快捷弹层</p></td>
+      <td><p><span text-color="green"><b>可读视口 +115px</b></span></p></td>
+    </tr>
+    <tr>
+      <td><p><b>O8</b></p></td>
+      <td><p>来源与表态融入工具栏</p></td>
+      <td><p>消息下方单独多出来源高卡与表情独立行 + 裸 0.98 向量分</p></td>
+      <td><p>全部收进消息底部单行操作栏（<code>│ ●●● 4 来源 │ 👍 2 🔥 1</code>）；弹层标题栏吸顶固定，仅列表区域滚动</p></td>
+      <td><p><span text-color="green"><b>消除两层多余占位 · 零额外行</b></span></p></td>
+    </tr>
+  </tbody>
+</table>
+
+<h1>三、逐屏真实渲染截图对照（左 Before 现状 · 右 After 优化）</h1>
+
+<h2>3.1 桌面端 Tauri 全局顶栏 &amp; 全景对比（O1 + O3 + O5 + O6）</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 桌面 Tauri 现状全景</b></span></p>
+    <img path="@./docs/plans/chat-detail-prototype/screenshots/before-01-desktop-full.png" caption="现状：顶部拥挤 · 侧栏 5 小图标 · 右侧双轨 · 底部三行追问"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 桌面 Tauri 优化后（右侧产物工作台展开态）</b></span></p>
+    <img path="@./docs/plans/chat-detail-prototype/screenshots/after-01-desktop-full.png" caption="优化后：完整标题 · 新建主按钮 · 摘要过程卡 · 单轨宽画布"/>
+  </column>
+</grid>
+
+<h2>3.2 桌面 Tauri vs 网页 Web 顶部栏细节特写（O1 + O5 + O6）</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 桌面 Tauri 40px 全局顶栏（标题被压扁）</b></span></p>
+    <img path="@./docs/plans/chat-detail-prototype/screenshots/before-02-chrome-zoom.png" caption="Tauri 现状：20+ 控件挤占单行，标题残缺、右侧 48px 竖轨冗余"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 桌面 Tauri 40px 投射顶栏（标题宽 +2.4×）</b></span></p>
+    <img path="@./docs/plans/chat-detail-prototype/screenshots/after-02-chrome-zoom.png" caption="Tauri 优化：完整标题 +「溯源 · 5」单胶囊 + 单轨 +48px 宽工作台"/>
+  </column>
+</grid>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 网页 Web 端（无全局顶栏 · 左栏双层冗余 + 中栏拥挤）</b></span></p>
+    <img path="@./docs/plans/chat-detail-prototype/screenshots/before-web-topbar.png" caption="Web 现状：浏览器已占窗口顶栏；左栏多一层空「对话」顶栏，中栏 12 控件拥挤"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 网页 Web 端（零全局顶栏 · 三列 40px 齐平精简）</b></span></p>
+    <img path="@./docs/plans/chat-detail-prototype/screenshots/after-web-topbar.png" caption="Web 优化：左栏直接 40px「+ 新建对话 ⌘N」齐平，中栏清爽完整标题，右栏单轨"/>
+  </column>
+</grid>
+
+<h2>3.3 O4 双态自适应摘要面板（参考 Codex 右侧 Summary 侧栏 ⇄ 产物展开退回浮卡）</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 浮动卡片直接盖住右侧消息与工具状态</b></span></p>
+    <img path="@./docs/plans/chat-detail-prototype/screenshots/before-05-summary-overlap.png" caption="现状：1440px 屏幕下 288px 浮卡压在用户气泡上方，遮挡阅读"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After 状态 A · 产物收起 → Codex 风格 280px 右侧 Summary 侧栏（含上下文拆分）</b></span></p>
+    <img path="@./docs/plans/chat-detail-prototype/screenshots/after-05-codex-summary-sidebar.png" caption="优化状态 A：上下文 Token 拆分与自动压缩阈值 / 任务进度 / 代码变更 / 子代理 / 产物 / 来源 / 运行环境常驻零遮挡"/>
+  </column>
+</grid>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After 状态 B · 产物工作台展开 → 摘要自动退回标题栏卡片态</b></span></p>
+    <img path="@./docs/plans/chat-detail-prototype/screenshots/after-05b-workbench-summary-card.png" caption="优化状态 B：绝不用难看的横条，右侧让位给产物工作台，点摘要按钮仍以卡片呈现"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><b>After 深色模式 · Codex 风格 Summary 侧栏实拍（无标注纯净态）</b></p>
+    <img path="@./docs/plans/chat-detail-prototype/screenshots/after-09-dark-clean.png" caption="深色模式（#0b0b0a → #151515 → #20201e）下的沉静三栏布局效果"/>
+  </column>
+</grid>
+
+<h2>3.4 O2 流式运行 + 高危工具审批（释放 +150px 阅读视口）</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 底部双卡 + 双行输入框 = 470px（占屏 &gt;52%）</b></span></p>
+    <img path="@./docs/plans/chat-detail-prototype/screenshots/before-03-streaming-approval.png" caption="现状：运行条、排队条、审批卡、大输入框层层叠加，几乎看不到工具日志"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 运行信息融合进审批卡顶条 + 单行 Steer 条</b></span></p>
+    <img path="@./docs/plans/chat-detail-prototype/screenshots/after-03-streaming-approval.png" caption="优化后：单卡融合 + 自动瘦身单行输入框，上方完整保留思考与命令上下文"/>
+  </column>
+</grid>
+
+<h2>3.5 O3 执行过程：主流 Coding Agent 读折写显（Cursor / Claude Code / Codex）</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 200px 多层过程树压住正文</b></span></p>
+    <img path="@./docs/plans/chat-detail-prototype/screenshots/before-04-process-trace.png" caption="现状：思考、只读工具、子代理与验证条全量堆在正文上方"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 探索与思考无框折 1 行，文件改动轻显 1 行</b></span></p>
+    <img path="@./docs/plans/chat-detail-prototype/screenshots/after-04-process-trace.png" caption="优化后：无卡片边框/无指标胶囊堆砌；「已探索 2 个文件 ›」+「✎ 已修改 message-list.tsx +38 −14」"/>
+  </column>
+</grid>
+
+<h2>3.6 O8 来源引用与表情表态融入消息底部工具栏（零额外独立行）</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 消息外额外撑出来源高卡 + 独立表情行</b></span></p>
+    <img path="@./docs/plans/chat-detail-prototype/screenshots/before-06-sources-heavy.png" caption="现状：独立大框竖排 4 高卡，裸露 0.98/0.94 分数且占高 320px"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 全部并入原有单行工具栏（│ ●●● 4 来源 │ 👍 2 🔥 1）</b></span></p>
+    <img path="@./docs/plans/chat-detail-prototype/screenshots/after-06-sources-codex.png" caption="优化后：来源触发与表情表态齐平在单行工具栏；弹层标题栏固定吸顶、仅下方来源列表滚动"/>
+  </column>
+</grid>
+
+<h2>3.7 O7 移动端 390px 顶栏与视口对比 &amp; Ultracode 思考滑块</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 390px 顶栏 3 图标挤标题 + 底部占 45% 屏高</b></span></p>
+    <img path="@./docs/plans/chat-detail-prototype/screenshots/before-07-mobile.png" caption="现状 390px：右侧 3 图标压缩标题，3 行追问 + 2 行 Skills 吃掉近半屏"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 390px 顶栏 2 图标（标题 +68px）+ 视口 +115px</b></span></p>
+    <img path="@./docs/plans/chat-detail-prototype/screenshots/after-07-mobile.png" caption="优化后 390px：完整中文标题 + 问答正文同屏呈现 + 底部一键切模型/深度"/>
+  </column>
+</grid>
+
+<h1>四、排查修复的 2 项体验问题（均已同步修复至两份原型）</h1>
+
+<table>
+  <colgroup>
+    <col width="180"/>
+    <col width="280"/>
+    <col width="340"/>
+  </colgroup>
+  <thead>
+    <tr>
+      <th background-color="light-gray"><p><b>问题</b></p></th>
+      <th background-color="light-red"><p><b>根因定位</b></p></th>
+      <th background-color="light-green"><p><b>修复方案</b></p></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><p><b>思考块未渲染 Markdown</b></p></td>
+      <td><p>真实代码 <code>reasoning-part.tsx</code> 使用 <code>Streamdown</code> 支持 Markdown，初版原型误按纯文本转义。</p></td>
+      <td><p>接入 XSS 安全 Markdown 解析与 <code>.typeset-chat</code> 排版，列表/加粗/行内代码完整渲染。</p></td>
+    </tr>
+    <tr>
+      <td><p><b>滚动出现游标时顿卡</b></p></td>
+      <td><p>滚动跨越 Jump Pill 120px 阈值时触发全量 <code>render()</code> 重建 DOM，打断浏览器触控板惯性。</p></td>
+      <td><p>常驻挂载 Jump Pill，滚动仅用 rAF 原位切换 <code>.visible</code> 类名，零 DOM 重建、原生 120fps 顺滑。</p></td>
+    </tr>
+  </tbody>
+</table>

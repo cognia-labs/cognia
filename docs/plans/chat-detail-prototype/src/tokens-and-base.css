@@ -1,0 +1,691 @@
+/* ============================================================================
+ * Cognia Conversation Detail Page — Exact Design System Tokens & Base Styles
+ * Sourced verbatim from app/globals.css, app/typeset.css, and DESIGN.md
+ * ============================================================================ */
+
+:root {
+  --radius: 0.625rem;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --radius-2xl: 16px;
+  --radius-control: 8px;
+  --radius-panel: 12px;
+  --radius-stage: 14px;
+  --radius-pill: 9999px;
+
+  /* Chrome geometry tokens */
+  --chrome-h: 2.5rem; /* 40px shared column-header & title-bar height */
+  --chrome-h-tall: 3.5rem; /* 56px mobile top bar */
+  --guild-rail-w: 56px; /* GUILD_RAIL_WIDTH_PX */
+  --workbench-rail-w: 48px; /* WORKBENCH_RAIL_WIDTH_PX */
+  --status-bar-h: 24px; /* STATUS_BAR_HEIGHT_PX */
+  --chat-col-max: 52rem; /* 832px reading column cap */
+
+  /* Density runtime knobs (comfortable default) */
+  --density-spacing: 1;
+  --density-input-height: 2.25rem;
+  --density-row-padding: 0.5rem;
+  --density-gap: 0.75rem;
+  --density-line-height: 1.5;
+
+  /* Typography */
+  --font-sans:
+    "Geist", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Noto Sans SC",
+    "Hiragino Sans GB", "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+
+  /* Light Surface Ladder (app/globals.css) */
+  --background: oklch(0.991 0.0013 106.4);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0.0026 106.4);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0.0026 106.4);
+  --muted-foreground: oklch(0.52 0 0);
+  --accent: oklch(0.97 0.0026 106.4);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.55 0.22 27.325);
+  --destructive-foreground: oklch(0.985 0 0);
+  --border: oklch(0.922 0.003 106.5);
+  --border-subtle: oklch(0.952 0.003 106.5);
+  --input: oklch(0.93 0.004 106.5);
+  --ring: oklch(0.708 0 0);
+
+  /* Sidebar */
+  --sidebar: oklch(0.97 0.0026 106.4);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-accent: oklch(0.951 0.004 106.5);
+  --sidebar-border: oklch(0.952 0.003 106.5);
+
+  /* Semantic Status Signals */
+  --success: oklch(0.62 0.17 145);
+  --success-foreground: oklch(0.205 0 0);
+  --success-ink: color-mix(in oklab, var(--success) 60%, var(--foreground));
+  --warning: oklch(0.75 0.17 80);
+  --warning-foreground: oklch(0.205 0 0);
+  --warning-ink: color-mix(in oklab, var(--warning) 60%, var(--foreground));
+  --info: oklch(0.6 0.13 220);
+  --info-foreground: oklch(0.205 0 0);
+  --info-ink: color-mix(in oklab, var(--info) 60%, var(--foreground));
+
+  /* Special tokens */
+  --mark: oklch(0.86 0.17 95);
+  --link: oklch(0.52 0.17 255);
+  --effort-ultra: oklch(0.53 0.23 293);
+  --effort-ultra-muted: oklch(0.53 0.23 293 / 22%);
+  --terminal-surface: oklch(0.18 0.01 260);
+  --terminal-foreground: oklch(0.96 0 0);
+
+  /* Verb colors (file-tool-part.tsx) */
+  --verb-read: #0284c7;
+  --verb-write: #059669;
+  --verb-edit: #d97706;
+  --verb-grep: #7c3aed;
+
+  /* Charts (context-detail-panel.tsx SegmentBar) */
+  --chart-1: oklch(0.646 0.222 41.116);
+  --chart-2: oklch(0.6 0.118 184.704);
+  --chart-3: oklch(0.398 0.07 227.392);
+  --chart-4: oklch(0.828 0.189 84.429);
+  --chart-5: oklch(0.769 0.188 70.08);
+
+  /* Elevation & Controls */
+  --elevation-1: 0 1px 2px 0 oklch(0 0 0 / 0.08);
+  --elevation-2: 0 4px 12px -2px oklch(0 0 0 / 0.12), 0 2px 4px -2px oklch(0 0 0 / 0.08);
+  --elevation-3: 0 12px 32px -4px oklch(0 0 0 / 0.18), 0 4px 12px -4px oklch(0 0 0 / 0.1);
+  --overlay-shadow:
+    0 0 0 1px color-mix(in oklab, var(--foreground) 7%, transparent),
+    0 12px 32px -6px oklch(0 0 0 / 0.14), 0 4px 10px -4px oklch(0 0 0 / 0.08);
+  --control-fill: color-mix(in oklab, var(--foreground) 4.5%, transparent);
+  --control-fill-hover: color-mix(in oklab, var(--foreground) 7.5%, transparent);
+
+  /* Composer edge shadow (app/globals.css) */
+  --composer-edge: var(--foreground);
+  --composer-edge-rest: 8%;
+  --composer-edge-focus: 18%;
+  --composer-shadow:
+    0 0 0 1px color-mix(in oklab, var(--composer-edge) var(--composer-edge-rest), transparent),
+    var(--elevation-1);
+  --composer-shadow-focus:
+    0 0 0 1px color-mix(in oklab, var(--composer-edge) var(--composer-edge-focus), transparent),
+    0 0 0 4px color-mix(in oklab, var(--composer-edge) 5%, transparent), var(--elevation-2);
+}
+
+.dark {
+  --background: oklch(0.149 0.0021 106.7);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.196 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.217 0.0019 106.6);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.243 0.0037 106.7);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.243 0.0037 106.7);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.243 0.0037 106.7);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --destructive-foreground: oklch(0.145 0 0);
+  --border: oklch(1 0 0 / 8%);
+  --border-subtle: oklch(1 0 0 / 6%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+
+  --sidebar: oklch(0.196 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.243 0.0037 106.7);
+  --sidebar-border: oklch(1 0 0 / 6%);
+
+  --success: oklch(0.72 0.18 150);
+  --success-foreground: oklch(0.145 0 0);
+  --warning: oklch(0.82 0.18 85);
+  --warning-foreground: oklch(0.145 0 0);
+  --info: oklch(0.7 0.15 220);
+  --info-foreground: oklch(0.145 0 0);
+
+  --mark: oklch(0.72 0.15 90);
+  --link: oklch(0.74 0.13 250);
+  --effort-ultra: oklch(0.72 0.19 296);
+  --effort-ultra-muted: oklch(0.72 0.19 296 / 26%);
+
+  --verb-read: #38bdf8;
+  --verb-write: #34d399;
+  --verb-edit: #fbbf24;
+  --verb-grep: #a78bfa;
+
+  --chart-1: oklch(0.488 0.243 264.376);
+  --chart-2: oklch(0.696 0.17 162.48);
+  --chart-3: oklch(0.769 0.188 70.08);
+  --chart-4: oklch(0.627 0.265 303.9);
+  --chart-5: oklch(0.645 0.246 16.439);
+
+  --overlay-shadow:
+    0 0 0 1px color-mix(in oklab, var(--foreground) 9%, transparent),
+    0 16px 40px -8px oklch(0 0 0 / 0.6), 0 4px 12px -4px oklch(0 0 0 / 0.4);
+  --control-fill: color-mix(in oklab, var(--foreground) 6%, transparent);
+  --control-fill-hover: color-mix(in oklab, var(--foreground) 10%, transparent);
+  --composer-edge-rest: 12%;
+  --composer-edge-focus: 24%;
+}
+
+/* Density Presets */
+[data-density="compact"] {
+  --density-spacing: 0.75;
+  --density-row-padding: 0.25rem;
+  --density-gap: 0.5rem;
+  --density-line-height: 1.35;
+}
+[data-density="spacious"] {
+  --density-spacing: 1.25;
+  --density-row-padding: 0.75rem;
+  --density-gap: 1rem;
+  --density-line-height: 1.65;
+}
+
+/* Reset & Base */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+button,
+input,
+textarea,
+select {
+  font-family: inherit;
+  color: inherit;
+}
+button {
+  cursor: pointer;
+}
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--ring) 70%, transparent);
+  outline-offset: 1px;
+}
+svg {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+code,
+pre,
+.font-mono {
+  font-family: var(--font-mono);
+}
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+.truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Scrollbar polish */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: color-mix(in oklab, var(--foreground) 14%, transparent);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in oklab, var(--foreground) 26%, transparent);
+}
+
+/* ============================================================================
+ * .typeset-chat — Assistant Markdown Prose (sourced from app/typeset.css)
+ * ============================================================================ */
+.typeset-chat {
+  --typeset-size: 14px;
+  --typeset-leading: 1.625;
+  --typeset-flow: 0.9em;
+  font-size: var(--typeset-size);
+  line-height: var(--typeset-leading);
+  color: var(--foreground);
+  overflow-wrap: break-word;
+}
+[data-chat-text-size="sm"] .typeset-chat {
+  --typeset-size: 13px;
+}
+[data-chat-text-size="lg"] .typeset-chat {
+  --typeset-size: 15.5px;
+}
+[data-chat-spacing="compact"] .typeset-chat {
+  --typeset-flow: 0.65em;
+}
+[data-chat-spacing="relaxed"] .typeset-chat {
+  --typeset-flow: 1.2em;
+}
+
+.typeset-chat > *:first-child {
+  margin-top: 0;
+}
+.typeset-chat > *:last-child {
+  margin-bottom: 0;
+}
+
+.typeset-chat p {
+  margin: var(--typeset-flow) 0 0;
+  text-wrap: pretty;
+}
+.typeset-chat h1,
+.typeset-chat h2,
+.typeset-chat h3,
+.typeset-chat h4 {
+  font-weight: 600;
+  color: var(--foreground);
+  margin-bottom: 0;
+  text-wrap: balance;
+}
+.typeset-chat h1 {
+  font-size: 1.45em;
+  line-height: 1.3;
+  margin-top: calc(var(--typeset-flow) * 1.4);
+}
+.typeset-chat h2 {
+  font-size: 1.2em;
+  line-height: 1.38;
+  margin-top: calc(var(--typeset-flow) * 1.35);
+}
+.typeset-chat h3 {
+  font-size: 1.07em;
+  line-height: 1.42;
+  margin-top: var(--typeset-flow);
+}
+.typeset-chat h1 + *,
+.typeset-chat h2 + *,
+.typeset-chat h3 + * {
+  margin-top: 0.65em;
+}
+
+.typeset-chat strong {
+  font-weight: 600;
+}
+.dark .typeset-chat h1,
+.dark .typeset-chat h2,
+.dark .typeset-chat h3,
+.dark .typeset-chat strong {
+  font-weight: 560;
+}
+
+.typeset-chat ul,
+.typeset-chat ol {
+  margin: var(--typeset-flow) 0 0;
+  padding-left: 1.45em;
+}
+.typeset-chat li {
+  margin-top: 0.42em;
+  padding-left: 0.25em;
+}
+.typeset-chat li::marker {
+  color: var(--muted-foreground);
+}
+.typeset-chat ul.task-list {
+  list-style: none;
+  padding-left: 0.2em;
+}
+.typeset-chat ul.task-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45em;
+}
+
+.typeset-chat mark {
+  background: color-mix(in oklab, var(--mark) 40%, transparent);
+  color: inherit;
+  padding: 0.05em 0.2em;
+  border-radius: 3px;
+}
+
+.typeset-chat blockquote {
+  margin: var(--typeset-flow) 0 0;
+  padding: 0.25em 0 0.25em 1em;
+  border-left: 2.5px solid var(--border);
+  color: var(--muted-foreground);
+}
+.typeset-chat blockquote p {
+  margin-top: 0;
+}
+
+.typeset-chat :not(pre) > code {
+  background: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  border-radius: 4px;
+  padding: 0.12em 0.35em;
+  border: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+}
+
+.typeset-chat kbd {
+  font-family: var(--font-mono);
+  font-size: 0.8em;
+  font-weight: 500;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 0.06em 0.35em;
+  background: var(--muted);
+}
+
+/* Chat links (ADR-0218) */
+.chat-link {
+  color: var(--link);
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+  text-decoration-color: color-mix(in oklab, currentColor 35%, transparent);
+  border-radius: 3px;
+  cursor: pointer;
+  transition:
+    color 150ms ease,
+    text-decoration-color 150ms ease;
+}
+.chat-link:hover {
+  text-decoration-color: currentColor;
+}
+.dark .chat-link {
+  font-weight: 460;
+}
+
+.project-file-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  padding: 0.05em 0.35em;
+  border-radius: 5px;
+  background: color-mix(in oklab, var(--link) 9%, transparent);
+  color: var(--link);
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 150ms ease;
+}
+.project-file-link:hover {
+  background: color-mix(in oklab, var(--link) 16%, transparent);
+}
+
+/* Inline citation pill */
+.inline-cite {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  margin: 0 1px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--foreground) 7%, transparent);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  vertical-align: 0.15em;
+  cursor: pointer;
+  border: none;
+  transition: all 140ms ease;
+}
+.inline-cite:hover {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+/* Markdown Tables */
+.md-table-wrap {
+  margin: var(--typeset-flow) 0 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  background: var(--card);
+}
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.md-table th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  background: color-mix(in oklab, var(--muted) 65%, transparent);
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.md-table td {
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.md-table tr:last-child td {
+  border-bottom: none;
+}
+
+/* Fenced Code Block (Streamdown style) */
+.code-block {
+  margin: var(--typeset-flow) 0 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  background: color-mix(in oklab, var(--muted) 45%, var(--card));
+}
+.code-block-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px 5px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: color-mix(in oklab, var(--muted) 70%, transparent);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.code-block-lang {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-weight: 500;
+}
+.code-block-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.code-block pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  font-size: 12px;
+  line-height: 1.55;
+  tab-size: 2;
+}
+/* Syntax highlighting tokens */
+.tok-kw {
+  color: #7c3aed;
+}
+.tok-fn {
+  color: #0284c7;
+}
+.tok-str {
+  color: #059669;
+}
+.tok-num {
+  color: #d97706;
+}
+.tok-cm {
+  color: #737373;
+  font-style: italic;
+}
+.tok-type {
+  color: #be123c;
+}
+.dark .tok-kw {
+  color: #c4b5fd;
+}
+.dark .tok-fn {
+  color: #7dd3fc;
+}
+.dark .tok-str {
+  color: #6ee7b7;
+}
+.dark .tok-num {
+  color: #fcd34d;
+}
+.dark .tok-cm {
+  color: #8c8c8c;
+}
+.dark .tok-type {
+  color: #fda4af;
+}
+
+/* ============================================================================
+ * Keyframe Animations (exact from app/globals.css)
+ * ============================================================================ */
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.88);
+  }
+}
+@keyframes ping-ring {
+  0% {
+    transform: scale(1);
+    opacity: 0.75;
+  }
+  75%,
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes shimmer-text {
+  0% {
+    background-position: 200% center;
+  }
+  100% {
+    background-position: -200% center;
+  }
+}
+@keyframes blink-cursor {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes effort-ultra-sweep {
+  0% {
+    translate: -100% 0;
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  34% {
+    opacity: 1;
+  }
+  40% {
+    translate: 250% 0;
+    opacity: 0;
+  }
+  100% {
+    translate: 250% 0;
+    opacity: 0;
+  }
+}
+@keyframes effort-ultra-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 1px var(--effort-ultra-muted);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px var(--effort-ultra-muted),
+      0 0 14px -3px var(--effort-ultra);
+  }
+}
+
+.anim-pulse {
+  animation: pulse-dot 1.6s ease-in-out infinite;
+}
+.anim-spin {
+  animation: spin 1s linear infinite;
+}
+.anim-blink {
+  animation: blink-cursor 1s steps(1) infinite;
+}
+.effort-ultra-sweep {
+  animation: effort-ultra-sweep 3.6s linear infinite;
+}
+.effort-ultra-breathe {
+  animation: effort-ultra-breathe 2.8s ease-in-out infinite;
+}
+
+.shimmer-label {
+  background: linear-gradient(
+    90deg,
+    var(--muted-foreground) 0%,
+    var(--foreground) 48%,
+    var(--muted-foreground) 100%
+  );
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer-text 2.2s linear infinite;
+}
+
+/* Composer bottom scrim */
+.composer-scrim {
+  background-image: linear-gradient(
+    to top,
+    var(--background) 0%,
+    color-mix(in oklch, var(--background) 92%, transparent) 55%,
+    transparent 100%
+  );
+}

@@ -1,0 +1,71 @@
+{
+  "w": 1460,
+  "h": 520,
+  "accent": "indigo",
+  "title": "四阶段交付路线图 — 24 项已验证缺口（N1–N12 / S1–S12）分期清零计划",
+  "subtitle": "先止血修复 6 项 P0 显性缺陷，再落地统一底座、10 大界面升级与 Agent/E2E 门禁，总周期约 9–13 人日",
+  "cards": [
+    {
+      "x": 34,
+      "y": 120,
+      "w": 326,
+      "color": "red",
+      "title": "Phase 0 · P0 止血修复（1–2 天）",
+      "items": [
+        "N1：连通性测试 401/405 判可达",
+        "N3/N4：IP 多源兜底 + 60s缓存 + 骨架",
+        "N7：解除手机 /me/network 配对封锁",
+        "S1/S5：修复关于页 Web 降级与构建号",
+        "S2：修复桌面偏好复制丢失版本号",
+        "S3/S6/S11：放行Node主机+指纹+错误页"
+      ]
+    },
+    {
+      "x": 390,
+      "y": 120,
+      "w": 326,
+      "color": "blue",
+      "title": "Phase 1 · 双底座与原生补齐（3–5 天）",
+      "items": [
+        "N2/N10：OS 系统代理 + 10+客户端 + 9097",
+        "N6/N11：TUN/VPN 感知 + 网卡 IP/类型",
+        "N8：原生 DNS/TCP/TLS/TTFB 分段耗时",
+        "S7：Rust/Node 磁盘/GPU/电池/Swap/Uptime",
+        "S4/N9：NetworkSnapshotV1 + SystemProfileV1",
+        "S9：统一脱敏导出 formatUnifiedDiagnostics"
+      ]
+    },
+    {
+      "x": 746,
+      "y": 120,
+      "w": 326,
+      "color": "teal",
+      "title": "Phase 2 · 10 大界面收敛升级（3–4 天）",
+      "items": [
+        "设置→网络：跟随系统代理 + 双路IP对照",
+        "设置→网络：批量测速瀑布条 + 网卡/DNS表",
+        "状态栏：桌面分段条 + Web/移动质量芯片",
+        "手机 /me/network：实时中继/主机 RTT",
+        "关于/桌面/手机设备：去重+5权限+进度条",
+        "性能/Host系统：动态刷新+Web本机降级"
+      ]
+    },
+    {
+      "x": 1102,
+      "y": 120,
+      "w": 324,
+      "color": "green",
+      "title": "Phase 3 · Agent / 报告 / 门禁（2 天）",
+      "items": [
+        "S12：system_info v2 含发行版/磁盘/GPU",
+        "N12：新增只读脱敏 network_info 工具",
+        "N12：注册支持报告 network 脱敏段",
+        "N9：清理全库 20+ 处裸 navigator.onLine",
+        "补齐共置单测 + Rust tests + i18n 门禁",
+        "执行 tauri-smoke 与三端 E2E 回归"
+      ]
+    }
+  ],
+  "nodes": [],
+  "edges": []
+}

@@ -1,0 +1,79 @@
+{
+  "w": 1500,
+  "h": 640,
+  "accent": "orange",
+  "title": "G01–G18 缺口优先级与四阶段实施路线图",
+  "subtitle": "先止血 P0 功能/隐私/法律漏洞，再收敛架构与三端布局，最后完善体验细节与 E2E 门禁",
+  "cards": [
+    {
+      "x": 40,
+      "y": 120,
+      "w": 335,
+      "color": "red",
+      "title": "Phase 1 · P0 止血（1–2 天）",
+      "items": [
+        "G01 修「打开更新中心」死链+幽灵跳转",
+        "G02 改用 getAppInfo() 修移动 Build 号",
+        "G03 诊断复制接入 @cognia/redact",
+        "G04 统一 AGPL-3.0 废除 /me/help MIT",
+        "合入单元测试 + 回归断言锁定"
+      ]
+    },
+    {
+      "x": 402,
+      "y": 120,
+      "w": 335,
+      "color": "orange",
+      "title": "Phase 2 · 更新与诊断收敛（3–4 天）",
+      "items": [
+        "G05 合并双自动下载开关至 updateCenter",
+        "G06 macOS 隐藏无效开关 + DMG 说明卡",
+        "G07 平台自适应更新卡 + /me/updates",
+        "G08 lastChecked 响应式 + locale 日期",
+        "G10 DesktopSection 去重 + 统一反馈弹窗",
+        "G11 Web/Mobile 真实诊断 + 探活错误捕获"
+      ]
+    },
+    {
+      "x": 764,
+      "y": 120,
+      "w": 335,
+      "color": "blue",
+      "title": "Phase 3 · 视觉与移动统一（2–3 天）",
+      "items": [
+        "G12 解耦 [data-settings-panel] 拍扁冲突",
+        "G13 Web 消除 50% 空洞 + 6 格资源平衡",
+        "G09 移动 /me 6 页收口为 4 清晰入口",
+        "Hero 升级：状态徽标 + 一键复制版本",
+        "补齐 /me/about 正确 backAria 键"
+      ]
+    },
+    {
+      "x": 1126,
+      "y": 120,
+      "w": 335,
+      "color": "green",
+      "title": "Phase 4 · 体验与门禁闭环（2–3 天）",
+      "items": [
+        "G14 ExternalLink + 中文隐私条款 + 依赖搜索",
+        "G15 macOS 原生 About 补全与联动",
+        "G16 托盘 Toast 国际化 + 中文搜索关键词",
+        "G17 What's New 分类标签与详述渲染",
+        "G18 补齐 Desktop/Web/Mobile 三端 E2E"
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "id": "m1",
+      "x": 40,
+      "y": 510,
+      "w": 1421,
+      "h": 86,
+      "title": "验收门禁（每阶段必过）",
+      "sub": "pnpm test (co-located unit tests) · pnpm i18n:build:check & lint:i18n · pnpm audit:colocated-tests · pnpm test:e2e (Desktop / Web / Mobile)",
+      "color": "teal"
+    }
+  ],
+  "edges": []
+}

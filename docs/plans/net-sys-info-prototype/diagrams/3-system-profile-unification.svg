@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1676 660" width="1676" height="660">
+<rect x="0" y="0" width="1676" height="660" fill="#ffffff"/>
+<rect x="32" y="116" width="328" height="512" rx="16" fill="#fff7ed" stroke="#f97316" stroke-width="1.2" stroke-opacity="0.35"/>
+<text x="52" y="143" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15" font-weight="700" fill="#f97316">① 四壳自适应采集器（替代 8 套碎片模型）</text>
+<rect x="416" y="116" width="318" height="512" rx="16" fill="#f0fdfa" stroke="#14b8a6" stroke-width="1.2" stroke-opacity="0.35"/>
+<text x="436" y="143" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15" font-weight="700" fill="#14b8a6">② 统一契约 SystemProfileV1（lib/system-info/）</text>
+<rect x="788" y="116" width="266" height="512" rx="16" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.2" stroke-opacity="0.35"/>
+<text x="808" y="143" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15" font-weight="700" fill="#8b5cf6">③ 隐私脱敏与导出器（S9）</text>
+<rect x="1106" y="116" width="320" height="512" rx="16" fill="#ecfdf5" stroke="#10b981" stroke-width="1.2" stroke-opacity="0.35"/>
+<text x="1126" y="143" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15" font-weight="700" fill="#10b981">④ 6 大统一消费面（零漂移）</text>
+<polyline points="338.0,199.7 388.0,199.7 388.0,222.0 430.0,222.0" fill="none" stroke="#f97316" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="438.0,222.0 430.0,226.6 430.0,217.4" fill="#f97316"/>
+<polyline points="338.0,237.4 388.0,237.4 388.0,369.0 430.0,369.0" fill="none" stroke="#f97316" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="438.0,369.0 430.0,373.6 430.0,364.4" fill="#f97316"/>
+<polyline points="338.0,318.3 388.0,318.3 388.0,222.0 430.0,222.0" fill="none" stroke="#f97316" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="438.0,222.0 430.0,226.6 430.0,217.4" fill="#f97316"/>
+<polyline points="338.0,357.5 388.0,357.5 388.0,369.0 430.0,369.0" fill="none" stroke="#f97316" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="438.0,369.0 430.0,373.6 430.0,364.4" fill="#f97316"/>
+<polyline points="338.0,435.7 388.0,435.7 388.0,369.0 430.0,369.0" fill="none" stroke="#0891b2" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="438.0,369.0 430.0,373.6 430.0,364.4" fill="#0891b2"/>
+<polyline points="338.0,476.5 388.0,476.5 388.0,534.0 430.0,534.0" fill="none" stroke="#0891b2" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="438.0,534.0 430.0,538.6 430.0,529.4" fill="#0891b2"/>
+<polyline points="338.0,564.0 388.0,564.0 388.0,534.0 430.0,534.0" fill="none" stroke="#6366f1" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="438.0,534.0 430.0,538.6 430.0,529.4" fill="#6366f1"/>
+<polyline points="712.0,222.0 761.0,222.0 761.0,223.5 802.0,223.5" fill="none" stroke="#14b8a6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="810.0,223.5 802.0,228.1 802.0,218.9" fill="#14b8a6"/>
+<polyline points="712.0,369.0 761.0,369.0 761.0,280.5 802.0,280.5" fill="none" stroke="#14b8a6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="810.0,280.5 802.0,285.1 802.0,275.9" fill="#14b8a6"/>
+<polyline points="712.0,534.0 761.0,534.0 761.0,337.5 802.0,337.5" fill="none" stroke="#14b8a6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="810.0,337.5 802.0,342.1 802.0,332.9" fill="#14b8a6"/>
+<polyline points="1032.0,337.5 1046.0,337.0 1046.0,569.0 1040.0,569.0" fill="none" stroke="#8b5cf6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="1032.0,569.0 1040.0,564.4 1040.0,573.6" fill="#8b5cf6"/>
+<polyline points="921.0,512.0 921.0,521.0 921.0,521.0 921.0,522.0" fill="none" stroke="#d97706" stroke-width="2" stroke-dasharray="5 5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="921.0,530.0 916.4,522.0 925.6,522.0" fill="#d97706"/>
+<polyline points="1032.0,214.0 1080.0,214.0 1080.0,200.0 1120.0,200.0" fill="none" stroke="#10b981" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="1128.0,200.0 1120.0,204.6 1120.0,195.4" fill="#10b981"/>
+<polyline points="1032.0,261.5 1080.0,261.5 1080.0,286.0 1120.0,286.0" fill="none" stroke="#10b981" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="1128.0,286.0 1120.0,290.6 1120.0,281.4" fill="#10b981"/>
+<polyline points="1032.0,318.5 1080.0,318.5 1080.0,372.0 1120.0,372.0" fill="none" stroke="#10b981" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="1128.0,372.0 1120.0,376.6 1120.0,367.4" fill="#10b981"/>
+<polyline points="712.0,369.0 756.0,369.0 756.0,636.0 1082.0,636.0 1082.0,461.0 1120.0,461.0" fill="none" stroke="#14b8a6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="1128.0,461.0 1120.0,465.6 1120.0,456.4" fill="#14b8a6"/>
+<polyline points="1032.0,569.0 1080.0,569.0 1080.0,561.0 1120.0,561.0" fill="none" stroke="#10b981" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="1128.0,561.0 1120.0,565.6 1120.0,556.4" fill="#10b981"/>
+<rect x="54" y="164" width="284" height="102" rx="12" fill="#fff7ed" stroke="#f97316" stroke-width="2"/>
+<text x="196" y="201.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">Tauri Rust 采集器（升级）</text>
+<text x="196" y="223.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">sysinfo: OS/内核/CPU/RAM/Swap</text>
+<text x="196" y="239.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">+ 新增 Disk / GPU / Battery / Uptime</text>
+
+<rect x="54" y="284" width="284" height="98" rx="12" fill="#fff7ed" stroke="#f97316" stroke-width="2"/>
+<text x="196" y="319.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">Node / Headless 采集器</text>
+<text x="196" y="341.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">parseOsRelease (/run/host/os-release)</text>
+<text x="196" y="357.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">+ fs.statfs 磁盘 + uptime + loadavg</text>
+
+<rect x="54" y="400" width="284" height="102" rx="12" fill="#ecfeff" stroke="#0891b2" stroke-width="2"/>
+<text x="196" y="437.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">Capacitor 移动采集器</text>
+<text x="196" y="459.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">@capacitor/device + getAppInfo(修复S5)</text>
+<text x="196" y="475.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">+ 5 项权限(生物/通知/相机/定位/麦)</text>
+
+<rect x="54" y="518" width="284" height="92" rx="12" fill="#eef2ff" stroke="#6366f1" stroke-width="2"/>
+<text x="196" y="550.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">Web 浏览器采集器</text>
+<text x="196" y="572.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">detectOsFamily(修复S6 MacIntel)</text>
+<text x="196" y="588.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">parseEngine · 核心 · 内存 · 屏幕 · 时区</text>
+
+<rect x="438" y="168" width="274" height="108" rx="12" fill="#f0fdfa" stroke="#14b8a6" stroke-width="2"/>
+<text x="575" y="208.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">profile.host（主机维度）</text>
+<text x="575" y="230.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">os · osFamily · osVersion · kernel</text>
+<text x="575" y="246.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">arch · hostname · locale · tz · uptime</text>
+
+<rect x="438" y="296" width="274" height="146" rx="12" fill="#f0fdfa" stroke="#14b8a6" stroke-width="2"/>
+<text x="575" y="347.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">profile.hardware（硬件维度）</text>
+<text x="575" y="369.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">CPU / 核心 · 实时内存 &amp; Swap</text>
+<text x="575" y="385.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">数据盘可用/总容量 (DiskSummary)</text>
+<text x="575" y="402.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">GPU / 加速器 · 电池 &amp; AC 供电</text>
+
+<rect x="438" y="462" width="274" height="144" rx="12" fill="#f0fdfa" stroke="#14b8a6" stroke-width="2"/>
+<text x="575" y="512.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">profile.runtime（运行与构建）</text>
+<text x="575" y="534.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">appVersion · nativeBuild · gitCommit</text>
+<text x="575" y="550.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">tauri / react / engine / webView</text>
+<text x="575" y="567.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">enabledFeatures · dataDir · permissions</text>
+
+<rect x="810" y="176" width="222" height="190" rx="12" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="2"/>
+<text x="921" y="222.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">默认脱敏模式</text>
+<text x="921" y="243.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">(Default Redacted)</text>
+<text x="921" y="264.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">hostname → [REDACTED_HOST]</text>
+<text x="921" y="281.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">dataDir → ~/Library/...</text>
+<text x="921" y="297.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">username → [REDACTED_USER]</text>
+<text x="921" y="314.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">公网IP → 203.0.xxx.xxx</text>
+<text x="921" y="330.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">移植 crash_privacy + redact</text>
+
+<rect x="810" y="400" width="222" height="112" rx="12" fill="#fffbeb" stroke="#d97706" stroke-width="2"/>
+<text x="921" y="442.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">人工勾选原始模式</text>
+<text x="921" y="464.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">仅限本地 UI 二次确认后复制</text>
+<text x="921" y="480.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">保留原始主机名与目录路径</text>
+
+<path d="M810 540.92 A111 10.920000000000002 0 0 1 1032 540.92 L1032 597.08 A111 10.920000000000002 0 0 1 810 597.08 Z" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="2"/><ellipse cx="921" cy="540.92" rx="111" ry="10.920000000000002" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="2"/>
+<text x="921" y="559.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">唯一格式化器</text>
+<text x="921" y="581.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">formatUnifiedDiagnostics()</text>
+<text x="921" y="597.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">彻底消灭 4 种不一致文本</text>
+
+<rect x="1128" y="164" width="276" height="72" rx="12" fill="#ecfdf5" stroke="#10b981" stroke-width="2"/>
+<text x="1266" y="195.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">设置 → 关于（全端完整）</text>
+<text x="1266" y="216.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">修复 Web/移动单行不可用 (S1/S5)</text>
+
+<rect x="1128" y="250" width="276" height="72" rx="12" fill="#ecfdf5" stroke="#10b981" stroke-width="2"/>
+<text x="1266" y="281.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">设置 → 桌面偏好（去重）</text>
+<text x="1266" y="302.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">精简摘要 + 修复版本号丢失 (S2)</text>
+
+<rect x="1128" y="336" width="276" height="72" rx="12" fill="#ecfdf5" stroke="#10b981" stroke-width="2"/>
+<text x="1266" y="367.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">手机 /me/device-info</text>
+<text x="1266" y="388.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">实时网络 + 5 权限 + 一键复制 (S10)</text>
+
+<rect x="1128" y="422" width="276" height="78" rx="12" fill="#ecfdf5" stroke="#10b981" stroke-width="2"/>
+<text x="1266" y="456.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">性能→系统 &amp; Host 系统</text>
+<text x="1266" y="477.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">放行 Node 主机 (S3) · 动态条 (S8)</text>
+
+<rect x="1128" y="514" width="276" height="94" rx="12" fill="#ecfdf5" stroke="#10b981" stroke-width="2"/>
+<text x="1266" y="547.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">错误页 / 崩溃 / Agent</text>
+<text x="1266" y="569.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">补齐错误页版本与OS (S11)</text>
+<text x="1266" y="585.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">system_info v2 含盘/GPU/发行版 (S12)</text>
+
+<rect x="40" y="34" width="6" height="30" rx="3" fill="#14b8a6"/>
+<text x="58" y="58" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="25" font-weight="700" fill="#1f2d3d">系统信息获取 v2 — 8 合 1 统一画像（SystemProfileV1）与分级隐私脱敏边界</text>
+<text x="58" y="84" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="14.5" fill="#64748b">关闭 S1–S12：全壳补齐硬件与构建字段 · 消除重复卡片与空版本号 · 放开 Node 主机性能系统页 · 全链路默认脱敏</text>
+<rect x="1452" y="116" width="198" height="146" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<text x="1470" y="146" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="13" font-weight="700" fill="#334155">层级色标</text>
+<rect x="1470" y="162" width="16" height="16" rx="4" fill="#fff7ed" stroke="#f97316" stroke-width="1.6"/>
+<text x="1494" y="175" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="13" fill="#334155">多端采集适配器</text>
+<rect x="1470" y="188" width="16" height="16" rx="4" fill="#f0fdfa" stroke="#14b8a6" stroke-width="1.6"/>
+<text x="1494" y="201" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="13" fill="#334155">SystemProfileV1 核心</text>
+<rect x="1470" y="214" width="16" height="16" rx="4" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.6"/>
+<text x="1494" y="227" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="13" fill="#334155">隐私脱敏门禁</text>
+<rect x="1470" y="240" width="16" height="16" rx="4" fill="#ecfdf5" stroke="#10b981" stroke-width="1.6"/>
+<text x="1494" y="253" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="13" fill="#334155">全端 UI 与诊断输出</text>
+</svg>

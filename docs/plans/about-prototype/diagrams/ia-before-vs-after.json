@@ -1,0 +1,267 @@
+{
+  "w": 1520,
+  "h": 816,
+  "accent": "indigo",
+  "title": "Cognia 关于页面跨端信息架构对比（Before vs After）",
+  "subtitle": "解决移动端 6 页碎片化（G09）、桌面 3 处重复诊断（G10）与原生入口脱节（G15/G16）",
+  "legend": {
+    "title": "状态标识",
+    "x": 1270,
+    "y": 20,
+    "w": 215,
+    "items": [
+      {
+        "color": "red",
+        "label": "现状缺陷 / 冲突点"
+      },
+      {
+        "color": "orange",
+        "label": "重复 / 割裂入口"
+      },
+      {
+        "color": "green",
+        "label": "重构后统一真源"
+      },
+      {
+        "color": "blue",
+        "label": "跨端自适应呈现"
+      }
+    ]
+  },
+  "groups": [
+    {
+      "x": 36,
+      "y": 184,
+      "w": 690,
+      "h": 595,
+      "title": "Before · 现状（碎片化、重复、互相矛盾）",
+      "color": "red"
+    },
+    {
+      "x": 786,
+      "y": 184,
+      "w": 698,
+      "h": 595,
+      "title": "After · 重构后（单一真源 · 平台自适应枢纽）",
+      "color": "green"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "b-desk",
+      "x": 64,
+      "y": 232,
+      "w": 290,
+      "h": 90,
+      "title": "Desktop /settings?section=about",
+      "sub": "[data-settings-panel] 拍扁错位 (G12)\nUpdateCard 死链 (G01) · 未脱敏 (G03)",
+      "color": "red"
+    },
+    {
+      "id": "b-desk2",
+      "x": 406,
+      "y": 232,
+      "w": 290,
+      "h": 90,
+      "title": "Desktop → System & Updates",
+      "sub": "DesktopSection 重复诊断 (G10)\nUpdatesSection 双开关冲突 (G05)",
+      "color": "orange"
+    },
+    {
+      "id": "b-web",
+      "x": 64,
+      "y": 356,
+      "w": 290,
+      "h": 90,
+      "title": "Web 预览 About",
+      "sub": "Locale/Crash 均不可用 (G11)\nInstallAppCard 留 50% 空洞 (G13)",
+      "color": "red"
+    },
+    {
+      "id": "b-native",
+      "x": 406,
+      "y": 356,
+      "w": 290,
+      "h": 90,
+      "title": "Tray & macOS 原生菜单",
+      "sub": "Tray 硬编码英文 Toast (G16)\nmacOS About 缺版权/Commit (G15)",
+      "color": "orange"
+    },
+    {
+      "id": "b-mob-me",
+      "x": 64,
+      "y": 484,
+      "w": 290,
+      "h": 126,
+      "title": "Mobile /me 关于区（6 个重叠页）",
+      "sub": "/me/about · /me/help · /me/feedback\n/me/device-info · /me/logs · /me/diagnostics\n缺少 /me/updates (G07/G09)",
+      "color": "red"
+    },
+    {
+      "id": "b-mob-help",
+      "x": 406,
+      "y": 484,
+      "w": 290,
+      "h": 126,
+      "title": "/me/help & /me/about 冲突",
+      "sub": "/me/help 宣称 MIT 协议 (G04)\n/me/about 动态导入 Build 必挂 (G02)\n桌面 UpdateCard 灰掉按钮 (G07)",
+      "color": "red"
+    },
+    {
+      "id": "b-legal",
+      "x": 185,
+      "y": 646,
+      "w": 380,
+      "h": 98,
+      "title": "三处法律与三套诊断分叉",
+      "sub": "根 LICENSE=AGPL-3.0 / About=null / Help=MIT\nSystemCard(裸PII) / Tray(app-facts) / Feedback(redact)",
+      "color": "red",
+      "shape": "cyl"
+    },
+    {
+      "id": "a-sot",
+      "x": 890,
+      "y": 232,
+      "w": 490,
+      "h": 96,
+      "title": "统一元数据与服务真源（Single Source of Truth）",
+      "sub": "app-metadata(AGPL-3.0 + getAppInfo) · support-report(@cognia/redact)\nsettings.updateCenter(单一策略) · external-urls(中英文路由)",
+      "color": "green",
+      "shape": "cyl"
+    },
+    {
+      "id": "a-desk",
+      "x": 816,
+      "y": 376,
+      "w": 296,
+      "h": 108,
+      "title": "Desktop About Bento 枢纽",
+      "sub": "统一卡片层级 (G12) · Hero 状态+复制\nmacOS DMG 显式说明 (G06)\nDesktopSection 去重跳锚点 (G10)",
+      "color": "blue"
+    },
+    {
+      "id": "a-web",
+      "x": 1160,
+      "y": 376,
+      "w": 296,
+      "h": 108,
+      "title": "Web PWA 整合视图",
+      "sub": "真实 navigator/SW/存储诊断 (G11)\n安装+SW 刷新合并卡 · 零空洞 (G07/G13)\n均衡 6 格资源 + 服务状态 (G13)",
+      "color": "blue"
+    },
+    {
+      "id": "a-mob",
+      "x": 816,
+      "y": 528,
+      "w": 296,
+      "h": 108,
+      "title": "Mobile /me 收口为 4 清晰入口",
+      "sub": "关于与法律 / 应用更新(/me/updates)\n设备与权限 / 日志诊断与反馈 (G09)\n/me/help 平滑重定向废除假 MIT",
+      "color": "blue"
+    },
+    {
+      "id": "a-native",
+      "x": 1160,
+      "y": 528,
+      "w": 296,
+      "h": 108,
+      "title": "Tray & macOS 原生同步",
+      "sub": "全链路 i18n Toast (G16)\nmacOS 丰富元数据 + 应用内入口 (G15)\n全局路由监听彻底修死链 (G01)",
+      "color": "teal"
+    },
+    {
+      "id": "a-e2e",
+      "x": 920,
+      "y": 672,
+      "w": 430,
+      "h": 78,
+      "title": "三端 Playwright E2E + i18n 门禁守护",
+      "sub": "Desktop / Web / Mobile 覆盖跳转、脱敏、AGPL、双语布局 (G18)",
+      "color": "green"
+    }
+  ],
+  "edges": [
+    {
+      "from": "b-desk",
+      "to": "b-desk2",
+      "label": "冲突",
+      "color": "red",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "from": "b-mob-me",
+      "to": "b-mob-help",
+      "label": "重叠",
+      "color": "red",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "from": "b-desk",
+      "to": "b-legal",
+      "color": "orange",
+      "dash": true,
+      "fromSide": "bottom",
+      "toSide": "top",
+      "toT": 0.25
+    },
+    {
+      "from": "b-mob-help",
+      "to": "b-legal",
+      "color": "red",
+      "dash": true,
+      "fromSide": "bottom",
+      "toSide": "top",
+      "toT": 0.75
+    },
+    {
+      "from": "a-sot",
+      "to": "a-desk",
+      "color": "green",
+      "fromSide": "bottom",
+      "fromT": 0.25,
+      "toSide": "top"
+    },
+    {
+      "from": "a-sot",
+      "to": "a-web",
+      "color": "green",
+      "fromSide": "bottom",
+      "fromT": 0.75,
+      "toSide": "top"
+    },
+    {
+      "from": "a-desk",
+      "to": "a-mob",
+      "color": "blue",
+      "dash": true,
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "a-web",
+      "to": "a-native",
+      "color": "teal",
+      "dash": true,
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "a-mob",
+      "to": "a-e2e",
+      "color": "green",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "toT": 0.3
+    },
+    {
+      "from": "a-native",
+      "to": "a-e2e",
+      "color": "green",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "toT": 0.7
+    }
+  ]
+}

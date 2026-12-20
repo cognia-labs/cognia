@@ -1,0 +1,1207 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cognia 网络信息与系统信息 — 优化方案完整交互原型（After）</title>
+  <style>
+    /* Exact Cognia design tokens from app/globals.css & DESIGN.md */
+    :root {
+      --background: #fcfcfb;
+      --foreground: #171717;
+      --card: #ffffff;
+      --card-foreground: #171717;
+      --popover: #ffffff;
+      --primary: #262626;
+      --primary-foreground: #fafafa;
+      --secondary: #f5f5f3;
+      --secondary-foreground: #262626;
+      --muted: #f5f5f3;
+      --muted-foreground: #737373;
+      --accent: #efefec;
+      --border: #eaeae7;
+      --input: #e5e5e2;
+      --destructive: #dc2626;
+      --destructive-bg: #fef2f2;
+      --destructive-border: #fecaca;
+      --success: #16a34a;
+      --success-bg: #f0fdf4;
+      --success-border: #bbf7d0;
+      --warning: #d97706;
+      --warning-bg: #fffbeb;
+      --warning-border: #fde68a;
+      --info: #0284c7;
+      --info-bg: #f0f9ff;
+      --info-border: #bae6fd;
+      --sidebar: #f5f5f3;
+      --chart-1: #ea580c;
+      --chart-2: #0d9488;
+      --chart-3: #2563eb;
+      --chart-4: #7c3aed;
+      --chart-5: #ca8a04;
+      --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 1px rgba(0, 0, 0, 0.05);
+      --popover-shadow: 0 10px 28px rgba(0, 0, 0, 0.10), 0 0 0 1px rgba(0, 0, 0, 0.06);
+      --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    .dark {
+      --background: #0b0b0a;
+      --foreground: #fafafa;
+      --card: #151515;
+      --card-foreground: #fafafa;
+      --popover: #1a1a19;
+      --primary: #e5e5e5;
+      --primary-foreground: #171717;
+      --secondary: #20201e;
+      --secondary-foreground: #fafafa;
+      --muted: #20201e;
+      --muted-foreground: #a3a3a3;
+      --accent: #272724;
+      --border: rgba(255, 255, 255, 0.08);
+      --input: rgba(255, 255, 255, 0.12);
+      --destructive: #ef4444;
+      --destructive-bg: rgba(239, 68, 68, 0.12);
+      --destructive-border: rgba(239, 68, 68, 0.35);
+      --success: #22c55e;
+      --success-bg: rgba(34, 197, 94, 0.12);
+      --success-border: rgba(34, 197, 94, 0.32);
+      --warning: #f59e0b;
+      --warning-bg: rgba(245, 158, 11, 0.12);
+      --warning-border: rgba(245, 158, 11, 0.32);
+      --info: #38bdf8;
+      --info-bg: rgba(56, 189, 248, 0.12);
+      --info-border: rgba(56, 189, 248, 0.32);
+      --sidebar: #141413;
+      --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.07);
+      --popover-shadow: 0 14px 36px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.10);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0;
+      background: var(--background);
+      color: var(--foreground);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .proto-bar {
+      position: sticky; top: 0; z-index: 100;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      padding: 10px 18px;
+      background: var(--card); border-bottom: 1px solid var(--border);
+    }
+    .proto-bar.hidden-for-shot { display: none !important; }
+    .proto-brand { display: flex; align-items: center; gap: 10px; }
+    .proto-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 2px 9px; border-radius: 999px;
+      font-size: 11px; font-weight: 600;
+      background: var(--success-bg); color: var(--success);
+      border: 1px solid var(--success-border);
+    }
+    .proto-title { font-size: 13px; font-weight: 600; }
+    .proto-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .proto-btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      height: 30px; padding: 0 10px; border-radius: 7px;
+      border: 1px solid var(--border); background: var(--card); color: var(--foreground);
+      font-size: 12px; font-weight: 500; cursor: pointer;
+    }
+    .proto-btn:hover { background: var(--muted); }
+    .proto-btn.active { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+
+    .proto-layout {
+      display: grid; grid-template-columns: 268px minmax(0, 1fr);
+      min-height: calc(100vh - 51px);
+    }
+    .proto-layout.shot-mode { grid-template-columns: 1fr; min-height: auto; }
+    .proto-nav {
+      background: var(--sidebar); border-right: 1px solid var(--border);
+      padding: 14px 10px; overflow-y: auto;
+    }
+    .proto-layout.shot-mode .proto-nav { display: none; }
+    .nav-group-label {
+      font-size: 11px; font-weight: 600; color: var(--muted-foreground);
+      text-transform: uppercase; letter-spacing: 0.04em;
+      padding: 10px 10px 5px;
+    }
+    .nav-item {
+      width: 100%; text-align: left;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 8px 10px; border-radius: 8px; border: none; background: transparent;
+      color: var(--foreground); font-size: 12.5px; cursor: pointer;
+    }
+    .nav-item:hover { background: var(--accent); }
+    .nav-item.active { background: var(--card); font-weight: 600; box-shadow: var(--card-shadow); }
+    .nav-fix-count {
+      font-family: var(--font-mono); font-size: 10px; font-weight: 600;
+      padding: 1px 6px; border-radius: 999px;
+      background: var(--success-bg); color: var(--success);
+    }
+
+    .proto-main { padding: 24px 28px 48px; max-width: 1180px; width: 100%; margin: 0 auto; }
+    .proto-layout.shot-mode .proto-main { padding: 20px; max-width: 1080px; }
+
+    .stage-context {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      margin-bottom: 16px; padding: 10px 14px;
+      border-radius: 10px; background: var(--muted); border: 1px solid var(--border);
+      font-size: 12px;
+    }
+    .stage-route { font-family: var(--font-mono); font-size: 11.5px; color: var(--muted-foreground); }
+    .sub-switcher { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+    .sub-pill {
+      border: 1px solid var(--border); background: var(--card); color: var(--muted-foreground);
+      padding: 4px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 500; cursor: pointer;
+    }
+    .sub-pill.active { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+
+    /* Shared Cognia UI Primitives */
+    .settings-window {
+      display: grid; grid-template-columns: 200px minmax(0, 1fr);
+      border-radius: 14px; background: var(--card); box-shadow: var(--card-shadow);
+      overflow: hidden; border: 1px solid var(--border);
+    }
+    .settings-sidebar { background: var(--sidebar); border-right: 1px solid var(--border); padding: 14px 10px; font-size: 12px; }
+    .settings-sidebar-group { font-size: 10.5px; font-weight: 600; color: var(--muted-foreground); padding: 8px 8px 4px; }
+    .settings-sidebar-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 7px; color: var(--muted-foreground); margin-bottom: 2px; }
+    .settings-sidebar-row.active { background: var(--card); color: var(--foreground); font-weight: 500; box-shadow: var(--card-shadow); }
+    .settings-body { padding: 22px 26px; background: var(--background); }
+
+    .sec-header { margin-bottom: 16px; }
+    .sec-title { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; }
+    .sec-desc { margin: 4px 0 0; font-size: 12px; color: var(--muted-foreground); }
+
+    .tabs-list { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 9px; background: var(--muted); margin-bottom: 16px; }
+    .tab-trigger { padding: 5px 12px; border-radius: 7px; border: none; background: transparent; color: var(--muted-foreground); font-size: 12.5px; font-weight: 500; cursor: pointer; }
+    .tab-trigger.active { background: var(--card); color: var(--foreground); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+    .tabs-line { display: flex; gap: 18px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+    .tab-line-item { padding: 8px 2px; font-size: 13px; color: var(--muted-foreground); border-bottom: 2px solid transparent; margin-bottom: -1px; cursor: pointer; background: none; border-top: none; border-left: none; border-right: none; }
+    .tab-line-item.active { color: var(--foreground); font-weight: 500; border-bottom-color: var(--foreground); }
+
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--card-shadow); }
+    .card-p { padding: 14px 16px; }
+    .box { border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; background: var(--card); }
+    .banner-info { background: var(--info-bg); border: 1px solid var(--info-border); border-radius: 9px; padding: 10px 14px; font-size: 12px; }
+    .banner-success { background: var(--success-bg); border: 1px solid var(--success-border); border-radius: 9px; padding: 10px 14px; font-size: 12px; }
+
+    .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 500; line-height: 1.4; white-space: nowrap; }
+    .badge-secondary { background: var(--secondary); color: var(--secondary-foreground); }
+    .badge-outline { background: transparent; border: 1px solid var(--border); color: var(--foreground); }
+    .badge-primary { background: var(--primary); color: var(--primary-foreground); }
+    .badge-destructive { background: var(--destructive-bg); color: var(--destructive); border: 1px solid var(--destructive-border); }
+    .badge-warning { background: var(--warning-bg); color: var(--warning); border: 1px solid var(--warning-border); }
+    .badge-success { background: var(--success-bg); color: var(--success); border: 1px solid var(--success-border); }
+    .badge-info { background: var(--info-bg); color: var(--info); border: 1px solid var(--info-border); }
+
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 7px; font-size: 12.5px; font-weight: 500; border: 1px solid var(--border); background: var(--card); color: var(--foreground); cursor: pointer; white-space: nowrap; flex-shrink: 0; }
+    .btn:hover { background: var(--muted); }
+    .btn-primary { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+    .btn-primary:hover { opacity: 0.92; background: var(--primary); }
+    .btn-sm { height: 28px; padding: 0 10px; font-size: 12px; }
+    .btn-xs { height: 24px; padding: 0 8px; font-size: 11px; }
+
+    .input, .select { width: 100%; height: 34px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--input); background: var(--background); color: var(--foreground); font-size: 13px; font-family: inherit; }
+    .field-label { display: block; font-size: 12.5px; font-weight: 500; margin-bottom: 6px; }
+    .field-hint { font-size: 11.5px; color: var(--muted-foreground); margin: 3px 0 0; }
+    .mono { font-family: var(--font-mono); }
+    .tabular { font-variant-numeric: tabular-nums; }
+    .muted { color: var(--muted-foreground); }
+    .text-success { color: var(--success); }
+    .text-info { color: var(--info); }
+    .text-warning { color: var(--warning); }
+
+    .switch { width: 36px; height: 20px; border-radius: 999px; background: var(--input); position: relative; flex-shrink: 0; border: none; cursor: pointer; }
+    .switch.on { background: var(--primary); }
+    .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--card); box-shadow: 0 1px 2px rgba(0,0,0,0.2); transition: transform 0.15s; }
+    .switch.on::after { transform: translateX(16px); }
+
+    .radio-dot { width: 15px; height: 15px; border-radius: 50%; border: 1.5px solid var(--input); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+    .radio-dot.checked { border-color: var(--primary); }
+    .radio-dot.checked::after { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--primary); }
+
+    .space-y-4 > * + * { margin-top: 14px; }
+    .space-y-3 > * + * { margin-top: 10px; }
+    .space-y-2 > * + * { margin-top: 8px; }
+    .row-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+
+    /* Progress & Segmented Timing Bars */
+    .meter-track {
+      height: 7px; width: 100%; border-radius: 999px; background: var(--muted); overflow: hidden; display: flex;
+    }
+    .meter-fill { height: 100%; border-radius: 999px; transition: width 0.2s; }
+    .seg-bar { display: flex; height: 9px; border-radius: 999px; overflow: hidden; gap: 2px; background: var(--muted); }
+    .seg-dns { background: #0284c7; }
+    .seg-tcp { background: #0d9488; }
+    .seg-tls { background: #7c3aed; }
+    .seg-ttfb { background: #ea580c; }
+    .seg-legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11px; color: var(--muted-foreground); }
+    .seg-dot { width: 8px; height: 8px; border-radius: 2px; display: inline-block; margin-right: 4px; vertical-align: middle; }
+
+    /* About & InfoRow */
+    .about-hero { border-radius: 16px; background: var(--card); box-shadow: var(--card-shadow); padding: 20px 22px; display: flex; align-items: center; gap: 16px; }
+    .about-icon { width: 60px; height: 60px; border-radius: 15px; flex-shrink: 0; background: linear-gradient(135deg, #18181b 0%, #3f3f46 100%); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 22px; }
+    .about-card { border-radius: 12px; background: var(--card); border: 1px solid var(--border); box-shadow: var(--card-shadow); overflow: hidden; display: flex; flex-direction: column; }
+    .about-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 16px; background: var(--muted); border-bottom: 1px solid var(--border); }
+    .about-card-icon { width: 28px; height: 28px; border-radius: 7px; background: var(--card); box-shadow: var(--card-shadow); display: flex; align-items: center; justify-content: center; font-size: 13px; }
+    .about-card-body { padding: 12px 16px; flex: 1; }
+    .info-row { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; padding: 6.5px 0; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+    .info-row:last-child { border-bottom: none; }
+    .info-row-label { font-size: 12px; color: var(--muted-foreground); flex-shrink: 0; }
+    .info-row-val { text-align: right; word-break: break-all; }
+    .section-divider { display: flex; align-items: center; gap: 8px; margin: 12px 0 4px; font-size: 11px; font-weight: 600; color: var(--muted-foreground); text-transform: uppercase; }
+    .section-divider::after { content: ""; height: 1px; flex: 1; background: var(--border); }
+
+    /* Mobile Phone Shell */
+    .phone-frame { width: 390px; max-width: 100%; margin: 0 auto; border-radius: 32px; background: var(--background); border: 8px solid #1f1f1f; box-shadow: 0 20px 44px rgba(0,0,0,0.14); overflow: hidden; }
+    .phone-status { display: flex; justify-content: space-between; align-items: center; padding: 10px 20px 6px; font-size: 11.5px; font-weight: 600; }
+    .phone-nav { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 14px 12px; border-bottom: 1px solid var(--border); background: var(--card); }
+    .phone-body { padding: 14px; background: var(--background); }
+    .me-section-title { font-size: 11px; font-weight: 600; color: var(--muted-foreground); padding: 0 4px 6px; }
+    .me-section-card { border-radius: 12px; background: var(--card); box-shadow: var(--card-shadow); overflow: hidden; }
+    .me-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+    .me-item:last-child { border-bottom: none; }
+
+    /* Status bar & Popover */
+    .desktop-status-bar { display: flex; align-items: center; justify-content: space-between; height: 30px; padding: 0 10px; background: var(--sidebar); border: 1px solid var(--border); border-radius: 8px; font-size: 11.5px; color: var(--muted-foreground); }
+    .status-chip { display: inline-flex; align-items: center; gap: 7px; padding: 2px 8px; border-radius: 5px; background: var(--card); color: var(--foreground); border: 1px solid var(--border); font-family: var(--font-mono); font-size: 11px; }
+    .status-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+    .dot-good { background: #10b981; }
+    .net-popover { width: 328px; padding: 14px; border-radius: 12px; background: var(--popover); box-shadow: var(--popover-shadow); font-size: 12px; }
+
+    /* Perf Dashboard */
+    .perf-shell { border-radius: 14px; background: var(--card); border: 1px solid var(--border); box-shadow: var(--card-shadow); overflow: hidden; }
+    .perf-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 14px 18px; border-bottom: 1px solid var(--border); }
+    .perf-card { border: 1px solid var(--border); border-radius: 10px; background: var(--card); overflow: hidden; }
+    .perf-card-head { padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--muted); font-size: 13px; font-weight: 600; display: flex; align-items: center; justify-content: space-between; gap: 7px; }
+    .perf-fact-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 6.5px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+    .perf-fact-row:last-child { border-bottom: none; }
+
+    /* Optimization Callouts */
+    .fix-box {
+      margin-top: 14px; padding: 12px 14px; border-radius: 10px;
+      background: var(--success-bg); border: 1px solid var(--success-border);
+      font-size: 12px;
+    }
+    .annot-hidden .fix-box,
+    .annot-hidden .fix-tag { display: none !important; }
+    .fix-title { font-weight: 700; color: var(--success); margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
+    .fix-list { margin: 0; padding-left: 18px; }
+    .fix-list li { margin: 4px 0; }
+    .fix-tag {
+      display: inline-flex; align-items: center; gap: 3px;
+      padding: 1px 6px; border-radius: 4px;
+      background: var(--success); color: #fff;
+      font-family: var(--font-mono); font-size: 10px; font-weight: 700;
+      vertical-align: middle; margin-left: 5px;
+    }
+
+    table.data-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    table.data-table th, table.data-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    table.data-table th { font-size: 11px; color: var(--muted-foreground); font-weight: 600; background: var(--muted); }
+    pre.code-block { margin: 0; padding: 12px 14px; border-radius: 8px; background: #141413; color: #e5e5e5; font-family: var(--font-mono); font-size: 11.5px; line-height: 1.55; overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
+
+    @media (max-width: 860px) {
+      .proto-layout { grid-template-columns: 1fr; }
+      .settings-window { grid-template-columns: 1fr; }
+      .settings-sidebar { display: none; }
+      .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="proto-bar" id="protoBar">
+    <div class="proto-brand">
+      <span class="proto-pill">After · 优化方案原型 v2</span>
+      <span class="proto-title">Cognia 统一网络信息（NetworkSnapshotV1）&amp; 统一系统画像（SystemProfileV1）</span>
+    </div>
+    <div class="proto-controls">
+      <button class="proto-btn active" id="btnAnnot" onclick="toggleAnnot()">🟢 改进标注：开</button>
+      <button class="proto-btn" id="btnTheme" onclick="toggleTheme()">🌙 深色模式</button>
+    </div>
+  </header>
+
+  <div class="proto-layout" id="protoLayout">
+    <aside class="proto-nav">
+      <div class="nav-group-label">🌐 网络信息获取（After v2）</div>
+      <button class="nav-item active" data-view="net-general" onclick="selectView('net-general')">
+        <span>1. 设置 → 网络 → 通用 v2</span><span class="nav-fix-count">N2/N6</span>
+      </button>
+      <button class="nav-item" data-view="net-detection" onclick="selectView('net-detection')">
+        <span>2. 设置 → 网络 → 自动检测 v2</span><span class="nav-fix-count">N2/N6/N10</span>
+      </button>
+      <button class="nav-item" data-view="net-test" onclick="selectView('net-test')">
+        <span>3. 设置 → 网络 → 连通性测试 v2</span><span class="nav-fix-count">N1/N8</span>
+      </button>
+      <button class="nav-item" data-view="net-ip" onclick="selectView('net-ip')">
+        <span>4. 设置 → 网络 → 网络详情 v2</span><span class="nav-fix-count">N3/N4/N5/N11</span>
+      </button>
+      <button class="nav-item" data-view="statusbar-net" onclick="selectView('statusbar-net')">
+        <span>5. 全端状态栏网络芯片 v2</span><span class="nav-fix-count">N6/N8/N11</span>
+      </button>
+      <button class="nav-item" data-view="mobile-net" onclick="selectView('mobile-net')">
+        <span>6. 移动端 /me/network v2</span><span class="nav-fix-count">N7/N9</span>
+      </button>
+
+      <div class="nav-group-label">🖥️ 系统信息获取（After v2）</div>
+      <button class="nav-item" data-view="about-system" onclick="selectView('about-system')">
+        <span>7. 设置 → 关于（全端统一卡）v2</span><span class="nav-fix-count">S1/S4/S5/S9</span>
+      </button>
+      <button class="nav-item" data-view="desktop-system" onclick="selectView('desktop-system')">
+        <span>8. 设置 → 桌面偏好（去重收敛）v2</span><span class="nav-fix-count">S2/S4/S9</span>
+      </button>
+      <button class="nav-item" data-view="mobile-device" onclick="selectView('mobile-device')">
+        <span>9. 移动端 /me/device-info v2</span><span class="nav-fix-count">S4/S10</span>
+      </button>
+      <button class="nav-item" data-view="perf-host-error" onclick="selectView('perf-host-error')">
+        <span>10. 性能/Host/错误页/Agent v2</span><span class="nav-fix-count">S3/S7/S8/N12</span>
+      </button>
+    </aside>
+
+    <main class="proto-main" id="stage"></main>
+  </div>
+
+  <script>
+    const state = {
+      view: "net-general",
+      sub: {},
+      annot: true,
+      dark: false,
+      shot: false,
+      includeRaw: false,
+    };
+
+    function parseQuery() {
+      const p = new URLSearchParams(location.search);
+      if (p.get("view")) state.view = p.get("view");
+      if (p.get("sub")) state.sub[state.view] = p.get("sub");
+      if (p.get("annot") === "0") state.annot = false;
+      if (p.get("theme") === "dark") state.dark = true;
+      if (p.get("shot") === "1") state.shot = true;
+    }
+
+    function applyChrome() {
+      document.documentElement.classList.toggle("dark", state.dark);
+      document.body.classList.toggle("annot-hidden", !state.annot);
+      document.getElementById("btnAnnot").classList.toggle("active", state.annot);
+      document.getElementById("btnAnnot").textContent = state.annot ? "🟢 改进标注：开" : "⚪ 改进标注：关";
+      document.getElementById("btnTheme").textContent = state.dark ? "☀️ 浅色模式" : "🌙 深色模式";
+      document.getElementById("protoBar").classList.toggle("hidden-for-shot", state.shot);
+      document.getElementById("protoLayout").classList.toggle("shot-mode", state.shot);
+      document.querySelectorAll(".nav-item").forEach((el) => {
+        el.classList.toggle("active", el.dataset.view === state.view);
+      });
+    }
+
+    function toggleAnnot() { state.annot = !state.annot; applyChrome(); }
+    function toggleTheme() { state.dark = !state.dark; applyChrome(); }
+    function selectView(v, sub) { state.view = v; if (sub) state.sub[v] = sub; applyChrome(); render(); }
+    function setSub(v, sub) { state.sub[v] = sub; render(); }
+    function toggleRaw() { state.includeRaw = !state.includeRaw; render(); }
+
+    function settingsChrome(activeSection, bodyHtml) {
+      const items = [
+        { id: "network", label: "网络与代理", icon: "🌐" },
+        { id: "connectivity", label: "连接与远程", icon: "📡" },
+        { id: "desktop", label: "桌面偏好", icon: "💻" },
+        { id: "diagnostics", label: "诊断与日志", icon: "🩺" },
+        { id: "about", label: "关于", icon: "ℹ️" },
+      ];
+      return `
+        <div class="settings-window">
+          <aside class="settings-sidebar">
+            <div class="settings-sidebar-group">账户与模型</div>
+            <div class="settings-sidebar-row"><span>👤</span><span>个人资料</span></div>
+            <div class="settings-sidebar-row"><span>🔑</span><span>模型提供商</span></div>
+            <div class="settings-sidebar-group">系统</div>
+            ${items.map(i => `<div class="settings-sidebar-row ${i.id === activeSection ? "active" : ""}"><span>${i.icon}</span><span>${i.label}</span></div>`).join("")}
+          </aside>
+          <div class="settings-body">${bodyHtml}</div>
+        </div>
+      `;
+    }
+
+    function networkTabs(activeTab, contentHtml) {
+      const tabs = [
+        { id: "general", label: "通用", view: "net-general" },
+        { id: "detection", label: "自动检测", view: "net-detection" },
+        { id: "test", label: "连通性测试", view: "net-test" },
+        { id: "ipinfo", label: "网络详情", view: "net-ip" },
+      ];
+      return `
+        <div class="sec-header">
+          <div class="sec-title"><span>🌐</span><span>网络与代理</span><span class="badge badge-success">● 外网可达 · 142 ms</span></div>
+          <p class="sec-desc">统一管理桌面代理策略、系统代理跟随、TUN 感知、分段连通性诊断与出口 IP / 局域网 / DNS 详情。</p>
+        </div>
+        <div class="tabs-list">
+          ${tabs.map(t => `<button class="tab-trigger ${t.id === activeTab ? "active" : ""}" onclick="selectView('${t.view}')">${t.label}</button>`).join("")}
+        </div>
+        ${contentHtml}
+      `;
+    }
+
+    const VIEWS = {
+      "net-general": () => `
+        <div class="stage-context">
+          <span class="stage-route">/settings?section=network&amp;networkTab=general (v2)</span>
+        </div>
+        ${settingsChrome("network", networkTabs("general", `
+          <div class="space-y-4">
+            <div class="banner-info row-between">
+              <div>
+                <div style="font-weight:600;margin-bottom:2px;">当前实际出网路径：跟随系统代理（macOS scutil → http://127.0.0.1:7897） <span class="fix-tag">N2</span></div>
+                <div class="muted">同时检测到活跃虚拟隧道：<span class="mono">utun4 (Clash TUN)</span> · <span class="mono">tailscale0 (Tailscale)</span> <span class="fix-tag">N6</span></div>
+              </div>
+              <span class="badge badge-success">策略已同步</span>
+            </div>
+
+            <div class="box space-y-2">
+              <div class="row-between">
+                <div>
+                  <div style="font-size:13px;font-weight:500;">策略生效范围</div>
+                  <p class="field-hint">原生客户端下一次请求即生效；Agent 引擎支持热感知与安全重启。</p>
+                </div>
+                <span class="badge badge-success">rev 14 · 全部已同步</span>
+              </div>
+              <div class="row-between" style="padding-top:4px;border-top:1px solid var(--border);font-size:12.5px;">
+                <span>Agent 引擎（Sidecar）</span>
+                <span class="badge badge-secondary">使用当前策略</span>
+              </div>
+            </div>
+
+            <div class="space-y-2">
+              <label class="field-label">代理模式 <span class="fix-tag">新增「跟随系统代理」</span></label>
+              <div class="space-y-2">
+                <div style="display:flex;align-items:center;gap:8px;"><span class="radio-dot checked"></span><span style="font-size:13px;font-weight:500;">跟随系统代理</span><span class="badge badge-info">推荐</span><span class="field-hint" style="margin:0;">实时读取 macOS / Windows / Linux 系统代理与 PAC 配置。</span></div>
+                <div style="display:flex;align-items:center;gap:8px;"><span class="radio-dot"></span><span style="font-size:13px;">自动检测</span><span class="field-hint" style="margin:0;">扫描 10+ 本地代理软件并一键填入。</span></div>
+                <div style="display:flex;align-items:center;gap:8px;"><span class="radio-dot"></span><span style="font-size:13px;">手动配置</span><span class="field-hint" style="margin:0;">自定义协议、主机、端口与系统钥匙串凭据。</span></div>
+                <div style="display:flex;align-items:center;gap:8px;"><span class="radio-dot"></span><span style="font-size:13px;">关闭（直连）</span><span class="field-hint" style="margin:0;">绕过应用级代理（系统 TUN 仍由 OS 路由）。</span></div>
+              </div>
+            </div>
+
+            <div class="box row-between">
+              <div>
+                <div style="font-size:13px;font-weight:500;">WebSocket 走代理</div>
+                <p class="field-hint">经 HTTP CONNECT / SOCKS5 转发 WSS 长连接（Discord / Slack / Relay）。</p>
+              </div>
+              <button class="switch on"></button>
+            </div>
+          </div>
+        `))}
+        <div class="fix-box">
+          <div class="fix-title">✅ 优化亮点（解决 N2 / N6）</div>
+          <ul class="fix-list">
+            <li>顶部常驻「当前实际出网路径」摘要条，把系统代理、活跃 TUN/VPN 隧道与应用策略一次说清。</li>
+            <li>新增「跟随系统代理」模式，原生读取 macOS <code>scutil</code> / Windows 注册表 / Linux <code>gsettings</code> / <code>HTTP(S)_PROXY</code>。</li>
+          </ul>
+        </div>
+      `,
+
+      "net-detection": () => `
+        <div class="stage-context">
+          <span class="stage-route">/settings?section=network&amp;networkTab=detection (v2)</span>
+        </div>
+        ${settingsChrome("network", networkTabs("detection", `
+          <div class="space-y-4">
+            <div class="row-between">
+              <div>
+                <div style="font-size:13.5px;font-weight:500;">发现本地网络通道与代理软件</div>
+                <p class="field-hint">按优先级自动扫描：OS 系统代理 → 环境变量 → TUN/VPN 虚拟网卡 → 10+ 主流客户端配置与进程 → 常见端口。</p>
+              </div>
+              <button class="btn btn-primary btn-sm">↻ 重新扫描</button>
+            </div>
+
+            <div class="banner-success row-between">
+              <div>
+                <div style="font-weight:600;">🛡️ 检测到透明代理 / VPN 隧道（无需手动填端口也可生效） <span class="fix-tag">N6</span></div>
+                <div class="muted" style="margin-top:2px;">活跃接口：<span class="mono">utun4 (Clash TUN · 198.18.0.1)</span> · <span class="mono">tailscale0 (Tailscale · 100.88.14.9)</span></div>
+              </div>
+              <span class="badge badge-success">透明路由运行中</span>
+            </div>
+
+            <div class="space-y-2">
+              <div class="card card-p row-between">
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <span class="badge badge-info">系统代理</span>
+                  <div>
+                    <div style="font-size:13px;font-weight:600;" class="mono">http://127.0.0.1:7897 <span class="fix-tag">N2</span></div>
+                    <div class="field-hint" style="margin:0;">来源：macOS SystemConfiguration (scutil) · 已通过 CONNECT 握手验证</div>
+                  </div>
+                </div>
+                <span class="badge badge-success">✓ 当前跟随</span>
+              </div>
+
+              <div class="card card-p row-between">
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <span class="badge badge-outline">HTTP</span>
+                  <span class="badge badge-secondary">Clash Verge Rev</span>
+                  <div>
+                    <div style="font-size:13px;font-weight:500;" class="mono">127.0.0.1:7897 <span class="fix-tag">N10 覆盖 9097</span></div>
+                    <div class="field-hint" style="margin:0;">配置文件读取 · 控制器 127.0.0.1:9097 已运行（受密钥保护）</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm">应用</button>
+              </div>
+
+              <div class="card card-p row-between">
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <span class="badge badge-outline">SOCKS5</span>
+                  <span class="badge badge-secondary">Surge</span>
+                  <div>
+                    <div style="font-size:13px;font-weight:500;" class="mono">127.0.0.1:6153 <span class="fix-tag">N2 扩展 10+ 客户端</span></div>
+                    <div class="field-hint" style="margin:0;">来源：进程 + 配置发现 · 已通过 SOCKS5 握手验证</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm">应用</button>
+              </div>
+
+              <div class="card card-p row-between">
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <span class="badge badge-outline">ENV</span>
+                  <span class="badge badge-secondary">HTTPS_PROXY</span>
+                  <div>
+                    <div style="font-size:13px;font-weight:500;" class="mono">http://proxy.corp.internal:3128</div>
+                    <div class="field-hint" style="margin:0;">来源：系统环境变量 · 未监听回环（企业出口代理）</div>
+                  </div>
+                </div>
+                <button class="btn btn-sm">应用</button>
+              </div>
+            </div>
+          </div>
+        `))}
+        <div class="fix-box">
+          <div class="fix-title">✅ 优化亮点（解决 N2 / N6 / N10）</div>
+          <ul class="fix-list">
+            <li>识别 OS 系统代理、环境变量、TUN/VPN 虚拟隧道以及 10+ 代理软件（新增 Surge / Sing-box / ClashX Pro / Proxyman / Charles / Hiddify / Nekoray）。</li>
+            <li>快速控制器探测并发覆盖 9090 + 9097 + 自定义端口，并明确区分「需密钥但已运行」。</li>
+          </ul>
+        </div>
+      `,
+
+      "net-test": () => `
+        <div class="stage-context">
+          <span class="stage-route">/settings?section=network&amp;networkTab=test (v2)</span>
+        </div>
+        ${settingsChrome("network", networkTabs("test", `
+          <div class="space-y-4">
+            <div>
+              <label class="field-label">测试目标（支持一键批量探测常用 AI 与同步端点） <span class="fix-tag">N1</span></label>
+              <div style="display:flex;gap:8px;">
+                <input class="input mono" value="https://api.anthropic.com/v1/messages" readonly />
+                <button class="btn btn-primary">发送测试</button>
+                <button class="btn">⚡ 一键全测</button>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+                <span class="badge badge-primary">Anthropic API</span>
+                <span class="badge badge-outline">OpenAI API</span>
+                <span class="badge badge-outline">GitHub API</span>
+                <span class="badge badge-outline">Cognia 中继</span>
+                <span class="badge badge-outline">Cloudflare</span>
+              </div>
+            </div>
+
+            <div class="card card-p space-y-3">
+              <div class="row-between">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span class="badge badge-success">✓ 网络可达（端点需鉴权）</span>
+                  <span class="mono" style="font-size:12px;">HTTP 405 · 总耗时 198 ms</span>
+                  <span class="fix-tag">N1 不再误判红错！</span>
+                </div>
+                <span class="badge badge-secondary mono">经代理 127.0.0.1:7897</span>
+              </div>
+
+              <div class="space-y-2">
+                <div class="row-between" style="font-size:11.5px;">
+                  <span class="muted">分阶段耗时拆解 <span class="fix-tag">N8</span></span>
+                  <span class="mono">DNS 18ms + TCP 32ms + TLS 64ms + TTFB 84ms = 198ms</span>
+                </div>
+                <div class="seg-bar">
+                  <div class="seg-dns" style="width:9%;"></div>
+                  <div class="seg-tcp" style="width:16%;"></div>
+                  <div class="seg-tls" style="width:32%;"></div>
+                  <div class="seg-ttfb" style="width:43%;"></div>
+                </div>
+                <div class="seg-legend">
+                  <span><span class="seg-dot seg-dns"></span>DNS 18ms</span>
+                  <span><span class="seg-dot seg-tcp"></span>TCP 32ms</span>
+                  <span><span class="seg-dot seg-tls"></span>TLS 64ms</span>
+                  <span><span class="seg-dot seg-ttfb"></span>TTFB 84ms</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="card" style="overflow:hidden;">
+              <table class="data-table">
+                <thead>
+                  <tr><th>端点</th><th>连通性</th><th>HTTP</th><th>DNS / TCP / TLS / TTFB</th><th>路由</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td class="mono">api.anthropic.com</td><td><span class="badge badge-success">可达（需鉴权）</span></td><td class="mono">405</td><td class="mono">18 / 32 / 64 / 84 ms</td><td class="mono">Proxy :7897</td></tr>
+                  <tr><td class="mono">api.openai.com</td><td><span class="badge badge-success">可达（需鉴权）</span></td><td class="mono">401</td><td class="mono">14 / 28 / 58 / 72 ms</td><td class="mono">Proxy :7897</td></tr>
+                  <tr><td class="mono">api.github.com</td><td><span class="badge badge-success">可达</span></td><td class="mono">200</td><td class="mono">11 / 24 / 49 / 61 ms</td><td class="mono">Proxy :7897</td></tr>
+                  <tr><td class="mono">signaling.cognia.cn</td><td><span class="badge badge-success">可达</span></td><td class="mono">200</td><td class="mono">9 / 19 / 38 / 28 ms</td><td class="mono">Direct (绕过)</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `))}
+        <div class="fix-box">
+          <div class="fix-title">✅ 优化亮点（解决 N1 / N8）</div>
+          <ul class="fix-list">
+            <li>区分「网络可达（任意 HTTP 响应）」与「业务成功（2xx）」，彻底消灭默认 URL 返回 405/401 误报红错的 P0 漏洞。</li>
+            <li>新增 DNS / TCP / TLS / TTFB 分段瀑布条与常用 AI/中继端点一键批量探测矩阵。</li>
+          </ul>
+        </div>
+      `,
+
+      "net-ip": () => `
+        <div class="stage-context">
+          <span class="stage-route">/settings?section=network&amp;networkTab=ipinfo (v2 · 网络详情)</span>
+        </div>
+        ${settingsChrome("network", networkTabs("ipinfo", `
+          <div class="space-y-4">
+            <div class="box row-between">
+              <div>
+                <div style="font-size:13px;font-weight:500;">公网出口 IP 查询（多源自动容错） <span class="fix-tag">N3/N4</span></div>
+                <p class="field-hint">按序兜底：ipinfo.io → Cloudflare Trace → ip.sb；60 秒缓存去重，关闭后零外呼。</p>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <button class="btn btn-sm">📋 复制脱敏网络诊断</button>
+                <button class="btn btn-sm">↻ 刷新</button>
+                <button class="switch on"></button>
+              </div>
+            </div>
+
+            <!-- Dual-route comparison -->
+            <div class="grid-2">
+              <div class="card card-p space-y-2">
+                <div class="row-between">
+                  <span style="font-size:12.5px;font-weight:600;">⚡ 代理出口（当前生效） <span class="fix-tag">N5</span></span>
+                  <span class="badge badge-success">代理已生效</span>
+                </div>
+                <div class="mono" style="font-size:16px;font-weight:700;">203.0.113.42</div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <span class="badge badge-secondary">🇯🇵 Tokyo, JP</span>
+                  <span class="badge badge-outline">IPv4</span>
+                  <span class="badge badge-outline">源：Cloudflare Trace</span>
+                </div>
+                <div class="muted" style="font-size:11.5px;">AS13335 Cloudflare, Inc. · Asia/Tokyo · 缓存 12s 前</div>
+              </div>
+
+              <div class="card card-p space-y-2">
+                <div class="row-between">
+                  <span style="font-size:12.5px;font-weight:600;">🏠 本机直连出口（绕过代理） <span class="fix-tag">N5</span></span>
+                  <span class="badge badge-secondary">对照基准</span>
+                </div>
+                <div class="mono" style="font-size:16px;font-weight:700;">114.242.xxx.xxx</div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <span class="badge badge-secondary">🇨🇳 Beijing, CN</span>
+                  <span class="badge badge-outline">IPv4 + IPv6</span>
+                  <span class="badge badge-outline">源：ip.sb</span>
+                </div>
+                <div class="muted" style="font-size:11.5px;">AS4808 China Unicom · Asia/Shanghai</div>
+              </div>
+            </div>
+
+            <!-- Local Interfaces + DNS -->
+            <div class="card" style="overflow:hidden;">
+              <div class="row-between" style="padding:10px 14px;border-bottom:1px solid var(--border);background:var(--muted);">
+                <span style="font-size:12.5px;font-weight:600;">本机网卡、局域网 IP 与 DNS <span class="fix-tag">N5/N11</span></span>
+                <span class="mono muted" style="font-size:11px;">网关 192.168.1.1 · DNS 223.5.5.5, 1.1.1.1</span>
+              </div>
+              <table class="data-table">
+                <thead>
+                  <tr><th>网卡</th><th>类型</th><th>状态</th><th>IPv4 / IPv6</th><th>实时速率</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td class="mono">en0</td><td><span class="badge badge-secondary">Wi-Fi · 默认</span></td><td><span class="text-success">● 在线</span></td><td class="mono">192.168.1.55 · fe80::1a2b</td><td class="mono">↓ 1.2 MB/s ↑ 48 KB/s</td></tr>
+                  <tr><td class="mono">utun4</td><td><span class="badge badge-info">VPN / TUN</span></td><td><span class="text-success">● 活跃</span></td><td class="mono">198.18.0.1</td><td class="muted">透明隧道（不重复计入总速率）</td></tr>
+                  <tr><td class="mono">tailscale0</td><td><span class="badge badge-info">Tailscale</span></td><td><span class="text-success">● 活跃</span></td><td class="mono">100.88.14.9</td><td class="muted">Mesh 组网</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `))}
+        <div class="fix-box">
+          <div class="fix-title">✅ 优化亮点（解决 N3 / N4 / N5 / N11）</div>
+          <ul class="fix-list">
+            <li>多源自动兜底 + 60s 缓存去重 + 首屏立即骨架屏，彻底告别 429 报错与 15s 白屏。</li>
+            <li>直连 vs 代理双路对照一眼验证代理是否真正生效；同屏补齐本机网卡、LAN IP、IPv6、DNS、网关与脱敏一键复制。</li>
+          </ul>
+        </div>
+      `,
+
+      "statusbar-net": () => `
+        <div class="stage-context">
+          <span class="stage-route">Desktop StatusBarNetwork v2 + Web/Mobile NetworkQualityChip</span>
+        </div>
+        <div class="space-y-4">
+          <div style="display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start;">
+            <div class="net-popover">
+              <div class="row-between" style="margin-bottom:10px;">
+                <span style="font-weight:600;">网络质量</span>
+                <span class="badge badge-info">TUN: utun4</span>
+              </div>
+              <div class="space-y-2">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span class="muted" style="width:42px;">下载</span>
+                  <svg viewBox="0 0 120 20" style="flex:1;height:20px;"><polyline fill="none" stroke="var(--success)" stroke-width="1.6" points="0,16 12,13 24,15 36,9 48,11 60,5 72,8 84,6 96,10 108,4 120,7"/></svg>
+                  <span class="mono tabular" style="width:68px;text-align:right;font-weight:600;">1.2 MB/s</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span class="muted" style="width:42px;">上传</span>
+                  <svg viewBox="0 0 120 20" style="flex:1;height:20px;"><polyline fill="none" stroke="var(--info)" stroke-width="1.6" points="0,17 12,16 24,15 36,16 48,13 60,15 72,14 84,12 96,15 108,14 120,13"/></svg>
+                  <span class="mono tabular" style="width:68px;text-align:right;font-weight:600;">48 KB/s</span>
+                </div>
+                <div style="font-size:11px;padding:6px 8px;border-radius:6px;background:var(--muted);" class="row-between">
+                  <span>📶 Wi-Fi (<span class="mono">en0</span>)</span>
+                  <span class="mono muted">192.168.1.55</span>
+                </div>
+              </div>
+              <div style="border-top:1px solid var(--border);margin-top:12px;padding-top:10px;" class="space-y-2">
+                <div class="row-between">
+                  <span class="muted">延迟 · api.anthropic.com</span>
+                  <span class="mono tabular text-success" style="font-weight:600;">142 ms</span>
+                </div>
+                <div class="seg-bar">
+                  <div class="seg-dns" style="width:12%;"></div>
+                  <div class="seg-tcp" style="width:18%;"></div>
+                  <div class="seg-tls" style="width:30%;"></div>
+                  <div class="seg-ttfb" style="width:40%;"></div>
+                </div>
+                <div class="muted mono" style="font-size:10.5px;">DNS 16ms · TCP 25ms · TLS 43ms · TTFB 58ms</div>
+                <div class="muted" style="font-size:11px;">路由：系统代理 127.0.0.1:7897 · 平均 148ms · 抖动 14ms · 丢包 0%</div>
+              </div>
+              <div style="display:flex;gap:6px;margin-top:12px;">
+                <button class="btn btn-sm" style="flex:1;">⚙ 网络详情</button>
+                <button class="btn btn-sm">⚡ 测速</button>
+              </div>
+            </div>
+
+            <div class="card card-p space-y-3" style="flex:1;min-width:280px;">
+              <div style="font-size:13px;font-weight:600;">全端覆盖：Web &amp; 移动端轻量网络芯片 <span class="fix-tag">N8</span></div>
+              <p class="field-hint">Web 与 Capacitor 移动端不再返回 <code>null</code>，而是在顶栏/状态区展示轻量 <code>NetworkQualityChip</code>（三态可达性 + 链路类型 + 活跃 Host/中继 RTT）。</p>
+              <div style="display:flex;gap:10px;flex-wrap:wrap;padding-top:6px;">
+                <span class="status-chip"><span class="status-dot dot-good"></span> Wi-Fi · 42 ms</span>
+                <span class="status-chip"><span class="status-dot" style="background:#f59e0b;"></span> 蜂窝（省流量）· 118 ms</span>
+                <span class="status-chip"><span class="status-dot" style="background:var(--destructive);"></span> 已联网但外网不可达</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="desktop-status-bar">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="status-chip">↓ 1.2 MB/s &nbsp; ↑ 48 KB/s &nbsp;·&nbsp; <span class="status-dot dot-good"></span> 142 ms &nbsp;<span class="badge badge-info" style="padding:0 5px;font-size:10px;">TUN</span></span>
+              <span>💻 本机运行时</span>
+              <span>☁️ 已同步</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;"><span>⚙ 14% ▁▂▃▂</span><span>v0.2.0</span></div>
+          </div>
+        </div>
+        <div class="fix-box">
+          <div class="fix-title">✅ 优化亮点（解决 N6 / N8 / N11）</div>
+          <ul class="fix-list">
+            <li>桌面 Popover 增加 DNS/TCP/TLS/TTFB 分段条、TUN 标识与网卡类型+LAN IP 明细。</li>
+            <li>Web 与移动端补齐轻量网络质量芯片，三态区分「外网可达 / 假在线降级 / 离线」。</li>
+          </ul>
+        </div>
+      `,
+
+      "mobile-net": () => `
+        <div class="stage-context">
+          <span class="stage-route">/me/network (v2 · 未配对也可访问本机网络与中继测速)</span>
+        </div>
+        <div class="phone-frame">
+          <div class="phone-status"><span>9:41</span><span>5G · 🔋 84%</span></div>
+          <div class="phone-nav">
+            <div style="display:flex;align-items:center;gap:8px;"><span style="font-size:16px;">‹</span><span style="font-weight:600;font-size:14px;">网络与连接诊断</span></div>
+            <button class="btn btn-xs">📋 复制</button>
+          </div>
+          <div class="phone-body space-y-4">
+            <div class="banner-success" style="font-size:11.5px;">
+              ✓ 本机网络已验证可达 · 未配对时也可随时排查连接问题 <span class="fix-tag">N7</span>
+            </div>
+
+            <div>
+              <div class="me-section-title">本机网络状态</div>
+              <div class="me-section-card">
+                <div class="me-item"><span style="font-size:12.5px;">可达性</span><span class="badge badge-success">● 外网可达</span></div>
+                <div class="me-item"><span style="font-size:12.5px;">连接类型</span><span class="badge badge-secondary">Wi-Fi · 非计费</span></div>
+                <div class="me-item"><span style="font-size:12.5px;">局域网 IP</span><span class="mono" style="font-size:12px;">192.168.1.108</span></div>
+                <div class="me-item"><span style="font-size:12.5px;">公网出口</span><span class="mono" style="font-size:12px;">114.242.xxx.xxx (CN)</span></div>
+              </div>
+            </div>
+
+            <div>
+              <div class="me-section-title row-between"><span>实时连通性测速</span><button class="btn btn-xs">⚡ 立即探测</button></div>
+              <div class="me-section-card">
+                <div class="me-item">
+                  <div><div style="font-size:12.5px;">Cognia 信令中继</div><div class="mono muted" style="font-size:10.5px;">wss://signaling.cognia.cn/signaling</div></div>
+                  <span class="badge badge-success mono">46 ms</span>
+                </div>
+                <div class="me-item">
+                  <div><div style="font-size:12.5px;">桌面主机（局域网 mDNS）</div><div class="muted" style="font-size:10.5px;">尚未配对 · 发现 1 台同网段主机</div></div>
+                  <button class="btn btn-xs btn-primary">去配对</button>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <div class="me-section-title">直连中继配置（配对后自动从主机同步）</div>
+              <div class="me-section-card">
+                <div class="me-item"><span style="font-size:12.5px;">信令服务器</span><span class="badge badge-outline">内置默认</span></div>
+                <div class="me-item"><span style="font-size:12.5px;">STUN / TURN</span><span class="badge badge-secondary">2 STUN · 0 TURN</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="fix-box">
+          <div class="fix-title">✅ 优化亮点（解决 N7 / N9）</div>
+          <ul class="fix-list">
+            <li>解除 <code>&lt;PairedOnly&gt;</code> 对本机网络状态与诊断的封锁，配对失败也能第一时间排查局域网与中继连通性。</li>
+            <li>补齐可达性三态、计费/省流量标签、LAN/公网 IP、实时 RTT 测速与脱敏一键复制。</li>
+          </ul>
+        </div>
+      `,
+
+      "about-system": () => {
+        const sub = state.sub["about-system"] || "web";
+        const isWeb = sub === "web";
+        const clipPreview = state.includeRaw
+          ? `Cognia 0.2.0 (stable · f0fd0fe)\nShell: ${isWeb ? "web (Chromium 134)" : "tauri 2.5.1 (desktop)"}\nOS: macOS 15.3.1 (aarch64) · zh-CN · Asia/Shanghai\nHardware: Apple M3 Max · 14 cores · RAM 24.8/36.0 GB · Disk 184/1000 GB free\nHostname: Alice-MacBook-Pro.local\nData dir: /Users/alice/Library/Application Support/com.cognia.app\nNetwork: online-verified (Wi-Fi · Proxy 127.0.0.1:7897 · TUN utun4)`
+          : `Cognia 0.2.0 (stable · f0fd0fe)\nShell: ${isWeb ? "web (Chromium 134)" : "tauri 2.5.1 (desktop)"}\nOS: macOS 15.3.1 (aarch64) · zh-CN · Asia/Shanghai\nHardware: Apple M3 Max · 14 cores · RAM 24.8/36.0 GB · Disk 184/1000 GB free\nHostname: [REDACTED_HOST]\nData dir: ~/Library/Application Support/com.cognia.app\nNetwork: online-verified (Wi-Fi · Proxy configured · TUN active)`;
+        return `
+          <div class="stage-context">
+            <span class="stage-route">/settings?section=about &amp; /me/about (v2 · 统一 SystemProfileV1)</span>
+            <div class="sub-switcher">
+              <button class="sub-pill ${isWeb ? "active" : ""}" onclick="setSub('about-system','web')">Web / 移动端态（不再不可用 · S1/S5）</button>
+              <button class="sub-pill ${!isWeb ? "active" : ""}" onclick="setSub('about-system','desktop')">Tauri 桌面态（含磁盘/GPU/脱敏 · S7/S9）</button>
+            </div>
+          </div>
+          ${settingsChrome("about", `
+            <div class="space-y-4">
+              <div class="about-hero">
+                <div class="about-icon">C</div>
+                <div>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span style="font-size:19px;font-weight:600;">Cognia</span>
+                    <span class="badge badge-secondary">稳定版</span>
+                    <span class="badge badge-outline">${isWeb ? "Web 客户端" : "桌面主机"}</span>
+                  </div>
+                  <p class="field-hint" style="font-size:12.5px;margin:3px 0 6px;">面向 Claude Code 的 AI 桌面助手</p>
+                  <span class="badge badge-outline">● 版本 <span class="mono">0.2.0 (build 204)</span> <span class="fix-tag">S5 修复 Capacitor 构建号</span></span>
+                </div>
+              </div>
+
+              <div class="grid-2">
+                <div class="about-card">
+                  <div class="about-card-head">
+                    <div style="display:flex;align-items:center;gap:8px;"><span class="about-card-icon">🏷️</span><span style="font-weight:600;font-size:13px;">版本与构建</span></div>
+                  </div>
+                  <div class="about-card-body">
+                    <div class="info-row"><span class="info-row-label">版本</span><span class="info-row-val mono">0.2.0</span></div>
+                    <div class="info-row"><span class="info-row-label">原生构建号</span><span class="info-row-val mono">204</span></div>
+                    <div class="info-row"><span class="info-row-label">提交</span><span class="info-row-val mono">f0fd0fe</span></div>
+                    <div class="info-row"><span class="info-row-label">构建于</span><span class="info-row-val">2026/12/18 10:20:00</span></div>
+                    <div class="section-divider">运行时</div>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+                      ${!isWeb ? `<span class="badge badge-secondary">Tauri <span class="mono">2.5.1</span></span>` : ""}
+                      <span class="badge badge-secondary">React <span class="mono">19.1.0</span></span>
+                      <span class="badge badge-secondary">引擎 <span class="mono">Chromium 134</span></span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="about-card">
+                  <div class="about-card-head">
+                    <div style="display:flex;align-items:center;gap:8px;"><span class="about-card-icon">🖥️</span><span style="font-weight:600;font-size:13px;">系统与环境 <span class="fix-tag">S1/S4</span></span></div>
+                    <span class="badge badge-success">已脱敏保护</span>
+                  </div>
+                  <div class="about-card-body">
+                    <div class="info-row"><span class="info-row-label">操作系统</span><span class="info-row-val mono">${isWeb ? "macOS (arm64 · 浏览器识别)" : "macOS 15.3.1 (aarch64)"}</span></div>
+                    <div class="info-row"><span class="info-row-label">区域与时区</span><span class="info-row-val mono">zh-CN · Asia/Shanghai</span></div>
+                    <div class="info-row"><span class="info-row-label">硬件概览</span><span class="info-row-val mono">${isWeb ? "14 核心 · ≥8 GB · 2560×1440" : "Apple M3 Max · 14 核心 · Metal GPU"}</span></div>
+                    ${!isWeb ? `
+                      <div style="padding:7px 0;border-bottom:1px solid var(--border);">
+                        <div class="row-between" style="font-size:12px;margin-bottom:4px;"><span class="muted">内存使用</span><span class="mono">24.8 / 36.0 GB (69%)</span></div>
+                        <div class="meter-track"><div class="meter-fill" style="width:69%;background:var(--chart-2);"></div></div>
+                      </div>
+                      <div style="padding:7px 0;border-bottom:1px solid var(--border);">
+                        <div class="row-between" style="font-size:12px;margin-bottom:4px;"><span class="muted">数据盘可用空间</span><span class="mono">184 / 1000 GB (82% 已用)</span></div>
+                        <div class="meter-track"><div class="meter-fill" style="width:82%;background:var(--warning);"></div></div>
+                      </div>
+                      <div class="info-row"><span class="info-row-label">数据目录</span><span class="info-row-val mono">~/Library/Application Support/com.cognia.app</span></div>
+                    ` : `
+                      <div class="info-row"><span class="info-row-label">网络状态</span><span class="info-row-val text-success">● 外网可达 · Wi-Fi</span></div>
+                    `}
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:10px;">
+                      <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;cursor:pointer;">
+                        <input type="checkbox" ${state.includeRaw ? "checked" : ""} onchange="toggleRaw()" />
+                        <span>复制时包含原始主机名与路径</span>
+                      </label>
+                      <div style="display:flex;gap:6px;">
+                        <button class="btn btn-sm btn-primary">📋 复制诊断</button>
+                        ${!isWeb ? `<button class="btn btn-sm">📂 打开目录</button>` : ""}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="card card-p space-y-2">
+                <div class="row-between">
+                  <span style="font-size:12px;font-weight:600;">统一诊断导出预览（<code>formatUnifiedDiagnostics({ redact: ${!state.includeRaw} })</code>） <span class="fix-tag">S4/S9</span></span>
+                  <span class="badge ${state.includeRaw ? "badge-warning" : "badge-success"}">${state.includeRaw ? "含原始标识（仅本地）" : "默认脱敏模式"}</span>
+                </div>
+                <pre class="code-block">${clipPreview}</pre>
+              </div>
+            </div>
+          `)}
+        `;
+      },
+
+      "desktop-system": () => `
+        <div class="stage-context">
+          <span class="stage-route">/settings?section=desktop (v2 · 去重收敛，消除 S2 重复卡片与缺版本 Bug)</span>
+        </div>
+        ${settingsChrome("desktop", `
+          <div class="space-y-4">
+            <div class="sec-header">
+              <div class="sec-title"><span>💻</span><span>桌面偏好</span></div>
+              <p class="sec-desc">原生桌面窗口、托盘、常驻 Host 与开发者调试工具。</p>
+            </div>
+            <div class="box space-y-3">
+              <div class="row-between">
+                <div>
+                  <div style="font-size:13.5px;font-weight:600;">桌面运行时摘要 <span class="fix-tag">S2 复用统一模型，零重复代码</span></div>
+                  <p class="field-hint">macOS 15.3.1 (aarch64) · Cognia 0.2.0 · Tauri 2.5.1 · 数据盘余 184 GB</p>
+                </div>
+                <div style="display:flex;gap:6px;">
+                  <button class="btn btn-sm">查看完整系统信息 →</button>
+                  <button class="btn btn-sm">性能面板 →</button>
+                </div>
+              </div>
+              <div class="info-row"><span class="info-row-label">数据目录</span><span class="info-row-val mono">~/Library/Application Support/com.cognia.app</span></div>
+              <div class="info-row"><span class="info-row-label">电源与防休眠</span><span class="info-row-val">🔌 交流供电 (94%) · 防休眠已激活 <span class="fix-tag">S7</span></span></div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;padding-top:4px;">
+                <button class="btn btn-sm">📂 打开数据目录</button>
+                <button class="btn btn-sm btn-primary">📋 复制脱敏诊断（含完整版本号）</button>
+                <button class="btn btn-sm">🔔 测试通知</button>
+                <button class="btn btn-sm">⚡ Ping Rust IPC</button>
+              </div>
+            </div>
+          </div>
+        `)}
+        <div class="fix-box">
+          <div class="fix-title">✅ 优化亮点（解决 S2 / S4 / S9）</div>
+          <ul class="fix-list">
+            <li>删除重复 OS 表格与残缺的 <code>copyDebug</code>（原缺版本号 Bug），改为精简摘要 + 直达「关于 / 性能系统页」。</li>
+            <li>所有复制按钮全部收口到 <code>formatUnifiedDiagnostics()</code>，统一版本号、网络摘要与默认脱敏。</li>
+          </ul>
+        </div>
+      `,
+
+      "mobile-device": () => `
+        <div class="stage-context">
+          <span class="stage-route">/me/device-info (v2 · 实时网络 + 可视化资源条 + 全权限 + 一键脱敏复制)</span>
+        </div>
+        <div class="phone-frame">
+          <div class="phone-status"><span>9:41</span><span>5G · 🔋 84%</span></div>
+          <div class="phone-nav">
+            <div style="display:flex;align-items:center;gap:8px;"><span style="font-size:16px;">‹</span><span style="font-weight:600;font-size:14px;">设备信息</span></div>
+            <button class="btn btn-xs btn-primary">📋 复制诊断 <span class="fix-tag">S10</span></button>
+          </div>
+          <div class="phone-body space-y-4">
+            <div>
+              <div class="me-section-title">应用与硬件</div>
+              <div class="me-section-card" style="padding:10px 12px;font-size:12px;">
+                <div class="row-between" style="padding:3px 0;"><span class="muted">应用版本</span><span class="mono">0.2.0 (204)</span></div>
+                <div class="row-between" style="padding:3px 0;"><span class="muted">型号 / 系统</span><span class="mono">iPhone16,2 · iOS 18.2</span></div>
+                <div class="row-between" style="padding:3px 0;"><span class="muted">实时网络 <span class="fix-tag">S10</span></span><span class="badge badge-success">● 在线 · Wi-Fi · 非计费</span></div>
+                <div style="padding:6px 0;">
+                  <div class="row-between" style="margin-bottom:3px;"><span class="muted">存储可用</span><span class="mono">68.4 / 256 GB (73% 已用)</span></div>
+                  <div class="meter-track"><div class="meter-fill" style="width:73%;background:var(--chart-2);"></div></div>
+                </div>
+                <div style="padding:6px 0;">
+                  <div class="row-between" style="margin-bottom:3px;"><span class="muted">电量</span><span class="mono">84% · 充电中 ⚡</span></div>
+                  <div class="meter-track"><div class="meter-fill" style="width:84%;background:var(--success);"></div></div>
+                </div>
+                <div class="row-between" style="padding:3px 0;"><span class="muted">屏幕 / 核心 / 语言</span><span class="mono">393×852@3x · 6 核 · zh-CN</span></div>
+              </div>
+            </div>
+
+            <div>
+              <div class="me-section-title">系统权限总览（5 项可查 + iOS 局域网设置入口） <span class="fix-tag">S10</span></div>
+              <div class="me-section-card">
+                <div class="me-item"><span style="font-size:12.5px;">🛡️ 生物识别 (Face ID)</span><div style="display:flex;gap:6px;"><span class="badge badge-success">就绪</span><button class="btn btn-xs">测试</button></div></div>
+                <div class="me-item"><span style="font-size:12.5px;">🔔 本机通知</span><span class="badge badge-success">已授权</span></div>
+                <div class="me-item"><span style="font-size:12.5px;">📷 相机（扫码配对/拍照）</span><span class="badge badge-success">已授权</span></div>
+                <div class="me-item"><span style="font-size:12.5px;">📍 地理定位</span><span class="badge badge-outline">未询问</span></div>
+                <div class="me-item"><span style="font-size:12.5px;">🎙️ 麦克风（语音输入）</span><span class="badge badge-warning">未询问</span></div>
+                <div class="me-item"><span style="font-size:12.5px;">📡 iOS 局域网（无查询 API）</span><button class="btn btn-xs">系统设置 ↗</button></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="fix-box">
+          <div class="fix-title">✅ 优化亮点（解决 S4 / S10）</div>
+          <ul class="fix-list">
+            <li>接入 <code>useNetworkStatus()</code> 实时刷新连接类型与计费状态；顶部新增一键复制脱敏诊断。</li>
+            <li>权限总览补齐相机、定位与麦克风只读检查，并为无查询 API 的 iOS 局域网权限提供系统设置直达入口。</li>
+          </ul>
+        </div>
+      `,
+
+      "perf-host-error": () => {
+        const sub = state.sub["perf-host-error"] || "perf";
+        let panel = "";
+        if (sub === "perf") {
+          panel = `
+            <div class="perf-shell">
+              <div class="perf-header">
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <span style="font-size:16px;">📈</span>
+                  <div><div style="font-weight:600;font-size:14px;">性能 · 资源 → 系统（支持 Tauri + Node Host + Web 降级） <span class="fix-tag">S3/S7/S8</span></div></div>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center;">
+                  <span class="badge badge-success">● 动态指标随流同步</span>
+                  <button class="btn btn-sm">↻ 刷新快照</button>
+                  <button class="btn btn-sm">📋 复制脱敏快照</button>
+                </div>
+              </div>
+              <div style="padding:16px 18px;" class="grid-2">
+                <div class="perf-card">
+                  <div class="perf-card-head"><span>🖥️ 主机与运行时间</span><span class="badge badge-outline mono">tauri-rust / node-headless</span></div>
+                  <div style="padding:8px 14px;">
+                    <div class="perf-fact-row"><span class="muted">操作系统</span><span class="mono">macOS 15.3.1 (Sequoia)</span></div>
+                    <div class="perf-fact-row"><span class="muted">内核 / 架构</span><span class="mono">24.3.0 · aarch64</span></div>
+                    <div class="perf-fact-row"><span class="muted">主机名</span><span class="mono">Alice-MBP.local</span></div>
+                    <div class="perf-fact-row"><span class="muted">已运行时长 (Uptime) <span class="fix-tag">S7</span></span><span class="mono">4 天 11 小时 22 分</span></div>
+                    <div class="perf-fact-row"><span class="muted">电源与电池 <span class="fix-tag">S7</span></span><span class="mono">🔌 AC 供电 · 94%</span></div>
+                  </div>
+                </div>
+
+                <div class="perf-card">
+                  <div class="perf-card-head"><span>⚙️ 硬件与动态资源</span><span class="badge badge-secondary">实时刷新</span></div>
+                  <div style="padding:8px 14px;" class="space-y-2">
+                    <div class="perf-fact-row"><span class="muted">处理器</span><span class="mono">Apple M3 Max (14 核)</span></div>
+                    <div class="perf-fact-row"><span class="muted">GPU / 加速器 <span class="fix-tag">S7</span></span><span class="mono">Apple M3 Max · Metal (统一显存)</span></div>
+                    <div>
+                      <div class="row-between" style="font-size:11.5px;margin-bottom:3px;"><span class="muted">实时内存 + Swap <span class="fix-tag">S8</span></span><span class="mono">24.8 / 36.0 GB (69%) · Swap 1.2 GB</span></div>
+                      <div class="meter-track"><div class="meter-fill" style="width:69%;background:var(--chart-2);"></div></div>
+                    </div>
+                    <div>
+                      <div class="row-between" style="font-size:11.5px;margin-bottom:3px;"><span class="muted">数据盘 (/) <span class="fix-tag">S7</span></span><span class="mono">余 184 / 1000 GB (82% 已用)</span></div>
+                      <div class="meter-track"><div class="meter-fill" style="width:82%;background:var(--warning);"></div></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="perf-card">
+                  <div class="perf-card-head"><span>🌐 网络摘要（联动 NetworkSnapshotV1）</span><span class="badge badge-success">可达</span></div>
+                  <div style="padding:8px 14px;">
+                    <div class="perf-fact-row"><span class="muted">主网卡 / LAN IP</span><span class="mono">en0 (Wi-Fi) · 192.168.1.55</span></div>
+                    <div class="perf-fact-row"><span class="muted">代理 / TUN</span><span class="mono">系统代理 :7897 · utun4 活跃</span></div>
+                    <div class="perf-fact-row"><span class="muted">DNS 服务器</span><span class="mono">223.5.5.5, 1.1.1.1</span></div>
+                  </div>
+                </div>
+
+                <div class="perf-card">
+                  <div class="perf-card-head"><span>📦 构建与特性</span><span class="badge badge-secondary mono">release</span></div>
+                  <div style="padding:8px 14px;">
+                    <div class="perf-fact-row"><span class="muted">应用 / Tauri</span><span class="mono">0.2.0 (f0fd0fe) · Tauri 2.5.1</span></div>
+                    <div class="perf-fact-row"><span class="muted">环境指纹 <span class="fix-tag">S6</span></span><span class="mono">macos · arm64 (不再报 MacIntel)</span></div>
+                    <div style="padding-top:6px;display:flex;gap:6px;flex-wrap:wrap;">
+                      <span class="badge badge-secondary mono">apple-vision</span>
+                      <span class="badge badge-secondary mono">host.system-details</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          `;
+        } else if (sub === "error") {
+          panel = `
+            <div class="card card-p space-y-3">
+              <div style="font-weight:600;font-size:13.5px;">🚨 全局错误页 → 系统诊断 v2（Web / 移动端全字段有值 · 修复 S11）</div>
+              <div class="box">
+                <dl class="grid-4" style="margin:0;font-size:11.5px;gap:12px;">
+                  <div><dt class="muted">类别</dt><dd class="mono" style="margin:2px 0 0;">网络错误</dd></div>
+                  <div><dt class="muted">应用版本 <span class="fix-tag">S11</span></dt><dd class="mono text-success" style="margin:2px 0 0;font-weight:600;">0.2.0 (f0fd0fe)</dd></div>
+                  <div><dt class="muted">平台</dt><dd class="mono" style="margin:2px 0 0;">macos · arm64</dd></div>
+                  <div><dt class="muted">操作系统 / 引擎 <span class="fix-tag">S11</span></dt><dd class="mono text-success" style="margin:2px 0 0;font-weight:600;">macOS 15.3 · Chromium 134</dd></div>
+                  <div><dt class="muted">运行环境</dt><dd class="mono" style="margin:2px 0 0;">浏览器 (Web)</dd></div>
+                  <div><dt class="muted">网络状态</dt><dd class="mono text-warning" style="margin:2px 0 0;">⚠ 已联网但外网不可达</dd></div>
+                  <div><dt class="muted">语言区域</dt><dd class="mono" style="margin:2px 0 0;">zh-CN · Asia/Shanghai</dd></div>
+                  <div><dt class="muted">路由</dt><dd class="mono" style="margin:2px 0 0;">/conversations</dd></div>
+                </dl>
+              </div>
+            </div>
+          `;
+        } else {
+          panel = `
+            <div class="grid-2">
+              <div class="card card-p space-y-2">
+                <div style="font-weight:600;font-size:13px;">🤖 <code>system_info</code> v2（脱敏 + 发行版 + 磁盘 + GPU） <span class="fix-tag">S9/S12</span></div>
+                <pre class="code-block">{
+  "os": "Ubuntu", "osVersion": "24.04.1 LTS",
+  "kernel": "6.8.0-49-generic", "arch": "x64",
+  "cpuModel": "AMD EPYC 7R13", "cpuCount": 8,
+  "memory": { "usedGb": 6.4, "totalGb": 16.0 },
+  "disk": { "mount": "/", "freeGb": 82.5, "totalGb": 200.0 },
+  "gpu": [{ "name": "NVIDIA L4", "vramGb": 24, "backend": "cuda" }],
+  "hostname": "[REDACTED_HOST]",
+  "homedir": "~",
+  "toolchains": { "git": "2.47.1", "node": "v26.15.0", "python": "3.12.7", "docker": "27.3.1" }
+}</pre>
+              </div>
+              <div class="card card-p space-y-2">
+                <div style="font-weight:600;font-size:13px;">🌐 新增只读 <code>network_info</code> 工具（默认脱敏） <span class="fix-tag">N12</span></div>
+                <pre class="code-block">{
+  "reachability": "online-verified",
+  "connectionType": "wifi",
+  "proxy": { "mode": "system", "configured": true, "credentialConfigured": false },
+  "activeTunnels": [{ "name": "utun4", "kind": "tun" }],
+  "dnsServers": ["223.5.5.5", "1.1.1.1"],
+  "egressRedacted": { "ip": "203.0.xxx.xxx", "country": "JP", "asn": "AS13335" },
+  "probes": [
+    { "host": "api.anthropic.com", "reachable": true, "latencyMs": 142 },
+    { "host": "api.github.com", "reachable": true, "latencyMs": 115 }
+  ]
+}</pre>
+              </div>
+            </div>
+          `;
+        }
+        return `
+          <div class="stage-context">
+            <span class="stage-route">Performance System v2 · ErrorDiagnosticsCard v2 · Agent system_info v2 + network_info</span>
+            <div class="sub-switcher">
+              <button class="sub-pill ${sub === "perf" ? "active" : ""}" onclick="setSub('perf-host-error','perf')">性能 → 系统 v2（4卡动态）</button>
+              <button class="sub-pill ${sub === "error" ? "active" : ""}" onclick="setSub('perf-host-error','error')">错误页系统诊断 v2 (S11)</button>
+              <button class="sub-pill ${sub === "agent" ? "active" : ""}" onclick="setSub('perf-host-error','agent')">Agent 双工具 v2 (S12/N12)</button>
+            </div>
+          </div>
+          ${panel}
+        `;
+      },
+    };
+
+    function render() {
+      const fn = VIEWS[state.view] || VIEWS["net-general"];
+      document.getElementById("stage").innerHTML = fn();
+    }
+
+    parseQuery();
+    applyChrome();
+    render();
+  </script>
+</body>
+</html>

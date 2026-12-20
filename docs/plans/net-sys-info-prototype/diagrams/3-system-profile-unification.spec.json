@@ -1,0 +1,334 @@
+{
+  "w": 1676,
+  "h": 660,
+  "accent": "teal",
+  "title": "系统信息获取 v2 — 8 合 1 统一画像（SystemProfileV1）与分级隐私脱敏边界",
+  "subtitle": "关闭 S1–S12：全壳补齐硬件与构建字段 · 消除重复卡片与空版本号 · 放开 Node 主机性能系统页 · 全链路默认脱敏",
+  "legend": {
+    "title": "层级色标",
+    "x": 1452,
+    "y": 116,
+    "w": 198,
+    "items": [
+      {
+        "color": "orange",
+        "label": "多端采集适配器"
+      },
+      {
+        "color": "teal",
+        "label": "SystemProfileV1 核心"
+      },
+      {
+        "color": "purple",
+        "label": "隐私脱敏门禁"
+      },
+      {
+        "color": "green",
+        "label": "全端 UI 与诊断输出"
+      }
+    ]
+  },
+  "groups": [
+    {
+      "x": 32,
+      "y": 116,
+      "w": 328,
+      "h": 512,
+      "title": "① 四壳自适应采集器（替代 8 套碎片模型）",
+      "color": "orange"
+    },
+    {
+      "x": 416,
+      "y": 116,
+      "w": 318,
+      "h": 512,
+      "title": "② 统一契约 SystemProfileV1（lib/system-info/）",
+      "color": "teal"
+    },
+    {
+      "x": 788,
+      "y": 116,
+      "w": 266,
+      "h": 512,
+      "title": "③ 隐私脱敏与导出器（S9）",
+      "color": "purple"
+    },
+    {
+      "x": 1106,
+      "y": 116,
+      "w": 320,
+      "h": 512,
+      "title": "④ 6 大统一消费面（零漂移）",
+      "color": "green"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "s_rust",
+      "x": 54,
+      "y": 164,
+      "w": 284,
+      "h": 102,
+      "title": "Tauri Rust 采集器（升级）",
+      "sub": "sysinfo: OS/内核/CPU/RAM/Swap\n+ 新增 Disk / GPU / Battery / Uptime",
+      "color": "orange"
+    },
+    {
+      "id": "s_node",
+      "x": 54,
+      "y": 284,
+      "w": 284,
+      "h": 98,
+      "title": "Node / Headless 采集器",
+      "sub": "parseOsRelease (/run/host/os-release)\n+ fs.statfs 磁盘 + uptime + loadavg",
+      "color": "orange"
+    },
+    {
+      "id": "s_cap",
+      "x": 54,
+      "y": 400,
+      "w": 284,
+      "h": 102,
+      "title": "Capacitor 移动采集器",
+      "sub": "@capacitor/device + getAppInfo(修复S5)\n+ 5 项权限(生物/通知/相机/定位/麦)",
+      "color": "cyan"
+    },
+    {
+      "id": "s_web",
+      "x": 54,
+      "y": 518,
+      "w": 284,
+      "h": 92,
+      "title": "Web 浏览器采集器",
+      "sub": "detectOsFamily(修复S6 MacIntel)\nparseEngine · 核心 · 内存 · 屏幕 · 时区",
+      "color": "indigo"
+    },
+    {
+      "id": "s_host",
+      "x": 438,
+      "y": 168,
+      "w": 274,
+      "h": 108,
+      "title": "profile.host（主机维度）",
+      "sub": "os · osFamily · osVersion · kernel\narch · hostname · locale · tz · uptime",
+      "color": "teal"
+    },
+    {
+      "id": "s_hw",
+      "x": 438,
+      "y": 296,
+      "w": 274,
+      "h": 146,
+      "title": "profile.hardware（硬件维度）",
+      "sub": "CPU / 核心 · 实时内存 & Swap\n数据盘可用/总容量 (DiskSummary)\nGPU / 加速器 · 电池 & AC 供电",
+      "color": "teal"
+    },
+    {
+      "id": "s_rt",
+      "x": 438,
+      "y": 462,
+      "w": 274,
+      "h": 144,
+      "title": "profile.runtime（运行与构建）",
+      "sub": "appVersion · nativeBuild · gitCommit\ntauri / react / engine / webView\nenabledFeatures · dataDir · permissions",
+      "color": "teal"
+    },
+    {
+      "id": "s_red_def",
+      "x": 810,
+      "y": 176,
+      "w": 222,
+      "h": 190,
+      "title": "默认脱敏模式\n(Default Redacted)",
+      "sub": "hostname → [REDACTED_HOST]\ndataDir → ~/Library/...\nusername → [REDACTED_USER]\n公网IP → 203.0.xxx.xxx\n移植 crash_privacy + redact",
+      "color": "purple"
+    },
+    {
+      "id": "s_red_raw",
+      "x": 810,
+      "y": 400,
+      "w": 222,
+      "h": 112,
+      "title": "人工勾选原始模式",
+      "sub": "仅限本地 UI 二次确认后复制\n保留原始主机名与目录路径",
+      "color": "amber"
+    },
+    {
+      "id": "s_fmt",
+      "x": 810,
+      "y": 530,
+      "w": 222,
+      "h": 78,
+      "title": "唯一格式化器",
+      "sub": "formatUnifiedDiagnostics()\n彻底消灭 4 种不一致文本",
+      "color": "purple",
+      "shape": "cyl"
+    },
+    {
+      "id": "s_u1",
+      "x": 1128,
+      "y": 164,
+      "w": 276,
+      "h": 72,
+      "title": "设置 → 关于（全端完整）",
+      "sub": "修复 Web/移动单行不可用 (S1/S5)",
+      "color": "green"
+    },
+    {
+      "id": "s_u2",
+      "x": 1128,
+      "y": 250,
+      "w": 276,
+      "h": 72,
+      "title": "设置 → 桌面偏好（去重）",
+      "sub": "精简摘要 + 修复版本号丢失 (S2)",
+      "color": "green"
+    },
+    {
+      "id": "s_u3",
+      "x": 1128,
+      "y": 336,
+      "w": 276,
+      "h": 72,
+      "title": "手机 /me/device-info",
+      "sub": "实时网络 + 5 权限 + 一键复制 (S10)",
+      "color": "green"
+    },
+    {
+      "id": "s_u4",
+      "x": 1128,
+      "y": 422,
+      "w": 276,
+      "h": 78,
+      "title": "性能→系统 & Host 系统",
+      "sub": "放行 Node 主机 (S3) · 动态条 (S8)",
+      "color": "green"
+    },
+    {
+      "id": "s_u5",
+      "x": 1128,
+      "y": 514,
+      "w": 276,
+      "h": 94,
+      "title": "错误页 / 崩溃 / Agent",
+      "sub": "补齐错误页版本与OS (S11)\nsystem_info v2 含盘/GPU/发行版 (S12)",
+      "color": "green"
+    }
+  ],
+  "edges": [
+    {
+      "from": "s_rust",
+      "to": "s_host",
+      "color": "orange",
+      "fromT": 0.35
+    },
+    {
+      "from": "s_rust",
+      "to": "s_hw",
+      "color": "orange",
+      "fromT": 0.72
+    },
+    {
+      "from": "s_node",
+      "to": "s_host",
+      "color": "orange",
+      "fromT": 0.35
+    },
+    {
+      "from": "s_node",
+      "to": "s_hw",
+      "color": "orange",
+      "fromT": 0.75
+    },
+    {
+      "from": "s_cap",
+      "to": "s_hw",
+      "color": "cyan",
+      "fromT": 0.35
+    },
+    {
+      "from": "s_cap",
+      "to": "s_rt",
+      "color": "cyan",
+      "fromT": 0.75
+    },
+    {
+      "from": "s_web",
+      "to": "s_rt",
+      "color": "indigo"
+    },
+    {
+      "from": "s_host",
+      "to": "s_red_def",
+      "color": "teal",
+      "toT": 0.25
+    },
+    {
+      "from": "s_hw",
+      "to": "s_red_def",
+      "color": "teal",
+      "toT": 0.55
+    },
+    {
+      "from": "s_rt",
+      "to": "s_red_def",
+      "color": "teal",
+      "toT": 0.85
+    },
+    {
+      "from": "s_red_def",
+      "to": "s_fmt",
+      "color": "purple",
+      "fromSide": "right",
+      "toSide": "right",
+      "waypoints": [
+        [1046, 337],
+        [1046, 569]
+      ],
+      "fromT": 0.85,
+      "toT": 0.5
+    },
+    {
+      "from": "s_red_raw",
+      "to": "s_fmt",
+      "color": "amber",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "dash": true
+    },
+    {
+      "from": "s_red_def",
+      "to": "s_u1",
+      "color": "green",
+      "fromT": 0.2
+    },
+    {
+      "from": "s_red_def",
+      "to": "s_u2",
+      "color": "green",
+      "fromT": 0.45
+    },
+    {
+      "from": "s_red_def",
+      "to": "s_u3",
+      "color": "green",
+      "fromT": 0.75
+    },
+    {
+      "from": "s_hw",
+      "to": "s_u4",
+      "color": "teal",
+      "waypoints": [
+        [756, 369],
+        [756, 636],
+        [1082, 636],
+        [1082, 461]
+      ]
+    },
+    {
+      "from": "s_fmt",
+      "to": "s_u5",
+      "color": "green"
+    }
+  ]
+}

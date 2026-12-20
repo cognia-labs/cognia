@@ -1,0 +1,562 @@
+<title>Cognia 网络信息获取与系统信息获取｜全景诊断、前后对比与交互原型</title>
+
+<p><span text-color="gray"><b>版本</b>：设计评审稿（2026-12-18）　｜　<b>适用端</b>：Tauri 桌面 · Web 静态导出 · Capacitor 手机 · Node 主机 · Sidecar Agent　｜　<b>仓库计划</b>：<code>docs/plans/2026-12-18-network-and-system-info-optimization.md</code></span></p>
+
+<callout emoji="✨" background-color="light-blue" border-color="blue">
+  <p><b>一页看懂结论</b>：经逐行源码审计，Cognia 当前网络与系统信息获取存在 <b>24 项已验证缺口（网络 N1–N12 · 系统 S1–S12，含 6 项 P0 显性故障）</b>，根因是 <b>8 套采集模型与 10 个页面各自为政</b>。</p>
+  <ul>
+    <li><b>网络侧（N1–N12）</b>：修复默认连通性测试返 405 误判红错（N1）、补齐 OS 系统代理与 TUN 识别（N2/N6）、升级多源 IP 容错 + 直连/代理双路对照 + 网卡/DNS 详情（N3–N5/N11），并解除手机 <code>/me/network</code> 未配对封锁（N7）。</li>
+    <li><b>系统侧（S1–S12）</b>：收敛为单一 <code>SystemProfileV1</code>，修复 Web/移动「关于」坍缩成单行「不可用」（S1）、桌面复制丢版本号（S2）、性能页误拦 Node 主机（S3）、移动构建号失效（S5）与错误页空值（S11），补齐磁盘 / GPU / 电池 / Swap / Uptime（S7）。</li>
+    <li><b>隐私与 Agent 侧（S9/S12/N12）</b>：全端复制、支持报告与 Agent 工具默认统一脱敏（隐藏主机名、用户名路径、IP 末段），升级 <code>system_info v2</code> 并新增只读 <code>network_info</code> 工具。</li>
+  </ul>
+</callout>
+
+<h1>零、直接体验交互原型（零依赖单文件，下载双击打开）</h1>
+
+<p>两份独立 HTML 原型严格还原 Cognia <code>app/globals.css</code> 设计令牌，支持切换全部 10 大页面、子场景、浅色/深色模式与问题/改进标注：</p>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><b>✅ 优化方案交互原型（After v2 · 推荐先看）</b></p>
+    <p><span text-color="gray">完整交互演示统一双底座下的 10 大界面升级：系统代理跟随、双路 IP 对比、分段瀑布测速、全端统一系统卡、动态磁盘/内存条与默认脱敏复制。</span></p>
+    <figure view-type="Card"><source path="@./docs/plans/net-sys-info-prototype/cognia-net-sys-redesign-prototype.html" name="Cognia-网络与系统信息-优化方案原型v2.html"/></figure>
+  </column>
+  <column width-ratio="0.5">
+    <p><b>🔎 现状 1:1 完整复刻原型（Before · 全量对照）</b></p>
+    <p><span text-color="gray">逐页还原当前 10 大网络/系统页面真实渲染效果，并用红框与编号直接标出全部 24 项已验证缺口（N1–N12 / S1–S12）。</span></p>
+    <figure view-type="Card"><source path="@./docs/plans/net-sys-info-prototype/cognia-net-sys-current-replica.html" name="Cognia-网络与系统信息-现状完整复刻原型.html"/></figure>
+  </column>
+</grid>
+
+<h1>一、全景架构对比：为什么现状割裂？优化后怎么统一？</h1>
+
+<whiteboard type="svg" path="@./docs/plans/net-sys-info-prototype/diagrams/1-before-vs-after-panorama.svg"></whiteboard>
+
+<table>
+  <colgroup>
+    <col width="150"/>
+    <col width="280"/>
+    <col width="300"/>
+    <col width="110"/>
+  </colgroup>
+  <thead>
+    <tr>
+      <th background-color="light-gray"><p><b>核心维度</b></p></th>
+      <th background-color="light-red"><p><b>优化前（Before）</b></p></th>
+      <th background-color="light-green"><p><b>优化后（After）</b></p></th>
+      <th background-color="light-blue"><p><b>关键收益</b></p></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><p><b>数据底座数量</b></p></td>
+      <td><p>8 套割裂系统模型 + 6 处零散网络采集 + 27 处裸 <code>navigator.onLine</code></p></td>
+      <td><p>收敛为 <code>NetworkSnapshotV1</code> + <code>SystemProfileV1</code> 双事实源</p></td>
+      <td><p>口径 100% 一致</p></td>
+    </tr>
+    <tr>
+      <td><p><b>跨壳覆盖率</b></p></td>
+      <td><p>「关于」在 Web/移动坍缩 1 行；状态栏仅桌面；Node 主机系统页被拦截；未配对手机被锁</p></td>
+      <td><p>Desktop / Web / Capacitor / Node Host 四壳全通，按能力优雅降级</p></td>
+      <td><p>零白屏 / 零死胡同</p></td>
+    </tr>
+    <tr>
+      <td><p><b>代理与通道发现</b></p></td>
+      <td><p>仅 4 款客户端 + 7 端口；不读 OS 系统代理；TUN/VPN 隐身；默认测速返 405 误红</p></td>
+      <td><p>OS 系统代理 + ENV + TUN + 10+ 客户端五层发现；401/405 判可达 + 四段耗时</p></td>
+      <td><p>零误报 / 一键跟随</p></td>
+    </tr>
+    <tr>
+      <td><p><b>公网与局域网详情</b></p></td>
+      <td><p>单源 <code>ipinfo.io</code> 无缓存无骨架；无法验证代理前后出口差异；缺 LAN/DNS</p></td>
+      <td><p>3 源容错 + 60s 缓存 + 骨架；直连 vs 代理双卡对照 + 网卡/IPv6/DNS 全览</p></td>
+      <td><p>告别 429 与盲猜</p></td>
+    </tr>
+    <tr>
+      <td><p><b>硬件与动态指标</b></p></td>
+      <td><p>仅 OS/CPU/静态冻结内存；无磁盘、GPU、电池、Swap、Uptime</p></td>
+      <td><p>全量补齐磁盘 / GPU / 电池 / Swap / Uptime + 进度条 + 随流动态刷新</p></td>
+      <td><p>排障信息闭环</p></td>
+    </tr>
+    <tr>
+      <td><p><b>隐私与 Agent 能力</b></p></td>
+      <td><p>4 种不一致剪贴板，桌面缺版本号且直出主机名/用户名；Agent 无网络工具</p></td>
+      <td><p>唯一脱敏导出器（默认隐藏主机名/路径/IP 末段）；升级 <code>system_info v2</code> + 新增 <code>network_info</code></p></td>
+      <td><p>安全合规可复用</p></td>
+    </tr>
+  </tbody>
+</table>
+
+<h1>二、网络信息获取：五层升级链路 &amp; 6 大界面逐屏对比（N1–N12）</h1>
+
+<whiteboard type="svg" path="@./docs/plans/net-sys-info-prototype/diagrams/2-network-pipeline-upgrade.svg"></whiteboard>
+
+<h2>2.1 网络侧 12 项缺口总表（N1–N12）</h2>
+
+<table>
+  <colgroup>
+    <col width="64"/>
+    <col width="70"/>
+    <col width="160"/>
+    <col width="275"/>
+    <col width="275"/>
+  </colgroup>
+  <thead>
+    <tr>
+      <th background-color="light-gray"><p><b>编号</b></p></th>
+      <th background-color="light-gray"><p><b>级别</b></p></th>
+      <th background-color="light-gray"><p><b>缺口 / 源码定位</b></p></th>
+      <th background-color="light-red"><p><b>优化前（Before）</b></p></th>
+      <th background-color="light-green"><p><b>优化后（After）</b></p></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><p><b>N1</b></p></td>
+      <td background-color="light-red"><p><b>P0 Bug</b></p></td>
+      <td><p>连通性测试默认 URL 必红<br/><span text-color="gray">test-tab.tsx:23 / commands.rs:217</span></p></td>
+      <td><p>无鉴权 GET Anthropic 返 405，仅认 2xx/3xx 导致正常代理报红「失败」</p></td>
+      <td><p>任意 HTTP 响应判「网络可达」，区分 200 与 401/405 需鉴权；预置常用端点一键全测</p></td>
+    </tr>
+    <tr>
+      <td><p><b>N2</b></p></td>
+      <td background-color="light-red"><p><b>P0 缺口</b></p></td>
+      <td><p>不读 OS 系统代理，桌面启动清空 ENV<br/><span text-color="gray">clients.rs / src-tauri/src/lib.rs:325</span></p></td>
+      <td><p>仅 4 客户端 + 7 端口；零读取 OS 系统代理/PAC；桌面启动即清空继承的 <code>HTTP(S)_PROXY</code>（<code>from_environment</code> 仅用于 server/沙箱）</p></td>
+      <td><p>新增「跟随系统代理」+ 启动前快照继承 ENV 复用 <code>from_environment</code> + 扩展至 10+ 代理软件</p></td>
+    </tr>
+    <tr>
+      <td><p><b>N3</b></p></td>
+      <td background-color="light-red"><p><b>P0 缺口</b></p></td>
+      <td><p>公网 IP 单源无缓存<br/><span text-color="gray">lib/network/ip-info.ts:22</span></p></td>
+      <td><p>硬编码 <code>ipinfo.io</code>，共享代理极易 429；多页面重复外呼</p></td>
+      <td><p>ipinfo → Cloudflare Trace → ip.sb 多源兜底 + 60s 缓存去重 + 代理变更自动失效</p></td>
+    </tr>
+    <tr>
+      <td><p><b>N4</b></p></td>
+      <td background-color="light-orange"><p><b>P1 Bug</b></p></td>
+      <td><p>IP Tab 首屏白屏 15s<br/><span text-color="gray">ip-info-tab.tsx:33-34,52-60</span></p></td>
+      <td><p>挂载 <code>useEffect</code> 未置 <code>loading=true</code>，骨架屏永不渲染</p></td>
+      <td><p>统一 5 态加载机，首屏立即展示 Skeleton 与当前查询路由提示</p></td>
+    </tr>
+    <tr>
+      <td><p><b>N5</b></p></td>
+      <td background-color="light-orange"><p><b>P1 缺口</b></p></td>
+      <td><p>无双路对比与 LAN/DNS<br/><span text-color="gray">ip-info-tab.tsx</span></p></td>
+      <td><p>仅单路 IP；看不出代理是否真生效；缺 IPv6、LAN IP、DNS、网关与复制</p></td>
+      <td><p>升级「网络详情」：代理 vs 直连双卡对照 + 网卡/LAN/IPv6/DNS/网关 + 脱敏复制</p></td>
+    </tr>
+    <tr>
+      <td><p><b>N6</b></p></td>
+      <td background-color="light-orange"><p><b>P1 缺口</b></p></td>
+      <td><p>TUN / VPN 透明代理隐身<br/><span text-color="gray">net_meter.rs:63-85 / detect.rs</span></p></td>
+      <td><p>跳过 <code>utun/tun/wg/tailscale</code> 后无暴露，用户开 TUN 被误报「未找到代理」</p></td>
+      <td><p>保持流量不双计的同时输出 <code>activeTunnels[]</code>，检测页与状态栏明确显示 TUN 活跃态</p></td>
+    </tr>
+    <tr>
+      <td><p><b>N7</b></p></td>
+      <td background-color="light-orange"><p><b>P1 缺口</b></p></td>
+      <td><p>手机 /me/network 被锁死<br/><span text-color="gray">app/(app)/me/network/page.tsx:107</span></p></td>
+      <td><p>整页被 <code>&lt;PairedOnly&gt;</code> 拦截，未配对排障打不开；无 IP 与 RTT 测速</p></td>
+      <td><p>解除未配对封锁；新增三态可达性、计费标识、LAN/公网 IP 与中继/主机实时 RTT</p></td>
+    </tr>
+    <tr>
+      <td><p><b>N8</b></p></td>
+      <td background-color="light-orange"><p><b>P1 缺口</b></p></td>
+      <td><p>状态栏仅桌面且无分段耗时<br/><span text-color="gray">status-bar-network.tsx:52</span></p></td>
+      <td><p>Web/移动端返回 <code>null</code>（仅连接中心无 RTT/速率）；桌面仅有总 <code>connectMs</code></p></td>
+      <td><p>桌面拆出 DNS/TCP/TLS/TTFB 四段条；Web/移动端新增轻量 <code>NetworkQualityChip</code></p></td>
+    </tr>
+    <tr>
+      <td><p><b>N9</b></p></td>
+      <td background-color="light-orange"><p><b>P1 缺口</b></p></td>
+      <td><p>27 处裸 <code>navigator.onLine</code><br/><span text-color="gray">sync / chat / device-info 等 27 文件</span></p></td>
+      <td><p>局域网断外网/代理失效时持续「假在线」，请求静默超时</p></td>
+      <td><p>收口至 <code>useNetworkSnapshot()</code> 三态可达性 + 复用 <code>network-cost.ts</code> 计费/省流量判定</p></td>
+    </tr>
+    <tr>
+      <td><p><b>N10</b></p></td>
+      <td background-color="light-yellow"><p><b>P2 Bug</b></p></td>
+      <td><p>Quick Clash 挂载探测硬编码 9090<br/><span text-color="gray">detect.rs:259-264</span></p></td>
+      <td><p>完整 <code>probe_all</code> 已支持 9097，但挂载快速横幅 <code>identify_clash</code> 与文案仍写死 9090</p></td>
+      <td><p>复用 9090 / 9097 / 配置端口集合，参数化文案并标识「运行中（受密钥保护）」</p></td>
+    </tr>
+    <tr>
+      <td><p><b>N11</b></p></td>
+      <td background-color="light-yellow"><p><b>P2 缺口</b></p></td>
+      <td><p>网卡计数器无元信息<br/><span text-color="gray">net_meter.rs:36-43</span></p></td>
+      <td><p>仅打印 <code>en0, en1</code> 名称，看不到类型、IP 与上下线</p></td>
+      <td><p>扩展 <code>NetworkInterfaceDetail</code>（Wi-Fi/有线/VPN、IPv4/IPv6、在线态、分网卡速率）</p></td>
+    </tr>
+    <tr>
+      <td><p><b>N12</b></p></td>
+      <td background-color="light-yellow"><p><b>P2 缺口</b></p></td>
+      <td><p>Agent 与支持报告缺网络段<br/><span text-color="gray">environment/index.ts / sections.ts</span></p></td>
+      <td><p>Agent 缺只读网络自检工具；支持报告无网络/代理诊断段</p></td>
+      <td><p>新增脱敏 <code>network_info</code> 工具并注册支持报告 <code>network</code> 诊断段</p></td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>2.2 界面 1 · 设置 → 网络 → 通用（系统代理跟随 &amp; TUN 路径摘要）</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 现状</b></span>　<span text-color="gray">无「跟随系统代理」，无活跃 TUN 提示。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/before-net-general.png" caption="Before：设置 → 网络 → 通用（缺系统代理跟随与 TUN 感知）"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 优化后</b></span>　<span text-color="gray">顶部实时出网路径条 + 新增「跟随系统代理」。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/after-net-general.png" caption="After：顶部展示实际出网路径（系统代理 + TUN），新增跟随系统模式"/>
+  </column>
+</grid>
+
+<h2>2.3 界面 2 · 设置 → 网络 → 自动检测（五层发现 &amp; TUN 识别）</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 现状</b></span>　<span text-color="gray">开系统代理 / TUN / Surge 直接误报空列表。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/before-net-detection.png" caption="Before：仅扫 4 款软件，开 TUN / 系统代理误报未找到"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 优化后</b></span>　<span text-color="gray">TUN 横幅 + 系统代理 + 10+ 客户端 + 9097 密钥识别。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/after-net-detection.png" caption="After：识别 TUN 透明隧道、OS 系统代理、ENV 与 10+ 客户端"/>
+  </column>
+</grid>
+
+<h2>2.4 界面 3 · 设置 → 网络 → 连通性测试（关闭 N1 P0 必红故障）</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 现状</b></span>　<span text-color="gray">默认 URL 返 405 直接判红「失败」，仅单一总耗时。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/before-net-test.png" caption="Before：N1 P0 Bug — 代理明明正常却因 HTTP 405 判红失败"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 优化后</b></span>　<span text-color="gray">401/405 判绿「可达（需鉴权）」+ 四段耗时条 + 一键全测。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/after-net-test.png" caption="After：准确区分网络可达与需鉴权，附 DNS/TCP/TLS/TTFB 瀑布条与批量矩阵"/>
+  </column>
+</grid>
+
+<h2>2.5 界面 4 · 设置 → 网络 → IP 升级为「网络详情」（双路对照 + 网卡/DNS）</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 现状</b></span>　<span text-color="gray">单源 ipinfo 无缓存，首屏白屏 15s，无直连对照与 LAN/DNS。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/before-net-ip.png" caption="Before：单源 ipinfo 易 429，缺少直连对照、局域网网卡与 DNS"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 优化后（浅色）</b></span>　<span text-color="gray">多源兜底 + 代理/直连双卡 + 网卡/IPv6/DNS + 脱敏复制。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/after-net-ip.png" caption="After：多源自动兜底、代理 vs 直连双路对照与本机网卡/DNS 全览"/>
+  </column>
+</grid>
+
+<p><span text-color="gray">深色模式同步遵循 <code>app/globals.css</code> 暖中性表面阶梯（<code>#0b0b0a → #151515 → #20201e</code>）：</span></p>
+<img path="@./docs/plans/net-sys-info-prototype/screenshots/after-net-ip-dark.png" caption="After 深色模式：网络详情页视觉一致适配"/>
+
+<h2>2.6 界面 5 &amp; 6 · 底部状态栏网络段 &amp; 移动端 /me/network</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 状态栏</b></span>　<span text-color="gray">仅桌面可见；缺分段耗时、TUN 标记与网卡 IP。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/before-statusbar-net.png" caption="Before：状态栏仅桌面可见，网卡仅显示 en0/en1 且未拆分段耗时"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 状态栏 v2</b></span>　<span text-color="gray">分段条 + TUN 徽章 + 网卡 IP + Web/移动轻量芯片。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/after-statusbar-net.png" caption="After：桌面新增四段条与 TUN 徽章，Web/移动补齐轻量网络质量芯片"/>
+  </column>
+</grid>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 手机 /me/network</b></span>　<span text-color="gray">未配对被 <code>&lt;PairedOnly&gt;</code> 挡在门外（N7）。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/before-mobile-net.png" caption="Before：N7 — 未配对手机急需查网却被整页封锁"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 手机 /me/network v2</b></span>　<span text-color="gray">未配对可用 + LAN/公网 IP + 中继/主机实时 RTT。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/after-mobile-net.png" caption="After：解除配对封锁，补齐可达性三态、LAN/公网 IP 与中继 RTT 实测"/>
+  </column>
+</grid>
+
+<h1>三、系统信息获取：8 合 1 统一画像 &amp; 5 大界面逐屏对比（S1–S12）</h1>
+
+<whiteboard type="svg" path="@./docs/plans/net-sys-info-prototype/diagrams/3-system-profile-unification.svg"></whiteboard>
+
+<h2>3.1 系统侧 12 项缺口总表（S1–S12）</h2>
+
+<table>
+  <colgroup>
+    <col width="64"/>
+    <col width="70"/>
+    <col width="160"/>
+    <col width="275"/>
+    <col width="275"/>
+  </colgroup>
+  <thead>
+    <tr>
+      <th background-color="light-gray"><p><b>编号</b></p></th>
+      <th background-color="light-gray"><p><b>级别</b></p></th>
+      <th background-color="light-gray"><p><b>缺口 / 源码定位</b></p></th>
+      <th background-color="light-red"><p><b>优化前（Before）</b></p></th>
+      <th background-color="light-green"><p><b>优化后（After）</b></p></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><p><b>S1</b></p></td>
+      <td background-color="light-red"><p><b>P0 Bug</b></p></td>
+      <td><p>关于页 OS 区块 Web/移动坍缩 1 行<br/><span text-color="gray">system-diagnostics-card.tsx:143</span></p></td>
+      <td><p>仅读 Tauri <code>plugin-os</code>；Web/移动系统卡的 OS 区块坍缩为单行「区域设置：不可用」</p></td>
+      <td><p>接入统一 <code>useSystemProfile()</code>，桌面 / 移动 / Web 三端全部完整有值</p></td>
+    </tr>
+    <tr>
+      <td><p><b>S2</b></p></td>
+      <td background-color="light-red"><p><b>P0 Bug</b></p></td>
+      <td><p>桌面偏好重复且复制丢版本<br/><span text-color="gray">desktop-section.tsx:213</span></p></td>
+      <td><p>死三元 <code>? "" : ""</code> 输出空版本号 <code>App: Cognia </code>，且与关于页重复维护</p></td>
+      <td><p>精简去重为摘要 + 跳转入口；复制统一走 <code>formatUnifiedDiagnostics()</code></p></td>
+    </tr>
+    <tr>
+      <td><p><b>S3</b></p></td>
+      <td background-color="light-red"><p><b>P0 Bug</b></p></td>
+      <td><p>性能系统页误拦 Node 主机且仅限 Tauri<br/><span text-color="gray">performance-dashboard.tsx:158 / commands.ts:87</span></p></td>
+      <td><p>硬编码 <code>rustHost</code> 拦住 Node 主机，且 <code>perfSystemDetails()</code> 在非 Tauri 返回 <code>null</code></p></td>
+      <td><p>双端新增声明 <code>host.system-details</code> 能力并改调 <code>perfReadSystemDetails()</code>；Web 降级本机卡</p></td>
+    </tr>
+    <tr>
+      <td><p><b>S4</b></p></td>
+      <td background-color="light-red"><p><b>P0 缺口</b></p></td>
+      <td><p>8 套模型 + 4 种剪贴板格式<br/><span text-color="gray">Rust / Node / plugin-os / Cap 等</span></p></td>
+      <td><p>字段名、容量单位（MiB/GB）、复制模板在 7 个页面彼此打架</p></td>
+      <td><p>在 <code>lib/system-info/</code> 沉淀唯一 <code>SystemProfileV1</code> 与统一格式化器</p></td>
+    </tr>
+    <tr>
+      <td><p><b>S5</b></p></td>
+      <td background-color="light-orange"><p><b>P1 Bug</b></p></td>
+      <td><p>Capacitor 构建号静默失效<br/><span text-color="gray">lib/app-metadata.ts:143</span></p></td>
+      <td><p>静态导出 WebView 中裸 <code>import("@capacitor/app")</code> 必抛错，构建号永不显示</p></td>
+      <td><p>复用 <code>lib/capacitor/app.ts</code> 的 <code>getAppInfo()</code> 稳定读取原生构建号</p></td>
+    </tr>
+    <tr>
+      <td><p><b>S6</b></p></td>
+      <td background-color="light-orange"><p><b>P1 Bug</b></p></td>
+      <td><p>性能指纹仍读 MacIntel<br/><span text-color="gray">environment-identity.ts:105</span></p></td>
+      <td><p>裸读 <code>navigator.platform</code>，Apple Silicon 与 iPad 全误标 <code>MacIntel</code></p></td>
+      <td><p>统一调用 <code>detectOsFamily()</code> + <code>userAgentData.architecture</code></p></td>
+    </tr>
+    <tr>
+      <td><p><b>S7</b></p></td>
+      <td background-color="light-orange"><p><b>P1 缺口</b></p></td>
+      <td><p>缺磁盘/GPU/电池/Swap/Uptime<br/><span text-color="gray">crash/system_info.rs</span></p></td>
+      <td><p>桌面与主机无法查磁盘剩余、GPU/显存、笔记本电量供电、Swap 与 Uptime</p></td>
+      <td><p>Rust 与 Node 补齐 Disk / GPU / Battery+AC / Swap / Uptime（缺失优雅返回 null）</p></td>
+    </tr>
+    <tr>
+      <td><p><b>S8</b></p></td>
+      <td background-color="light-orange"><p><b>P1 缺口</b></p></td>
+      <td><p>性能页已用内存冻结无刷新<br/><span text-color="gray">perf-system-tab.tsx:55,155</span></p></td>
+      <td><p>首次挂载后永久静态，很快与概览页实时内存数值冲突；无用量条</p></td>
+      <td><p>动态指标随流更新 + 手动刷新按钮 + 语义化内存/磁盘用量进度条</p></td>
+    </tr>
+    <tr>
+      <td><p><b>S9</b></p></td>
+      <td background-color="light-orange"><p><b>P1 缺口</b></p></td>
+      <td><p>隐私脱敏口径不统一<br/><span text-color="gray">about / desktop / support-report / sidecar</span></p></td>
+      <td><p><code>packages/redact</code> 不脱敏主机名与家目录；剪贴板、支持报告与 Agent 仍直出主机名/用户名路径</p></td>
+      <td><p>移植 <code>crash_privacy.rs</code> 规则 + 叠加 <code>packages/redact</code> 默认全链路脱敏，UI 可二次勾选原始值</p></td>
+    </tr>
+    <tr>
+      <td><p><b>S10</b></p></td>
+      <td background-color="light-orange"><p><b>P1 缺口</b></p></td>
+      <td><p>手机设备页缺复制与权限汇总<br/><span text-color="gray">device-info-card.tsx:152</span></p></td>
+      <td><p>静态读 <code>navigator.onLine</code> 不刷新；无复制诊断；仅 2 项权限（缺相机/定位/麦克风）</p></td>
+      <td><p>实时网络 + 顶栏一键脱敏复制 + 存储/电量条 + 5 项权限总览 + iOS 局域网设置入口</p></td>
+    </tr>
+    <tr>
+      <td><p><b>S11</b></p></td>
+      <td background-color="light-yellow"><p><b>P2 Bug</b></p></td>
+      <td><p>错误页诊断 Web/移动空值且误标环境<br/><span text-color="gray">error-diagnostics-card.tsx:96-102</span></p></td>
+      <td><p><code>readWebEnv()</code> 未填 <code>appVersion</code> / <code>osVersion</code> 永远显示 <code>—</code>，且手机被标为「浏览器」</p></td>
+      <td><p>补齐 <code>APP_VERSION</code>、UA 解析 OS 与引擎、区分「移动应用」并接入三态网络</p></td>
+    </tr>
+    <tr>
+      <td><p><b>S12</b></p></td>
+      <td background-color="light-yellow"><p><b>P2 缺口</b></p></td>
+      <td><p>Agent system_info 缺发行版/盘/GPU<br/><span text-color="gray">sidecar/.../environment/index.ts:118-190</span></p></td>
+      <td><p>已有 node/git，但 Linux 不报发行版、缺磁盘/GPU/python·docker 且直出 <code>username/homedir</code></p></td>
+      <td><p>复用 <code>parseOsRelease</code> + 增报磁盘/GPU/python·docker + 强制默认脱敏</p></td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>3.2 界面 7 · 设置 → 关于（关闭 S1 / S5 / S9 跨端故障与隐私缺口）</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · Web / 移动端现状</b></span>　<span text-color="gray">整张系统卡只剩一行「区域设置：不可用」，缺原生构建号。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/before-about-web.png" caption="Before：S1 + S5 — Web/移动端系统卡坍缩成单行不可用且构建号缺失"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 全端统一（桌面示例）</b></span>　<span text-color="gray">内存/磁盘条 + 修复构建号 + 默认脱敏复制预览。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/after-about-desktop.png" caption="After：全端统一 SystemProfileV1，带内存/磁盘用量条与默认脱敏复制"/>
+  </column>
+</grid>
+
+<p><span text-color="gray">Web / 移动端同样拥有完整 OS / 架构 / 区域时区 / 核心 / 内存 / 屏幕 / 网络状态，彻底告别「不可用」：</span></p>
+<img path="@./docs/plans/net-sys-info-prototype/screenshots/after-about-web.png" caption="After Web/移动端：系统与环境卡片完整呈现，支持默认脱敏一键复制"/>
+
+<h2>3.3 界面 8 &amp; 9 · 桌面偏好（去重修 S2）&amp; 移动端 /me/device-info（S10）</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 桌面偏好系统卡</b></span>　<span text-color="gray">与关于页重复，复制输出 <code>App: Cognia </code> 丢失版本号。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/before-desktop-sys.png" caption="Before：S2 P0 Bug — 复制调试信息缺版本号且暴露裸主机名"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 桌面偏好 v2</b></span>　<span text-color="gray">精简摘要 + 跳转关于/性能 + 供电/防休眠 + 统一脱敏复制。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/after-desktop-sys.png" caption="After：消除重复卡片，补齐供电/防休眠态并统一带版本号的脱敏导出"/>
+  </column>
+</grid>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 手机 /me/device-info</b></span>　<span text-color="gray">静态网络行、无复制按钮、仅 2 项权限。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/before-mobile-device.png" caption="Before：静态网络状态、缺复制按钮、缺相机/麦克风/局域网权限"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 手机 /me/device-info v2</b></span>　<span text-color="gray">顶栏复制 + 实时网络 + 存储/电量条 + 5 项权限总览。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/after-mobile-device.png" caption="After：实时网络类型、可视化存储/电量条、5 项权限与一键脱敏复制"/>
+  </column>
+</grid>
+
+<h2>3.4 界面 10 · 性能「资源 → 系统」、全局错误页与 Agent 工具</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 性能系统页</b></span>　<span text-color="gray">Node 主机被拦（S3）、内存冻结（S8）、缺盘/GPU/电量（S7）。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/before-perf-sys.png" caption="Before：仅 3 列静态文本，缺磁盘/GPU/电量/Uptime 且 Node 主机被误拦"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 性能系统页 v2</b></span>　<span text-color="gray">4 卡动态刷新、Rust/Node/Web 全通、联动网络摘要。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/after-perf-sys.png" caption="After：放行 Node 主机，补齐磁盘/GPU/电池/Swap/Uptime/网络摘要与动态条"/>
+  </column>
+</grid>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · Host 系统 &amp; 错误页</b></span>　<span text-color="gray">Web 错误页应用版本与 OS 版本两格均为 <code>—</code>（S11）。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/before-host-error.png" caption="Before：S11 — Web/移动端错误页两项诊断永远为 —"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 错误页系统诊断 v2</b></span>　<span text-color="gray">版本 / 平台架构 / OS 与引擎 / 网络三态全量有值。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/after-error.png" caption="After：Web/移动端错误页全字段准确填充，区分假在线降级态"/>
+  </column>
+</grid>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · Agent system_info</b></span>　<span text-color="gray">裸露真实用户名/路径，缺磁盘/GPU/发行版，无网络工具。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/before-agent-tool.png" caption="Before：S9/S12/N12 — 直出真实账号路径且缺少磁盘、GPU 与网络工具"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · Agent 双工具 v2</b></span>　<span text-color="gray">升级 <code>system_info v2</code> + 新增脱敏只读 <code>network_info</code>。</span></p>
+    <img path="@./docs/plans/net-sys-info-prototype/screenshots/after-agent-tool.png" caption="After：全链路脱敏，补齐发行版/磁盘/GPU/工具链与代理连通性自检"/>
+  </column>
+</grid>
+
+<h1>四、隐私脱敏红线对照（默认安全，杜绝信息外泄）</h1>
+
+<table>
+  <colgroup>
+    <col width="170"/>
+    <col width="280"/>
+    <col width="250"/>
+    <col width="140"/>
+  </colgroup>
+  <thead>
+    <tr>
+      <th background-color="light-gray"><p><b>敏感字段</b></p></th>
+      <th background-color="light-green"><p><b>默认脱敏输出（复制 / 支持报告 / Agent）</b></p></th>
+      <th background-color="light-yellow"><p><b>人工勾选原始值（仅本地复制）</b></p></th>
+      <th background-color="light-red"><p><b>严禁输出红线</b></p></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><p><b>主机名 (hostname)</b></p></td>
+      <td><p><code>[REDACTED_HOST]</code></p></td>
+      <td><p>原始主机名</p></td>
+      <td><p>禁止自动入云 / 入 LLM</p></td>
+    </tr>
+    <tr>
+      <td><p><b>用户目录 / 系统账号</b></p></td>
+      <td><p><code>~/Library/...</code> · <code>[REDACTED_USER]</code></p></td>
+      <td><p>原始绝对路径</p></td>
+      <td><p><code>userInfoUsername</code> 永不给 Agent</p></td>
+    </tr>
+    <tr>
+      <td><p><b>公网出口 IP</b></p></td>
+      <td><p><code>203.0.xxx.xxx</code>（保留 ASN / 国家）</p></td>
+      <td><p>完整公网 IP</p></td>
+      <td><p>关闭开关时严格零外呼</p></td>
+    </tr>
+    <tr>
+      <td><p><b>局域网 IP / MAC</b></p></td>
+      <td><p><code>192.168.x.x</code>，MAC 彻底抹除</p></td>
+      <td><p>完整局域网 IP</p></td>
+      <td><p>MAC 永不出本机</p></td>
+    </tr>
+    <tr>
+      <td><p><b>代理用户名 / 密码</b></p></td>
+      <td><p>仅输出 <code>credentialConfigured: true/false</code></p></td>
+      <td><p>同样不输出</p></td>
+      <td><p><b>所有模式绝对禁止输出</b></p></td>
+    </tr>
+  </tbody>
+</table>
+
+<h1>五、四阶段交付路线图 &amp; 待评审拍板（Q1–Q4）</h1>
+
+<whiteboard type="svg" path="@./docs/plans/net-sys-info-prototype/diagrams/4-roadmap-and-gap-matrix.svg"></whiteboard>
+
+<table>
+  <colgroup>
+    <col width="70"/>
+    <col width="210"/>
+    <col width="300"/>
+    <col width="260"/>
+  </colgroup>
+  <thead>
+    <tr>
+      <th background-color="light-gray"><p><b>编号</b></p></th>
+      <th background-color="light-gray"><p><b>待拍板决策</b></p></th>
+      <th background-color="light-green"><p><b>推荐方案</b></p></th>
+      <th background-color="light-gray"><p><b>备选方案</b></p></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><p><b>Q1</b></p></td>
+      <td><p>IP 多源兜底策略</p></td>
+      <td><p>ipinfo.io → Cloudflare Trace → ip.sb，设置页透明公示源名单，关开关零外呼</p></td>
+      <td><p>由 <code>cognia-services</code> 自建 <code>/whoami</code> 端点（零三方依赖但需服务端配合）</p></td>
+    </tr>
+    <tr>
+      <td><p><b>Q2</b></p></td>
+      <td><p>代理模式是否增设「跟随系统」</p></td>
+      <td><p><b>新增为第 4 模式（默认推荐）</b>，网络/系统代理变更自动热同步</p></td>
+      <td><p>维持 3 模式，仅在「自动检测」置顶展示系统代理供手动点应用</p></td>
+    </tr>
+    <tr>
+      <td><p><b>Q3</b></p></td>
+      <td><p>剪贴板诊断默认脱敏策略</p></td>
+      <td><p><b>默认脱敏</b>，旁边提供「包含原始主机名与路径」显式勾选项</p></td>
+      <td><p>保持明文复制，仅云端上传支持报告时脱敏</p></td>
+    </tr>
+    <tr>
+      <td><p><b>Q4</b></p></td>
+      <td><p>GPU 与电池跨平台采集方式</p></td>
+      <td><p>零重型依赖轻量系统接口（IOKit / Win32 / <code>/sys</code>），缺失优雅降级 <code>null</code></p></td>
+      <td><p>仅采集 <code>sysinfo</code> 原生字段，桌面端放弃 GPU 与电池状态</p></td>
+    </tr>
+  </tbody>
+</table>

@@ -1,0 +1,201 @@
+{
+  "w": 1500,
+  "h": 696,
+  "accent": "blue",
+  "title": "更新链路与配置收敛：从双套冲突 & 按钮死链到单一真源",
+  "subtitle": "闭环解决 G01（打开更新中心无响应+幽灵跳转）、G05（双自动下载开关）、G06（macOS 静默置灰）、G07（Web/Mobile 残废卡）",
+  "legend": {
+    "title": "图例",
+    "x": 1260,
+    "y": 20,
+    "w": 205,
+    "items": [
+      {
+        "color": "red",
+        "label": "现状断裂 / 冲突"
+      },
+      {
+        "color": "green",
+        "label": "单一真源 / 路由闭环"
+      },
+      {
+        "color": "blue",
+        "label": "平台专属更新体验"
+      }
+    ]
+  },
+  "groups": [
+    {
+      "x": 36,
+      "y": 158,
+      "w": 1428,
+      "h": 225,
+      "title": "Before · 现状更新链路（点击无响应 + 幽灵回跳 + 双配置打架）",
+      "color": "red"
+    },
+    {
+      "x": 36,
+      "y": 412,
+      "w": 1428,
+      "h": 248,
+      "title": "After · 收敛后更新架构（统一 Router + settings.updateCenter 单一真源 + 4 端原生适配）",
+      "color": "green"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "bu1",
+      "x": 64,
+      "y": 216,
+      "w": 230,
+      "h": 120,
+      "title": "About / UpdateCard",
+      "sub": "点击「打开更新中心」\n写 pendingSettingsRequest\n并托管 settings.updates",
+      "color": "red"
+    },
+    {
+      "id": "bu2",
+      "x": 370,
+      "y": 216,
+      "w": 250,
+      "h": 120,
+      "title": "SettingsShell / /me/about",
+      "sub": "无人订阅 pendingRequest！\n当前页点击毫无响应 (G01)\n离开回首页才被强行拉回",
+      "color": "red"
+    },
+    {
+      "id": "bu3",
+      "x": 706,
+      "y": 216,
+      "w": 270,
+      "h": 120,
+      "title": "双开关互相打架 (G05)",
+      "sub": "updates.autoDownload (关)\n≠ updateCenter.bgDownload (开)\nmacOS 直接置灰无解释 (G06)",
+      "color": "orange"
+    },
+    {
+      "id": "bu4",
+      "x": 1064,
+      "y": 216,
+      "w": 366,
+      "h": 120,
+      "title": "Web & Mobile 残废卡 (G07)",
+      "sub": "强渲染灰掉的桌面检查按钮\nWeb SW 就绪态不进 About\nMobile 缺 /me/updates 路由",
+      "color": "red"
+    },
+    {
+      "id": "au-sot",
+      "x": 64,
+      "y": 478,
+      "w": 270,
+      "h": 140,
+      "title": "单一真源与全局导航",
+      "sub": "settings.updateCenter 托管全部策略\nopenUpdateCenter() 直接路由：\nDesktop→?section=updates\nMobile→/me/updates (G01)",
+      "color": "green",
+      "shape": "cyl"
+    },
+    {
+      "id": "au-win",
+      "x": 420,
+      "y": 478,
+      "w": 230,
+      "h": 140,
+      "title": "Desktop Win / Linux",
+      "sub": "原地静默下载 + 安装重启\n仅展示单一后台下载开关\n实时同步更新中心 (G05)",
+      "color": "blue"
+    },
+    {
+      "id": "au-mac",
+      "x": 716,
+      "y": 478,
+      "w": 220,
+      "h": 140,
+      "title": "Desktop macOS",
+      "sub": "隐藏不可用原地开关\n显式「签名 DMG」说明条\n一键跳转公证发布页 (G06)",
+      "color": "teal"
+    },
+    {
+      "id": "au-web",
+      "x": 1002,
+      "y": 478,
+      "w": 204,
+      "h": 140,
+      "title": "Web PWA",
+      "sub": "合并 InstallAppCard\n内联 SW 待刷新横幅\n零 Bento 空洞 (G07/G13)",
+      "color": "purple"
+    },
+    {
+      "id": "au-mob",
+      "x": 1266,
+      "y": 478,
+      "w": 170,
+      "h": 140,
+      "title": "Mobile iOS/And",
+      "sub": "App Store / Play 卡片\n直达 /me/updates\n插件热更新 (G07)",
+      "color": "indigo"
+    }
+  ],
+  "edges": [
+    {
+      "from": "bu1",
+      "to": "bu2",
+      "label": "① 失联",
+      "color": "red",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "from": "bu2",
+      "to": "bu3",
+      "label": "② 割裂",
+      "color": "orange",
+      "fromSide": "right",
+      "toSide": "left",
+      "dash": true
+    },
+    {
+      "from": "bu3",
+      "to": "bu4",
+      "label": "③ 误植",
+      "color": "red",
+      "fromSide": "right",
+      "toSide": "left",
+      "dash": true
+    },
+    {
+      "from": "au-sot",
+      "to": "au-win",
+      "label": "①",
+      "color": "green",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "from": "au-win",
+      "to": "au-mac",
+      "label": "②",
+      "color": "blue",
+      "fromSide": "right",
+      "toSide": "left",
+      "dash": true
+    },
+    {
+      "from": "au-mac",
+      "to": "au-web",
+      "label": "③",
+      "color": "teal",
+      "fromSide": "right",
+      "toSide": "left",
+      "dash": true
+    },
+    {
+      "from": "au-web",
+      "to": "au-mob",
+      "label": "④",
+      "color": "purple",
+      "fromSide": "right",
+      "toSide": "left",
+      "dash": true
+    }
+  ]
+}

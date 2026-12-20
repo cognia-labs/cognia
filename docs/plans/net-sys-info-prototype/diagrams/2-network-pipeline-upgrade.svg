@@ -1,0 +1,132 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1676 660" width="1676" height="660">
+<rect x="0" y="0" width="1676" height="660" fill="#ffffff"/>
+<rect x="32" y="116" width="310" height="510" rx="16" fill="#fff7ed" stroke="#f97316" stroke-width="1.2" stroke-opacity="0.35"/>
+<text x="52" y="143" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15" font-weight="700" fill="#f97316">① 代理与通道五层发现（N2 / N6 / N10）</text>
+<rect x="392" y="116" width="330" height="510" rx="16" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.2" stroke-opacity="0.35"/>
+<text x="412" y="143" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15" font-weight="700" fill="#8b5cf6">② 多源 IP &amp; 分段探测（N1/N3/N4/N5/N8）</text>
+<rect x="772" y="116" width="280" height="510" rx="16" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.2" stroke-opacity="0.35"/>
+<text x="792" y="143" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15" font-weight="700" fill="#3b82f6">③ 统一状态与三态可达性（N9 / N11）</text>
+<rect x="1102" y="116" width="324" height="510" rx="16" fill="#ecfdf5" stroke="#10b981" stroke-width="1.2" stroke-opacity="0.35"/>
+<text x="1122" y="143" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15" font-weight="700" fill="#10b981">④ 全端一致消费面（N7 / N8 / N12）</text>
+<polyline points="320.0,201.0 367.0,201.0 367.0,222.0 406.0,222.0" fill="none" stroke="#f97316" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="414.0,222.0 406.0,226.6 406.0,217.4" fill="#f97316"/>
+<rect x="347.8" y="202.0" width="38.4" height="21" rx="5" fill="#ffffff" fill-opacity="0.92"/>
+<text x="367.0" y="215.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12" fill="#475569" text-anchor="middle">路由策略</text>
+<polyline points="320.0,376.0 367.0,376.0 367.0,349.0 406.0,349.0" fill="none" stroke="#0891b2" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="414.0,349.0 406.0,353.6 406.0,344.4" fill="#0891b2"/>
+<polyline points="320.0,471.0 367.0,471.0 367.0,511.0 406.0,511.0" fill="none" stroke="#f97316" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="414.0,511.0 406.0,515.6 406.0,506.4" fill="#f97316"/>
+<polyline points="700.0,222.0 747.0,222.0 747.0,249.0 786.0,249.0" fill="none" stroke="#8b5cf6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="794.0,249.0 786.0,253.6 786.0,244.4" fill="#8b5cf6"/>
+<polyline points="700.0,349.0 747.0,349.0 747.0,249.0 786.0,249.0" fill="none" stroke="#8b5cf6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="794.0,249.0 786.0,253.6 786.0,244.4" fill="#8b5cf6"/>
+<polyline points="700.0,511.0 747.0,511.0 747.0,292.8 786.0,292.8" fill="none" stroke="#3b82f6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="794.0,292.8 786.0,297.4 786.0,288.2" fill="#3b82f6"/>
+<polyline points="320.0,376.0 362.0,376.0 362.0,622.0 750.0,622.0 750.0,418.0 786.0,418.0" fill="none" stroke="#0891b2" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="794.0,418.0 786.0,422.6 786.0,413.4" fill="#0891b2"/>
+<polyline points="1030.0,212.5 1078.0,212.5 1078.0,209.0 1118.0,209.0" fill="none" stroke="#10b981" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="1126.0,209.0 1118.0,213.6 1118.0,204.4" fill="#10b981"/>
+<polyline points="1030.0,256.3 1078.0,256.3 1078.0,311.0 1118.0,311.0" fill="none" stroke="#10b981" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="1126.0,311.0 1118.0,315.6 1118.0,306.4" fill="#10b981"/>
+<polyline points="1030.0,300.1 1078.0,300.1 1078.0,415.0 1118.0,415.0" fill="none" stroke="#10b981" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="1126.0,415.0 1118.0,419.6 1118.0,410.4" fill="#10b981"/>
+<polyline points="1030.0,418.0 1078.0,418.0 1078.0,233.6 1118.0,233.6" fill="none" stroke="#3b82f6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="1126.0,233.6 1118.0,238.2 1118.0,229.0" fill="#3b82f6"/>
+<polyline points="1030.0,418.0 1078.0,418.0 1078.0,335.6 1118.0,335.6" fill="none" stroke="#3b82f6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="1126.0,335.6 1118.0,340.2 1118.0,331.0" fill="#3b82f6"/>
+<polyline points="1030.0,555.0 1078.0,555.0 1078.0,540.0 1118.0,540.0" fill="none" stroke="#14b8a6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="1126.0,540.0 1118.0,544.6 1118.0,535.4" fill="#14b8a6"/>
+<rect x="54" y="164" width="266" height="74" rx="12" fill="#fff7ed" stroke="#f97316" stroke-width="2"/>
+<text x="187" y="187.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">Layer 1 · OS 系统代理</text>
+<text x="187" y="209.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">macOS scutil · Win 注册表</text>
+<text x="187" y="225.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">Linux gsettings · PAC URL</text>
+
+<rect x="54" y="254" width="266" height="68" rx="12" fill="#fff7ed" stroke="#f97316" stroke-width="2"/>
+<text x="187" y="274.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">Layer 2 · 环境变量</text>
+<text x="187" y="296.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">启动早期快照继承 ENV</text>
+<text x="187" y="312.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">复用 ProxyConfig::from_environment</text>
+
+<rect x="54" y="338" width="266" height="76" rx="12" fill="#ecfeff" stroke="#0891b2" stroke-width="2"/>
+<text x="187" y="362.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">Layer 3 · TUN / VPN 虚拟隧道</text>
+<text x="187" y="384.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">识别 utun / tun / wg / tailscale</text>
+<text x="187" y="400.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">物理网卡速率仍不重复计数</text>
+
+<rect x="54" y="430" width="266" height="82" rx="12" fill="#fff7ed" stroke="#f97316" stroke-width="2"/>
+<text x="187" y="457.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">Layer 4 · 10+ 代理客户端</text>
+<text x="187" y="479.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">Clash Verge (9097) · FlClash · Mihomo</text>
+<text x="187" y="495.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">Surge · Sing-box · Proxyman · Charles</text>
+
+<rect x="54" y="528" width="266" height="76" rx="12" fill="#f8fafc" stroke="#64748b" stroke-width="2"/>
+<text x="187" y="561.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">Layer 5 · 端口握手实测</text>
+<text x="187" y="582.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">HTTP CONNECT / SOCKS5 真实转发校验</text>
+
+<rect x="414" y="164" width="286" height="116" rx="12" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="2"/>
+<text x="557" y="200.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">多源 IP 提供链 + 60s 缓存</text>
+<text x="557" y="222.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">ipinfo.io → Cloudflare Trace → ip.sb</text>
+<text x="557" y="238.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">并发去重 · 代理 revision 变更自动失效</text>
+<text x="557" y="255.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">首屏立显骨架 · 关闭开关严格零外呼</text>
+
+<rect x="414" y="300" width="286" height="98" rx="12" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="2"/>
+<text x="557" y="335.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">直连 vs 代理双路对比</text>
+<text x="557" y="357.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">同时查「当前代理出口」与「本机直连」</text>
+<text x="557" y="373.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">一眼验证代理是否真正生效 + IPv4/IPv6</text>
+
+<rect x="414" y="418" width="286" height="186" rx="12" fill="#eff6ff" stroke="#3b82f6" stroke-width="2"/>
+<text x="557" y="481.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">智能连通性与分段耗时探针</text>
+<text x="557" y="502.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">200/3xx → 绿·可达</text>
+<text x="557" y="519.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">401/405 → 绿·可达（端点需鉴权）</text>
+<text x="557" y="535.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">仅传输错误/超时判红（修复 N1）</text>
+<text x="557" y="552.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">拆出 DNS / TCP / TLS / TTFB 耗时</text>
+
+<rect x="794" y="176" width="236" height="146" rx="12" fill="#eff6ff" stroke="#3b82f6" stroke-width="2"/>
+<text x="912" y="219.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">useNetworkSnapshot()</text>
+<text x="912" y="240.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">替换 27 处裸 navigator.onLine</text>
+<text x="912" y="257.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">三态：online-verified</text>
+<text x="912" y="273.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">/ online-degraded / offline</text>
+<text x="912" y="290.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">+ 复用 network-cost 计费态</text>
+
+<rect x="794" y="356" width="236" height="124" rx="12" fill="#eff6ff" stroke="#3b82f6" stroke-width="2"/>
+<text x="912" y="396.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">NetworkInterfaceDetail[]</text>
+<text x="912" y="418.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">网卡类型(Wi-Fi/有线/VPN)</text>
+<text x="912" y="434.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">LAN IPv4/IPv6 · 上下线</text>
+<text x="912" y="451.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">网关 · DNS 服务器列表</text>
+
+<path d="M794 521.16 A118 13.160000000000002 0 0 1 1030 521.16 L1030 588.84 A118 13.160000000000002 0 0 1 794 588.84 Z" fill="#f0fdfa" stroke="#14b8a6" stroke-width="2"/><ellipse cx="912" cy="521.16" rx="118" ry="13.160000000000002" fill="#f0fdfa" stroke="#14b8a6" stroke-width="2"/>
+<text x="912" y="545.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">脱敏网络诊断块</text>
+<text x="912" y="567.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">IP 后两段掩码 · 隐藏 MAC</text>
+<text x="912" y="583.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">严禁输出任何代理凭据</text>
+
+<rect x="1126" y="168" width="276" height="82" rx="12" fill="#ecfdf5" stroke="#10b981" stroke-width="2"/>
+<text x="1264" y="204.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">设置 → 网络与代理 (4 Tab)</text>
+<text x="1264" y="225.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">跟随系统代理 · 双路IP · 分段测速矩阵</text>
+
+<rect x="1126" y="270" width="276" height="82" rx="12" fill="#ecfdf5" stroke="#10b981" stroke-width="2"/>
+<text x="1264" y="297.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">全端状态栏网络质量芯片</text>
+<text x="1264" y="319.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">桌面 Sparkline+分段条+TUN</text>
+<text x="1264" y="335.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">Web/移动轻量 RTT 芯片</text>
+
+<rect x="1126" y="372" width="276" height="86" rx="12" fill="#ecfdf5" stroke="#10b981" stroke-width="2"/>
+<text x="1264" y="401.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">移动端 /me/network v2</text>
+<text x="1264" y="423.3" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">解除 PairedOnly 封锁 · 未配对可查网</text>
+<text x="1264" y="439.8" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">实时测中继/主机 RTT + LAN IP</text>
+
+<rect x="1126" y="478" width="276" height="124" rx="12" fill="#ecfdf5" stroke="#10b981" stroke-width="2"/>
+<text x="1264" y="518.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">支持报告 &amp; Agent 工具</text>
+<text x="1264" y="540.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">注册 support-report network 段</text>
+<text x="1264" y="556.5" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">新增只读脱敏 network_info 工具</text>
+<text x="1264" y="573.0" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="400" fill="#64748b" text-anchor="middle">Provider 引导复用缓存不重发</text>
+
+<rect x="40" y="34" width="6" height="30" rx="3" fill="#3b82f6"/>
+<text x="58" y="58" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="25" font-weight="700" fill="#1f2d3d">网络信息获取 v2 — 五层自动发现、多源 IP 兜底与分段连通性探测链路</text>
+<text x="58" y="84" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="14.5" fill="#64748b">关闭 N1–N12：系统代理与 TUN 透明感知 · 401/405 准确判可达 · DNS/TCP/TLS/TTFB 拆解 · 直连 vs 代理双路校验</text>
+<rect x="1452" y="116" width="198" height="146" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<text x="1470" y="146" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="13" font-weight="700" fill="#334155">通道色标</text>
+<rect x="1470" y="162" width="16" height="16" rx="4" fill="#fff7ed" stroke="#f97316" stroke-width="1.6"/>
+<text x="1494" y="175" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="13" fill="#334155">Rust cognia-net 原生层</text>
+<rect x="1470" y="188" width="16" height="16" rx="4" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.6"/>
+<text x="1494" y="201" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="13" fill="#334155">TS NetworkSnapshotV1</text>
+<rect x="1470" y="214" width="16" height="16" rx="4" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.6"/>
+<text x="1494" y="227" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="13" fill="#334155">容错/缓存策略</text>
+<rect x="1470" y="240" width="16" height="16" rx="4" fill="#ecfdf5" stroke="#10b981" stroke-width="1.6"/>
+<text x="1494" y="253" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="13" fill="#334155">多端 UI / Agent 输出</text>
+</svg>
