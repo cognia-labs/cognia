@@ -1856,6 +1856,56 @@ describe("durable dispatch bridge", () => {
     )
   })
 
+  it("marks a turn with no usage or no established cost, so the run total reads as a floor", async () => {
+    const coordinator = createDurableTeamCoordinator({ now: () => 10 })
+    await coordinator.prepareRun(team, "run-floor")
+    const dispatch = await beginDurableDispatch({
+      coordinator,
+      team,
+      runId: "run-floor",
+      teammateId: "mate",
+      taskId: "task",
+      access: "read",
+      repositoryId: "primary",
+      now: () => 20,
+    })
+    await completeDisposed(dispatch, { text: "Read it" })
+
+    const child = await getDb().agentTeamChildRuns.get(dispatch.childRunId)
+    expect(child?.resourceUsage).toMatchObject({
+      totalTokens: 0,
+      unmeteredTurns: 1,
+      unpricedTurns: 1,
+    })
+    expect(child?.resourceUsage).not.toHaveProperty("costUsd")
+    const run = await getDb().executionRuns.get("execution:team:run-floor")
+    expect(run?.latestSnapshot?.usage).toMatchObject({ unmeteredTurns: 1, unpricedTurns: 1 })
+  })
+
+  it("keeps a lower-bound usage report marked as unmetered", async () => {
+    const coordinator = createDurableTeamCoordinator({ now: () => 10 })
+    await coordinator.prepareRun(team, "run-partial")
+    const dispatch = await beginDurableDispatch({
+      coordinator,
+      team,
+      runId: "run-partial",
+      teammateId: "mate",
+      taskId: "task",
+      access: "read",
+      repositoryId: "primary",
+      now: () => 20,
+    })
+    await completeDisposed(dispatch, {
+      text: "Read it",
+      usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+      usageIncomplete: true,
+      costUsd: 0.01,
+    })
+    const child = await getDb().agentTeamChildRuns.get(dispatch.childRunId)
+    expect(child?.resourceUsage).toMatchObject({ totalTokens: 15, unmeteredTurns: 1 })
+    expect(child?.resourceUsage).not.toHaveProperty("unpricedTurns")
+  })
+
   it("redacts tool payloads before trajectory and evidence persistence", async () => {
     const coordinator = createDurableTeamCoordinator({ now: () => 30 })
     await coordinator.prepareRun(team, "run-redact")

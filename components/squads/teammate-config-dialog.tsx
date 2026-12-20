@@ -24,7 +24,7 @@
  *     default, never the Squad default.
  */
 
-import { useMemo, useState } from "react"
+import { useMemo, useState, type Dispatch, type SetStateAction } from "react"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 
@@ -47,7 +47,7 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { SettingsCard } from "@/components/settings/common/settings-section"
 import { SandboxPolicyFields } from "@/components/settings/sandbox/sandbox-policy-card"
-import { PresetEditor } from "@/components/settings/presets/preset-editor"
+import { PresetEditor, type PresetEditorOnPatch } from "@/components/settings/presets/preset-editor"
 import type { PresetEditorState } from "@/components/settings/presets/preset-editor-state"
 import { NativeToolsSection } from "@/components/settings/presets/editor-sections/native-tools-section"
 import { CharacterSection } from "@/components/settings/presets/editor-sections/character-section"
@@ -96,7 +96,7 @@ import { FusionActionField } from "@/components/router-fusion/fusion-action-fiel
 import { CogniaModelPicker } from "@/components/agent/external-agent/cognia-model-picker"
 import { getPresetConfig } from "@/lib/ai/agent/external/config/presets"
 import type { ExternalAgentCogniaModelBinding } from "@/types/agent/external-agent"
-import { TeammateModelField, useProviderLabel } from "./teammate-model-field"
+import { formatModelPair, TeammateModelField, useProviderLabel } from "./teammate-model-field"
 import { TeammateTemperatureField } from "./teammate-temperature-field"
 
 export interface TeammateConfigDialogProps {
@@ -147,9 +147,10 @@ export function TeammateConfigDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-3xl">
-        {/* Mounted per opening, so every opening starts a fresh draft. */}
+        {/* Mounted per opening and per teammate, so switching members resets the draft. */}
         {open ? (
           <TeammateConfigEditor
+            key={teammate.id}
             teammate={teammate}
             team={team}
             onClose={() => onOpenChange(false)}
@@ -171,8 +172,6 @@ function TeammateConfigEditor({
 }) {
   const t = useTranslations("agentTeamsWorkspace.teammateConfig")
   const tRuntime = useTranslations("agentTeamsWorkspace.chat.runtime")
-  const tFusion = useTranslations("routerFusionModes")
-  const tSandboxNetwork = useTranslations("settings.sandbox.policy.network")
 
   // What the dialog opened with: the baseline the save diff compares against.
   // Frozen at mount so a parent re-render cannot move it (or reseed the editor).
@@ -209,12 +208,12 @@ function TeammateConfigEditor({
     clampSandboxPolicy(inheritedSandboxPolicy, draft.sandboxPolicy) ?? {}
   const sandboxEnabled = draft.sandboxEnabled ?? team.config.sandboxEnabled ?? false
 
-  const initial = useMemo(() => teammateToPresetState(opened, team), [opened, team])
+  // Freeze the editor seed at mount alongside `opened` so live `team` ticks
+  // (progress, status, token usage) cannot reset unsaved `PresetEditor` edits.
+  const [initial] = useState(() => teammateToPresetState(opened, team))
 
   const pairText = (provider?: string, model?: string) =>
-    provider && model
-      ? `${providerLabel(provider)} · ${model}`
-      : (model ?? (provider ? providerLabel(provider) : t("modelField.unset")))
+    formatModelPair({ provider, model }, providerLabel, t("modelField.unset"))
 
   return (
     <>
@@ -232,10 +231,10 @@ function TeammateConfigEditor({
           requireContent={false}
           unsetLabel={t("inherit")}
           hidePermissionMode={isLead}
-          parameterHint={
+          parameterHint={({ state }) =>
             isLead
               ? t("parameterHint.lead")
-              : draft.runtime && draft.runtime !== "claude"
+              : resolveMemberExternalPresetId(draft, state)
                 ? t("parameterHint.external")
                 : memberRemote
                   ? t("parameterHint.remote")
@@ -298,218 +297,299 @@ function TeammateConfigEditor({
             })
             onClose()
           }}
-          extraSections={({ state, onPatch }) => {
-            const externalPresetId =
-              draft.runtime && draft.runtime !== "claude"
-                ? draft.runtime
-                : state.externalAgentPresetId
-            const effective = resolveTeammateModelSelection({
-              teammate: {
-                role: opened.role,
-                config: {
-                  ...draft,
-                  provider: (state.providerId || undefined) as TeammateConfig["provider"],
-                  model: state.model.trim() || undefined,
-                },
-              },
-              team,
-              catalog,
-            })
-            const reach = isLead
-              ? "always"
-              : teammateParameterSupport({
-                  ...(draft.runtime ? { runtime: draft.runtime } : {}),
-                  ...((effective.provider ?? appDefault.provider)
-                    ? { provider: effective.provider ?? appDefault.provider }
-                    : {}),
-                  ...(externalPresetId ? { externalPresetId } : {}),
-                  remote: memberRemote,
-                }).temperature
-            return (
-              <>
-                <SettingsCard
-                  title={t("rosterSection.title")}
-                  description={t("rosterSection.description")}
-                >
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <Label className="text-xs">{t("rosterSection.runtime")}</Label>
-                      <Select
-                        value={draft.runtime ?? "claude"}
-                        onValueChange={(v) => {
-                          setDraft((prev) => ({
-                            // A runtime switch drops the exact-config pin,
-                            // which names a config of the old runtime.
-                            ...withTeammateRuntime(prev, v as TeammateRuntime),
-                            ...(v === "claude" && !state.externalAgentPresetId && prev.cogniaModel
-                              ? { cogniaModel: null }
-                              : {}),
-                          }))
-                        }}
-                      >
-                        <SelectTrigger className="h-8 text-xs" data-testid="teammate-runtime">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {RUNTIME_OPTIONS.map((r) => (
-                            <SelectItem key={r} value={r}>
-                              {tRuntime(runtimeLabelKey(r))}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    {/* Router + Fusion action (ADR-0188). Auto — the
-                        default — keeps the member's ordinary channel; the
-                        other modes run the member turn as a session-less
-                        child fusion run of the team run. */}
-                    <div className="space-y-1">
-                      <Label className="text-xs" htmlFor="teammate-fusion-action">
-                        {tFusion("field.label")}
-                      </Label>
-                      <FusionActionField
-                        id="teammate-fusion-action"
-                        value={draft.fusionAction}
-                        // The member runs in the TEAM's project; the runtime
-                        // asks the same project for its checkout before a
-                        // delegate turn spends anything.
-                        projectId={team.projectId ?? null}
-                        delivery={draft.fusionDelegateDelivery}
-                        onDeliveryChange={(value) => patchDraft({ fusionDelegateDelivery: value })}
-                        onChange={(value) => patchDraft({ fusionAction: value })}
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label className="text-xs" htmlFor="teammate-specialization">
-                        {t("rosterSection.specialization")}
-                      </Label>
-                      <Input
-                        id="teammate-specialization"
-                        className="h-8 text-xs"
-                        value={draft.specialization ?? ""}
-                        onChange={(e) => patchDraft({ specialization: e.target.value })}
-                        onBlur={(e) =>
-                          patchDraft({ specialization: e.target.value.trim() || undefined })
-                        }
-                      />
-                    </div>
-                  </div>
-                  {!isLead && draft.runtime && draft.runtime !== "claude" && (
-                    <ExternalAgentConfigPinField
-                      presetId={draft.runtime}
-                      presetLabel={tRuntime(runtimeLabelKey(draft.runtime))}
-                      value={draft.externalAgentConfigId}
-                      onChange={(configId) =>
-                        setDraft((prev) => withTeammateConfigPin(prev, configId))
-                      }
-                      data-testid="teammate-config-pin"
-                    />
-                  )}
-                  {!isLead && (
-                    <TeammateGatewayField
-                      key={`${opened.id}:${draft.runtime}:${state.externalAgentPresetId}`}
-                      presetId={externalPresetId}
-                      value={draft.cogniaModel}
-                      onChange={(cogniaModel) => patchDraft({ cogniaModel })}
-                    />
-                  )}
-                  <div className="space-y-1">
-                    <Label className="text-xs">{t("rosterSection.twin")}</Label>
-                    <Select
-                      value={draft.twinId ?? TWIN_NONE_VALUE}
-                      onValueChange={(v) =>
-                        patchDraft({ twinId: v === TWIN_NONE_VALUE ? undefined : v })
-                      }
-                    >
-                      <SelectTrigger className="h-8 text-xs">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value={TWIN_NONE_VALUE}>
-                          {t("rosterSection.twinNone")}
-                        </SelectItem>
-                        {twins.map((tw) => (
-                          <SelectItem key={tw.id} value={tw.id}>
-                            {tw.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <p className="text-[10px] text-muted-foreground">
-                      {t("rosterSection.twinHint")}
-                    </p>
-                  </div>
-                  {/* ADR-0090: inherit | pinned | pool execution binding. */}
-                  <TeammateExecutionBindingField
-                    value={draft.execution}
-                    teamDefault={team.config.defaultExecution}
-                    onChange={(execution) => patchDraft({ execution })}
-                    selection={effective}
-                    catalog={catalog}
-                  />
-                  <TeammateTemperatureField
-                    value={draft.temperature}
-                    onChange={(temperature) => patchDraft({ temperature })}
-                    {...(!isLead && typeof team.config.defaultTemperature === "number"
-                      ? { inherited: team.config.defaultTemperature }
-                      : {})}
-                    reach={reach}
-                  />
-                </SettingsCard>
-                <SettingsCard
-                  title={t("sandboxSection.title")}
-                  description={t("sandboxSection.description")}
-                >
-                  <div className="flex items-center justify-between gap-4">
-                    <div className="space-y-1">
-                      <Label htmlFor={`teammate-sandbox-${opened.id}`}>
-                        {t("sandboxSection.enabled")}
-                      </Label>
-                      <p className="text-xs text-muted-foreground">
-                        {t("sandboxSection.enabledHint")}
-                      </p>
-                    </div>
-                    <Switch
-                      id={`teammate-sandbox-${opened.id}`}
-                      checked={sandboxEnabled}
-                      onCheckedChange={(next) => patchDraft({ sandboxEnabled: next })}
-                      aria-label={t("sandboxSection.enabled")}
-                      data-testid="teammate-sandbox-enabled"
-                    />
-                  </div>
-                  <p className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
-                    {inheritedSandboxPolicy
-                      ? t("sandboxSection.inheritedCeiling", {
-                          cpu: inheritedSandboxPolicy.maxCpuSeconds ?? 0,
-                          memory: inheritedSandboxPolicy.maxMemoryMb ?? 0,
-                          network: tSandboxNetwork(inheritedSandboxPolicy.network ?? "on"),
-                          roots: inheritedSandboxPolicy.writableRoots?.join(", ") || "—",
-                        })
-                      : t("sandboxSection.inheritedNone")}
-                  </p>
-                  <SandboxPolicyFields
-                    policy={effectiveSandboxPolicy}
-                    testIdPrefix="teammate-sandbox-policy"
-                    onChange={(candidate) =>
-                      patchDraft({
-                        sandboxPolicy: clampSandboxPolicy(inheritedSandboxPolicy, candidate),
-                      })
-                    }
-                  />
-                </SettingsCard>
-                <NativeToolsSection state={state} onPatch={onPatch} />
-                <CharacterSection state={state} onPatch={onPatch} />
-                <p className="text-xs text-muted-foreground" data-testid="teammate-character-hint">
-                  {t("characterHint")}
-                </p>
-                <SubagentSection state={state} onPatch={onPatch} />
-                <ExternalPresetSection state={state} onPatch={onPatch} />
-                <TeamCapabilityOverlaySection state={state} teamBundle={team.config.capabilities} />
-              </>
-            )
-          }}
+          extraSections={({ state, onPatch }) => (
+            <MemberExtraSections
+              state={state}
+              onPatch={onPatch}
+              opened={opened}
+              isLead={isLead}
+              draft={draft}
+              setDraft={setDraft}
+              patchDraft={patchDraft}
+              team={team}
+              catalog={catalog}
+              appDefaultProvider={appDefault.provider}
+              memberRemote={memberRemote}
+              twins={twins}
+              inheritedSandboxPolicy={inheritedSandboxPolicy}
+              effectiveSandboxPolicy={effectiveSandboxPolicy}
+              sandboxEnabled={sandboxEnabled}
+            />
+          )}
         />
       </div>
+    </>
+  )
+}
+
+function resolveMemberExternalPresetId(
+  draft: TeammateConfig,
+  state: PresetEditorState
+): string | undefined {
+  return draft.runtime && draft.runtime !== "claude" ? draft.runtime : state.externalAgentPresetId
+}
+
+/**
+ * Shared live resolution of the member's backing agent, external preset id,
+ * and effective/inherited provider/model pairs so the model field, binding
+ * preview, and temperature reach never disagree.
+ */
+function useMemberModelContext({
+  state,
+  draft,
+  team,
+  role,
+  catalog,
+}: {
+  state: PresetEditorState
+  draft: TeammateConfig
+  team: AgentTeam
+  role: AgentTeammate["role"]
+  catalog: ReturnType<typeof teammateModelCatalog>
+}) {
+  const baseAgentId = state.characterPackId
+  const baseAgent = useLiveQuery(
+    () => (baseAgentId ? resolveCharacterById(baseAgentId) : undefined),
+    [baseAgentId]
+  )
+  const externalPresetId = resolveMemberExternalPresetId(draft, state)
+  const lower = { ...draft, provider: undefined, model: undefined }
+  const inherited: TeammateModelSelection = resolveTeammateModelSelection({
+    teammate: { role, config: lower },
+    team,
+    ...(baseAgent ? { baseAgent } : {}),
+    catalog,
+  })
+  const provider = state.providerId || undefined
+  const model = state.model.trim() || undefined
+  const effective: TeammateModelSelection = resolveTeammateModelSelection({
+    teammate: {
+      role,
+      config: { ...lower, provider: provider as TeammateConfig["provider"], model },
+    },
+    team,
+    ...(baseAgent ? { baseAgent } : {}),
+    catalog,
+  })
+  return { baseAgent, externalPresetId, inherited, effective, provider }
+}
+
+function MemberExtraSections({
+  state,
+  onPatch,
+  opened,
+  isLead,
+  draft,
+  setDraft,
+  patchDraft,
+  team,
+  catalog,
+  appDefaultProvider,
+  memberRemote,
+  twins,
+  inheritedSandboxPolicy,
+  effectiveSandboxPolicy,
+  sandboxEnabled,
+}: {
+  state: PresetEditorState
+  onPatch: PresetEditorOnPatch
+  opened: AgentTeammate
+  isLead: boolean
+  draft: TeammateConfig
+  setDraft: Dispatch<SetStateAction<TeammateConfig>>
+  patchDraft: (patch: Partial<TeammateConfig>) => void
+  team: AgentTeam
+  catalog: ReturnType<typeof teammateModelCatalog>
+  appDefaultProvider?: string
+  memberRemote: boolean
+  twins: Awaited<ReturnType<typeof listTwins>>
+  inheritedSandboxPolicy: AgentTeam["config"]["sandboxPolicy"]
+  effectiveSandboxPolicy: NonNullable<TeammateConfig["sandboxPolicy"]>
+  sandboxEnabled: boolean
+}) {
+  const t = useTranslations("agentTeamsWorkspace.teammateConfig")
+  const tRuntime = useTranslations("agentTeamsWorkspace.chat.runtime")
+  const tFusion = useTranslations("routerFusionModes")
+  const tSandboxNetwork = useTranslations("settings.sandbox.policy.network")
+
+  const { externalPresetId, effective } = useMemberModelContext({
+    state,
+    draft,
+    team,
+    role: opened.role,
+    catalog,
+  })
+  const reach = isLead
+    ? "always"
+    : teammateParameterSupport({
+        ...(draft.runtime ? { runtime: draft.runtime } : {}),
+        ...((effective.provider ?? appDefaultProvider)
+          ? { provider: effective.provider ?? appDefaultProvider }
+          : {}),
+        ...(externalPresetId ? { externalPresetId } : {}),
+        remote: memberRemote,
+      }).temperature
+
+  return (
+    <>
+      <SettingsCard title={t("rosterSection.title")} description={t("rosterSection.description")}>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="space-y-1">
+            <Label className="text-xs">{t("rosterSection.runtime")}</Label>
+            <Select
+              value={draft.runtime ?? "claude"}
+              onValueChange={(v) => {
+                setDraft((prev) => ({
+                  // A runtime switch drops the exact-config pin,
+                  // which names a config of the old runtime.
+                  ...withTeammateRuntime(prev, v as TeammateRuntime),
+                  ...(v === "claude" && !state.externalAgentPresetId && prev.cogniaModel
+                    ? { cogniaModel: null }
+                    : {}),
+                }))
+              }}
+            >
+              <SelectTrigger className="h-8 text-xs" data-testid="teammate-runtime">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {RUNTIME_OPTIONS.map((r) => (
+                  <SelectItem key={r} value={r}>
+                    {tRuntime(runtimeLabelKey(r))}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          {/* Router + Fusion action (ADR-0188). Auto — the
+              default — keeps the member's ordinary channel; the
+              other modes run the member turn as a session-less
+              child fusion run of the team run. */}
+          <div className="space-y-1">
+            <Label className="text-xs" htmlFor="teammate-fusion-action">
+              {tFusion("field.label")}
+            </Label>
+            <FusionActionField
+              id="teammate-fusion-action"
+              value={draft.fusionAction}
+              // The member runs in the TEAM's project; the runtime
+              // asks the same project for its checkout before a
+              // delegate turn spends anything.
+              projectId={team.projectId ?? null}
+              delivery={draft.fusionDelegateDelivery}
+              onDeliveryChange={(value) => patchDraft({ fusionDelegateDelivery: value })}
+              onChange={(value) => patchDraft({ fusionAction: value })}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label className="text-xs" htmlFor="teammate-specialization">
+              {t("rosterSection.specialization")}
+            </Label>
+            <Input
+              id="teammate-specialization"
+              className="h-8 text-xs"
+              value={draft.specialization ?? ""}
+              onChange={(e) => patchDraft({ specialization: e.target.value })}
+              onBlur={(e) => patchDraft({ specialization: e.target.value.trim() || undefined })}
+            />
+          </div>
+        </div>
+        {!isLead && draft.runtime && draft.runtime !== "claude" && (
+          <ExternalAgentConfigPinField
+            presetId={draft.runtime}
+            presetLabel={tRuntime(runtimeLabelKey(draft.runtime))}
+            value={draft.externalAgentConfigId}
+            onChange={(configId) => setDraft((prev) => withTeammateConfigPin(prev, configId))}
+            data-testid="teammate-config-pin"
+          />
+        )}
+        {!isLead && (
+          <TeammateGatewayField
+            key={`${opened.id}:${draft.runtime}:${state.externalAgentPresetId}`}
+            presetId={externalPresetId}
+            value={draft.cogniaModel}
+            onChange={(cogniaModel) => patchDraft({ cogniaModel })}
+          />
+        )}
+        <div className="space-y-1">
+          <Label className="text-xs">{t("rosterSection.twin")}</Label>
+          <Select
+            value={draft.twinId ?? TWIN_NONE_VALUE}
+            onValueChange={(v) => patchDraft({ twinId: v === TWIN_NONE_VALUE ? undefined : v })}
+          >
+            <SelectTrigger className="h-8 text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={TWIN_NONE_VALUE}>{t("rosterSection.twinNone")}</SelectItem>
+              {twins.map((tw) => (
+                <SelectItem key={tw.id} value={tw.id}>
+                  {tw.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className="text-[10px] text-muted-foreground">{t("rosterSection.twinHint")}</p>
+        </div>
+        {/* ADR-0090: inherit | pinned | pool execution binding. */}
+        <TeammateExecutionBindingField
+          value={draft.execution}
+          teamDefault={team.config.defaultExecution}
+          onChange={(execution) => patchDraft({ execution })}
+          selection={effective}
+          catalog={catalog}
+        />
+        <TeammateTemperatureField
+          value={draft.temperature}
+          onChange={(temperature) => patchDraft({ temperature })}
+          {...(!isLead && typeof team.config.defaultTemperature === "number"
+            ? { inherited: team.config.defaultTemperature }
+            : {})}
+          reach={reach}
+        />
+      </SettingsCard>
+      <SettingsCard title={t("sandboxSection.title")} description={t("sandboxSection.description")}>
+        <div className="flex items-center justify-between gap-4">
+          <div className="space-y-1">
+            <Label htmlFor={`teammate-sandbox-${opened.id}`}>{t("sandboxSection.enabled")}</Label>
+            <p className="text-xs text-muted-foreground">{t("sandboxSection.enabledHint")}</p>
+          </div>
+          <Switch
+            id={`teammate-sandbox-${opened.id}`}
+            checked={sandboxEnabled}
+            onCheckedChange={(next) => patchDraft({ sandboxEnabled: next })}
+            aria-label={t("sandboxSection.enabled")}
+            data-testid="teammate-sandbox-enabled"
+          />
+        </div>
+        <p className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
+          {inheritedSandboxPolicy
+            ? t("sandboxSection.inheritedCeiling", {
+                cpu: inheritedSandboxPolicy.maxCpuSeconds ?? 0,
+                memory: inheritedSandboxPolicy.maxMemoryMb ?? 0,
+                network: tSandboxNetwork(inheritedSandboxPolicy.network ?? "on"),
+                roots: inheritedSandboxPolicy.writableRoots?.join(", ") || "—",
+              })
+            : t("sandboxSection.inheritedNone")}
+        </p>
+        <SandboxPolicyFields
+          policy={effectiveSandboxPolicy}
+          testIdPrefix="teammate-sandbox-policy"
+          onChange={(candidate) =>
+            patchDraft({
+              sandboxPolicy: clampSandboxPolicy(inheritedSandboxPolicy, candidate),
+            })
+          }
+        />
+      </SettingsCard>
+      <NativeToolsSection state={state} onPatch={onPatch} />
+      <CharacterSection state={state} onPatch={onPatch} />
+      <p className="text-xs text-muted-foreground" data-testid="teammate-character-hint">
+        {t("characterHint")}
+      </p>
+      <SubagentSection state={state} onPatch={onPatch} />
+      <ExternalPresetSection state={state} onPatch={onPatch} />
+      <TeamCapabilityOverlaySection state={state} teamBundle={team.config.capabilities} />
     </>
   )
 }
@@ -541,18 +621,11 @@ function MemberModelField({
   externalLabel: (presetId: string) => string
 }) {
   const t = useTranslations("agentTeamsWorkspace.teammateConfig.modelField")
-  const baseAgentId = state.characterPackId
-  const baseAgent = useLiveQuery(
-    () => (baseAgentId ? resolveCharacterById(baseAgentId) : undefined),
-    [baseAgentId]
-  )
-  const externalPresetId =
-    draft.runtime && draft.runtime !== "claude" ? draft.runtime : state.externalAgentPresetId
-  const lower = { ...draft, provider: undefined, model: undefined }
-  const inherited: TeammateModelSelection = resolveTeammateModelSelection({
-    teammate: { role, config: lower },
+  const { externalPresetId, inherited, effective, provider } = useMemberModelContext({
+    state,
+    draft,
     team,
-    ...(baseAgent ? { baseAgent } : {}),
+    role,
     catalog,
   })
   const inheritedLabel =
@@ -561,17 +634,7 @@ function MemberModelField({
       : inherited.source === "team"
         ? t("inheritedTeam", { pair: pairText(inherited.provider, inherited.model) })
         : t("inheritedApp", { pair: appDefaultText })
-  const provider = state.providerId || undefined
   const model = state.model || undefined
-  const effective = resolveTeammateModelSelection({
-    teammate: {
-      role,
-      config: { ...lower, provider: provider as TeammateConfig["provider"], model },
-    },
-    team,
-    ...(baseAgent ? { baseAgent } : {}),
-    catalog,
-  })
   return (
     <TeammateModelField
       {...(provider ? { provider } : {})}

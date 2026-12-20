@@ -108,6 +108,59 @@ describe("teammateToCharacter", () => {
     expect(c.model).toBeUndefined()
   })
 
+  it("resolves the provider's default model from the catalog and clears baseAgent.modelRouting on provider-only overrides", () => {
+    const baseAgent = {
+      id: "agent-1",
+      name: "Agent",
+      avatarColor: "blue",
+      systemPrompt: "Base.",
+      providerId: "anthropic",
+      model: "claude-opus-4-8",
+      modelRouting: { execute: "claude-opus-4-8" },
+      createdAt: 1,
+      updatedAt: 1,
+    } as Character
+    const c = teammateToCharacter({
+      team: makeTeam(),
+      teammate: makeTeammate({ config: { provider: "openai" } }),
+      resolvedCaps: EMPTY_RESOLVED_CAPABILITIES,
+      baseAgent,
+      catalog: {
+        providersServing: () => [],
+        defaultModelFor: (providerId) => (providerId === "openai" ? "gpt-5.6" : undefined),
+      },
+    })
+    expect(c.providerId).toBe("openai")
+    expect(c.model).toBe("gpt-5.6")
+    expect(c.modelRouting).toBeUndefined()
+  })
+
+  it("uses a pre-resolved selection (for binding / pool rotation) over raw teammate config", () => {
+    const baseAgent = {
+      id: "agent-2",
+      name: "Agent",
+      avatarColor: "blue",
+      systemPrompt: "Base.",
+      providerId: "anthropic",
+      model: "claude-opus-4-8",
+      modelRouting: { execute: "claude-opus-4-8" },
+      createdAt: 1,
+      updatedAt: 1,
+    } as Character
+    const c = teammateToCharacter({
+      team: makeTeam(),
+      teammate: makeTeammate({ config: { provider: "anthropic", model: "claude-sonnet-4-6" } }),
+      resolvedCaps: EMPTY_RESOLVED_CAPABILITIES,
+      baseAgent,
+      // Even when a same-provider selection keeps `source: "agent"`, changing
+      // the model clears `baseAgent.modelRouting` so it cannot override it.
+      selection: { provider: "anthropic", model: "claude-haiku-4-5", source: "agent" },
+    })
+    expect(c.providerId).toBe("anthropic")
+    expect(c.model).toBe("claude-haiku-4-5")
+    expect(c.modelRouting).toBeUndefined()
+  })
+
   it("moves a model-only member to the provider the catalog says serves it", () => {
     const catalog = {
       providersServing: (model: string) => (model === "gpt-5.6" ? ["openai"] : ["anthropic"]),

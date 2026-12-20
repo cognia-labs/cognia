@@ -60,6 +60,18 @@ export function useProviderLabel(): (providerId: string) => string {
   }, [customProviders])
 }
 
+/** Format a provider/model pair consistently across Squad editors. */
+export function formatModelPair(
+  pair: TeammateModelPair,
+  providerLabel: (providerId: string) => string,
+  unsetLabel: string
+): string {
+  const provider = pair.provider?.trim() || undefined
+  const model = pair.model?.trim() || undefined
+  if (provider && model) return `${providerLabel(provider)} · ${model}`
+  return model ?? (provider ? providerLabel(provider) : unsetLabel)
+}
+
 function commitOnEnter(event: KeyboardEvent<HTMLInputElement>) {
   if (event.key === "Enter") {
     event.preventDefault()
@@ -197,7 +209,7 @@ export function TeammateModelField({
           <p
             className={
               hint.tone === "warn"
-                ? "text-[10px] text-amber-600 dark:text-amber-400"
+                ? "text-[10px] text-warning-ink"
                 : "text-[10px] text-muted-foreground"
             }
             data-testid={`${testIdPrefix}-hint`}

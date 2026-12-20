@@ -192,6 +192,19 @@ describe("teammateModelCatalog", () => {
     // A disabled alias routes nowhere.
     expect(view.aliasModelFor?.("powerful", "openai")).toBeUndefined()
   })
+
+  it("exposes a provider's configured default model for provider-only selections", () => {
+    const view = teammateModelCatalog({
+      providerSettings: {
+        openai: { enabled: true, defaultModel: "gpt-5.6-mini" },
+      } as never,
+      customProviders: [
+        { id: "relay", name: "Relay", enabled: true, defaultModel: "relay-1" },
+      ] as never,
+    })
+    expect(view.defaultModelFor?.("openai")).toBe("gpt-5.6-mini")
+    expect(view.defaultModelFor?.("relay")).toBe("relay-1")
+  })
 })
 
 describe("resolveTeammateTemperature", () => {

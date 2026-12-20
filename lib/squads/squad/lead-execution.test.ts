@@ -85,6 +85,82 @@ describe("buildLeadExecutionConfig", () => {
     })
 
     expect(cfg.model).toBe("claude-opus-4-8")
+
+    // Same when `defaultProvider` is omitted (implicit anthropic default).
+    const implicitCfg = buildLeadExecutionConfig({
+      lead: makeLead({ provider: "anthropic" }),
+      settings: makeSettings({ defaultProvider: undefined, defaultModel: "claude-opus-4-8" }),
+    })
+    expect(implicitCfg.model).toBe("claude-opus-4-8")
+  })
+
+  it("infers the serving provider for a model-only lead override from the catalog", () => {
+    const cfg = buildLeadExecutionConfig({
+      lead: makeLead({ model: "gpt-5.6" }),
+      settings: makeSettings({
+        providerSettings: {
+          anthropic: {
+            providerId: "anthropic",
+            enabled: true,
+            apiKey: "sk-ant-test",
+            defaultModel: "claude-opus-4-8",
+          },
+          openai: {
+            providerId: "openai",
+            enabled: true,
+            apiKey: "sk-openai-test",
+            enabledModels: ["gpt-5.6"],
+          },
+        } as unknown as AppSettings["providerSettings"],
+      }),
+    })
+
+    expect(cfg.provider).toBe("openai")
+    expect(cfg.model).toBe("gpt-5.6")
+  })
+
+  it("inherits provider and model from the lead's backing agent when the lead sets neither", () => {
+    const cfg = buildLeadExecutionConfig({
+      lead: makeLead(),
+      baseAgent: { providerId: "openai", model: "gpt-5.6" },
+      settings: makeSettings({
+        providerSettings: {
+          anthropic: {
+            providerId: "anthropic",
+            enabled: true,
+            apiKey: "sk-ant-test",
+            defaultModel: "claude-opus-4-8",
+          },
+          openai: {
+            providerId: "openai",
+            enabled: true,
+            apiKey: "sk-openai-test",
+            enabledModels: ["gpt-5.6"],
+          },
+        } as unknown as AppSettings["providerSettings"],
+      }),
+    })
+
+    expect(cfg.provider).toBe("openai")
+    expect(cfg.model).toBe("gpt-5.6")
+  })
+
+  it("leaves provider open for a routing alias so the router picks the provider", () => {
+    const cfg = buildLeadExecutionConfig({
+      lead: makeLead({ model: "fast" }),
+      settings: makeSettings({
+        modelMappings: [
+          {
+            alias: "fast",
+            enabled: true,
+            providers: [{ providerId: "openai", modelId: "gpt-5.6-mini" }],
+          },
+        ] as AppSettings["modelMappings"],
+      }),
+    })
+
+    expect(cfg.provider).toBeUndefined()
+    expect(cfg.model).toBe("fast")
   })
 
   it("carries the lead's own effort and temperature, an explicit 0 included", () => {

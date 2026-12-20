@@ -39,7 +39,11 @@ jest.mock("@/components/shared/model-select", () => ({
   ),
 }))
 
-import { TeammateModelField, type TeammateModelFieldProps } from "./teammate-model-field"
+import {
+  formatModelPair,
+  TeammateModelField,
+  type TeammateModelFieldProps,
+} from "./teammate-model-field"
 
 const catalog: TeammateModelCatalog = {
   providersServing: (model) =>
@@ -119,9 +123,9 @@ describe("TeammateModelField", () => {
       model: "gpt-5.6",
       effective: { provider: "anthropic", model: "gpt-5.6", source: "member" },
     })
-    expect(screen.getByTestId("teammate-model-hint")).toHaveTextContent(
-      "Anthropic doesn't list gpt-5.6; OpenAI does."
-    )
+    const hint = screen.getByTestId("teammate-model-hint")
+    expect(hint).toHaveTextContent("Anthropic doesn't list gpt-5.6; OpenAI does.")
+    expect(hint).toHaveClass("text-warning-ink")
     fireEvent.click(screen.getByTestId("teammate-model-use-serving"))
     expect(onChange).toHaveBeenLastCalledWith({ provider: "openai", model: "gpt-5.6" })
   })
@@ -171,5 +175,21 @@ describe("TeammateModelField", () => {
     fireEvent.change(input, { target: { value: " gpt-5.6-codex " } })
     fireEvent.blur(input)
     expect(onChange).toHaveBeenLastCalledWith({ model: "gpt-5.6-codex" })
+  })
+})
+
+describe("formatModelPair", () => {
+  const label = (id: string) => (id === "openai" ? "OpenAI" : id)
+
+  it("formats both halves, single halves, empty/whitespace strings, and unset consistently", () => {
+    expect(formatModelPair({ provider: "openai", model: "gpt-5.6" }, label, "Unset")).toBe(
+      "OpenAI · gpt-5.6"
+    )
+    expect(formatModelPair({ model: "gpt-5.6" }, label, "Unset")).toBe("gpt-5.6")
+    expect(formatModelPair({ provider: "openai" }, label, "Unset")).toBe("OpenAI")
+    expect(formatModelPair({ provider: "openai", model: "" }, label, "Unset")).toBe("OpenAI")
+    expect(formatModelPair({ provider: "openai", model: "   " }, label, "Unset")).toBe("OpenAI")
+    expect(formatModelPair({ provider: "  ", model: "" }, label, "Unset")).toBe("Unset")
+    expect(formatModelPair({}, label, "Unset")).toBe("Unset")
   })
 })

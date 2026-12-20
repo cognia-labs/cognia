@@ -8,6 +8,7 @@
 import React from "react"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { TooltipProvider } from "@/components/ui/tooltip"
 
 // Strip motion props that React would warn about on a plain DOM node; the
 // roster now uses variants + AnimatePresence for enter/exit and `layout` for
@@ -315,7 +316,11 @@ describe("AgentTeamMembers", () => {
   it("opens the teammate config dialog from the row menu", async () => {
     const user = userEvent.setup()
     const worker = teammate({ id: "tm_1", name: "Worker One", role: "teammate" })
-    render(<AgentTeamMembers team={buildTeam()} teammates={[worker]} leadId="" />)
+    render(
+      <TooltipProvider>
+        <AgentTeamMembers team={buildTeam()} teammates={[worker]} leadId="" />
+      </TooltipProvider>
+    )
 
     const trigger = screen
       .getAllByRole("button")
@@ -360,7 +365,11 @@ describe("AgentTeamMembers", () => {
   it("closes the config dialog when the teammate dialog requests it", async () => {
     const user = userEvent.setup()
     const worker = teammate({ id: "tm_1", name: "Worker One", role: "teammate" })
-    render(<AgentTeamMembers team={buildTeam()} teammates={[worker]} leadId="" />)
+    render(
+      <TooltipProvider>
+        <AgentTeamMembers team={buildTeam()} teammates={[worker]} leadId="" />
+      </TooltipProvider>
+    )
 
     const trigger = screen
       .getAllByRole("button")

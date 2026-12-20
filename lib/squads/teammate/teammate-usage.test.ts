@@ -118,6 +118,16 @@ describe("normalizeTeammateUsage", () => {
     ).toBeUndefined()
   })
 
+  it("keeps a turn served entirely from the prompt cache", () => {
+    expect(normalizeTeammateUsage({ cacheReadInputTokens: 4000 })).toEqual({
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      cacheReadTokens: 4000,
+    })
+    expect(normalizeTeammateUsage({ cacheWriteTokens: 12 })?.cacheWriteTokens).toBe(12)
+  })
+
   it.each([undefined, null, 3, "x", {}, { contextTokens: 9 }, { promptTokens: -1 }])(
     "reports no usage for %p",
     (value) => {

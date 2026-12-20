@@ -189,7 +189,11 @@ export function DurableOperations({
         ) : null}
         <div className="grid gap-2 text-sm sm:grid-cols-3">
           <span>{t("run.decisionVersion", { value: data.run.decisionVersion })}</span>
-          <span>{t("run.tokens", { value: data.run.resourceUsage?.totalTokens ?? 0 })}</span>
+          <span>
+            {t(data.run.resourceUsage?.unmeteredTurns ? "run.tokensAtLeast" : "run.tokens", {
+              value: data.run.resourceUsage?.totalTokens ?? 0,
+            })}
+          </span>
           <span>{t("run.children", { value: data.children.length })}</span>
         </div>
       </Card>

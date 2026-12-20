@@ -28,7 +28,7 @@ import type { Character } from "@cognia/agent-config-types"
 import type { AgentTeam, AgentTeammate, TeammateRuntime } from "@/types/agent/agent-team"
 import type { AgentPermissionMode, AppSettings } from "@cognia/agent-config-types"
 import { defaultEngineForProvider } from "@/lib/ai/agent/runtime-catalog/types"
-import { collectModelOptions } from "@/lib/ai/model-options"
+import { collectModelOptions, resolveDefaultModelForProvider } from "@/lib/ai/model-options"
 
 /** Where the pair came from, most specific first. */
 export type TeammateModelSource = "budget" | "member" | "agent" | "team" | "app"
@@ -60,6 +60,11 @@ export interface TeammateModelCatalog {
    * without handing the router a choice the pin forbids.
    */
   aliasModelFor?(alias: string, providerId: string): string | undefined
+  /**
+   * The default model configured (or built-in) for one provider, used when a
+   * level pins only a provider and leaves the model open.
+   */
+  defaultModelFor?(providerId: string): string | undefined
 }
 
 /**
@@ -87,6 +92,13 @@ export function teammateModelCatalog(
       const mapping = enabledMappings.find((entry) => entry.alias.trim().toLowerCase() === wanted)
       return mapping?.providers.find((entry) => entry.providerId === providerId)?.modelId
     },
+    defaultModelFor: (providerId) =>
+      resolveDefaultModelForProvider(
+        providerId,
+        undefined,
+        settings?.providerSettings,
+        settings?.customProviders
+      ),
   }
 }
 

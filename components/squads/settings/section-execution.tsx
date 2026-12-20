@@ -35,6 +35,7 @@ import {
 import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
 import { useSquadAppSettings } from "../use-squad-app-settings"
 import {
+  formatModelPair,
   TeammateModelField,
   useProviderLabel,
   type TeammateModelPair,
@@ -75,11 +76,7 @@ export function ExecutionSection({ team }: ExecutionSectionProps) {
   const catalog = useMemo(() => teammateModelCatalog(settings), [settings])
   const providerLabel = useProviderLabel()
   const appDefault = useMemo(() => resolveAppDefaultModel(settings), [settings])
-  const appDefaultText =
-    appDefault.provider && appDefault.model
-      ? `${providerLabel(appDefault.provider)} · ${appDefault.model}`
-      : (appDefault.model ??
-        (appDefault.provider ? providerLabel(appDefault.provider) : t("modelUnset")))
+  const appDefaultText = formatModelPair(appDefault, providerLabel, t("modelUnset"))
 
   const saveDefaultModel = useCallback(
     (pair: TeammateModelPair) => {

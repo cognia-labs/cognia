@@ -42,6 +42,8 @@ import {
   TeammateBindingError,
 } from "./member-execution-target"
 import { __resetFusionScopesForTesting } from "@/lib/router-fusion/gate/explicit-run"
+import { setAgentTraceWriter } from "@cognia/agent-trace/emitter"
+import type { AgentTraceSpan } from "@/types/agent-trace/span"
 
 const mockedBusEmit = emitSystemBusEvent as jest.Mock
 const mockTrackEvent = jest.fn().mockResolvedValue(true)
@@ -248,6 +250,7 @@ let externalCapabilityProfileMock: unknown
 let externalProtocolMock = "acp"
 let externalTransportMock = "stdio"
 let externalEndpointMock: string | undefined
+let externalDefaultPermissionModeMock: string | undefined
 const knownLocalExternalProcessMock = jest.fn((_processId: string) => false)
 jest.mock("@/lib/ai/agent/external/agent-transport", () => ({
   ...jest.requireActual("@/lib/ai/agent/external/agent-transport"),
@@ -272,6 +275,9 @@ jest.mock("@/lib/ai/agent/external/manager", () => ({
         transport: externalTransportMock,
         process: { command: "agent" },
         network: externalEndpointMock ? { endpoint: externalEndpointMock } : undefined,
+        ...(externalDefaultPermissionModeMock
+          ? { defaultPermissionMode: externalDefaultPermissionModeMock }
+          : {}),
       },
     }),
   }),
@@ -561,6 +567,7 @@ beforeEach(() => {
   externalProtocolMock = "acp"
   externalTransportMock = "stdio"
   externalEndpointMock = undefined
+  externalDefaultPermissionModeMock = undefined
   knownLocalExternalProcessMock.mockReturnValue(false)
   remoteHostActiveMock.mockReturnValue(false)
   externalCancelRetiresSessionMock.mockReset().mockReturnValue(false)
@@ -3601,7 +3608,7 @@ describe("dispatchTeammate — member model and parameters", () => {
     ])
   })
 
-  it("gives the tool rail the member's grant and its temperature only on the Cognia engine", async () => {
+  it("passes the member's grant, resolved target and temperature into resolveSendOptions (and applies temperature on AI SDK fallbacks only)", async () => {
     isTauriMock.mockReturnValue(true)
     createSessionMock.mockResolvedValue({ id: "sess1" })
     getSessionMock.mockResolvedValue({ id: "sess1", kind: "team" })
@@ -3609,28 +3616,72 @@ describe("dispatchTeammate — member model and parameters", () => {
     resolveSendOptionsMock.mockResolvedValue({ provider: "openai", model: "gpt-5.6" })
     const { ctx } = makeCtx(
       makeTeammate({
-        config: { provider: "openai", model: "gpt-5.6", temperature: 0.2, effort: "low" },
+        config: {
+          provider: "openai",
+          model: "gpt-5.6",
+          temperature: 0.2,
+          effort: "low",
+        },
       })
     )
     await dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })
     const buildCtx = resolveSendOptionsMock.mock.calls[0][0] as {
       character: { providerId?: string; model?: string }
       capabilityGrants?: unknown[]
+      temperature?: number
     }
     expect(buildCtx.character).toMatchObject({ providerId: "openai", model: "gpt-5.6" })
     expect(buildCtx.capabilityGrants).toEqual([
       { schemaVersion: 1, source: { kind: "agent-team", id: "tm1" }, effort: "low" },
     ])
-    expect(runAndCaptureMock.mock.calls[0][2].modelParams).toEqual({ temperature: 0.2 })
-
-    // Claude Code takes no sampling temperature: nothing is sent there.
-    runAndCaptureMock.mockClear()
-    resolveSendOptionsMock.mockResolvedValue({ provider: "anthropic", model: "claude-sonnet-4-6" })
-    await dispatchTeammate(ctx, { taskId: "t2", prompt: "x" })
+    expect(buildCtx.temperature).toBe(0.2)
+    // Primary attempt leaves SendOptions untouched post-resolution.
     expect(runAndCaptureMock.mock.calls[0][2].modelParams).toBeUndefined()
   })
 
-  it("narrows an external member to its own permission cap and passes its effort", async () => {
+  it("forwards a binding-resolved target onto the tool-rail character", async () => {
+    isTauriMock.mockReturnValue(true)
+    createSessionMock.mockResolvedValue({ id: "sess1" })
+    getSessionMock.mockResolvedValue({ id: "sess1", kind: "team" })
+    runAndCaptureMock.mockResolvedValue({ text: "done" })
+    resolveSendOptionsMock.mockResolvedValue({ provider: "openai", model: "gpt-5.6-mini" })
+    listDeploymentProfilesMock.mockResolvedValue([
+      deploymentProfile("openai", { modelRoles: { fast: "gpt-5.6-mini" } }),
+    ])
+    const { ctx } = makeCtx(
+      makeTeammate({
+        config: {
+          execution: {
+            mode: "pinned",
+            deploymentRef: "openai",
+            modelRole: "fast",
+          },
+        },
+      })
+    )
+    await dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })
+    const buildCtx = resolveSendOptionsMock.mock.calls[0][0] as {
+      character: { providerId?: string; model?: string }
+    }
+    expect(buildCtx.character).toMatchObject({ providerId: "openai", model: "gpt-5.6-mini" })
+  })
+
+  it("hydrates the model catalog from settingsDb when useSettingsStore has no providers", async () => {
+    executeAgentMock.mockResolvedValue({ text: "ok" })
+    getSettingsMock.mockResolvedValue({
+      providerSettings: {
+        openai: { enabled: true, enabledModels: ["gpt-5.6-mini"] },
+      },
+    })
+    const { ctx } = makeCtx(makeTeammate({ config: { model: "gpt-5.6-mini" } }))
+    await dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })
+    expect(executeAgentMock.mock.calls[0][1]).toMatchObject({
+      provider: "openai",
+      model: "gpt-5.6-mini",
+    })
+  })
+
+  it("narrows an external member to its own permission cap, enforces permissionCeiling, and never widens past the agent default", async () => {
     isTauriMock.mockReturnValue(true)
     resolveExternalMock.mockResolvedValue("agent-1")
     externalExecuteMock.mockResolvedValue({ success: true, finalResponse: "ok" })
@@ -3643,7 +3694,39 @@ describe("dispatchTeammate — member model and parameters", () => {
     expect(externalExecuteMock.mock.calls[0][2]).toMatchObject({
       reasoningEffort: "high",
       permissionMode: "plan",
+      permissionCeiling: { permissionMode: "plan" },
     })
+
+    // When the external agent defaults to a stricter mode and the Squad sets no
+    // ceiling, a member setting `bypassPermissions` cannot widen past the agent.
+    externalExecuteMock.mockClear()
+    externalDefaultPermissionModeMock = "default"
+    const { ctx: strictCtx } = makeCtx(
+      makeTeammate({
+        config: { runtime: "codex-app-server", permissionMode: "bypassPermissions" },
+      })
+    )
+    await dispatchTeammate(strictCtx, { taskId: "t2", prompt: "edit code" })
+    expect(externalExecuteMock.mock.calls[0][2]).toMatchObject({
+      permissionMode: "default",
+      permissionCeiling: { permissionMode: "default" },
+    })
+
+    // With no inherited ceiling and no agent default, `bypassPermissions`
+    // imposes no narrowing ceiling and does not trigger a spurious refusal on
+    // non-mode protocols (e.g. `http`).
+    externalExecuteMock.mockClear()
+    externalDefaultPermissionModeMock = undefined
+    externalProtocolMock = "http"
+    const { ctx: openCtx } = makeCtx(
+      makeTeammate({
+        config: { runtime: "codex-app-server", permissionMode: "bypassPermissions" },
+      })
+    )
+    await dispatchTeammate(openCtx, { taskId: "t3", prompt: "edit code" })
+    const openOpts = externalExecuteMock.mock.calls[0][2]
+    expect(openOpts?.permissionMode).toBeUndefined()
+    expect(openOpts?.permissionCeiling).toBeUndefined()
   })
 })
 
@@ -3679,6 +3762,49 @@ describe("dispatchTeammate — usage + signal", () => {
       completionTokens: 5,
       totalTokens: 15,
     })
+  })
+
+  it("books a rejected reply's spend: budget, Usage-tab row and span", async () => {
+    const spans: AgentTraceSpan[] = []
+    setAgentTraceWriter((span) => {
+      spans.push(span)
+    })
+    try {
+      executeAgentMock.mockResolvedValue({ ...textExecutorResult, text: "   " })
+      const { ctx } = makeCtx(makeTeammate())
+      await expect(dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })).rejects.toThrow(
+        /EMPTY_OUTPUT/
+      )
+      expect((ctx.budget as unknown as { add: jest.Mock }).add).toHaveBeenCalledWith({
+        promptTokens: 10,
+        completionTokens: 5,
+        totalTokens: 15,
+      })
+      expect(recordTeamUsageMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          taskId: "t1",
+          usage: expect.objectContaining({ inputTokens: 10, model: "gpt-5.6-mini" }),
+        })
+      )
+      const failed = spans.find((span) => span.status === "error")
+      expect(failed?.usage).toMatchObject({ inputTokens: 10, outputTokens: 5 })
+      expect(failed?.responseModel).toBe("gpt-5.6-mini")
+    } finally {
+      setAgentTraceWriter(null)
+    }
+  })
+
+  it("books a turn served from the prompt cache alone", async () => {
+    executeAgentMock.mockResolvedValue({
+      ...textExecutorResult,
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 900 },
+    })
+    const { ctx } = makeCtx(makeTeammate())
+    const result = await dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })
+    expect(result.usage).toMatchObject({ totalTokens: 0, cacheReadTokens: 900 })
+    expect(recordTeamUsageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ usage: expect.objectContaining({ cacheReadTokens: 900 }) })
+    )
   })
 
   it("books the text turn under the model that served it, not the configured one", async () => {

@@ -1083,6 +1083,9 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
     async complete(result: {
       text: string
       usage?: { promptTokens: number; completionTokens: number; totalTokens: number }
+      /** The reported counts are a lower bound (some call omitted usage). */
+      usageIncomplete?: boolean
+      /** Absent when the turn's cost could not be established here. */
       costUsd?: number
       commitSha?: string
       workspaceRevision?: string
@@ -1225,6 +1228,10 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
           completionTokens: result.usage?.completionTokens ?? 0,
           totalTokens: result.usage?.totalTokens ?? 0,
           ...(result.costUsd !== undefined ? { costUsd: result.costUsd } : {}),
+          // A missing figure is booked as 0 above; these say so, so the run's
+          // total reads as a floor rather than a measured zero.
+          ...(!result.usage || result.usageIncomplete ? { unmeteredTurns: 1 } : {}),
+          ...(result.costUsd === undefined ? { unpricedTurns: 1 } : {}),
           wallTimeMs: Math.max(0, completedAt - startedAt),
           toolTimeMs,
           attempts: attempt,

@@ -33,7 +33,9 @@ import type { TeamNotifierDeps } from "./team-notifier"
 import { createResolveOctokit, createResolveTeamRepo } from "@/lib/github/repository-access"
 import { createRunPrReview } from "./pr-feedback/resolvers"
 import { buildLeadExecutionConfig, readAppSettings } from "./squad/lead-execution"
-import type { AppSettings } from "@cognia/agent-config-types"
+import { resolveTeammateCapabilities } from "./teammate/capability-resolver"
+import { teammateBaseAgentId } from "./teammate/teammate-character"
+import type { AppSettings, Character } from "@cognia/agent-config-types"
 import { resolvePrompt, resolvePromptAsync } from "@/lib/prompts/resolve"
 import { loadPromptOverrideSnapshot, type PromptOverrideSnapshot } from "@/lib/prompts/snapshot"
 import {
@@ -183,10 +185,25 @@ export function buildAgentTeamRuntimeDeps(
     signal: AbortSignal
   }): Promise<string> => {
     const { team, lead, prompt, phase, signal } = params
-    // Resolve BEFORE the pre-hooks fire: an unconfigured provider is a setup
-    // error, not a turn that happened and failed, so it should not open a
-    // hook bracket it will never close meaningfully.
-    const execution = buildLeadExecutionConfig({ lead, settings: await readSettings() })
+    // Resolve BEFORE the pre-hooks fire: an unconfigured provider or missing
+    // backing agent is a setup error, not a turn that happened and failed, so
+    // it should not open a hook bracket it will never close meaningfully.
+    const baseAgentId = teammateBaseAgentId(resolveTeammateCapabilities(team, lead))
+    let baseAgent: Character | undefined
+    if (baseAgentId) {
+      const { resolveCharacterById } = await import("@/lib/db/characters")
+      baseAgent = await resolveCharacterById(baseAgentId)
+      if (!baseAgent) {
+        throw new Error(
+          `Team lead "${lead.name}" is backed by agent "${baseAgentId}", which was not found`
+        )
+      }
+    }
+    const execution = buildLeadExecutionConfig({
+      lead,
+      settings: await readSettings(),
+      ...(baseAgent ? { baseAgent } : {}),
+    })
 
     const hookCtx: AgentHookContext = {
       agentId: `team-lead-${phase}`,

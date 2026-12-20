@@ -161,6 +161,33 @@ describe("DurableOperations", () => {
     })
   })
 
+  it("says the run's token count is a floor while a turn reported no usage", () => {
+    liveValue = {
+      run: {
+        id: "run-1",
+        status: "running",
+        decisionVersion: 0,
+        resourceUsage: { totalTokens: 1200, unmeteredTurns: 1 },
+      },
+      children: [],
+      decisions: [],
+      evidence: [],
+      graph: undefined,
+      deliveryNodes: [],
+      retrospectives: [],
+      environment: undefined,
+    }
+    render(
+      <DurableOperations
+        team={team()}
+        onOpenEditor={jest.fn()}
+        onOpenTerminal={jest.fn()}
+        onOpenBrowser={jest.fn()}
+      />
+    )
+    expect(screen.getByText("At least 1200 tokens")).toBeInTheDocument()
+  })
+
   it("opens the takeover terminal at the persisted child worktree", async () => {
     const user = userEvent.setup()
     const onOpenTerminal = jest.fn()

@@ -31,6 +31,7 @@ import { definePrompt } from "@/lib/prompts/types"
 import {
   resolveTeammateModelSelection,
   type TeammateModelCatalog,
+  type TeammateModelSelection,
 } from "./teammate-model-selection"
 
 /**
@@ -80,9 +81,16 @@ export interface TeammateCharacterInput {
   baseAgent?: Character
   /**
    * The configured catalog, so a level that names only a model takes the
-   * provider that serves it (`resolveTeammateModelSelection`).
+   * provider that serves it (`resolveTeammateModelSelection`), and a level
+   * that names only a provider takes that provider's own default model.
    */
   catalog?: TeammateModelCatalog
+  /**
+   * Pre-resolved provider/model pair (for example, after reconciling an
+   * execution binding or rotating a deployment pool). When supplied, skips
+   * re-running {@link resolveTeammateModelSelection} from the raw teammate.
+   */
+  selection?: TeammateModelSelection
 }
 
 /** The id of the saved agent a teammate runs as, if its capabilities name one. */
@@ -152,13 +160,15 @@ export function teammateToCharacter(input: TeammateCharacterInput): Character {
   const systemPrompt = teammateSystemPrompt({ team, teammate, baseAgent })
 
   // One pair, never two independent halves: see teammate-model-selection.ts.
-  const selection = resolveTeammateModelSelection({
-    teammate,
-    team,
-    ...(baseAgent ? { baseAgent } : {}),
-    ...(modelHint ? { modelHint } : {}),
-    ...(catalog ? { catalog } : {}),
-  })
+  const selection =
+    input.selection ??
+    resolveTeammateModelSelection({
+      teammate,
+      team,
+      ...(baseAgent ? { baseAgent } : {}),
+      ...(modelHint ? { modelHint } : {}),
+      ...(catalog ? { catalog } : {}),
+    })
 
   // The team's lists are what the team grants on top of the backing agent's
   // own. With no backing agent an empty list stays unset, which for MCP means
@@ -219,9 +229,25 @@ export function teammateToCharacter(input: TeammateCharacterInput): Character {
     if (value === undefined) delete character[key]
     else character[key] = value
   }
-  set("model", selection.model)
+  const resolvedModel =
+    selection.model ??
+    (!selection.alias && selection.provider
+      ? catalog?.defaultModelFor?.(selection.provider)
+      : undefined)
+  set("model", resolvedModel)
   // A routing alias (a budget downshift, `fast`) picks its own provider.
   set("providerId", selection.alias ? undefined : selection.provider)
+  // A backing agent's role routing map belongs to that agent's own profile;
+  // when a member, team, binding, or budget hint owns the pair — or when the
+  // resolved provider or model differs from the agent's — drop it so
+  // `resolveAgentModel` cannot override the resolved pair.
+  if (
+    selection.source !== "agent" ||
+    (selection.provider && selection.provider !== baseAgent?.providerId) ||
+    (resolvedModel !== undefined && resolvedModel !== baseAgent?.model)
+  ) {
+    delete character.modelRouting
+  }
   set("allowedTools", allowedTools ? [...allowedTools] : undefined)
   set("mcpServerIds", mcpServerIds ? [...mcpServerIds] : undefined)
   set("skillIds", skillIds)

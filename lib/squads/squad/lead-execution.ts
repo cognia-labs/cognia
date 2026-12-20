@@ -13,10 +13,14 @@
  * planning and review can never drift onto different providers.
  */
 
-import type { AppSettings } from "@cognia/agent-config-types"
+import type { AgentEffortLevel, AppSettings, Character } from "@cognia/agent-config-types"
 import type { ProviderSettingsEntry, RichCustomProviderEntry } from "@/lib/ai/provider-consumption"
 import type { AgentTeammate } from "@/types/agent/agent-team"
 import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
+import {
+  resolveTeammateModelSelection,
+  teammateModelCatalog,
+} from "../teammate/teammate-model-selection"
 
 /**
  * The subset of `ExecuteAgentConfig` that selects a provider/model. Declared
@@ -31,7 +35,7 @@ export interface LeadExecutionConfig {
   customProviders?: RichCustomProviderEntry[]
   defaultProvider?: string
   /** The lead's own reasoning effort; the Team defaults never reach the lead. */
-  effort?: "low" | "medium" | "high" | "xhigh" | "max"
+  effort?: AgentEffortLevel
   /** The lead's own sampling temperature, an explicit 0 included. */
   temperature?: number
 }
@@ -51,21 +55,25 @@ export class LeadProviderConfigurationError extends Error {
 export interface BuildLeadExecutionConfigInput {
   lead: Pick<AgentTeammate, "config">
   settings: AppSettings | null | undefined
+  /** The saved agent backing the lead, when its capabilities name one. */
+  baseAgent?: Pick<Character, "providerId" | "model">
 }
 
 /**
  * Resolve the provider/model inputs for a lead LLM call.
  *
- * Precedence is `lead.config` → application defaults. Note what is deliberately
- * absent: when the lead pins a provider but no model we send **no** model, so
- * that provider's own configured model applies. `executeAgent` resolves
- * `config.model ?? resolution.model`, so passing the app-wide default model
- * alongside a pinned provider would ship e.g. a Claude model id to OpenAI.
+ * Precedence is `lead.config` → `baseAgent` → application defaults, using the
+ * same pair resolver the member editor displays (`resolveTeammateModelSelection`).
+ * Note what is deliberately absent: when the lead pins a provider but no model
+ * we send **no** model, so that provider's own configured model applies.
+ * `executeAgent` resolves `config.model ?? resolution.model`, so passing the
+ * app-wide default model alongside a pinned provider would ship e.g. a Claude
+ * model id to OpenAI.
  */
 export function buildLeadExecutionConfig(
   input: BuildLeadExecutionConfigInput
 ): LeadExecutionConfig {
-  const { lead, settings } = input
+  const { lead, settings, baseAgent } = input
   const providerSettings = settings?.providerSettings as
     Record<string, ProviderSettingsEntry> | undefined
   const customProviders = settings?.customProviders as RichCustomProviderEntry[] | undefined
@@ -80,16 +88,24 @@ export function buildLeadExecutionConfig(
     )
   }
 
-  const provider = lead.config?.provider
+  const selection = resolveTeammateModelSelection({
+    teammate: { role: "lead", config: lead.config },
+    team: { config: {} as never },
+    ...(baseAgent ? { baseAgent } : {}),
+    catalog: teammateModelCatalog(settings),
+  })
+  const provider = selection.alias ? undefined : selection.provider
   // The lead runs on a configured provider, so it reads the app-wide pair on
   // the provider lane: a default chosen from an external agent's own list names
   // no provider and no provider model (`lib/ai/app-default-model.ts`), and
   // inheriting it put the team on a model that cannot be dispatched.
   const appDefault = resolveAppDefaultModel(settings)
   // Only inherit the app default model when the lead is actually running on the
-  // app default provider, see the precedence note above.
-  const inheritsDefaultProvider = !provider || provider === appDefault.provider
-  const model = lead.config?.model ?? (inheritsDefaultProvider ? appDefault.model : undefined)
+  // app default provider (and not a routing alias), see the precedence note above.
+  const effectiveAppDefaultProvider = appDefault.provider ?? "anthropic"
+  const inheritsDefaultProvider =
+    !selection.alias && (!provider || provider === effectiveAppDefaultProvider)
+  const model = selection.model ?? (inheritsDefaultProvider ? appDefault.model : undefined)
 
   // The lead's turns are text-only planning and review, so its effort and
   // temperature reach the model directly; it runs no tools, so a permission
@@ -115,5 +131,8 @@ export function buildLeadExecutionConfig(
  */
 export async function readAppSettings(): Promise<AppSettings | null> {
   const { useSettingsStore } = await import("@/stores/settings")
-  return useSettingsStore.getState().settings ?? null
+  const live = useSettingsStore.getState().settings
+  if (live) return live
+  const persisted = await import("@/lib/db/settings").then((m) => m.getSettings()).catch(() => null)
+  return persisted ?? null
 }

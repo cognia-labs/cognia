@@ -1,3 +1,7 @@
+const resolveCharacterByIdMock = jest.fn<Promise<unknown>, [string]>(async () => undefined)
+jest.mock("@/lib/db/characters", () => ({
+  resolveCharacterById: (id: string) => resolveCharacterByIdMock(id),
+}))
 jest.mock("@/lib/notifications/runtime", () => ({ notify: jest.fn(async () => "notice") }))
 jest.mock("@/lib/execution/personal-visibility", () => ({
   preparePersonalDerivedHistory: jest.fn(async (_sessionId: unknown, messages: unknown[]) => ({
@@ -604,6 +608,62 @@ describe("runLeadPlanning", () => {
       const opts = (executeAgent as jest.Mock).mock.calls[0]?.[1] as Record<string, unknown>
       expect(opts.provider).toBe("openai")
       expect(opts.model).toBe("gpt-5.6-sol")
+    })
+
+    it("inherits the lead's backing agent provider/model when the lead names a characterPackId", async () => {
+      resolveCharacterByIdMock.mockResolvedValueOnce({
+        id: "agent-lead",
+        providerId: "openai",
+        model: "gpt-5.6-sol",
+      })
+      const team = makeTeam()
+      const lead = makeLead({
+        config: {
+          capabilities: { characterPackIds: { replace: ["agent-lead"] } },
+        },
+      })
+      seedStore(team, [lead, makeTeammate()])
+      const executeAgent = jest.fn(async () => ({
+        text: "```json\n{}\n```",
+        channel: "text" as const,
+        toolsAvailable: false,
+      }))
+      const { runLeadPlanning } = buildAgentTeamRuntimeDeps({ executeAgent, readSettings })
+
+      await runLeadPlanning!({
+        team,
+        lead,
+        feedback: undefined,
+        signal: new AbortController().signal,
+      })
+
+      expect(resolveCharacterByIdMock).toHaveBeenCalledWith("agent-lead")
+      const opts = (executeAgent as jest.Mock).mock.calls[0]?.[1] as Record<string, unknown>
+      expect(opts.provider).toBe("openai")
+      expect(opts.model).toBe("gpt-5.6-sol")
+    })
+
+    it("fails closed when the lead's backing characterPackId no longer exists", async () => {
+      resolveCharacterByIdMock.mockResolvedValueOnce(undefined)
+      const team = makeTeam()
+      const lead = makeLead({
+        config: {
+          capabilities: { characterPackIds: { replace: ["deleted-agent"] } },
+        },
+      })
+      seedStore(team, [lead, makeTeammate()])
+      const executeAgent = jest.fn()
+      const { runLeadPlanning } = buildAgentTeamRuntimeDeps({ executeAgent, readSettings })
+
+      await expect(
+        runLeadPlanning!({
+          team,
+          lead,
+          feedback: undefined,
+          signal: new AbortController().signal,
+        })
+      ).rejects.toThrow(/deleted-agent/)
+      expect(executeAgent).not.toHaveBeenCalled()
     })
 
     it("fails with an actionable message when no provider is configured", async () => {

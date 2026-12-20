@@ -24,7 +24,7 @@ import { DEFAULT_ROUTING_CONFIG } from "@cognia/provider-types/model-mapping"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 import { recordTeamUsage, swallowUsageWrite } from "@/lib/db/session-usage"
 import type { AgentTeammate, ResolvedCapabilities } from "@/types/agent/agent-team"
-import type { Character } from "@cognia/agent-config-types"
+import type { AppSettings, Character } from "@cognia/agent-config-types"
 import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
 import {
   deriveExternalSessionPermission,
@@ -267,7 +267,7 @@ export interface DispatchTeammateResult {
 interface MemberTurnParams {
   /** The provider/model pair (`./teammate-model-selection.ts`). */
   selection: TeammateModelSelection
-  catalog: TeammateModelCatalog
+  catalog?: TeammateModelCatalog
   /**
    * The member's effort and narrow-only permission cap, as an `agent-team`
    * capability grant: an input to the resolver, clamped by the same ceilings
@@ -303,7 +303,7 @@ function selectionFromTarget(
     ...(target.provider ? { provider: target.provider } : {}),
     ...(target.model ? { model: target.model } : {}),
     ...(target.alias ? { alias: true } : {}),
-    source: previous.source,
+    source: target.decidedBy === "binding" ? "member" : previous.source,
   }
 }
 
@@ -366,7 +366,8 @@ async function runToolEnabled(
     cwd,
     modelHint,
     ...(baseAgent ? { baseAgent } : {}),
-    ...(member ? { catalog: member.catalog } : {}),
+    ...(member?.catalog ? { catalog: member.catalog } : {}),
+    ...(member ? { selection: member.selection } : {}),
   })
   // The dispatch's resolved system prompt wins over the bridge's default.
   character.systemPrompt = systemPrompt
@@ -446,6 +447,9 @@ async function runToolEnabled(
       // The member's effort and permission cap: resolver inputs, never a
       // post-resolution patch, so the team ceiling still clamps them.
       ...(member?.grants.length ? { capabilityGrants: member.grants } : {}),
+      // The member's sampling temperature: resolver input, applied only when
+      // the resolved engine takes one (`ai-sdk`).
+      ...(member?.temperature !== undefined ? { temperature: member.temperature } : {}),
       routingSurface: "agent",
       routingContextHint: {
         promptText: prompt,
@@ -506,7 +510,7 @@ async function runToolEnabled(
         )
       : undefined
     let candidate = controller?.begin()
-    let attemptOptions = await withMemberTemperature(sendOptions, member?.temperature)
+    let attemptOptions = sendOptions
     let result: Awaited<ReturnType<typeof runner.runAndCaptureAssistantReply>> | undefined
     let lastError: unknown
 
@@ -789,20 +793,36 @@ async function runExternalBacked(
 
   // Cascade: the team is the parent ceiling; the teammate may only further
   // restrict. The team's allow/deny/mode ceiling (when configured) flows in as
-  // the parent so a teammate can never widen beyond it.
+  // the parent so a teammate can never widen beyond it — nor beyond the
+  // external agent's own configured default permission mode.
+  const agentDefaultMode = manager.getAgent(agentId)?.config.defaultPermissionMode
   const inherited = deriveExternalSessionPermission(
     teamCtx.parentPermissionCeiling ?? {},
     teamPermissionCeiling(teamCtx.team.config)
   )
+  const memberPermissionMode = teammate.config?.permissionMode
+    ? deriveExternalSessionPermission(
+        agentDefaultMode ? { permissionMode: agentDefaultMode } : {},
+        { permissionMode: teammateCeilingPermissionMode(teammate.config.permissionMode) }
+      ).permissionMode
+    : undefined
   const merged = deriveExternalSessionPermission(inherited, {
     ...(teammate.config?.tools ? { allowedTools: teammate.config.tools } : {}),
     ...(teammate.config?.sandboxPolicy ? { sandboxPolicy: teammate.config.sandboxPolicy } : {}),
-    // The member's own cap narrows the team's; a protocol that cannot enforce
-    // the result is refused below rather than run wider.
-    ...(teammate.config?.permissionMode
-      ? { permissionMode: teammateCeilingPermissionMode(teammate.config.permissionMode) }
-      : {}),
+    // The member's own cap narrows the team's (and agent's default); a protocol
+    // that cannot enforce the result is refused below rather than run wider.
+    ...(memberPermissionMode ? { permissionMode: memberPermissionMode } : {}),
   })
+  const imposesModeCeiling = Boolean(
+    inherited.permissionMode ||
+    (merged.permissionMode && merged.permissionMode !== "bypassPermissions")
+  )
+  const effectiveCeiling = {
+    ...inherited,
+    ...(imposesModeCeiling && merged.permissionMode
+      ? { permissionMode: merged.permissionMode }
+      : {}),
+  }
   const { authorityFromPermissionCeiling } = await import("@/lib/execution/acting-authority")
   const { externalAuthorityOptions } = await import("@/lib/ai/agent/external/policy/run-authority")
   const inheritedAuthority = await authorityFromPermissionCeiling(
@@ -818,7 +838,7 @@ async function runExternalBacked(
   // Native tool/MCP policy is translated by the manager, before session creation.
   if (merged.sandboxPolicy || teammate.config?.sandboxEnabled || teamCtx.team.config.sandboxEnabled)
     throw new Error("External teammate cannot enforce the inherited sandbox policy")
-  if (merged.permissionMode) {
+  if (imposesModeCeiling && merged.permissionMode) {
     const protocol = manager.getAgent(agentId)?.config.protocol
     if (
       !protocol ||
@@ -941,9 +961,11 @@ async function runExternalBacked(
           // silently ran on whatever its CLI's own config selected.
           ...(model ? { model } : {}),
           ...(reasoningEffort ? { reasoningEffort } : {}),
-          ...(merged.permissionMode ? { permissionMode: merged.permissionMode } : {}),
+          ...(imposesModeCeiling && merged.permissionMode
+            ? { permissionMode: merged.permissionMode }
+            : {}),
           ...(merged.allowedTools ? { allowedTools: merged.allowedTools } : {}),
-          permissionCeiling: Object.keys(inherited).length ? inherited : undefined,
+          permissionCeiling: Object.keys(effectiveCeiling).length ? effectiveCeiling : undefined,
           ...((cwdOverride ?? teamCtx.team.config?.workingDir)
             ? { workingDirectory: cwdOverride ?? teamCtx.team.config?.workingDir }
             : {}),
@@ -1227,6 +1249,9 @@ export async function dispatchTeammate(
   // The member's resolved target; the failure path benches a rate-limited
   // pool deployment so the next dispatch picks another.
   let memberTarget: MemberExecutionTarget | undefined
+  // The turn that ran, kept for the failure path: a reply that fails output
+  // validation or completion still spent its tokens.
+  let spentTurn: TeammateTurnOutcome | undefined
   const settleRemoteDispatch = async (): Promise<void> => {
     const settle = settleRemoteDispatchLease
     settleRemoteDispatchLease = undefined
@@ -1304,16 +1329,32 @@ export async function dispatchTeammate(
     // Under budget pressure the cheap lane wins over the member's own effort.
     const memberEffort = preferCheap ? undefined : teammate.config?.effort
     const memberPermission = teammate.config?.permissionMode
-    const catalog = teammateModelCatalog(useSettingsStore.getState().settings)
+    const hasCatalogData = (s: AppSettings | null | undefined): boolean =>
+      Boolean(
+        s &&
+        (Object.keys(s.providerSettings ?? {}).length > 0 ||
+          (s.customProviders?.length ?? 0) > 0 ||
+          (s.modelMappings?.length ?? 0) > 0)
+      )
+    const storeSettings = useSettingsStore.getState().settings
+    const dbSettings = hasCatalogData(storeSettings)
+      ? undefined
+      : await import("@/lib/db/settings").then((m) => m.getSettings()).catch(() => undefined)
+    const hydratedSettings = hasCatalogData(storeSettings)
+      ? storeSettings
+      : hasCatalogData(dbSettings)
+        ? dbSettings
+        : (dbSettings ?? storeSettings)
+    const catalog = hydratedSettings ? teammateModelCatalog(hydratedSettings) : undefined
     const member: MemberTurnParams = {
       selection: resolveTeammateModelSelection({
         teammate,
         team: teamCtx.team,
         ...(baseAgent ? { baseAgent } : {}),
         ...(modelHint ? { modelHint } : {}),
-        catalog,
+        ...(catalog ? { catalog } : {}),
       }),
-      catalog,
+      ...(catalog ? { catalog } : {}),
       grants:
         memberEffort || memberPermission
           ? [
@@ -1392,6 +1433,7 @@ export async function dispatchTeammate(
     // not reach one.
     let deploymentProfiles: readonly DeploymentProfile[] = []
     let providerAvailable: ((providerId: string) => boolean) | undefined
+    const initialSelection = member.selection
     if (!wantsExternal) {
       const needsProfiles = Boolean(
         binding.policy.deploymentRef ||
@@ -1416,12 +1458,12 @@ export async function dispatchTeammate(
                 teammate,
                 team: teamCtx.team,
                 ...(baseAgent ? { baseAgent } : {}),
-                catalog,
+                ...(catalog ? { catalog } : {}),
               }),
         binding,
         implicitBinding: !teammate.config?.execution && Boolean(teammate.config?.provider),
         deployments: deploymentProfiles,
-        catalog,
+        catalog: catalog ?? teammateModelCatalog(null),
         ...(providerAvailable ? { providerAvailable } : {}),
       })
       if (!resolved.ok) {
@@ -2595,10 +2637,10 @@ export async function dispatchTeammate(
         let next: ReturnType<typeof resolveMemberExecutionTarget>
         try {
           next = resolveMemberExecutionTarget({
-            selection: member.selection,
+            selection: initialSelection,
             binding,
             deployments: deploymentProfiles,
-            catalog,
+            catalog: catalog ?? teammateModelCatalog(null),
             exclude: tried,
             ...(providerAvailable ? { providerAvailable } : {}),
             ...(engine === "claude-agent-sdk" || engine === "ai-sdk"
@@ -2733,6 +2775,43 @@ export async function dispatchTeammate(
     const turn = durableDispatch
       ? await durableDispatch.run(executeTurn, combinedSignal, { deferExecutionStart: true })
       : await executeTurn()
+    spentTurn = turn
+
+    // The spend is booked as soon as the turn returns: a reply the checks
+    // below reject, or a completion that fails, still cost what it cost.
+    if (turn.usage) {
+      const drawn = {
+        promptTokens: turn.usage.promptTokens,
+        completionTokens: turn.usage.completionTokens,
+        totalTokens: turn.usage.totalTokens,
+      }
+      // One accounting authority: the governor's child account when present
+      // (it draws the same root guard), the legacy guard otherwise.
+      if (budgetAccount) budgetAccount.add(drawn)
+      else teamCtx.budget.add(drawn)
+    }
+    // Shadow-write into the unified billing table so standalone team runs
+    // (which otherwise only emit agent-trace spans) count toward Usage-tab
+    // spend — unless another writer owns this turn's row (the gateway, the
+    // fusion ledger). Keyed by the durable child, so a revision of the same
+    // task books its own row instead of overwriting the first attempt's, and
+    // a redelivered attempt overwrites its own.
+    // Fire-and-forget — never let the billing mirror fail the turn.
+    const usageRow = teammateUsageRow(turn)
+    if (usageRow) {
+      swallowUsageWrite(
+        recordTeamUsage({
+          runId: teamCtx.runId,
+          teammateId: teammate.id,
+          taskId: args.taskId,
+          ...(durableDispatch ? { attemptId: durableDispatch.childRunId } : {}),
+          usage: {
+            ...usageRow,
+            ...(teamCtx.team.projectId ? { projectId: teamCtx.team.projectId } : {}),
+          },
+        })
+      )
+    }
 
     const text = (turn.text ?? "").toString()
     const trimmed = text.trim()
@@ -2776,6 +2855,7 @@ export async function dispatchTeammate(
               completionTokens: turn.usage.completionTokens,
               totalTokens: turn.usage.totalTokens,
             },
+            ...(turn.usage.incomplete ? { usageIncomplete: true } : {}),
           }
         : {}),
       ...(turnCost?.known ? { costUsd: turnCost.costUsd } : {}),
@@ -2786,38 +2866,6 @@ export async function dispatchTeammate(
     })
     await settleRemoteDispatch()
     teamCtx.pool.recordSuccess(teammate.id)
-    if (turn.usage) {
-      const drawn = {
-        promptTokens: turn.usage.promptTokens,
-        completionTokens: turn.usage.completionTokens,
-        totalTokens: turn.usage.totalTokens,
-      }
-      // One accounting authority: the governor's child account when present
-      // (it draws the same root guard), the legacy guard otherwise.
-      if (budgetAccount) budgetAccount.add(drawn)
-      else teamCtx.budget.add(drawn)
-    }
-    // Shadow-write into the unified billing table so standalone team runs
-    // (which otherwise only emit agent-trace spans) count toward Usage-tab
-    // spend — unless another writer owns this turn's row (the gateway, the
-    // fusion ledger). Keyed by the durable child, so a revision of the same
-    // task books its own row instead of overwriting the first attempt's.
-    // Fire-and-forget — never let the billing mirror fail the turn.
-    const usageRow = teammateUsageRow(turn)
-    if (usageRow) {
-      swallowUsageWrite(
-        recordTeamUsage({
-          runId: teamCtx.runId,
-          teammateId: teammate.id,
-          taskId: args.taskId,
-          ...(durableDispatch ? { attemptId: durableDispatch.childRunId } : {}),
-          usage: {
-            ...usageRow,
-            ...(teamCtx.team.projectId ? { projectId: teamCtx.team.projectId } : {}),
-          },
-        })
-      )
-    }
     if (args.recordToStore) {
       teamCtx.storeWriter.addMessage({
         teamId: teamCtx.teamId,
@@ -2909,11 +2957,16 @@ export async function dispatchTeammate(
       await parkSquadRecovery(teamCtx.runId, teamCtx.teamId, sshWait).catch(() => undefined)
     }
     if (!waiting) reporter?.finalize("failed")
-    if (span)
+    if (span) {
+      // A turn that ran before the failure keeps its measured usage and model.
+      const spentModel = spentTurn ? teammateResponseModel(spentTurn.billing) : undefined
       endSpan(span.spanId, {
+        ...(spentTurn?.usage ? { usage: teammateSpanUsage(spentTurn.usage) } : {}),
+        ...(spentModel ? { responseModel: spentModel } : {}),
         errorType: err instanceof Error ? err.name : "Error",
         errorMessage: err instanceof Error ? err.message : String(err),
       })
+    }
     if (!waiting) {
       teamCtx.pool.recordFailure(teammate.id, err)
       budgetAccount?.recordFailure()

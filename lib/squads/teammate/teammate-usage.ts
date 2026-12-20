@@ -115,10 +115,6 @@ export function normalizeTeammateUsage(value: unknown): TeammateTokenUsage | und
 
   const orchestration =
     count(raw.promptTokens) !== undefined || count(raw.completionTokens) !== undefined
-  const reported =
-    orchestration || count(raw.inputTokens) !== undefined || count(raw.outputTokens) !== undefined
-  if (!reported) return undefined
-
   const cacheReadTokens = firstCount(raw, "cacheReadTokens", "cacheReadInputTokens")
   const cacheWriteTokens = firstCount(
     raw,
@@ -126,6 +122,15 @@ export function normalizeTeammateUsage(value: unknown): TeammateTokenUsage | und
     "cacheCreationTokens",
     "cacheCreationInputTokens"
   )
+  // A turn served entirely from the prompt cache still reports usage: a
+  // cache-only block is usage, not an absence of it.
+  const reported =
+    orchestration ||
+    count(raw.inputTokens) !== undefined ||
+    count(raw.outputTokens) !== undefined ||
+    cacheReadTokens !== undefined ||
+    cacheWriteTokens !== undefined
+  if (!reported) return undefined
   let promptTokens = orchestration ? (count(raw.promptTokens) ?? 0) : (count(raw.inputTokens) ?? 0)
   const completionTokens = orchestration
     ? (count(raw.completionTokens) ?? 0)

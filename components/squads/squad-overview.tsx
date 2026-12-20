@@ -317,11 +317,21 @@ function LatestRunSection({
       <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 @lg/console-card:grid-cols-4">
         <Fact label={t("latestRun.started")}>{format.relativeTime(run.startedAt, now)}</Fact>
         <Fact label={t("latestRun.duration")}>{formatDurationShort(duration)}</Fact>
+        {/* A turn the totals leave out (no usage reported, or no price) makes
+            them a floor, and the fact says so rather than passing as the bill. */}
         <Fact label={t("latestRun.tokens")}>
-          {usage ? formatTokens(usage.totalTokens) : t("latestRun.unknown")}
+          {usage
+            ? usage.unmeteredTurns
+              ? t("latestRun.atLeast", { value: formatTokens(usage.totalTokens) })
+              : formatTokens(usage.totalTokens)
+            : t("latestRun.unknown")}
         </Fact>
         <Fact label={t("latestRun.cost")}>
-          {usage?.costUsd !== undefined ? formatUsd(usage.costUsd) : t("latestRun.unknown")}
+          {usage?.costUsd !== undefined
+            ? usage.unpricedTurns
+              ? t("latestRun.atLeast", { value: formatUsd(usage.costUsd) })
+              : formatUsd(usage.costUsd)
+            : t("latestRun.unknown")}
         </Fact>
       </dl>
     </OverviewSection>

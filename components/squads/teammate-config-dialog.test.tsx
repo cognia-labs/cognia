@@ -35,9 +35,10 @@ jest.mock("@/lib/plugin/registries/native-anthropic-tool-registry", () => ({
 jest.mock("@/lib/plugin/registries/character-pack-registry", () => ({
   listAllPackCharacters: () => [],
 }))
+const resolveCharacterByIdMock = jest.fn<unknown, [string]>(() => undefined)
 jest.mock("@/lib/db/characters", () => ({
   listCharacters: () => Promise.resolve([]),
-  resolveCharacterById: () => undefined,
+  resolveCharacterById: (id: string) => resolveCharacterByIdMock(id),
 }))
 jest.mock("@/lib/agent/builtin-catalog/projection", () => ({
   resolveAllSubagents: () => ({}),
@@ -428,6 +429,95 @@ describe("TeammateConfigDialog", () => {
       expect(screen.getByTestId("capability-parameter-hint")).toHaveTextContent(
         "parameterHint.lead"
       )
+    })
+
+    it("shows the external parameter hint for a capability-only external preset", () => {
+      render(
+        <TeammateConfigDialog
+          open
+          onOpenChange={() => {}}
+          teammate={{
+            ...teammate,
+            config: {
+              runtime: "claude",
+              capabilities: { externalAgentPresetIds: { replace: ["codex"] } },
+            },
+          }}
+          team={team}
+        />
+      )
+      expect(screen.getByTestId("capability-parameter-hint")).toHaveTextContent(
+        "parameterHint.external"
+      )
+    })
+
+    it("computes temperature reach using the backing agent's provider", () => {
+      resolveCharacterByIdMock.mockImplementation((id) =>
+        id === "agent-openai"
+          ? { id: "agent-openai", providerId: "openai", model: "gpt-5.6" }
+          : undefined
+      )
+      try {
+        render(
+          <TeammateConfigDialog
+            open
+            onOpenChange={() => {}}
+            teammate={{
+              ...teammate,
+              config: {
+                capabilities: { characterPackIds: { replace: ["agent-openai"] } },
+              },
+            }}
+            team={team}
+          />
+        )
+        // An OpenAI backing agent runs on the AI SDK engine (`reach = "always"`),
+        // so the Claude Code `reach.textOnly` warning does not appear.
+        expect(screen.queryByTestId("teammate-temperature-note")).not.toBeInTheDocument()
+      } finally {
+        resolveCharacterByIdMock.mockImplementation(() => undefined)
+      }
+    })
+
+    it("resets the draft when switching teammates while the dialog stays open", async () => {
+      const other: AgentTeammate = {
+        ...teammate,
+        id: "t2",
+        name: "Architect",
+        config: { specialization: "architecture" },
+      }
+      const { rerender } = render(
+        <TeammateConfigDialog open onOpenChange={() => {}} teammate={teammate} team={team} />
+      )
+      expect(screen.getByText('title:{"name":"Alice"}')).toBeInTheDocument()
+      // Dirty both PresetEditor state (name) and draft state (specialization) on t1.
+      fireEvent.change(screen.getByDisplayValue("Alice"), { target: { value: "Dirty Name" } })
+      fireEvent.change(screen.getByLabelText("rosterSection.specialization"), {
+        target: { value: "dirty-spec" },
+      })
+      rerender(<TeammateConfigDialog open onOpenChange={() => {}} teammate={other} team={team} />)
+      expect(screen.getByText('title:{"name":"Architect"}')).toBeInTheDocument()
+      expect(screen.getByLabelText("rosterSection.specialization")).toHaveValue("architecture")
+      expect(screen.queryByDisplayValue("Dirty Name")).not.toBeInTheDocument()
+      expect((await save("t2")).config).toEqual({ specialization: "architecture" })
+    })
+
+    it("preserves unsaved PresetEditor edits when live team props tick while open on the same teammate", () => {
+      const { rerender } = render(
+        <TeammateConfigDialog open onOpenChange={() => {}} teammate={teammate} team={team} />
+      )
+      fireEvent.change(screen.getByDisplayValue(teammate.name), {
+        target: { value: "Edited Member" },
+      })
+      rerender(
+        <TeammateConfigDialog
+          open
+          onOpenChange={() => {}}
+          teammate={teammate}
+          team={{ ...team, progress: 50, status: "executing" }}
+        />
+      )
+      expect(screen.getByDisplayValue("Edited Member")).toBeInTheDocument()
     })
   })
 

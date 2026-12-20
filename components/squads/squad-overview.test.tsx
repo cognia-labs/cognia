@@ -291,6 +291,36 @@ describe("latest run", () => {
     expect(section).not.toHaveTextContent("Not recorded")
   })
 
+  /** A turn left out of the totals makes them a floor, never the bill. */
+  it("says the spend is at least the total while a turn went unmetered or unpriced", () => {
+    const run = {
+      id: "execution:team:r1",
+      kind: "team",
+      sourceId: "r1",
+      title: "Remote run",
+      status: "completed",
+      currentRevision: 3,
+      startedAt: 1_000,
+      updatedAt: 5_000,
+      endedAt: 5_000,
+      latestSnapshot: {
+        usage: {
+          promptTokens: 2000,
+          completionTokens: 500,
+          totalTokens: 2500,
+          costUsd: 1.25,
+          unmeteredTurns: 1,
+          unpricedTurns: 2,
+          wallTimeMs: 90_000,
+        },
+      },
+    } as unknown as ExecutionRun
+    mount({ control: control({ run }) })
+    const section = screen.getByTestId("squad-overview-latest-run")
+    expect(section).toHaveTextContent("At least 2.5K")
+    expect(section).toHaveTextContent("At least $1.25")
+  })
+
   /** A companion may carry the journal row without the durable record. */
   it("falls back to the run title and says usage was not recorded", () => {
     const run = {
