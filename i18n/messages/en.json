@@ -12001,6 +12001,7 @@
         "unsnooze": "Couldn't end the snooze."
       },
       "actionLocked": "This conversation is read-only while it is handed off to another device.",
+      "petConversationKept": "This is your pet's conversation. It can't be deleted, archived, unpinned or moved, only cleared.",
       "undoFailed": "Couldn't undo that change."
     },
     "slashCommand": {
@@ -17651,6 +17652,7 @@
       "branch": "Branch conversation",
       "branchedFrom": "Branched conversation — open parent",
       "cancel": "Cancel",
+      "clearConversation": "Clear conversation",
       "codexHandoffPending": "The Codex import outcome is pending. Check Codex App before retrying; your source task is preserved.",
       "codexHandoffPiiBlocked": "Sensitive information was detected in the handoff. Remove or redact it before exporting.",
       "codexHandoffTargetMissing": "The linked Codex task is not available locally. Open it in Codex App and retry importing.",
@@ -17686,6 +17688,7 @@
       "openInTerminalFailed": "Could not export this conversation for the terminal",
       "openedInCodexApp": "Opened in the Codex app.",
       "openedInTerminal": "Run in your terminal: {command}",
+      "petConversation": "Pet conversation",
       "pin": "Pin",
       "pinned": "Pinned",
       "placeholderTitle": "New conversation",
@@ -38315,15 +38318,32 @@
       "moveLeft": "Move desktop pet left",
       "moveRight": "Move desktop pet right",
       "moveUp": "Move desktop pet up",
+      "openConversation": "Talk to the pet",
       "resetPosition": "Reset desktop pet position",
       "toggleClickThrough": "Toggle pet click-through",
       "toggleDnd": "Toggle pet do not disturb",
       "toggleWindow": "Toggle desktop pet"
     },
+    "conversation": {
+      "badge": "Pet conversation",
+      "clear": {
+        "action": "Clear conversation",
+        "cancel": "Cancel",
+        "clearing": "Clearing…",
+        "confirm": "Clear conversation",
+        "description": "Every message in it is deleted and a new, empty conversation takes its place. What {name} remembers about you stays.",
+        "done": "The conversation with {name} is empty again.",
+        "failed": "The pet conversation could not be cleared",
+        "kept": "{name} has a new, empty conversation. The old one could not be deleted and stays in your chats.",
+        "title": "Clear the conversation with {name}?"
+      },
+      "openFailed": "The pet conversation could not be opened"
+    },
     "figure": {
       "label": "Desktop pet",
       "labelResting": "Desktop pet, do not disturb",
       "menu": {
+        "conversation": "Talk to the pet",
         "dnd": "Do not disturb",
         "dndEnd": "End do not disturb",
         "dndPresets": {
@@ -38353,6 +38373,25 @@
       "noModel": "No Live2D model yet. Import one under Appearance below to bring it to life.",
       "unavailable": {
         "coreMissing": "The Live2D runtime isn't ready, so the built-in mascot is showing for now."
+      }
+    },
+    "picker": {
+      "existing": {
+        "choose": "Choose an agent…",
+        "choosing": "Setting up…",
+        "description": "Any agent can be the pet. It keeps its own prompt, model, tools and memory.",
+        "title": "Use an agent you have"
+      },
+      "failed": "The pet could not be set",
+      "intro": "Pick the agent that lives on your desktop: make a new one, or use one you already have.",
+      "template": {
+        "agentDescription": "Your desktop pet.",
+        "create": "Create pet",
+        "creating": "Creating…",
+        "defaultName": "Pebble",
+        "description": "Warm, brief and conversational. It remembers what you tell it.",
+        "nameLabel": "Name",
+        "title": "Create a pet"
       }
     },
     "settingsSection": {
@@ -61136,7 +61175,7 @@
           "title": "Skin and motion"
         }
       },
-      "description": "Your pet on the desktop: how it looks, its window and do not disturb.",
+      "description": "Your pet on the desktop: the agent you talk to, how it looks, its window and do not disturb.",
       "desktopPet": {
         "clickThrough": {
           "description": "Let clicks pass through the pet to whatever is behind it.",
@@ -61357,6 +61396,10 @@
             "description": "Quiet the pet for a while",
             "label": "Do not disturb"
           },
+          "pet": {
+            "description": "The agent that is your pet, and its conversation",
+            "label": "Pet"
+          },
           "windows": {
             "description": "The pet figure on your desktop",
             "label": "Windows"
@@ -61376,6 +61419,18 @@
         "preview": "Preview Nia",
         "use": "Use Nia"
       },
+      "petPane": {
+        "change": "Change pet",
+        "changeHint": "The current conversation stays in your chats as an ordinary one, and the new pet starts a conversation of its own.",
+        "clear": "Clear conversation",
+        "description": "Your pet is an agent. You talk with it in one conversation, pinned at the top of your chats.",
+        "editAgent": "Edit agent",
+        "keep": "Keep {name}",
+        "loading": "Loading your pet…",
+        "missing": "Your pet's agent can't be found. It may come from a plugin that is switched off. Pick another pet, or turn the plugin back on.",
+        "openConversation": "Open conversation",
+        "title": "Your pet"
+      },
       "remote": {
         "dnd": {
           "description": "Quiet your desktop's pet from here.",
@@ -61390,6 +61445,8 @@
         },
         "invalid": "Your desktop answered something this app can't read. Update both apps.",
         "loading": "Reaching your desktop…",
+        "openConversation": "Open the pet conversation",
+        "openConversationHint": "Opens in your chats, where it is an ordinary conversation.",
         "retry": "Try again",
         "stale": {
           "invalid": "Your desktop's latest answer couldn't be read. This is what it last showed.",

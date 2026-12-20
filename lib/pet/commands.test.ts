@@ -21,6 +21,11 @@ jest.mock("@/lib/tauri/pet-window", () => ({
 }))
 
 jest.mock("@/lib/platform/detect", () => ({ isTauri: jest.fn(() => true) }))
+
+const requestPetConversation = jest.fn(() => true)
+jest.mock("@/lib/pet/open-conversation", () => ({
+  requestPetConversation: () => requestPetConversation(),
+}))
 jest.mock("@/lib/platform/os", () => ({ isMacOs: () => true }))
 
 const save = jest.fn()
@@ -71,10 +76,12 @@ import {
   hideDesktopPetWindow,
   moveDesktopPetBy,
   openDesktopPetWindow,
+  PET_CONVERSATION_COMMAND_ID,
   PET_KEYBOARD_MOVE_STEP_CSS,
   PET_WINDOW_ACTION_COMMAND_IDS,
   PET_WINDOW_COMMAND_ID,
   registerPetCommands,
+  registerPetConversationCommand,
   registerPetWindowActionCommands,
   registerPetWindowCommand,
   resetDesktopPetPosition,
@@ -84,6 +91,7 @@ import {
 } from "./commands"
 
 beforeEach(() => {
+  requestPetConversation.mockClear()
   registerCommand.mockReset()
   registerCommand.mockImplementation(() => jest.fn())
   updateDesktopPetSettingsSpy.mockClear()
@@ -103,11 +111,12 @@ beforeEach(() => {
 })
 
 describe("registerPetCommands", () => {
-  it("registers the window toggle and the seven window actions under the Pet category", () => {
+  it("registers the window toggle, the conversation and the seven window actions under the Pet category", () => {
     registerPetCommands()
     const ids = registerCommand.mock.calls.map(([reg]) => reg.id)
     expect(ids).toEqual([
       "pet.toggle-window",
+      "pet.open-conversation",
       "pet.toggle-click-through",
       "pet.toggle-dnd",
       "pet.reset-position",
@@ -116,7 +125,11 @@ describe("registerPetCommands", () => {
       "pet.move-left",
       "pet.move-right",
     ])
-    expect(ids).toEqual([PET_WINDOW_COMMAND_ID, ...PET_WINDOW_ACTION_COMMAND_IDS])
+    expect(ids).toEqual([
+      PET_WINDOW_COMMAND_ID,
+      PET_CONVERSATION_COMMAND_ID,
+      ...PET_WINDOW_ACTION_COMMAND_IDS,
+    ])
     for (const [reg] of registerCommand.mock.calls) {
       expect(reg.pluginId).toBeNull()
       expect(reg.category).toBe("Pet")
@@ -133,20 +146,31 @@ describe("registerPetCommands", () => {
     expect(openPetWindow).toHaveBeenCalledTimes(1)
   })
 
-  it("forwards localized titles to both registrations", () => {
+  it("pet.open-conversation asks the main window to open the pet conversation", () => {
+    registerPetCommands()
+    const handler = registerCommand.mock.calls.find(
+      ([reg]) => reg.id === "pet.open-conversation"
+    )![0].handler
+    expect(handler()).toBe(true)
+    expect(requestPetConversation).toHaveBeenCalledTimes(1)
+  })
+
+  it("forwards localized titles to every registration", () => {
     registerPetCommands({
       windowTitle: "切换桌宠",
+      conversationTitle: "与桌宠对话",
       windowActionTitles: { "pet.toggle-dnd": "切换桌宠勿扰" },
     })
     const byId = Object.fromEntries(registerCommand.mock.calls.map(([reg]) => [reg.id, reg.title]))
     expect(byId["pet.toggle-window"]).toBe("切换桌宠")
+    expect(byId["pet.open-conversation"]).toBe("与桌宠对话")
     expect(byId["pet.toggle-dnd"]).toBe("切换桌宠勿扰")
     // An action without a localized title keeps its English fallback.
     expect(byId["pet.reset-position"]).toBe("Reset desktop pet position")
   })
 
-  it("returns a dispose function that unregisters all eight commands", () => {
-    const disposeFns = Array.from({ length: 8 }, () => jest.fn())
+  it("returns a dispose function that unregisters all nine commands", () => {
+    const disposeFns = Array.from({ length: 9 }, () => jest.fn())
     let call = 0
     registerCommand.mockImplementation(() => disposeFns[call++])
     const disposeAll = registerPetCommands()
@@ -157,6 +181,11 @@ describe("registerPetCommands", () => {
   it("registerPetWindowCommand falls back to the English title", () => {
     registerPetWindowCommand()
     expect(registerCommand.mock.calls[0][0].title).toBe("Toggle desktop pet")
+  })
+
+  it("registerPetConversationCommand falls back to the English title", () => {
+    registerPetConversationCommand()
+    expect(registerCommand.mock.calls[0][0].title).toBe("Talk to the pet")
   })
 })
 

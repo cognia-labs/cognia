@@ -3117,6 +3117,7 @@
       "unsnooze": "无法取消稍后提醒。"
     },
     "actionLocked": "该对话正在交接到另一台设备，期间为只读。",
+    "petConversationKept": "这是桌宠对话，不能删除、归档、取消置顶或移动，只能清空。",
     "undoFailed": "无法撤销该操作。"
   },
   "slashCommand": {

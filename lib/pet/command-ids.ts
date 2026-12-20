@@ -9,6 +9,12 @@
 /** The window toggle's command id (global hotkey, tray, ⌘K). */
 export const PET_WINDOW_COMMAND_ID = "pet.toggle-window"
 
+/**
+ * Opens the pet conversation (⌘K, the tray's command list). Not offered for a
+ * global chord: the pet's one chord stays the window toggle (ADR-0273 §4).
+ */
+export const PET_CONVERSATION_COMMAND_ID = "pet.open-conversation"
+
 /** Keyboard-accessible desktop pet controls, plus do not disturb (ADR-0273 §9). */
 export const PET_WINDOW_ACTION_COMMAND_IDS = [
   "pet.toggle-click-through",

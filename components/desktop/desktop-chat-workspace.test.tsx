@@ -305,6 +305,16 @@ jest.mock("@/hooks/chat/use-draft-checkout", () => ({
   useDraftCheckout: () => mockPrepareDraftCheckout,
 }))
 
+// The pet conversation's own read (topic + database) is the hook's suite;
+// here only that the sidebar and the switch use what it returns.
+let mockPetRow: ChatSession | null = null
+jest.mock("@/hooks/chat/use-pet-conversation-rows", () => ({
+  usePetConversationRows: (sessions: ChatSession[]) =>
+    mockPetRow
+      ? { petConversationId: mockPetRow.id, sessions: [...sessions, mockPetRow] }
+      : { petConversationId: null, sessions },
+}))
+
 // Stub heavy children — we only verify workspace wiring, not their internals.
 jest.mock("@/components/chat/chat-view", () => ({
   ChatPane: () => <div data-testid="chat-pane" />,
@@ -400,6 +410,7 @@ beforeEach(() => {
   routerPush.mockReset()
   routerReplace.mockReset()
   sessionsRef.current = []
+  mockPetRow = null
   activeSessionId = null
   navCounter = 0
   selectedGuildEpoch = 0
@@ -629,6 +640,32 @@ test("selecting a conversation in the current workspace leaves the workspace alo
   expect(setActiveProject).not.toHaveBeenCalled()
   expect(useProjectStore.getState().activeProjectId).toBe("project-a")
   setActiveProject.mockRestore()
+})
+
+test("lists the pet's conversation from another workspace and follows it there", async () => {
+  useProjectStore.setState({ activeProjectId: "project-a", loaded: false })
+  activeSessionId = "s-1"
+  sessionsRef.current = []
+  // The stub selects "s-2": here the pet's, which the scoped read lacks.
+  mockPetRow = {
+    id: "s-2",
+    title: "Pebble",
+    kind: "direct",
+    projectId: "project-b",
+    pinned: true,
+    createdAt: 0,
+    updatedAt: 0,
+  } as unknown as ChatSession
+  channelListPropsLog.length = 0
+  render(<DesktopChatWorkspace />)
+  const props = channelListPropsLog.at(-1)!
+  expect(props.petConversationId).toBe("s-2")
+  expect((props.sessions as ChatSession[]).map((s) => s.id)).toEqual(["s-2"])
+  await act(async () => {
+    screen.getByTestId("channel-select-stub").click()
+  })
+  expect(useProjectStore.getState().activeProjectId).toBe("project-b")
+  expect(select).toHaveBeenCalledWith("s-2")
 })
 
 test("does not auto-select a foreign active conversation from the cross-workspace list", async () => {

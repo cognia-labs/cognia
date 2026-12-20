@@ -9,6 +9,7 @@
 import { useEffect, useMemo, useRef } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
+import { toast } from "sonner"
 import { petSettingsView, usePetSettingsView } from "@/lib/pet/settings"
 import { saveInstallUuid } from "@/stores/settings/view"
 import {
@@ -31,7 +32,9 @@ import {
 } from "@/lib/tauri/pet-window"
 import { isTauri } from "@/lib/platform/detect"
 import { usePlatform } from "@/hooks/use-platform"
+import { onPetConversationRequest, openPetConversation } from "@/lib/pet/open-conversation"
 import { onPetSettingsRequest, petSettingsHref } from "@/lib/pet/settings-panes"
+import { showMainWindow } from "@/lib/tauri/overlay-windows"
 import { startPetSettingsFollower, updatePetSettings } from "@/lib/pet/settings-sync"
 import { PetMainRuntime } from "./pet-main-runtime"
 
@@ -95,6 +98,21 @@ export function PetMount() {
     return onPetSettingsRequest(({ pane }) => router.push(petSettingsHref(pane)))
   }, [role, router])
 
+  // Requests to open the pet conversation: a tap or the menu on the figure,
+  // the ⌘K command. The pet conversation is the desktop app's, so only its
+  // main window takes them, the pet switched on or not.
+  useEffect(() => {
+    if (!isMainDesktopWindow) return
+    return onPetConversationRequest(() => {
+      void openPetConversation({ navigate: router.push, showMainWindow }).catch((error) => {
+        console.warn("pet conversation could not be opened", error)
+        toast.error(t("conversation.openFailed"), {
+          description: error instanceof Error ? error.message : String(error),
+        })
+      })
+    })
+  }, [isMainDesktopWindow, router, t])
+
   // Every pet command backs a global hotkey or a tray entry, so all of them
   // are registered on the main desktop window regardless of `enabled`: an
   // unregistered id behind a bound chord is reserved at the OS level yet
@@ -105,6 +123,7 @@ export function PetMount() {
     if (!isMainDesktopWindow) return
     return registerPetCommands({
       windowTitle: t("commands.toggleWindow"),
+      conversationTitle: t("commands.openConversation"),
       windowActionTitles: {
         "pet.toggle-click-through": t("commands.toggleClickThrough"),
         "pet.toggle-dnd": t("commands.toggleDnd"),

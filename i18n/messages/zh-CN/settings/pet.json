@@ -1,5 +1,5 @@
 {
-  "description": "你的桌宠：外观、窗口与勿扰。",
+  "description": "你的桌宠：和你对话的 Agent、外观、窗口与勿扰。",
   "desktopPet": {
     "clickThrough": {
       "description": "让鼠标点击穿过桌宠，作用到其后方的内容。",
@@ -280,6 +280,10 @@
       "pet": "桌宠"
     },
     "items": {
+      "pet": {
+        "label": "桌宠",
+        "description": "做桌宠的 Agent 和它的对话"
+      },
       "appearance": {
         "label": "外观",
         "description": "皮肤、动作与各角色的外观"
@@ -293,6 +297,18 @@
         "description": "让桌宠安静一会儿"
       }
     }
+  },
+  "petPane": {
+    "title": "你的桌宠",
+    "description": "你的桌宠是一个 Agent。你会和它在一段对话里交流，这段对话置顶在聊天列表最上方。",
+    "loading": "正在加载桌宠…",
+    "openConversation": "打开对话",
+    "editAgent": "编辑 Agent",
+    "change": "更换桌宠",
+    "changeHint": "当前对话会作为普通对话留在聊天列表里，新桌宠会开始一段自己的对话。",
+    "keep": "保留 {name}",
+    "clear": "清空对话",
+    "missing": "找不到桌宠的 Agent，它可能来自一个已停用的插件。请换一只桌宠，或重新启用该插件。"
   },
   "appearance": {
     "skin": {
@@ -367,7 +383,9 @@
     "dnd": {
       "title": "勿扰",
       "description": "在这里让桌面上的桌宠安静下来。"
-    }
+    },
+    "openConversation": "打开桌宠对话",
+    "openConversationHint": "在聊天中打开，在这里它是一段普通对话。"
   },
   "unavailable": {
     "unpaired": {

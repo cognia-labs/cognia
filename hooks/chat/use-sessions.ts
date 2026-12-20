@@ -21,7 +21,6 @@ import { isVerificationVerdictPart } from "@/lib/chat/parts-extensions"
 import { closeEndedTurnToolParts } from "@/lib/chat/phantom-run"
 import {
   assignSessionToFolder,
-  bulkSetSessionsPinned,
   getSession,
   listWorkspaceSessions,
   listSessionListRows,
@@ -35,7 +34,11 @@ import {
   renameFolder as renameFolderDb,
   reorderFolders as reorderFoldersDb,
 } from "@/lib/db/session-folders"
-import { deleteSessionsRouted, setSessionsArchived } from "@/lib/chat/session-archive-writes"
+import {
+  deleteSessionsRouted,
+  setSessionsArchived,
+  setSessionsPinned,
+} from "@/lib/chat/session-archive-writes"
 import { resolveCharacterById } from "@/lib/db/characters"
 import { buildOpeningMessage } from "@/lib/chat/opening-message"
 import { startNewSession, type NewSessionInput } from "@/lib/chat/start-session"
@@ -836,15 +839,7 @@ export function useSessions({
   const bulkSetPinned = useCallback(
     async (ids: readonly string[], pinned: boolean) => {
       if (ids.length === 0 || !isCurrentScope()) return
-      const uniqueIds = [...new Set(ids)]
-      const queued = await Promise.all(
-        uniqueIds.map((sessionId) =>
-          enqueueHostStateIntentIfAvailable({ sessionId, action: { kind: "session.pin", pinned } })
-        )
-      )
-      if (!isCurrentScope()) return
-      const legacyIds = uniqueIds.filter((_, index) => !queued[index])
-      if (legacyIds.length > 0) await bulkSetSessionsPinned(legacyIds, pinned)
+      await setSessionsPinned(ids, pinned)
     },
     [isCurrentScope]
   )

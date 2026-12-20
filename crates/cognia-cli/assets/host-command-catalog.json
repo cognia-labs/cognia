@@ -64555,7 +64555,8 @@
           "availability",
           "figure",
           "dndUntil",
-          "hostTime"
+          "hostTime",
+          "conversationId"
         ],
         "properties": {
           "availability": {
@@ -64668,10 +64669,17 @@
           "hostTime": {
             "type": "integer",
             "minimum": 0
+          },
+          "conversationId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
           }
         },
         "additionalProperties": false,
-        "description": "The host pet as the remote pet page draws it (ADR-0273 §12). `figure` is null on a headless host or before the desktop has an account to seed the look from; `dndUntil` is on the host clock.",
+        "description": "The host pet as the remote pet page draws it (ADR-0273 §12). `figure` is null on a headless host or before the desktop has an account to seed the look from; `dndUntil` is on the host clock; `conversationId` is the pet's conversation, null without a pet or while it is off.",
         "x-cognia-wire-source": "lib/pet/remote/host-snapshot.ts"
       },
       "outputTyped": true
@@ -119161,5 +119169,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "1083e1c6f3dbbc432f1eddfdc40567d642753bb812cc2a1cb2eae644b3e18c18"
+  "catalogHash": "79f8a05d33d94ac6d58ddb896d74092a6903a8abe5fd8497572f1337ad03ddb8"
 }

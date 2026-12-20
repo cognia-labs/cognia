@@ -45,6 +45,10 @@ describe("decodePetFigureMessage", () => {
     expect(decodePetFigureMessage({ v: 1, t: "snapshot", snapshot: null })?.t).toBe("snapshot")
     expect(decodePetFigureMessage({ v: 1, t: "request-snapshot" })?.t).toBe("request-snapshot")
     expect(decodePetFigureMessage({ v: 1, t: "open-settings" })?.t).toBe("open-settings")
+    expect(decodePetFigureMessage({ v: 1, t: "open-conversation" })).toEqual({
+      v: 1,
+      t: "open-conversation",
+    })
     expect(decodePetFigureMessage({ v: 1, t: "dnd", action: "end" })).toEqual({
       v: 1,
       t: "dnd",
@@ -80,12 +84,14 @@ describe("figure bridge", () => {
   it("hands a late figure the current snapshot and relays its requests", () => {
     const [mainChannel, figureChannel] = linkedChannels()
     const onDnd = jest.fn()
+    const onOpenConversation = jest.fn()
     const onOpenSettings = jest.fn()
     let current: PetFigureSnapshot | null = snapshot
     const main = startMainFigureBridge({
       channel: mainChannel,
       current: () => current,
       onDnd,
+      onOpenConversation,
       onOpenSettings,
     })
     const received: Array<PetFigureSnapshot | null> = []
@@ -102,11 +108,13 @@ describe("figure bridge", () => {
     figure.requestDnd({ action: "start", durationMs: 1_800_000 })
     figure.requestDnd({ action: "end" })
     figure.openSettings()
+    figure.openConversation()
     expect(onDnd.mock.calls).toEqual([
       [{ action: "start", durationMs: 1_800_000 }],
       [{ action: "end" }],
     ])
     expect(onOpenSettings).toHaveBeenCalledTimes(1)
+    expect(onOpenConversation).toHaveBeenCalledTimes(1)
 
     main.dispose()
     expect(received.at(-1)).toBeNull()
@@ -123,12 +131,14 @@ describe("figure bridge", () => {
       const main = startMainFigureBridge({
         current: () => snapshot,
         onDnd: jest.fn(),
+        onOpenConversation: jest.fn(),
         onOpenSettings: jest.fn(),
       })
       expect(() => main.publish(null)).not.toThrow()
       main.dispose()
       const figure = startFigureBridge({ onSnapshot: jest.fn() })
       expect(() => figure.requestDnd({ action: "end" })).not.toThrow()
+      expect(() => figure.openConversation()).not.toThrow()
       figure.dispose()
     } finally {
       if (original) globalThis.BroadcastChannel = original

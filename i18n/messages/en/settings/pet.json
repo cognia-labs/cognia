@@ -1,5 +1,5 @@
 {
-  "description": "Your pet on the desktop: how it looks, its window and do not disturb.",
+  "description": "Your pet on the desktop: the agent you talk to, how it looks, its window and do not disturb.",
   "desktopPet": {
     "clickThrough": {
       "description": "Let clicks pass through the pet to whatever is behind it.",
@@ -280,6 +280,10 @@
       "pet": "Pet"
     },
     "items": {
+      "pet": {
+        "label": "Pet",
+        "description": "The agent that is your pet, and its conversation"
+      },
       "appearance": {
         "label": "Appearance",
         "description": "Skins, motion and each character's look"
@@ -293,6 +297,18 @@
         "description": "Quiet the pet for a while"
       }
     }
+  },
+  "petPane": {
+    "title": "Your pet",
+    "description": "Your pet is an agent. You talk with it in one conversation, pinned at the top of your chats.",
+    "loading": "Loading your pet…",
+    "openConversation": "Open conversation",
+    "editAgent": "Edit agent",
+    "change": "Change pet",
+    "changeHint": "The current conversation stays in your chats as an ordinary one, and the new pet starts a conversation of its own.",
+    "keep": "Keep {name}",
+    "clear": "Clear conversation",
+    "missing": "Your pet's agent can't be found. It may come from a plugin that is switched off. Pick another pet, or turn the plugin back on."
   },
   "appearance": {
     "skin": {
@@ -367,7 +383,9 @@
     "dnd": {
       "title": "Do not disturb",
       "description": "Quiet your desktop's pet from here."
-    }
+    },
+    "openConversation": "Open the pet conversation",
+    "openConversationHint": "Opens in your chats, where it is an ordinary conversation."
   },
   "unavailable": {
     "unpaired": {

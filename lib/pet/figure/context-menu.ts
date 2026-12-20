@@ -1,7 +1,8 @@
 // The pet figure's right-click menu (ADR-0273 §4): a native menu, not a window,
 // so it never needs room on screen, focus tricks or a blur-to-close handler.
-// It holds what the figure itself can do: start or end do not disturb, put the
-// pet away, and open Settings → Pet in the main window.
+// It holds what the figure itself can do: open the pet conversation, start or
+// end do not disturb, put the pet away, and open Settings → Pet in the main
+// window.
 //
 // The item list is built by a pure function so it is testable without Tauri;
 // `showPetFigureMenu` hands it to `@tauri-apps/api/menu` and pops it up at the
@@ -15,6 +16,8 @@ import { PET_DND_PRESETS, type PetDndPresetKey } from "@/lib/pet/dnd"
 const log = loggers.native.child("pet-figure-menu")
 
 export interface PetFigureMenuLabels {
+  /** Opens the pet conversation. */
+  conversation: string
   /** The do-not-disturb submenu. */
   dnd: string
   /** Ends a running do not disturb. */
@@ -28,6 +31,7 @@ export interface PetFigureMenuLabels {
 }
 
 export interface PetFigureMenuActions {
+  openConversation: () => void
   startDnd: (durationMs: number) => void
   endDnd: () => void
   hide: () => void
@@ -57,6 +61,8 @@ export function buildPetFigureMenuItems(
         })),
       }
   return [
+    { id: "pet.conversation", text: labels.conversation, action: actions.openConversation },
+    { item: "Separator" },
     dnd,
     { item: "Separator" },
     { id: "pet.hide", text: labels.hide, action: actions.hide },

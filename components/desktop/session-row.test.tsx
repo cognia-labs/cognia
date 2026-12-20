@@ -96,6 +96,19 @@ jest.mock("@/hooks/workspace/use-move-session-workspace", () => {
   }
 })
 
+// The pet's clear (its replace-and-delete, toasts, focus follow) is the
+// dialog's own suite. Here only that the row opens it, and for whom.
+jest.mock("@/components/pet/pet-conversation-clear-dialog", () => ({
+  PetConversationClearDialog: (props: { petName: string; onOpenChange: (o: boolean) => void }) => (
+    <div role="alertdialog" data-testid="pet-clear-stub">
+      {`clear:${props.petName}`}
+      <button type="button" onClick={() => props.onOpenChange(false)}>
+        close-clear
+      </button>
+    </div>
+  ),
+}))
+
 import { useProjectStore } from "@/stores/project/project-store"
 import { SessionRow, sessionRowPropsEqual } from "./session-row"
 
@@ -638,6 +651,46 @@ test("cancelling delete closes the confirmation without removing the session", a
   await user.click(screen.getByRole("button", { name: "cancel" }))
   expect(screen.queryByRole("alertdialog")).toBeNull()
   expect(onDelete).not.toHaveBeenCalled()
+})
+
+describe("the pet conversation", () => {
+  const petSession: ChatSession = { ...baseSession, pinned: true, characterId: "pet-agent" }
+
+  test("wears the paw instead of the pin", () => {
+    setup({ session: petSession, petConversation: true })
+    expect(screen.getByTestId("session-row-pet")).toHaveAttribute("aria-label", "petConversation")
+    expect(screen.queryByLabelText("pinned")).toBeNull()
+  })
+
+  test("offers Clear conversation instead of Delete, for the pet by name", async () => {
+    const user = userEvent.setup()
+    const { onDelete } = setup({
+      session: petSession,
+      petConversation: true,
+      iconSubject: { name: "Pebble" },
+    })
+    await user.click(screen.getByRole("button", { name: "actionsMenu" }))
+    expect(screen.queryByText("delete")).toBeNull()
+    await user.click(await screen.findByText("clearConversation"))
+    expect(await screen.findByTestId("pet-clear-stub")).toHaveTextContent("clear:Pebble")
+    expect(onDelete).not.toHaveBeenCalled()
+    await user.click(screen.getByRole("button", { name: "close-clear" }))
+    expect(screen.queryByTestId("pet-clear-stub")).toBeNull()
+  })
+
+  test("routes the Delete key to the clear, named by the title without an agent", () => {
+    setup({ session: { ...petSession, title: "Pebble" }, petConversation: true })
+    fireEvent.keyDown(screen.getByRole("button", { name: /Pebble/ }), { key: "Delete" })
+    expect(screen.getByTestId("pet-clear-stub")).toHaveTextContent("clear:Pebble")
+    expect(screen.queryByText(/deleteConfirmTitle/)).toBeNull()
+  })
+
+  test("leaves an ordinary row's Delete alone", () => {
+    setup({ session: petSession })
+    fireEvent.keyDown(screen.getByRole("button", { name: /Hello/ }), { key: "Delete" })
+    expect(screen.queryByTestId("pet-clear-stub")).toBeNull()
+    expect(screen.getByLabelText("pinned")).toBeInTheDocument()
+  })
 })
 
 // The Move-to-folder submenu is a Radix sub-menu whose items don't reliably

@@ -1,5 +1,5 @@
 // The host's answer to `pet_get` (ADR-0273 §12): whether the pet is there, the
-// figure as a phone draws it, and do not disturb. Built from the live settings
+// figure as a phone draws it, do not disturb, and the pet's conversation. Built from the live settings
 // the renderer already holds, the pet's one state row and the pet Agent's
 // binding, through the same look resolver the figure window and the Settings
 // preview use, so a phone never draws a different pet.
@@ -55,6 +55,7 @@ export async function buildPetRemoteSnapshot(
       figure: null,
       dndUntil: null,
       hostTime: now,
+      conversationId: null,
     }
   }
   const settings = (deps.getSettings ?? petSettingsView.get)()
@@ -74,5 +75,9 @@ export async function buildPetRemoteSnapshot(
       : null,
     dndUntil: isPetDndActive(state.dndUntil, now) ? state.dndUntil : null,
     hostTime: now,
+    // What the desktop's own lists treat as the pet's (the `pet.conversation`
+    // topic): only while the pet is on and has an agent.
+    conversationId:
+      pet.enabled && state.characterId && state.conversationId ? state.conversationId : null,
   }
 }

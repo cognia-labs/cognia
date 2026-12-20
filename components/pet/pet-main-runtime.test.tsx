@@ -13,6 +13,7 @@ const disposeBridge = jest.fn()
 let bridgeDeps: {
   current: () => unknown
   onDnd: (request: unknown) => void
+  onOpenConversation: () => void
   onOpenSettings: () => void
 } | null = null
 jest.mock("@/lib/pet/figure/bridge", () => ({
@@ -52,6 +53,11 @@ const endPetDnd = jest.fn().mockResolvedValue({ ok: true, dndUntil: null })
 jest.mock("@/lib/pet/set-dnd", () => ({
   startPetDnd: (ms: number) => startPetDnd(ms),
   endPetDnd: () => endPetDnd(),
+}))
+
+const requestPetConversation = jest.fn().mockReturnValue(true)
+jest.mock("@/lib/pet/open-conversation", () => ({
+  requestPetConversation: () => requestPetConversation(),
 }))
 
 const showMainWindow = jest.fn().mockResolvedValue(true)
@@ -118,6 +124,12 @@ describe("PetMainRuntime", () => {
     bridgeDeps?.onOpenSettings()
     expect(showMainWindow).toHaveBeenCalled()
     expect(push).toHaveBeenCalledWith("/settings?section=pet")
+  })
+
+  it("hands a tap or the menu's conversation item to the pet's open request", () => {
+    render(<PetMainRuntime settings={settings} />)
+    bridgeDeps?.onOpenConversation()
+    expect(requestPetConversation).toHaveBeenCalledTimes(1)
   })
 
   it("tears the bridge and asset channels down on unmount", () => {

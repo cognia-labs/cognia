@@ -72,7 +72,7 @@ function PetMissingAssetsRow({ summary }: { summary: Summary }) {
       <p className="text-muted-foreground">
         {t("summaryPetMissingRecovery")}{" "}
         <Link
-          href={settingsHref("pet", { params: { petView: "appearance" } })}
+          href={settingsHref("pet", { params: { petPane: "appearance" } })}
           className="font-medium text-foreground underline underline-offset-2"
         >
           {t("summaryPetMissingOpen")}

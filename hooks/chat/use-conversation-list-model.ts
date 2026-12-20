@@ -124,6 +124,8 @@ export interface UseConversationListModelParams {
    * (`BuildSectionsOptions.liveBand`): `useConversationAttention()`'s value.
    */
   liveBand?: ConversationLiveBand
+  /** The row that heads Pinned (`BuildSectionsOptions.pinnedLeadId`): the pet conversation. */
+  pinnedLeadId?: string | null
 }
 
 /**
@@ -160,6 +162,7 @@ export function useConversationListModel({
   scoreTitle = scoreConversationTitle,
   flat = false,
   liveBand,
+  pinnedLeadId = null,
 }: UseConversationListModelParams): ConversationListModel {
   return useMemo(
     () =>
@@ -189,6 +192,7 @@ export function useConversationListModel({
         scoreTitle: scoreTitle ?? undefined,
         flat,
         liveBand,
+        pinnedLeadId,
       }),
     [
       sessions,
@@ -218,6 +222,7 @@ export function useConversationListModel({
       scoreTitle,
       flat,
       liveBand,
+      pinnedLeadId,
     ]
   )
 }

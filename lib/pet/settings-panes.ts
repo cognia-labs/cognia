@@ -17,15 +17,16 @@ export const PET_PANE_PARAM = "petPane" as const
 export const PET_PHONE_ROUTE = "/me/pet" as const
 
 /**
- * The section's panes, in display order: how the pet looks, its figure's
+ * The section's panes, in display order: the pet itself (its agent and its
+ * conversation, where a first pick happens), how it looks, its figure's
  * window, and do not disturb.
  */
-export const PET_SETTINGS_PANES = ["appearance", "windows", "dnd"] as const
+export const PET_SETTINGS_PANES = ["pet", "appearance", "windows", "dnd"] as const
 
 export type PetSettingsPane = (typeof PET_SETTINGS_PANES)[number]
 
-/** The pane a link without (or with an unknown) `petPane` opens. */
-export const DEFAULT_PET_SETTINGS_PANE: PetSettingsPane = "appearance"
+/** The pane a link without (or with an unknown) `petPane` opens: the pet itself. */
+export const DEFAULT_PET_SETTINGS_PANE: PetSettingsPane = "pet"
 
 const PANE_SET: ReadonlySet<string> = new Set(PET_SETTINGS_PANES)
 

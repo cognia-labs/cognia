@@ -28,7 +28,8 @@
     "resetPosition": "Reset desktop pet position",
     "toggleClickThrough": "Toggle pet click-through",
     "toggleWindow": "Toggle desktop pet",
-    "toggleDnd": "Toggle pet do not disturb"
+    "toggleDnd": "Toggle pet do not disturb",
+    "openConversation": "Talk to the pet"
   },
   "hatchImport": {
     "title": "The agent hatched a pet",
@@ -77,6 +78,7 @@
     "label": "Desktop pet",
     "labelResting": "Desktop pet, do not disturb",
     "menu": {
+      "conversation": "Talk to the pet",
       "dnd": "Do not disturb",
       "dndEnd": "End do not disturb",
       "dndPresets": {
@@ -88,5 +90,39 @@
       "hide": "Hide the pet",
       "settings": "Pet settings…"
     }
+  },
+  "conversation": {
+    "badge": "Pet conversation",
+    "openFailed": "The pet conversation could not be opened",
+    "clear": {
+      "action": "Clear conversation",
+      "title": "Clear the conversation with {name}?",
+      "description": "Every message in it is deleted and a new, empty conversation takes its place. What {name} remembers about you stays.",
+      "confirm": "Clear conversation",
+      "cancel": "Cancel",
+      "clearing": "Clearing…",
+      "done": "The conversation with {name} is empty again.",
+      "kept": "{name} has a new, empty conversation. The old one could not be deleted and stays in your chats.",
+      "failed": "The pet conversation could not be cleared"
+    }
+  },
+  "picker": {
+    "intro": "Pick the agent that lives on your desktop: make a new one, or use one you already have.",
+    "template": {
+      "title": "Create a pet",
+      "description": "Warm, brief and conversational. It remembers what you tell it.",
+      "nameLabel": "Name",
+      "defaultName": "Pebble",
+      "agentDescription": "Your desktop pet.",
+      "create": "Create pet",
+      "creating": "Creating…"
+    },
+    "existing": {
+      "title": "Use an agent you have",
+      "description": "Any agent can be the pet. It keeps its own prompt, model, tools and memory.",
+      "choose": "Choose an agent…",
+      "choosing": "Setting up…"
+    },
+    "failed": "The pet could not be set"
   }
 }

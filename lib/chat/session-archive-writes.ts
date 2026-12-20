@@ -1,6 +1,6 @@
 /**
  * The routed conversation writes that more than one surface makes without a
- * list of its own: archive / unarchive and delete.
+ * list of its own: archive / unarchive, pin / unpin and delete.
  *
  * Every one of them has two carriers. On a paired client the Host owns the
  * session rows, so the write becomes a HostState intent the Host applies and
@@ -24,6 +24,7 @@ import {
   type SessionPersistenceScope,
   archiveSession,
   bulkArchiveSessions,
+  bulkSetSessionsPinned,
   bulkUnarchiveSessions,
   unarchiveSession,
 } from "@/lib/db/sessions"
@@ -87,6 +88,23 @@ export async function setSessionsArchived(
   // (ADR-0222 §10); a Host that took the write announces it itself.
   scope.assertActive()
   announceFileSpaceSessionsChanged(local)
+}
+
+/**
+ * Pin (`pinned: true`) or unpin conversations. Duplicate ids are written once;
+ * the ids no Host takes are written here in one transaction. The conversation
+ * lists and the desktop pet (which pins its conversation and unpins the one it
+ * leaves, ADR-0273 §2) both write through here.
+ */
+export async function setSessionsPinned(ids: readonly string[], pinned: boolean): Promise<void> {
+  const uniqueIds = [...new Set(ids)]
+  if (uniqueIds.length === 0) return
+  const scope = captureWriteScope()
+  const local = await idsLeftForThisDevice(uniqueIds, (sessionId) =>
+    enqueueHostStateIntentIfAvailable({ sessionId, action: { kind: "session.pin", pinned } })
+  )
+  scope.assertActive()
+  if (local.length > 0) await bulkSetSessionsPinned(local, pinned)
 }
 
 /**

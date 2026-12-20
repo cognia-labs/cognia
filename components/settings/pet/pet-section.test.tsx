@@ -30,6 +30,7 @@ jest.mock("@/lib/pet/settings-sync", () => ({
   },
 }))
 
+jest.mock("./pet-pane", () => ({ PetPane: () => <div data-testid="stub-pet" /> }))
 jest.mock("./pet-appearance-pane", () => ({
   PetAppearancePane: () => <div data-testid="stub-appearance" />,
 }))
@@ -52,11 +53,21 @@ beforeEach(() => {
 })
 
 describe("PetSection", () => {
-  it("opens on Appearance in the desktop main window", () => {
+  it("opens on the pet itself in the desktop main window", () => {
     render(<PetSection />)
     expect(screen.getByTestId("settings-pet-section")).toHaveAttribute("data-mode", "local")
-    expect(screen.getByTestId("pet-pane-body")).toHaveAttribute("data-pane", "appearance")
-    expect(screen.getByTestId("stub-appearance")).toBeInTheDocument()
+    expect(screen.getByTestId("pet-pane-body")).toHaveAttribute("data-pane", "pet")
+    expect(screen.getByTestId("stub-pet")).toBeInTheDocument()
+  })
+
+  it("lists the pet first in the pane rail", () => {
+    mockParams = new URLSearchParams("section=pet")
+    render(<PetSection />)
+    expect(screen.getByTestId("pet-nav-item-pet")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("pet-nav-item-appearance"))
+    expect(replace).toHaveBeenCalledWith("/settings?section=pet&petPane=appearance", {
+      scroll: false,
+    })
   })
 
   it("opens the pane a link names, and falls back on an unknown one", () => {
@@ -66,7 +77,7 @@ describe("PetSection", () => {
     unmount()
     mockParams = new URLSearchParams("section=pet&petPane=shop")
     render(<PetSection />)
-    expect(screen.getByTestId("stub-appearance")).toBeInTheDocument()
+    expect(screen.getByTestId("stub-pet")).toBeInTheDocument()
   })
 
   it("writes the picked pane into the URL, keeping the section param", () => {

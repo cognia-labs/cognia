@@ -142208,6 +142208,7 @@ paths:
                   - figure
                   - dndUntil
                   - hostTime
+                  - conversationId
                 properties:
                   availability:
                     type: object
@@ -142286,9 +142287,15 @@ paths:
                   hostTime:
                     type: integer
                     minimum: 0
+                  conversationId:
+                    type:
+                      - string
+                      - "null"
+                    minLength: 1
                 additionalProperties: false
                 description: The host pet as the remote pet page draws it (ADR-0273 §12). `figure` is null on a headless host or before
-                  the desktop has an account to seed the look from; `dndUntil` is on the host clock.
+                  the desktop has an account to seed the look from; `dndUntil` is on the host clock; `conversationId` is
+                  the pet's conversation, null without a pet or while it is off.
                 x-cognia-wire-source: lib/pet/remote/host-snapshot.ts
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.

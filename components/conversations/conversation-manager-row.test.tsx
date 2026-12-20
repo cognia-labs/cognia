@@ -50,6 +50,13 @@ jest.mock("@/components/thread-handoff/thread-handoff-source-dialog", () => ({
   ThreadHandoffSourceDialog: () => <div data-testid="handoff-dialog" />,
 }))
 
+// The pet's clear is the dialog's own suite; here only that the row opens it.
+jest.mock("@/components/pet/pet-conversation-clear-dialog", () => ({
+  PetConversationClearDialog: (props: { petName: string }) => (
+    <div data-testid="pet-clear-stub">{`clear:${props.petName}`}</div>
+  ),
+}))
+
 import type {
   ConversationRowActions,
   ConversationRowExtraActions,
@@ -422,5 +429,38 @@ describe("ConversationManagerRow", () => {
     expect(props.rowActions.onDelete).not.toHaveBeenCalled()
     await user.click(within(dialog).getByRole("button", { name: "deleteConfirmAction" }))
     expect(props.rowActions.onDelete).toHaveBeenCalledWith("s1")
+  })
+
+  describe("the pet conversation", () => {
+    it("wears the paw where a pin would be", () => {
+      setup({ session: session({ pinned: true }), petConversation: true })
+      expect(screen.getByTestId("conversation-row-pet-s1")).toHaveAttribute(
+        "aria-label",
+        "petConversation"
+      )
+      expect(screen.queryByLabelText("pinned")).toBeNull()
+    })
+
+    it("offers Clear conversation instead of Delete, for the pet by name", async () => {
+      const user = userEvent.setup()
+      const props = setup({
+        session: session({ pinned: true }),
+        petConversation: true,
+        decorations: { ...decorations, iconFor: () => ({ name: "Pebble" }) },
+      })
+      await user.click(screen.getByTestId("conversation-row-actions-s1"))
+      expect(screen.queryByTestId("session-row-dropdown-delete-s1")).toBeNull()
+      expect(screen.queryByTestId("session-row-dropdown-archive-s1")).toBeNull()
+      await user.click(await screen.findByTestId("session-row-dropdown-clear-conversation-s1"))
+      expect(await screen.findByTestId("pet-clear-stub")).toHaveTextContent("clear:Pebble")
+      expect(props.rowActions.onDelete).not.toHaveBeenCalled()
+    })
+
+    it("routes the Delete key to the clear, named by its title without an agent", () => {
+      setup({ session: session({ title: "Pebble" }), petConversation: true })
+      fireEvent.keyDown(screen.getByTestId("conversation-row-open-s1"), { key: "Delete" })
+      expect(screen.getByTestId("pet-clear-stub")).toHaveTextContent("clear:Pebble")
+      expect(screen.queryByTestId("conversation-delete-confirm")).toBeNull()
+    })
   })
 })

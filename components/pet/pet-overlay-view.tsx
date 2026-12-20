@@ -14,7 +14,8 @@
 //  - Follow pet-settings writes made in the main window (size, gaze,
 //    click-through), so this long-lived webview never runs on the copy it
 //    booted with.
-//  - Right-click opens the native menu; a tap plays a local flourish.
+//  - A tap plays a local flourish and opens the pet conversation; right-click
+//    opens the native menu.
 
 "use client"
 
@@ -203,6 +204,7 @@ export function PetOverlayView() {
     void showPetFigureMenu(
       dnd.active,
       {
+        conversation: t("menu.conversation"),
         dnd: t("menu.dnd"),
         dndEnd: t("menu.dndEnd"),
         dndPresets: {
@@ -215,6 +217,7 @@ export function PetOverlayView() {
         settings: t("menu.settings"),
       },
       {
+        openConversation: () => bridgeRef.current?.openConversation(),
         startDnd: (durationMs) => bridgeRef.current?.requestDnd({ action: "start", durationMs }),
         endDnd: () => bridgeRef.current?.requestDnd({ action: "end" }),
         hide: () => void hideDesktopPetWindow(),
@@ -336,6 +339,9 @@ export function PetOverlayView() {
         locomotion.facing
       )
       usePetStore.getState().enqueueOneShot(reactionForZone(zone))
+      // A tap is how the person talks to the pet: it opens the pet
+      // conversation in the main window (ADR-0273 §1).
+      bridgeRef.current?.openConversation()
     },
     onCancel: ({ wasDrag }) => {
       if (wasDrag) setDragging(false)

@@ -734,7 +734,9 @@
     "untitled": "（无标题）",
     "newFolder": "新建文件夹…",
     "moveUp": "上移",
-    "moveDown": "下移"
+    "moveDown": "下移",
+    "petConversation": "桌宠对话",
+    "clearConversation": "清空对话"
   },
   "shell": {
     "desktopOnlyBodyMiddle": " 启动应用，而不是 ",

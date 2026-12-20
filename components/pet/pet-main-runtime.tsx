@@ -2,8 +2,8 @@
 // account database, so this is where the figure's look is resolved and handed
 // over: it publishes the figure snapshot (look and do not disturb) on the
 // figure bridge, answers the figure's skin-asset requests, and runs what the
-// figure's native menu asks for (do not disturb, open Settings). It renders
-// nothing; `PetMount` mounts it while the pet is on.
+// figure asks for (open the pet conversation, do not disturb, open Settings).
+// It renders nothing; `PetMount` mounts it while the pet is on.
 
 "use client"
 
@@ -23,6 +23,7 @@ import {
 import { startMainLive2dAssets } from "@/lib/pet/live2d/asset-bridge"
 import { startMainMediaAssets } from "@/lib/pet/media-packs/asset-bridge"
 import { startMainSpriteAssets } from "@/lib/pet/sprite-v2/asset-bridge"
+import { requestPetConversation } from "@/lib/pet/open-conversation"
 import { endPetDnd, startPetDnd } from "@/lib/pet/set-dnd"
 import { petSettingsHref } from "@/lib/pet/settings-panes"
 import { loadLive2dSkinAsset } from "@/lib/pet/skin-assets"
@@ -63,6 +64,8 @@ export function PetMainRuntime({ settings }: { settings: Readonly<AppSettings> }
     const bridge = startMainFigureBridge({
       current: () => snapshotRef.current,
       onDnd: runFigureDndRequest,
+      // `PetMount` opens it, the same way the ⌘K command does.
+      onOpenConversation: () => void requestPetConversation(),
       onOpenSettings: () => {
         void showMainWindow()
         router.push(petSettingsHref())

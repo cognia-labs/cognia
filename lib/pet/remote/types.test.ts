@@ -7,6 +7,7 @@ const snapshot: PetRemoteSnapshot = {
   figure: { visible: true, bones: generateBones("acct") },
   dndUntil: null,
   hostTime: 10,
+  conversationId: "s-pet",
 }
 
 describe("parsePetDndSetRequest", () => {
@@ -37,6 +38,7 @@ describe("isPetRemoteSnapshot", () => {
         figure: null,
         dndUntil: null,
         hostTime: 1,
+        conversationId: null,
       })
     ).toBe(true)
   })
@@ -45,10 +47,17 @@ describe("isPetRemoteSnapshot", () => {
     expect(isPetRemoteSnapshot(null)).toBe(false)
     expect(isPetRemoteSnapshot({ ...snapshot, hostTime: -1 })).toBe(false)
     expect(isPetRemoteSnapshot({ ...snapshot, dndUntil: "soon" })).toBe(false)
+    expect(isPetRemoteSnapshot({ ...snapshot, conversationId: "" })).toBe(false)
+    expect(isPetRemoteSnapshot({ ...snapshot, conversationId: 7 })).toBe(false)
     expect(isPetRemoteSnapshot({ ...snapshot, availability: { available: false } })).toBe(false)
     expect(
       isPetRemoteSnapshot({ ...snapshot, figure: { visible: true, bones: { species: "cat" } } })
     ).toBe(false)
+  })
+
+  it("refuses a snapshot that does not say whether the pet has a conversation", () => {
+    const { conversationId: _omitted, ...withoutConversation } = snapshot
+    expect(isPetRemoteSnapshot(withoutConversation)).toBe(false)
   })
 
   it("refuses the nurture-era snapshot shape", () => {

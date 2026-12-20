@@ -91,6 +91,8 @@ export interface ConversationManagerTableProps {
   rowActions: ConversationRowActions
   extraActions: ConversationRowExtraActions
   onOpen: (id: string) => void
+  /** The desktop pet's conversation, or `null` (see `ConversationManagerRow`). */
+  petConversationId: string | null
 }
 
 export function ConversationManagerTable({
@@ -119,6 +121,7 @@ export function ConversationManagerTable({
   rowActions,
   extraActions,
   onOpen,
+  petConversationId,
 }: ConversationManagerTableProps) {
   const t = useTranslations("conversations.manager")
   const allSelected = totalInView > 0 && selectedCount >= totalInView
@@ -240,6 +243,7 @@ export function ConversationManagerTable({
               rowActions={rowActions}
               extraActions={extraActions}
               onOpen={onOpen}
+              petConversation={session.id === petConversationId}
             />
           ))}
         </TableBody>

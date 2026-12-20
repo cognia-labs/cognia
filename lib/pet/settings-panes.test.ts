@@ -16,9 +16,16 @@ describe("petSettingsHref", () => {
     expect(petSettingsHref(DEFAULT_PET_SETTINGS_PANE)).toBe("/settings?section=pet")
   })
 
+  it("opens on the pet itself, where a first pick happens", () => {
+    expect(DEFAULT_PET_SETTINGS_PANE).toBe("pet")
+    expect(PET_SETTINGS_PANES[0]).toBe("pet")
+    expect(petSettingsHref("pet")).toBe("/settings?section=pet")
+  })
+
   it("names any other pane", () => {
     expect(petSettingsHref("dnd")).toBe("/settings?section=pet&petPane=dnd")
     expect(petSettingsHref("windows")).toBe("/settings?section=pet&petPane=windows")
+    expect(petSettingsHref("appearance")).toBe("/settings?section=pet&petPane=appearance")
   })
 
   it("builds the phone's Me sub-page link", () => {
@@ -37,6 +44,7 @@ describe("pane params", () => {
 
   it("falls back to the default pane for a missing or unknown value", () => {
     expect(petSettingsPaneFromParam("windows")).toBe("windows")
+    expect(petSettingsPaneFromParam("appearance")).toBe("appearance")
     expect(petSettingsPaneFromParam("journal")).toBe(DEFAULT_PET_SETTINGS_PANE)
     expect(petSettingsPaneFromParam(null)).toBe(DEFAULT_PET_SETTINGS_PANE)
   })

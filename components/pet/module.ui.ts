@@ -34,11 +34,14 @@ export default defineUiModule({
         "sprite",
         "do not disturb",
         "click-through",
+        "agent",
+        "conversation",
         "桌宠",
         "立绘",
         "皮肤",
         "勿扰",
         "鼠标穿透",
+        "对话",
       ],
       load: () => import("@/components/settings/pet/pet-section"),
     },
@@ -51,5 +54,9 @@ export default defineUiModule({
     // Publishes `pet.status` for the tray menu and plugins (`ctx.pet`), which
     // read the pet through the topic instead of importing it (ADR-0250 §14).
     { name: "pet-status", load: () => import("./pet-status-publisher") },
+    // Publishes `pet.conversation` for the conversation lists and their write
+    // gate, which pin and protect the pet conversation through the topic
+    // (ADR-0273 §2). It also releases a pet whose agent was deleted.
+    { name: "pet-conversation", load: () => import("./pet-conversation-publisher") },
   ],
 })

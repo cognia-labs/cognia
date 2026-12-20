@@ -6608,6 +6608,98 @@ describe("search reach is the query's, browsing stays in the workspace (sidebar 
   })
 })
 
+describe("the desktop pet's conversation (ADR-0273 §2)", () => {
+  const projects = [
+    { id: "w1", name: "Alpha" },
+    { id: "w2", name: "Beta" },
+  ] as unknown as Project[]
+  const now = Date.now()
+  // Pinned in another workspace, and the oldest row: it leads anyway.
+  const pet = baseSession("s-pet", {
+    title: "Pebble",
+    projectId: "w2",
+    pinned: true,
+    updatedAt: now - 100,
+  })
+  const pinnedHere = baseSession("s-pin", {
+    title: "Pinned here",
+    projectId: "w1",
+    pinned: true,
+    updatedAt: now,
+  })
+  const here = baseSession("s-here", { title: "Here plan", projectId: "w1", updatedAt: now - 1 })
+
+  function renderList(petConversationId: string | null = "s-pet") {
+    for (let i = 0; i < 6; i++) callQueue.push(characters, [], undefined)
+    return render(
+      <ChannelList
+        sessions={[pinnedHere, here, pet]}
+        petConversationId={petConversationId}
+        activeSessionId={null}
+        onSelect={jest.fn()}
+        onNewDirect={jest.fn()}
+        onNewTeamConversation={jest.fn()}
+        onDelete={jest.fn()}
+        onRename={jest.fn()}
+        onTogglePinned={jest.fn()}
+        onArchive={jest.fn()}
+        onReorderSessions={jest.fn()}
+      />
+    )
+  }
+
+  const rowOf = (id: string) =>
+    document.querySelector(`[data-session-row-select="${id}"]`)!.closest("li")!
+
+  beforeEach(() => {
+    useProjectStore.setState({ projects, activeProjectId: "w1", loaded: true })
+    conversationSidebar = { groupBy: "date" }
+  })
+
+  afterEach(() => {
+    useProjectStore.setState({ projects: [], activeProjectId: null, loaded: false })
+  })
+
+  it("leads the list from another workspace, wearing the paw and no grip", () => {
+    const { container } = renderList()
+    const order = Array.from(container.querySelectorAll("[data-session-row-select]")).map((el) =>
+      el.getAttribute("data-session-row-select")
+    )
+    expect(order).toEqual(["s-pet", "s-pin", "s-here"])
+    expect(within(rowOf("s-pet")).getByTestId("session-row-pet")).toBeInTheDocument()
+    expect(within(rowOf("s-pet")).queryByTestId("session-row-drag-handle")).toBeNull()
+    // Its pinned neighbour still drags, and wears no paw.
+    expect(within(rowOf("s-pin")).getByTestId("session-row-drag-handle")).toBeInTheDocument()
+    expect(within(rowOf("s-pin")).queryByTestId("session-row-pet")).toBeNull()
+  })
+
+  it("offers Clear conversation in place of Delete, and nothing that moves it", async () => {
+    const user = userEvent.setup()
+    renderList()
+    await user.click(screen.getByTestId("session-row-actions-trigger-s-pet"))
+    expect(
+      await screen.findByTestId("session-row-dropdown-clear-conversation-s-pet")
+    ).toBeInTheDocument()
+    for (const id of ["delete", "pin", "archive", "move-up", "move-down"]) {
+      expect(screen.queryByTestId(`session-row-dropdown-${id}-s-pet`)).toBeNull()
+    }
+  })
+
+  it("does not let the neighbour below step above it", async () => {
+    const user = userEvent.setup()
+    renderList()
+    await user.click(screen.getByTestId("session-row-actions-trigger-s-pin"))
+    await screen.findByTestId("session-row-dropdown-pin-s-pin")
+    expect(screen.queryByTestId("session-row-dropdown-move-up-s-pin")).toBeNull()
+  })
+
+  it("is an ordinary row of its own workspace without a pet", () => {
+    renderList(null)
+    expect(screen.queryByText("Pebble")).toBeNull()
+    expect(screen.getByText("Pinned here")).toBeInTheDocument()
+  })
+})
+
 /**
  * Emulates a Radix menu's exit animation. jsdom computes no CSS, so Radix
  * Presence unmounts a closed menu at once; a real one fades out first and

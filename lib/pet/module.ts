@@ -21,8 +21,10 @@ export default defineHostModule({
     // commands are the platform's (`lib/tauri/overlay-windows.ts`).
     "lib/tauri/pet-window.ts",
   ],
-  // G4 checks this equals what it imports: no other module's api.
-  dependsOn: [],
+  // G4 checks this equals what it imports. The pet conversation is a chat
+  // session (ADR-0273 §2): it starts, renames, pins, focuses and deletes it
+  // through chat's writers, and picks an existing agent with chat's picker.
+  dependsOn: ["chat"],
   // Its appearance files (Live2D model files, Sprite atlases, Media Packs) in
   // a stream backup, for the kernel's backup writer and restorer.
   provides: [{ port: "pet-assets-backup", load: () => import("./backup/port") }],

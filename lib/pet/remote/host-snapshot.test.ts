@@ -55,7 +55,44 @@ describe("buildPetRemoteSnapshot", () => {
       figure: { visible: true, bones: generateBones("install-1") },
       dndUntil: 500,
       hostTime: 100,
+      conversationId: null,
     })
+  })
+
+  it("names the pet's conversation while the pet is on and has an agent", async () => {
+    const withPet = async () => ({
+      ...(await state(null)()),
+      characterId: "char-1",
+      conversationId: "s-pet",
+    })
+    const on = await buildPetRemoteSnapshot({
+      now: () => 1,
+      platform: "tauri",
+      role: "main",
+      getSettings: () => settings(),
+      getState: withPet,
+      getBinding: async () => undefined,
+    })
+    expect(on.conversationId).toBe("s-pet")
+    // Switched off, the conversation is an ordinary one, as on the desktop.
+    const off = await buildPetRemoteSnapshot({
+      now: () => 1,
+      platform: "tauri",
+      role: "main",
+      getSettings: () => settings({ enabled: false }),
+      getState: withPet,
+      getBinding: async () => undefined,
+    })
+    expect(off.conversationId).toBeNull()
+    // A pointer left without an agent names nothing.
+    const orphan = await buildPetRemoteSnapshot({
+      now: () => 1,
+      platform: "tauri",
+      role: "main",
+      getSettings: () => settings(),
+      getState: async () => ({ ...(await state(null)()), conversationId: "s-pet" }),
+    })
+    expect(orphan.conversationId).toBeNull()
   })
 
   it("hides an ended do not disturb and a figure of a switched-off pet", async () => {
@@ -125,6 +162,7 @@ describe("buildPetRemoteSnapshot", () => {
       figure: null,
       dndUntil: null,
       hostTime: 7,
+      conversationId: null,
     })
   })
 })

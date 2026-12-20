@@ -15,6 +15,7 @@ function snapshot(over: Partial<PetRemoteSnapshot> = {}): PetRemoteSnapshot {
     figure: null,
     dndUntil: null,
     hostTime: 1_000,
+    conversationId: null,
     ...over,
   }
 }

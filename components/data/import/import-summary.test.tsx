@@ -80,7 +80,7 @@ describe("missing pet appearance assets", () => {
     expect(items[2]).toHaveTextContent("summaryPetMissingReason.invalid")
     expect(screen.getByRole("link", { name: "summaryPetMissingOpen" })).toHaveAttribute(
       "href",
-      "/settings?section=pet&petView=appearance"
+      "/settings?section=pet&petPane=appearance"
     )
   })
 

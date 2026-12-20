@@ -23,6 +23,11 @@
  * write it — read state, copy link, export, handoff status — and shows the
  * rest disabled under a one-line explanation, instead of letting each of them
  * fail on click (`assertSessionWritable` refuses them all).
+ *
+ * The desktop pet's conversation (ADR-0273 §2; the list passes
+ * `onClearConversation` for it) stays pinned at the head of the list, unfiled
+ * and on this device: it offers Clear conversation where others offer Delete,
+ * and no pin, reorder, archive, folder or device handoff.
  */
 
 import { useState, type MouseEvent as ReactMouseEvent } from "react"
@@ -37,6 +42,7 @@ import {
   ArrowUpIcon,
   CheckIcon,
   CircleCheckIcon,
+  EraserIcon,
   ExternalLinkIcon,
   FolderIcon,
   FolderInputIcon,
@@ -136,6 +142,12 @@ export interface SessionRowMenuItemsProps {
     onOpenInTerminal: () => void
   }
   onDelete: () => void
+  /**
+   * The row is the desktop pet's conversation: Clear conversation (the pet's
+   * own confirm and clear) replaces Delete, and the items that would move it
+   * out of its place are not offered.
+   */
+  onClearConversation?: () => void
 }
 
 export function SessionRowMenuItems({
@@ -171,12 +183,15 @@ export function SessionRowMenuItems({
   onHandoff,
   desktop,
   onDelete,
+  onClearConversation,
 }: SessionRowMenuItemsProps) {
   const t = useTranslations("desktop.sessionRow")
   const tProject = useTranslations("projectCoordinator.continue")
   const { Item, Label, Separator, Sub, SubTrigger, SubContent, Shortcut } = kit
   const locked = Boolean(session.handoffLock)
   const isArchived = session.archivedAt != null
+  // The pet conversation keeps its place (see the header).
+  const kept = Boolean(onClearConversation)
   const testId = (name: string) => `session-row-${surface}-${name}-${session.id}`
   // An archived row is frozen (ADR-0213): it keeps its pin and folder so a
   // restore puts it back where it was, but neither can change inside the
@@ -207,7 +222,7 @@ export function SessionRowMenuItems({
         {t("rename")}
         <Shortcut>F2</Shortcut>
       </Item>
-      {onTogglePinned && !isArchived ? (
+      {onTogglePinned && !isArchived && !kept ? (
         <Item onSelect={onTogglePinned} disabled={locked} data-testid={testId("pin")}>
           {session.pinned ? (
             <PinOffIcon className="mr-2 size-4" />
@@ -217,13 +232,13 @@ export function SessionRowMenuItems({
           {session.pinned ? t("unpin") : t("pin")}
         </Item>
       ) : null}
-      {onMoveUp && !isArchived ? (
+      {onMoveUp && !isArchived && !kept ? (
         <Item onSelect={onMoveUp} disabled={locked} data-testid={testId("move-up")}>
           <ArrowUpIcon className="mr-2 size-4" />
           {t("moveUp")}
         </Item>
       ) : null}
-      {onMoveDown && !isArchived ? (
+      {onMoveDown && !isArchived && !kept ? (
         <Item onSelect={onMoveDown} disabled={locked} data-testid={testId("move-down")}>
           <ArrowDownIcon className="mr-2 size-4" />
           {t("moveDown")}
@@ -303,7 +318,7 @@ export function SessionRowMenuItems({
           {archiveShortcut ? <Shortcut>{archiveShortcut}</Shortcut> : null}
         </Item>
       ) : null}
-      {!isArchived && onArchive ? (
+      {!isArchived && onArchive && !kept ? (
         <Item onSelect={onArchive} disabled={locked} data-testid={testId("archive")}>
           <ArchiveIcon className="mr-2 size-4" />
           {t("archive")}
@@ -312,6 +327,7 @@ export function SessionRowMenuItems({
       ) : null}
       {onAssignToFolder &&
       !isArchived &&
+      !kept &&
       (assignableFolders.length > 0 || session.folderId || onNewFolder) ? (
         <Sub>
           <SubTrigger disabled={locked} data-testid={testId("move-folder")}>
@@ -390,10 +406,12 @@ export function SessionRowMenuItems({
           </SubContent>
         </Sub>
       ) : null}
-      <Item onSelect={onHandoff} data-testid={testId("handoff")}>
-        <ArrowRightLeftIcon className="mr-2 size-4" />
-        {locked ? t("handoffStatus") : t("continueOnDevice")}
-      </Item>
+      {kept ? null : (
+        <Item onSelect={onHandoff} data-testid={testId("handoff")}>
+          <ArrowRightLeftIcon className="mr-2 size-4" />
+          {locked ? t("handoffStatus") : t("continueOnDevice")}
+        </Item>
+      )}
       {desktop ? (
         <>
           <Item
@@ -436,16 +454,28 @@ export function SessionRowMenuItems({
         </>
       ) : null}
       <Separator />
-      <Item
-        onSelect={onDelete}
-        disabled={locked}
-        className="text-destructive focus:text-destructive"
-        data-testid={testId("delete")}
-      >
-        <Trash2Icon className="mr-2 size-4" />
-        {t("delete")}
-        <Shortcut>{t("deleteShortcut")}</Shortcut>
-      </Item>
+      {onClearConversation ? (
+        <Item
+          onSelect={onClearConversation}
+          disabled={locked}
+          className="text-destructive focus:text-destructive"
+          data-testid={testId("clear-conversation")}
+        >
+          <EraserIcon className="mr-2 size-4" />
+          {t("clearConversation")}
+        </Item>
+      ) : (
+        <Item
+          onSelect={onDelete}
+          disabled={locked}
+          className="text-destructive focus:text-destructive"
+          data-testid={testId("delete")}
+        >
+          <Trash2Icon className="mr-2 size-4" />
+          {t("delete")}
+          <Shortcut>{t("deleteShortcut")}</Shortcut>
+        </Item>
+      )}
     </>
   )
 }

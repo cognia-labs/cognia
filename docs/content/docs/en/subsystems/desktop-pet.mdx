@@ -1,6 +1,6 @@
 ---
 title: Desktop Pet
-description: A figure on the desktop backed by a Character. One transparent always-on-top window fed by the main window, four governed renderers, explicit model compatibility, drag and throw, local gaze, do not disturb, and a slim remote page for paired devices.
+description: A figure on the desktop backed by a Character, with one pet conversation pinned at the head of the conversation lists. One transparent always-on-top window fed by the main window, four governed renderers, explicit model compatibility, drag and throw, local gaze, do not disturb, and a slim remote page for paired devices.
 ---
 
 # Desktop Pet
@@ -13,9 +13,12 @@ description: A figure on the desktop backed by a Character. One transparent alwa
   window (label `pet`, role `overlay`, route `/pet-overlay`) that holds no data of its own: the main window, the only
   one that opens the account database, resolves the look and do not disturb and hands them over the
   `cognia-pet-figure` BroadcastChannel. Right-click opens a native menu. Do not disturb is one field of the `petState`
-  row. Settings → Pet has three panes, and a paired phone or browser sees the desktop's figure and do not disturb
-  through `pet_get` and `pet_dnd_set`. The pet conversation, the glass pet card, the activity tray, pushes,
-  deliveries and live voice are later ADR-0273 work and are not built yet.
+  row. The pet is one Agent the person picks on first open (an existing one, or one made from the built-in pet
+  template) with one long-lived conversation in the main chat, pinned at the head of every conversation list with a
+  paw; its Delete is Clear conversation. A tap on the figure opens that conversation in the main window. Settings →
+  Pet has four panes, and a paired phone or browser sees the desktop's figure, do not disturb and a way into the pet
+  conversation through `pet_get` and `pet_dnd_set`. The glass pet card, the activity tray, pushes, deliveries and live
+  voice are later ADR-0273 work and are not built yet.
 </TLDR>
 
 <StatGrid>
@@ -36,15 +39,15 @@ what the code does today.
 
 | Area | Today | Planned in ADR-0273 |
 | --- | --- | --- |
-| Identity | `petState.characterId` exists but nothing sets it yet, so the figure wears the global look | Picking the pet Agent on first open, a built-in pet template (§1) |
-| Conversation | None. The old pet chat is deleted | One long-lived pet conversation in the main chat model (§2) |
+| Identity | First open asks for an existing Agent or one made from the built-in pet template; Settings → Pet → Pet changes it | Done (§1) |
+| Conversation | One pet conversation in the main chat, pinned at the head of the lists; a tap on the figure opens it in the main window | Shown and continued in the glass pet card (§2, §4) |
 | Windows | The figure window only | A glass pet card beside the figure (§4–§7) |
-| Right-click | Native menu: do not disturb, hide the pet, Settings → Pet | An "open the card" item (§4) |
+| Right-click | Native menu: talk to the pet, do not disturb, hide the pet, Settings → Pet | An "open the card" item (§4) |
 | Attention | None on the pet | Activity tray of work that needs you, is unread or is working (§8) |
 | Proactive messages | None | Greetings, watch-list briefs, schedule reminders (§9) |
 | Plugins, workflows, agents | Read-only `ctx.pet`; the agent tool `pet_show` | `ctx.pet.deliver`, a delivery agent tool, `action.pet.deliver` (§10) |
 | Voice | None on the pet | Live voice in the card (§11) |
-| Paired devices | Remote page: the figure and do not disturb | A button that opens the pet conversation in paired chat (§12) |
+| Paired devices | Remote page: the figure, do not disturb, and a button that opens the pet conversation in paired chat | Done (§12) |
 
 ## One figure window, fed by the main window
 
@@ -65,6 +68,7 @@ flowchart LR
     MOUNT["PetMount<br/>settings · commands · window lifecycle"]
     RT["PetMainRuntime<br/>usePetLook → snapshot"]
     PUB["PetStatusPublisher<br/>pet.status topic"]
+    CPUB["PetConversationPublisher<br/>pet.conversation topic"]
     DB[("petState · petCharacterBindings<br/>skin tables")]
   end
   subgraph FIG["Figure window (label pet, role overlay)"]
@@ -75,9 +79,11 @@ flowchart LR
   DB --> PUB
   RT -- "snapshot (look, dndUntil)" --> VIEW
   RT -- "selected skin asset only" --> VIEW
-  MENU -- "dnd · open-settings" --> RT
+  MENU -- "dnd · open-settings · open-conversation" --> RT
   PUB --> TRAY["Tray menu"]
   PUB --> PLUG["ctx.pet"]
+  DB --> CPUB
+  CPUB --> LISTS["Conversation lists<br/>session write gate"]
 ```
 
 - **`PetMount`** (`components/pet/pet-mount.tsx`) is mounted by the module effects host in every window and acts only
@@ -91,7 +97,7 @@ flowchart LR
   and open-settings requests the figure's menu sends back, and starts the three asset bridges.
 - **The figure bridge** (`lib/pet/figure/bridge.ts`, channel `"cognia-pet-figure"`, messages versioned `v: 1`): main
   to figure sends `snapshot` (null when the pet goes away); figure to main sends `request-snapshot` on connect, `dnd`
-  (start with a duration, or end) and `open-settings`. A malformed message is dropped. Without `BroadcastChannel` both
+  (start with a duration, or end), `open-settings` and `open-conversation`. A malformed message is dropped. Without `BroadcastChannel` both
   sides are inert disposers. In the figure window the snapshot lands in `stores/pet/pet-store.ts`, beside the queue of
   one-shot flourishes.
 - **The asset bridges** (`lib/pet/live2d/asset-bridge.ts`, `lib/pet/sprite-v2/asset-bridge.ts`,
@@ -106,6 +112,54 @@ flowchart LR
   persisted record under a Web Lock and applies the updater. The figure window delegates narrow desktop patches (its
   resting spot, click-through) through `updateDesktopPetSettings` and awaits the main window's ack; the main window
   broadcasts an allowlisted presentation snapshot that the figure follows.
+
+## The pet and its conversation
+
+The pet is one Agent (Character) with one long-lived conversation, an ordinary `ChatSession` in the main chat model.
+`petState` holds the two pointers, `characterId` and `conversationId`, and `lib/pet/conversation.ts` is the one
+place that moves them:
+
+- **`ensurePetConversation()`** is single-flight. Without a pet it answers that there is none. A pet whose Agent no
+  longer resolves is released. An existing conversation is unarchived and pinned again; a missing one is started
+  through `startNewSession` (in the active workspace, without moving the UI, `programmaticCreator: "pet"`), renamed
+  to the pet's name, pinned, and stored with a compare-and-set on `petState`. If the pet changed meanwhile, the new
+  row is deleted and the work retried.
+- **`choosePet(id)`** refuses an Agent that does not resolve. Changing pets unpins the old conversation, which stays
+  as an ordinary conversation (deletable, archivable), then ensures the new pet's.
+- **`createPetFromTemplate(name)`** makes an Agent from the built-in pet template (`lib/pet/template.ts`): the persona
+  is the registered prompt `agents.pet.template-persona` (Prompt Center, `lib/pet/prompts.ts`), warm and brief; memory
+  is on for every operation and scope with `autoLearn` on; the avatar is a paw on a warm color. The default name is
+  localized.
+- **`clearPetConversation()`** is the pet conversation's Delete. It points `petState` at nothing, ensures a fresh,
+  empty conversation, then unpins and deletes the old one. The pet's memory stays. A refused or failed delete still
+  leaves the pet with the fresh conversation; the old one stays behind as an ordinary conversation and the dialog
+  says so (`previousConversationKept`).
+
+On first open there is no pet: a tap on the figure, "Talk to the pet" in its menu or ⌘K land on Settings → Pet → Pet
+(`components/settings/pet/pet-pane.tsx`), whose picker (`components/pet/pet-picker.tsx`) offers the template or an
+existing Agent through the shared `CharacterPicker`. With a pet, the same requests run `openPetConversation`
+(`lib/pet/open-conversation.ts`): `PetMount` shows the main window, focuses the conversation in its workspace and
+navigates to the chat. ⌘K "Talk to the pet" (`pet.open-conversation`) is not a bindable shortcut.
+
+`PetConversationPublisher` (`components/pet/pet-conversation-publisher.tsx`) publishes the `pet.conversation` topic
+(`types/pet/topics.ts`) where the pet can run (the main desktop window): the conversation id while the pet is on and
+its Agent exists, otherwise `null`. It also releases the pet when its stored Agent is deleted. Chat reads the topic
+and never imports the pet:
+
+- **The lists.** `buildConversationSections` takes `pinnedLeadId`, which heads the Pinned section in every workspace
+  ahead of any hand order. `usePetConversationRows` (`hooks/chat/use-pet-conversation-rows.ts`) adds the row to the
+  sidebar's workspace-scoped list when it lives in another workspace; opening it follows it there. The row wears a paw
+  in place of the pin, is never dragged and has no Move up / Move down; the conversation manager's rows wear the
+  same paw.
+- **The menus.** `SessionRowMenuItems` takes `onClearConversation`: Clear conversation (with the pet's confirm,
+  `components/pet/pet-conversation-clear-dialog.tsx`) replaces Delete, menu and Delete key alike, and pin, reorder,
+  archive, folder and device handoff are not offered. When the cleared conversation is on screen, the chat follows to
+  its replacement.
+- **The write gate.** `useSessionWrite` refuses a delete, an archive, an unpin or a move into a folder that includes
+  the pet conversation, with a toast that says why. A bulk write that includes it is refused whole.
+
+With the pet switched off the topic is `null`, and the conversation is an ordinary pinned conversation. The paired
+chats show it as an ordinary conversation too.
 
 ## The reveal contract exists because of a real bug
 
@@ -155,9 +209,8 @@ window, the Settings preview and the paired phone's remote page, so the three ne
 
 `usePetLook` (`hooks/pet/use-pet-look.ts`, main window only) reads `petState` and the binding live, then degrades the
 selection to what can actually render: a Live2D model without its runtime, an invalid model, or a sprite pack that is
-gone draws the SVG mascot. Nothing writes `petState.characterId` yet, because picking the pet Agent is a later work
-package, so today the figure wears the global look; per-Character bindings are edited in Settings → Pet → Appearance
-and take effect once a pet Agent is set.
+gone draws the SVG mascot. Per-Character bindings are edited in Settings → Pet → Appearance and dress the figure
+while that Agent is the pet.
 
 ## What the figure does
 
@@ -168,12 +221,15 @@ and take effect once a pet Agent is set.
   `happy`, `petted`, `surprised`, `love`, `land`). Today the figure drives two states: `idle`, and `sleeping` while do
   not disturb runs. The others are the slots the pet conversation and the activity tray will fill.
 - **Taps.** A tap resolves a body zone (`lib/pet/interaction/hit-zones.ts`: head → `love`, belly → `happy`, tail →
-  `surprised`, body → `petted`) and plays that flourish locally. It records nothing and tells no one.
+  `surprised`, body → `petted`), plays that flourish locally, then asks the main window to open the pet conversation
+  (`open-conversation` over the figure bridge). A drag never counts as a tap.
 - **Drag and throw.** A small movement threshold starts a drag of the OS window, rAF-throttled and converted to desktop
   units (points on macOS, physical pixels elsewhere). A flick throws it: `lib/pet/behavior/ballistics.ts` steps
   gravity, diminishing ground bounces, wall bounces and ground friction, driven by `hooks/pet/use-pet-locomotion.ts`;
   landing plays `land`. `PetLocomotion` is `resting` or `falling`. A gentle drag places the window where it is let go,
   and the resting spot persists into `PetSettings.desktopPet.position`. Wandering and window climbing are gone.
+- **Native menu.** Talk to the pet, do not disturb (presets, or end a running session), hide the pet, and Settings →
+  Pet (`lib/pet/figure/context-menu.ts`).
 - **Keyboard.** When focus reaches the figure, Enter or Space opens the menu and the arrow keys nudge the window
   (Shift moves farther), clamped to the work area and persisted. The `pet.move-*` commands do the same from a bound
   shortcut.
@@ -286,7 +342,8 @@ master switch's job.
 - **Commands** (`lib/pet/command-ids.ts`): `pet.toggle-window` plus the window actions `pet.toggle-click-through`,
   `pet.toggle-dnd`, `pet.reset-position` and `pet.move-up` / `-down` / `-left` / `-right`. All are bindable in
   Settings → Shortcuts and stay registered while the pet is off, so a bound chord still summons it. `pet.toggle-window`
-  has no default chord; until the pet card exists it toggles the figure.
+  has no default chord; until the pet card exists it toggles the figure. `pet.open-conversation` ("Talk to the pet")
+  is a ⌘K command only, not a bindable shortcut.
 - **Tray** (`lib/tray/defaults.ts`): `tray.pet-toggle`, `tray.pet-disable-click-through` (the recovery when
   click-through has stranded the pointer) and `tray.pet-dnd`.
 - **Slash command** `/pet` (`lib/pet/slash-command.ts`): `status`, `show`, `dnd [30m | 1h | 2h | 4h | off]`. It
@@ -305,7 +362,8 @@ pet's master switch over a rail of panes, with the pane named in the URL:
 
 | Pane | Holds |
 | --- | --- |
-| `appearance` (default) | The skin (built-in mascot, Live2D models, sprite and media packs, `$hatch-pet`), the Live2D look, low power, gaze following, and per-Character bindings, over a live preview that draws what the figure draws |
+| `pet` (default) | Who the pet is: the picker on first open, else the pet Agent with Open conversation, Edit agent, Change pet (keeping the old conversation as an ordinary one) and Clear conversation; a missing Agent is said and the picker offered |
+| `appearance` | The skin (built-in mascot, Live2D models, sprite and media packs, `$hatch-pet`), the Live2D look, low power, gaze following, and per-Character bindings, over a live preview that draws what the figure draws |
 | `windows` | The figure window: shown, click-through, size, reset position. Desktop only; other profiles say where it lives |
 | `dnd` | Start a preset or end a running session |
 
@@ -324,15 +382,16 @@ own Settings section (`components/radar/radar-settings-section.tsx`).
 
 On a paired phone, Settings → Pet lives at `/me/pet` (`petSettingsHref(pane, { phone: true })`), which renders the same
 section under the Me sub-page chrome. The Me row and the Settings section are offered only while the paired host
-advertises `pet_get`. The remote pane draws the desktop's figure, says whether the figure is open, and carries do not
-disturb. A button that opens the pet conversation in paired chat comes with the pet conversation.
+advertises `pet_get`. The remote pane draws the desktop's figure, says whether the figure is open, carries do not
+disturb, and, while the desktop names a pet conversation, opens it in the paired chats (`/?session=<id>`), where it
+is an ordinary conversation.
 
 The wire is two commands in `protocol/companion-commands.json` (`lib/pet/remote/commands.ts`), dispatched on the
 desktop by `lib/pet/remote/host-dispatch.ts`, which `lib/companion/desktop-write-source.ts` delegates to:
 
 | Command | Answer |
 | --- | --- |
-| `pet_get` | `PetRemoteSnapshot` (`lib/pet/remote/types.ts`): availability (with `headless-host` for a Node backend), the figure as a phone draws it (whether it is open, and the bones of the desktop's SVG look; skin files stay on the desktop), `dndUntil` on the host clock, and `hostTime` so it can be aged |
+| `pet_get` | `PetRemoteSnapshot` (`lib/pet/remote/types.ts`): availability (with `headless-host` for a Node backend), the figure as a phone draws it (whether it is open, and the bones of the desktop's SVG look; skin files stay on the desktop), `dndUntil` on the host clock, `hostTime` so it can be aged, and `conversationId` (the pet conversation, `null` without a pet or while it is off) |
 | `pet_dnd_set` | Start for a valid length (at most 12 h) or end. A switched-off pet still takes it; a host with no pet refuses |
 
 `pet_dnd_set` is never part of the mobile offline queue: a do-not-disturb request replayed later would start a quiet

@@ -26,8 +26,8 @@ test.describe("tauri: pet — governed appearance", () => {
   test("persists the local-only gaze preference", async ({ page }) => {
     await page.goto("/")
     await resetCogniaDb(page)
-    // Appearance is Settings → Pet's first pane (ADR-0273 §13).
-    await page.goto("/settings?section=pet", { waitUntil: "domcontentloaded" })
+    // The gaze switch sits on Settings → Pet's appearance pane (ADR-0273 §13).
+    await page.goto("/settings?section=pet&petPane=appearance", { waitUntil: "domcontentloaded" })
 
     const gaze = page.getByRole("switch", { name: "Follow pointer" })
     await expect(gaze).toBeVisible()

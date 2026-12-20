@@ -40,6 +40,12 @@ export interface PetRemoteSnapshot {
   dndUntil: number | null
   /** The host clock when the snapshot was taken, so `dndUntil` can be aged. */
   hostTime: number
+  /**
+   * The pet's conversation, which the page opens in the paired chats. Null
+   * without a pet, or while the pet is switched off: the conversation is an
+   * ordinary one then (ADR-0273 §2).
+   */
+  conversationId: string | null
 }
 
 export type PetDndSetRequest = { action: "start"; durationMs: number } | { action: "end" }
@@ -50,6 +56,10 @@ export type PetDndSetResult =
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0
 }
 
 function isNonNegativeNumber(value: unknown): value is number {
@@ -75,6 +85,7 @@ export function isPetRemoteSnapshot(value: unknown): value is PetRemoteSnapshot 
   if (!availability.available && typeof availability.reason !== "string") return false
   if (!isNonNegativeNumber(value.hostTime)) return false
   if (value.dndUntil !== null && !isNonNegativeNumber(value.dndUntil)) return false
+  if (value.conversationId !== null && !isNonEmptyString(value.conversationId)) return false
   const figure = value.figure
   if (figure === null) return true
   return isRecord(figure) && typeof figure.visible === "boolean" && isPetBones(figure.bones)

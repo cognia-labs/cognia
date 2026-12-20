@@ -12001,6 +12001,7 @@
         "unsnooze": "无法取消稍后提醒。"
       },
       "actionLocked": "该对话正在交接到另一台设备，期间为只读。",
+      "petConversationKept": "这是桌宠对话，不能删除、归档、取消置顶或移动，只能清空。",
       "undoFailed": "无法撤销该操作。"
     },
     "slashCommand": {
@@ -17651,6 +17652,7 @@
       "branch": "分支对话",
       "branchedFrom": "分支对话——打开父对话",
       "cancel": "取消",
+      "clearConversation": "清空对话",
       "codexHandoffPending": "Codex 导入结果尚未确认。请先检查 Codex App，再重试；原任务仍保留。",
       "codexHandoffPiiBlocked": "交接内容中检测到敏感信息。请先移除或脱敏，再导出。",
       "codexHandoffTargetMissing": "本地找不到关联的 Codex 任务。请先在 Codex App 中打开它，再重试导入。",
@@ -17686,6 +17688,7 @@
       "openInTerminalFailed": "无法导出此对话到终端",
       "openedInCodexApp": "已在 Codex App 中打开。",
       "openedInTerminal": "在终端运行：{command}",
+      "petConversation": "桌宠对话",
       "pin": "置顶",
       "pinned": "已置顶",
       "placeholderTitle": "新对话",
@@ -38315,15 +38318,32 @@
       "moveLeft": "向左移动桌宠",
       "moveRight": "向右移动桌宠",
       "moveUp": "向上移动桌宠",
+      "openConversation": "与桌宠对话",
       "resetPosition": "重置桌宠位置",
       "toggleClickThrough": "切换桌宠鼠标穿透",
       "toggleDnd": "切换桌宠勿扰",
       "toggleWindow": "切换桌宠"
     },
+    "conversation": {
+      "badge": "桌宠对话",
+      "clear": {
+        "action": "清空对话",
+        "cancel": "取消",
+        "clearing": "正在清空…",
+        "confirm": "清空对话",
+        "description": "对话中的所有消息都会被删除，并换成一段新的空对话。{name} 对你的记忆会保留。",
+        "done": "与 {name} 的对话已清空。",
+        "failed": "无法清空桌宠对话",
+        "kept": "{name} 已经有了一段新的空对话。旧对话无法删除，仍保留在聊天列表里。",
+        "title": "清空与 {name} 的对话？"
+      },
+      "openFailed": "无法打开桌宠对话"
+    },
     "figure": {
       "label": "桌宠",
       "labelResting": "桌宠（勿扰中）",
       "menu": {
+        "conversation": "与桌宠对话",
         "dnd": "勿扰",
         "dndEnd": "结束勿扰",
         "dndPresets": {
@@ -38353,6 +38373,25 @@
       "noModel": "还没有 Live2D 模型。在下方「外观」中导入一个即可让它动起来。",
       "unavailable": {
         "coreMissing": "Live2D 运行时尚未就绪，暂时显示内置形象。"
+      }
+    },
+    "picker": {
+      "existing": {
+        "choose": "选择 Agent…",
+        "choosing": "正在设置…",
+        "description": "任何 Agent 都可以做桌宠，并保留它自己的提示词、模型、工具和记忆。",
+        "title": "使用已有 Agent"
+      },
+      "failed": "无法设置桌宠",
+      "intro": "选择住在桌面上的 Agent：新建一个，或用你已有的。",
+      "template": {
+        "agentDescription": "你的桌宠。",
+        "create": "新建桌宠",
+        "creating": "正在新建…",
+        "defaultName": "团子",
+        "description": "温暖、简短、像聊天一样说话，会记住你告诉它的事。",
+        "nameLabel": "名字",
+        "title": "新建桌宠"
       }
     },
     "settingsSection": {
@@ -61136,7 +61175,7 @@
           "title": "皮肤与动作"
         }
       },
-      "description": "你的桌宠：外观、窗口与勿扰。",
+      "description": "你的桌宠：和你对话的 Agent、外观、窗口与勿扰。",
       "desktopPet": {
         "clickThrough": {
           "description": "让鼠标点击穿过桌宠，作用到其后方的内容。",
@@ -61357,6 +61396,10 @@
             "description": "让桌宠安静一会儿",
             "label": "勿扰"
           },
+          "pet": {
+            "description": "做桌宠的 Agent 和它的对话",
+            "label": "桌宠"
+          },
           "windows": {
             "description": "桌面上的桌宠立绘",
             "label": "窗口"
@@ -61376,6 +61419,18 @@
         "preview": "预览 Nia",
         "use": "使用 Nia"
       },
+      "petPane": {
+        "change": "更换桌宠",
+        "changeHint": "当前对话会作为普通对话留在聊天列表里，新桌宠会开始一段自己的对话。",
+        "clear": "清空对话",
+        "description": "你的桌宠是一个 Agent。你会和它在一段对话里交流，这段对话置顶在聊天列表最上方。",
+        "editAgent": "编辑 Agent",
+        "keep": "保留 {name}",
+        "loading": "正在加载桌宠…",
+        "missing": "找不到桌宠的 Agent，它可能来自一个已停用的插件。请换一只桌宠，或重新启用该插件。",
+        "openConversation": "打开对话",
+        "title": "你的桌宠"
+      },
       "remote": {
         "dnd": {
           "description": "在这里让桌面上的桌宠安静下来。",
@@ -61390,6 +61445,8 @@
         },
         "invalid": "桌面端返回了无法识别的内容。请更新两端应用。",
         "loading": "正在连接你的桌面…",
+        "openConversation": "打开桌宠对话",
+        "openConversationHint": "在聊天中打开，在这里它是一段普通对话。",
         "retry": "重试",
         "stale": {
           "invalid": "无法读取桌面端的最新回复。以下是它上次显示的内容。",

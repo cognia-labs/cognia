@@ -28,7 +28,8 @@
     "resetPosition": "重置桌宠位置",
     "toggleClickThrough": "切换桌宠鼠标穿透",
     "toggleWindow": "切换桌宠",
-    "toggleDnd": "切换桌宠勿扰"
+    "toggleDnd": "切换桌宠勿扰",
+    "openConversation": "与桌宠对话"
   },
   "hatchImport": {
     "title": "Agent 孵化好了一只桌宠",
@@ -77,6 +78,7 @@
     "label": "桌宠",
     "labelResting": "桌宠（勿扰中）",
     "menu": {
+      "conversation": "与桌宠对话",
       "dnd": "勿扰",
       "dndEnd": "结束勿扰",
       "dndPresets": {
@@ -88,5 +90,39 @@
       "hide": "隐藏桌宠",
       "settings": "桌宠设置…"
     }
+  },
+  "conversation": {
+    "badge": "桌宠对话",
+    "openFailed": "无法打开桌宠对话",
+    "clear": {
+      "action": "清空对话",
+      "title": "清空与 {name} 的对话？",
+      "description": "对话中的所有消息都会被删除，并换成一段新的空对话。{name} 对你的记忆会保留。",
+      "confirm": "清空对话",
+      "cancel": "取消",
+      "clearing": "正在清空…",
+      "done": "与 {name} 的对话已清空。",
+      "kept": "{name} 已经有了一段新的空对话。旧对话无法删除，仍保留在聊天列表里。",
+      "failed": "无法清空桌宠对话"
+    }
+  },
+  "picker": {
+    "intro": "选择住在桌面上的 Agent：新建一个，或用你已有的。",
+    "template": {
+      "title": "新建桌宠",
+      "description": "温暖、简短、像聊天一样说话，会记住你告诉它的事。",
+      "nameLabel": "名字",
+      "defaultName": "团子",
+      "agentDescription": "你的桌宠。",
+      "create": "新建桌宠",
+      "creating": "正在新建…"
+    },
+    "existing": {
+      "title": "使用已有 Agent",
+      "description": "任何 Agent 都可以做桌宠，并保留它自己的提示词、模型、工具和记忆。",
+      "choose": "选择 Agent…",
+      "choosing": "正在设置…"
+    },
+    "failed": "无法设置桌宠"
   }
 }

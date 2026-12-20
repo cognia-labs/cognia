@@ -29,11 +29,12 @@ jest.mock("./pet-renderer", () => ({
 let figureDeps: { onSnapshot: (snapshot: unknown) => void } | null = null
 const requestDnd = jest.fn()
 const openSettings = jest.fn()
+const openConversation = jest.fn()
 const bridgeDispose = jest.fn()
 jest.mock("@/lib/pet/figure/bridge", () => ({
   startFigureBridge: (deps: { onSnapshot: (snapshot: unknown) => void }) => {
     figureDeps = deps
-    return { requestDnd, openSettings, dispose: bridgeDispose }
+    return { requestDnd, openSettings, openConversation, dispose: bridgeDispose }
   },
 }))
 
@@ -248,7 +249,13 @@ describe("PetOverlayView", () => {
       expect(showPetFigureMenu).toHaveBeenCalledTimes(1)
       const [dndActive, labels, actions] = showPetFigureMenu.mock.calls[0]
       expect(dndActive).toBe(false)
-      expect(labels).toMatchObject({ dnd: "menu.dnd", hide: "menu.hide" })
+      expect(labels).toMatchObject({
+        conversation: "menu.conversation",
+        dnd: "menu.dnd",
+        hide: "menu.hide",
+      })
+      actions.openConversation()
+      expect(openConversation).toHaveBeenCalledTimes(1)
       actions.startDnd(1_800_000)
       expect(requestDnd).toHaveBeenCalledWith({ action: "start", durationMs: 1_800_000 })
       actions.endDnd()
@@ -333,14 +340,27 @@ describe("PetOverlayView", () => {
       expect(cancelThrow).toHaveBeenCalled()
     })
 
-    it("plays a flourish for a tap and moves nothing", async () => {
+    it("plays a flourish for a tap, opens the pet conversation and moves nothing", async () => {
       render(<PetOverlayView />)
       sendSnapshot({ look: LOOK, dndUntil: null })
       pointer("down", 80, 20)
       await flush()
       pointer("up", 80, 20)
       expect(usePetStore.getState().oneShotQueue).toHaveLength(1)
+      expect(openConversation).toHaveBeenCalledTimes(1)
       expect(saveMock).not.toHaveBeenCalled()
+    })
+
+    it("does not open the conversation when the figure is dragged", async () => {
+      render(<PetOverlayView />)
+      sendSnapshot({ look: LOOK, dndUntil: null })
+      pointer("down", 10, 10)
+      await flush()
+      pointer("move", 50, 40)
+      flushRaf()
+      pointer("up", 50, 40)
+      await flush()
+      expect(openConversation).not.toHaveBeenCalled()
     })
 
     it("leaves right-button presses to the menu", () => {

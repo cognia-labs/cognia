@@ -16,7 +16,13 @@ jest.mock("next-intl", () => ({
 }))
 
 import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
-import { isSessionHandoffLocked, isSessionWriteBlocked, useSessionWrite } from "./use-session-write"
+import { __resetTopicsForTesting, publishTopic } from "@/lib/runtime/topics"
+import {
+  isPetConversationWriteRefused,
+  isSessionHandoffLocked,
+  isSessionWriteBlocked,
+  useSessionWrite,
+} from "./use-session-write"
 
 const row = (id: string, over: Partial<ChatSession> = {}): ChatSession =>
   ({ id, title: id, kind: "direct", createdAt: 1, updatedAt: 1, ...over }) as ChatSession
@@ -26,6 +32,7 @@ const LOCK = { ticketId: "tk", lockedAt: 1 } as unknown as ChatSession["handoffL
 beforeEach(() => {
   toastError.mockReset()
   toastSuccess.mockReset()
+  __resetTopicsForTesting()
 })
 
 describe("isSessionHandoffLocked", () => {
@@ -55,7 +62,47 @@ describe("isSessionWriteBlocked", () => {
   })
 })
 
+describe("isPetConversationWriteRefused", () => {
+  it("refuses taking the pet conversation out of its place", () => {
+    for (const action of ["delete", "archive", "unpin", "move"] as const) {
+      expect(isPetConversationWriteRefused(action, [row("a"), row("pet")], "pet")).toBe(true)
+    }
+  })
+
+  it("lets it be renamed, pinned, read and branched", () => {
+    for (const action of ["rename", "pin", "markRead", "branch", "moveWorkspace"] as const) {
+      expect(isPetConversationWriteRefused(action, [row("pet")], "pet")).toBe(false)
+    }
+  })
+
+  it("leaves other conversations alone, and everything alone with no pet conversation", () => {
+    expect(isPetConversationWriteRefused("delete", [row("a")], "pet")).toBe(false)
+    expect(isPetConversationWriteRefused("delete", [row("pet")], null)).toBe(false)
+  })
+
+  it("reads the pet conversation the pet publishes in this window", () => {
+    expect(isPetConversationWriteRefused("delete", [row("pet")])).toBe(false)
+    publishTopic("pet.conversation", { conversationId: "pet" })
+    expect(isPetConversationWriteRefused("delete", [row("pet")])).toBe(true)
+    publishTopic("pet.conversation", { conversationId: null })
+    expect(isPetConversationWriteRefused("delete", [row("pet")])).toBe(false)
+  })
+})
+
 describe("useSessionWrite", () => {
+  it("refuses deleting a selection that holds the pet conversation, before the write runs", async () => {
+    publishTopic("pet.conversation", { conversationId: "pet" })
+    const write = jest.fn()
+    const { result } = renderHook(() => useSessionWrite())
+    let ok = true
+    await act(async () => {
+      ok = await result.current("delete", [row("a"), row("pet")], write)
+    })
+    expect(ok).toBe(false)
+    expect(write).not.toHaveBeenCalled()
+    expect(toastError).toHaveBeenCalledWith("petConversationKept")
+  })
+
   it("runs the write and reports success", async () => {
     const write = jest.fn().mockResolvedValue(undefined)
     const { result } = renderHook(() => useSessionWrite())

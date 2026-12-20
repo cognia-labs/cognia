@@ -734,7 +734,9 @@
     "untitled": "(untitled)",
     "newFolder": "New folder…",
     "moveUp": "Move up",
-    "moveDown": "Move down"
+    "moveDown": "Move down",
+    "petConversation": "Pet conversation",
+    "clearConversation": "Clear conversation"
   },
   "shell": {
     "desktopOnlyBodyMiddle": " rather than ",

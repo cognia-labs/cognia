@@ -58,6 +58,7 @@ import { useUIStore } from "@/stores/ui"
 import { openSessionForReading } from "@/lib/chat/unread-marker"
 import { branchWholeConversation } from "@/lib/chat/branch-whole-conversation"
 import { useSessionRunStatusMap } from "@/hooks/chat/use-session-run-status-map"
+import { usePetConversationRows } from "@/hooks/chat/use-pet-conversation-rows"
 import { useGuildSessionReconcile } from "@/hooks/shell/use-guild-session-reconcile"
 import { WelcomeModelNoticeSource } from "@/components/onboarding/welcome-model-notice-source"
 import { useWelcomeGlanceSlots } from "@/components/glance/welcome-glance"
@@ -359,10 +360,15 @@ export function DesktopChatWorkspace() {
   // `sessions` gave all of them a new handler on every session write (several
   // a second while a reply streams). Updated in an effect — React flushes it
   // before dispatching the next click, so a click always sees the list it hit.
-  const sessionsRef = useRef(sessions)
+  //
+  // The sidebar's rows carry the desktop pet's conversation from whichever
+  // workspace it lives in (ADR-0273 §2): it leads every workspace's list, and
+  // opening it from another one follows it there like any foreign row.
+  const { sessions: sidebarSessions, petConversationId } = usePetConversationRows(sessions)
+  const sessionsRef = useRef(sidebarSessions)
   useEffect(() => {
-    sessionsRef.current = sessions
-  }, [sessions])
+    sessionsRef.current = sidebarSessions
+  }, [sidebarSessions])
 
   const handleSwitchToSession = useCallback(
     (id: string) => {
@@ -731,7 +737,8 @@ export function DesktopChatWorkspace() {
   // once and placed on whichever side, rather than duplicated.
   const channelList = (
     <ChannelList
-      sessions={sessions}
+      sessions={sidebarSessions}
+      petConversationId={petConversationId}
       loading={isLoadingSessions}
       onRetryLoad={retrySessionList}
       activeSessionId={activeSessionId}

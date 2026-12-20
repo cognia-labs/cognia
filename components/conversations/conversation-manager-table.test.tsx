@@ -58,6 +58,7 @@ function setup(over: Partial<ConversationManagerTableProps> = {}) {
     rowActions: {} as ConversationManagerTableProps["rowActions"],
     extraActions: {},
     onOpen: jest.fn(),
+    petConversationId: null,
     ...over,
   }
   render(<ConversationManagerTable {...props} />)
@@ -254,5 +255,12 @@ describe("ConversationManagerTable", () => {
   it("cannot select all from an empty view", () => {
     setup({ rows: [], totalInView: 0 })
     expect(screen.getByTestId("conversation-table-select-all")).toBeDisabled()
+  })
+
+  it("marks the pet's conversation, and only it", () => {
+    setup({ petConversationId: "b" })
+    const [a, b] = mockRowProps.mock.calls.map(([props]) => props)
+    expect(a.petConversation).toBe(false)
+    expect(b.petConversation).toBe(true)
   })
 })

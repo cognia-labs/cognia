@@ -12,6 +12,12 @@ jest.mock("./pet-mount", () => ({
     return null
   },
 }))
+jest.mock("./pet-conversation-publisher", () => ({
+  __esModule: true,
+  default: function PetConversationPublisher() {
+    return null
+  },
+}))
 
 describe("pet UI manifest", () => {
   it("puts the Pet section after Discover in Appearance", () => {
@@ -25,7 +31,9 @@ describe("pet UI manifest", () => {
       after: "discover",
       layout: "fill",
     })
-    expect(section.keywords).toEqual(expect.arrayContaining(["mascot", "桌宠", "勿扰", "skin"]))
+    expect(section.keywords).toEqual(
+      expect.arrayContaining(["mascot", "桌宠", "勿扰", "skin", "conversation", "对话"])
+    )
     // Nurture is gone (ADR-0273 §2): search no longer offers its words.
     for (const retired of ["feed", "shop", "achievements", "宠物", "喂养", "图鉴"]) {
       expect(section.keywords).not.toContain(retired)
@@ -39,8 +47,12 @@ describe("pet UI manifest", () => {
     expect("profiles" in section).toBe(false)
   })
 
-  it("mounts the pet controller and the pet.status publisher", async () => {
-    expect(petUi.effects.map((effect) => effect.name)).toEqual(["pet-mount", "pet-status"])
+  it("mounts the pet controller and the pet.status and pet.conversation publishers", async () => {
+    expect(petUi.effects.map((effect) => effect.name)).toEqual([
+      "pet-mount",
+      "pet-status",
+      "pet-conversation",
+    ])
     for (const effect of petUi.effects) {
       const loaded = await effect.load()
       expect(typeof loaded.default).toBe("function")

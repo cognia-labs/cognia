@@ -38,11 +38,13 @@ import {
   MessageSquareIcon,
   MessageSquareTextIcon,
   MoreHorizontalIcon,
+  PawPrintIcon,
   PinIcon,
   UsersIcon,
 } from "lucide-react"
 
 import { ConversationDeleteConfirm } from "@/components/chat/conversation-delete-confirm"
+import { PetConversationClearDialog } from "@/components/pet/pet-conversation-clear-dialog"
 import { SessionRowMenuItems } from "@/components/chat/session-row-menu-items"
 import { SessionRunIndicator } from "@/components/chat/session-run-indicator"
 import { AvatarBadge } from "@/components/shared/avatar-badge"
@@ -111,6 +113,13 @@ export interface ConversationManagerRowProps {
   rowActions: ConversationRowActions
   extraActions: ConversationRowExtraActions
   onOpen: (id: string) => void
+  /**
+   * The row is the desktop pet's conversation (ADR-0273 §2, from the
+   * `pet.conversation` topic): a paw stands in for its pin, and Clear
+   * conversation — the pet's confirm, which replaces it with an empty one —
+   * takes the place of Delete, menu and Delete key alike.
+   */
+  petConversation?: boolean
 }
 
 function ConversationManagerRowImpl({
@@ -132,6 +141,7 @@ function ConversationManagerRowImpl({
   rowActions,
   extraActions,
   onOpen,
+  petConversation = false,
 }: ConversationManagerRowProps) {
   const t = useTranslations("conversations.manager")
   const tRow = useTranslations("desktop.sessionRow")
@@ -140,6 +150,7 @@ function ConversationManagerRowImpl({
   const archiveShortcutAria = useAppShortcutLabel("shell.conversation.toggleArchive").aria
   const [editing, setEditing] = useState(false)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
   // The row menu's Rename only marks the request; the field opens once the
   // menu has closed (`onCloseAutoFocus`). Opened while the menu was still up,
   // the menu's focus trap pulled focus back and its return-focus went to the
@@ -256,7 +267,9 @@ function ConversationManagerRowImpl({
                     (event.key === "Backspace" && event.metaKey && !event.shiftKey)
                   if (deleteChord) {
                     event.preventDefault()
-                    if (!locked) setDeleteConfirmOpen(true)
+                    if (locked) return
+                    if (petConversation) setClearConfirmOpen(true)
+                    else setDeleteConfirmOpen(true)
                   }
                 }}
                 aria-label={t("openRow", { title })}
@@ -267,7 +280,13 @@ function ConversationManagerRowImpl({
                 data-testid={`conversation-row-open-${id}`}
               >
                 <span className="truncate">{title}</span>
-                {session.pinned ? (
+                {petConversation ? (
+                  <PawPrintIcon
+                    className="size-3 shrink-0 text-primary"
+                    aria-label={tRow("petConversation")}
+                    data-testid={`conversation-row-pet-${id}`}
+                  />
+                ) : session.pinned ? (
                   <PinIcon
                     className="size-3 shrink-0 text-muted-foreground"
                     aria-label={tRow("pinned")}
@@ -490,6 +509,7 @@ function ConversationManagerRowImpl({
               onHandoff={() => setHandoffDialogOpen(true)}
               desktop={desktopHandoffs.desktop}
               onDelete={() => setDeleteConfirmOpen(true)}
+              onClearConversation={petConversation ? () => setClearConfirmOpen(true) : undefined}
             />
           </DropdownMenuContent>
         </DropdownMenu>
@@ -504,6 +524,13 @@ function ConversationManagerRowImpl({
         {/* Mounted only while open: the dialog prepares a hand-off ticket. */}
         {handoffDialogOpen ? (
           <ThreadHandoffSourceDialog session={session} open onOpenChange={setHandoffDialogOpen} />
+        ) : null}
+        {clearConfirmOpen ? (
+          <PetConversationClearDialog
+            open
+            onOpenChange={setClearConfirmOpen}
+            petName={icon?.name ?? title}
+          />
         ) : null}
       </TableCell>
     </TableRow>

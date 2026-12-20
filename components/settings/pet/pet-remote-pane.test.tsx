@@ -15,6 +15,8 @@ jest.mock("@/components/pet/pet-renderer", () => ({
     return <div data-testid="stub-renderer" data-state={props.state} />
   },
 }))
+const routerPush = jest.fn()
+jest.mock("next/navigation", () => ({ useRouter: () => ({ push: routerPush }) }))
 const toastSuccess = jest.fn()
 const toastError = jest.fn()
 jest.mock("sonner", () => ({
@@ -32,6 +34,7 @@ function snapshot(over: Partial<PetRemoteSnapshot> = {}): PetRemoteSnapshot {
     figure: { visible: true, bones },
     dndUntil: null,
     hostTime: 5_000,
+    conversationId: null,
     ...over,
   }
 }
@@ -48,11 +51,31 @@ beforeEach(() => {
   rendered.mockClear()
   toastSuccess.mockReset()
   toastError.mockReset()
+  routerPush.mockReset()
   jest.spyOn(Date, "now").mockReturnValue(NOW)
 })
 afterEach(() => jest.restoreAllMocks())
 
 describe("PetRemotePane", () => {
+  it("opens the pet's conversation in this device's chats", async () => {
+    getSnapshot.mockResolvedValue(snapshot({ conversationId: "s-pet" }))
+    render(<PetRemotePane getClient={getClient} now={now} />)
+    fireEvent.click(await screen.findByTestId("pet-remote-open-conversation"))
+    expect(routerPush).toHaveBeenCalledWith("/?session=s-pet")
+    expect(
+      screen.getByText("Opens in your chats, where it is an ordinary conversation.")
+    ).toBeInTheDocument()
+  })
+
+  it("offers no conversation while the desktop names none", async () => {
+    getSnapshot.mockResolvedValue(snapshot())
+    render(<PetRemotePane getClient={getClient} now={now} />)
+    await waitFor(() =>
+      expect(screen.getByTestId("pet-remote-pane")).toHaveAttribute("data-state", "ready")
+    )
+    expect(screen.queryByTestId("pet-remote-open-conversation")).toBeNull()
+  })
+
   it("draws the desktop's figure and says it is showing", async () => {
     getSnapshot.mockResolvedValue(snapshot())
     render(<PetRemotePane getClient={getClient} now={now} />)

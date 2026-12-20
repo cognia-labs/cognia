@@ -4,13 +4,15 @@
  * Settings → Pet on a paired phone or browser (ADR-0219 as amended by
  * ADR-0273 §12): the DESKTOP's pet. It draws the figure the desktop shows (its
  * SVG look: skin files stay on the desktop), says whether the figure is open,
- * and carries do not disturb. Everything comes from the live `pet_get`
- * snapshot; a write is `pet_dnd_set`, then a fresh snapshot.
+ * carries do not disturb, and opens the pet's conversation, which the paired
+ * chats hold as an ordinary conversation. Everything comes from the live
+ * `pet_get` snapshot; a write is `pet_dnd_set`, then a fresh snapshot.
  */
 
 import { useCallback, useState } from "react"
+import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
-import { MonitorSmartphoneIcon, MoonIcon, RefreshCwIcon } from "lucide-react"
+import { MessageCircleIcon, MonitorSmartphoneIcon, MoonIcon, RefreshCwIcon } from "lucide-react"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -25,6 +27,7 @@ import {
   usePetRemoteSnapshot,
   type UsePetRemoteSnapshotDeps,
 } from "@/hooks/pet/use-pet-remote-snapshot"
+import { buildSessionHref } from "@/lib/chat/message-permalink"
 import type { PetRemoteClient } from "@/lib/pet/remote/client"
 import { livePetRemoteClient } from "@/lib/pet/remote/live-transport"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
@@ -42,6 +45,7 @@ export function PetRemotePane({
   now = systemNow,
 }: PetRemotePaneProps = {}) {
   const t = useTranslations("settings.pet.remote")
+  const router = useRouter()
   const hostId = useRemoteHostStore((state) => state.activeHostId)
   const [deps] = useState<UsePetRemoteSnapshotDeps>(() => ({ getClient, now }))
   const { snapshot, fetchedAt, error, refresh } = usePetRemoteSnapshot(true, { ...deps, hostId })
@@ -130,6 +134,21 @@ export function PetRemotePane({
               {figure ? t(figure.visible ? "figure.visible" : "figure.hidden") : t("figure.none")}
             </p>
           </div>
+          {snapshot.conversationId ? (
+            <div className="flex flex-col items-start gap-1.5">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="pet-remote-open-conversation"
+                onClick={() => router.push(`/${buildSessionHref(snapshot.conversationId!)}`)}
+              >
+                <MessageCircleIcon aria-hidden />
+                {t("openConversation")}
+              </Button>
+              <p className="text-xs text-muted-foreground">{t("openConversationHint")}</p>
+            </div>
+          ) : null}
         </SettingsBlock>
 
         <SettingsBlock

@@ -74,6 +74,7 @@ import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 import { useAppShortcut } from "@/hooks/shortcuts/use-app-shortcut"
 import { useSessionUsageSummaries } from "@/hooks/usage/use-session-usage-summaries"
 import { useRangeSelection } from "@/hooks/ui/use-range-selection"
+import { useTopic } from "@/hooks/use-topic"
 import { useDebouncedCallback } from "@/hooks/workflow/use-debounced-callback"
 import { everywhereSearchQuery } from "@/lib/chat/conversation-archive-view"
 import { CONTENT_SEARCH_MIN_QUERY } from "@/lib/chat/conversation-search-scope"
@@ -406,7 +407,11 @@ export function ConversationManager() {
   )
 
   const narrowed = model.total > 0 && model.filteredCount === 0
+  // The desktop pet's conversation (ADR-0273 §2): its rows wear the pet's
+  // badge and offer Clear conversation instead of Delete.
+  const petConversationId = useTopic("pet.conversation")?.conversationId ?? null
   const rowProps = {
+    petConversationId,
     decorations,
     folders,
     usage,

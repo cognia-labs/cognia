@@ -14,6 +14,7 @@ import {
 } from "./context-menu"
 
 const labels: PetFigureMenuLabels = {
+  conversation: "Talk to the pet",
   dnd: "Do not disturb",
   dndEnd: "End do not disturb",
   dndPresets: { halfHour: "30 min", hour: "1 hour", twoHours: "2 hours", fourHours: "4 hours" },
@@ -22,7 +23,13 @@ const labels: PetFigureMenuLabels = {
 }
 
 function actions(): jest.Mocked<PetFigureMenuActions> {
-  return { startDnd: jest.fn(), endDnd: jest.fn(), hide: jest.fn(), openSettings: jest.fn() }
+  return {
+    openConversation: jest.fn(),
+    startDnd: jest.fn(),
+    endDnd: jest.fn(),
+    hide: jest.fn(),
+    openSettings: jest.fn(),
+  }
 }
 
 beforeEach(() => {
@@ -31,16 +38,18 @@ beforeEach(() => {
 })
 
 describe("buildPetFigureMenuItems", () => {
-  it("offers the do-not-disturb presets, hiding and settings", () => {
+  it("opens with the pet conversation, then the do-not-disturb presets, hiding and settings", () => {
     const a = actions()
     const items = buildPetFigureMenuItems(false, labels, a)
     expect(items.map((item) => ("id" in item ? item.id : item.item))).toEqual([
+      "pet.conversation",
+      "Separator",
       "pet.dnd",
       "Separator",
       "pet.hide",
       "pet.settings",
     ])
-    const submenu = items[0] as { items: Array<{ text: string; action: () => void }> }
+    const submenu = items[2] as { items: Array<{ text: string; action: () => void }> }
     expect(submenu.items.map((item) => item.text)).toEqual([
       "30 min",
       "1 hour",
@@ -53,20 +62,23 @@ describe("buildPetFigureMenuItems", () => {
 
   it("offers to end a running do not disturb instead", () => {
     const a = actions()
-    const [first] = buildPetFigureMenuItems(true, labels, a) as Array<{
+    const items = buildPetFigureMenuItems(true, labels, a) as Array<{
       id: string
       action: () => void
     }>
-    expect(first.id).toBe("pet.dnd.end")
-    first.action()
+    const end = items[2]
+    expect(end.id).toBe("pet.dnd.end")
+    end.action()
     expect(a.endDnd).toHaveBeenCalled()
   })
 
-  it("routes hide and settings to their actions", () => {
+  it("routes the conversation, hide and settings to their actions", () => {
     const a = actions()
     const items = buildPetFigureMenuItems(false, labels, a) as Array<{ action?: () => void }>
-    items[2].action?.()
-    items[3].action?.()
+    items[0].action?.()
+    items[4].action?.()
+    items[5].action?.()
+    expect(a.openConversation).toHaveBeenCalled()
     expect(a.hide).toHaveBeenCalled()
     expect(a.openSettings).toHaveBeenCalled()
   })

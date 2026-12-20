@@ -13,6 +13,10 @@
  * - A handed-off conversation (`handoffLock`) is refused up front, before the
  *   write runs, except for the unread-state actions: read state is the reader's,
  *   not the conversation's, and the write guard does not cover it either.
+ * - The desktop pet's conversation (the `pet.conversation` topic, ADR-0273 §2)
+ *   is refused a delete, an archive, an unpin or a move into a folder: it is
+ *   only ever cleared, through the pet's own Clear conversation. A bulk write
+ *   that includes it is refused whole, like one that includes a locked row.
  * - A write that throws is logged and toasted; a lock the row did not know
  *   about yet (the lock landed after render) still reads as "locked".
  * - `success` / `undo` let a caller confirm the write — archive offers its
@@ -26,6 +30,8 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import { loggers } from "@cognia/logging"
 
 import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
+import { readTopic } from "@/lib/runtime/topics"
+import type { PetConversationTopic } from "@/types/pet/topics"
 
 const log = loggers.ui
 
@@ -61,6 +67,33 @@ const LOCK_EXEMPT: ReadonlySet<SessionWriteAction> = new Set([
   "unsnooze",
   "markHandled",
 ])
+
+/** What the pet conversation refuses: it stays pinned, unfiled and is only cleared. */
+const PET_CONVERSATION_REFUSED: ReadonlySet<SessionWriteAction> = new Set([
+  "delete",
+  "archive",
+  "unpin",
+  "move",
+])
+
+/** The pet conversation the pet publishes in this window, if any. */
+function publishedPetConversationId(): string | null {
+  const topic: PetConversationTopic | undefined = readTopic("pet.conversation")
+  return topic?.conversationId ?? null
+}
+
+/**
+ * Whether `action` would take the desktop pet's conversation out of its place.
+ * `petConversationId` defaults to what the pet publishes in this window.
+ */
+export function isPetConversationWriteRefused(
+  action: SessionWriteAction,
+  sessions: readonly Pick<ChatSession, "id">[],
+  petConversationId: string | null = publishedPetConversationId()
+): boolean {
+  if (!petConversationId || !PET_CONVERSATION_REFUSED.has(action)) return false
+  return sessions.some((session) => session.id === petConversationId)
+}
 
 /** Refused by the session write guard because the row is mid-handoff. */
 export function isSessionHandoffLocked(error: unknown): boolean {
@@ -122,6 +155,11 @@ export function useSessionWrite(): RunSessionWrite {
         sessionIds: rows.filter((s) => s.handoffLock).map((s) => s.id),
       })
       toast.error(t("actionLocked"))
+      return false
+    }
+    if (isPetConversationWriteRefused(action, rows)) {
+      log.info("session write refused: pet conversation", { action })
+      toast.error(t("petConversationKept"))
       return false
     }
     try {

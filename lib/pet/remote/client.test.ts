@@ -16,6 +16,7 @@ describe("createPetRemoteClient", () => {
       figure: { visible: false, bones: generateBones("acct") },
       dndUntil: 50,
       hostTime: 10,
+      conversationId: "s-pet",
     }
     const transport = transportAnswering(snapshot)
     await expect(createPetRemoteClient(transport).getSnapshot()).resolves.toEqual(snapshot)

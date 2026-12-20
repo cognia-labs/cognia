@@ -289,6 +289,14 @@ export interface BuildSectionsOptions {
    * to Needs you. Omitted = no band.
    */
   liveBand?: ConversationLiveBand
+  /**
+   * A conversation that heads the Pinned section whatever its own pin flag and
+   * hand-dragged rank: the desktop pet's conversation (ADR-0273 §2), which the
+   * pet keeps pinned and the person cannot unpin. Applies where Pinned does
+   * (the active view's grouped browse); the live band still lifts it while it
+   * needs the person or is working. `null` / omitted = no such row.
+   */
+  pinnedLeadId?: string | null
 }
 
 /** Membership tests for the live band; a `Set` or a `Map` keyed by id fits. */
@@ -959,6 +967,7 @@ export function buildConversationSections(
     scoreTitle,
     flat = false,
     liveBand,
+    pinnedLeadId = null,
   } = opts
   const needle = query.trim().toLowerCase()
   // Which timestamp everything downstream reads: the buckets, their headers,
@@ -975,8 +984,10 @@ export function buildConversationSections(
     view === "archived" ? s.archivedAt != null : s.archivedAt == null
   // Browsing stays in its workspace even when the rows were loaded across all
   // of them for a search's sake — the same split the archive gets below.
+  // The pinned lead belongs to every workspace's list: the pet is one per
+  // device, whichever workspace its conversation started in.
   const browsable = browseWorkspaceId
-    ? listable.filter((s) => inBrowsedWorkspace(s, browseWorkspaceId))
+    ? listable.filter((s) => inBrowsedWorkspace(s, browseWorkspaceId) || s.id === pinnedLeadId)
     : listable
   const viewed = browsable.filter(inView)
   // `total` counts the *view*, deliberately before quick filters: it is what
@@ -1087,16 +1098,20 @@ export function buildConversationSections(
   // only. Archiving keeps `pinned` so a restored row returns to Pinned, but the
   // pin is frozen while the row is archived: the archive is not a place to
   // keep things at hand, so its pinned rows sort with the rest (ADR-0213).
-  const pinned =
+  // The pinned lead (the pet conversation) goes first, ahead of any drag.
+  const isPinned = (s: ChatSession) => s.pinned || s.id === pinnedLeadId
+  const pinnedRows =
     view === "archived"
       ? []
       : orderIn(
-          placed.filter((s) => s.pinned),
+          placed.filter((s) => s.pinned && s.id !== pinnedLeadId),
           "pinned"
         )
+  const lead = view === "archived" ? undefined : placed.find((s) => s.id === pinnedLeadId)
+  const pinned = lead ? [lead, ...pinnedRows] : pinnedRows
   if (pinned.length) sections.push({ kind: "pinned", sessions: pinned })
 
-  const rest = view === "archived" ? placed : placed.filter((s) => !s.pinned)
+  const rest = view === "archived" ? placed : placed.filter((s) => !isPinned(s))
 
   // 2. Folders (always shown, ordered) for non-pinned foldered sessions.
   const folderById = new Map(folders.map((f) => [f.id, f]))

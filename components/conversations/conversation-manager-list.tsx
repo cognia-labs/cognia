@@ -39,11 +39,13 @@ import {
   HashIcon,
   MessageSquareIcon,
   MoreHorizontalIcon,
+  PawPrintIcon,
   PinIcon,
   UsersIcon,
 } from "lucide-react"
 
 import { ConversationDeleteConfirm } from "@/components/chat/conversation-delete-confirm"
+import { PetConversationClearDialog } from "@/components/pet/pet-conversation-clear-dialog"
 import { SessionRowMenuItems } from "@/components/chat/session-row-menu-items"
 import { SessionRunIndicator } from "@/components/chat/session-run-indicator"
 import { AvatarBadge } from "@/components/shared/avatar-badge"
@@ -100,6 +102,8 @@ export interface ConversationManagerListProps {
   rowActions: ConversationRowActions
   extraActions: ConversationRowExtraActions
   onOpen: (id: string) => void
+  /** The desktop pet's conversation, or `null` (see `ConversationManagerRow`). */
+  petConversationId: string | null
 }
 
 export function ConversationManagerList({
@@ -120,6 +124,7 @@ export function ConversationManagerList({
   rowActions,
   extraActions,
   onOpen,
+  petConversationId,
 }: ConversationManagerListProps) {
   const t = useTranslations("conversations.manager")
   return (
@@ -147,6 +152,7 @@ export function ConversationManagerList({
             rowActions={rowActions}
             extraActions={extraActions}
             onOpen={onOpen}
+            petConversation={session.id === petConversationId}
           />
         ))}
       </ul>
@@ -173,6 +179,8 @@ interface ListRowProps {
   rowActions: ConversationRowActions
   extraActions: ConversationRowExtraActions
   onOpen: (id: string) => void
+  /** The desktop pet's conversation: the paw, and Clear conversation for Delete. */
+  petConversation: boolean
 }
 
 const ConversationManagerListRow = memo(function ConversationManagerListRow({
@@ -193,12 +201,14 @@ const ConversationManagerListRow = memo(function ConversationManagerListRow({
   rowActions,
   extraActions,
   onOpen,
+  petConversation,
 }: ListRowProps) {
   const t = useTranslations("conversations.manager")
   const tRow = useTranslations("desktop.sessionRow")
   const tRail = useTranslations("desktop.guildRail")
   const format = useFormatter()
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
   // The row menu's Rename only marks the request; the field opens once the
   // menu has closed (`onCloseAutoFocus`). Opened while the menu was still up,
   // the menu's focus trap pulled focus back and its return-focus went to the
@@ -308,7 +318,13 @@ const ConversationManagerListRow = memo(function ConversationManagerListRow({
             <span className="min-w-0 flex-1 space-y-0.5">
               <span className="flex min-w-0 items-center gap-1.5">
                 <span className="truncate text-sm font-medium">{title}</span>
-                {session.pinned ? (
+                {petConversation ? (
+                  <PawPrintIcon
+                    className="size-3 shrink-0 text-primary"
+                    aria-label={tRow("petConversation")}
+                    data-testid={`conversation-list-pet-${id}`}
+                  />
+                ) : session.pinned ? (
                   <PinIcon
                     className="size-3 shrink-0 text-muted-foreground"
                     aria-label={tRow("pinned")}
@@ -458,6 +474,7 @@ const ConversationManagerListRow = memo(function ConversationManagerListRow({
             onHandoff={() => setHandoffDialogOpen(true)}
             desktop={desktopHandoffs.desktop}
             onDelete={() => setDeleteConfirmOpen(true)}
+            onClearConversation={petConversation ? () => setClearConfirmOpen(true) : undefined}
           />
         </DropdownMenuContent>
       </DropdownMenu>
@@ -471,6 +488,13 @@ const ConversationManagerListRow = memo(function ConversationManagerListRow({
       />
       {handoffDialogOpen ? (
         <ThreadHandoffSourceDialog session={session} open onOpenChange={setHandoffDialogOpen} />
+      ) : null}
+      {clearConfirmOpen ? (
+        <PetConversationClearDialog
+          open
+          onOpenChange={setClearConfirmOpen}
+          petName={icon?.name ?? title}
+        />
       ) : null}
     </li>
   )

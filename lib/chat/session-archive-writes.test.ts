@@ -18,7 +18,9 @@ const archiveSessionMock = jest.fn()
 const unarchiveSessionMock = jest.fn()
 const bulkArchiveMock = jest.fn()
 const bulkUnarchiveMock = jest.fn()
+const bulkPinMock = jest.fn()
 jest.mock("@/lib/db/sessions", () => ({
+  bulkSetSessionsPinned: (ids: readonly string[], pinned: boolean) => bulkPinMock(ids, pinned),
   archiveSession: (id: string) => archiveSessionMock(id),
   unarchiveSession: (id: string) => unarchiveSessionMock(id),
   bulkArchiveSessions: (ids: readonly string[]) => bulkArchiveMock(ids),
@@ -39,7 +41,11 @@ jest.mock("@/lib/filespace/lifecycle", () => ({
   announceFileSpaceSessionsChanged: (ids: readonly string[]) => announceMock(ids),
 }))
 
-import { deleteSessionsRouted, setSessionsArchived } from "./session-archive-writes"
+import {
+  deleteSessionsRouted,
+  setSessionsArchived,
+  setSessionsPinned,
+} from "./session-archive-writes"
 
 beforeEach(() => {
   mockDatabaseName = "archive-host-a"
@@ -52,6 +58,7 @@ beforeEach(() => {
     unarchiveSessionMock,
     bulkArchiveMock,
     bulkUnarchiveMock,
+    bulkPinMock,
     deleteWithTeardownMock,
   ]) {
     mock.mockReset().mockResolvedValue(undefined)
@@ -137,6 +144,47 @@ describe("setSessionsArchived", () => {
     archiveScratchMock.mockRejectedValue(new Error("snapshot failed"))
     await expect(setSessionsArchived(["a"], true)).rejects.toThrow("snapshot failed")
     expect(archiveSessionMock).not.toHaveBeenCalled()
+  })
+})
+
+describe("setSessionsPinned", () => {
+  it("writes nothing for an empty id list", async () => {
+    await setSessionsPinned([], true)
+    expect(enqueueMock).not.toHaveBeenCalled()
+    expect(bulkPinMock).not.toHaveBeenCalled()
+  })
+
+  it("offers each id to a Host, then pins the rest here in one write", async () => {
+    await setSessionsPinned(["a", "b", "a"], true)
+    expect(enqueueMock).toHaveBeenCalledTimes(2)
+    expect(enqueueMock).toHaveBeenCalledWith({
+      sessionId: "a",
+      action: { kind: "session.pin", pinned: true },
+    })
+    expect(bulkPinMock).toHaveBeenCalledWith(["a", "b"], true)
+  })
+
+  it("unpins through the same carrier", async () => {
+    await setSessionsPinned(["a"], false)
+    expect(enqueueMock).toHaveBeenCalledWith({
+      sessionId: "a",
+      action: { kind: "session.pin", pinned: false },
+    })
+    expect(bulkPinMock).toHaveBeenCalledWith(["a"], false)
+  })
+
+  it("leaves the ids a Host queued to the Host", async () => {
+    enqueueMock.mockImplementation(async (input: { sessionId: string }) =>
+      input.sessionId === "hosted" ? { id: "job" } : null
+    )
+    await setSessionsPinned(["hosted", "local"], true)
+    expect(bulkPinMock).toHaveBeenCalledWith(["local"], true)
+  })
+
+  it("writes nothing locally when the Host took every id", async () => {
+    enqueueMock.mockResolvedValue({ id: "job" })
+    await setSessionsPinned(["a"], true)
+    expect(bulkPinMock).not.toHaveBeenCalled()
   })
 })
 

@@ -111,6 +111,7 @@ import type { ReactElement } from "react"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { getAppRegistration, __resetAppRuntimeForTesting } from "@/lib/shortcuts/app-runtime"
 import { CONVERSATION_MANAGER_PAGE_SIZE } from "@/lib/conversations/conversation-manager"
+import { clearTopic, publishTopic } from "@/lib/runtime/topics"
 import { ConversationManager } from "./conversation-manager"
 
 const session = (id: string, over: Partial<ChatSession> = {}): ChatSession =>
@@ -206,6 +207,22 @@ function openOverflow() {
 }
 
 describe("ConversationManager", () => {
+  it("hands the pet's conversation, as the pet publishes it, to its rows", () => {
+    publishTopic("pet.conversation", { conversationId: "s-pet" })
+    try {
+      render(<ConversationManager />)
+      expect(
+        (mockTableProps.mock.lastCall![0] as { petConversationId: string | null }).petConversationId
+      ).toBe("s-pet")
+      act(() => publishTopic("pet.conversation", { conversationId: null }))
+      expect(
+        (mockTableProps.mock.lastCall![0] as { petConversationId: string | null }).petConversationId
+      ).toBeNull()
+    } finally {
+      clearTopic("pet.conversation")
+    }
+  })
+
   it("puts the search, its tools and the tabs in the header's view bar", () => {
     render(<ConversationManager />)
     const header = screen.getByTestId("conversation-manager-header")

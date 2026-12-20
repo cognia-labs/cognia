@@ -17,8 +17,22 @@ export interface PetStatusTopic {
   dndUntil: number | null
 }
 
+/**
+ * `pet.conversation`: which conversation is the pet's (ADR-0273 §2). The
+ * conversation lists read it to pin that row first with the pet's badge, and
+ * the list write gate (`hooks/chat/use-session-write.ts`) refuses to delete,
+ * archive, unpin or move it: the pet conversation is only ever cleared.
+ * `conversationId` is null while there is no pet conversation to protect: no
+ * pet picked yet, or the pet turned off, which leaves its conversation an
+ * ordinary one.
+ */
+export interface PetConversationTopic {
+  conversationId: string | null
+}
+
 declare module "@/lib/runtime/topics" {
   interface TopicMap {
     "pet.status": PetStatusTopic
+    "pet.conversation": PetConversationTopic
   }
 }

@@ -43,6 +43,13 @@ jest.mock("@/components/thread-handoff/thread-handoff-source-dialog", () => ({
   ThreadHandoffSourceDialog: () => <div data-testid="handoff-dialog" />,
 }))
 
+// The pet's clear is the dialog's own suite; here only that the row opens it.
+jest.mock("@/components/pet/pet-conversation-clear-dialog", () => ({
+  PetConversationClearDialog: (props: { petName: string }) => (
+    <div data-testid="pet-clear-stub">{`clear:${props.petName}`}</div>
+  ),
+}))
+
 import type {
   ConversationRowActions,
   ConversationRowExtraActions,
@@ -121,6 +128,7 @@ function setup(over: Partial<ConversationManagerListProps> = {}) {
     rowActions: rowActions(),
     extraActions: {} as ConversationRowExtraActions,
     onOpen: jest.fn(),
+    petConversationId: null,
     ...over,
   }
   const view = render(<ConversationManagerList {...props} />)
@@ -434,5 +442,26 @@ describe("ConversationManagerList", () => {
     setup({ rows: [session("s1")] })
     const trigger = screen.getByRole("button", { name: "Actions for Title s1" })
     expect(trigger.className).toContain("size-11")
+  })
+
+  describe("the pet conversation", () => {
+    it("wears the paw on its row only", () => {
+      setup({ rows: [session("s1", { pinned: true }), session("s2")], petConversationId: "s1" })
+      expect(screen.getByTestId("conversation-list-pet-s1")).toHaveAttribute(
+        "aria-label",
+        "Pet conversation"
+      )
+      expect(screen.queryByTestId("conversation-list-pet-s2")).toBeNull()
+    })
+
+    it("offers Clear conversation instead of Delete", async () => {
+      const user = userEvent.setup()
+      const { props } = setup({ rows: [session("s1")], petConversationId: "s1" })
+      await user.click(screen.getByTestId("conversation-list-actions-s1"))
+      expect(screen.queryByTestId("session-row-dropdown-delete-s1")).toBeNull()
+      await user.click(await screen.findByTestId("session-row-dropdown-clear-conversation-s1"))
+      expect(await screen.findByTestId("pet-clear-stub")).toHaveTextContent("clear:Title s1")
+      expect(props.rowActions.onDelete).not.toHaveBeenCalled()
+    })
   })
 })

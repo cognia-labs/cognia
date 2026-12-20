@@ -1322,6 +1322,75 @@ describe("buildConversationSections", () => {
     })
   })
 
+  describe("pinned lead (the pet conversation)", () => {
+    const f = folder("f1", { order: 1 })
+    const sessions = [
+      session("pinnedOld", { pinned: true, updatedAt: NOW - 3 * DAY }),
+      session("pinnedNew", { pinned: true, updatedAt: NOW }),
+      session("pet", { pinned: true, updatedAt: NOW - 5 * DAY, projectId: "w2" }),
+      session("plain1", { updatedAt: NOW - DAY }),
+    ]
+    const ids = (model: ReturnType<typeof buildConversationSections>) =>
+      model.sections.map((s) => [conversationSectionKey(s), s.sessions.map((r) => r.id)])
+
+    it("heads the Pinned section, ahead of more recent pins and any drag", () => {
+      const rank: Record<string, number> = { pinnedOld: 0, pinnedNew: 1, pet: 2 }
+      const ranked = sessions.map((s) =>
+        s.id in rank ? { ...s, manualOrder: rank[s.id], manualOrderSection: "pinned" } : s
+      ) as ChatSession[]
+      const model = buildConversationSections(ranked, [f], opts({ pinnedLeadId: "pet" }))
+      expect(ids(model)[0]).toEqual(["pinned", ["pet", "pinnedOld", "pinnedNew"]])
+    })
+
+    it("stays pinned even when its own flag says otherwise", () => {
+      const unpinned = sessions.map((s) => (s.id === "pet" ? { ...s, pinned: false } : s))
+      const model = buildConversationSections(unpinned, [f], opts({ pinnedLeadId: "pet" }))
+      expect(ids(model)[0]).toEqual(["pinned", ["pet", "pinnedNew", "pinnedOld"]])
+      expect(model.orderedIds.filter((id) => id === "pet")).toHaveLength(1)
+    })
+
+    it("is listed in every workspace's browse", () => {
+      const model = buildConversationSections(
+        sessions.map((s) => (s.id === "pet" ? s : { ...s, projectId: "w1" })),
+        [f],
+        opts({ pinnedLeadId: "pet", browseWorkspaceId: "w1" })
+      )
+      expect(model.orderedIds).toContain("pet")
+      const without = buildConversationSections(
+        sessions.map((s) => (s.id === "pet" ? s : { ...s, projectId: "w1" })),
+        [f],
+        opts({ browseWorkspaceId: "w1" })
+      )
+      expect(without.orderedIds).not.toContain("pet")
+    })
+
+    it("still rides the live band while it needs the person", () => {
+      const model = buildConversationSections(
+        sessions,
+        [f],
+        opts({ pinnedLeadId: "pet", liveBand: { needsYou: new Set(["pet"]), working: new Set() } })
+      )
+      expect(ids(model).slice(0, 2)).toEqual([
+        ["needs-you", ["pet"]],
+        ["pinned", ["pinnedNew", "pinnedOld"]],
+      ])
+    })
+
+    it("sorts with the rest in search and the flat table", () => {
+      const flat = buildConversationSections(
+        sessions,
+        [f],
+        opts({ flat: true, pinnedLeadId: "pet" })
+      )
+      expect(flat.orderedIds).toEqual(["pinnedNew", "plain1", "pinnedOld", "pet"])
+    })
+
+    it("changes nothing without a lead", () => {
+      const model = buildConversationSections(sessions, [f], opts())
+      expect(ids(model)[0]).toEqual(["pinned", ["pinnedNew", "pinnedOld", "pet"]])
+    })
+  })
+
   describe("flat browse", () => {
     const f = folder("f1", { order: 1 })
     const sessions = [

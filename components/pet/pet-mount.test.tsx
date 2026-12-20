@@ -5,6 +5,7 @@ const getWindowRole = jest.fn<"main" | "overlay" | "web", []>()
 const usePlatform = jest.fn<"tauri" | "mobile" | "web", []>()
 type PetCommandOpts = {
   windowTitle?: string
+  conversationTitle?: string
   windowActionTitles?: Record<string, string>
 }
 const registerPetCommands = jest.fn<() => void, [PetCommandOpts?]>()
@@ -61,6 +62,16 @@ jest.mock("./pet-main-runtime", () => ({
 const routerPush = jest.fn()
 jest.mock("next/navigation", () => ({ useRouter: () => ({ push: routerPush }) }))
 
+const openPetConversation = jest.fn()
+jest.mock("@/lib/pet/open-conversation", () => ({
+  ...jest.requireActual("@/lib/pet/open-conversation"),
+  openPetConversation: (deps: unknown) => openPetConversation(deps),
+}))
+const showMainWindow = jest.fn()
+jest.mock("@/lib/tauri/overlay-windows", () => ({ showMainWindow: () => showMainWindow() }))
+const toastError = jest.fn()
+jest.mock("sonner", () => ({ toast: { error: (...args: unknown[]) => toastError(...args) } }))
+
 let settingsValue: unknown = {}
 jest.mock("@/lib/pet/settings", () => ({
   usePetSettingsView: (selector: (s: unknown) => unknown) => selector(settingsValue),
@@ -72,10 +83,13 @@ import { isTauri as isTauriDetect } from "@/lib/platform/detect"
 import { saveInstallUuid } from "@/stores/settings/view"
 import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 import { requestPetSettings } from "@/lib/pet/settings-panes"
+import { requestPetConversation } from "@/lib/pet/open-conversation"
 
 const isTauri = isTauriDetect as jest.Mock<boolean, []>
 
 beforeEach(() => {
+  openPetConversation.mockReset().mockResolvedValue("conversation")
+  toastError.mockReset()
   __resetPetMountAccountCutoverForTesting()
   clearAccountDatabaseSelection()
   ensurePetAccountId.mockClear()
@@ -186,6 +200,52 @@ describe("PetMount", () => {
       requestPetSettings({ pane: "dnd" })
     })
     expect(routerPush).toHaveBeenCalledWith("/settings?section=pet&petPane=dnd")
+  })
+
+  it("opens the pet conversation on request in the main desktop window, the pet on or off", () => {
+    settingsValue = DISABLED_SETTINGS
+    getWindowRole.mockReturnValue("main")
+    isTauri.mockReturnValue(true)
+    render(<PetMount />)
+    act(() => {
+      requestPetConversation()
+    })
+    expect(openPetConversation).toHaveBeenCalledTimes(1)
+    const deps = openPetConversation.mock.calls[0][0] as {
+      navigate: (href: string) => void
+      showMainWindow: () => unknown
+    }
+    deps.navigate("/")
+    expect(routerPush).toHaveBeenCalledWith("/")
+    deps.showMainWindow()
+    expect(showMainWindow).toHaveBeenCalled()
+  })
+
+  it("says so when the pet conversation cannot be opened", async () => {
+    settingsValue = ENABLED_SETTINGS
+    getWindowRole.mockReturnValue("main")
+    isTauri.mockReturnValue(true)
+    openPetConversation.mockRejectedValue(new Error("no model"))
+    render(<PetMount />)
+    act(() => {
+      requestPetConversation()
+    })
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("The pet conversation could not be opened", {
+        description: "no model",
+      })
+    )
+  })
+
+  it("leaves conversation requests to the main desktop window", () => {
+    settingsValue = ENABLED_SETTINGS
+    getWindowRole.mockReturnValue("main")
+    isTauri.mockReturnValue(false)
+    render(<PetMount />)
+    act(() => {
+      requestPetConversation()
+    })
+    expect(openPetConversation).not.toHaveBeenCalled()
   })
 
   it("leaves settings requests to the main window", () => {
@@ -340,6 +400,7 @@ describe("PetMount", () => {
     render(<PetMount />)
     const opts = registerPetCommands.mock.calls[0][0]
     expect(opts?.windowTitle).toBe("Toggle desktop pet")
+    expect(opts?.conversationTitle).toBe("Talk to the pet")
     expect(Object.keys(opts?.windowActionTitles ?? {})).toEqual([
       "pet.toggle-click-through",
       "pet.toggle-dnd",

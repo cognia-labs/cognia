@@ -1,10 +1,12 @@
 // The pet figure's channel to the main window (ADR-0273). Only the main window
 // opens the account database, so it hands the figure window what to draw (the
-// look and do not disturb) and runs what the figure's native menu asks for.
+// look and do not disturb) and runs what the figure asks for: a tap or the
+// native menu opening the pet conversation, do not disturb, Settings → Pet.
 // The pet card's conversation bridge is a separate channel.
 //
 // Main → figure: `snapshot` (null when the pet goes away).
-// Figure → main: `request-snapshot` on connect, `dnd`, `open-settings`.
+// Figure → main: `request-snapshot` on connect, `open-conversation`, `dnd`,
+// `open-settings`.
 //
 // Both sides degrade to inert disposers without `BroadcastChannel` (SSR, old
 // runtimes), so callers never feature-check.
@@ -25,6 +27,7 @@ export type PetFigureMessage =
   | { v: 1; t: "snapshot"; snapshot: PetFigureSnapshot | null }
   | { v: 1; t: "request-snapshot" }
   | ({ v: 1; t: "dnd" } & PetFigureDndRequest)
+  | { v: 1; t: "open-conversation" }
   | { v: 1; t: "open-settings" }
 
 /** The `BroadcastChannel` name both window sides share. */
@@ -65,6 +68,8 @@ export function decodePetFigureMessage(raw: unknown): PetFigureMessage | null {
       return { v: 1, t: "request-snapshot" }
     case "open-settings":
       return { v: 1, t: "open-settings" }
+    case "open-conversation":
+      return { v: 1, t: "open-conversation" }
     case "dnd":
       if (raw.action === "end") return { v: 1, t: "dnd", action: "end" }
       if (
@@ -98,6 +103,7 @@ export interface MainFigureBridgeDeps {
   /** The latest snapshot, answered to a figure that connects late. */
   current: () => PetFigureSnapshot | null
   onDnd: (request: PetFigureDndRequest) => void
+  onOpenConversation: () => void
   onOpenSettings: () => void
 }
 
@@ -117,7 +123,8 @@ export function startMainFigureBridge(deps: MainFigureBridgeDeps): MainFigureBri
           ? { action: "start", durationMs: message.durationMs }
           : { action: "end" }
       )
-    } else if (message.t === "open-settings") deps.onOpenSettings()
+    } else if (message.t === "open-conversation") deps.onOpenConversation()
+    else if (message.t === "open-settings") deps.onOpenSettings()
   }
   post(deps.current())
   return {
@@ -132,6 +139,7 @@ export function startMainFigureBridge(deps: MainFigureBridgeDeps): MainFigureBri
 
 export interface FigureBridge {
   requestDnd(request: PetFigureDndRequest): void
+  openConversation(): void
   openSettings(): void
   dispose(): void
 }
@@ -142,7 +150,14 @@ export function startFigureBridge(deps: {
   onSnapshot: (snapshot: PetFigureSnapshot | null) => void
 }): FigureBridge {
   const channel = openChannel(deps.channel)
-  if (!channel) return { requestDnd: () => {}, openSettings: () => {}, dispose: () => {} }
+  if (!channel) {
+    return {
+      requestDnd: () => {},
+      openConversation: () => {},
+      openSettings: () => {},
+      dispose: () => {},
+    }
+  }
   channel.onmessage = (event) => {
     const message = decodePetFigureMessage(event.data)
     if (message?.t === "snapshot") deps.onSnapshot(message.snapshot)
@@ -151,6 +166,8 @@ export function startFigureBridge(deps: {
   return {
     requestDnd: (request) =>
       channel.postMessage({ v: 1, t: "dnd", ...request } satisfies PetFigureMessage),
+    openConversation: () =>
+      channel.postMessage({ v: 1, t: "open-conversation" } satisfies PetFigureMessage),
     openSettings: () =>
       channel.postMessage({ v: 1, t: "open-settings" } satisfies PetFigureMessage),
     dispose: () => {

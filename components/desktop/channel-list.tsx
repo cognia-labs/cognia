@@ -685,6 +685,13 @@ interface Props {
    * waiting on an approval, or a failed last turn without a selector each.
    */
   runStatusById?: ReadonlyMap<string, ChatStatus>
+  /**
+   * The desktop pet's conversation (ADR-0273 §2), from the `pet.conversation`
+   * topic (`usePetConversationRows`). It leads the list in every workspace
+   * (`pinnedLeadId`), wears the pet's badge, offers Clear conversation instead
+   * of Delete and is never dragged. `null` or absent: no pet in this window.
+   */
+  petConversationId?: string | null
 }
 
 /**
@@ -1053,6 +1060,7 @@ function ChannelListBodyImpl({
   onReorderSessions,
   onBranch,
   runStatusById,
+  petConversationId = null,
 }: Props & {
   /**
    * Open a conversation without closing the drawer. The narrow-window Sheet
@@ -1304,12 +1312,16 @@ function ChannelListBodyImpl({
   // reach is the query's — with nothing typed the list, its counts, "mark all
   // read" and "Empty archive…" stay in this workspace.
   const browseWorkspaceId = groupBy === "workspace" ? null : (activeProjectId ?? null)
+  // The pet's conversation is browsed from every workspace (it leads them all).
   const browsed = useMemo(
     () =>
       browseWorkspaceId
-        ? filtered.filter((session) => inBrowsedWorkspace(session, browseWorkspaceId))
+        ? filtered.filter(
+            (session) =>
+              inBrowsedWorkspace(session, browseWorkspaceId) || session.id === petConversationId
+          )
         : filtered,
-    [filtered, browseWorkspaceId]
+    [filtered, browseWorkspaceId, petConversationId]
   )
   // The browsing reach as a guild-unread scope, for the scope headers' "mark
   // all read" — it clears exactly what these rows could show.
@@ -1472,6 +1484,7 @@ function ChannelListBodyImpl({
       browseWorkspaceId,
       searchIncludesAllWorkspaces: searchOptions.workspace === "all",
       liveBand: attention,
+      pinnedLeadId: petConversationId,
     })
 
   // "Show more" previews on the scope tree: every group opens capped
@@ -2282,12 +2295,14 @@ function ChannelListBodyImpl({
       // keep: one is ranked, the other is only passing through.
       if (section.kind === "search" || isLiveBandSection(section)) continue
       for (const unit of conversationReorderUnits(section)) {
-        const ids = unit.sessions.map((s) => s.id)
+        // The pet's conversation leads by being the pet's, not by a hand
+        // order: it neither moves nor gives up its place to a neighbour.
+        const ids = unit.sessions.map((s) => s.id).filter((id) => id !== petConversationId)
         for (const id of ids) map.set(id, { ids, key: unit.key })
       }
     }
     return map
-  }, [displaySections])
+  }, [displaySections, petConversationId])
   const [dropPreview, setDropPreview] = useState<ConversationDropPreview | null>(null)
   // "This is the row you just moved": the same landing mark conversation
   // jumps use, so a reorder between look-alike rows still answers which one
@@ -3024,6 +3039,7 @@ function ChannelListBodyImpl({
                 contentHits={contentHits}
                 reorderable={reorderable}
                 reorderUnits={sectionIdsBySession}
+                petConversationId={petConversationId}
                 onMoveInSection={rowActions.onReorderSessions ? handleMoveInSection : undefined}
                 metadataFor={decorations.metadataFor}
                 titleMotion={titleMotion}
@@ -4040,6 +4056,7 @@ function ConversationSectionsImpl({
   contentHits,
   reorderable,
   reorderUnits,
+  petConversationId,
   onMoveInSection,
   metadataFor,
   titleMotion,
@@ -4108,6 +4125,8 @@ function ConversationSectionsImpl({
   reorderable: boolean
   /** Each row's hand-ordered unit (search results have none). */
   reorderUnits: ReadonlyMap<string, { ids: string[]; key: string }>
+  /** The desktop pet's conversation: its badge and Clear, and never dragged. */
+  petConversationId: string | null
   /** The row menu's Move up / Move down — offered where `reorderable`. */
   onMoveInSection?: (id: string, delta: -1 | 1) => void
   metadataFor: (session: ChatSession) => SessionRowMetadataItem[]
@@ -4262,9 +4281,10 @@ function ConversationSectionsImpl({
     isUnread: s.archivedAt == null && unreadIds.has(s.id),
     tabbable: s.id === tabStopId,
     onRowFocus,
+    petConversation: s.id === petConversationId,
   })
   const renderSortableRow = (s: ChatSession) =>
-    reorderable ? (
+    reorderable && s.id !== petConversationId ? (
       <SortableSessionRow
         key={s.id}
         {...rowProps(s)}

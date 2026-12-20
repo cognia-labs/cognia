@@ -26,6 +26,7 @@ import {
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { SessionRunIndicator } from "@/components/chat/session-run-indicator"
 import { ConversationDeleteConfirm } from "@/components/chat/conversation-delete-confirm"
+import { PetConversationClearDialog } from "@/components/pet/pet-conversation-clear-dialog"
 import {
   SessionRowMenuItems,
   type SessionRowMenuItemsProps,
@@ -68,6 +69,7 @@ import {
   MessageSquareTextIcon,
   CpuIcon,
   MoreHorizontalIcon,
+  PawPrintIcon,
   PinIcon,
   UsersIcon,
   WaypointsIcon,
@@ -182,6 +184,13 @@ interface SessionRowProps {
    */
   onNewFolderWith?: (sessionId: string) => void
   newFolderProjectId?: string | null
+  /**
+   * The row is the desktop pet's conversation (ADR-0273 §2; the list reads it
+   * from the `pet.conversation` topic): a paw badge says so, and Clear
+   * conversation — the pet's own confirm, which replaces the conversation
+   * with an empty one — takes the place of Delete, menu and Delete key alike.
+   */
+  petConversation?: boolean
   onDelete: (id: string) => void | Promise<unknown>
   onRename: (id: string, title: string) => void | Promise<unknown>
   /** Toggle the pinned state for this row. */
@@ -320,6 +329,7 @@ function SessionRowImpl({
   archivedMarker = false,
   onNewFolderWith,
   newFolderProjectId,
+  petConversation = false,
   onDelete,
   onRename,
   onTogglePinned,
@@ -370,6 +380,7 @@ function SessionRowImpl({
   const nowMs = now ?? mountNow.getTime()
   const [editing, setEditing] = useState(false)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
   const [handoffDialogOpen, setHandoffDialogOpen] = useState(false)
   const liRef = useRef<HTMLLIElement>(null)
   const selectButtonRef = useRef<HTMLButtonElement>(null)
@@ -462,7 +473,9 @@ function SessionRowImpl({
       (e.key === "Delete" && !e.metaKey && !e.shiftKey) || (e.key === "Backspace" && e.metaKey)
     if (deleteChord) {
       e.preventDefault()
-      if (!locked) setDeleteConfirmOpen(true)
+      if (locked) return
+      if (petConversation) setClearConfirmOpen(true)
+      else setDeleteConfirmOpen(true)
       return
     }
     // Space toggles the row in the multi-selection (listbox convention); the
@@ -593,6 +606,7 @@ function SessionRowImpl({
     onHandoff: () => setHandoffDialogOpen(true),
     desktop: desktopHandoffs.desktop,
     onDelete: () => setDeleteConfirmOpen(true),
+    onClearConversation: petConversation ? () => setClearConfirmOpen(true) : undefined,
   }
   // `null` when the session has never been stamped — the column is dropped
   // rather than rendering the epoch.
@@ -792,7 +806,14 @@ function SessionRowImpl({
                     motion={titleMotion}
                     highlight={searchQuery}
                   />
-                  {session.pinned && showPinGlyph ? (
+                  {petConversation ? (
+                    // Pinned by being the pet's, so the paw stands in for the pin.
+                    <PawPrintIcon
+                      className="size-3 shrink-0 text-primary"
+                      aria-label={t("petConversation")}
+                      data-testid="session-row-pet"
+                    />
+                  ) : session.pinned && showPinGlyph ? (
                     <PinIcon
                       className="size-3 shrink-0 text-muted-foreground"
                       aria-label={t("pinned")}
@@ -970,6 +991,13 @@ function SessionRowImpl({
            * those tables. */}
           {handoffDialogOpen ? (
             <ThreadHandoffSourceDialog session={session} open onOpenChange={setHandoffDialogOpen} />
+          ) : null}
+          {clearConfirmOpen ? (
+            <PetConversationClearDialog
+              open
+              onOpenChange={setClearConfirmOpen}
+              petName={iconSubject?.name ?? displayTitle}
+            />
           ) : null}
         </li>
       </ContextMenuTrigger>

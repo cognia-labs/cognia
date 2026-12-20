@@ -6,10 +6,12 @@
 
 import { registerCommand } from "@/lib/plugin/commands/registry"
 import {
+  PET_CONVERSATION_COMMAND_ID,
   PET_WINDOW_ACTION_COMMAND_IDS,
   PET_WINDOW_COMMAND_ID,
   type PetWindowActionCommandId,
 } from "@/lib/pet/command-ids"
+import { requestPetConversation } from "@/lib/pet/open-conversation"
 import {
   closePetWindow,
   getPetWindowPosition,
@@ -35,7 +37,12 @@ import {
   DEFAULT_PET_SETTINGS,
 } from "@cognia/plugin-contract/types/pet/index"
 
-export { PET_WINDOW_ACTION_COMMAND_IDS, PET_WINDOW_COMMAND_ID, type PetWindowActionCommandId }
+export {
+  PET_CONVERSATION_COMMAND_ID,
+  PET_WINDOW_ACTION_COMMAND_IDS,
+  PET_WINDOW_COMMAND_ID,
+  type PetWindowActionCommandId,
+}
 
 /**
  * Open/close the desktop-pet overlay window, persisting the flip into
@@ -174,6 +181,22 @@ export function registerPetWindowCommand(opts: { title?: string } = {}): () => v
     category: "Pet",
     pluginId: null,
     handler: () => toggleDesktopPetWindow(),
+  })
+}
+
+/**
+ * Registers "Talk to the pet": asks the main window to open the pet
+ * conversation (`PetMount` takes the request), creating it, or sending the
+ * person to pick a pet first. Works with the pet switched off: the pet's
+ * conversation does not depend on its figure.
+ */
+export function registerPetConversationCommand(opts: { title?: string } = {}): () => void {
+  return registerCommand({
+    id: PET_CONVERSATION_COMMAND_ID,
+    title: opts.title ?? "Talk to the pet",
+    category: "Pet",
+    pluginId: null,
+    handler: () => requestPetConversation(),
   })
 }
 
@@ -336,21 +359,24 @@ export function registerPetWindowActionCommands(
 }
 
 /**
- * Convenience: register all pet commands (window toggle + window actions) at
- * once. Returns a single bulk-unregister handle.
+ * Convenience: register all pet commands (window toggle, the conversation,
+ * window actions) at once. Returns a single bulk-unregister handle.
  */
 export function registerPetCommands(
   opts: {
     windowTitle?: string
+    conversationTitle?: string
     windowActionTitles?: Partial<Record<PetWindowActionCommandId, string>>
   } = {}
 ): () => void {
   const disposeWindow = registerPetWindowCommand({ title: opts.windowTitle })
+  const disposeConversation = registerPetConversationCommand({ title: opts.conversationTitle })
   const disposeWindowActions = registerPetWindowActionCommands({
     titles: opts.windowActionTitles,
   })
   return () => {
     disposeWindow()
+    disposeConversation()
     disposeWindowActions()
   }
 }

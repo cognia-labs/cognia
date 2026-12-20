@@ -6,7 +6,7 @@
  *
  * In the desktop app's main window it is a list-and-detail section like
  * Terminal or Memory: the pet's master switch over a rail of panes
- * (appearance, windows, do not disturb), the pane named in the URL
+ * (the pet itself, appearance, windows, do not disturb), the pane named in the URL
  * (`?petPane=`, written by `petSettingsHref`) so a link from the figure's
  * menu, the agent's `pet_show`, the title bar or ⌘K lands where it points.
  *
@@ -51,6 +51,7 @@ import { DEFAULT_PET_DESKTOP_OVERLAY } from "@cognia/plugin-contract/types/pet/i
 
 import { PetAppearancePane } from "./pet-appearance-pane"
 import { PetDndPane } from "./pet-dnd-pane"
+import { PetPane } from "./pet-pane"
 import { PetRemotePane } from "./pet-remote-pane"
 import { PetSettingsNav } from "./pet-settings-nav"
 import { PetWindowsPane } from "./pet-windows-pane"
@@ -138,6 +139,8 @@ function PetLocalPanes() {
 
   const panel = (() => {
     switch (activePane) {
+      case "pet":
+        return <PetPane />
       case "appearance":
         return <PetAppearancePane />
       case "windows":

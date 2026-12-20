@@ -214,6 +214,56 @@ test("renders into a context menu with the same items", async () => {
   expect(onBranch).toHaveBeenCalled()
 })
 
+describe("the pet conversation", () => {
+  test("offers Clear conversation in place of Delete", () => {
+    const onClearConversation = jest.fn()
+    const props = renderDropdown({ onClearConversation })
+    expect(screen.queryByTestId("session-row-dropdown-delete-s-1")).toBeNull()
+    fireEvent.click(screen.getByTestId("session-row-dropdown-clear-conversation-s-1"))
+    expect(onClearConversation).toHaveBeenCalled()
+    expect(props.onDelete).not.toHaveBeenCalled()
+  })
+
+  test("offers nothing that moves it out of its place", () => {
+    renderDropdown({
+      session: { ...session, pinned: true },
+      onClearConversation: jest.fn(),
+      onTogglePinned: jest.fn(),
+      onMoveUp: jest.fn(),
+      onMoveDown: jest.fn(),
+      onArchive: jest.fn(),
+      onAssignToFolder: jest.fn(),
+      onNewFolder: jest.fn(),
+      onRename: jest.fn(),
+      onBranch: jest.fn(),
+    })
+    for (const id of ["pin", "move-up", "move-down", "archive", "move-folder", "handoff"]) {
+      expect(screen.queryByTestId(`session-row-dropdown-${id}-s-1`)).toBeNull()
+    }
+    // Renaming or branching it leaves it where it is.
+    expect(screen.getByTestId("session-row-dropdown-rename-s-1")).toBeInTheDocument()
+    expect(screen.getByTestId("session-row-dropdown-branch-s-1")).toBeInTheDocument()
+  })
+
+  test("still offers Unarchive, which only puts it back", () => {
+    const onUnarchive = jest.fn()
+    renderDropdown({
+      session: { ...session, archivedAt: 5 },
+      onClearConversation: jest.fn(),
+      onUnarchive,
+    })
+    fireEvent.click(screen.getByTestId("session-row-dropdown-unarchive-s-1"))
+    expect(onUnarchive).toHaveBeenCalled()
+  })
+
+  test("disables Clear conversation on a handed-off row", () => {
+    renderDropdown({ session: { ...session, handoffLock: LOCK }, onClearConversation: jest.fn() })
+    expect(screen.getByTestId("session-row-dropdown-clear-conversation-s-1")).toHaveAttribute(
+      "data-disabled"
+    )
+  })
+})
+
 describe("Move to folder", () => {
   const folderA = { id: "f-a", name: "Alpha", order: 0, createdAt: 0, updatedAt: 0 } as never
 
