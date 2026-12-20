@@ -24,7 +24,8 @@ import { validatePluginConfig } from "@/lib/plugin/core/validation"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import type { PluginConfigSchema } from "@/types/plugin/plugin"
 
-import { registerMethod, type RpcContext } from "./rpc-dispatcher"
+import { registerMethod } from "./rpc-dispatcher"
+import { rpcOwnedPayload as owned } from "./rpc-payload"
 
 /**
  * VS Code's own defaults for core settings extensions often read. There is
@@ -192,23 +193,6 @@ export function configureVscodeConfiguration(next: VscodeConfigurationDependenci
       void deliver(pluginId, snap).catch(() => undefined)
     }
   })
-}
-
-function object(payload: unknown): Record<string, unknown> {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    throw new Error("VS Code RPC payload must be an object")
-  }
-  return payload as Record<string, unknown>
-}
-
-function owned(payload: unknown, context: RpcContext): Record<string, unknown> {
-  const value = object(payload)
-  if (value.extensionId !== undefined && value.extensionId !== context.pluginId) {
-    throw new Error(
-      `VS Code RPC extension ownership mismatch: ${String(value.extensionId)} != ${context.pluginId}`
-    )
-  }
-  return value
 }
 
 async function update(

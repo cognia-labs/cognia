@@ -41,6 +41,11 @@ import { isTauri } from "@/lib/native/utils"
 import { ExtensionPtySession } from "./extension-pty-session"
 import { listProjectWorkspaceFolders } from "./lsp-workspace-manager"
 import { registerMethod, type RpcContext } from "./rpc-dispatcher"
+import {
+  assertExtensionPermission,
+  rpcOwnedPayload as owned,
+  rpcRequiredString as requiredString,
+} from "./rpc-payload"
 import { appendVscodeLog } from "./vscode-log-buffer"
 
 const log = loggers.plugin.child("vscode-terminals")
@@ -431,32 +436,8 @@ export function configureVscodeTerminals(next: VscodeTerminalDependencies | null
   if (next) stopWatching = next.subscribe(() => watchDock())
 }
 
-function owned(payload: unknown, context: RpcContext): Record<string, unknown> {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    throw new Error("VS Code RPC payload must be an object")
-  }
-  const value = payload as Record<string, unknown>
-  if (value.extensionId !== undefined && value.extensionId !== context.pluginId) {
-    throw new Error(
-      `VS Code RPC extension ownership mismatch: ${String(value.extensionId)} != ${context.pluginId}`
-    )
-  }
-  return value
-}
-
-function requiredString(value: Record<string, unknown>, field: string): string {
-  const result = value[field]
-  if (typeof result !== "string" || !result) {
-    throw new Error(`VS Code RPC payload requires non-empty ${field}`)
-  }
-  return result
-}
-
 async function requirePermission(pluginId: string, permission: string): Promise<void> {
-  const granted = await requireDeps().permissions(pluginId)
-  if (!granted.includes(permission)) {
-    throw new Error(`VS Code extension ${pluginId} requires permission ${permission}`)
-  }
+  return assertExtensionPermission((id) => requireDeps().permissions(id), pluginId, permission)
 }
 
 function tracked(value: Record<string, unknown>, context: RpcContext): Tracked {

@@ -37,7 +37,11 @@ import {
   ZapIcon,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
-import { useProposalStore, type ProposalStatus } from "@/lib/workflow/editor/proposal-store"
+import {
+  affectedNodeIdsFromOps,
+  useProposalStore,
+  type ProposalStatus,
+} from "@/lib/workflow/editor/proposal-store"
 import { getEditorStore } from "@/lib/workflow/editor/store-registry"
 import { parseOutputJson } from "@/components/chat/message-parts/mcp-renderers/common"
 import type { ProposalOp, ProposalOpCount } from "@/lib/workflow/editor/proposal-types"
@@ -68,26 +72,6 @@ interface ProposeBatchOutput {
     ops?: ProposalOp[]
     baseRevision?: string
   }>
-}
-
-/** Node ids a proposal touches — drives the canvas highlight on card hover. */
-function affectedNodeIdsFromOps(ops: ReadonlyArray<ProposalOp>): string[] {
-  const ids = new Set<string>()
-  for (const op of ops) {
-    switch (op.type) {
-      case "add_node":
-      case "remove_node":
-      case "configure_node":
-        ids.add(op.nodeId)
-        break
-      case "connect_edge":
-        ids.add(op.source)
-        ids.add(op.target)
-        break
-      // disconnect_edge references an edge id, not nodes — nothing to ring.
-    }
-  }
-  return [...ids]
 }
 
 export function WorkflowProposalCard({ part }: { part: ToolUIPart }) {

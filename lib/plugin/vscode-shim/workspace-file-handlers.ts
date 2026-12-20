@@ -26,7 +26,12 @@ import { listPluginPermissions } from "@/lib/plugin/core/transport"
 
 import { listProjectWorkspaceFolders, onWorkspaceFoldersChanged } from "./lsp-workspace-manager"
 import { watchRoot } from "./root-watchers"
-import { registerMethod, type RpcContext } from "./rpc-dispatcher"
+import { registerMethod } from "./rpc-dispatcher"
+import {
+  assertExtensionPermission,
+  rpcObject as object,
+  rpcOwnedPayload as owned,
+} from "./rpc-payload"
 import { appendVscodeLog } from "./vscode-log-buffer"
 import { matchesGlob, matchesGlobOrParent } from "./vscode-glob"
 
@@ -124,27 +129,8 @@ function requireDeps(): VscodeWorkspaceFilesDependencies {
   return deps
 }
 
-function object(payload: unknown): Record<string, unknown> {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    throw new Error("VS Code RPC payload must be an object")
-  }
-  return payload as Record<string, unknown>
-}
-
-function owned(payload: unknown, context: RpcContext): Record<string, unknown> {
-  const value = object(payload)
-  if (value.extensionId !== undefined && value.extensionId !== context.pluginId) {
-    throw new Error(
-      `VS Code RPC extension ownership mismatch: ${String(value.extensionId)} != ${context.pluginId}`
-    )
-  }
-  return value
-}
-
 async function requirePermission(pluginId: string, permission: string): Promise<void> {
-  if (!(await requireDeps().permissions(pluginId)).includes(permission)) {
-    throw new Error(`VS Code extension ${pluginId} requires permission ${permission}`)
-  }
+  return assertExtensionPermission((id) => requireDeps().permissions(id), pluginId, permission)
 }
 
 function log(pluginId: string, level: "info" | "warn", kind: string, message: string): void {

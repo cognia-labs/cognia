@@ -888,46 +888,38 @@ export function requirePlanSessionId(value: unknown, nodeName: string): string {
   return sessionId
 }
 
+function clampLimit(value: unknown, fallback: number, max: number): number {
+  const parsed = Math.floor(Number(value ?? fallback))
+  if (!Number.isFinite(parsed)) return fallback
+  return Math.max(1, Math.min(max, parsed))
+}
+
 export function clampGoalLimit(value: unknown): number {
-  const parsed = Math.floor(Number(value ?? 500))
-  if (!Number.isFinite(parsed)) return 500
-  return Math.max(1, Math.min(1000, parsed))
+  return clampLimit(value, 500, 1000)
 }
 
 export function clampGoalEventLimit(value: unknown): number {
-  const parsed = Math.floor(Number(value ?? 200))
-  if (!Number.isFinite(parsed)) return 200
-  return Math.max(1, Math.min(5000, parsed))
+  return clampLimit(value, 200, 5000)
 }
 
 export function clampGoalTemplateLimit(value: unknown): number {
-  const parsed = Math.floor(Number(value ?? 500))
-  if (!Number.isFinite(parsed)) return 500
-  return Math.max(1, Math.min(1000, parsed))
+  return clampLimit(value, 500, 1000)
 }
 
 export function clampPlanLimit(value: unknown): number {
-  const parsed = Math.floor(Number(value ?? 500))
-  if (!Number.isFinite(parsed)) return 500
-  return Math.max(1, Math.min(1000, parsed))
+  return clampLimit(value, 500, 1000)
 }
 
 export function clampPlanEventLimit(value: unknown): number {
-  const parsed = Math.floor(Number(value ?? 200))
-  if (!Number.isFinite(parsed)) return 200
-  return Math.max(1, Math.min(5000, parsed))
+  return clampLimit(value, 200, 5000)
 }
 
 export function clampSchedulerTaskLimit(value: unknown): number {
-  const parsed = Math.floor(Number(value ?? 500))
-  if (!Number.isFinite(parsed)) return 500
-  return Math.max(1, Math.min(1000, parsed))
+  return clampLimit(value, 500, 1000)
 }
 
 export function clampSchedulerExecutionLimit(value: unknown): number {
-  const parsed = Math.floor(Number(value ?? 200))
-  if (!Number.isFinite(parsed)) return 200
-  return Math.max(1, Math.min(5000, parsed))
+  return clampLimit(value, 200, 5000)
 }
 
 export function applyGoalLimit(goals: Goal[], limit: number): Goal[] {

@@ -14,7 +14,8 @@
 import { usePluginStore } from "@/stores/plugin-runtime"
 import type { PluginStatus } from "@/types/plugin/plugin"
 
-import { registerMethod, type RpcContext } from "./rpc-dispatcher"
+import { registerMethod } from "./rpc-dispatcher"
+import { rpcOwnedPayload as owned } from "./rpc-payload"
 
 /** How long `activate()` waits for an extension that is starting. */
 export const ACTIVATION_WAIT_MS = 30_000
@@ -153,19 +154,6 @@ async function activate(id: string): Promise<void> {
     default:
       throw new Error(`${extension.id} is not enabled; the user can enable it on the Plugins page`)
   }
-}
-
-function owned(payload: unknown, context: RpcContext): Record<string, unknown> {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    throw new Error("VS Code RPC payload must be an object")
-  }
-  const value = payload as Record<string, unknown>
-  if (value.extensionId !== undefined && value.extensionId !== context.pluginId) {
-    throw new Error(
-      `VS Code RPC extension ownership mismatch: ${String(value.extensionId)} != ${context.pluginId}`
-    )
-  }
-  return value
 }
 
 export function installVscodeExtensionsHandlers(): Array<() => void> {

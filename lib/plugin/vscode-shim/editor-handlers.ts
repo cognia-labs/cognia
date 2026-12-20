@@ -19,23 +19,7 @@ import {
 } from "./monaco-bridge"
 import type { DecorationRenderOptions } from "./decoration-styles"
 import { registerMethod, type RpcContext } from "./rpc-dispatcher"
-
-function object(payload: unknown): Record<string, unknown> {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    throw new Error("VS Code RPC payload must be an object")
-  }
-  return payload as Record<string, unknown>
-}
-
-function owned(payload: unknown, context: RpcContext): Record<string, unknown> {
-  const value = object(payload)
-  if (value.extensionId !== undefined && value.extensionId !== context.pluginId) {
-    throw new Error(
-      `VS Code RPC extension ownership mismatch: ${String(value.extensionId)} != ${context.pluginId}`
-    )
-  }
-  return value
-}
+import { rpcObject as object, rpcOwnedPayload as owned } from "./rpc-payload"
 
 /** Decoration keys are minted by the host as `deco:<extension id>:…`; only that extension may use one. */
 function ownKey(key: unknown, context: RpcContext): string {

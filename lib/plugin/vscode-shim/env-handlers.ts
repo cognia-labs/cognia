@@ -25,7 +25,12 @@ import { listPluginPermissions } from "@/lib/plugin/core/transport"
 import type { ParsedDeepLink } from "@/lib/plugin/uri/parse-deep-link"
 import { registerUriHandler } from "@/lib/plugin/uri/uri-handler-registry"
 
-import { registerMethod, type RpcContext } from "./rpc-dispatcher"
+import { registerMethod } from "./rpc-dispatcher"
+import {
+  assertExtensionPermission,
+  rpcOwnedPayload as owned,
+  rpcRequiredString as requiredString,
+} from "./rpc-payload"
 import { appendVscodeLog } from "./vscode-log-buffer"
 
 /** `env.uriScheme` in the extension host. */
@@ -92,32 +97,8 @@ function requireDeps(): VscodeEnvDependencies {
   return deps
 }
 
-function owned(payload: unknown, context: RpcContext): Record<string, unknown> {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    throw new Error("VS Code RPC payload must be an object")
-  }
-  const value = payload as Record<string, unknown>
-  if (value.extensionId !== undefined && value.extensionId !== context.pluginId) {
-    throw new Error(
-      `VS Code RPC extension ownership mismatch: ${String(value.extensionId)} != ${context.pluginId}`
-    )
-  }
-  return value
-}
-
-function requiredString(value: Record<string, unknown>, field: string): string {
-  const result = value[field]
-  if (typeof result !== "string" || !result) {
-    throw new Error(`VS Code RPC payload requires non-empty ${field}`)
-  }
-  return result
-}
-
 async function requirePermission(pluginId: string, permission: string): Promise<void> {
-  const granted = await requireDeps().permissions(pluginId)
-  if (!granted.includes(permission)) {
-    throw new Error(`VS Code extension ${pluginId} requires permission ${permission}`)
-  }
+  return assertExtensionPermission((id) => requireDeps().permissions(id), pluginId, permission)
 }
 
 function schemeOf(uri: string): string {

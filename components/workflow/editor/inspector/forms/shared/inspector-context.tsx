@@ -11,7 +11,7 @@
  * context is absent, which matches headless-test scenarios.
  */
 
-import { createContext, useContext, type ReactNode } from "react"
+import { createContext, useContext, useMemo, type ReactNode } from "react"
 import type { EditorStore } from "@/lib/workflow/editor/store"
 
 export interface InspectorExpressionCtx {
@@ -30,8 +30,9 @@ export function InspectorExpressionProvider({
   currentNodeId: string
   children: ReactNode
 }) {
+  const value = useMemo(() => ({ store, currentNodeId }), [store, currentNodeId])
   return (
-    <InspectorExpressionContext.Provider value={{ store, currentNodeId }}>
+    <InspectorExpressionContext.Provider value={value}>
       {children}
     </InspectorExpressionContext.Provider>
   )

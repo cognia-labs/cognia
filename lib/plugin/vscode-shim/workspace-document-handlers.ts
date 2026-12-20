@@ -46,7 +46,13 @@ import { appendVscodeLog } from "./vscode-log-buffer"
 import type { DocumentSync } from "./document-sync"
 import { listProjectWorkspaceFolders } from "./lsp-workspace-manager"
 import { applyDocumentEdits, type EditOutcome } from "./monaco-bridge"
-import { registerMethod, type RpcContext } from "./rpc-dispatcher"
+import { registerMethod } from "./rpc-dispatcher"
+import {
+  assertExtensionPermission,
+  rpcObject as object,
+  rpcOwnedPayload as owned,
+  rpcRequiredString as requiredString,
+} from "./rpc-payload"
 import { applyTextEdits, type PlainTextEdit } from "./text-edits"
 
 /** Send a request to one extension host. */
@@ -201,41 +207,13 @@ function requireDeps(): VscodeDocumentsDependencies {
   return deps
 }
 
-function object(payload: unknown): Record<string, unknown> {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    throw new Error("VS Code RPC payload must be an object")
-  }
-  return payload as Record<string, unknown>
-}
-
-function owned(payload: unknown, context: RpcContext): Record<string, unknown> {
-  const value = object(payload)
-  if (value.extensionId !== undefined && value.extensionId !== context.pluginId) {
-    throw new Error(
-      `VS Code RPC extension ownership mismatch: ${String(value.extensionId)} != ${context.pluginId}`
-    )
-  }
-  return value
-}
-
-function requiredString(value: Record<string, unknown>, field: string): string {
-  const result = value[field]
-  if (typeof result !== "string" || !result) {
-    throw new Error(`VS Code RPC payload requires non-empty ${field}`)
-  }
-  return result
-}
-
 function schemeOf(uri: string): string {
   const colon = uri.indexOf(":")
   return colon > 0 ? uri.slice(0, colon).toLowerCase() : ""
 }
 
 async function requirePermission(pluginId: string, permission: string): Promise<void> {
-  const granted = await requireDeps().permissions(pluginId)
-  if (!granted.includes(permission)) {
-    throw new Error(`VS Code extension ${pluginId} requires permission ${permission}`)
-  }
+  return assertExtensionPermission((id) => requireDeps().permissions(id), pluginId, permission)
 }
 
 const normalize = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "")

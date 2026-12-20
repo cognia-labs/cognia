@@ -45,7 +45,9 @@ export function externalAgentWorkspaceCaptureSupport(
     return { available: false, reason: "remote-filesystem" }
   }
   if (OWNED_SERVICE_PROTOCOLS.has(config.protocol)) {
-    return config.process?.command || config.metadata?.autoSpawnServer === true
+    return config.process?.command ||
+      config.metadata?.autoSpawnServer === true ||
+      (config.protocol === "opencode-v2" && config.metadata?.localServiceDiscovery === true)
       ? { available: true }
       : { available: false, reason: "remote-filesystem" }
   }

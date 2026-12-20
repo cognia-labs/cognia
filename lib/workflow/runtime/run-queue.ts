@@ -123,7 +123,8 @@ export async function promoteNextQueuedRun(
   )
 }
 
-function triggerFromRun(row: WorkflowRunRow): TriggerEvent {
+/** The trigger the run was admitted with, exactly as its row recorded it. */
+export function originalTriggerOf(row: WorkflowRunRow): TriggerEvent {
   return {
     workflowId: row.workflowId,
     kind: row.triggerKind,
@@ -215,7 +216,7 @@ async function dispatchPromotedRun(row: WorkflowRunRow): Promise<void> {
   const { runWorkflow } = await import("./orchestrator")
   await runWorkflow({
     workflow: row.workflowSnapshot,
-    trigger: triggerFromRun(row),
+    trigger: originalTriggerOf(row),
     runId: row.id,
   })
 }

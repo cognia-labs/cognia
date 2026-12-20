@@ -39,13 +39,9 @@ import { resumeAdmittedRun } from "./execution-authority"
 import { ackRunCompleted, hasNativeWorkflowPlane, reloadInFlightRuns } from "./tauri-bridge"
 import { getExecutorId } from "./run-lease"
 import { isRunLive } from "./run-cancel-registry"
-import { drainWorkflowRunQueue, isQueuedWorkflowRun } from "./run-queue"
-import type {
-  InFlightRunRow,
-  RunStatus,
-  TriggerEvent,
-  WorkflowRunRow,
-} from "@/types/workflow/visual"
+import { drainWorkflowRunQueue, isQueuedWorkflowRun, originalTriggerOf } from "./run-queue"
+export { originalTriggerOf }
+import type { InFlightRunRow, RunStatus, WorkflowRunRow } from "@/types/workflow/visual"
 
 /** Statuses a dead process can leave behind that the boot scan continues. */
 const RESUMABLE_STATUSES: readonly RunStatus[] = ["pending", "running"]
@@ -126,18 +122,6 @@ function inFlightViewOf(row: WorkflowRunRow): InFlightRunRow {
     ...(row.lastCompletedStepId ? { lastStepId: row.lastCompletedStepId } : {}),
     snapshot: row.workflowSnapshot,
     startedAt: row.startedAt,
-  }
-}
-
-/** The trigger the run was admitted with, exactly as its row recorded it. */
-export function originalTriggerOf(row: WorkflowRunRow): TriggerEvent {
-  return {
-    workflowId: row.workflowId,
-    kind: row.triggerKind,
-    ...(row.triggerId ? { triggerId: row.triggerId } : {}),
-    ...(row.triggerBinding ? { binding: row.triggerBinding } : {}),
-    payload: row.triggerPayload,
-    originAt: row.triggerOriginAt ?? row.startedAt,
   }
 }
 

@@ -14,7 +14,8 @@ import { loggers } from "@cognia/logging"
 import type { PluginLogLevel } from "@/lib/plugin/devtools/runtime-log-stream"
 
 import { appendVscodeLog } from "./vscode-log-buffer"
-import { registerMethod, type RpcContext } from "./rpc-dispatcher"
+import { registerMethod } from "./rpc-dispatcher"
+import { rpcOwnedPayload as owned } from "./rpc-payload"
 import {
   clearStatusBarMessage,
   clearVscodeWindowForPlugin,
@@ -102,19 +103,6 @@ export function configureVscodeWindow(input: {
 function requirePresenter(): VscodeWindowPresenter {
   if (!presenter) throw new Error("The VS Code window UI is not available in this window")
   return presenter
-}
-
-function owned<T extends Record<string, unknown>>(payload: unknown, context: RpcContext): T {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    throw new Error("VS Code RPC payload must be an object")
-  }
-  const value = payload as T
-  if (value.extensionId !== undefined && value.extensionId !== context.pluginId) {
-    throw new Error(
-      `VS Code RPC extension ownership mismatch: ${String(value.extensionId)} != ${context.pluginId}`
-    )
-  }
-  return value
 }
 
 /** Report a user action on a quick input; a host that has gone away has nothing to hear. */

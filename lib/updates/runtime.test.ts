@@ -66,11 +66,6 @@ jest.mock("@/lib/platform/detect", () => ({
   isNativeMobile: () => false,
   isTauri: () => true,
 }))
-jest.mock("@cognia/logging", () => ({
-  loggers: {
-    app: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
-  },
-}))
 
 import {
   __resetUpdateCoordinator,

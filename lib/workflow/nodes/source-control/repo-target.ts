@@ -8,6 +8,7 @@
 
 import { useGitStore } from "@/stores/git/git-store"
 import type { StepExecutionContext } from "@/types/workflow/visual"
+import { workspacePrimaryRoot } from "../files/root"
 
 export function strParam(params: Record<string, unknown>, key: string): string | undefined {
   const v = params[key]
@@ -60,21 +61,4 @@ export async function resolveRepo(ctx: StepExecutionContext): Promise<string> {
       ? `action.git: workspace ${projectId} has no root directory (set repoPath on the node)`
       : "action.git: no repo (set repoPath, bind the run to a workspace, or open a folder in Source Control)"
   )
-}
-
-/** The primary root path of a workspace, or undefined when it has none. */
-async function workspacePrimaryRoot(projectId: string): Promise<string | undefined> {
-  try {
-    const [{ getDb }, { primaryRootOf }] = await Promise.all([
-      import("@/lib/db/schema"),
-      import("@/lib/workspace/roots"),
-    ])
-    const project = await getDb().projects.get(projectId)
-    if (!project) return undefined
-    return primaryRootOf(project)?.path?.trim() || undefined
-  } catch {
-    // No database on this host (a remote step broker, a test harness). Fall
-    // through to the remaining rungs rather than failing the whole node here.
-    return undefined
-  }
 }

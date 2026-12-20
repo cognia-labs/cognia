@@ -35,7 +35,8 @@ import { appendProposalHistory } from "./proposal-history"
 import type { ProposalPayload } from "@cognia/plugin-contract/lib/workflow/editor/proposal-store"
 export type { ProposalPayload } from "@cognia/plugin-contract/lib/workflow/editor/proposal-store"
 
-function affectedNodeIdsFromOps(ops: ReadonlyArray<ProposalOp>): string[] {
+/** Node ids a proposal touches — drives the canvas highlight on card hover. */
+export function affectedNodeIdsFromOps(ops: ReadonlyArray<ProposalOp>): string[] {
   const ids = new Set<string>()
   for (const op of ops) {
     switch (op.type) {

@@ -148,8 +148,15 @@ export const CHROME_BUDGET = {
    * create-team, Settings.
    */
   guildRail: 10,
-  /** `components/chat/chat-header.tsx` */
-  chatHeader: 3,
+  /**
+   * `components/chat/chat-header.tsx` — inline header default controls:
+   * sidebar toggle, task summary opener, consolidated `⋯` session actions menu
+   * (folding Share/Export, Split view, Find in conversation, and Open in Codex),
+   * and artifact dock toggle. Previously asserted 3 only because the test mocked
+   * `SingleExportTrigger` to a non-interactive `<span>`; real desktop control
+   * count dropped from up to 6 down to 4 inline / 2 projected.
+   */
+  chatHeader: 4,
   /**
    * `components/chat/composer/bottom-toolbar.tsx` — wide (non-compact) branch.
    *

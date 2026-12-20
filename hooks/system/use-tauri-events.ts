@@ -58,12 +58,15 @@ export function useTauriEvents(): void {
   // every Tauri listener, while still resolving against the current locale.
   const t = useTranslations("settings.about")
   const tRef = useRef(t)
+  const tDesktop = useTranslations("settings.desktop")
+  const tDesktopRef = useRef(tDesktop)
   const tFiles = useTranslations("filespace")
   const tFilesRef = useRef(tFiles)
   useEffect(() => {
     tRef.current = t
+    tDesktopRef.current = tDesktop
     tFilesRef.current = tFiles
-  }, [t, tFiles])
+  }, [t, tDesktop, tFiles])
 
   useEffect(() => {
     if (!isTauri()) return
@@ -199,7 +202,7 @@ export function useTauriEvents(): void {
       })
       const trayCopyDiagnostics = await listen<null>("tray://copy-diagnostics", () => {
         void copyDiagnostics()
-          .then(() => toast.success("Diagnostics copied to clipboard"))
+          .then(() => toast.success(tRef.current("system.copySuccess")))
           .catch((err) => console.warn("tray copy-diagnostics failed", err))
       })
       const trayOpenDocs = await listen<null>("tray://open-docs", () => {
@@ -235,7 +238,7 @@ export function useTauriEvents(): void {
       })
       const trayToggleAutostart = await listen<null>("tray://toggle-autostart", () => {
         void toggleAutostartAction()
-          .then((on) => toast.success(on ? "Launch at login enabled" : "Launch at login disabled"))
+          .then((on) => toast.success(tDesktopRef.current(on ? "launchOnToast" : "launchOffToast")))
           .catch((err) => console.warn("tray toggle-autostart failed", err))
       })
 

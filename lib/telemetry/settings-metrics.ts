@@ -230,6 +230,7 @@ export const COMPACT_ROUTE_TO_SECTION: Readonly<Record<string, string>> = {
   "/me/sync": "connectivity",
   "/me/teams": "teams",
   "/me/terminal": "terminal",
+  "/me/updates": "updates",
   "/me/web-search": "search",
   "/me/workflows-settings": "workflows",
 }

@@ -33,7 +33,13 @@ import {
 import { createKeyringStore } from "@/lib/credentials/keyring-store"
 import { listPluginPermissions } from "@/lib/plugin/core/transport"
 import { usePluginStore } from "@/stores/plugin-runtime"
-import { registerMethod, type RpcContext } from "./rpc-dispatcher"
+import { registerMethod } from "./rpc-dispatcher"
+import {
+  assertExtensionPermission,
+  rpcObject as payloadObject,
+  rpcOwnedPayload as ownedPayload,
+  rpcRequiredString as requiredString,
+} from "./rpc-payload"
 import { EXPLICITLY_UNAVAILABLE_VSCODE_RPC_METHODS } from "./unavailable-methods"
 
 type InvokeSidecar = (pluginId: string, method: string, payload: unknown) => Promise<unknown>
@@ -104,37 +110,8 @@ function contributedCommand(pluginId: string, command: string) {
     : {}
 }
 
-function payloadObject(payload: unknown): Record<string, unknown> {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    throw new Error("VS Code RPC payload must be an object")
-  }
-  return payload as Record<string, unknown>
-}
-
-function ownedPayload(payload: unknown, context: RpcContext): Record<string, unknown> {
-  const value = payloadObject(payload)
-  const extensionId = value.extensionId
-  if (extensionId !== undefined && extensionId !== context.pluginId) {
-    throw new Error(
-      `VS Code RPC extension ownership mismatch: ${String(extensionId)} != ${context.pluginId}`
-    )
-  }
-  return value
-}
-
-function requiredString(value: Record<string, unknown>, field: string): string {
-  const result = value[field]
-  if (typeof result !== "string" || !result) {
-    throw new Error(`VS Code RPC payload requires non-empty ${field}`)
-  }
-  return result
-}
-
 async function requirePermission(pluginId: string, permission: string): Promise<void> {
-  const grants = await listPluginPermissions(pluginId)
-  if (!grants.includes(permission)) {
-    throw new Error(`VS Code extension ${pluginId} requires permission ${permission}`)
-  }
+  return assertExtensionPermission(listPluginPermissions, pluginId, permission)
 }
 
 const commandDisposers = new Map<string, () => void>()

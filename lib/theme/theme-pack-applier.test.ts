@@ -30,7 +30,10 @@ describe("applyThemePack", () => {
   it("applies a host colour preset via save({colorTheme}) and clears active custom theme", () => {
     const deps = makeDeps()
     const res = applyThemePack(makePack({ themeId: "ocean" }), deps)
-    expect(deps.save).toHaveBeenCalledWith({ colorTheme: "ocean" })
+    expect(deps.save).toHaveBeenCalledTimes(1)
+    expect(deps.save).toHaveBeenCalledWith(
+      expect.objectContaining({ colorTheme: "ocean", activeThemePackId: "demo.pack1" })
+    )
     expect(deps.setActiveCustomTheme).toHaveBeenCalledWith(null)
     expect(res.applied).toContain("theme:preset")
   })
@@ -127,17 +130,20 @@ describe("applyThemePack", () => {
   it("applies a named density preset via the injected applier and persists density.preset; skips unknown ones", () => {
     const ok = makeDeps({ applyDensityPreset: jest.fn(() => true) })
     expect(applyThemePack(makePack({ density: "airy" }), ok).applied).toContain("density:preset")
+    expect(ok.save).toHaveBeenCalledTimes(1)
     expect(ok.save).toHaveBeenCalledWith(
-      expect.objectContaining({ density: expect.objectContaining({ preset: "airy" }) })
+      expect.objectContaining({
+        density: expect.objectContaining({ preset: "airy" }),
+        activeThemePackId: "demo.pack1",
+      })
     )
-    expect(ok.save).toHaveBeenCalledWith({ activeThemePackId: "pack1" })
 
     const bad = makeDeps({ applyDensityPreset: jest.fn(() => false) })
     expect(applyThemePack(makePack({ density: "ghost" }), bad).skipped).toContainEqual({
       field: "density",
       reason: "unknown-preset",
     })
-    expect(bad.save).not.toHaveBeenCalledWith({ activeThemePackId: "pack1" })
+    expect(bad.save).not.toHaveBeenCalled()
   })
 
   it("clamps radius into 0..1.5", () => {
@@ -217,6 +223,73 @@ describe("applyThemePack", () => {
     }
     expect(findOppositePluginTheme(cosmosDark, [cosmosDark, cosmosLight, tideLight])).toBe(
       cosmosLight
+    )
+  })
+
+  it("applies Glacier Winter built-in pack fields: built-in theme, paired wallpapers, frosted tonality, seasonal effects, cursor, and codeTheme", () => {
+    const deps = makeDeps()
+    const res = applyThemePack(
+      makePack(
+        {
+          themeId: "Glacier Winter",
+          wallpapers: {
+            dark: "preset-gradient-glacier-dark",
+            light: "preset-gradient-glacier-light",
+          },
+          wallpaperDefaults: { opacity: 0.9, blurPx: 0, scope: "all" },
+          surfaceTonality: "frosted",
+          composerDecorationId: "glacier-frost",
+          ambientEffectId: "glacier-snowfall",
+          cursor: { effectKind: "snow" },
+          codeTheme: "catppuccin",
+          radius: 0.75,
+        },
+        "builtin"
+      ),
+      deps
+    )
+
+    expect(res.skipped).toEqual([])
+    expect(res.applied).toEqual(
+      expect.arrayContaining([
+        "theme:builtin",
+        "wallpapers:paired",
+        "componentStyles",
+        "seasonalEffects",
+        "cursor",
+        "codeTheme",
+        "radius",
+      ])
+    )
+    expect(deps.createCustomTheme).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "Glacier Winter", sourceBuiltinName: "Glacier Winter" })
+    )
+    expect(deps.save).toHaveBeenCalledTimes(1)
+    expect(deps.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        activeThemePackId: "builtin.pack1",
+        background: expect.objectContaining({
+          enabled: true,
+          activeId: "preset-gradient-glacier-dark",
+          activeIds: {
+            dark: "preset-gradient-glacier-dark",
+            light: "preset-gradient-glacier-light",
+          },
+          opacity: 0.9,
+          scope: "all",
+        }),
+        seasonalEffects: expect.objectContaining({
+          enabled: true,
+          hideComposerSnow: false,
+          composerDecorationId: "glacier-frost",
+          ambientEffectId: "glacier-snowfall",
+        }),
+        messageDisplay: expect.objectContaining({
+          overrides: expect.objectContaining({
+            markdown: expect.objectContaining({ codeTheme: "catppuccin" }),
+          }),
+        }),
+      })
     )
   })
 })

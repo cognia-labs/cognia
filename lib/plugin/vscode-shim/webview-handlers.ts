@@ -25,6 +25,7 @@ import { executeCommandWithOptions } from "@/lib/plugin/commands/registry"
 
 import { openExternal } from "./env-handlers"
 import { registerMethod, type RpcContext } from "./rpc-dispatcher"
+import { rpcOwnedPayload as owned, rpcRequiredString as requiredString } from "./rpc-payload"
 import { appendVscodeLog } from "./vscode-log-buffer"
 import {
   addWebview,
@@ -105,27 +106,6 @@ export function configureVscodeWebviews(next: VscodeWebviewDependencies | null):
 
 function log(pluginId: string, level: "info" | "warn", message: string): void {
   appendVscodeLog(pluginId, { level, kind: "webview", message })
-}
-
-function owned(payload: unknown, context: RpcContext): Record<string, unknown> {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    throw new Error("VS Code RPC payload must be an object")
-  }
-  const value = payload as Record<string, unknown>
-  if (value.extensionId !== undefined && value.extensionId !== context.pluginId) {
-    throw new Error(
-      `VS Code RPC extension ownership mismatch: ${String(value.extensionId)} != ${context.pluginId}`
-    )
-  }
-  return value
-}
-
-function requiredString(value: Record<string, unknown>, field: string): string {
-  const result = value[field]
-  if (typeof result !== "string" || !result) {
-    throw new Error(`VS Code RPC payload requires non-empty ${field}`)
-  }
-  return result
 }
 
 /** The webview `handle` names, if it is the calling extension's. */

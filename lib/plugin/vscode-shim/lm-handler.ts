@@ -56,6 +56,11 @@ import { useSettingsStore } from "@/stores/settings/settings-store"
 import type { AIChatChunk, AIChatMessage, AIChatOptions } from "@/types/plugin/plugin"
 
 import { registerMethod, type RpcContext } from "./rpc-dispatcher"
+import {
+  rpcObject as object,
+  rpcOwnedPayload as owned,
+  rpcRequiredString as requiredString,
+} from "./rpc-payload"
 import { appendVscodeLog } from "./vscode-log-buffer"
 
 /** A model as `lm.selectChatModels` describes it to the host. */
@@ -311,31 +316,6 @@ export function toVscodeLmError(error: unknown): VscodeLmError {
     }
   }
   return { code: "Unknown", message }
-}
-
-function object(payload: unknown): Record<string, unknown> {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    throw new Error("VS Code RPC payload must be an object")
-  }
-  return payload as Record<string, unknown>
-}
-
-function owned(payload: unknown, context: RpcContext): Record<string, unknown> {
-  const value = object(payload)
-  if (value.extensionId !== undefined && value.extensionId !== context.pluginId) {
-    throw new Error(
-      `VS Code RPC extension ownership mismatch: ${String(value.extensionId)} != ${context.pluginId}`
-    )
-  }
-  return value
-}
-
-function requiredString(value: Record<string, unknown>, field: string): string {
-  const result = value[field]
-  if (typeof result !== "string" || !result) {
-    throw new Error(`VS Code RPC payload requires non-empty ${field}`)
-  }
-  return result
 }
 
 function streamKey(pluginId: string, requestId: string): string {

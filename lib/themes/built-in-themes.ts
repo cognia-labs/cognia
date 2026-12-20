@@ -648,6 +648,74 @@ const YOZORA_DARK: ThemeColors = {
   mark: "#ffd166",
 }
 
+// ── Glacier Winter (Alabaster Frost ↔ Glacier Onyx) ──────────────────────────
+// Inspired by Antigravity's winter look: crisp glacier alabaster in light mode,
+// deep obsidian onyx with luminous ice-cyan accents in dark mode. Every body
+// pair exceeds WCAG AA 4.5:1 and every interactive pair exceeds 3.0:1.
+const GLACIER_LIGHT: ThemeColors = {
+  background: "#f5f9fd",
+  foreground: "#0f1926",
+  primary: "#0b6aa2",
+  primaryForeground: "#f8fbff",
+  secondary: "#e4eff8",
+  secondaryForeground: "#122740",
+  accent: "#0e7490",
+  accentForeground: "#f8fbff",
+  muted: "#eaf2f9",
+  mutedForeground: "#495e76",
+  card: "#ffffff",
+  cardForeground: "#0f1926",
+  popover: "#ffffff",
+  popoverForeground: "#0f1926",
+  input: "#d7e6f4",
+  border: "#d4e4f3",
+  ring: "#0b7bb5",
+  destructive: "#b91c1c",
+  destructiveForeground: "#ffffff",
+  sidebar: "#edf4fb",
+  sidebarForeground: "#122740",
+  sidebarPrimary: "#0b6aa2",
+  sidebarPrimaryForeground: "#f8fbff",
+  sidebarAccent: "#dfecf8",
+  sidebarAccentForeground: "#0f1926",
+  sidebarBorder: "#d4e4f3",
+  sidebarRing: "#0b7bb5",
+  link: "#0b6aa2",
+  mark: "#bae6fd",
+}
+
+const GLACIER_DARK: ThemeColors = {
+  background: "#070a0f",
+  foreground: "#f2f6fb",
+  primary: "#67d1f8",
+  primaryForeground: "#06131d",
+  secondary: "#142030",
+  secondaryForeground: "#e9f2fc",
+  accent: "#8be0ff",
+  accentForeground: "#06131d",
+  muted: "#101824",
+  mutedForeground: "#96aec8",
+  card: "#10161f",
+  cardForeground: "#f2f6fb",
+  popover: "#121924",
+  popoverForeground: "#f2f6fb",
+  input: "#1e2c3e",
+  border: "#1f2e42",
+  ring: "#58c7f3",
+  destructive: "#f87171",
+  destructiveForeground: "#1f0707",
+  sidebar: "#0a0e15",
+  sidebarForeground: "#dbe8f5",
+  sidebarPrimary: "#67d1f8",
+  sidebarPrimaryForeground: "#06131d",
+  sidebarAccent: "#162335",
+  sidebarAccentForeground: "#f2f6fb",
+  sidebarBorder: "#1b293b",
+  sidebarRing: "#58c7f3",
+  link: "#7dd3fc",
+  mark: "#38bdf8",
+}
+
 /**
  * Curated designed themes, ordered for the picker. Names are unique and do not
  * collide with the built-in VSCode presets (Dracula / One Dark Pro / Tokyo
@@ -655,6 +723,7 @@ const YOZORA_DARK: ThemeColors = {
  */
 export const BUILT_IN_DESIGNED_THEMES: ReadonlyArray<BuiltInDesignedTheme> = [
   designed("Nord", "dark", NORD_LIGHT, NORD_DARK),
+  designed("Glacier Winter", "dark", GLACIER_LIGHT, GLACIER_DARK),
   designed("Rosé Pine", "dark", ROSE_PINE_DAWN, ROSE_PINE),
   designed("Catppuccin", "dark", CATPPUCCIN_LATTE, CATPPUCCIN_MOCHA),
   designed("Gruvbox", "dark", GRUVBOX_LIGHT, GRUVBOX_DARK),

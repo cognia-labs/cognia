@@ -15,6 +15,7 @@
 
 import type { ColorThemePreset, ThemeColors, CustomTheme } from "@/types/plugin/plugin"
 import { PRESET_META, PRESET_IDS } from "./preset-meta"
+export { BUILTIN_GLACIER_WINTER_PACK, BUILTIN_THEME_PACKS } from "@/lib/theme/built-in-theme-packs"
 
 /**
  * Available built-in color presets. Derived from the single-source

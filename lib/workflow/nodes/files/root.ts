@@ -88,7 +88,7 @@ export async function resolveFsRoot(ctx: StepExecutionContext): Promise<Resolved
 }
 
 /** The primary root path of a workspace, or undefined when it has none. */
-async function workspacePrimaryRoot(projectId: string): Promise<string | undefined> {
+export async function workspacePrimaryRoot(projectId: string): Promise<string | undefined> {
   try {
     const [{ getDb }, { primaryRootOf }] = await Promise.all([
       import("@/lib/db/schema"),

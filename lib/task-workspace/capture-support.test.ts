@@ -48,6 +48,22 @@ describe("externalAgentWorkspaceCaptureSupport", () => {
     }
   )
 
+  it("recognizes local-discovery opencode-v2 without an explicit remote endpoint", () => {
+    expect(
+      externalAgentWorkspaceCaptureSupport(
+        config("opencode-v2", "sse", { metadata: { localServiceDiscovery: true } })
+      )
+    ).toEqual({ available: true })
+    expect(
+      externalAgentWorkspaceCaptureSupport(
+        config("opencode-v2", "sse", {
+          network: { endpoint: "http://127.0.0.1:49374" },
+          metadata: { localServiceDiscovery: true },
+        })
+      )
+    ).toEqual({ available: false, reason: "remote-filesystem" })
+  })
+
   it.each(["opencode", "opencode-v2", "crush-http", "rovo-http", "acp"])(
     "does not infer shared files from a %s endpoint, even loopback",
     (protocol) => {
