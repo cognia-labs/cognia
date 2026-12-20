@@ -114,7 +114,7 @@ export interface TapeServer {
   readonly handled: TapeServerHandledRequest[]
 }
 
-function readBody(request: IncomingMessage): Promise<string> {
+export function readBody(request: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
     let body = ""
     request.setEncoding("utf8")
@@ -123,6 +123,24 @@ function readBody(request: IncomingMessage): Promise<string> {
     })
     request.on("end", () => resolve(body))
     request.on("error", reject)
+  })
+}
+
+export async function listenLoopbackServer(server: Server, port: number): Promise<number> {
+  return await new Promise<number>((resolve, reject) => {
+    server.once("error", reject)
+    // Loopback only. A replay or recording server must never be reachable off-box.
+    server.listen(port, "127.0.0.1", () => {
+      resolve((server.address() as AddressInfo).port)
+    })
+  })
+}
+
+export async function closeHttpServer(server: Server | undefined): Promise<void> {
+  if (!server) return
+  await new Promise<void>((resolve) => {
+    server.closeAllConnections?.()
+    server.close(() => resolve())
   })
 }
 
@@ -382,24 +400,12 @@ export function createTapeServer(options: TapeServerOptions): TapeServer {
         })
       })
 
-      await new Promise<void>((resolve, reject) => {
-        server?.once("error", reject)
-        // Loopback only. A replay run holds a fixture corpus and must not be
-        // reachable from another host.
-        server?.listen(port, "127.0.0.1", () => {
-          boundPort = (server?.address() as AddressInfo).port
-          resolve()
-        })
-      })
+      boundPort = await listenLoopbackServer(server, port)
     },
     async stop() {
       const active = server
       server = undefined
-      if (!active) return
-      await new Promise<void>((resolve) => {
-        active.closeAllConnections?.()
-        active.close(() => resolve())
-      })
+      await closeHttpServer(active)
     },
   }
 }

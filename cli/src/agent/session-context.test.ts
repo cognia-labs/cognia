@@ -12,7 +12,11 @@ import { DEFAULT_RESOLVED_CONFIG, type ResolvedConfig } from "../config/schema"
 import { configureCliLogging } from "../config/cli-logging"
 import { CliDbSnapshotError } from "../db/bootstrap"
 import type { AgentSummary } from "./discover-agents"
-import { DISPATCH_AGENT_TOOL_NAME } from "@/lib/ai/agent/execution/delegation/dispatch-agent-tool"
+import {
+  buildDispatchAgentManifestEntry,
+  DISPATCH_AGENT_TOOL_NAME,
+  TASK_TOOL_NAME,
+} from "@/lib/ai/agent/execution/delegation/dispatch-agent-tool"
 import { LOAD_SKILL_RESOURCE_TOOL_NAME, LOAD_SKILL_TOOL_NAME } from "./skill-load-tool"
 import type { BuiltAttachmentContent } from "./attachments/build"
 import type { TwinContextResult } from "../twin/context-client"
@@ -335,6 +339,24 @@ describe("createCliContextAssembler — session context", () => {
     expect((ctx.sendOptions as Record<string, unknown>).agents).toBeUndefined()
     expect(ctx.agents.map((a) => a.id)).toEqual(["explorer"])
   })
+
+  it.each([{ ids: ["general-purpose"] }, { ids: [] }])(
+    "replaces desktop dispatch schemas with exactly the available CLI agents (%j)",
+    async ({ ids }) => {
+      const desktop = buildDispatchAgentManifestEntry([subagent("desktop-only")])
+      const other = { ...desktop, name: "unrelated" }
+      const ctx = await makeAssembler({
+        resolveAgents: async () => ids.map(subagent),
+        resolveOptions: async () => ({
+          model: "m",
+          pluginTools: [desktop, other, { ...desktop, name: TASK_TOOL_NAME }],
+        }),
+      }).resolveSession()
+      const expected = ids.length ? [buildDispatchAgentManifestEntry(ids.map(subagent))] : []
+      expect(ctx.sendOptions.pluginTools).toEqual([other, ...expected])
+      expect(ctx.subagentToolEnabled).toBe(ids.length > 0)
+    }
+  )
 
   it("advertises no dispatch tool when there are no dispatchable subagents", async () => {
     const ctx = await makeAssembler({ resolveAgents: async () => [] }).resolveSession()

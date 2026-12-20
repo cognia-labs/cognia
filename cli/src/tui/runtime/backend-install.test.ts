@@ -525,3 +525,13 @@ it("uses the catalog documentation for unconfigured commands without inventing i
     })
   }
 })
+it("installs OpenCode V2 (@opencode/cli) via npm, Homebrew, and the V2 curl script", () => {
+  const plan = resolveInstallPlan("opencode")
+  expect(plan?.runtimeId).toBe("opencode-acp")
+  expect(plan?.docsUrl).toBe("https://opencode.ai/docs/cli/")
+  expect(plan?.methods.map((method) => method.display)).toEqual([
+    "npm install -g @opencode/cli",
+    "brew install anomalyco/tap/opencode-v2",
+    "curl -fsSL https://opencode.ai/v2/install | bash",
+  ])
+})

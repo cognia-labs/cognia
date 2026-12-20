@@ -12,6 +12,10 @@ jest.mock("./turn-dispatch", () => {
 jest.mock("./configured-plugin-tool-handle", () => ({
   makeConfiguredCliPluginToolHandle: jest.fn(() => jest.fn(async () => ({ result: "ok" }))),
 }))
+jest.mock("@/lib/db/skills", () => {
+  const actual = jest.requireActual<typeof import("@/lib/db/skills")>("@/lib/db/skills")
+  return { ...actual, listSkillsByIds: jest.fn(actual.listSkillsByIds) }
+})
 
 jest.mock("../plugin/plugin-tool-dispatch", () => ({
   subscribePluginToolDispatch: jest.fn(async () => () => undefined),
@@ -1861,6 +1865,19 @@ describe("createAgentSession", () => {
   // only the first while running against the machine's real skill database, so
   // it failed the moment a built-in became deliverable on a stock provider.
   it("does NOT surface load_skill when nothing at all is loadable (name mode)", async () => {
+    // hatch-pet is available even without web or plugin tools. Explicitly
+    // disable it to exercise a truly empty catalog on a fresh installation.
+    const db = await import("@/lib/db/skills")
+    jest.mocked(db.listSkillsByIds).mockResolvedValueOnce([
+      {
+        id: "skill_builtin_hatch_pet",
+        name: "hatch-pet",
+        status: "disabled",
+        content: "",
+        createdAt: 0,
+        updatedAt: 0,
+      },
+    ])
     const capture = jest.fn().mockResolvedValue(result("ok"))
     const session = createAgentSession({
       config: cfg(),
@@ -1870,8 +1887,7 @@ describe("createAgentSession", () => {
         transport: {} as never,
         shutdown: jest.fn().mockResolvedValue(undefined),
       } as unknown as SidecarBootstrap),
-      // A provider with no built-in web tools and no plugin tools: no built-in
-      // skill's capability requirement is met, so the catalog is empty.
+      // No native web or plugin tools for the other contextual skills.
       resolveOptions: async () => ({ model: "m", provider: "openai" }) as never,
       capture,
       resolveSkillIds: () => [],

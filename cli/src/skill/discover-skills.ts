@@ -81,7 +81,7 @@ const defaultFs: SkillFs = {
  *   - `claude-project` — `<cwd>/.claude/skills`
  *   - `claude`         — `<osHome>/.claude/skills` (Claude Code global)
  *   - `codex`          — `<osHome>/.agents/skills` (Codex global)
- *   - `opencode`       — `<osHome>/.opencode/skills` (OpenCode global)
+ *   - `opencode`       — `<opencodeConfigDir>/skills` (`$OPENCODE_CONFIG_DIR`, `$XDG_CONFIG_HOME/opencode`, or `<osHome>/.config/opencode`)
  *   - `cursor-project` — `<cwd>/.cursor/skills`
  *   - `cursor`         — `<osHome>/.cursor/skills` (Cursor global)
  *   - `custom`         — a user-configured `config.skillDirs` entry
@@ -331,7 +331,7 @@ export function skillScanOptionsOf(deps: SkillScanDeps): SkillScanOptions {
  *   5. global  `<home>/skills`
  *   6. `<osHome>/.claude/skills` (Claude Code)
  *   7. `<osHome>/.agents/skills` (Codex)
- *   8. `<osHome>/.opencode/skills` (OpenCode)
+ *   8. `<opencodeConfigDir>/skills` (OpenCode: `$OPENCODE_CONFIG_DIR`, `$XDG_CONFIG_HOME/opencode`, or `<osHome>/.config/opencode`)
  *   9. `<osHome>/.cursor/skills` (Cursor)
  *  10. each `customDirs` entry
  * Steps 2–4 + 6–10 are skipped when `external` is `false`; 6–9 are also skipped
@@ -351,10 +351,16 @@ export function skillScanDirs(opts: SkillScanOptions): SkillScanDir[] {
   if (external) {
     if (osHome) {
       const codexHome = process.env.CODEX_HOME?.trim() || path.join(osHome, ".codex")
+      const opencodeConfigDir =
+        process.env.OPENCODE_CONFIG_DIR?.trim() ||
+        (process.env.XDG_CONFIG_HOME?.trim()
+          ? path.join(process.env.XDG_CONFIG_HOME.trim(), "opencode")
+          : path.join(osHome, ".config", "opencode"))
       dirs.push({ dir: path.join(osHome, ".claude", "skills"), source: "claude" })
       dirs.push({ dir: path.join(osHome, ".agents", "skills"), source: "codex" })
       dirs.push({ dir: path.join(codexHome, "skills"), source: "codex" })
-      dirs.push({ dir: path.join(osHome, ".opencode", "skills"), source: "opencode" })
+      dirs.push({ dir: path.join(opencodeConfigDir, "skills"), source: "opencode" })
+      dirs.push({ dir: path.join(opencodeConfigDir, "skill"), source: "opencode" })
       dirs.push({ dir: path.join(osHome, ".cursor", "skills"), source: "cursor" })
     }
     for (const dir of customDirs ?? []) {

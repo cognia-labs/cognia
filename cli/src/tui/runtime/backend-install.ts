@@ -317,14 +317,14 @@ export const INSTALL_PLANS: Record<string, InstallPlan> = {
   },
   opencode: {
     command: "opencode",
-    runtimeId: "opencode",
+    runtimeId: "opencode-acp",
     name: "OpenCode",
     methods: [
-      npm("npm", "opencode-ai"),
-      brew("sst/tap/opencode"),
-      curl("https://opencode.ai/install", "bash"),
+      npm("npm", "@opencode/cli"),
+      brew("anomalyco/tap/opencode-v2"),
+      curl("https://opencode.ai/v2/install", "bash"),
     ],
-    docsUrl: "https://opencode.ai/docs",
+    docsUrl: "https://opencode.ai/docs/cli/",
   },
   "cursor-agent": {
     command: "cursor-agent",

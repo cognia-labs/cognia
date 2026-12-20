@@ -1,7 +1,9 @@
 import { DEFAULT_RESOLVED_CONFIG } from "../../config/schema"
 import type { SessionMcpSnapshot } from "../../agent/tool-host/mcp-status"
 import { loadMcpServers } from "../../mcp/load-mcp-config"
+import { openMcpClient } from "../../mcp/mcp-client"
 import * as toolProbe from "../../mcp/probe-mcp-tools"
+jest.mock("../../mcp/mcp-client", () => ({ openMcpClient: jest.fn() }))
 jest.mock("../../mcp/probe-mcp-tools", () => ({ probeMcpTools: jest.fn() }))
 /**
  * @jest-environment node
@@ -965,6 +967,24 @@ describe("real defaults (no injection)", () => {
       config: { url: "https://x" },
       enabled: true,
     } as unknown as McpServer
+
+    it.each<[string, typeof mcpResource, string]>([
+      ["resource", mcpResource, "r docs://guide"],
+      ["prompt", mcpPrompt, "r review"],
+    ])("passes stored credentials to the default %s transport", async (_, run, arg) => {
+      patchAuthEntry(home, "r", { tokens: { access_token: "fixture-token" } })
+      const open = jest
+        .mocked(openMcpClient)
+        .mockClear()
+        .mockRejectedValueOnce(new Error("offline"))
+      await run(arg, { ...base, home, dispatch: jest.fn(), load: () => [remote] })
+      expect(open).toHaveBeenCalledWith(
+        remote,
+        expect.objectContaining({
+          authProvider: expect.objectContaining({ tokens: expect.any(Function) }),
+        })
+      )
+    })
 
     it("respects configured scope on non-interactive probes", () => {
       patchAuthEntry(home, "r", { tokens: { access_token: "fixture", scope: "catalog extra" } })

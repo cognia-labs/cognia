@@ -38,14 +38,21 @@ interface SqliteModule {
 /** Candidate on-disk locations for `opencode.db`, most-specific first. */
 export function candidateDbPaths(
   home: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: Record<string, string | undefined> = process.env,
   platform: NodeJS.Platform = process.platform
 ): string[] {
   const out: string[] = []
   const push = (candidate: string) => {
     if (!out.includes(candidate)) out.push(candidate)
   }
-  const xdg = env.XDG_DATA_HOME
+  const xdg = env.XDG_DATA_HOME?.trim()
+  const defaultDataDir = xdg
+    ? path.join(xdg, "opencode")
+    : path.join(home, ".local", "share", "opencode")
+  const explicitDb = env.OPENCODE_DB?.trim()
+  if (explicitDb && explicitDb !== ":memory:") {
+    push(path.isAbsolute(explicitDb) ? explicitDb : path.join(defaultDataDir, explicitDb))
+  }
   if (xdg) push(path.join(xdg, "opencode", "opencode.db"))
   // OpenCode currently uses this XDG-style path on every observed platform.
   push(path.join(home, ".local", "share", "opencode", "opencode.db"))
@@ -140,15 +147,131 @@ function rowsAsMaps(db: SqliteDb, table: string): Row[] {
   return (db.prepare(`SELECT * FROM ${quoteIdent(table)}`).all() as Row[]).map(foldData)
 }
 
-function findTable(tables: string[], want: string): string | undefined {
-  return (
-    tables.find((t) => t.toLowerCase() === want) ??
-    tables.find((t) => t.toLowerCase() === `${want}s`) ??
-    tables.find((t) => {
-      const l = t.toLowerCase()
-      return (l.includes(want) && !l.includes("message") && !l.includes("part")) || l === want
+function extractModelString(map: Row): string | undefined {
+  const formatObj = (obj: Row): string | undefined => {
+    const id = firstStr(obj, ["id", "modelID", "model"])
+    if (!id) return undefined
+    const provider = firstStr(obj, ["providerID", "provider"])
+    return provider ? `${provider}/${id}` : id
+  }
+  for (const key of ["modelID", "model"]) {
+    const value = map[key]
+    if (typeof value === "string" && value) {
+      if (value.trimStart().startsWith("{")) {
+        try {
+          const parsed = JSON.parse(value)
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            const formatted = formatObj(parsed as Row)
+            if (formatted) return formatted
+          }
+        } catch {
+          // Not JSON — keep string verbatim.
+        }
+      }
+      return value
+    }
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      const formatted = formatObj(value as Row)
+      if (formatted) return formatted
+    }
+  }
+  return undefined
+}
+
+function extractDirectory(map: Row): string | undefined {
+  const direct = firstStr(map, ["directory", "cwd"])
+  if (direct) return direct
+  const location = map.location
+  if (location && typeof location === "object" && !Array.isArray(location)) {
+    return firstStr(location as Row, ["directory", "cwd"])
+  }
+  return undefined
+}
+
+function messageRole(map: Row): string {
+  const role = firstStr(map, ["role"])
+  if (role) return role
+  switch (firstStr(map, ["type"])) {
+    case "assistant":
+      return "assistant"
+    case "user":
+      return "user"
+    case "shell":
+      return "tool"
+    case "system":
+    case "synthetic":
+    case "skill":
+    case "compaction":
+    case "agent-switched":
+    case "model-switched":
+    case "location-switched":
+      return "system"
+    default:
+      return "user"
+  }
+}
+
+function inlinePartsFromMessage(map: Row): OpencodePart[] {
+  if (Array.isArray(map.content) && map.content.length > 0) {
+    return map.content.filter(
+      (item): item is OpencodePart => !!item && typeof item === "object" && !Array.isArray(item)
+    )
+  }
+  const kind = firstStr(map, ["type"])
+  const parts: OpencodePart[] = []
+  if (kind === "user") {
+    const text = firstStr(map, ["text"])
+    if (text) parts.push({ type: "text", text })
+    if (Array.isArray(map.files)) {
+      for (const file of map.files) {
+        if (!file || typeof file !== "object" || Array.isArray(file)) continue
+        const obj = file as Row
+        const mime = firstStr(obj, ["mime", "mediaType"]) ?? "application/octet-stream"
+        const source =
+          obj.source && typeof obj.source === "object" && !Array.isArray(obj.source)
+            ? (obj.source as Row)
+            : undefined
+        const url =
+          firstStr(obj, ["url"]) ??
+          (source ? firstStr(source, ["uri"]) : undefined) ??
+          (typeof obj.data === "string" ? `data:${mime};base64,${obj.data}` : undefined)
+        if (url) {
+          parts.push({
+            type: "file",
+            mime,
+            filename: firstStr(obj, ["filename", "name"]),
+            url,
+          })
+        }
+      }
+    }
+  } else if (kind === "shell") {
+    const status = firstStr(map, ["status"]) ?? "completed"
+    const command = firstStr(map, ["command"]) ?? ""
+    const output = firstStr(map, ["output"]) ?? ""
+    const exit = asInteger(map.exit)
+    const failed = status === "timeout" || status === "killed" || (exit !== null && exit !== 0)
+    parts.push({
+      type: "tool",
+      tool: "shell",
+      callID: firstStr(map, ["shellID", "shell_id", "id"]) ?? "shell",
+      state: {
+        status: failed ? "error" : status,
+        input: { command },
+        ...(failed ? { error: output || status } : { output }),
+      },
     })
-  )
+  } else if (kind === "compaction") {
+    parts.push({
+      type: "compaction",
+      id: firstStr(map, ["id"]),
+      text: firstStr(map, ["summary", "text"]) ?? "",
+    })
+  } else if (kind === "system" || kind === "synthetic" || kind === "skill") {
+    const text = firstStr(map, ["text"])
+    if (text) parts.push({ type: "text", text })
+  }
+  return parts
 }
 
 /** Project an assistant `data.tokens` block into the normalized shape, or `undefined`. */
@@ -250,7 +373,19 @@ function partOrdinal(row: Row): number | null {
 
 export function buildSessions(db: SqliteDb): OpencodeSession[] {
   const tables = tableNames(db)
-  const sessionTbl = findTable(tables, "session")
+  const sessionTbls = findOrderedTables(
+    tables,
+    ["session", "sessions", "session_v2"],
+    (l) =>
+      l.includes("session") &&
+      !l.includes("message") &&
+      !l.includes("part") &&
+      !l.includes("inbox") &&
+      !l.includes("asset") &&
+      !l.includes("codemode") &&
+      !l.includes("repl"),
+    (l) => l === "session_v2"
+  )
   const messageTbls = findOrderedTables(
     tables,
     ["message", "messages", "session_message", "session_messages"],
@@ -264,7 +399,7 @@ export function buildSessions(db: SqliteDb): OpencodeSession[] {
     (l) => l.includes("session_part")
   )
 
-  const sessions = sessionTbl ? rowsAsMaps(db, sessionTbl) : []
+  const sessions = readAndMergeTables(db, sessionTbls)
   const messages = readAndMergeTables(db, messageTbls)
   const parts = readAndMergeTables(db, partTbls)
   const jobTbl = tables.find((table) => {
@@ -331,12 +466,13 @@ export function buildSessions(db: SqliteDb): OpencodeSession[] {
     const sid = firstStr(m, ["sessionID", "session_id", "sessionId"])
     if (!sid) continue
     const mid = firstStr(m, ["id"]) ?? ""
+    const rowParts = (partsByMsg.get(mid) ?? []).map((e) => e.part)
     const msg: OpencodeMessage = {
-      role: firstStr(m, ["role"]) ?? "user",
+      role: messageRole(m),
       createdAt: nestedNum(m, "time", "created", ["created", "time_created"]),
-      parts: (partsByMsg.get(mid) ?? []).map((e) => e.part),
+      parts: rowParts.length > 0 ? rowParts : inlinePartsFromMessage(m),
     }
-    const model = firstStr(m, ["modelID", "model"])
+    const model = extractModelString(m)
     if (model) msg.model = model
     if (typeof m.cost === "number") msg.cost = m.cost
     const tokens = messageTokens(m)
@@ -358,8 +494,8 @@ export function buildSessions(db: SqliteDb): OpencodeSession[] {
     out.push({
       id,
       title: firstStr(s, ["title"]) ?? "OpenCode session",
-      cwd: firstStr(s, ["directory", "cwd"]),
-      model: firstStr(s, ["model"]),
+      cwd: extractDirectory(s),
+      model: extractModelString(s),
       parentId: firstStr(s, ["parentID", "parent_id", "parentId"]),
       createdAt: created,
       updatedAt: updated !== 0 ? updated : created,

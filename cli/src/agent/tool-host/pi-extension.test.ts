@@ -179,6 +179,22 @@ describe("verifyPiExtension", () => {
     expect(verdict.status).toBe("unreadable")
   })
 
+  it("resolves integrity.json beside an arbitrary COGNIA_PI_EXTENSION_PATH override", () => {
+    let queriedManifest: string | undefined
+    const verdict = verifyPiExtension({
+      env: env({ COGNIA_PI_EXTENSION_PATH: "/tmp/custom-dir/my-ext.ts" }),
+      readFile: () => Buffer.from("custom-bytes"),
+      readIntegrity: (manifestPath) => {
+        queriedManifest = manifestPath
+        return JSON.stringify({
+          sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+        })
+      },
+    })
+    expect(queriedManifest).toBe(path.join("/tmp/custom-dir", "integrity.json"))
+    expect(verdict.status).toBe("tampered")
+  })
+
   it("verifies the real shipped extension against its committed manifest", () => {
     // Guards the repo copy: an edit without `pnpm pi:extension:pin` fails here.
     expect(verifyPiExtension({ env: env() }).status).toBe("ok")

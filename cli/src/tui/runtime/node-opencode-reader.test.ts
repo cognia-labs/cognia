@@ -198,4 +198,46 @@ maybe("nodeOpencodeReader (seeded on disk)", () => {
     expect(sessions[0].title).toBe("On disk")
     expect(sessions[0].messages[0].tokens).toMatchObject({ input: 9, output: 3 })
   })
+
+  it("reads OpenCode v2.6 session_v2 even when codemode_repl_session precedes it and honors OPENCODE_DB", () => {
+    expect(candidateDbPaths("/home/u", { OPENCODE_DB: "/tmp/custom.db" })[0]).toBe("/tmp/custom.db")
+    expect(
+      candidateDbPaths("/home/u", {
+        OPENCODE_DB: "alt.db",
+        XDG_DATA_HOME: "/xdg",
+      })[0]
+    ).toBe(path.join("/xdg", "opencode", "alt.db"))
+    expect(
+      candidateDbPaths("/home/u", { OPENCODE_DB: ":memory:" }).some((p) => p.includes(":memory:"))
+    ).toBe(false)
+
+    const db = new sqlite!.DatabaseSync(":memory:")
+    db.exec(`
+      CREATE TABLE codemode_repl_session (session_id TEXT PRIMARY KEY);
+      CREATE TABLE session_inbox (id TEXT PRIMARY KEY, session_id TEXT);
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, title TEXT, model TEXT, time_created INTEGER, time_updated INTEGER);
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+      CREATE TABLE session_part (id TEXT PRIMARY KEY, message_id TEXT, ordinal INTEGER, type TEXT, data TEXT);
+      INSERT INTO codemode_repl_session VALUES ('s_v2');
+      INSERT INTO session_v2 VALUES ('s_v2', '/repo', 'V2', '{"providerID":"anthropic","id":"claude-sonnet-5-5"}', 10, 20);
+      INSERT INTO session_message VALUES ('m1', 's_v2', 'user', 10, 10, '{"text":"Hi"}');
+      INSERT INTO session_message VALUES ('m2', 's_v2', 'assistant', 15, 20, '{"model":{"providerID":"anthropic","id":"claude-sonnet-5-5"}}');
+      INSERT INTO session_part VALUES ('p1', 'm2', 0, 'text', '{"type":"text","text":"Hello"}');
+    `)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const sessions = buildSessions(db as any)
+    db.close()
+    expect(sessions).toHaveLength(1)
+    expect(sessions[0].id).toBe("s_v2")
+    expect(sessions[0].model).toBe("anthropic/claude-sonnet-5-5")
+    expect(sessions[0].messages).toHaveLength(2)
+    expect(sessions[0].messages[0]).toMatchObject({
+      role: "user",
+      parts: [{ type: "text", text: "Hi" }],
+    })
+    expect(sessions[0].messages[1]).toMatchObject({
+      role: "assistant",
+      model: "anthropic/claude-sonnet-5-5",
+    })
+  })
 })

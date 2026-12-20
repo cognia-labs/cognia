@@ -18,14 +18,11 @@
  * `lib/settings/builtin-tools.ts:namespaced()` and what the sidecar emits on a
  * `permission_request`.
  */
-import nodeFs from "node:fs"
 import path from "node:path"
 
-export interface ToolApprovalsFs {
-  exists(path: string): boolean
-  readText(path: string): string
-  writeText(path: string, data: string): void
-}
+import { defaultSyncStateFs, type SyncStateFs } from "../util/fs"
+
+export type ToolApprovalsFs = SyncStateFs
 
 export type ToolRuleEffect = "allow" | "deny" | "ask"
 
@@ -40,14 +37,7 @@ export interface ToolApprovalEntry {
   expiresAt?: number
 }
 
-const defaultFs: ToolApprovalsFs = {
-  exists: (p) => nodeFs.existsSync(p),
-  readText: (p) => nodeFs.readFileSync(p, "utf8"),
-  writeText: (p, data) => {
-    nodeFs.mkdirSync(path.dirname(p), { recursive: true })
-    nodeFs.writeFileSync(p, data, "utf8")
-  },
-}
+const defaultFs: ToolApprovalsFs = defaultSyncStateFs
 
 export function toolApprovalsPath(home: string): string {
   return path.join(home, "tool-approvals.json")

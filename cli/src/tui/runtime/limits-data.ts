@@ -249,6 +249,8 @@ const DEFAULT_BASE_URLS: Record<string, string> = {
   glm: "https://api.z.ai",
   minimax: "https://api.minimaxi.com",
   devin: "https://server.codeium.com",
+  opencode: "https://opencode.ai/inference/openai/v1",
+  "opencode-go": "https://opencode.ai/inference/go/openai/v1",
 }
 
 /** Map a CLI provider id onto the vault `ProviderId` the windowed sources match. */
@@ -464,6 +466,45 @@ export async function resolveDevinCredential(
   return { token, baseUrl }
 }
 
+/**
+ * OpenCode's quota credential: `OPENCODE_API_KEY` (+ `OPENCODE_BASE_URL`) from
+ * the environment first, then legacy `auth.json` (`opencode-go` / `opencode`).
+ * Returns `null` when neither source yields a token.
+ */
+export async function resolveOpencodeCredential(
+  deps: ExternalCredentialDeps = {}
+): Promise<ExternalAgentCredential | null> {
+  const env = deps.env ?? process.env
+  let token = env.OPENCODE_API_KEY?.trim() || undefined
+  const baseUrl = env.OPENCODE_BASE_URL?.trim() || undefined
+  if (!token) {
+    const reader = deps.readFile ?? defaultReadFile
+    const xdgData = env.XDG_DATA_HOME?.trim()
+    const authPath =
+      deps.credentialsPath ??
+      env.OPENCODE_AUTH_PATH?.trim() ??
+      (xdgData
+        ? join(xdgData, "opencode", "auth.json")
+        : join(homedir(), ".local", "share", "opencode", "auth.json"))
+    const text = await reader(authPath)
+    if (text) {
+      try {
+        const parsed = JSON.parse(text) as Record<string, Record<string, unknown> | undefined>
+        const entry = parsed?.["opencode-go"] ?? parsed?.opencode
+        const key =
+          (typeof entry?.key === "string" && entry.key.trim()) ||
+          (typeof entry?.apiKey === "string" && entry.apiKey.trim()) ||
+          undefined
+        if (key) token = key
+      } catch {
+        // Malformed auth.json — degrade cleanly to null.
+      }
+    }
+  }
+  if (!token) return null
+  return { token, baseUrl }
+}
+
 interface ExternalCredentialProvider {
   /** Read the agent-linked provider's token out of its own credential store. */
   resolve: (deps: ExternalCredentialDeps) => Promise<ExternalAgentCredential | null>
@@ -474,6 +515,7 @@ interface ExternalCredentialProvider {
 /** Provider → its external-agent credential resolver. Extend per agent. */
 const EXTERNAL_CREDENTIAL_PROVIDERS: Record<string, ExternalCredentialProvider> = {
   devin: { resolve: resolveDevinCredential, missingNoticeKey: "devinLimits.noCredential" },
+  opencode: { resolve: resolveOpencodeCredential, missingNoticeKey: "limits.externalUnavailable" },
 }
 
 const hasCredential = (p: { apiKey?: string; authToken?: string } | undefined) =>

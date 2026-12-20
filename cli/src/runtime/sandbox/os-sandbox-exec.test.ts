@@ -26,7 +26,7 @@ import {
 } from "./os-sandbox-exec"
 
 interface FakeChildControls {
-  emitStdout(text: string): void
+  emitStdout(text: string | Buffer): void
   emitStderr(text: string): void
   close(code: number | null): void
   fail(error: Error): void
@@ -106,6 +106,336 @@ const OK_ENVELOPE = JSON.stringify({
   result: { exit_code: 0, stdout: "hi\n", stderr: "", duration: 0, timed_out: false },
 })
 
+// A separate process exercises the handshake, transport faults and actual pipe lifetimes.
+;(process.platform === "win32" ? describe.skip : describe)("runtime-scoped helper", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helper-wire-"))
+  const helper = path.join(dir, "helper")
+  const log = path.join(dir, "log")
+  const calls = () => fs.readFileSync(log, "utf8").trim().split("\n")
+  let executor: ReturnType<typeof createNodeOsSandboxExecutor>
+  function setup(body: string) {
+    fs.writeFileSync(log, "")
+    fs.writeFileSync(
+      helper,
+      [
+        "#!/usr/bin/env node",
+        'const log = text => require("node:fs").appendFileSync(' +
+          JSON.stringify(log) +
+          ', text+"\\n")',
+        "log(process.argv[2])",
+        "const ok = " + OK_ENVELOPE,
+        'if (process.argv[2] === "--exec") {process.stdin.resume(); process.stdin.on("end",()=>console.log(JSON.stringify(ok)))} else {',
+        body,
+        "}",
+      ].join("\n"),
+      { mode: 0o700 }
+    )
+    executor = createNodeOsSandboxExecutor({ binary: helper })
+  }
+  const ready =
+    'console.log("cognia-worker-v1"); require("node:readline").createInterface({input:process.stdin}).on("line",line=>{log("sent"); const {id}=JSON.parse(line);'
+  const responds = ready + "console.log(JSON.stringify({id,reply:ok}))})"
+  afterEach(async () => {
+    jest.restoreAllMocks()
+    await executor.dispose?.()
+  })
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }))
+
+  async function waitForLog(count: number) {
+    const deadline = Date.now() + 3000
+    while (fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean).length < count) {
+      if (Date.now() > deadline) throw new Error("helper log deadline exceeded")
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+  }
+
+  it("prewarms one empty helper, preserves the first scope and releases on retirement", async () => {
+    setup(responds + ';log("ready")')
+    executor.prewarm!("a", "/w")
+    executor.prewarm!("b", "/other")
+    await waitForLog(2)
+    expect(calls()).toEqual(["--worker", "ready"])
+    executor.release!("b")
+    await executor.execute(payload(), undefined, "a")
+    expect(calls()).toEqual(["--worker", "ready", "sent"])
+    executor.release!("a")
+    await executor.execute(payload(), undefined, "a")
+    expect(calls()).toEqual(["--worker", "ready", "sent", "--worker", "ready", "sent"])
+  })
+
+  it("claims a starting helper without waiting for a separate preflight", async () => {
+    setup("setTimeout(()=>{" + responds + "}, 80)")
+    executor.prewarm!("a", "/w")
+    await waitForLog(1)
+    await executor.execute(payload(), undefined, "a")
+    expect(calls()).toEqual(["--worker", "sent"])
+  })
+
+  it("stages a blank helper only on repeated fresh demand and binds it exactly once", async () => {
+    // Keep the fake Node helper startup cost out of the slow-dispatch policy.
+    jest.spyOn(performance, "now").mockReturnValue(0)
+    setup(
+      'log("start " + process.pid);' + responds.replace('log("sent")', 'log("sent " + process.pid)')
+    )
+    const dispatch = async (ref: string) => {
+      executor.prewarm!(ref, "/w")
+      await executor.execute(payload(), undefined, ref)
+      executor.release!(ref)
+    }
+    await dispatch("first")
+    expect(calls()).toHaveLength(3)
+    await dispatch("second")
+    await waitForLog(8)
+    const pids = (prefix: string) =>
+      calls()
+        .filter((line) => line.startsWith(prefix))
+        .map((line) => line.split(" ")[1])
+    const spare = pids("start").filter((pid) => !pids("sent").includes(pid))
+    expect(spare).toHaveLength(1)
+    // No hint means no speculative refill. A used helper can never rejoin the reserve.
+    await executor.execute(payload(), undefined, "third")
+    expect(pids("sent").at(-1)).toBe(spare[0])
+    executor.release!("third")
+    await executor.execute(payload(), undefined, "fourth")
+    expect(new Set(pids("sent")).size).toBe(4)
+  })
+
+  it("discards an expired blank helper even if the idle timer has not run", async () => {
+    setup(responds)
+    const clock = jest.spyOn(performance, "now").mockReturnValue(0)
+    try {
+      for (const ref of ["first", "second"]) {
+        executor.prewarm!(ref, "/w")
+        await executor.execute(payload(), undefined, ref)
+        executor.release!(ref)
+      }
+      await waitForLog(5)
+      expect(calls().filter((line) => line === "--worker")).toHaveLength(3)
+      clock.mockReturnValue(1001)
+      await executor.execute(payload(), undefined, "third")
+      expect(calls().filter((line) => line === "--worker")).toHaveLength(4)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it("drops queued replenishment when the event loop stalls beyond the burst window", async () => {
+    setup(responds)
+    const clock = jest.spyOn(performance, "now").mockReturnValue(0)
+    try {
+      executor.prewarm!("first", "/w")
+      await executor.execute(payload(), undefined, "first")
+      executor.release!("first")
+      executor.prewarm!("second", "/w")
+      const pending = executor.execute(payload(), undefined, "second")
+      await Promise.resolve()
+      clock.mockReturnValue(1001)
+      await pending
+      executor.release!("second")
+      executor.prewarm!("third", "/w")
+      await executor.execute(payload(), undefined, "third")
+      expect(calls()).toEqual(["--worker", "sent", "--worker", "sent", "--worker", "sent"])
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it("backs off after a slow fresh start even when the next one completes quickly", async () => {
+    setup(responds)
+    const clock = jest.spyOn(performance, "now").mockReturnValue(0)
+    try {
+      executor.prewarm!("first", "/w")
+      const first = executor.execute(payload(), undefined, "first")
+      await Promise.resolve()
+      clock.mockReturnValue(150)
+      await first
+      executor.release!("first")
+      for (const ref of ["second", "third"]) {
+        executor.prewarm!(ref, "/w")
+        await executor.execute(payload(), undefined, ref)
+        executor.release!(ref)
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(calls()).toEqual(["--worker", "sent", "--worker", "sent", "--worker", "sent"])
+      clock.mockReturnValue(1200)
+      for (const ref of ["fourth", "fifth"]) {
+        executor.prewarm!(ref, "/w")
+        await executor.execute(payload(), undefined, ref)
+        executor.release!(ref)
+      }
+      await waitForLog(11)
+      expect(calls().filter((line) => line === "--worker")).toHaveLength(6)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it("does not replenish when a bind hint already gave the worker time to start", async () => {
+    setup(responds)
+    const clock = jest.spyOn(performance, "now").mockReturnValue(0)
+    for (const [index, ref] of ["first", "second"].entries()) {
+      executor.prewarm!(ref, "/w")
+      await waitForLog(1 + index * 2)
+      clock.mockReturnValue(40 * (index + 1))
+      await executor.execute(payload(), undefined, ref)
+      executor.release!(ref)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(calls()).toEqual(["--worker", "sent", "--worker", "sent"])
+  })
+
+  it("strips ambient credentials and drops a spare when the protected-root context changes", async () => {
+    jest.spyOn(performance, "now").mockReturnValue(0)
+    setup(
+      'log(process.env.TEST_HOST_TOKEN ? "inherited" : "clean");' +
+        responds.replace('log("sent")', 'log("sent " + process.env.XDG_DATA_HOME)')
+    )
+    const saved = {
+      TEST_HOST_TOKEN: process.env.TEST_HOST_TOKEN,
+      XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+    }
+    try {
+      process.env.TEST_HOST_TOKEN = "fixture"
+      process.env.XDG_DATA_HOME = dir
+      for (const ref of ["first", "second"]) {
+        executor.prewarm!(ref, "/w")
+        await executor.execute(payload(), undefined, ref)
+        executor.release!(ref)
+      }
+      await waitForLog(8)
+      process.env.XDG_DATA_HOME = dir + "-changed"
+      await executor.execute(payload(), undefined, "third")
+      expect(calls().filter((line) => line === "clean")).toHaveLength(4)
+      expect(calls().filter((line) => line.startsWith("sent "))).toEqual([
+        "sent " + dir,
+        "sent " + dir,
+        "sent " + dir + "-changed",
+      ])
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  })
+
+  it("cancels a queued warmup and leaves an admitted command running on release", async () => {
+    setup(ready + "setTimeout(()=>console.log(JSON.stringify({id,reply:ok})),100)})")
+    executor.prewarm!("unused", "/w")
+    executor.release!("unused")
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(fs.readFileSync(log, "utf8")).toBe("")
+    const started = executor.execute(payload(), undefined, "a")
+    await waitForLog(2)
+    executor.release!("a")
+    await expect(started).resolves.toMatchObject({ exit_code: 0 })
+    await executor.execute(payload(), undefined, "a")
+    expect(calls()).toEqual(["--worker", "sent", "--worker", "sent"])
+  })
+
+  it.each(["policy", ""])(
+    "declines speculation for a supplied proxy policy file (%s)",
+    async (name) => {
+      setup(responds)
+      const key = "COGNIA_SANDBOX_UPSTREAM_PROXY_FILE"
+      const saved = process.env[key]
+      try {
+        process.env[key] = name && path.join(dir, name)
+        executor.prewarm!("a", "/w")
+        await new Promise((resolve) => setImmediate(resolve))
+        await executor.execute(payload(), undefined, "a")
+        expect(calls()).toEqual(["--exec"])
+      } finally {
+        if (saved === undefined) delete process.env[key]
+        else process.env[key] = saved
+      }
+    }
+  )
+
+  it("isolates runtimes and workspaces, and never queues concurrent work behind a worker", async () => {
+    setup(responds)
+    const run = (scope: string) => executor.execute(payload(), undefined, scope)
+    await run("a")
+    await run("a")
+    await run("b")
+    const moved = payload()
+    moved.command.cwd = "/other"
+    await executor.execute(moved, undefined, "b")
+    expect(calls()).toEqual(["--worker", "sent", "sent", "--worker", "sent", "--worker", "sent"])
+    await Promise.all([run("b"), run("b")])
+    expect(calls().slice(7).sort()).toEqual(["--exec", "--worker", "sent"])
+  })
+
+  it("keeps unbound, networked, unbounded and input-bearing calls one-shot", async () => {
+    setup(responds)
+    await executor.execute(payload())
+    const networked = payload()
+    networked.request.network = "on"
+    const input = payload()
+    input.command.stdin = "hi"
+    const large = payload()
+    large.command.argv.push("界".repeat(45_000))
+    for (const p of [networked, input, payload(0), large]) await executor.execute(p, undefined, "a")
+    expect(calls()).toEqual(Array(5).fill("--exec"))
+  })
+
+  it("retires a worker when host paths used by the protected-root policy change", async () => {
+    setup(responds)
+    const saved = process.env.XDG_DATA_HOME
+    try {
+      await executor.execute(payload(), undefined, "a")
+      process.env.XDG_DATA_HOME = dir
+      await executor.execute(payload(), undefined, "a")
+      expect(calls()).toEqual(["--worker", "sent", "--worker", "sent"])
+    } finally {
+      if (saved === undefined) delete process.env.XDG_DATA_HOME
+      else process.env.XDG_DATA_HOME = saved
+    }
+  })
+
+  it("times out a wedged helper without replaying its command", async () => {
+    setup(ready + "})")
+    executor = createNodeOsSandboxExecutor({ binary: helper, supervisorGraceMs: 0 })
+    await expect(executor.execute(payload(1), undefined, "a")).rejects.toThrow(/worker: deadline/)
+    expect(calls()).toEqual(["--worker", "sent"])
+  })
+
+  it("retires an idle helper and routes through a new handshake", async () => {
+    setup(responds)
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] })
+    try {
+      await executor.execute(payload(), undefined, "a")
+      jest.advanceTimersByTime(5001)
+      await executor.execute(payload(), undefined, "a")
+      expect(calls()).toEqual(["--worker", "sent", "--worker", "sent"])
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("refuses an unexpected handshake before writing request bytes", async () => {
+    setup('console.log("unknown protocol"); process.stdin.on("data", () => log("sent"))')
+    await expect(executor.execute(payload(), undefined, "a")).rejects.toThrow(/invalid handshake/)
+    expect(calls()).toEqual(["--worker"])
+  })
+
+  it("negotiates old helpers before sending anything and remembers rejection", async () => {
+    setup("process.exit(2)")
+    for (let i = 0; i < 2; i++) await executor.execute(payload(), undefined, "a")
+    expect(calls()).toEqual(["--worker", "--exec", "--exec"])
+  })
+
+  it.each([
+    "process.exit(1)",
+    "console.log('bad')",
+    "console.log(JSON.stringify({id:id-1,reply:ok}))",
+  ])("never retries a delivered command after %s", async (fault) => {
+    setup(ready + fault + "})")
+    await expect(executor.execute(payload(), undefined, "a")).rejects.toThrow(/worker/i)
+    expect(calls()).toEqual(["--worker", "sent"])
+  })
+})
+
 describe("formatSandboxError", () => {
   it("reproduces the Rust error strings the desktop already shows", () => {
     // The plugin surfaces these verbatim to the model, so a refusal must read
@@ -162,6 +492,69 @@ describe("createNodeOsSandboxExecutor without a helper binary", () => {
 })
 
 describe("createNodeOsSandboxExecutor", () => {
+  it("reports only first activity and preserves split UTF-8 and the final result", async () => {
+    const { spawn, last } = fakeSpawn()
+    const executor = createNodeOsSandboxExecutor({ binary: "/bin/helper", spawn })
+    const activity = jest.fn()
+    const done = executor.execute(payload(), activity)
+    await Promise.resolve()
+    last().emitStdout('{"event":"first_')
+    expect(activity).not.toHaveBeenCalled()
+    last().emitStdout('output"}\n')
+    expect(activity).toHaveBeenCalledTimes(1)
+    expect(activity).toHaveBeenCalledWith()
+    expect(JSON.parse(last().stdinChunks.join("")).reportFirstOutput).toBe(true)
+    const body = Buffer.from(OK_ENVELOPE.replace("hi", "输出"))
+    const split = body.indexOf("出") + 1
+    last().emitStdout(body.subarray(0, split))
+    last().emitStdout(body.subarray(split))
+    last().close(0)
+    await expect(done).resolves.toMatchObject({ stdout: "输出\n" })
+    expect(activity).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([true, false])(
+    "negotiates text stdin before calling the helper once (supported=%s)",
+    async (supported) => {
+      const { spawn, calls, last } = fakeSpawn()
+      const executor = createNodeOsSandboxExecutor({ binary: "/bin/helper", spawn })
+      const request = payload()
+      const input = "文💡".repeat(4096)
+      request.command.stdin = input
+      const done = executor.execute(request)
+      await Promise.resolve()
+      expect(calls[0]?.args).toEqual(["--health"])
+      last().emitStdout(
+        JSON.stringify({ ok: true, health: {}, ...(supported ? { textStdin: true } : {}) })
+      )
+      last().close(0)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(calls.map(({ args }) => args)).toEqual([["--health"], ["--exec"]])
+      const sent = JSON.parse(last().stdinChunks.join(""))
+      expect(sent.command.stdin).toEqual(supported ? input : Array.from(Buffer.from(input)))
+      last().emitStdout(OK_ENVELOPE)
+      last().close(0)
+      await expect(done).resolves.toMatchObject({ exit_code: 0 })
+    }
+  )
+
+  it("tolerates an old single envelope and a throwing observer without replay", async () => {
+    const { spawn, calls, last } = fakeSpawn()
+    const executor = createNodeOsSandboxExecutor({ binary: "/bin/helper", spawn })
+    const activity = jest.fn(() => {
+      throw new Error("observer unavailable")
+    })
+    for (const prefix of ["", '{"event":"first_output"}\n']) {
+      const result = executor.execute(payload(), activity)
+      await Promise.resolve()
+      last().emitStdout(prefix + OK_ENVELOPE)
+      last().close(0)
+      await expect(result).resolves.toMatchObject({ stdout: "hi\n" })
+    }
+    expect(activity).toHaveBeenCalledTimes(1)
+    expect(calls.map(({ args }) => args)).toEqual([["--exec"], ["--exec"]])
+  })
+
   it("sends trusted ports after caller env for the final sandbox cwd", async () => {
     const { spawn, last } = fakeSpawn()
     const trusted = { COGNIA_PORT: "41030", COGNIA_PORT_COUNT: "10", PORT: "41030" }
@@ -444,8 +837,10 @@ const maybe = binary ? describe : describe.skip
 
 maybe("end to end through the real helper and the real kernel", () => {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-sbx-e2e-"))
-  beforeAll(() => setOsSandboxExec(createNodeOsSandboxExecutor()))
-  afterAll(() => {
+  const host = createNodeOsSandboxExecutor({ binary })
+  beforeAll(() => setOsSandboxExec(host))
+  afterAll(async () => {
+    await host.dispose?.()
     __resetOsSandboxBridgeForTesting()
     __resetSandboxSessionRuntimeForTesting()
     fs.rmSync(ws, { recursive: true, force: true })
@@ -471,6 +866,93 @@ maybe("end to end through the real helper and the real kernel", () => {
         networkHosts: [],
       },
     })
+
+  it("rechecks policy, timeouts and activity on fresh children of one helper", async () => {
+    const sessionId = "real-kernel-session"
+    const ref = await sandboxSessionRuntime.bindSession({
+      sessionId,
+      binding: { shellTier: "os", computerTarget: "local" },
+      workspaceRoot: ws,
+      sandboxEnabled: true,
+      computerUseEnabled: false,
+      policy: null,
+      confine: null,
+    })
+    const request = payload()
+    request.command.cwd = ws
+    request.command.env = { PATH: "/usr/bin:/bin", HOME: ws }
+    request.request.writable = [ws]
+    const notify = jest.fn()
+    const runScoped = (script: string, report = true) => {
+      request.command.argv = ["/bin/bash", "-c", script]
+      return sandboxSessionRuntime.executeSandbox(
+        ref,
+        request,
+        report ? { onFirstOutput: notify } : undefined
+      )
+    }
+    try {
+      await runScoped("true")
+      expect(notify).not.toHaveBeenCalled()
+      await expect(runScoped("printf no-hook", false)).resolves.toMatchObject({ stdout: "no-hook" })
+      const child = await runScoped("export PRIVATE=1; printf $$")
+      expect(notify).toHaveBeenCalledTimes(1)
+      request.request.writable = []
+      await expect(runScoped("printf forbidden")).rejects.toThrow(/writable/)
+      request.request.writable = [ws]
+      request.command.timeout = 1
+      await expect(runScoped("/bin/sleep 10")).resolves.toMatchObject({ timed_out: true })
+      expect(notify).toHaveBeenCalledTimes(1)
+      const next = await runScoped('printf $$; printf "$PRIVATE" >&2')
+      expect(next.stdout).toMatch(/^[0-9]+$/)
+      expect(next.stdout).not.toEqual(child.stdout)
+      expect(next.stderr).toEqual("")
+      expect(notify).toHaveBeenCalledTimes(2)
+    } finally {
+      await sandboxSessionRuntime.releaseSession(sessionId)
+    }
+  })
+
+  it("delivers activity before the child exits and never fabricates it for a silent child", async () => {
+    const request = payload()
+    request.command.cwd = ws
+    request.command.env = { PATH: "/usr/bin:/bin", HOME: ws }
+    request.request.writable = [ws]
+    request.command.argv = [
+      "/bin/bash",
+      "-c",
+      "printf started; for i in {1..100}; do [ -f ack ] && exit 0; sleep .02; done; exit 7",
+    ]
+    const notify = jest.fn(() => fs.writeFileSync(path.join(ws, "ack"), "1"))
+    const observed = await sandboxSessionRuntime.executeSandbox(
+      HOST_FALLBACK_RUNTIME_REF,
+      request,
+      { onFirstOutput: notify }
+    )
+    expect(observed).toMatchObject({ exit_code: 0, stdout: "started" })
+    expect(observed.duration).toBeGreaterThan(0)
+    expect(notify).toHaveBeenCalledTimes(1)
+    request.command.argv = ["/bin/bash", "-c", ":"]
+    const silent = await sandboxSessionRuntime.executeSandbox(HOST_FALLBACK_RUNTIME_REF, request, {
+      onFirstOutput: notify,
+    })
+    expect(silent).toMatchObject({ exit_code: 0, stdout: "", stderr: "" })
+    expect(notify).toHaveBeenCalledTimes(1)
+  })
+
+  it("round-trips large text with the same bytes as TextEncoder", async () => {
+    const request = payload()
+    request.command.cwd = ws
+    request.command.env = { PATH: "/usr/bin:/bin", HOME: ws }
+    request.request.writable = [ws]
+    request.command.argv = ["/bin/bash", "-c", "cat > input"]
+    request.command.stdin = "界💡\u0000\ud800".repeat(140000)
+    const result = await sandboxSessionRuntime.executeSandbox(HOST_FALLBACK_RUNTIME_REF, request)
+    expect(result.exit_code).toBe(0)
+    expect(fs.readFileSync(path.join(ws, "input")).equals(Buffer.from(request.command.stdin))).toBe(
+      true
+    )
+  })
 
   it("runs a command and returns its output", async () => {
     const r = await run("echo end-to-end")

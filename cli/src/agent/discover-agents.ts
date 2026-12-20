@@ -4,8 +4,9 @@
  * Mirrors the Claude-Code `.claude/agents` convention; the file fs is injectable
  * for tests and defaults to a Node adapter.
  */
-import nodeFs from "node:fs/promises"
 import path from "node:path"
+
+import { defaultAsyncDiscoveryFs, type AsyncDiscoveryFs } from "../util/fs"
 
 import {
   buildMarkdownAgents,
@@ -25,30 +26,9 @@ import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
 import type { SubagentModelOverride } from "../config/schema"
 
 /** The minimal fs surface discovery needs (matches `InstructionFs`). */
-export interface AgentFs {
-  exists(path: string): Promise<boolean>
-  readDir(path: string): Promise<string[]>
-  readText(path: string): Promise<string>
-}
+export type AgentFs = AsyncDiscoveryFs
 
-const defaultFs: AgentFs = {
-  async exists(p) {
-    try {
-      await nodeFs.access(p)
-      return true
-    } catch {
-      return false
-    }
-  },
-  async readDir(p) {
-    try {
-      return await nodeFs.readdir(p)
-    } catch {
-      return []
-    }
-  },
-  readText: (p) => nodeFs.readFile(p, "utf8"),
-}
+const defaultFs: AgentFs = defaultAsyncDiscoveryFs
 
 /** Collect agent markdown files from each root's `.cognia/agents` dir. First
  * root wins on both filename stem and declared frontmatter `name` collisions

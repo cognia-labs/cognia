@@ -4,23 +4,13 @@
  * threaded into the build-options `ephemeralSkillIds` seam so their content is
  * appended to the system prompt.
  */
-import nodeFs from "node:fs"
 import path from "node:path"
 
-export interface SkillStateFs {
-  exists(path: string): boolean
-  readText(path: string): string
-  writeText(path: string, data: string): void
-}
+import { defaultSyncStateFs, type SyncStateFs } from "../util/fs"
 
-const defaultFs: SkillStateFs = {
-  exists: (p) => nodeFs.existsSync(p),
-  readText: (p) => nodeFs.readFileSync(p, "utf8"),
-  writeText: (p, data) => {
-    nodeFs.mkdirSync(path.dirname(p), { recursive: true })
-    nodeFs.writeFileSync(p, data, "utf8")
-  },
-}
+export type SkillStateFs = SyncStateFs
+
+const defaultFs: SkillStateFs = defaultSyncStateFs
 
 export function skillStatePath(home: string): string {
   return path.join(home, "skill-state.json")

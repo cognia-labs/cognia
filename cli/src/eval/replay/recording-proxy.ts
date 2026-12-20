@@ -20,13 +20,18 @@
  */
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
-import type { AddressInfo } from "node:net"
 
 import { openProxyLedger } from "../../proxy-ledger"
 import { digestAnthropicRequest } from "@/lib/ai/replay/normalize-anthropic-request"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import type { ReplayTapeV1 } from "@cognia/agent-config-types/model-request-surface"
-import { parseActorPath, REPLAY_PURPOSE_HEADER } from "./tape-server"
+import {
+  closeHttpServer,
+  listenLoopbackServer,
+  parseActorPath,
+  readBody,
+  REPLAY_PURPOSE_HEADER,
+} from "./tape-server"
 import type { ModelRequestPurpose } from "@cognia/agent-config-types/model-request-surface"
 
 const DEFAULT_UPSTREAM = "https://api.anthropic.com"
@@ -68,18 +73,6 @@ export interface RecordingProxy {
   baseUrlFor(actorRef: string): string
   /** Everything captured so far, ready to serialize as a fixture. */
   snapshot(): RecordedFixture
-}
-
-function readBody(request: IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let body = ""
-    request.setEncoding("utf8")
-    request.on("data", (chunk: string) => {
-      body += chunk
-    })
-    request.on("end", () => resolve(body))
-    request.on("error", reject)
-  })
 }
 
 function forwardableHeaders(request: IncomingMessage): Record<string, string> {
@@ -285,22 +278,12 @@ export function createRecordingProxy(options: RecordingProxyOptions = {}): Recor
           response.end(body)
         })
       })
-      await new Promise<void>((resolve, reject) => {
-        server?.once("error", reject)
-        server?.listen(port, "127.0.0.1", () => {
-          boundPort = (server?.address() as AddressInfo).port
-          resolve()
-        })
-      })
+      boundPort = await listenLoopbackServer(server, port)
     },
     async stop() {
       const active = server
       server = undefined
-      if (!active) return
-      await new Promise<void>((resolve) => {
-        active.closeAllConnections?.()
-        active.close(() => resolve())
-      })
+      await closeHttpServer(active)
     },
   }
 }

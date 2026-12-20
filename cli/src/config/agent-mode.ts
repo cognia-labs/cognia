@@ -18,8 +18,9 @@
  * The resolved {@link AgentModeConfig} is threaded into `toBuildContext` so the
  * SAME `resolveSendOptions` applies it — no CLI-specific option assembly.
  */
-import nodeFs from "node:fs/promises"
 import path from "node:path"
+
+import { defaultAsyncDiscoveryFs, type AsyncDiscoveryFs } from "../util/fs"
 
 import { z } from "zod"
 
@@ -40,30 +41,9 @@ import { PERMISSION_MODES } from "./schema"
 type PermissionMode = (typeof PERMISSION_MODES)[number]
 
 /** Minimal fs surface discovery needs (same shape as `discover-agents`). */
-export interface ModeFs {
-  exists(path: string): Promise<boolean>
-  readDir(path: string): Promise<string[]>
-  readText(path: string): Promise<string>
-}
+export type ModeFs = AsyncDiscoveryFs
 
-const defaultFs: ModeFs = {
-  async exists(p) {
-    try {
-      await nodeFs.access(p)
-      return true
-    } catch {
-      return false
-    }
-  },
-  async readDir(p) {
-    try {
-      return await nodeFs.readdir(p)
-    } catch {
-      return []
-    }
-  },
-  readText: (p) => nodeFs.readFile(p, "utf8"),
-}
+const defaultFs: ModeFs = defaultAsyncDiscoveryFs
 
 /**
  * A custom-mode JSON file. Intentionally a SUBSET of the desktop's

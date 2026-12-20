@@ -7,25 +7,14 @@
  * tool names are the gate's namespaced form, threaded into the SDK's
  * `disallowedTools` by `session-runner` so the model never sees them.
  */
-import nodeFs from "node:fs"
 import path from "node:path"
 
 import type { McpServer } from "@cognia/agent-config-types"
+import { defaultSyncStateFs, type SyncStateFs } from "../util/fs"
 
-export interface McpStateFs {
-  exists(path: string): boolean
-  readText(path: string): string
-  writeText(path: string, data: string): void
-}
+export type McpStateFs = SyncStateFs
 
-const defaultFs: McpStateFs = {
-  exists: (p) => nodeFs.existsSync(p),
-  readText: (p) => nodeFs.readFileSync(p, "utf8"),
-  writeText: (p, data) => {
-    nodeFs.mkdirSync(path.dirname(p), { recursive: true })
-    nodeFs.writeFileSync(p, data, "utf8")
-  },
-}
+const defaultFs: McpStateFs = defaultSyncStateFs
 
 export function mcpStatePath(home: string): string {
   return path.join(home, "mcp-state.json")

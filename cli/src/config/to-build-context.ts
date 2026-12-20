@@ -20,6 +20,7 @@
  */
 
 import nodeFs from "node:fs/promises"
+import { defaultAsyncDiscoveryFs } from "../util/fs"
 import os from "node:os"
 import path from "node:path"
 import { readProjectLspFile } from "@/lib/lsp/project-file-reader"
@@ -390,24 +391,8 @@ export function buildCliSession(
 }
 
 /** The instruction loader's filesystem, over Node's. */
-const nodeInstructionFs: NonNullable<BuildOptionsContext["instructionsHost"]>["fs"] = {
-  async exists(p) {
-    try {
-      await nodeFs.access(p)
-      return true
-    } catch {
-      return false
-    }
-  },
-  async readDir(p) {
-    try {
-      return await nodeFs.readdir(p)
-    } catch {
-      return []
-    }
-  },
-  readText: (p) => nodeFs.readFile(p, "utf8"),
-}
+const nodeInstructionFs: NonNullable<BuildOptionsContext["instructionsHost"]>["fs"] =
+  defaultAsyncDiscoveryFs
 
 /** Parse a `"provider/model"` or `"model"` override into a mapping entry. */
 function parseRoleModelOverride(

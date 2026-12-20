@@ -112,6 +112,7 @@ export interface PluginDeps {
   removeTrusted?: (owner: string) => void
   /** Marketplace source list. */
   getSources?: () => string[]
+  recommendedSources?: typeof RECOMMENDED_MARKETPLACE_SOURCES
   addSource?: (ref: string) => void
   removeSource?: (ref: string) => void
   /** The live manager the default seams drive. Default wraps `getPluginManager()`. */
@@ -1186,17 +1187,18 @@ export async function pluginMarketplace(deps: PluginDeps): Promise<void> {
   }
   if (!sources.length) {
     deps.dispatch({ type: "NOTICE", message: t("emptySources") })
-    if (RECOMMENDED_MARKETPLACE_SOURCES.length) {
+    const recommended = deps.recommendedSources ?? RECOMMENDED_MARKETPLACE_SOURCES
+    if (recommended.length) {
       deps.dispatch({
         type: "OVERLAY_OPEN",
         overlay: {
           kind: "select",
           title: t("addSource"),
           index: 0,
-          items: RECOMMENDED_MARKETPLACE_SOURCES.map((source) => ({
+          items: recommended.map((source) => ({
             id: source.repoRef,
             label: source.name,
-            hint: source.description,
+            hint: source.repoRef,
           })),
           onSelectCommand: "plugin marketplace connect",
         },

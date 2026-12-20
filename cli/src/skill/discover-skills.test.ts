@@ -208,8 +208,8 @@ describe("findDiskSkillByCanonicalId", () => {
 
   it("finds a skill in a reused OpenCode dir off the OS home", async () => {
     const fs = memFs(
-      { "/home/u/.opencode/skills": ["oc.md"] },
-      { "/home/u/.opencode/skills/oc.md": SKILL("OC Skill") }
+      { "/home/u/.config/opencode/skills": ["oc.md"] },
+      { "/home/u/.config/opencode/skills/oc.md": SKILL("OC Skill") }
     )
     const found = await findDiskSkillByCanonicalId(
       { cwd: "/work", home: "/home/u/.cognia", osHome: "/home/u" },
@@ -334,7 +334,8 @@ describe("skillScanDirs", () => {
       { dir: "/home/u/.claude/skills", source: "claude" },
       { dir: "/home/u/.agents/skills", source: "codex" },
       { dir: "/home/u/.codex/skills", source: "codex" },
-      { dir: "/home/u/.opencode/skills", source: "opencode" },
+      { dir: "/home/u/.config/opencode/skills", source: "opencode" },
+      { dir: "/home/u/.config/opencode/skill", source: "opencode" },
       { dir: "/home/u/.cursor/skills", source: "cursor" },
     ])
   })
@@ -442,8 +443,8 @@ describe("seedDiskSkills", () => {
 
   it("seeds reused external (OpenCode) skills too", async () => {
     const fs = memFs(
-      { "/home/u/.opencode/skills": ["oc.md"] },
-      { "/home/u/.opencode/skills/oc.md": SKILL("OC") }
+      { "/home/u/.config/opencode/skills": ["oc.md"] },
+      { "/home/u/.config/opencode/skills/oc.md": SKILL("OC") }
     )
     const seen: string[] = []
     const upsert = jest.fn(async ({ canonicalId }: { canonicalId: string }) => {

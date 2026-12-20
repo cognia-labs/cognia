@@ -120,10 +120,7 @@ export function verifyPiExtension(opts: VerifyPiExtensionOptions = {}): PiExtens
     return { status: "unreadable", path: resolved, detail: String(error) }
   }
 
-  const manifestPath = path.join(
-    resolved.slice(0, resolved.length - EXTENSION_RELATIVE.length),
-    INTEGRITY_RELATIVE
-  )
+  const manifestPath = path.join(path.dirname(resolved), path.basename(INTEGRITY_RELATIVE))
 
   let shellGuardExpected: string | undefined
   let subagentModelsExpected: string | undefined

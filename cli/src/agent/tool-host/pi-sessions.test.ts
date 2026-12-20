@@ -166,4 +166,114 @@ describe("listPiSessions", () => {
       else process.env.PI_CODING_AGENT_SESSION_DIR = prev
     }
   })
+
+  it("clears session name on empty session_info and recovers past leading corrupt lines", () => {
+    const agentDir = scratch()
+    const cwd = path.join(agentDir, "work")
+    const dir = path.join(agentDir, "sessions", piSessionDirName(cwd))
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(
+      path.join(dir, "cleared.jsonl"),
+      [
+        "{corrupt-first-line",
+        JSON.stringify({ type: "session", version: 3, id: "id-clear", cwd }),
+        JSON.stringify({ type: "session_info", id: "s1", parentId: null, name: "Before" }),
+        JSON.stringify({ type: "session_info", id: "s2", parentId: "s1", name: "   " }),
+      ].join("\n") + "\n"
+    )
+    const [record] = listPiSessions({ cwd, agentDir })
+    expect(record).toMatchObject({ id: "id-clear" })
+    expect(record.name).toBeUndefined()
+  })
+
+  it("resolves sessionDir from project .pi/settings.json and global settings.json", () => {
+    const root = scratch()
+    const agentDir = path.join(root, "agent")
+    const globalStore = path.join(root, "global-sessions")
+    const cwd = path.join(root, "repo")
+    const relProjectStore = path.join(cwd, "rel-sessions")
+    fs.mkdirSync(agentDir, { recursive: true })
+    fs.mkdirSync(globalStore, { recursive: true })
+    fs.mkdirSync(path.join(cwd, ".pi"), { recursive: true })
+    fs.mkdirSync(relProjectStore, { recursive: true })
+
+    fs.writeFileSync(
+      path.join(agentDir, "settings.json"),
+      JSON.stringify({ sessionDir: globalStore })
+    )
+    fs.writeFileSync(
+      path.join(globalStore, "g.jsonl"),
+      JSON.stringify({ type: "session", version: 3, id: "global-id", cwd }) + "\n"
+    )
+    expect(listPiSessions({ cwd, agentDir, env: {} }).map((r) => r.id)).toEqual(["global-id"])
+
+    // Project `.pi/settings.json` relative `sessionDir` takes precedence over global settings.
+    fs.writeFileSync(
+      path.join(cwd, ".pi", "settings.json"),
+      JSON.stringify({ sessionDir: "rel-sessions" })
+    )
+    fs.writeFileSync(
+      path.join(relProjectStore, "p.jsonl"),
+      JSON.stringify({ type: "session", version: 3, id: "project-id", cwd }) + "\n"
+    )
+    expect(listPiSessions({ cwd, agentDir, env: {} }).map((r) => r.id)).toEqual(["project-id"])
+  })
+
+  it("derives updatedAt from the latest user/assistant message timestamp rather than mtime", () => {
+    const agentDir = scratch()
+    const cwd = path.join(agentDir, "work")
+    writeSession(agentDir, cwd, "newer-msg.jsonl", [
+      { type: "session", version: 3, id: "s-newer", timestamp: "2026-01-01T00:00:00.000Z", cwd },
+      {
+        type: "message",
+        id: "m1",
+        parentId: null,
+        timestamp: "2026-05-01T12:00:00.000Z",
+        message: { role: "assistant", content: "hi" },
+      },
+    ])
+    writeSession(agentDir, cwd, "older-msg.jsonl", [
+      { type: "session", version: 3, id: "s-older", timestamp: "2026-01-01T00:00:00.000Z", cwd },
+      {
+        type: "message",
+        id: "m2",
+        parentId: null,
+        timestamp: "2026-01-02T00:00:00.000Z",
+        message: { role: "user", content: "old" },
+      },
+    ])
+    const records = listPiSessions({ cwd, agentDir })
+    expect(records.map((r) => r.id)).toEqual(["s-newer", "s-older"])
+    expect(records[0]!.updatedAt).toBe("2026-05-01T12:00:00.000Z")
+  })
+
+  it("compares timestamps chronologically across timezones and stops on non-session valid JSON lines", () => {
+    const agentDir = scratch()
+    const cwd = path.join(agentDir, "work")
+    writeSession(agentDir, cwd, "tz-earlier.jsonl", [
+      { type: "session", version: 3, id: "s-earlier", timestamp: "2026-01-01T00:00:00.000Z", cwd },
+      {
+        type: "message",
+        id: "m1",
+        parentId: null,
+        timestamp: "2026-05-01T10:00:00+08:00",
+        message: { role: "user", content: "02:00Z" },
+      },
+    ])
+    writeSession(agentDir, cwd, "tz-later.jsonl", [
+      { type: "session", version: 3, id: "s-later", timestamp: "2026-01-01T00:00:00.000Z", cwd },
+      {
+        type: "message",
+        id: "m2",
+        parentId: null,
+        timestamp: "2026-05-01T05:00:00.000Z",
+        message: { role: "user", content: "05:00Z" },
+      },
+    ])
+    writeSession(agentDir, cwd, "non-session.jsonl", [
+      { type: "event", payload: "not a session header" },
+      { type: "session", version: 3, id: "s-embedded", cwd },
+    ])
+    expect(listPiSessions({ cwd, agentDir }).map((r) => r.id)).toEqual(["s-later", "s-earlier"])
+  })
 })

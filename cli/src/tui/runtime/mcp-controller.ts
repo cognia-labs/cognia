@@ -898,7 +898,7 @@ export async function mcpResource(raw: string, deps: McpDeps): Promise<void> {
     deps.readResource ??
     ((s: McpServer, targetUri: string) =>
       readMcpResourceCli(s, targetUri, {
-        authProvider: (srv) => authProviderFor(srv, deps.home),
+        authProvider: (srv) => probeAuthProvider(deps.home, srv),
         signal: deps.signal,
       }))
   try {
@@ -973,7 +973,7 @@ export async function mcpPrompt(raw: string, deps: McpDeps): Promise<void> {
     deps.getPrompt ??
     ((s: McpServer, name: string, promptArgs?: Record<string, string>) =>
       getMcpPromptCli(s, name, promptArgs, {
-        authProvider: (srv) => authProviderFor(srv, deps.home),
+        authProvider: (srv) => probeAuthProvider(deps.home, srv),
         signal: deps.signal,
       }))
   try {

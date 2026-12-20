@@ -52,6 +52,10 @@ import { loadAgentMode } from "../config/agent-mode"
 import type { AgentModeConfig } from "@/types/agent/agent-mode"
 import { buildCliSubagentToolManifest } from "./subagent-dispatch"
 import {
+  DISPATCH_AGENT_TOOL_NAME,
+  TASK_TOOL_NAME,
+} from "@/lib/ai/agent/execution/delegation/dispatch-agent-tool"
+import {
   buildLoadSkillManifestEntries,
   LOAD_SKILL_RESOURCE_TOOL_NAME,
   releaseCliSkillLoadContext,
@@ -400,6 +404,13 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
     // provider-agnostic plugin tool becomes the single dispatch path.
     const agents = await resolveAgents().catch(() => withBuiltinAgents([]))
     delete sendOptions.agents
+    // The AI SDK takes the first definition of each tool. A desktop schema
+    // would shadow CLI-only agents and advertise targets the CLI cannot run.
+    if (sendOptions.pluginTools) {
+      sendOptions.pluginTools = sendOptions.pluginTools.filter(
+        (tool) => tool.name !== DISPATCH_AGENT_TOOL_NAME && tool.name !== TASK_TOOL_NAME
+      )
+    }
     let subagentToolEnabled = false
     const manifest = buildCliSubagentToolManifest(agents)
     if (manifest) {

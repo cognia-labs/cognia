@@ -83,8 +83,12 @@ export function piSessionsRoot(
 
 /** Pi's session directory name for a working directory (`session-manager.js`). */
 export function piSessionDirName(cwd: string): string {
-  const resolved = path.resolve(cwd)
+  const resolved = path.resolve(expandLeadingTilde(cwd))
   return `--${resolved.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`
+}
+
+function cwdsMatch(a: string, b: string): boolean {
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b
 }
 
 interface SessionHeader {
@@ -93,43 +97,78 @@ interface SessionHeader {
   timestamp?: string
 }
 
-function parseHeader(text: string): SessionHeader | null {
-  for (const line of text.split("\n")) {
-    const trimmed = line.trim()
-    if (!trimmed) continue
-    try {
-      const parsed = JSON.parse(trimmed) as Record<string, unknown>
-      if (parsed.type !== "session" || typeof parsed.id !== "string" || !parsed.id) return null
-      return {
-        id: parsed.id,
-        ...(typeof parsed.cwd === "string" ? { cwd: parsed.cwd } : {}),
-        ...(typeof parsed.timestamp === "string" ? { timestamp: parsed.timestamp } : {}),
-      }
-    } catch {
-      return null
-    }
+function readSettingsSessionDir(settingsPath: string): string | undefined {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, unknown>
+    const value = typeof parsed?.sessionDir === "string" ? parsed.sessionDir.trim() : ""
+    return value || undefined
+  } catch {
+    return undefined
   }
-  return null
+}
+
+function resolveSettingsSessionDir(raw: string, cwd?: string): string | undefined {
+  const expanded = expandLeadingTilde(raw)
+  if (path.isAbsolute(expanded)) return expanded
+  return cwd ? path.resolve(cwd, expanded) : undefined
+}
+
+function classifyHeaderLine(
+  line: string
+): { kind: "session"; header: SessionHeader } | { kind: "non-session" } | { kind: "malformed" } {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(line)
+  } catch {
+    return { kind: "malformed" }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { kind: "non-session" }
+  }
+  const obj = parsed as Record<string, unknown>
+  if (obj.type !== "session" || typeof obj.id !== "string" || !obj.id) {
+    return { kind: "non-session" }
+  }
+  return {
+    kind: "session",
+    header: {
+      id: obj.id,
+      ...(typeof obj.cwd === "string" ? { cwd: obj.cwd } : {}),
+      ...(typeof obj.timestamp === "string" ? { timestamp: obj.timestamp } : {}),
+    },
+  }
 }
 
 function readHeader(file: string): SessionHeader | null {
   let fd: number | undefined
   try {
     fd = fs.openSync(file, "r")
-    const chunks: Buffer[] = []
+    let carry = ""
     let total = 0
     while (total < MAX_HEADER_BYTES) {
       const buffer = Buffer.alloc(Math.min(HEADER_CHUNK_BYTES, MAX_HEADER_BYTES - total))
       const read = fs.readSync(fd, buffer, 0, buffer.length, total)
       if (read <= 0) break
-      const slice = buffer.subarray(0, read)
-      chunks.push(slice)
       total += read
-      const nl = slice.indexOf(0x0a)
-      if (nl >= 0 && Buffer.concat(chunks).toString("utf8").trim().length > 0) break
+      carry += buffer.subarray(0, read).toString("utf8")
+      let nl: number
+      while ((nl = carry.indexOf("\n")) >= 0) {
+        const line = carry.slice(0, nl).trim()
+        carry = carry.slice(nl + 1)
+        if (!line) continue
+        // Match Pi's `readSessionHeader`: skip blank/malformed lines, stop on
+        // the first valid non-session JSON line (linear O(N), never O(N^2)).
+        const verdict = classifyHeaderLine(line)
+        if (verdict.kind === "session") return verdict.header
+        if (verdict.kind === "non-session") return null
+      }
     }
-    const text = Buffer.concat(chunks).toString("utf8")
-    return parseHeader(text)
+    const tail = carry.trim()
+    if (tail) {
+      const verdict = classifyHeaderLine(tail)
+      if (verdict.kind === "session") return verdict.header
+    }
+    return null
   } catch (error) {
     if (isMissingDirError(error)) return null
     throw error
@@ -138,28 +177,54 @@ function readHeader(file: string): SessionHeader | null {
   }
 }
 
-/** The last `session_info` name, or undefined. Cheap string test per line. */
-function readName(file: string, size: number): string | undefined {
-  if (size > NAME_SCAN_LIMIT) return undefined
+function parseTimestampMs(raw: unknown): { ms: number; iso: string } | undefined {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    const dt = new Date(raw)
+    if (!Number.isNaN(dt.getTime())) return { ms: dt.getTime(), iso: dt.toISOString() }
+  }
+  if (typeof raw === "string" && raw.trim()) {
+    const ms = Date.parse(raw.trim())
+    if (!Number.isNaN(ms)) return { ms, iso: new Date(ms).toISOString() }
+  }
+  return undefined
+}
+
+/**
+ * Scan the last `session_info` display name (empty/whitespace clears it) and
+ * the latest user/assistant message timestamp (matching Pi's `buildSessionInfo`,
+ * compared numerically in epoch ms so timezone offsets / precision never misorder).
+ */
+function readMetadata(file: string, size: number): { name?: string; lastMessageTs?: string } {
+  if (size > NAME_SCAN_LIMIT) return {}
   let name: string | undefined
+  let lastMessage: { ms: number; iso: string } | undefined
   let text: string
   try {
     text = fs.readFileSync(file, "utf8")
   } catch {
-    return undefined
+    return {}
   }
   for (const line of text.split("\n")) {
-    if (!line.includes('"session_info"')) continue
+    const checkInfo = line.includes('"session_info"')
+    const checkMsg = line.includes('"message"')
+    if (!checkInfo && !checkMsg) continue
     try {
       const parsed = JSON.parse(line) as Record<string, unknown>
-      if (parsed.type === "session_info" && typeof parsed.name === "string" && parsed.name) {
-        name = parsed.name
+      if (checkInfo && parsed.type === "session_info") {
+        const trimmed = typeof parsed.name === "string" ? parsed.name.trim() : ""
+        name = trimmed || undefined
+      } else if (checkMsg && parsed.type === "message") {
+        const msg = parsed.message as Record<string, unknown> | undefined
+        if (msg?.role === "user" || msg?.role === "assistant") {
+          const ts = parseTimestampMs(msg.timestamp) ?? parseTimestampMs(parsed.timestamp)
+          if (ts && (!lastMessage || ts.ms > lastMessage.ms)) lastMessage = ts
+        }
       }
     } catch {
-      // A torn trailing line is not a name.
+      // A torn trailing line is neither a name nor a timestamp.
     }
   }
-  return name
+  return { name, lastMessageTs: lastMessage?.iso }
 }
 
 function listDir(
@@ -189,19 +254,23 @@ function listDir(
     if (!header) continue
     if (cwdFilter) {
       if (!header.cwd) continue
-      const headerResolved = path.resolve(header.cwd)
-      const headerCanonical = canonicalPath(header.cwd)
-      if (headerResolved !== cwdFilter.resolved && headerCanonical !== cwdFilter.canonical) {
+      const headerResolved = path.resolve(expandLeadingTilde(header.cwd))
+      const headerCanonical = canonicalPath(expandLeadingTilde(header.cwd))
+      if (
+        !cwdsMatch(headerResolved, cwdFilter.resolved) &&
+        !cwdsMatch(headerCanonical, cwdFilter.canonical)
+      ) {
         continue
       }
     }
-    const name = readName(file, stat.size)
+    const { name, lastMessageTs } = readMetadata(file, stat.size)
+    const headerTs = parseTimestampMs(header.timestamp)?.iso
     records.push({
       id: header.id,
       ...(header.cwd ? { cwd: header.cwd } : {}),
       ...(name ? { name } : {}),
       ...(header.timestamp ? { createdAt: header.timestamp } : {}),
-      updatedAt: stat.mtime.toISOString(),
+      updatedAt: lastMessageTs ?? headerTs ?? stat.mtime.toISOString(),
     })
   }
   return records
@@ -234,12 +303,30 @@ export function listPiSessions(
     explicitSessionDir || (explicitAgentDir && options.env === undefined)
       ? undefined
       : env.PI_CODING_AGENT_SESSION_DIR?.trim()
-  const isCustomSessionDir = Boolean(explicitSessionDir || envSessionDir)
+  const expandedCwd = options.cwd ? expandLeadingTilde(options.cwd) : undefined
+  const resolvedAgentDir = expandLeadingTilde(explicitAgentDir || piAgentDir(env))
+  const projectSettingsSessionDir = expandedCwd
+    ? readSettingsSessionDir(path.join(expandedCwd, ".pi", "settings.json"))
+    : undefined
+  const globalSettingsSessionDir = readSettingsSessionDir(
+    path.join(resolvedAgentDir, "settings.json")
+  )
+  const settingsSessionDir =
+    (projectSettingsSessionDir
+      ? resolveSettingsSessionDir(projectSettingsSessionDir, expandedCwd)
+      : undefined) ??
+    (globalSettingsSessionDir
+      ? resolveSettingsSessionDir(globalSettingsSessionDir, expandedCwd)
+      : undefined)
+
+  const isCustomSessionDir = Boolean(explicitSessionDir || envSessionDir || settingsSessionDir)
   const root = explicitSessionDir
     ? expandLeadingTilde(explicitSessionDir)
     : envSessionDir
       ? expandLeadingTilde(envSessionDir)
-      : path.join(expandLeadingTilde(explicitAgentDir || piAgentDir(env)), "sessions")
+      : settingsSessionDir
+        ? settingsSessionDir
+        : path.join(resolvedAgentDir, "sessions")
 
   const seen = new Set<string>()
   const records: PiSessionRecord[] = []
@@ -251,9 +338,9 @@ export function listPiSessions(
     }
   }
 
-  if (options.cwd) {
-    const resolved = path.resolve(options.cwd)
-    const canonical = canonicalPath(options.cwd)
+  if (expandedCwd) {
+    const resolved = path.resolve(expandedCwd)
+    const canonical = canonicalPath(expandedCwd)
     let readlinkResolved: string | undefined
     try {
       readlinkResolved = path.resolve(path.dirname(resolved), fs.readlinkSync(resolved))
@@ -302,5 +389,9 @@ export function listPiSessions(
       pushUnique(listDir(path.join(root, entry.name), undefined))
     }
   }
-  return records.sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
+  return records.sort((a, b) => {
+    const aMs = parseTimestampMs(a.updatedAt)?.ms ?? Number.NEGATIVE_INFINITY
+    const bMs = parseTimestampMs(b.updatedAt)?.ms ?? Number.NEGATIVE_INFINITY
+    return bMs - aMs || (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "")
+  })
 }

@@ -5,9 +5,10 @@
  * python / wasm / vscode-extension / hybrid need the Tauri host and are surfaced
  * as "unsupported in CLI".
  */
-import nodeFs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+
+import { defaultAsyncDiscoveryFs, type AsyncDiscoveryFs } from "../util/fs"
 
 import type { McpTransport } from "@cognia/agent-config-types"
 import type { PluginType } from "@/types/plugin/plugin"
@@ -29,30 +30,9 @@ export function pluginDiscoveryRoots(
   return [...new Set([cwd, home, env.COGNIA_DATA_DIR].filter((root): root is string => !!root))]
 }
 
-export interface PluginFs {
-  exists(path: string): Promise<boolean>
-  readDir(path: string): Promise<string[]>
-  readText(path: string): Promise<string>
-}
+export type PluginFs = AsyncDiscoveryFs
 
-const defaultFs: PluginFs = {
-  async exists(p) {
-    try {
-      await nodeFs.access(p)
-      return true
-    } catch {
-      return false
-    }
-  },
-  async readDir(p) {
-    try {
-      return await nodeFs.readdir(p)
-    } catch {
-      return []
-    }
-  },
-  readText: (p) => nodeFs.readFile(p, "utf8"),
-}
+const defaultFs: PluginFs = defaultAsyncDiscoveryFs
 
 /** A declared agent tool surfaced from a plugin manifest's `tools` array. */
 export interface PluginToolInfo {

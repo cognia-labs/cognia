@@ -854,12 +854,12 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
         ...config.metadata,
         piExtensionPath: extensionPath,
         // How much of the user's own Pi stack loads. The adapter defaults to
-        // `isolated`, which is right, and is also why a provider contributed by
-        // one of their extensions is not in this session's catalog at all: Pi
-        // lists the model, `set_model` answers "Model not found". Configured per
-        // backend, and read on BOTH paths that build a Pi agent (the TUI's
-        // connect does the same) so the setting cannot work on one and not the
-        // other.
+        // `global` (loading user extensions while keeping project files
+        // untrusted); `isolated` disables user extensions, which is why a
+        // provider contributed by one of them is absent from the session
+        // catalog under `isolated`. Configured per backend, and read on BOTH
+        // paths that build a Pi agent (the TUI's connect does the same) so the
+        // setting cannot work on one and not the other.
         ...piMetadataForPreset(params.config, presetId),
       }
     }

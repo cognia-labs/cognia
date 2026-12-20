@@ -1294,9 +1294,27 @@ describe("plugin update check failures", () => {
   })
 })
 
-it("opens a guided form when the sources list is empty", async () => {
+it("offers the recommended source by repository when no marketplace is configured", async () => {
   const { dispatch, actions } = recorder()
   await pluginMarketplace({ ...base, dispatch, getSources: () => [] })
+  expect(actions.at(-1)).toMatchObject({
+    type: "OVERLAY_OPEN",
+    overlay: {
+      kind: "select",
+      onSelectCommand: "plugin marketplace connect",
+      items: [
+        {
+          id: "cognia-labs/cognia-plugins",
+          label: "Cognia Plugins",
+          hint: "cognia-labs/cognia-plugins",
+        },
+      ],
+    },
+  })
+})
+it("opens a guided form when both sources and recommendations are empty", async () => {
+  const { dispatch, actions } = recorder()
+  await pluginMarketplace({ ...base, dispatch, getSources: () => [], recommendedSources: [] })
   expect(actions.at(-1)).toMatchObject({
     type: "OVERLAY_OPEN",
     overlay: { kind: "form", form: { commandName: "plugin", subcommand: "marketplace connect" } },

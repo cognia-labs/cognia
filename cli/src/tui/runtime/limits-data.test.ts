@@ -14,6 +14,7 @@ import {
   nodeAuthedRequest,
   parseDevinCredentialsToml,
   resolveDevinCredential,
+  resolveOpencodeCredential,
 } from "./limits-data"
 import { getExternalAgentManager } from "@/lib/ai/agent/external/manager"
 import {
@@ -737,5 +738,27 @@ describe("loadExternalAgentLimits", () => {
     const devin = out.find((s) => s.accountId === "devin")
     expect(devin).toBeDefined()
     expect(devin!.notice).toBeUndefined()
+  })
+
+  it("resolves OpenCode credentials from OPENCODE_API_KEY or auth.json", async () => {
+    await expect(
+      resolveOpencodeCredential({
+        env: {
+          OPENCODE_API_KEY: "oc_sk_env",
+          OPENCODE_BASE_URL: "https://opencode.ai/inference/go/openai/v1",
+        },
+        readFile: async () => null,
+      })
+    ).resolves.toEqual({
+      token: "oc_sk_env",
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+    })
+    await expect(
+      resolveOpencodeCredential({
+        env: {},
+        credentialsPath: "/fake/auth.json",
+        readFile: async () => JSON.stringify({ "opencode-go": { type: "api", key: "oc_sk_file" } }),
+      })
+    ).resolves.toEqual({ token: "oc_sk_file", baseUrl: undefined })
   })
 })
