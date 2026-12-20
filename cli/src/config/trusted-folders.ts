@@ -116,15 +116,35 @@ interface Stamped {
   stamp: string | null
 }
 
+const MAX_TRUST_CACHE_ENTRIES = 32
+const trustFileCache = new Map<string, { cacheStamp: string; file: TrustFile }>()
+
+function cloneTrustFile(file: TrustFile): TrustFile {
+  return {
+    enforce: file.enforce,
+    folders: [...file.folders],
+    remotes: [...file.remotes],
+    grants: { ...file.grants },
+  }
+}
+
 function readWithStamp(file: string): Stamped {
   let text: string
   let stamp: string
+  let cacheStamp: string
   try {
     const stat = nodeFs.statSync(file)
     stamp = `${stat.mtimeMs}:${stat.size}`
+    // Include inode and ctime so atomic rename-replaces within the same mtime tick miss the cache.
+    cacheStamp = `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`
+    const cached = trustFileCache.get(file)
+    if (cached && cached.cacheStamp === cacheStamp) {
+      return { file: cloneTrustFile(cached.file), stamp }
+    }
     text = nodeFs.readFileSync(file, "utf8")
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      trustFileCache.delete(file)
       return { file: defaultFile(), stamp: null }
     }
     throw new TrustFileError(`${TRUST_FILE_NAME} cannot be used: ${(error as Error).message}`)
@@ -165,15 +185,19 @@ function readWithStamp(file: string): Stamped {
   ) {
     throw new TrustFileError(`${TRUST_FILE_NAME} cannot be used: grants is not a map of ids`)
   }
-  return {
-    file: {
-      enforce: record.enforce ?? true,
-      folders: (record.folders as string[] | undefined) ?? [],
-      remotes: (record.remotes as string[] | undefined) ?? [],
-      grants: { ...((record.grants as Record<string, string> | undefined) ?? {}) },
-    },
-    stamp,
+  const loaded: TrustFile = {
+    enforce: record.enforce ?? true,
+    folders: (record.folders as string[] | undefined) ?? [],
+    remotes: (record.remotes as string[] | undefined) ?? [],
+    grants: { ...((record.grants as Record<string, string> | undefined) ?? {}) },
   }
+  trustFileCache.delete(file)
+  trustFileCache.set(file, { cacheStamp, file: cloneTrustFile(loaded) })
+  if (trustFileCache.size > MAX_TRUST_CACHE_ENTRIES) {
+    const oldest = trustFileCache.keys().next().value
+    if (oldest !== undefined) trustFileCache.delete(oldest)
+  }
+  return { file: loaded, stamp }
 }
 
 /** A fresh grant id: 32 lowercase hex characters, the desktop's shape too. */
@@ -379,6 +403,7 @@ function update(home: string, change: (file: TrustFile) => void, lockWaitMs?: nu
         throw error
       }
       nodeFs.renameSync(tmp, target)
+      trustFileCache.delete(target)
       return
     }
     throw new TrustFileError(
@@ -490,15 +515,30 @@ export function withTrustLock<T>(
           if (tryCreateLock(lock, token)) break
           let raw: Buffer
           let modifiedMs: number
+          let fd: number | null = null
           try {
-            raw = nodeFs.readFileSync(lock)
-            modifiedMs = nodeFs.statSync(lock).mtimeMs
+            // Read and stat the same open inode to avoid pathname TOCTOU.
+            fd = nodeFs.openSync(lock, "r")
+            raw = nodeFs.readFileSync(fd)
+            modifiedMs = nodeFs.fstatSync(fd).mtimeMs
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
             continue // released in between: try again at once
+          } finally {
+            if (fd !== null) {
+              try {
+                nodeFs.closeSync(fd)
+              } catch {
+                // Ignore close errors.
+              }
+            }
           }
           if (lockIsStale(raw, modifiedMs)) {
-            nodeFs.unlinkSync(lock)
+            try {
+              nodeFs.unlinkSync(lock)
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+            }
             continue
           }
           if (Date.now() >= deadline) {

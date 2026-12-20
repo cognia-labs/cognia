@@ -135,11 +135,19 @@ export const GATEWAY_URL_ENV = "COGNIA_GATEWAY_URL"
 /** Env var that provides the gateway API key directly. */
 export const GATEWAY_KEY_ENV = "COGNIA_GATEWAY_KEY"
 
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"])
+const IPV4_LOOPBACK_RE = /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/
 
 export function isLoopbackUrl(url: string): boolean {
   try {
-    return LOOPBACK_HOSTS.has(new URL(url).hostname)
+    const rawHost = new URL(url).hostname.toLowerCase()
+    const host = rawHost.startsWith("[") && rawHost.endsWith("]") ? rawHost.slice(1, -1) : rawHost
+    // Accept full 127.0.0.0/8, ::1, localhost, and *.localhost (explicitly excluding 0.0.0.0).
+    return (
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host === "::1" ||
+      IPV4_LOOPBACK_RE.test(host)
+    )
   } catch {
     return false
   }

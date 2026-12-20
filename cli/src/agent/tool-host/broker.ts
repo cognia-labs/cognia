@@ -43,9 +43,10 @@ import {
   type ToolHostSessionDescriptor,
 } from "./protocol"
 import {
+  canonicalise,
   checkConfinement,
   extractPathArguments,
-  isInsideRoots,
+  isInsideCanonicalRoots,
   isExplicitlyDenied,
   matchesToolRule,
   explicitToolMode,
@@ -190,6 +191,12 @@ export async function startToolHostBroker(params: ToolHostBrokerParams): Promise
   const visibleBuiltins = new Set(visibleBuiltinTools(session.sendOptions))
   const visibleHost = new Set(visibleHostTools(session.sendOptions))
   const roots = confinementRoots(session)
+  const canonicalWorkspaceRoots = roots.map(canonicalise)
+  const fixedScope = session.sendOptions.builtinProcessSandbox
+  const canonicalWritableScopeRoots = fixedScope ? fixedScope.writableRoots.map(canonicalise) : []
+  const canonicalReadableScopeRoots = fixedScope
+    ? [...canonicalWritableScopeRoots, ...fixedScope.readableRoots.map(canonicalise)]
+    : []
   // Human-blocking tools depend on the per-entry `timeoutMs` being forwarded —
   // `ask_user` must NOT inherit a relay timeout, or a slow answer severs a
   // perfectly valid call.
@@ -366,23 +373,31 @@ export async function startToolHostBroker(params: ToolHostBrokerParams): Promise
       }
       return { allow: true, ...(updatedArgs !== undefined ? { updatedArgs } : {}) }
     }
-    const fixedScope = session.sendOptions.builtinProcessSandbox
     const readOnly = server === COGNIA_TOOLS_SERVER && READ_ONLY_BUILTIN_TOOLS.has(p.name)
-    const scopeRoots = fixedScope
+    const canonicalScopeRoots = fixedScope
       ? readOnly
-        ? [...fixedScope.writableRoots, ...fixedScope.readableRoots]
-        : fixedScope.writableRoots
+        ? canonicalReadableScopeRoots
+        : canonicalWritableScopeRoots
       : []
+    const canonicalTargets = extractPathArguments(p.args, session.cwd).map((lexical) => ({
+      lexical,
+      canonical: canonicalise(lexical),
+    }))
     if (
       fixedScope &&
-      extractPathArguments(p.args, session.cwd).some((target) => !isInsideRoots(scopeRoots, target))
+      canonicalTargets.some(
+        ({ canonical }) => !isInsideCanonicalRoots(canonicalScopeRoots, canonical)
+      )
     ) {
       return {
         allow: false,
         reason: `The tool target is outside sandbox.policy.${readOnly ? "readableRoots and writableRoots" : "writableRoots"}. Add the required directory to sandbox.policy.${readOnly ? "readableRoots" : "writableRoots"} and retry; approval cannot widen this fixed scope.`,
       }
     }
-    const confined = checkConfinement(roots, session.cwd, p.args)
+    const confined = checkConfinement(roots, session.cwd, p.args, {
+      canonicalRoots: canonicalWorkspaceRoots,
+      targets: canonicalTargets,
+    })
     // `checkConfinement` always explains a denial, so the reason is never absent.
     if (!confined.allowed) return { allow: false, reason: String(confined.reason) }
     const { isHostOwnedReadTool, toolOwnerBeforePlugin } =

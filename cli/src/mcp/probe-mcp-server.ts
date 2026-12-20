@@ -186,7 +186,8 @@ export async function probeMcpServer(
           controller.signal.throwIfAborted()
         }
         // Cursorless SDK list methods aggregate all pages, with the shared
-        // transport's listMaxPages cap. Keep them under this attempt's deadline.
+        // transport's listMaxPages cap. Run listTools first so an early cancel
+        // never starts secondary lists, then discover resources & prompts concurrently.
         const tools = await listSoft(
           async () =>
             ((await opened!.client.listTools()).tools ?? []).map((t) => ({
@@ -197,30 +198,31 @@ export async function probeMcpServer(
           isAuthError
         )
         controller.signal.throwIfAborted()
-        const resources = deps.skipResources
-          ? []
-          : await listSoft(
-              async () =>
-                ((await opened!.client.listResources()).resources ?? []).map((r) => ({
-                  uri: r.uri,
-                  name: r.name,
-                  description: r.description,
-                  mimeType: r.mimeType,
-                })),
-              isAuthError
-            )
-        controller.signal.throwIfAborted()
-        const prompts = deps.skipPrompts
-          ? []
-          : await listSoft(
-              async () =>
-                ((await opened!.client.listPrompts()).prompts ?? []).map((p) => ({
-                  name: p.name,
-                  description: p.description,
-                  arguments: p.arguments,
-                })),
-              isAuthError
-            )
+        const [resources, prompts] = await Promise.all([
+          deps.skipResources
+            ? Promise.resolve([])
+            : listSoft(
+                async () =>
+                  ((await opened!.client.listResources()).resources ?? []).map((r) => ({
+                    uri: r.uri,
+                    name: r.name,
+                    description: r.description,
+                    mimeType: r.mimeType,
+                  })),
+                isAuthError
+              ),
+          deps.skipPrompts
+            ? Promise.resolve([])
+            : listSoft(
+                async () =>
+                  ((await opened!.client.listPrompts()).prompts ?? []).map((p) => ({
+                    name: p.name,
+                    description: p.description,
+                    arguments: p.arguments,
+                  })),
+                isAuthError
+              ),
+        ])
         controller.signal.throwIfAborted()
         await close()
         return { status: "connected", tools, resources, prompts }

@@ -185,6 +185,65 @@ export interface AppOverlaysProps {
   onEditBranch: (choice: EditBranchChoice, edit: PendingEdit) => void
 }
 
+function AttachmentsOverlayHost({
+  lines,
+  pastes,
+  columns,
+  maxRows,
+  onRemove,
+  onOpen,
+  onCancel,
+}: {
+  lines: string[]
+  pastes: Record<string, string>
+  columns: number
+  maxRows: number
+  onRemove: (labels: string[]) => void
+  onOpen: (p: string) => void
+  onCancel: () => void
+}) {
+  const attachments = React.useMemo(() => listImageAttachments(lines, pastes), [lines, pastes])
+  const [existsByPath, setExistsByPath] = React.useState<Record<string, boolean>>({})
+  React.useEffect(() => {
+    let active = true
+    const uniquePaths = [...new Set(attachments.map((a) => a.path))]
+    void Promise.all(
+      uniquePaths.map(async (p) => {
+        try {
+          return [p, (await fs.promises.stat(p)).isFile()] as const
+        } catch {
+          return [p, false] as const
+        }
+      })
+    ).then((entries) => {
+      if (!active) return
+      setExistsByPath(Object.fromEntries(entries))
+    })
+    return () => {
+      active = false
+    }
+  }, [attachments])
+  const rows = React.useMemo(
+    () =>
+      attachments.map((a) => ({
+        label: a.label,
+        path: a.path,
+        exists: existsByPath[a.path] ?? true,
+      })),
+    [attachments, existsByPath]
+  )
+  return (
+    <AttachmentsPanel
+      rows={rows}
+      width={columns}
+      maxRows={maxRows}
+      onRemove={onRemove}
+      onOpen={onOpen}
+      onCancel={onCancel}
+    />
+  )
+}
+
 export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
   const t = useCliTranslations("cliUiCommon")
   const commandText = useCliTranslations("cliUiCommands")
@@ -1276,19 +1335,10 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
       {state.overlay.kind === "attachments" && (
         // Rows are derived live from the draft — removing the last one leaves
         // the panel open on its empty state, ready for the next paste.
-        <AttachmentsPanel
-          rows={listImageAttachments(state.input.buffer.lines, state.input.pastes).map((a) => ({
-            label: a.label,
-            path: a.path,
-            exists: (() => {
-              try {
-                return fs.statSync(a.path).isFile()
-              } catch {
-                return false
-              }
-            })(),
-          }))}
-          width={columns}
+        <AttachmentsOverlayHost
+          lines={state.input.buffer.lines}
+          pastes={state.input.pastes}
+          columns={columns}
           maxRows={itemRows}
           onRemove={(labels) => dispatch({ type: "INPUT_REMOVE_IMAGES", labels })}
           onOpen={(p) => void openBrowser(pathToFileURL(p).href)}

@@ -18,6 +18,7 @@ import { randomUUID } from "node:crypto"
 
 import type { CliFailure } from "../cli/errors"
 import type { ApiCommandEntry } from "./types"
+import { UUID_RE } from "./validate"
 import {
   operationPath,
   failureFromResponse,
@@ -192,10 +193,7 @@ export async function invokeCommand(input: InvokeInput): Promise<InvokeResult> {
         ? { idempotencyKey: input.idempotencyKey }
         : {}),
   }
-  if (
-    options.idempotencyKey &&
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(options.idempotencyKey)
-  )
+  if (options.idempotencyKey && !UUID_RE.test(options.idempotencyKey))
     return {
       outcome: {
         ok: false,

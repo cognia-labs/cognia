@@ -331,6 +331,7 @@ export async function resumeCommand(args: ParsedArgs, deps: ResumeDeps = {}): Pr
   let priorEntries: TranscriptEntry[]
   let priorMessages: UIMessage[]
   let transcript: string
+  let hasOmittedMessages = false
   try {
     priorEntries = raw
       .split("\n")
@@ -368,7 +369,9 @@ export async function resumeCommand(args: ParsedArgs, deps: ResumeDeps = {}): Pr
       parts: e.parts ?? [{ type: "text", text: e.content }],
       metadata: e.metadata,
     }))
-    transcript = buildHandoffContext(priorMessages).text
+    const initialContext = buildHandoffContext(priorMessages)
+    transcript = initialContext.text
+    hasOmittedMessages = initialContext.omittedMessageIds.length > 0
   } catch (err) {
     out.error(`resume: ${(err as Error).message}`)
     return 2
@@ -382,7 +385,7 @@ export async function resumeCommand(args: ParsedArgs, deps: ResumeDeps = {}): Pr
     return 2
   }
 
-  if (buildHandoffContext(priorMessages).omittedMessageIds.length) {
+  if (hasOmittedMessages) {
     try {
       const external = Boolean(
         config.agentBackend?.trim() && config.agentBackend.trim() !== "builtin"

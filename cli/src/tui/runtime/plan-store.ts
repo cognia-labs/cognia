@@ -185,9 +185,21 @@ export function latestPlan(
   home: string,
   deps: PlanStoreDeps = {}
 ): { id: string; raw: string } | null {
-  const [newest] = listPlans(home, deps)
-  if (!newest) return null
-  const raw = loadPlan(home, newest.id, deps)
+  const dir = plansDir(home)
+  const mtime = deps.mtime ?? defaultMtime
+  const files = (deps.readDir ?? defaultReadDir)(dir).filter((f) => f.endsWith(".md"))
+  let best: { id: string; abs: string; savedAt: number } | null = null
+  for (const file of files) {
+    const id = planIdFromFile(file)
+    const abs = resolvePlanPath(home, id, deps)
+    if (abs === null) continue
+    const savedAt = mtime(abs)
+    if (!best || savedAt > best.savedAt || (savedAt === best.savedAt && id > best.id)) {
+      best = { id, abs, savedAt }
+    }
+  }
+  if (!best) return null
+  const raw = (deps.readFile ?? readTextFileOrNull)(best.abs)
   if (raw == null) return null
-  return { id: newest.id, raw }
+  return { id: best.id, raw }
 }

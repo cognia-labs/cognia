@@ -388,12 +388,16 @@ export interface FittedStatusBar {
  */
 export function fitStatusSegments(segments: StatusSegmentView[], columns: number): FittedStatusBar {
   if (columns <= 0) return { segments: [], truncated: false }
-  if (segments.length === 0 || joinedWidth(segments) <= columns) {
+  if (segments.length === 0) return { segments, truncated: false }
+  const kept = segments.map((s, i) => ({ s, i, width: stringWidth(s.text) }))
+  let totalWidth =
+    kept.reduce((sum, item) => sum + item.width, 0) +
+    Math.max(0, kept.length - 1) * FOOTER_SEP_WIDTH
+  if (totalWidth <= columns) {
     return { segments, truncated: false }
   }
-  const kept = segments.map((s, i) => ({ s, i }))
   let truncated = false
-  while (kept.length > 1 && joinedWidth(kept.map((k) => k.s)) + ELLIPSIS_WIDTH > columns) {
+  while (kept.length > 1 && totalWidth + ELLIPSIS_WIDTH > columns) {
     let dropAt = 0
     for (let j = 1; j < kept.length; j++) {
       const pj = SEGMENT_KEEP_PRIORITY[kept[j].s.id] ?? 50
@@ -401,12 +405,13 @@ export function fitStatusSegments(segments: StatusSegmentView[], columns: number
       // Lowest priority drops first; on a tie the rightmost (greater index).
       if (pj < pd || (pj === pd && kept[j].i > kept[dropAt].i)) dropAt = j
     }
-    kept.splice(dropAt, 1)
+    const [dropped] = kept.splice(dropAt, 1)
+    totalWidth -= dropped.width + FOOTER_SEP_WIDTH
     truncated = true
   }
   const fitted = kept.map((k) => k.s)
   if (fitted.length === 1) {
-    if (stringWidth(fitted[0].text) > columns - (truncated ? ELLIPSIS_WIDTH : 0)) {
+    if (kept[0].width > columns - (truncated ? ELLIPSIS_WIDTH : 0)) {
       const textBudget = Math.max(1, columns - ELLIPSIS_WIDTH)
       fitted[0] = { ...fitted[0], text: truncateToWidth(fitted[0].text, textBudget) }
       truncated = true

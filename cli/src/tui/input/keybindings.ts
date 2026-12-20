@@ -250,6 +250,41 @@ export type ChordResolution =
   | { kind: "prefix"; prefix: string }
   | { kind: "none" }
 
+interface CompiledBindings {
+  singles: Array<{ action: KeybindableAction; spec: ParsedKeySpec }>
+  chords: Array<{
+    action: KeybindableAction
+    first: ParsedKeySpec
+    second: ParsedKeySpec
+    prefix: string
+  }>
+  workflowFallback: string | undefined
+}
+
+const compiledBindingsCache = new WeakMap<Record<KeybindableAction, string>, CompiledBindings>()
+
+function getCompiledBindings(bindings: Record<KeybindableAction, string>): CompiledBindings {
+  const cached = compiledBindingsCache.get(bindings)
+  if (cached) return cached
+  const singles: CompiledBindings["singles"] = []
+  const chords: CompiledBindings["chords"] = []
+  for (const action of KEYBINDABLE_ACTIONS) {
+    const seq = parseKeySequence(bindings[action])
+    if (seq?.length === 1) {
+      singles.push({ action, spec: seq[0] })
+    } else if (seq?.length === 2) {
+      chords.push({ action, first: seq[0], second: seq[1], prefix: formatParsed(seq[0]) })
+    }
+  }
+  const compiled: CompiledBindings = {
+    singles,
+    chords,
+    workflowFallback: workflowInspectionFallback(bindings),
+  }
+  compiledBindingsCache.set(bindings, compiled)
+  return compiled
+}
+
 /**
  * Chord-aware event resolution. With no pending prefix: a single-step binding
  * that matches wins; otherwise an event matching the FIRST step of any
@@ -284,31 +319,25 @@ export function resolveChordEvent(
       }
     }
   }
-  const workflowFallback = workflowInspectionFallback(bindings)
+  const compiled = getCompiledBindings(bindings)
+  const workflowFallback = compiled.workflowFallback
   if (pendingPrefix) {
     if (workflowFallback && pendingPrefix === "Ctrl+X" && matchKeySpec("ctrl+g", input, key)) {
       return { kind: "action", action: "workflowInspect" }
     }
-    for (const action of KEYBINDABLE_ACTIONS) {
-      const seq = parseKeySequence(bindings[action])
-      if (
-        seq?.length === 2 &&
-        formatParsed(seq[0]) === pendingPrefix &&
-        matchParsed(seq[1], input, key)
-      ) {
-        return { kind: "action", action }
+    for (const entry of compiled.chords) {
+      if (entry.prefix === pendingPrefix && matchParsed(entry.second, input, key)) {
+        return { kind: "action", action: entry.action }
       }
     }
     return { kind: "none" }
   }
-  for (const action of KEYBINDABLE_ACTIONS) {
-    const seq = parseKeySequence(bindings[action])
-    if (seq?.length === 1 && matchParsed(seq[0], input, key)) return { kind: "action", action }
+  for (const entry of compiled.singles) {
+    if (matchParsed(entry.spec, input, key)) return { kind: "action", action: entry.action }
   }
-  for (const action of KEYBINDABLE_ACTIONS) {
-    const seq = parseKeySequence(bindings[action])
-    if (seq?.length === 2 && matchParsed(seq[0], input, key)) {
-      return { kind: "prefix", prefix: formatParsed(seq[0]) }
+  for (const entry of compiled.chords) {
+    if (matchParsed(entry.first, input, key)) {
+      return { kind: "prefix", prefix: entry.prefix }
     }
   }
   if (workflowFallback && matchKeySpec("ctrl+x", input, key))

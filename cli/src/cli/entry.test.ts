@@ -31,11 +31,14 @@ jest.mock("../db/install-indexeddb", () => {
 jest.mock("@/lib/vector/runtime-adapters", () => ({
   installVectorRuntimeAdapters: () => mockOrder.push("vector"),
 }))
+const mainSpy = jest.fn((_argv?: string[]) => {
+  mockOrder.push("main")
+  return 0
+})
 jest.mock("./index", () => ({
-  main: () => {
-    mockOrder.push("main")
-    return 0
-  },
+  HELP: "cognia-agent — standalone Cognia coding agent\n",
+  CHAT_CLI_HELP: "cognia-agent chat — interactive terminal coding agent\n",
+  main: (argv: string[]) => mainSpy(argv),
 }))
 
 beforeAll(() => {
@@ -69,6 +72,53 @@ test.each(["--version", "-v", "version"])("%s avoids loading the host runtime", 
     write.mockRestore()
   }
 })
+
+test.each(["--help", "-h", "help"])("%s avoids loading the host runtime", async (flag) => {
+  const argv = process.argv
+  const write = jest.spyOn(process.stdout, "write").mockReturnValue(true)
+  try {
+    process.argv = [argv[0], "cognia-agent", flag]
+    mockOrder.length = 0
+    await expect(mockBoot()).resolves.toBe(0)
+    expect(write).toHaveBeenCalledWith(expect.stringContaining("cognia-agent"))
+    expect(mockOrder).toEqual([])
+  } finally {
+    process.argv = argv
+    write.mockRestore()
+  }
+})
+
+test.each(["--help", "-h"])("chat %s avoids loading the host runtime", async (flag) => {
+  const argv = process.argv
+  const write = jest.spyOn(process.stdout, "write").mockReturnValue(true)
+  try {
+    process.argv = [argv[0], "cognia-agent", "chat", flag]
+    mockOrder.length = 0
+    await expect(mockBoot()).resolves.toBe(0)
+    expect(write).toHaveBeenCalledWith(expect.stringContaining("cognia-agent chat"))
+    expect(mockOrder).toEqual([])
+  } finally {
+    process.argv = argv
+    write.mockRestore()
+  }
+})
+
+test.each(["config", "auth", "update", "durability", "host", "api"])(
+  "lightweight command %s dispatches straight to main without host runtime preamble",
+  async (cmd) => {
+    const argv = process.argv
+    try {
+      process.argv = [argv[0], "cognia-agent", cmd, "--help"]
+      mockOrder.length = 0
+      mainSpy.mockClear()
+      await expect(mockBoot()).resolves.toBe(0)
+      expect(mockOrder).toEqual(["main"])
+      expect(mainSpy).toHaveBeenCalledWith([cmd, "--help"])
+    } finally {
+      process.argv = argv
+    }
+  }
+)
 
 test("catches and exits 1 when the built-in hook runner rejects instead of leaving an unhandled rejection", async () => {
   jest.resetModules()

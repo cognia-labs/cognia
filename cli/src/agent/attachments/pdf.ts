@@ -47,19 +47,24 @@ export const MAX_PDF_BYTES = 32 * 1024 * 1024
  * readable characters are found, or null for scanned/compressed PDFs so vision
  * OCR runs next.
  */
+const MAX_EXTRACTED_PDF_CHARS = 512 * 1024
+
 export function extractPdfTextLocal(data: ArrayBuffer): string | null {
-  const raw = Buffer.from(new Uint8Array(data)).toString("latin1")
+  const raw = Buffer.from(data).toString("latin1")
   if (!raw.startsWith("%PDF-")) return null
   const chunks: string[] = []
+  let extractedChars = 0
   const btRegex = /BT([\s\S]*?)ET/g
   let block: RegExpExecArray | null
-  while ((block = btRegex.exec(raw)) !== null) {
+  while ((block = btRegex.exec(raw)) !== null && extractedChars < MAX_EXTRACTED_PDF_CHARS) {
     const inner = block[1]
     const litRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj|\[([^\]]*)\]\s*TJ/g
     let m: RegExpExecArray | null
-    while ((m = litRegex.exec(inner)) !== null) {
+    while ((m = litRegex.exec(inner)) !== null && extractedChars < MAX_EXTRACTED_PDF_CHARS) {
       if (m[1] !== undefined) {
-        chunks.push(m[1].replace(/\\([()\\])/g, "$1").replace(/\\n/g, "\n"))
+        const piece = m[1].replace(/\\([()\\])/g, "$1").replace(/\\n/g, "\n")
+        chunks.push(piece)
+        extractedChars += piece.length
       } else if (m[2] !== undefined) {
         const parts: string[] = []
         const sub = /\(([^()\\]*(?:\\.[^()\\]*)*)\)/g
@@ -67,7 +72,11 @@ export function extractPdfTextLocal(data: ArrayBuffer): string | null {
         while ((s = sub.exec(m[2])) !== null) {
           parts.push(s[1].replace(/\\([()\\])/g, "$1"))
         }
-        if (parts.length > 0) chunks.push(parts.join(""))
+        if (parts.length > 0) {
+          const joined = parts.join("")
+          chunks.push(joined)
+          extractedChars += joined.length
+        }
       }
     }
   }
@@ -109,7 +118,7 @@ export async function resolvePdfRef(
 
   const native = deps.isAnthropic || modelSupportsPdfInput(deps.provider, deps.model)
   if (native) {
-    const base64 = Buffer.from(new Uint8Array(data)).toString("base64")
+    const base64 = Buffer.from(data).toString("base64")
     return {
       kind: "block",
       block: {

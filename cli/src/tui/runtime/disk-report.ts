@@ -108,12 +108,15 @@ export function diskReportTargets(
 export async function buildDiskReport(deps: DiskReportDeps): Promise<DiskReport> {
   const fsx = deps.fsx ?? fs.promises
   const checkedAt = (deps.now ?? Date.now)()
-  const freeBytes = await freeBytesAt(deps.home, deps.statfs)
-  const entries: DiskReportEntry[] = []
-  for (const target of diskReportTargets(deps.home, deps.repoRoot)) {
-    const bytes = await directoryBytes(target.path, fsx)
-    entries.push(bytes === undefined ? { ...target, reclaim: undefined } : { ...target, bytes })
-  }
+  const targets = diskReportTargets(deps.home, deps.repoRoot)
+  const [freeBytes, sizes] = await Promise.all([
+    freeBytesAt(deps.home, deps.statfs),
+    Promise.all(targets.map((target) => directoryBytes(target.path, fsx))),
+  ])
+  const entries: DiskReportEntry[] = targets.map((target, index) => {
+    const bytes = sizes[index]
+    return bytes === undefined ? { ...target, reclaim: undefined } : { ...target, bytes }
+  })
   return {
     checkedAt,
     ...(freeBytes !== undefined ? { freeBytes } : {}),

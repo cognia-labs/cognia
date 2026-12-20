@@ -157,10 +157,19 @@ export function GitDiffOverlay({
         else next.delete(file.path)
         setViewedPaths(next)
         if (marking) {
-          // Advance to the next unviewed file so `x` walks a review queue.
-          const remaining = files.filter((f) => f.path !== file.path && !next.has(f.path))
-          const after = remaining.find((f) => files.indexOf(f) > index)
-          setSelectedPath((after ?? remaining[0])?.path ?? null)
+          // Advance to the next unviewed file in O(N) without O(N²) files.indexOf.
+          let after: (typeof files)[number] | undefined
+          for (let i = index + 1; i < files.length; i += 1) {
+            const candidate = files[i]!
+            if (candidate.path !== file.path && !next.has(candidate.path)) {
+              after = candidate
+              break
+            }
+          }
+          const fallback =
+            after ??
+            files.find((candidate) => candidate.path !== file.path && !next.has(candidate.path))
+          setSelectedPath(fallback?.path ?? null)
         } else if (hideViewed && files.length <= 1) {
           setSelectedPath(null)
         }

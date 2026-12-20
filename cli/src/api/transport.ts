@@ -140,8 +140,46 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   }).finally(() => signal.removeEventListener("abort", abort))
 }
 
+const MAX_JSON_RESPONSE_BYTES = 16 * 1024 * 1024
+
 async function readBody(response: Response): Promise<unknown> {
-  const text = await response.text().catch(() => "")
+  const declared = Number(response.headers?.get?.("content-length") ?? "NaN")
+  if (Number.isFinite(declared) && declared > MAX_JSON_RESPONSE_BYTES) {
+    await response.body?.cancel().catch(() => undefined)
+    return { __nonJsonBody: `response exceeds ${MAX_JSON_RESPONSE_BYTES} byte limit` }
+  }
+  let text = ""
+  if (response.body) {
+    const reader = response.body.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!value) continue
+        total += value.byteLength
+        if (total > MAX_JSON_RESPONSE_BYTES) {
+          await reader.cancel().catch(() => undefined)
+          const preview = Buffer.concat(chunks).toString("utf8", 0, 500)
+          return {
+            __nonJsonBody: preview || `response exceeds ${MAX_JSON_RESPONSE_BYTES} byte limit`,
+          }
+        }
+        chunks.push(value)
+      }
+      text = chunks.length > 0 ? Buffer.concat(chunks).toString("utf8") : ""
+    } catch {
+      text = ""
+    } finally {
+      reader.releaseLock()
+    }
+  } else {
+    text = await response.text().catch(() => "")
+    if (Buffer.byteLength(text, "utf8") > MAX_JSON_RESPONSE_BYTES) {
+      return { __nonJsonBody: text.slice(0, 500) }
+    }
+  }
   if (text.length === 0) return {}
   try {
     const parsed = JSON.parse(text) as unknown

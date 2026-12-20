@@ -557,6 +557,7 @@ export function registerCommand(desc: CommandDescriptor): void {
   }
   registry.set(name, desc)
   indexAlias(desc)
+  visibleCommandsCache = null
 }
 
 /** Register many commands in order. */
@@ -597,8 +598,11 @@ export function setProjectCommands(descs: readonly CommandDescriptor[]): Command
     next.set(name, desc)
   }
   projectCommands = next
+  visibleCommandsCache = null
   return [...next.values()]
 }
+
+let visibleCommandsCache: CommandDescriptor[] | null = null
 
 /** All registered commands, in registration order, then the project's own. */
 export function listCommands(): CommandDescriptor[] {
@@ -607,7 +611,10 @@ export function listCommands(): CommandDescriptor[] {
 
 /** Registered commands the palette + `/help` should show (drops `hidden`). */
 export function listVisibleCommands(): CommandDescriptor[] {
-  return listCommands().filter((c) => !c.hidden)
+  if (!visibleCommandsCache) {
+    visibleCommandsCache = listCommands().filter((c) => !c.hidden)
+  }
+  return [...visibleCommandsCache]
 }
 
 /** Resolve a typed command name or alias to its descriptor. */
@@ -623,6 +630,7 @@ function seedCore(): void {
   registry.clear()
   aliasIndex.clear()
   projectCommands = new Map()
+  visibleCommandsCache = null
   for (const c of CORE_COMMANDS) registerCommand(c)
 }
 

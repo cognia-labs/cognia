@@ -8,6 +8,7 @@ import os from "node:os"
 import path from "node:path"
 import { spawnSync, type SpawnSyncReturns } from "node:child_process"
 
+import { shellQuote as posixSingleQuote } from "../util/shell"
 import { normalizeProfile } from "./daemon-state"
 
 /**
@@ -115,10 +116,6 @@ function xmlEscape(value: string): string {
 
 function shellQuote(value: string): string {
   return `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`
-}
-
-function posixSingleQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`
 }
 
 function formatRunDetail(result: ServiceRunResult): string {

@@ -109,112 +109,171 @@ function usageTokens(payload: unknown): number {
 
 /** Fold the full event list into step views (stable order, status in place). */
 export function foldRunEvents(initial: RunStepView[], events: WorkflowRunEventRow[]): RunFoldState {
-  const byId = new Map<string, RunStepView>()
-  const steps = initial.map((s) => {
-    const copy = { ...s }
-    byId.set(copy.id, copy)
-    return copy
-  })
+  return createRunEventFolder(initial)(events)
+}
 
+function sameEventIdentity(
+  a: WorkflowRunEventRow | undefined,
+  b: WorkflowRunEventRow | undefined
+): boolean {
+  if (!a || !b) return false
+  if (a === b) return true
+  return Boolean(
+    a.id && b.id && a.id === b.id && a.type === b.type && a.ts === b.ts && a.stepId === b.stepId
+  )
+}
+
+/**
+ * Incremental event folder for live-watched runs: when each emission extends
+ * the previous prefix (`events` is append-only, including freshly cloned Dexie
+ * `liveQuery` rows with stable `id`/`type`/`ts`/`stepId`), only newly appended
+ * events are folded instead of replaying the entire history from scratch
+ * (skipping repeated Map/JSON/regex/truncation work). Any non-prefix
+ * replacement falls back cleanly to a full fold from a snapshot of `initial`.
+ */
+export function createRunEventFolder(
+  initial: RunStepView[]
+): (events: WorkflowRunEventRow[]) => RunFoldState {
+  const baseSteps = initial.map((s) => ({ ...s }))
+  let byId = new Map<string, RunStepView>()
+  let steps: RunStepView[] = []
   let totalTokens = 0
   let costUsd = 0
   let sawUsage = false
   let sawCost = false
+  let prevEvents: WorkflowRunEventRow[] = []
 
-  for (const e of events) {
-    const step = e.stepId ? byId.get(e.stepId) : undefined
-    switch (e.type) {
-      case "step_started":
-        if (step) {
-          step.status = "running"
-          step.startedAt = e.ts
-          // Loop bodies re-emit `step_started` per iteration with an index in
-          // the payload — track how many ran so the timeline can show `×N`.
-          const idx = (e.payload as { iterationIndex?: number } | undefined)?.iterationIndex
-          if (typeof idx === "number") step.iterations = Math.max(step.iterations ?? 0, idx + 1)
+  const reset = () => {
+    byId = new Map()
+    steps = baseSteps.map((s) => {
+      const copy = { ...s }
+      byId.set(copy.id, copy)
+      return copy
+    })
+    totalTokens = 0
+    costUsd = 0
+    sawUsage = false
+    sawCost = false
+    prevEvents = []
+  }
+  reset()
+
+  return (events: WorkflowRunEventRow[]): RunFoldState => {
+    let canResume = events.length >= prevEvents.length
+    if (canResume && prevEvents.length > 0) {
+      for (let i = 0; i < prevEvents.length; i++) {
+        if (!sameEventIdentity(events[i], prevEvents[i])) {
+          canResume = false
+          break
         }
-        break
-      case "step_usage": {
-        sawUsage = true
-        totalTokens += usageTokens(e.payload)
-        const c = (e.payload as { costUsd?: number } | undefined)?.costUsd
-        if (typeof c === "number") {
-          costUsd += c
-          sawCost = true
-        }
-        // Attribute usage to the step too (latest snapshot wins, matching the
-        // desktop's per-step aggregation under retries).
-        if (step) {
-          step.usageTokens = usageTokens(e.payload)
-          if (typeof c === "number") step.usageCostUsd = c
-        }
-        break
       }
-      case "step_retrying":
-        if (step) {
-          const attempt = (e.payload as { attempt?: number } | undefined)?.attempt
-          step.retryCount = Math.max(
-            step.retryCount ?? 0,
-            typeof attempt === "number" ? attempt : (step.retryCount ?? 0) + 1
-          )
-        }
-        break
-      case "step.long_running.progress":
-        if (step) {
-          const p = (e.payload as { progress?: number } | undefined)?.progress
-          if (typeof p === "number") step.progress = clamp(p, 0, 100)
-        }
-        break
-      case "step_stream":
-        if (step) {
-          const d = (e.payload as { delta?: string } | undefined)?.delta
-          if (typeof d === "string" && d.length > 0) {
-            step.lastStreamDelta = truncate(d, STREAM_PREVIEW_MAX)
-          }
-        }
-        break
-      case "step_completed":
-        if (step) {
-          step.status = "succeeded"
-          if (step.startedAt !== undefined) step.durationMs = e.ts - step.startedAt
-          const preview = previewOutput(e.payload)
-          if (preview) step.outputPreview = preview
-        }
-        break
-      case "step_failed":
-        if (step) {
-          step.status = "failed"
-          if (step.startedAt !== undefined) step.durationMs = e.ts - step.startedAt
-          step.error = errMessage(e.payload)
-        }
-        break
-      case "step_skipped":
-        if (step) step.status = "skipped"
-        break
-      case "run_failed": {
-        const nodeId = (e.payload as { nodeId?: string } | undefined)?.nodeId
-        const target = nodeId ? byId.get(nodeId) : steps.find((s) => s.status === "running")
-        if (target) {
-          target.status = "failed"
-          target.error = errMessage(e.payload) ?? target.error
-        }
-        break
-      }
-      default:
-        break
     }
-  }
+    let startIdx = prevEvents.length
+    if (!canResume) {
+      reset()
+      startIdx = 0
+    }
 
-  let completed = 0
-  let currentId: string | undefined
-  for (const s of steps) {
-    if (s.status === "succeeded" || s.status === "failed" || s.status === "skipped") completed += 1
-    if (s.status === "running") currentId = s.id
+    for (let i = startIdx; i < events.length; i++) {
+      const e = events[i]
+      const step = e.stepId ? byId.get(e.stepId) : undefined
+      switch (e.type) {
+        case "step_started":
+          if (step) {
+            step.status = "running"
+            step.startedAt = e.ts
+            // Loop bodies re-emit `step_started` per iteration with an index in
+            // the payload — track how many ran so the timeline can show `×N`.
+            const idx = (e.payload as { iterationIndex?: number } | undefined)?.iterationIndex
+            if (typeof idx === "number") step.iterations = Math.max(step.iterations ?? 0, idx + 1)
+          }
+          break
+        case "step_usage": {
+          sawUsage = true
+          totalTokens += usageTokens(e.payload)
+          const c = (e.payload as { costUsd?: number } | undefined)?.costUsd
+          if (typeof c === "number") {
+            costUsd += c
+            sawCost = true
+          }
+          // Attribute usage to the step too (latest snapshot wins, matching the
+          // desktop's per-step aggregation under retries).
+          if (step) {
+            step.usageTokens = usageTokens(e.payload)
+            if (typeof c === "number") step.usageCostUsd = c
+          }
+          break
+        }
+        case "step_retrying":
+          if (step) {
+            const attempt = (e.payload as { attempt?: number } | undefined)?.attempt
+            step.retryCount = Math.max(
+              step.retryCount ?? 0,
+              typeof attempt === "number" ? attempt : (step.retryCount ?? 0) + 1
+            )
+          }
+          break
+        case "step.long_running.progress":
+          if (step) {
+            const p = (e.payload as { progress?: number } | undefined)?.progress
+            if (typeof p === "number") step.progress = clamp(p, 0, 100)
+          }
+          break
+        case "step_stream":
+          if (step) {
+            const d = (e.payload as { delta?: string } | undefined)?.delta
+            if (typeof d === "string" && d.length > 0) {
+              step.lastStreamDelta = truncate(d, STREAM_PREVIEW_MAX)
+            }
+          }
+          break
+        case "step_completed":
+          if (step) {
+            step.status = "succeeded"
+            if (step.startedAt !== undefined) step.durationMs = e.ts - step.startedAt
+            const preview = previewOutput(e.payload)
+            if (preview) step.outputPreview = preview
+          }
+          break
+        case "step_failed":
+          if (step) {
+            step.status = "failed"
+            if (step.startedAt !== undefined) step.durationMs = e.ts - step.startedAt
+            step.error = errMessage(e.payload)
+          }
+          break
+        case "step_skipped":
+          if (step) step.status = "skipped"
+          break
+        case "run_failed": {
+          const nodeId = (e.payload as { nodeId?: string } | undefined)?.nodeId
+          const target = nodeId ? byId.get(nodeId) : steps.find((s) => s.status === "running")
+          if (target) {
+            target.status = "failed"
+            target.error = errMessage(e.payload) ?? target.error
+          }
+          break
+        }
+        default:
+          break
+      }
+    }
+
+    prevEvents = events.slice()
+
+    let completed = 0
+    let currentId: string | undefined
+    const snapshotSteps = steps.map((s) => {
+      if (s.status === "succeeded" || s.status === "failed" || s.status === "skipped")
+        completed += 1
+      if (s.status === "running") currentId = s.id
+      return { ...s }
+    })
+    const usage: RunUsageTotals | undefined = sawUsage
+      ? { totalTokens, ...(sawCost ? { costUsd } : {}) }
+      : undefined
+    return { steps: snapshotSteps, completed, currentId, ...(usage ? { usage } : {}) }
   }
-  const usage: RunUsageTotals | undefined = sawUsage
-    ? { totalTokens, ...(sawCost ? { costUsd } : {}) }
-    : undefined
-  return { steps, completed, currentId, ...(usage ? { usage } : {}) }
 }
 
 const ICONS: Record<RunStepStatus, string> = {

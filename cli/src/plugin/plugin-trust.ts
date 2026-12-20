@@ -12,6 +12,8 @@
 import nodeFs from "node:fs"
 import path from "node:path"
 
+import { writeAtomicFileSync } from "../util/fs"
+
 export interface TrustFs {
   readFileSync: (p: string, enc?: BufferEncoding) => string
   writeFileSync: (p: string, data: string) => void
@@ -20,7 +22,7 @@ export interface TrustFs {
 
 const defaultFs: TrustFs = {
   readFileSync: (p) => nodeFs.readFileSync(p, "utf8"),
-  writeFileSync: (p, d) => nodeFs.writeFileSync(p, d),
+  writeFileSync: (p, d) => writeAtomicFileSync(p, d, 0o600),
   mkdirSync: (p, o) => void nodeFs.mkdirSync(p, o),
 }
 

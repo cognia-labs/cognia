@@ -20,9 +20,20 @@ export { coerceResultText, type ToolResultDescriptor }
 /** How a result chip should be tinted. */
 export type ResultTone = "neutral" | "success" | "error"
 
-/** Count non-blank lines, the natural "how many results" measure. */
+/** Count non-blank lines without allocating a full split array on large outputs. */
 function countNonBlankLines(text: string): number {
-  return text.split("\n").filter((line) => line.trim().length > 0).length
+  let count = 0
+  let start = 0
+  while (start <= text.length) {
+    const nl = text.indexOf("\n", start)
+    const end = nl === -1 ? text.length : nl
+    if (end > start && text.slice(start, end).trim().length > 0) {
+      count += 1
+    }
+    if (nl === -1) break
+    start = nl + 1
+  }
+  return count
 }
 
 export function describeToolResult(cell: ToolCell): ToolResultDescriptor | null {

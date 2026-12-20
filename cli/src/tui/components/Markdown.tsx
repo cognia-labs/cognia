@@ -390,7 +390,7 @@ export const MarkdownLine = React.memo(function MarkdownLine({
   }
 })
 
-export function Markdown({
+export const Markdown = React.memo(function Markdown({
   raw,
   streaming = false,
   columns = 80,
@@ -436,4 +436,4 @@ export function Markdown({
       </Box>
     </HyperlinkContext.Provider>
   )
-}
+})

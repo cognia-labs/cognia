@@ -13,6 +13,8 @@
  */
 import fs from "node:fs"
 import path from "node:path"
+
+import { writeAtomicFileSync } from "../../util/fs"
 import { z } from "zod"
 
 import { iterStoredTranscript, SESSIONS_DIR, type TranscriptFs } from "../../agent/transcript"
@@ -70,13 +72,10 @@ function cacheFor(dir: string): SummaryCache {
 
 function saveIndex(dir: string, cache: SummaryCache): void {
   const file = path.join(dir, SUMMARY_INDEX_FILE)
-  const tmp = `${file}.${process.pid}.tmp`
   try {
-    fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(cache)))
-    fs.renameSync(tmp, file)
+    writeAtomicFileSync(file, JSON.stringify(Object.fromEntries(cache)), 0o600)
   } catch {
     // A cache that cannot be written is only slower next time.
-    fs.rmSync(tmp, { force: true })
   }
 }
 

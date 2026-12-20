@@ -1,5 +1,8 @@
 import { applyA2UIComputedFields, isA2UIComputedFields } from "@cognia/a2ui-core/computed"
 import type { A2UIComputedFields } from "@cognia/plugin-contract/types/a2ui/schema"
+import { isRecord } from "../primitives"
+
+export { isRecord }
 
 export const A2UI_MAX_NODES = 500
 export const A2UI_MAX_DEPTH = 32
@@ -23,10 +26,6 @@ export interface TuiA2UISurface {
 
 export type A2UISurfaceValidation =
   { ok: true; surface: TuiA2UISurface } | { ok: false; reason: string }
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
 
 export function allChildIds(node: TuiA2UINode): string[] {
   const fields = [node.children, node.footer, node.actions]

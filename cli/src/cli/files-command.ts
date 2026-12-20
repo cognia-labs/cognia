@@ -88,7 +88,7 @@ import { formatBytes } from "../util/disk"
 import { dispatchDerived } from "./api-dispatch"
 import { boolFlag, parseArgv, stringFlag, type ParsedArgs } from "./args"
 import { emitFailure, type CliFailure, type FailureCause } from "./errors"
-import { realOutput, type OutputSink } from "./output"
+import { realOutput, withJsonFailure, type OutputSink } from "./output"
 
 /** Stable exit codes. */
 export const FILES_EXIT = {
@@ -200,13 +200,7 @@ export async function filesCommand(
 
   const args = deps.argv ? parseArgv(deps.argv, { booleanFlags: FILES_BOOLEAN_FLAGS }) : parsed
   const json = boolFlag(args, "json")
-  const out: OutputSink = json
-    ? {
-        ...baseOut,
-        failure: (failure, exitCode) =>
-          baseOut.error(JSON.stringify({ ok: false, ...failure, exitCode })),
-      }
-    : baseOut
+  const out: OutputSink = json ? withJsonFailure(baseOut) : baseOut
   const verb = args.subcommand
   if (args.help || verb === "help") {
     out.write(t("help"))

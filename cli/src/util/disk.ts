@@ -44,6 +44,8 @@ export async function freeBytesAt(
  * that is neither a file nor a directory. Undefined when `dir` cannot be
  * read at all (missing is the common case).
  */
+const DIR_WALK_CONCURRENCY = 8
+
 export async function directoryBytes(
   dir: string,
   fsx: ReadOnlyDirFs = fs.promises
@@ -55,17 +57,26 @@ export async function directoryBytes(
     return undefined
   }
   let total = 0
-  for (const entry of entries) {
-    const child = `${dir}/${entry.name}`
-    if (entry.isDirectory()) {
-      total += (await directoryBytes(child, fsx)) ?? 0
-    } else if (entry.isFile()) {
-      try {
-        total += (await fsx.stat(child)).size
-      } catch {
-        // A file that vanished mid-walk contributes nothing.
-      }
-    }
+  for (let i = 0; i < entries.length; i += DIR_WALK_CONCURRENCY) {
+    const batch = entries.slice(i, i + DIR_WALK_CONCURRENCY)
+    const sizes = await Promise.all(
+      batch.map(async (entry) => {
+        const child = `${dir}/${entry.name}`
+        if (entry.isDirectory()) {
+          return (await directoryBytes(child, fsx)) ?? 0
+        }
+        if (entry.isFile()) {
+          try {
+            return (await fsx.stat(child)).size
+          } catch {
+            // A file that vanished mid-walk contributes nothing.
+            return 0
+          }
+        }
+        return 0
+      })
+    )
+    for (const s of sizes) total += s
   }
   return total
 }

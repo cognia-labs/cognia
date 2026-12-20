@@ -307,36 +307,58 @@ export function planDiffStat(prev: string, next: string): { added: number; remov
  * lines stay as context and only real edits show as ±. Identical inputs yield an
  * all-context body.
  */
+const MAX_PLAN_DIFF_MATRIX_CELLS = 1_000_000
+
 export function planDiffText(prev: string, next: string): string {
   const a = prev.split("\n")
   const b = next.split("\n")
-  // LCS length table over the two line arrays.
-  const m = a.length
-  const n = b.length
-  const lcs: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0))
-  for (let i = m - 1; i >= 0; i--) {
-    for (let j = n - 1; j >= 0; j--) {
-      lcs[i][j] = a[i] === b[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1])
-    }
+  // Trim unchanged leading/trailing context first to keep the LCS table minimal.
+  let prefix = 0
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix += 1
+  let suffix = 0
+  while (
+    suffix < a.length - prefix &&
+    suffix < b.length - prefix &&
+    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+  ) {
+    suffix += 1
   }
-  // Backtrack the table into a unified line list.
+  const midA = a.slice(prefix, a.length - suffix)
+  const midB = b.slice(prefix, b.length - suffix)
   const out: string[] = []
-  let i = 0
-  let j = 0
-  while (i < m && j < n) {
-    if (a[i] === b[j]) {
-      out.push(`  ${a[i]}`)
-      i++
-      j++
-    } else if (lcs[i + 1][j] >= lcs[i][j + 1]) {
-      out.push(`- ${a[i]}`)
-      i++
-    } else {
-      out.push(`+ ${b[j]}`)
-      j++
+  for (let p = 0; p < prefix; p += 1) out.push(`  ${a[p]}`)
+  const m = midA.length
+  const n = midB.length
+  if (m * n > MAX_PLAN_DIFF_MATRIX_CELLS) {
+    // Guard against O(M·N) memory blowup on multi-thousand-line plans.
+    for (const line of midA) out.push(`- ${line}`)
+    for (const line of midB) out.push(`+ ${line}`)
+  } else {
+    const lcs: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0))
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        lcs[i][j] =
+          midA[i] === midB[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1])
+      }
     }
+    let i = 0
+    let j = 0
+    while (i < m && j < n) {
+      if (midA[i] === midB[j]) {
+        out.push(`  ${midA[i]}`)
+        i++
+        j++
+      } else if (lcs[i + 1][j] >= lcs[i][j + 1]) {
+        out.push(`- ${midA[i]}`)
+        i++
+      } else {
+        out.push(`+ ${midB[j]}`)
+        j++
+      }
+    }
+    while (i < m) out.push(`- ${midA[i++]}`)
+    while (j < n) out.push(`+ ${midB[j++]}`)
   }
-  while (i < m) out.push(`- ${a[i++]}`)
-  while (j < n) out.push(`+ ${b[j++]}`)
+  for (let s = a.length - suffix; s < a.length; s += 1) out.push(`  ${a[s]}`)
   return out.join("\n")
 }

@@ -73,9 +73,13 @@ export interface TerminalBlock {
 
 const ANSI_SEQUENCE = new RegExp(ANSI_ESCAPE_SEQUENCE.source, "g")
 const C0 = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g
+const NEEDS_SANITIZE_RE = /[\u0000-\u0009\u000b-\u001f\u007f]/
 
 /** Remove every terminal control sequence from untrusted model/tool text. */
 export function sanitizeTerminalText(text: string): string {
+  // Fast path: clean text without ANSI escapes, CR, tabs, or C0 controls
+  // returns untouched with zero allocations (saves 3–4 regex passes per span).
+  if (!NEEDS_SANITIZE_RE.test(text)) return text
   return text
     .replace(ANSI_SEQUENCE, "")
     .replace(/\r\n?/g, "\n")

@@ -127,30 +127,36 @@ async function readLedger(
   const read = deps.readLocalUsage ?? readLocalProviderUsage
   const rows: ProviderUsageRow[] = []
   const failures: ProviderUsageReport["ledger"]["failures"] = []
-  for (const providerId of ids) {
-    let usage: Awaited<ReturnType<typeof readLocalProviderUsage>>
-    try {
-      usage = await read(providerId, window)
-    } catch (error) {
+  const perProvider = await Promise.all(
+    ids.map(async (providerId) => {
+      try {
+        return { providerId, usage: await read(providerId, window) }
+      } catch (error) {
+        return { providerId, error }
+      }
+    })
+  )
+  for (const entry of perProvider) {
+    if ("error" in entry) {
       failures.push({
-        providerId,
+        providerId: entry.providerId,
         failure: {
           ok: false,
           operationId: "usage.local.read",
-          providerId,
+          providerId: entry.providerId,
           availability: "unavailable",
           failure: {
             code: "unknown",
             retryable: false,
-            message: error instanceof Error ? error.message : String(error),
+            message: entry.error instanceof Error ? entry.error.message : String(entry.error),
           },
         },
       })
       continue
     }
-    for (const row of usage) {
+    for (const row of entry.usage) {
       rows.push({
-        providerId,
+        providerId: entry.providerId,
         model: row.model,
         attribution: "exact",
         turns: row.turns,
@@ -167,14 +173,22 @@ async function readLedger(
 }
 
 /** Walk every canonical session manifest under `home`. */
-export function readSessionManifests(home: string, fsx: SessionStoreFs): SessionManifest[] {
+export function readSessionManifests(
+  home: string,
+  fsx: SessionStoreFs,
+  sinceMs?: number
+): SessionManifest[] {
   const root = sessionsRoot(home)
   if (!fsx.exists(root)) return []
   const manifests: SessionManifest[] = []
   for (const id of fsx.readdir(root)) {
-    const path = manifestPath(home, id)
-    if (!fsx.exists(path)) continue
-    const manifest = parseManifest(fsx.readFile(path))
+    const filePath = manifestPath(home, id)
+    if (!fsx.exists(filePath)) continue
+    if (sinceMs !== undefined && typeof fsx.mtimeMs === "function") {
+      const mtime = fsx.mtimeMs(filePath)
+      if (mtime !== null && mtime < sinceMs) continue
+    }
+    const manifest = parseManifest(fsx.readFile(filePath))
     if (manifest) manifests.push(manifest)
   }
   return manifests
@@ -183,6 +197,31 @@ export function readSessionManifests(home: string, fsx: SessionStoreFs): Session
 interface Attributed {
   providerId?: string
   attribution: UsageAttribution
+}
+
+function buildModelProviderIndex(
+  config: ResolvedConfig,
+  catalog: (providerId: string) => string[]
+): Map<string, string[]> {
+  const index = new Map<string, string[]>()
+  for (const providerId of configuredProviderIds(config)) {
+    for (const model of catalog(providerId)) {
+      const list = index.get(model)
+      if (list) list.push(providerId)
+      else index.set(model, [providerId])
+    }
+  }
+  return index
+}
+
+function attributeFromListing(
+  listing: readonly string[] | undefined,
+  activeProvider: string
+): Attributed {
+  if (!listing || listing.length === 0) return { attribution: "approximate" }
+  if (listing.length === 1) return { providerId: listing[0], attribution: "catalog" }
+  const active = listing.includes(activeProvider) ? activeProvider : listing[0]
+  return { providerId: active, attribution: "approximate" }
 }
 
 /**
@@ -198,12 +237,7 @@ export function attributeModel(
 ): Attributed {
   if (bound) return { providerId: bound, attribution: "exact" }
   const listing = configuredProviderIds(config).filter((id) => catalog(id).includes(model))
-  if (listing.length === 1) return { providerId: listing[0], attribution: "catalog" }
-  if (listing.length > 1) {
-    const active = listing.includes(config.provider) ? config.provider : listing[0]
-    return { providerId: active, attribution: "approximate" }
-  }
-  return { attribution: "approximate" }
+  return attributeFromListing(listing, config.provider)
 }
 
 function sessionRows(
@@ -212,9 +246,10 @@ function sessionRows(
 ): ProviderUsageReport["sessions"] {
   const fsx = deps.fsx ?? realSessionStoreFs
   const catalog = deps.modelCatalog ?? catalogModelIds
+  const modelProviders = buildModelProviderIndex(deps.config, catalog)
   // Overlapping the window by the session's whole span: picking by the last
   // update alone counted a long session's entire history in this window.
-  const manifests = readSessionManifests(deps.home, fsx).filter((manifest) => {
+  const manifests = readSessionManifests(deps.home, fsx, window.from).filter((manifest) => {
     const created = Date.parse(manifest.createdAt)
     const updated = Date.parse(manifest.updatedAt)
     return (
@@ -240,12 +275,9 @@ function sessionRows(
       continue
     }
     const model = manifest.runtimeBinding?.model ?? "(unknown)"
-    const attributed = attributeModel(
-      model,
-      manifest.runtimeBinding?.provider,
-      deps.config,
-      catalog
-    )
+    const attributed: Attributed = manifest.runtimeBinding?.provider
+      ? { providerId: manifest.runtimeBinding.provider, attribution: "exact" }
+      : attributeFromListing(modelProviders.get(model), deps.config.provider)
     if (deps.providerId && attributed.providerId !== deps.providerId) continue
     synthetic.push({
       messageId: manifest.sessionId,

@@ -135,7 +135,14 @@ export async function buildAttachmentContent(
       try {
         const absolute = snapshotPath(ref, cwd)
         const stat = fs.statSync(absolute)
-        if (!stat.isFile() || stat.size > 500 * 1024 * 1024) throw new Error("invalid_source")
+        // Reject oversized images/PDFs before reading hundreds of MiB into RAM.
+        const maxSourceBytes =
+          kind === "image"
+            ? 20 * 1024 * 1024
+            : kind === "pdf"
+              ? 32 * 1024 * 1024
+              : 500 * 1024 * 1024
+        if (!stat.isFile() || stat.size > maxSourceBytes) throw new Error("invalid_source")
         original = fs.readFileSync(absolute)
         snapshots.set(absolute, original)
       } catch {

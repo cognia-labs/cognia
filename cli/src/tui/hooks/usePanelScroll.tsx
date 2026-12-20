@@ -144,12 +144,8 @@ export function usePanelScroll(
   // The effective offset respects `stick` (pin to bottom) when engaged; for the
   // default non-sticking intent it is just the clamped raw offset, as before.
   const offset = effectiveTop(intent, content, viewportRows)
-  return {
-    offset,
-    hidden: hiddenRows(intent, content, viewportRows),
-    measure,
-    onKey,
-  }
+  const hidden = hiddenRows(intent, content, viewportRows)
+  return React.useMemo(() => ({ offset, hidden, measure, onKey }), [offset, hidden, measure, onKey])
 }
 
 /**
@@ -167,11 +163,12 @@ export function PanelViewport({
   scroll: PanelScroll
   children: React.ReactNode
 }) {
+  const { measure } = scroll
   const handleMeasure = React.useCallback(
     (contentHeight: number) => {
-      scroll.measure(contentHeight)
+      measure(contentHeight)
     },
-    [scroll]
+    [measure]
   )
   return (
     <Box height={viewportRows} flexDirection="column">

@@ -51,7 +51,14 @@ import {
   type LeaseEnvironment,
   type SessionLease,
 } from "./lease"
-import { appendEnvelopes, materializeSession, readEventLog, type MaterializedSession } from "./log"
+import {
+  appendEnvelopes,
+  createSessionMaterializer,
+  materializeSession,
+  readEventLog,
+  type MaterializedSession,
+  type SessionMaterializer,
+} from "./log"
 import {
   createManifest,
   mergeUsage,
@@ -266,12 +273,15 @@ export function createSessionStore(options: SessionStoreOptions) {
 
   function materialize(sessionId: string): {
     materialized: MaterializedSession
+    materializer: SessionMaterializer
     invalidLines: number
     truncatedTail: boolean
   } {
     const log = readEventLog(options.home, sessionId, fsx, override)
+    const materializer = createSessionMaterializer(log.envelopes)
     return {
-      materialized: materializeSession(log.envelopes),
+      materialized: materializer.snapshot(),
+      materializer,
       invalidLines: log.invalidLines + log.unparsableLines,
       truncatedTail: log.truncatedTail,
     }
@@ -281,7 +291,8 @@ export function createSessionStore(options: SessionStoreOptions) {
     manifest: SessionManifest,
     lease: SessionLease | null,
     resume: AgentResumeReport | null,
-    materialized: MaterializedSession
+    materialized: MaterializedSession,
+    materializer: SessionMaterializer = createSessionMaterializer()
   ): SessionHandle {
     let current = manifest
     let closed = false
@@ -303,6 +314,7 @@ export function createSessionStore(options: SessionStoreOptions) {
       append(envelopes) {
         if (!lease || closed || envelopes.length === 0) return
         appendEnvelopes(options.home, current.sessionId, envelopes, fsx, override)
+        materializer.apply(envelopes)
         current = { ...current, eventCount: current.eventCount + envelopes.length }
       },
       commitTurn(update) {
@@ -322,12 +334,10 @@ export function createSessionStore(options: SessionStoreOptions) {
             : {}),
           ...(update.contextVersion ? { contextVersion: update.contextVersion } : {}),
         }
-        // The digest must describe what is ON DISK, so re-derive it from the
-        // log rather than from the in-memory turns this handle opened with.
-        const materialized = materialize(current.sessionId).materialized
-        current.sequenceDigest = computeSequenceDigest(
-          resolveCanonicalTurns(current, materialized.turns)
-        )
+        // Derive the sequence digest incrementally from the handle's live
+        // materializer instead of re-reading and re-parsing events.jsonl from byte 0.
+        const latest = materializer.snapshot()
+        current.sequenceDigest = computeSequenceDigest(resolveCanonicalTurns(current, latest.turns))
         writeManifest(current)
       },
       setName(name) {
@@ -499,7 +509,7 @@ export function createSessionStore(options: SessionStoreOptions) {
         )
       }
 
-      const { materialized, invalidLines, truncatedTail } = materialize(sessionId)
+      const { materialized, materializer, invalidLines, truncatedTail } = materialize(sessionId)
       if (!resume) {
         // A native binding is only usable when the runtime still knows the
         // session; the runtime decides that, so the store reports what it HAS
@@ -536,7 +546,7 @@ export function createSessionStore(options: SessionStoreOptions) {
         }
       }
 
-      return { ok: true, value: buildHandle(manifest, lease, resume, materialized) }
+      return { ok: true, value: buildHandle(manifest, lease, resume, materialized, materializer) }
     },
 
     /**
@@ -612,7 +622,8 @@ export function createSessionStore(options: SessionStoreOptions) {
 
       const lease = takeLease(newId)
       if (!lease.ok) return lease
-      const materialized = materializeSession(prefix)
+      const materializer = createSessionMaterializer(prefix)
+      const materialized = materializer.snapshot()
       const at = new Date(now()).toISOString()
       appendEnvelopes(options.home, newId, prefix, fsx, override)
       const lineage: SessionLineage = {
@@ -666,7 +677,8 @@ export function createSessionStore(options: SessionStoreOptions) {
               ],
             },
           },
-          materialized
+          materialized,
+          materializer
         ),
       }
     },

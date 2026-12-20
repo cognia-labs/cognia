@@ -10,6 +10,7 @@ import {
   validateNativeBridgeSandbox,
   resolveNativeBridgeInterpreter,
   resolveNativeBridgeBundleRoot,
+  withNativeBridgeVerificationScope,
   NATIVE_BRIDGE_NODE_IDENTITY_SCRIPT,
   type NativeAgentBridgePins,
   type NativeBridgeInterpreterProbe,
@@ -190,6 +191,48 @@ describe("verified native bridge registry", () => {
     fs.rmdirSync(path.join(owned, "hermes"))
     fs.symlinkSync(root, path.join(owned, "hermes"), "dir")
     expect(() => hermesProbeOwnedStateRoot(key, root)).toThrow(/redirected/)
+  })
+  it("deduplicates repeated verify() calls within one spawn scope and re-verifies outside it", () => {
+    const launch = registry.resolve("crush-http")
+    const spy = jest.spyOn(fs, "readdirSync")
+    try {
+      withNativeBridgeVerificationScope(() => {
+        expect(registry.authorize(launch.command, launch.args)?.id).toBe("crush-http")
+        const afterFirst = spy.mock.calls.length
+        expect(afterFirst).toBeGreaterThan(0)
+        expect(registry.authorize(launch.command, launch.args)?.id).toBe("crush-http")
+        expect(registry.permits(launch.command, launch.args)).toBe(true)
+        // Subsequent checks in the same transaction skip re-walking the tree.
+        expect(spy.mock.calls.length).toBe(afterFirst)
+      })
+      // Tampering after the scope exits is immediately caught on the next check.
+      fs.writeFileSync(path.join(root, "crush-http.cjs"), "// tampered")
+      expect(() => registry.authorize(launch.command, launch.args)).toThrow(/integrity mismatch/)
+      expect(registry.permits(launch.command, launch.args)).toBe(false)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+  it("seals verification scope on exit so deferred timers/callbacks cannot bypass tamper checks", async () => {
+    const launch = registry.resolve("crush-http")
+    let deferredResult!: Promise<{ threw: boolean; permitted: boolean }>
+    withNativeBridgeVerificationScope(() => {
+      expect(registry.authorize(launch.command, launch.args)?.id).toBe("crush-http")
+      // Schedule an async callback while the AsyncLocalStorage store is active.
+      deferredResult = new Promise((resolve) => {
+        setTimeout(() => {
+          let threw = false
+          try {
+            registry.authorize(launch.command, launch.args)
+          } catch {
+            threw = true
+          }
+          resolve({ threw, permitted: registry.permits(launch.command, launch.args) })
+        }, 5)
+      })
+    })
+    fs.writeFileSync(path.join(root, "crush-http.cjs"), "// tampered-after-exit")
+    await expect(deferredResult).resolves.toEqual({ threw: true, permitted: false })
   })
 })
 

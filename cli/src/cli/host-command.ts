@@ -347,7 +347,8 @@ export async function hostCommand(args: ParsedArgs, deps: HostCommandDeps = {}):
       }
       if (revokeReplaced) replaced = await revokeDevice(name, previous, options.timeoutMs)
     }
-    const updated = addHost(readHostsFile(file, deps.fs), name, record, {
+    const base = replaced ? readHostsFile(file, deps.fs) : current
+    const updated = addHost(base, name, record, {
       activate: args.flags.use === true,
     })
     writeHostsFile(file, updated, deps.fs)
@@ -572,12 +573,13 @@ export async function hostCommand(args: ParsedArgs, deps: HostCommandDeps = {}):
     case "remove": {
       const name = args.positionals[0]
       if (!name) return usageFailure(out, "host remove needs a <name>", ["cognia-agent host list"])
-      const stored = readHostsFile(file, deps.fs).hosts[name]
+      const currentFile = readHostsFile(file, deps.fs)
+      const stored = currentFile.hosts[name]
       const revocation =
         holdsDevice(stored) && args.flags["keep-on-host"] !== true
           ? await revokeDevice(name, stored, options.timeoutMs)
           : undefined
-      const result = removeHost(readHostsFile(file, deps.fs), name)
+      const result = removeHost(revocation ? readHostsFile(file, deps.fs) : currentFile, name)
       if (result.error) {
         return emitFailure(
           out,

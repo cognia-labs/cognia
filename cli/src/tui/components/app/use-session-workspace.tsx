@@ -505,6 +505,32 @@ export function useSessionSidebar({
 
 // Poll only while mounted. A status refresh must not re-render the transcript
 // or retain a separate history snapshot for every background conversation.
+function sameSidebarSessions(
+  prev: readonly SidebarSession[],
+  next: readonly SidebarSession[]
+): boolean {
+  if (prev.length !== next.length) return false
+  for (let i = 0; i < prev.length; i += 1) {
+    const a = prev[i]!
+    const b = next[i]!
+    if (
+      a.sessionId !== b.sessionId ||
+      a.title !== b.title ||
+      a.status !== b.status ||
+      a.updatedAt !== b.updatedAt ||
+      a.unread !== b.unread ||
+      a.pinned !== b.pinned ||
+      a.archived !== b.archived ||
+      a.branch !== b.branch ||
+      a.workspace !== b.workspace ||
+      a.remote !== b.remote
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
 function CatalogSidebar({
   catalog,
   listeners,
@@ -518,7 +544,10 @@ function CatalogSidebar({
     // slices that keep keystrokes flowing, and one rescan runs at a time.
     const controller = new AbortController()
     let scanning = false
-    const update = () => setSessions(catalog.list())
+    const update = () => {
+      const next = catalog.list()
+      setSessions((prev) => (sameSidebarSessions(prev, next) ? prev : next))
+    }
     const scan = async () => {
       if (scanning) return
       scanning = true

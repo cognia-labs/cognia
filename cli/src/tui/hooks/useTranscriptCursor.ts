@@ -79,7 +79,7 @@ export function useTranscriptCursor(
   // rendering the new transcript (React's "state from the previous render"
   // pattern), so the counts never lag one commit behind the cells.
   const [findCells, setFindCells] = useState(cells)
-  if (findCells !== cells) {
+  if (state.find && findCells !== cells) {
     setFindCells(cells)
     setState((s) => refreshFind(s, cells))
   }
@@ -107,13 +107,14 @@ export function useTranscriptCursor(
   const measuring =
     isFindActive(state) || state.focusedCellId !== null || alwaysMeasure || !!backtrackId
 
+  const cellIds = useMemo(() => new Set(cells.map((c) => c.id)), [cells])
   const cellIdAtContentRow = useCallback(
     (row: number) => {
       if (!layout || row < 0 || row >= layout.totalRows) return null
       const anchor = anchorAtRow(layout, row)
-      return anchor && cells.some((c) => c.id === anchor.blockId) ? anchor.blockId : null
+      return anchor && cellIds.has(anchor.blockId) ? anchor.blockId : null
     },
-    [cells, layout]
+    [cellIds, layout]
   )
 
   const targetRow = useMemo(() => {
@@ -129,22 +130,43 @@ export function useTranscriptCursor(
     return top + Math.min(state.find?.renderedRow ?? hit.lineIndex, Math.max(0, rows - 1))
   }, [backtrackId, state, layout])
 
-  return {
-    state,
-    measuring,
-    matchCount: state.find?.matches.total ?? 0,
-    matchIndex: state.find?.index ?? 0,
-    match: currentMatch(state),
-    targetRow,
-    focused: focusedCell(cells, state),
-    cellIdAtContentRow,
-    open,
-    close,
-    setQuery,
-    next,
-    prev,
-    move,
-    clear,
-    reportMatchRow,
-  }
+  const focused = useMemo(() => focusedCell(cells, state), [cells, state])
+  const match = useMemo(() => currentMatch(state), [state])
+
+  return useMemo(
+    () => ({
+      state,
+      measuring,
+      matchCount: state.find?.matches.total ?? 0,
+      matchIndex: state.find?.index ?? 0,
+      match,
+      targetRow,
+      focused,
+      cellIdAtContentRow,
+      open,
+      close,
+      setQuery,
+      next,
+      prev,
+      move,
+      clear,
+      reportMatchRow,
+    }),
+    [
+      state,
+      measuring,
+      match,
+      targetRow,
+      focused,
+      cellIdAtContentRow,
+      open,
+      close,
+      setQuery,
+      next,
+      prev,
+      move,
+      clear,
+      reportMatchRow,
+    ]
+  )
 }

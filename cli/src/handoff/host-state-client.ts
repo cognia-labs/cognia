@@ -36,9 +36,27 @@ import { randomUUID } from "node:crypto"
 import { detectDesktop } from "./client"
 import { resolveHome } from "../config/load"
 import { withCliFileLockSync } from "../plugin/file-lock"
+import { readTextFileOrNull, writeAtomicFileSync } from "../util/fs"
 import { sessionIndexChannel, sessionStateChannel } from "@cognia/agent-config-types/host-state"
 import { stringFlag, type ParsedArgs } from "../cli/args"
 import { realOutput, type OutputSink } from "../cli/output"
+
+const EMPTY_POLL_FLOOR_MS = 50
+
+function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort)
+      resolve()
+    }, ms)
+    signal.addEventListener("abort", onAbort, { once: true })
+  })
+}
 
 const HOST_STATE_BASE_PATH = "/api/dev/host-state"
 
@@ -199,6 +217,7 @@ export function createLocalHostStateClient(
     async subscribe(afterHostSeq, onEvent, signal, onResyncRequired) {
       let cursor = afterHostSeq
       while (!signal.aborted) {
+        const startedAt = Date.now()
         let events: HostStateAppliedAction[]
         try {
           events = await nextEvents(cursor, signal)
@@ -212,6 +231,13 @@ export function createLocalHostStateClient(
             continue
           }
           throw error
+        }
+        if (events.length === 0) {
+          const elapsed = Date.now() - startedAt
+          if (elapsed < EMPTY_POLL_FLOOR_MS) {
+            await waitAbortable(EMPTY_POLL_FLOOR_MS - elapsed, signal)
+          }
+          continue
         }
         for (const event of events) {
           if (signal.aborted) return
@@ -236,6 +262,7 @@ export function createLocalHostStateClient(
       let cursor = 0
       let consecutiveGaps = 0
       while (!signal.aborted) {
+        const startedAt = Date.now()
         const result = await pollAgentEvents(cursor, signal)
         if (result.gap) {
           if (signal.aborted) return
@@ -278,6 +305,15 @@ export function createLocalHostStateClient(
         }
         consecutiveGaps = 0
         cursor = result.cursor
+        if (result.events.length === 0) {
+          if (!signal.aborted) {
+            const elapsed = Date.now() - startedAt
+            if (elapsed < EMPTY_POLL_FLOOR_MS) {
+              await waitAbortable(EMPTY_POLL_FLOOR_MS - elapsed, signal)
+            }
+          }
+          continue
+        }
         for (const event of result.events) onEvent(event)
       }
     },
@@ -589,17 +625,37 @@ export async function attachLocalHost(
   const bufferedAgentEvents: AgentEventEnvelope[] = []
   let snapshotReady = false
   let initialRecordPersisted = false
-  const isBindingActive = (): boolean => {
+  const BINDING_CHECK_THROTTLE_MS = 500
+  let lastBindingCheckedAt = 0
+  let lastBindingActive = true
+  const isBindingActive = (forceCheck = false): boolean => {
     if (options.signal?.aborted) return false
     if (!initialRecordPersisted) return true
+    // Injected test readers observe synchronous in-memory mutations immediately;
+    // on real disk, throttle binding verification so high-frequency streaming
+    // tokens do not trigger sync readFileSync + JSON.parse on every chunk.
+    const now = Date.now()
+    if (
+      !forceCheck &&
+      !deps.readFile &&
+      lastBindingCheckedAt > 0 &&
+      now - lastBindingCheckedAt < BINDING_CHECK_THROTTLE_MS
+    ) {
+      return lastBindingActive
+    }
     try {
-      return sameAttachedBinding(readAttachedHost(deps), record)
+      const active = sameAttachedBinding(readAttachedHost(deps), record)
+      lastBindingCheckedAt = now
+      lastBindingActive = active
+      return active
     } catch {
+      lastBindingCheckedAt = now
+      lastBindingActive = false
       return false
     }
   }
   const resyncSnapshot = async (): Promise<HostStateSnapshot> => {
-    if (!isBindingActive()) throw attachAbortError(options.signal)
+    if (!isBindingActive(true)) throw attachAbortError(options.signal)
     const fresh = await client.snapshot(
       {
         accountId: localAccountId,
@@ -611,7 +667,7 @@ export async function attachLocalHost(
     // A detach or re-attach may have completed while the snapshot request was
     // in flight; never rewrite `attached-host.json` or notify the TUI for a
     // stale binding.
-    if (!isBindingActive()) throw attachAbortError(options.signal)
+    if (!isBindingActive(true)) throw attachAbortError(options.signal)
     record.hostId = fresh.hostId
     record.hostGeneration = fresh.hostGeneration
     ;(deps.writeFile ?? defaultWriteFile)(
@@ -656,7 +712,7 @@ export async function attachLocalHost(
             retainedStartCursor,
             retainedEvents: info?.retainedEvents ?? [],
           })
-          if (!isBindingActive()) throw attachAbortError(options.signal)
+          if (!isBindingActive(true)) throw attachAbortError(options.signal)
           if (
             typeof explicitCursor === "number" &&
             Number.isSafeInteger(explicitCursor) &&
@@ -842,30 +898,10 @@ export async function syncStatusCommand(
 
 function defaultWriteFile(file: string, value: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-  const temporary = path.join(
-    path.dirname(file),
-    `.${path.basename(file)}.${process.pid}.${randomUUID()}.tmp`
-  )
-  try {
-    fs.writeFileSync(temporary, value, { encoding: "utf8", mode: 0o600 })
-    fs.renameSync(temporary, file)
-  } finally {
-    try {
-      fs.unlinkSync(temporary)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
-    }
-  }
+  writeAtomicFileSync(file, value, 0o600)
 }
 
-function defaultReadFile(file: string): string | null {
-  try {
-    return fs.readFileSync(file, "utf8")
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null
-    throw error
-  }
-}
+const defaultReadFile = readTextFileOrNull
 
 function defaultRemoveFile(file: string): void {
   try {
@@ -921,15 +957,19 @@ function mutateOutbox<T>(
     // receipts visible even if many subsequent sends succeed.
     let sent = 0
     let failures = 0
-    file.rows = file.rows
-      .slice()
-      .reverse()
-      .filter((row) => {
-        if (row.status === "sent") return ++sent <= 128
-        if (row.status === "rejected" || row.status === "conflicted") return ++failures <= 128
-        return true
-      })
-      .reverse()
+    const kept: AttachedHostStateOutboxRow[] = []
+    for (let i = file.rows.length - 1; i >= 0; i -= 1) {
+      const row = file.rows[i]
+      if (row.status === "sent") {
+        if (++sent <= 128) kept.push(row)
+      } else if (row.status === "rejected" || row.status === "conflicted") {
+        if (++failures <= 128) kept.push(row)
+      } else {
+        kept.push(row)
+      }
+    }
+    kept.reverse()
+    file.rows = kept
     assertHeld?.()
     ;(deps.writeFile ?? defaultWriteFile)(pathName, JSON.stringify(file))
     return result

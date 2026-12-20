@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process"
+import { execFile, execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { fuzzyFilter } from "../runtime/fuzzy-filter"
@@ -27,12 +27,97 @@ const IGNORED_DIRS = new Set([
   "__pycache__",
   ".venv",
 ])
-const REPO_FILE_CACHE_TTL_MS = 5_000
+const REPO_FILE_CACHE_TTL_MS = 30_000
 const REPO_FILE_MAX_ENTRIES = 8_000
+const REPO_FILE_CACHE_MAX_REPOS = 8
 const repoFileCache = new Map<string, { files: string[]; at: number }>()
+const refreshingRepos = new Set<string>()
+let repoCacheGeneration = 0
+
+function isTimeoutError(error: unknown): boolean {
+  const err = error as (NodeJS.ErrnoException & { killed?: boolean; signal?: string }) | null
+  return Boolean(err && (err.code === "ETIMEDOUT" || (err.killed && err.signal === "SIGTERM")))
+}
+
+function storeCachedRepoFiles(key: string, files: string[], at: number, gen: number): void {
+  if (gen !== repoCacheGeneration) return
+  repoFileCache.delete(key)
+  repoFileCache.set(key, { files, at })
+  if (repoFileCache.size > REPO_FILE_CACHE_MAX_REPOS) {
+    const oldest = repoFileCache.keys().next().value
+    if (oldest !== undefined) repoFileCache.delete(oldest)
+  }
+}
+
+function parseRgFilesOutput(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\\/g, "/").trim())
+    .filter(Boolean)
+    .slice(0, REPO_FILE_MAX_ENTRIES)
+}
+
+async function walkRepoFilesAsync(root: string): Promise<string[]> {
+  const out: string[] = []
+  const stack = [""]
+  while (stack.length > 0 && out.length < REPO_FILE_MAX_ENTRIES) {
+    const rel = stack.pop()!
+    const abs = rel ? path.join(root, rel) : root
+    let entries: fs.Dirent[]
+    try {
+      entries = await fs.promises.readdir(abs, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (out.length >= REPO_FILE_MAX_ENTRIES) break
+      if (entry.name.startsWith(".") && entry.name !== ".cognia" && entry.name !== ".claude")
+        continue
+      const nextRel = rel ? `${rel}/${entry.name}` : entry.name
+      if (entry.isDirectory()) {
+        if (!IGNORED_DIRS.has(entry.name)) stack.push(nextRel)
+      } else if (entry.isFile()) {
+        out.push(nextRel)
+      }
+    }
+  }
+  return out
+}
+
+function scheduleBackgroundRepoRefresh(key: string): void {
+  if (refreshingRepos.has(key)) return
+  refreshingRepos.add(key)
+  const gen = repoCacheGeneration
+  execFile(
+    "rg",
+    ["--files", "--color=never"],
+    {
+      cwd: key,
+      encoding: "utf8",
+      timeout: 3_000,
+      maxBuffer: 4 * 1024 * 1024,
+    },
+    (error, stdout) => {
+      if (!error && typeof stdout === "string") {
+        storeCachedRepoFiles(key, parseRgFilesOutput(stdout), Date.now(), gen)
+        refreshingRepos.delete(key)
+        return
+      }
+      // On non-timeout errors (missing rg, exit 2, ignore errors), fall back asynchronously.
+      if (!isTimeoutError(error)) {
+        void walkRepoFilesAsync(key)
+          .then((files) => storeCachedRepoFiles(key, files, Date.now(), gen))
+          .finally(() => refreshingRepos.delete(key))
+        return
+      }
+      refreshingRepos.delete(key)
+    }
+  )
+}
 
 /** Clear cached recursive file indices (called on `/reload` or tests). */
 export function invalidateRepoFileCache(cwd?: string): void {
+  repoCacheGeneration += 1
   if (cwd === undefined) repoFileCache.clear()
   else repoFileCache.delete(path.resolve(cwd))
 }
@@ -65,12 +150,19 @@ function walkRepoFilesFallback(root: string): string[] {
 }
 
 /** List repository files under `cwd` (respecting `.gitignore` via `rg --files`
- * when available, falling back to a bounded fs walk). Cached for 5s. */
+ * when available, falling back to a bounded fs walk). Uses stale-while-revalidate
+ * caching (30s TTL, LRU-bounded) so expired caches never freeze the TUI on keystrokes. */
 export function listRepoFiles(cwd: string, now = Date.now()): string[] {
   const key = path.resolve(cwd)
   const cached = repoFileCache.get(key)
-  if (cached && now - cached.at < REPO_FILE_CACHE_TTL_MS) return cached.files
+  if (cached) {
+    if (now - cached.at < REPO_FILE_CACHE_TTL_MS) return cached.files
+    // Stale-while-revalidate: serve immediately and refresh off the event loop.
+    scheduleBackgroundRepoRefresh(key)
+    return cached.files
+  }
   let files: string[]
+  const gen = repoCacheGeneration
   try {
     const raw = execFileSync("rg", ["--files", "--color=never"], {
       cwd: key,
@@ -79,15 +171,19 @@ export function listRepoFiles(cwd: string, now = Date.now()): string[] {
       maxBuffer: 4 * 1024 * 1024,
       stdio: ["ignore", "pipe", "ignore"],
     })
-    files = raw
-      .split(/\r?\n/)
-      .map((line) => line.replace(/\\/g, "/").trim())
-      .filter(Boolean)
-      .slice(0, REPO_FILE_MAX_ENTRIES)
-  } catch {
-    files = walkRepoFilesFallback(key)
+    files = parseRgFilesOutput(raw)
+  } catch (error) {
+    // Only skip the synchronous fs fallback when `rg` actually timed out;
+    // for missing `rg` or non-timeout errors (e.g. empty/permission exit 1/2),
+    // still fall back cleanly.
+    if (isTimeoutError(error)) {
+      files = []
+      scheduleBackgroundRepoRefresh(key)
+    } else {
+      files = walkRepoFilesFallback(key)
+    }
   }
-  repoFileCache.set(key, { files, at: now })
+  storeCachedRepoFiles(key, files, now, gen)
   return files
 }
 

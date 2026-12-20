@@ -16,6 +16,8 @@
 import fs from "node:fs"
 import path from "node:path"
 
+import { readTextFileOrNull, writeAtomicFileSync } from "../util/fs"
+
 export const HOSTS_FILE_NAME = "hosts.json"
 export const PROJECT_HOSTS_DIR = ".cognia"
 /** Owner read/write only. The device private key lives in here. */
@@ -108,23 +110,9 @@ export interface HostsFs {
 }
 
 export const realHostsFs: HostsFs = {
-  read: (target) => {
-    try {
-      return fs.readFileSync(target, "utf8")
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null
-      throw error
-    }
-  },
+  read: readTextFileOrNull,
   write: (target, content, mode) => {
-    fs.writeFileSync(target, content, { mode })
-    // writeFileSync applies `mode` only when it creates the file, so an
-    // existing file keeps whatever permissions it had. Set them again.
-    try {
-      fs.chmodSync(target, mode)
-    } catch {
-      // Best effort. Windows ignores chmod and does not enforce these bits.
-    }
+    writeAtomicFileSync(target, content, mode)
   },
   mkdirp: (dir) => {
     fs.mkdirSync(dir, { recursive: true })

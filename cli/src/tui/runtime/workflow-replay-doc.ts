@@ -9,6 +9,7 @@
  * `buildDagAscii`, `buildStepInspectorDoc`) — no Dexie, no Ink, no duplication.
  */
 import type { RunStatus, WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
+import { aggregateRunUsage } from "@/lib/workflow/runs/usage-aggregate"
 
 import { buildDagAscii, type DagEdgeLike, type DagNodeLike } from "./workflow-dag"
 import { buildRunTimeline } from "./workflow-run-timeline"
@@ -40,9 +41,25 @@ export function buildRunReplayDoc(input: RunReplayInput): string {
   ]
 
   // Per-step detail only for steps that actually ran (skip never-reached ones).
+  // Pre-compute run usage and group events by stepId once so replay generation
+  // runs in O(S + E) instead of O(S × E).
   const ran = input.steps.filter((s) => s.status !== "pending")
   if (ran.length > 0) {
-    const details = ran.map((s) => buildStepInspectorDoc(s, input.events)).join(SEP)
+    const precomputedUsage = aggregateRunUsage(input.events)
+    const eventsByStep = new Map<string, WorkflowRunEventRow[]>()
+    for (const event of input.events) {
+      if (!event.stepId) continue
+      const list = eventsByStep.get(event.stepId)
+      if (list) list.push(event)
+      else eventsByStep.set(event.stepId, [event])
+    }
+    const details = ran
+      .map((s) =>
+        buildStepInspectorDoc(s, eventsByStep.get(s.id) ?? [], {
+          stepUsage: precomputedUsage.perStep[s.id],
+        })
+      )
+      .join(SEP)
     sections.push(`## Step details${SEP}${details}`)
   }
 

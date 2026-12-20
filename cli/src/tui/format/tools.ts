@@ -3,7 +3,7 @@
  * diff-tool predicate, the TodoWrite parser, plus display-name normalization,
  * diff stats, and result-size hints for the tool card. No Ink, no I/O.
  */
-import { formatEditDiff, bareToolName } from "../markdown/diff"
+import { countEditDiff, bareToolName } from "../markdown/diff"
 import { elideImageData } from "./result-images"
 import { truncateToWidth } from "../markdown/width"
 import type { Todo, ToolCell } from "../state/types"
@@ -515,19 +515,13 @@ export interface DiffStat {
 }
 
 /**
- * Count added / removed lines for a diff tool by reusing the diff renderer
- * ({@link formatEditDiff}). Non-diff tools (and inputs the renderer can't
- * parse) yield zeros.
+ * Count added / removed lines for a diff tool without running inline word
+ * pairing or move detection ({@link countEditDiff}). Non-diff tools (and inputs
+ * the parser can't parse) yield zeros.
  */
 export function diffStat(toolName: string, input: Record<string, unknown>): DiffStat {
   if (!isDiffTool(toolName)) return { added: 0, removed: 0 }
-  let added = 0
-  let removed = 0
-  for (const line of formatEditDiff(toolName, input)) {
-    if (line.kind === "add") added++
-    else if (line.kind === "del") removed++
-  }
-  return { added, removed }
+  return countEditDiff(toolName, input)
 }
 
 /** Magnitude of a tool result, for the collapsed-card size hint. */
@@ -574,10 +568,33 @@ export function coerceResultText(result: unknown): string {
  * lines") without expanding. Strings are measured directly; objects by their
  * JSON serialization. Nullish / empty results → zeros.
  */
+function countLinesFast(text: string): number {
+  let lines = 1
+  let pos = text.indexOf("\n")
+  while (pos !== -1) {
+    lines += 1
+    pos = text.indexOf("\n", pos + 1)
+  }
+  return lines
+}
+
+function firstNonBlankLine(text: string): string {
+  let start = 0
+  while (start <= text.length) {
+    const nl = text.indexOf("\n", start)
+    const end = nl === -1 ? text.length : nl
+    const trimmed = text.slice(start, end).trim()
+    if (trimmed.length > 0) return trimmed
+    if (nl === -1) break
+    start = nl + 1
+  }
+  return ""
+}
+
 export function summarizeResult(result: unknown): ResultSize {
   const text = coerceResultText(result)
   if (text.length === 0) return { lines: 0, bytes: 0 }
-  return { lines: text.split("\n").length, bytes: text.length }
+  return { lines: countLinesFast(text), bytes: text.length }
 }
 
 /**
@@ -605,10 +622,6 @@ export function resultPreview(result: unknown, max = 60): string {
     return detail.length > max ? detail.slice(0, max - 1) + "…" : detail
   }
   const text = toolResultPreviewText(result)
-  const line =
-    text
-      .split("\n")
-      .find((l) => l.trim().length > 0)
-      ?.trim() ?? ""
+  const line = firstNonBlankLine(text)
   return line.length > max ? line.slice(0, max - 1) + "…" : line
 }

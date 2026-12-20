@@ -13,6 +13,7 @@ import path from "node:path"
 import type { EngineMcpConfigFile } from "@cognia/agent-contracts/engine-launch"
 import { ENGINE_MCP_SERVERS_ENV } from "@cognia/agent-contracts/engine-launch"
 import { isIsolatedLaunch } from "@cognia/agent-contracts/engine-launch-profile"
+import { parseJsonc as sharedParseJsonc } from "@/lib/jsonc"
 
 import { mcpConfigFile } from "./launch-descriptor"
 import type { NodeExternalAgentSpawnConfig } from "./node-backend"
@@ -48,44 +49,10 @@ class InvalidMcpConfiguration extends Error {
 /** A bounded JSONC object, without rewriting comment-like text or commas inside strings. */
 export function parseJsonc(raw: string): Record<string, unknown> {
   const invalid = () => new Error("not a valid bounded JSONC object")
-  if (new TextEncoder().encode(raw).length > MAX_JSON_BYTES) throw invalid()
-  let text = ""
-  let string = false
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i]
-    if (string) {
-      text += ch
-      if (ch === "\\") text += raw[++i] ?? ""
-      else if (ch === '"') string = false
-    } else if (ch === '"') {
-      string = true
-      text += ch
-    } else if (ch === "/" && raw[i + 1] === "/") {
-      while (i + 1 < raw.length && raw[i + 1] !== "\n") i++
-      text += " "
-    } else if (ch === "/" && raw[i + 1] === "*") {
-      const end = raw.indexOf("*/", i + 2)
-      if (end < 0) throw invalid()
-      i = end + 1
-      text += " "
-    } else text += ch
-  }
-  let cleaned = ""
-  string = false
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]
-    if (string) {
-      cleaned += ch
-      if (ch === "\\") cleaned += text[++i] ?? ""
-      else if (ch === '"') string = false
-    } else if (ch === '"') {
-      string = true
-      cleaned += ch
-    } else if (ch !== "," || !/^\s*[}\]]/.test(text.slice(i + 1))) cleaned += ch
-  }
+  if (Buffer.byteLength(raw, "utf8") > MAX_JSON_BYTES) throw invalid()
   let value: unknown
   try {
-    value = JSON.parse(cleaned)
+    value = sharedParseJsonc(raw)
   } catch {
     throw invalid()
   }

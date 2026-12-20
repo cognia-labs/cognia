@@ -424,19 +424,12 @@ describe("defaultDiscoverDiskPlugins", () => {
       async readDir() {
         return ["demo"]
       },
-      // discoverPlugins parses this first (valid), then defaultDiscover re-reads
-      // the SAME path — return valid for the scan, invalid is simulated by a
-      // second reader. Simplest: return a manifest discoverPlugins accepts but
-      // that JSON.parse later rejects is impossible, so force the re-read to throw.
-      readText: jest
-        .fn()
-        .mockResolvedValueOnce(
-          JSON.stringify({ id: "demo", name: "Demo", version: "1.0.0", type: "frontend" })
-        )
-        .mockRejectedValueOnce(new Error("vanished")),
+      // Single-pass discovery reads each manifest once; malformed JSON is skipped cleanly.
+      readText: jest.fn().mockResolvedValueOnce("{not valid json"),
     }
     const entries = await defaultDiscoverDiskPlugins(["/proj"], fs)
     expect(entries).toEqual([])
+    expect(fs.readText).toHaveBeenCalledTimes(1)
   })
 
   it("reads through the real default fs when none is injected", async () => {

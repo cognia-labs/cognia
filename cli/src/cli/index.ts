@@ -256,7 +256,7 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       const fn = deps.provider ?? (await import("./provider-command")).providerCommand
       return fn(args, { out })
     }
-    if (args.command) {
+    if (args.command && !KNOWN_COMMANDS.has(args.command)) {
       const { matchDerived, dispatchDerived } = await import("./api-dispatch")
       const derivedHelp = matchDerived(args)
       if (derivedHelp) return dispatchDerived(args, derivedHelp, { out, argv })

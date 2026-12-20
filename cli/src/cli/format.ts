@@ -130,8 +130,14 @@ function isScalar(value: unknown): boolean {
 /** Column-aligned table for an array of flat-ish objects. */
 export function renderTable(rows: Array<Record<string, unknown>>): string {
   const columns: string[] = []
+  const seenColumns = new Set<string>()
   for (const row of rows) {
-    for (const key of Object.keys(row)) if (!columns.includes(key)) columns.push(key)
+    for (const key of Object.keys(row)) {
+      if (!seenColumns.has(key)) {
+        seenColumns.add(key)
+        columns.push(key)
+      }
+    }
   }
   if (columns.length === 0) return ""
   const cells = rows.map((row) => columns.map((column) => scalarText(row[column])))

@@ -22,7 +22,7 @@ import {
   type SubagentModelOverride,
 } from "./schema"
 import { userConfigPath, type FileReader } from "./load"
-import { writeAtomicFile } from "./credentials"
+import { readTextFileOrNull, writeAtomicFileSync } from "../util/fs"
 import type { BuiltinToolsConfig } from "@cognia/agent-config-types"
 
 export interface ConfigMutateFs {
@@ -32,15 +32,8 @@ export interface ConfigMutateFs {
 }
 
 export const realConfigMutateFs: ConfigMutateFs = {
-  read: (p) => {
-    try {
-      return fs.readFileSync(p, "utf8")
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null
-      throw err
-    }
-  },
-  write: (p, content) => writeAtomicFile(p, content, 0o600),
+  read: readTextFileOrNull,
+  write: (p, content) => writeAtomicFileSync(p, content, 0o600),
   mkdirp: (dir) => fs.mkdirSync(dir, { recursive: true, mode: 0o700 }),
 }
 
@@ -108,11 +101,7 @@ export function setConfigValue(
   const current = readUserConfig(home, fsx)
   const scalar =
     key === "sidebar" && (value === "true" || value === "false") ? value === "true" : value
-  const merged = cliConfigFileSchema.parse({ ...current, [key]: scalar })
-  const target = userConfigPath(home)
-  fsx.mkdirp(path.dirname(target))
-  fsx.write(target, JSON.stringify(merged, null, 2) + "\n")
-  return target
+  return writeMergedConfig(home, { ...current, [key]: scalar }, fsx)
 }
 
 /**
@@ -137,11 +126,7 @@ export function setProviderModel(
     ...rest.providers,
     [providerId]: { ...rest.providers?.[providerId], model: modelId },
   }
-  const merged = cliConfigFileSchema.parse({ ...rest, providers })
-  const target = userConfigPath(home)
-  fsx.mkdirp(path.dirname(target))
-  fsx.write(target, JSON.stringify(merged, null, 2) + "\n")
-  return target
+  return writeMergedConfig(home, { ...rest, providers }, fsx)
 }
 
 /**
@@ -167,11 +152,7 @@ export function setAgentBackendModel(
     ...current.agentBackends,
     [presetId]: { ...current.agentBackends?.[presetId], model: modelId },
   }
-  const merged = cliConfigFileSchema.parse({ ...current, agentBackends })
-  const target = userConfigPath(home)
-  fsx.mkdirp(path.dirname(target))
-  fsx.write(target, JSON.stringify(merged, null, 2) + "\n")
-  return target
+  return writeMergedConfig(home, { ...current, agentBackends }, fsx)
 }
 
 /**
@@ -199,11 +180,7 @@ export function setProviderBaseURL(
   } else {
     providers[providerId] = { ...existing, baseURL }
   }
-  const merged = cliConfigFileSchema.parse({ ...current, providers })
-  const target = userConfigPath(home)
-  fsx.mkdirp(path.dirname(target))
-  fsx.write(target, JSON.stringify(merged, null, 2) + "\n")
-  return target
+  return writeMergedConfig(home, { ...current, providers }, fsx)
 }
 
 /**
@@ -230,11 +207,7 @@ export function setProviderAccount(
     if (!trimmed) throw new Error("provider account name is required")
     providers[id] = { ...existing, account: trimmed }
   }
-  const merged = cliConfigFileSchema.parse({ ...current, providers })
-  const target = userConfigPath(home)
-  fsx.mkdirp(path.dirname(target))
-  fsx.write(target, JSON.stringify(merged, null, 2) + "\n")
-  return target
+  return writeMergedConfig(home, { ...current, providers }, fsx)
 }
 
 /**
@@ -264,11 +237,7 @@ export function setBackendExtensionPolicy(
   }
   // Parsed, not cast: an unknown policy has to fail here, with the enum's own
   // message, rather than reach a spawn that would silently fall back.
-  const merged = cliConfigFileSchema.parse({ ...current, agentBackends })
-  const target = userConfigPath(home)
-  fsx.mkdirp(path.dirname(target))
-  fsx.write(target, JSON.stringify(merged, null, 2) + "\n")
-  return target
+  return writeMergedConfig(home, { ...current, agentBackends }, fsx)
 }
 
 /**
@@ -312,11 +281,7 @@ export function setEditorConfig(
   const prior: EditorConfig =
     typeof current.editor === "string" ? { command: current.editor } : (current.editor ?? {})
   const editor = { ...prior, ...patch }
-  const merged = cliConfigFileSchema.parse({ ...current, editor })
-  const target = userConfigPath(home)
-  fsx.mkdirp(path.dirname(target))
-  fsx.write(target, JSON.stringify(merged, null, 2) + "\n")
-  return target
+  return writeMergedConfig(home, { ...current, editor }, fsx)
 }
 
 /**
@@ -349,11 +314,7 @@ export function setKeybindings(
     else keybindings[id] = spec
   }
   const next = Object.keys(keybindings).length > 0 ? keybindings : undefined
-  const merged = cliConfigFileSchema.parse({ ...current, keybindings: next })
-  const target = userConfigPath(home)
-  fsx.mkdirp(path.dirname(target))
-  fsx.write(target, JSON.stringify(merged, null, 2) + "\n")
-  return target
+  return writeMergedConfig(home, { ...current, keybindings: next }, fsx)
 }
 
 /**
@@ -368,14 +329,14 @@ export function setAdditionalRoots(
   fsx: ConfigMutateFs = realConfigMutateFs
 ): string {
   const current = readUserConfig(home, fsx)
-  const merged = cliConfigFileSchema.parse({
-    ...current,
-    additionalRoots: roots.length > 0 ? roots : undefined,
-  })
-  const target = userConfigPath(home)
-  fsx.mkdirp(path.dirname(target))
-  fsx.write(target, JSON.stringify(merged, null, 2) + "\n")
-  return target
+  return writeMergedConfig(
+    home,
+    {
+      ...current,
+      additionalRoots: roots.length > 0 ? roots : undefined,
+    },
+    fsx
+  )
 }
 
 /**
@@ -390,15 +351,15 @@ export function setPluginToolsConfig(
   fsx: ConfigMutateFs = realConfigMutateFs
 ): string {
   const current = readUserConfig(home, fsx)
-  const merged = cliConfigFileSchema.parse({ ...current, pluginTools: enabled })
-  const target = userConfigPath(home)
-  fsx.mkdirp(path.dirname(target))
-  fsx.write(target, JSON.stringify(merged, null, 2) + "\n")
-  return target
+  return writeMergedConfig(home, { ...current, pluginTools: enabled }, fsx)
 }
 
 /** Shared writer: validate the merged config and write it, returning the path. */
-function writeMergedConfig(home: string, merged: CliConfigFile, fsx: ConfigMutateFs): string {
+function writeMergedConfig(
+  home: string,
+  merged: Record<string, unknown>,
+  fsx: ConfigMutateFs
+): string {
   const validated = cliConfigFileSchema.parse(merged)
   const target = userConfigPath(home)
   fsx.mkdirp(path.dirname(target))

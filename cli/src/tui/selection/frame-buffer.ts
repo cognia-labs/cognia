@@ -259,7 +259,21 @@ export function createFrameBuffer(base: FrameStream, opts?: FrameBufferOptions):
       cursorRow = Math.max(0, styled.length - 1 - up)
       dirty = "all"
     }
-    plainLines = styled.map(stripAnsi)
+    if (dirty === "all") {
+      plainLines = styled.map(stripAnsi)
+    } else {
+      if (plainLines.length !== styled.length) {
+        plainLines.length = styled.length
+      }
+      for (const row of dirty) {
+        if (row >= 0 && row < styled.length) {
+          plainLines[row] = stripAnsi(styled[row]!)
+        }
+      }
+      for (let i = 0; i < plainLines.length; i += 1) {
+        if (plainLines[i] === undefined) plainLines[i] = stripAnsi(styled[i]!)
+      }
+    }
     for (const cb of listeners) cb(dirty)
   }
 

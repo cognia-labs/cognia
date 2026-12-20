@@ -262,10 +262,13 @@ export async function defaultDiscoverDiskPlugins(
   const entries: DiskPluginEntry[] = []
   for (const info of infos) {
     try {
-      const text = fs
-        ? await fs.readText(path.join(info.dir, "plugin.json"))
-        : await nodeFsPromises.readFile(path.join(info.dir, "plugin.json"), "utf8")
-      const manifest = JSON.parse(text) as PluginManifest
+      const manifest = info.rawManifest
+        ? (info.rawManifest as unknown as PluginManifest)
+        : (JSON.parse(
+            fs
+              ? await fs.readText(path.join(info.dir, "plugin.json"))
+              : await nodeFsPromises.readFile(path.join(info.dir, "plugin.json"), "utf8")
+          ) as PluginManifest)
       entries.push({ id: info.id, dir: info.dir, manifest, supported: info.supported })
     } catch {
       // Skip a plugin whose manifest vanished or won't parse between scan + read.

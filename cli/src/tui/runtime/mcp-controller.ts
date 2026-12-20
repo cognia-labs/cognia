@@ -14,6 +14,7 @@ import {
 } from "../../agent/tool-host/mcp-status"
 import type { ResolvedConfig } from "../../config/schema"
 import { createCliTranslator } from "../i18n"
+import { isRecord } from "../primitives"
 import { sessionMcpRows, runtimeMcpRowId } from "./mcp-session-view"
 import type { McpPanelServer } from "./mcp-panel-model"
 import path from "node:path"
@@ -122,10 +123,6 @@ export interface McpDeps {
 
 /** Flag keys consumed by `/mcp add` itself; everything else is a preset field. */
 const RESERVED_ADD_FLAGS = new Set(["name", "preset", "transport", "command", "url", "args"])
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
 
 function loadServers(deps: McpDeps): McpServer[] {
   if (deps.load) return deps.load()

@@ -22,6 +22,13 @@ import {
   runProcessEntrypoint,
 } from "./entry-runtime"
 
+/**
+ * Pure control-plane / config / durability commands that touch no Dexie tables,
+ * React/Ink UI, vector adapters, or local external-agent process table. Running
+ * them directly avoids ~150-300 ms of host-runtime preamble on every invocation.
+ */
+const LIGHTWEIGHT_COMMANDS = new Set(["config", "auth", "update", "durability", "host", "api"])
+
 async function boot(): Promise<number> {
   const role = selectRole(process.env)
   if (role === "sidecar") {
@@ -74,12 +81,34 @@ async function boot(): Promise<number> {
     return ok ? 0 : 1
   }
 
-  // Version probes need no database, vector adapters or agent runtime.
-  // Leave flags in a larger command to the normal parser (including passthrough).
+  // Version, help, and pure control-plane commands need no database, React,
+  // vector adapters or external-agent host. Leave flags in larger commands to
+  // the normal host-runtime boot path.
   if (process.argv.length === 3 && ["--version", "-v", "version"].includes(process.argv[2])) {
     installClosedPipeHandler(process)
     process.stdout.write(`${VERSION}\n`)
     return 0
+  }
+  if (process.argv.length === 3 && ["--help", "-h", "help"].includes(process.argv[2])) {
+    installClosedPipeHandler(process)
+    const { HELP } = await import("./index")
+    process.stdout.write(HELP)
+    return 0
+  }
+  if (
+    process.argv.length === 4 &&
+    process.argv[2] === "chat" &&
+    ["--help", "-h"].includes(process.argv[3])
+  ) {
+    installClosedPipeHandler(process)
+    const { CHAT_CLI_HELP } = await import("./index")
+    process.stdout.write(CHAT_CLI_HELP)
+    return 0
+  }
+  if (process.argv.length >= 3 && LIGHTWEIGHT_COMMANDS.has(process.argv[2])) {
+    installClosedPipeHandler(process)
+    const { main } = await import("./index")
+    return await main(process.argv.slice(2))
   }
 
   const main = await withCliProductionEnvironment(async () => {

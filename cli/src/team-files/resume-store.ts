@@ -23,6 +23,8 @@ import path from "node:path"
 
 import type { TeamFilePrecondition } from "@/types/team-files"
 
+import { writeAtomicFileSync } from "../util/fs"
+
 export interface UploadResumeRecord {
   uploadId: string
   idempotencyKey: string
@@ -72,9 +74,7 @@ export const realResumeStoreFs: ResumeStoreFs = {
   },
   write: (file, content) => {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: MODE_0700 })
-    const temp = `${file}.${process.pid}.tmp`
-    fs.writeFileSync(temp, content, { mode: MODE_0600 })
-    fs.renameSync(temp, file)
+    writeAtomicFileSync(file, content, MODE_0600)
   },
   remove: (file) => {
     fs.rmSync(file, { force: true })
@@ -112,6 +112,8 @@ export function samePrecondition(a: TeamFilePrecondition, b: TeamFilePreconditio
 }
 
 export class UploadResumeStore {
+  private cache = new Map<string, { raw: string; record: UploadResumeRecord }>()
+
   constructor(
     readonly dir: string,
     private readonly fsImpl: ResumeStoreFs = realResumeStoreFs
@@ -121,16 +123,29 @@ export class UploadResumeStore {
     return path.join(this.dir, `${encodeURIComponent(uploadId)}.json`)
   }
 
-  /** Every readable record; an unreadable file is left alone. */
+  /** Every readable record; an unreadable file is left alone. Reconciles against
+   * current directory entries so concurrent processes adding/removing files remain visible
+   * while avoiding re-parsing unchanged records. */
   list(): UploadResumeRecord[] {
+    const names = new Set(this.fsImpl.list(this.dir).filter((name) => name.endsWith(".json")))
+    for (const cachedName of this.cache.keys()) {
+      if (!names.has(cachedName)) this.cache.delete(cachedName)
+    }
     const records: UploadResumeRecord[] = []
-    for (const name of this.fsImpl.list(this.dir)) {
-      if (!name.endsWith(".json")) continue
+    for (const name of names) {
+      const existing = this.cache.get(name)
+      if (existing) {
+        records.push(existing.record)
+        continue
+      }
       const raw = this.fsImpl.read(path.join(this.dir, name))
       if (!raw) continue
       try {
         const parsed = JSON.parse(raw) as unknown
-        if (isRecord(parsed)) records.push(parsed)
+        if (isRecord(parsed)) {
+          this.cache.set(name, { raw, record: parsed })
+          records.push(parsed)
+        }
       } catch {
         // Half-written by a crashed run: not ours to guess at.
       }
@@ -139,11 +154,14 @@ export class UploadResumeStore {
   }
 
   save(record: UploadResumeRecord): void {
-    this.fsImpl.write(this.file(record.uploadId), JSON.stringify(record, null, 2))
+    const raw = JSON.stringify(record, null, 2)
+    this.fsImpl.write(this.file(record.uploadId), raw)
+    this.cache.set(`${encodeURIComponent(record.uploadId)}.json`, { raw, record })
   }
 
   remove(uploadId: string): void {
     this.fsImpl.remove(this.file(uploadId))
+    this.cache.delete(`${encodeURIComponent(uploadId)}.json`)
   }
 
   /** Records the server has let lapse are dropped. */

@@ -356,12 +356,14 @@ export interface DownloadContext {
   onProgress?: (path: string, done: number, total: number) => void
 }
 
-async function localState(dest: string): Promise<"missing" | "file" | "directory"> {
+async function localState(
+  dest: string
+): Promise<{ kind: "missing" } | { kind: "directory" } | { kind: "file"; size: number }> {
   try {
     const stat = await fs.stat(dest)
-    return stat.isDirectory() ? "directory" : "file"
+    return stat.isDirectory() ? { kind: "directory" } : { kind: "file", size: stat.size }
   } catch {
-    return "missing"
+    return { kind: "missing" }
   }
 }
 
@@ -383,8 +385,12 @@ export async function downloadOne(
   const base = { path: entry.path, dest, versionId: version.id }
   try {
     const state = await localState(dest)
-    if (state === "directory") throw new LocalFileExistsError(dest, true)
-    if (state === "file" && !ctx.force) {
+    if (state.kind === "directory") throw new LocalFileExistsError(dest, true)
+    if (state.kind === "file" && !ctx.force) {
+      // Reject size mismatches before hashing potentially large local files.
+      if (state.size !== version.byteLength) {
+        throw new LocalFileExistsError(dest, false)
+      }
       const local = await localDigest(dest)
       if (local.sha256 === version.sha256 && local.size === version.byteLength) {
         return {

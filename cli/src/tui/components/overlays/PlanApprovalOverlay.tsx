@@ -65,10 +65,13 @@ export function PlanApprovalOverlay({
   const viewport = Math.max(1, height - headerRows - detailRows - footerRows)
   const [showDiff, setShowDiff] = React.useState(false)
   const [feedbackDraft, setFeedbackDraft] = React.useState<string | null>(null)
-  const renderedSource =
-    showDiff && prevPlan != null && raw != null
-      ? `\`\`\`diff\n${planDiffText(prevPlan, raw)}\n\`\`\``
-      : raw
+  const renderedSource = React.useMemo(
+    () =>
+      showDiff && prevPlan != null && raw != null
+        ? `\`\`\`diff\n${planDiffText(prevPlan, raw)}\n\`\`\``
+        : raw,
+    [showDiff, prevPlan, raw]
+  )
   const lines = React.useMemo(
     () =>
       renderedSource?.trim()

@@ -249,25 +249,78 @@ function toBytes(chunk: unknown): Uint8Array | null {
  * transient preview; the final `ShellResult` is re-decoded correctly).
  */
 function makeCollector(onChunk?: (text: string) => void) {
+  const MAX_SHELL_OUTPUT_BYTES = 16 * 1024 * 1024
   const bytes: Uint8Array[] = []
+  let byteTotal = 0
   let str = ""
   let sawBytes = false
+  let truncated = false
   const live = new TextDecoder("utf-8", { fatal: false })
   return {
     feed(chunk: unknown) {
       const b = toBytes(chunk)
       if (b) {
         sawBytes = true
-        bytes.push(b)
         onChunk?.(live.decode(b, { stream: true }))
+        if (byteTotal < MAX_SHELL_OUTPUT_BYTES) {
+          const remaining = MAX_SHELL_OUTPUT_BYTES - byteTotal
+          const slice = b.length > remaining ? b.subarray(0, remaining) : b
+          bytes.push(slice)
+          byteTotal += slice.length
+          if (b.length > remaining) truncated = true
+        } else {
+          truncated = true
+        }
       } else {
         const s = String(chunk)
-        str += s
         onChunk?.(s)
+        if (str.length < MAX_SHELL_OUTPUT_BYTES) {
+          const remaining = MAX_SHELL_OUTPUT_BYTES - str.length
+          if (s.length > remaining) {
+            str += s.slice(0, remaining)
+            truncated = true
+          } else {
+            str += s
+          }
+        } else {
+          truncated = true
+        }
       }
     },
     final(): string {
-      return sawBytes ? decodeConsoleBytes(concat(bytes)) : str
+      let text: string
+      if (sawBytes) {
+        let joined = concat(bytes)
+        if (truncated && joined.length > 0) {
+          // Trim any trailing incomplete UTF-8 sequence so strict UTF-8 detection
+          // in `decodeConsoleBytes` does not fall back to an OEM code page.
+          let end = joined.length
+          let back = 0
+          while (back < 3 && end - 1 - back >= 0 && (joined[end - 1 - back]! & 0xc0) === 0x80) {
+            back += 1
+          }
+          const leadIdx = end - 1 - back
+          if (leadIdx >= 0) {
+            const lead = joined[leadIdx]!
+            const expectedLen =
+              lead < 0x80
+                ? 1
+                : (lead & 0xe0) === 0xc0
+                  ? 2
+                  : (lead & 0xf0) === 0xe0
+                    ? 3
+                    : (lead & 0xf8) === 0xf0
+                      ? 4
+                      : 1
+            if (back + 1 < expectedLen) end = leadIdx
+          }
+          if (end < joined.length) joined = joined.subarray(0, end)
+        }
+        text = decodeConsoleBytes(joined)
+      } else {
+        text = str
+      }
+      return truncated ? `${text}\n[output truncated at ${MAX_SHELL_OUTPUT_BYTES} bytes]` : text
     },
   }
 }

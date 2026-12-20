@@ -1,4 +1,5 @@
 /** Verified Node-only bundles. This is a host module, never a renderer import. */
+import { AsyncLocalStorage } from "node:async_hooks"
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
@@ -187,18 +188,43 @@ function filesUnder(root: string, prefix = ""): string[] {
     })
 }
 
+interface VerificationTx {
+  active: boolean
+  readonly map: WeakMap<NativeAgentBridgeRegistry, Set<NativeAgentBridgeId>>
+}
+
+const verificationTx = new AsyncLocalStorage<VerificationTx>()
+
+/**
+ * Deduplicate redundant `NativeAgentBridgeRegistry.verify()` filesystem/SHA-256
+ * sweeps across one synchronous validation burst. The scope is sealed (`active
+ * = false`) in `finally` the instant `fn()` returns or throws, so no async
+ * continuation, timer, event listener, or spawned child resource can ever reuse
+ * cached verification state after the burst ends.
+ */
+export function withNativeBridgeVerificationScope<T>(fn: () => T): T {
+  const tx: VerificationTx = { active: true, map: new WeakMap() }
+  try {
+    return verificationTx.run(tx, fn)
+  } finally {
+    tx.active = false
+  }
+}
+
 /** Separate registry enables isolated behavioral tests; production owns one
  * instance with an owned layout root and verified plain Node interpreter.
  */
 export class NativeAgentBridgeRegistry {
   private readonly registered = new Map<NativeAgentBridgeId, NativeAgentBridgeLaunch>()
   private readonly interpreterIdentity: string
+  private readonly pinsJson: string
   constructor(
     private readonly root: string,
     private readonly pins: NativeAgentBridgePins,
     private readonly node: string
   ) {
     this.interpreterIdentity = interpreterFileIdentity(fs.realpathSync(node))
+    this.pinsJson = JSON.stringify(pins)
   }
 
   private verifyInterpreter(): void {
@@ -208,12 +234,15 @@ export class NativeAgentBridgeRegistry {
       /* A removed interpreter revokes the registered invocation. */
     }
     this.registered.clear()
+    verificationTx.getStore()?.map.delete(this)
     throw new Error(
       "The verified native bridge interpreter changed; restart Cognia with plain Node.js 26+ available"
     )
   }
 
   private verify(bridge: NativeAgentBridgeId): void {
+    const tx = verificationTx.getStore()
+    if (tx?.active && tx.map.get(this)?.has(bridge)) return
     if (!fs.lstatSync(this.root).isDirectory())
       throw new Error("native bridge bundle directory missing or redirected")
     if (
@@ -249,7 +278,7 @@ export class NativeAgentBridgeRegistry {
     for (const metadata of ["integrity.json", "pins.json"])
       if (
         JSON.stringify(JSON.parse(fs.readFileSync(path.join(this.root, metadata), "utf8"))) !==
-        JSON.stringify(this.pins)
+        this.pinsJson
       )
         throw new Error(`native bridge metadata differs from embedded pins: ${metadata}`)
     for (const [file, sha] of Object.entries(expected)) {
@@ -259,6 +288,14 @@ export class NativeAgentBridgeRegistry {
       if (digest(path.join(this.root, file)) !== sha)
         throw new Error(`native bridge integrity mismatch: ${file}`)
     }
+    if (tx?.active) {
+      let verified = tx.map.get(this)
+      if (!verified) {
+        verified = new Set()
+        tx.map.set(this, verified)
+      }
+      verified.add(bridge)
+    }
   }
 
   resolve(id: string): NativeAgentBridgeLaunch {
@@ -267,6 +304,7 @@ export class NativeAgentBridgeRegistry {
       throw new Error("Codebuff requires Cognia's mandatory macOS/Linux network-off sandbox")
     this.verifyInterpreter()
     this.registered.delete(id)
+    verificationTx.getStore()?.map.get(this)?.delete(id)
     try {
       this.verify(id)
     } catch (error) {

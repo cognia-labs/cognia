@@ -116,7 +116,7 @@ function oneLine(value: string) {
 
 /** The app forwards events through its existing input router, so an approval
  * or composer can never consume the same keystroke as the sidebar. */
-export function SessionSidebar({
+function SessionSidebarImpl({
   sessions,
   recent,
   onRecent,
@@ -599,3 +599,6 @@ export function SessionSidebar({
     </Box>
   )
 }
+
+export const SessionSidebar = React.memo(SessionSidebarImpl)
+SessionSidebar.displayName = "SessionSidebar"

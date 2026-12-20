@@ -3,13 +3,10 @@ import Dexie, { type Subscription } from "dexie"
 import { splitTemplateArgs } from "@/lib/slash-commands/apply-template"
 
 import { runGit as defaultRunGit, type ExecResult } from "../../agent/run-git"
+import { clamp, errorMessage, truncate } from "../primitives"
 import type { CompanionRequirement, DocumentFormat, TuiAction } from "../state/types"
 
-/** Extract a human-readable message from an unknown thrown value. */
-export function errorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message
-  return String(err)
-}
+export { clamp, errorMessage, truncate }
 
 /**
  * Open the scrollable {@link DocumentViewer} pager with a rendered body. Used by
@@ -37,17 +34,6 @@ export function openDocument(
       ...(doc.requiredTools?.length ? { requiredTools: doc.requiredTools } : {}),
     },
   })
-}
-
-/** Truncate a label to keep the activity pill / select rows compact. */
-export function truncate(text: string, max = 60): string {
-  const t = text.trim()
-  return t.length <= max ? t : `${t.slice(0, max - 1)}…`
-}
-
-/** Clamp a numeric value into `[lo, hi]`. */
-export function clamp(n: number, lo: number, hi: number): number {
-  return Math.min(hi, Math.max(lo, n))
 }
 
 /**

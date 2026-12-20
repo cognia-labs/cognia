@@ -257,7 +257,10 @@ export function UsagePanel({
     if (key.escape || key.return) return onClose()
     scroll.onKey(input, key)
   })
-  const rows = usagePanelRows(usage, model, totals, contextWindow, pricing)
+  const rows = React.useMemo(
+    () => usagePanelRows(usage, model, totals, contextWindow, pricing),
+    [usage, model, totals, contextWindow, pricing]
+  )
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1}>
       <Text bold color={theme.accent}>

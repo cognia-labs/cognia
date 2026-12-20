@@ -23,12 +23,16 @@ import type {
   TerminalWaitResult,
 } from "@/lib/native/external-agent"
 
+const MAX_RETAINED_TERMINAL_BYTES = 4 * 1024 * 1024
+
 interface CliAcpTerminal {
   id: string
   sessionId: string
   command: string
   pty: IPty
   output: string
+  outputTruncated: boolean
+  maxRetainedBytes: number
   defaultOutputByteLimit?: number
   exitStatus: TerminalExitStatus
   killed: boolean
@@ -136,12 +140,15 @@ export async function acpTerminalCreate(
   const exited = new Promise<TerminalExitStatus>((resolve) => {
     resolveExit = resolve
   })
+  const maxRetainedBytes = Math.max(defaultOutputByteLimit ?? 0, MAX_RETAINED_TERMINAL_BYTES)
   const terminal = {
     id,
     sessionId,
     command,
     pty,
     output: "",
+    outputTruncated: false,
+    maxRetainedBytes,
     ...(defaultOutputByteLimit === undefined ? {} : { defaultOutputByteLimit }),
     exitStatus: { exitCode: null, signal: null },
     killed: false,
@@ -150,6 +157,12 @@ export async function acpTerminalCreate(
     Partial<Pick<CliAcpTerminal, "dataSubscription" | "exitSubscription">>
   terminal.dataSubscription = pty.onData((data) => {
     terminal.output += data
+    // Bound retained output so runaway commands cannot OOM the CLI host.
+    if (terminal.output.length > terminal.maxRetainedBytes) {
+      const trimmed = truncateTerminalOutputUtf8(terminal.output, terminal.maxRetainedBytes)
+      terminal.output = trimmed.output
+      if (trimmed.truncated) terminal.outputTruncated = true
+    }
   })
   terminal.exitSubscription = pty.onExit(({ exitCode, signal }) => {
     terminal.exitStatus = terminal.killed
@@ -172,7 +185,8 @@ export async function acpTerminalOutput(
   )
   const running = terminalState(terminal).type === "Running"
   return {
-    ...limited,
+    output: limited.output,
+    truncated: limited.truncated || terminal.outputTruncated,
     exitStatus: (running ? null : { ...terminal.exitStatus }) as TerminalOutputResult["exitStatus"],
     exitCode: running ? null : terminal.exitStatus.exitCode,
   }

@@ -43,16 +43,40 @@ export type ConnectResult =
  * at pair time is what makes that safe: a host presenting a different key is
  * refused rather than trusted because the URL still matches.
  */
-/** One undici agent per connect deadline, so the deadline applies to the connect alone. */
+/** One undici agent per quantized connect deadline, so the deadline applies to the connect alone. */
+const MAX_CONNECT_AGENTS = 64
 const connectAgents = new Map<number, Agent>()
 
+function quantizeConnectTimeout(connectTimeoutMs: number): number {
+  const positive = Math.max(1, Math.round(connectTimeoutMs))
+  // Preserve explicit sub-500ms or large timeouts verbatim while bucketing typical
+  // deadlines to 100ms steps so the pool cache stays small.
+  return positive >= 500 ? Math.round(positive / 100) * 100 : positive
+}
+
 function agentFor(connectTimeoutMs: number): Agent {
-  let agent = connectAgents.get(connectTimeoutMs)
+  const key = quantizeConnectTimeout(connectTimeoutMs)
+  let agent = connectAgents.get(key)
   if (!agent) {
-    agent = new Agent({ connect: { timeout: connectTimeoutMs } })
-    connectAgents.set(connectTimeoutMs, agent)
+    agent = new Agent({ connect: { timeout: key } })
+    connectAgents.set(key, agent)
+    if (connectAgents.size > MAX_CONNECT_AGENTS) {
+      const oldestKey = connectAgents.keys().next().value
+      if (oldestKey !== undefined) {
+        const evicted = connectAgents.get(oldestKey)
+        connectAgents.delete(oldestKey)
+        void evicted?.close().catch(() => undefined)
+      }
+    }
   }
   return agent
+}
+
+/** Close all cached undici connect pools (for clean shutdown / tests). */
+export async function closeConnectAgents(): Promise<void> {
+  const agents = [...connectAgents.values()]
+  connectAgents.clear()
+  await Promise.allSettled(agents.map((agent) => agent.close()))
 }
 
 /**

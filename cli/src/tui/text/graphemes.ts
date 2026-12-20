@@ -18,12 +18,9 @@ export function graphemeSegments(text: string): GraphemeSegment[] {
 
 export function previousGraphemeBoundary(text: string, offset: number): number {
   const clamped = Math.max(0, Math.min(offset, text.length))
-  let previous = 0
-  for (const grapheme of graphemeSegments(text)) {
-    if (grapheme.end >= clamped) return grapheme.index
-    previous = grapheme.end
-  }
-  return previous
+  if (clamped === 0) return 0
+  const cluster = segmenter.segment(text).containing(clamped - 1)
+  return cluster ? cluster.index : 0
 }
 
 export function nextGraphemeBoundary(text: string, offset: number): number {
@@ -36,9 +33,6 @@ export function nextGraphemeBoundary(text: string, offset: number): number {
 export function snapToGraphemeBoundary(text: string, offset: number): number {
   const clamped = Math.max(0, Math.min(offset, text.length))
   if (clamped === text.length) return clamped
-  for (const grapheme of graphemeSegments(text)) {
-    if (clamped <= grapheme.index) return grapheme.index
-    if (clamped < grapheme.end) return grapheme.index
-  }
-  return text.length
+  const cluster = segmenter.segment(text).containing(clamped)
+  return cluster ? cluster.index : text.length
 }

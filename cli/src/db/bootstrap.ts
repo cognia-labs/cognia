@@ -226,7 +226,14 @@ async function writeSnapshotAtomicallyAsync(file: string, data: string): Promise
   } finally {
     await descriptor.close()
   }
-  if (fs.existsSync(file)) {
+  let fileExists = false
+  try {
+    await fs.promises.access(file)
+    fileExists = true
+  } catch {
+    fileExists = false
+  }
+  if (fileExists) {
     await fs.promises.copyFile(file, backupTemporary)
     await fs.promises.chmod(backupTemporary, 0o600)
     await syncFileAsync(backupTemporary)
@@ -298,13 +305,15 @@ function preservedSnapshotGenerations(file: string): string[] {
         return entry.startsWith(prefix) && /^[1-9]\d*$/.test(entry.slice(prefix.length))
       })
     )
+    .map((entry) => {
+      const full = path.join(directory, entry)
+      return { entry, full, mtimeMs: fs.statSync(full).mtimeMs }
+    })
     .sort(
       (a, b) =>
-        fs.statSync(path.join(directory, b)).mtimeMs -
-          fs.statSync(path.join(directory, a)).mtimeMs ||
-        b.localeCompare(a, undefined, { numeric: true })
+        b.mtimeMs - a.mtimeMs || b.entry.localeCompare(a.entry, undefined, { numeric: true })
     )
-    .map((entry) => path.join(directory, entry))
+    .map((item) => item.full)
 }
 
 function assertNoPendingSnapshotRecovery(file: string): void {
@@ -453,7 +462,17 @@ function tableBinaryStore(tableDirectory: string): SnapshotBinaryStore {
  * collect source bytes that its last durable table or backup still references. */
 async function collectTableBinaryOrphans(tableDirectory: string): Promise<void> {
   const directory = path.join(tableDirectory, "binary")
-  if (!fs.existsSync(directory)) return
+  let binaryFiles: string[]
+  try {
+    binaryFiles = (await fs.promises.readdir(directory)).filter((file) =>
+      /^[a-f0-9]{64}$/.test(file)
+    )
+  } catch {
+    return
+  }
+  // Fast exit: when no binary sidecar files exist, avoid reading and parsing
+  // every table `.json` and `.json.bak` file in the database on every flush.
+  if (binaryFiles.length === 0) return
   const references = new Set<string>()
   const visit = (value: unknown): void => {
     if (!value || typeof value !== "object") return
@@ -468,15 +487,18 @@ async function collectTableBinaryOrphans(tableDirectory: string): Promise<void> 
   }
   try {
     for (const file of await fs.promises.readdir(tableDirectory)) {
-      if (file.endsWith(".json") || file.endsWith(".json.bak"))
-        visit(JSON.parse(await fs.promises.readFile(path.join(tableDirectory, file), "utf8")))
+      if (file.endsWith(".json") || file.endsWith(".json.bak")) {
+        const raw = await fs.promises.readFile(path.join(tableDirectory, file), "utf8")
+        // Fast skip: only parse table files that actually contain a snapshot binary ref.
+        if (!raw.includes('"$cogniaSnapshotValue"') || !raw.includes('"fileRef"')) continue
+        visit(JSON.parse(raw))
+      }
     }
   } catch {
     return
   }
-  for (const file of await fs.promises.readdir(directory)) {
-    if (/^[a-f0-9]{64}$/.test(file) && !references.has(file))
-      await fs.promises.rm(path.join(directory, file), { force: true })
+  for (const file of binaryFiles) {
+    if (!references.has(file)) await fs.promises.rm(path.join(directory, file), { force: true })
   }
 }
 
@@ -667,6 +689,7 @@ async function flushDirtyTables(
     if (failure?.status === "rejected") throw failure.reason
   }
 
+  const existingFiles = new Set(await fs.promises.readdir(tableDirectory))
   const dbs: TableStoreManifest["dbs"] = {}
   for (const source of sources) {
     dbs[source.name] = {
@@ -676,7 +699,7 @@ async function flushDirtyTables(
       // files are already durable; a later table mutation/flush adds the new
       // table after its own file has been written.
       tables: includedTableNames(source).filter((tableName) =>
-        fs.existsSync(path.join(tableDirectory, tableFileName(source.name, tableName)))
+        existingFiles.has(tableFileName(source.name, tableName))
       ),
     }
   }
@@ -1492,8 +1515,18 @@ export function cliStoreMayHoldRows(
   for (const entry of fs.readdirSync(tableDirectory)) {
     if (!entry.endsWith(suffix)) continue
     try {
-      const rows: unknown = JSON.parse(fs.readFileSync(path.join(tableDirectory, entry), "utf8"))
-      if (!Array.isArray(rows) || rows.length > 0) return true
+      const full = path.join(tableDirectory, entry)
+      const stat = fs.statSync(full)
+      // Empty table JSON is literally `[]` (2 bytes). Avoid JSON.parse for empty or large valid tables.
+      if (stat.size === 2) {
+        if (fs.readFileSync(full, "utf8") === "[]") continue
+        return true
+      }
+      if (stat.size <= 16) {
+        if (fs.readFileSync(full, "utf8").trim() === "[]") continue
+        return true
+      }
+      return true
     } catch {
       // Unreadable: let the real open decide (it quarantines and reports).
       return true

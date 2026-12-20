@@ -198,7 +198,7 @@ interface OpenPhase {
 /** Phases running right now, innermost last. */
 const openPhases: OpenPhase[] = []
 /** Exclusive time per phase since the sampler's last tick. */
-let spentSinceTick: Record<TuiPhase, number> = {
+const spentSinceTick: Record<TuiPhase, number> = {
   input: 0,
   render: 0,
   markdown: 0,
@@ -379,7 +379,11 @@ let monitorTimer: ReturnType<typeof setInterval> | null = null
 let lastTick = 0
 
 function clearWindow(): void {
-  spentSinceTick = { input: 0, render: 0, markdown: 0, diskRead: 0, terminalWrite: 0 }
+  spentSinceTick.input = 0
+  spentSinceTick.render = 0
+  spentSinceTick.markdown = 0
+  spentSinceTick.diskRead = 0
+  spentSinceTick.terminalWrite = 0
 }
 
 function sampleStall(): void {

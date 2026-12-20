@@ -346,3 +346,18 @@ it("refuses tainted CLI shell independently of bypass and suppression", async ()
     await personalToolDenial("web_search", { executionRunId: "lease-run" }, false)
   ).toBeUndefined()
 })
+
+describe("secret path parity with sidecar", () => {
+  it("blocks all multi-segment secret paths protected by sidecar", () => {
+    for (const secretPath of [
+      "/home/user/.config/cognia/credentials.json",
+      "/home/user/.cargo/credentials.toml",
+      "/home/user/.local/share/cognia/db.sqlite",
+      "/Users/dev/Library/Application Support/cognia/tokens.json",
+      "C:/Users/dev/AppData/Roaming/cognia/auth.json",
+      "C:/Users/dev/AppData/Local/cognia/auth.json",
+    ]) {
+      expect(isSecretPath(secretPath)).toBe(true)
+    }
+  })
+})

@@ -68,27 +68,36 @@ interface Token {
   isEscape: boolean
 }
 
+const ANSI_ESCAPE_GLOBAL = new RegExp(ANSI_ESCAPE_SEQUENCE.source, "g")
+
 /** Split a styled line into escape sequences and Intl.Segmenter grapheme clusters
  * so combining accents, variation selectors, and ZWJ emoji stay intact. */
 function tokenize(line: string): Token[] {
   const tokens: Token[] = []
-  let rest = line
-  while (rest.length > 0) {
-    const m = ANSI_ESCAPE_SEQUENCE.exec(rest)
-    if (m && m.index === 0) {
-      tokens.push({ text: m[0], width: 0, isEscape: true })
-      rest = rest.slice(m[0].length)
-      continue
+  let pos = 0
+  ANSI_ESCAPE_GLOBAL.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = ANSI_ESCAPE_GLOBAL.exec(line)) !== null) {
+    if (m.index > pos) {
+      for (const seg of graphemeSegments(line.slice(pos, m.index))) {
+        tokens.push({
+          text: seg.segment,
+          width: graphemeDisplayWidth(seg.segment),
+          isEscape: false,
+        })
+      }
     }
-    const end = m ? m.index : rest.length
-    for (const seg of graphemeSegments(rest.slice(0, end))) {
+    tokens.push({ text: m[0], width: 0, isEscape: true })
+    pos = m.index + m[0].length
+  }
+  if (pos < line.length) {
+    for (const seg of graphemeSegments(line.slice(pos))) {
       tokens.push({
         text: seg.segment,
         width: graphemeDisplayWidth(seg.segment),
         isEscape: false,
       })
     }
-    rest = rest.slice(end)
   }
   return tokens
 }

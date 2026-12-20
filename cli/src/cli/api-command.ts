@@ -25,7 +25,8 @@ import {
 } from "./args"
 import { EXIT_OK, EXIT_USAGE, emitFailure, usageFailure, type CliFailure } from "./errors"
 import { emitResult, parseDuration, resolveOutputOptions, type OutputOptions } from "./format"
-import { realOutput, type OutputSink } from "./output"
+import { realOutput, withJsonFailure, type OutputSink } from "./output"
+import { writeAtomicFileAsync } from "../util/fs"
 import { connectHost, type ConnectDeps } from "../api/connect"
 import {
   commandGroups,
@@ -639,30 +640,62 @@ async function runEvents(
       reconnects > 10
     )
       throw new Error("invalid --since, --max-events or --reconnects")
-    const outcome = await opened.transport.watch({
-      channels,
-      since,
-      maxEvents,
-      reconnects,
-      timeoutMs: options.timeoutMs,
-      signal: deps.signal,
-      onEvent: (event) => {
-        out.write(`${JSON.stringify(event)}\n`)
-        if (checkpoint) {
-          const temporary = `${checkpoint}.${randomUUID()}.tmp`
-          try {
-            fs.writeFileSync(
-              temporary,
-              JSON.stringify({ host: opened.transport.label, seq: event.seq }),
-              { mode: 0o600 }
+    // Coalesce cursor checkpoints asynchronously so high-rate event streams
+    // never stall the event loop on per-event sync rename+fsync.
+    let latestCursorSeq: number | null = null
+    let cursorFlushing = false
+    let cursorFlushPromise: Promise<void> = Promise.resolve()
+    const flushCursor = (): Promise<void> => {
+      if (!checkpoint || cursorFlushing || latestCursorSeq === null) return cursorFlushPromise
+      cursorFlushing = true
+      cursorFlushPromise = (async () => {
+        try {
+          while (latestCursorSeq !== null) {
+            const seq = latestCursorSeq
+            latestCursorSeq = null
+            await writeAtomicFileAsync(
+              checkpoint,
+              JSON.stringify({ host: opened.transport.label, seq }),
+              0o600
             )
-            fs.renameSync(temporary, checkpoint)
-          } finally {
-            fs.rmSync(temporary, { force: true })
           }
+        } finally {
+          cursorFlushing = false
         }
-      },
-    })
+      })()
+      return cursorFlushPromise
+    }
+    let outcome: Awaited<ReturnType<typeof opened.transport.watch>>
+    let watchFailed = false
+    try {
+      outcome = await opened.transport.watch({
+        channels,
+        since,
+        maxEvents,
+        reconnects,
+        timeoutMs: options.timeoutMs,
+        signal: deps.signal,
+        onEvent: (event) => {
+          out.write(`${JSON.stringify(event)}\n`)
+          if (checkpoint) {
+            latestCursorSeq = event.seq
+            void flushCursor().catch(() => undefined)
+          }
+        },
+      })
+    } catch (error) {
+      watchFailed = true
+      throw error
+    } finally {
+      // Never let a cursor flush failure mask an error thrown by `watch()`.
+      const finishFlush =
+        checkpoint && latestCursorSeq !== null ? flushCursor() : cursorFlushPromise
+      if (watchFailed) {
+        await finishFlush.catch(() => undefined)
+      } else {
+        await finishFlush
+      }
+    }
     return outcome.ok
       ? EXIT_OK
       : emitFailure(out, { error: outcome.message, cause: outcome.cause, problem: outcome.problem })
@@ -675,26 +708,18 @@ async function runEvents(
   }
 }
 
-async function apiCommandImpl(args: ParsedArgs, deps: ApiCommandDeps = {}): Promise<number> {
-  const baseOut = deps.out ?? realOutput
-  const machine =
-    args.flags.json === true || ["raw", "json"].includes(stringFlag(args, "format") ?? "")
-  const out: OutputSink = machine
-    ? {
-        ...baseOut,
-        failure: (failure, exitCode) =>
-          baseOut.error(JSON.stringify({ ok: false, ...failure, exitCode })),
-      }
-    : baseOut
+async function apiCommandImpl(
+  args: ParsedArgs,
+  options: OutputOptions,
+  out: OutputSink,
+  deps: ApiCommandDeps = {}
+): Promise<number> {
   deps = { ...deps, out }
 
   if (args.help || !args.subcommand) {
     out.write(API_HELP)
     return args.subcommand ? EXIT_OK : EXIT_USAGE
   }
-
-  const options = resolveOutputOptions(args, deps.env ?? process.env)
-  if ("error" in options) return usageFailure(out, options.error, [options.fix])
 
   let currentEntries: ApiCommandEntry[] | undefined
   if (
@@ -725,12 +750,14 @@ async function apiCommandImpl(args: ParsedArgs, deps: ApiCommandDeps = {}): Prom
     case "groups": {
       const wire = stringFlag(args, "wire") as "internal" | "http" | undefined
       const admitted = currentEntries ? filterCommands(currentEntries, { wire }) : undefined
-      const groups = admitted
-        ? [...new Set(admitted.map((entry) => entry.group))].map((group) => ({
-            group,
-            count: admitted.filter((entry) => entry.group === group).length,
-          }))
-        : commandGroups(wire)
+      let groups: Array<{ group: string; count: number }>
+      if (admitted) {
+        const counts = new Map<string, number>()
+        for (const entry of admitted) counts.set(entry.group, (counts.get(entry.group) ?? 0) + 1)
+        groups = [...counts.entries()].map(([group, count]) => ({ group, count }))
+      } else {
+        groups = commandGroups(wire)
+      }
       emitResult(out, groups, options, "api-groups")
       return EXIT_OK
     }
@@ -805,13 +832,7 @@ export async function apiCommand(args: ParsedArgs, deps: ApiCommandDeps = {}): P
   const base = deps.out ?? realOutput
   const machine =
     args.flags.json === true || ["raw", "json"].includes(stringFlag(args, "format") ?? "")
-  const out: OutputSink = machine
-    ? {
-        ...base,
-        failure: (failure, exitCode) =>
-          base.error(JSON.stringify({ ok: false, ...failure, exitCode })),
-      }
-    : base
+  const out: OutputSink = machine ? withJsonFailure(base) : base
   const output = resolveOutputOptions(args, deps.env ?? process.env)
   if ("error" in output) return usageFailure(out, output.error, [output.fix])
   const missing = flagsMissingValues(args, HOST_SELECTION_FLAGS)
@@ -830,7 +851,7 @@ export async function apiCommand(args: ParsedArgs, deps: ApiCommandDeps = {}): P
   const signal = deps.signal ? AbortSignal.any([controller.signal, deps.signal]) : controller.signal
   process.once("SIGINT", stop)
   try {
-    return await apiCommandImpl(args, { ...deps, out, signal })
+    return await apiCommandImpl(args, output, out, { ...deps, out, signal })
   } catch (error) {
     return emitFailure(out, {
       error: error instanceof Error ? error.message : String(error),

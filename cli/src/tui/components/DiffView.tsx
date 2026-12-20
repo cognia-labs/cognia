@@ -15,7 +15,7 @@ import { renderDiffRows } from "./patch-view"
 import { defaultStyleColors, TerminalSpans } from "./TerminalSpans"
 import type { DiffLine } from "../markdown/types"
 
-export function DiffView({
+export const DiffView = React.memo(function DiffView({
   diff,
   lang,
   maxLines,
@@ -27,20 +27,23 @@ export function DiffView({
 }) {
   const theme = useTheme()
   const screenReader = useScreenReader()
-  const shown = maxLines && diff.length > maxLines ? diff.slice(0, maxLines) : diff
-  const hidden = diff.length - shown.length
+  const hidden = maxLines && diff.length > maxLines ? diff.length - maxLines : 0
   const language = screenReader ? undefined : lang
   const syntaxReady = useDiffLanguage(language ?? "")
-  const rows = React.useMemo(
-    () => renderDiffRows(shown, { lang: language, palette: theme }),
+  const rows = React.useMemo(() => {
+    const shown = maxLines && diff.length > maxLines ? diff.slice(0, maxLines) : diff
+    return renderDiffRows(shown, { lang: language, palette: theme })
     // The lazy grammar cache becomes ready without the input changing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [shown, language, theme, syntaxReady]
+  }, [diff, maxLines, language, theme, syntaxReady])
+  const colors = React.useMemo(
+    () =>
+      defaultStyleColors(theme, {
+        success: theme.diffAdded,
+        danger: theme.diffRemoved,
+      }),
+    [theme]
   )
-  const colors = defaultStyleColors(theme, {
-    success: theme.diffAdded,
-    danger: theme.diffRemoved,
-  })
   return (
     <Box flexDirection="column">
       {rows.map((spans, i) => (
@@ -55,4 +58,4 @@ export function DiffView({
       ) : null}
     </Box>
   )
-}
+})

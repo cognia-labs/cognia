@@ -185,22 +185,56 @@ export function createRecordingProxy(options: RecordingProxyOptions = {}): Recor
     const attempt = await reserve?.(provider, rawBody, response)
     if (response.writableEnded || response.destroyed) return
     const abort = new AbortController()
-    if (attempt) {
-      response.once("close", () => {
-        if (!response.writableEnded) abort.abort()
-      })
-    }
+    response.once("close", () => {
+      if (!response.writableEnded) abort.abort()
+    })
     let upstreamResponse: Response
-    let responseBody: string
+    let responseBody = ""
+    let headersSentToClient = false
     try {
       upstreamResponse = await fetchImpl(`${upstream}${apiPath}`, {
         method: request.method ?? "POST",
         headers,
         body: rawBody.length > 0 ? rawBody : undefined,
-        ...(attempt ? { signal: abort.signal } : {}),
+        signal: abort.signal,
       })
-      responseBody = await upstreamResponse.text()
-      attempt?.observe(Buffer.from(responseBody))
+      const outHeaders: Record<string, string> = {}
+      upstreamResponse.headers.forEach((value, name) => {
+        if (!HOP_BY_HOP.has(name.toLowerCase()) && !name.toLowerCase().startsWith("x-cognia-"))
+          outHeaders[name] = value
+      })
+      // Stream chunks to the client as they arrive instead of buffering the entire
+      // SSE stream before sending byte 0, while simultaneously capturing text for taping.
+      if (upstreamResponse.body) {
+        response.writeHead(upstreamResponse.status, outHeaders)
+        headersSentToClient = true
+        const decoder = new TextDecoder("utf-8", { fatal: false })
+        const parts: string[] = []
+        const reader = upstreamResponse.body.getReader()
+        try {
+          for (;;) {
+            const { done, value } = await reader.read()
+            if (done) break
+            if (!value) continue
+            attempt?.observe(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
+            parts.push(decoder.decode(value, { stream: true }))
+            if (!response.writableEnded && !response.destroyed) {
+              response.write(value)
+            }
+          }
+          const trailing = decoder.decode()
+          if (trailing) parts.push(trailing)
+          responseBody = parts.join("")
+        } finally {
+          reader.releaseLock()
+        }
+      } else {
+        responseBody = await upstreamResponse.text()
+        attempt?.observe(Buffer.from(responseBody))
+        response.writeHead(upstreamResponse.status, outHeaders)
+        headersSentToClient = true
+        if (!response.writableEnded && !response.destroyed) response.write(responseBody)
+      }
       await attempt?.finish(upstreamResponse.status)
     } catch (error) {
       await attempt?.finish()
@@ -236,13 +270,9 @@ export function createRecordingProxy(options: RecordingProxyOptions = {}): Recor
       }
     }
 
-    const outHeaders: Record<string, string> = {}
-    upstreamResponse.headers.forEach((value, name) => {
-      if (!HOP_BY_HOP.has(name.toLowerCase()) && !name.toLowerCase().startsWith("x-cognia-"))
-        outHeaders[name] = value
-    })
-    response.writeHead(upstreamResponse.status, outHeaders)
-    response.end(responseBody)
+    if (headersSentToClient && !response.writableEnded && !response.destroyed) {
+      response.end()
+    }
   }
 
   return {

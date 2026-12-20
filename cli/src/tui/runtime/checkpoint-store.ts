@@ -60,6 +60,11 @@ export interface CheckpointFs {
   mkdirp(p: string): void
   /** List every file below `p` (recursively); `[]` when it does not exist. */
   listDir(p: string): string[]
+  /**
+   * Optional direct-child directory names under `p` (non-recursive); `[]` when
+   * `p` does not exist. Lets segment lookup skip walking `<segment>/shadow/`.
+   */
+  listDirectSubdirs?(p: string): string[]
 }
 
 /** What stood at a path when its checkpoint was committed. */
@@ -267,6 +272,12 @@ export function createCheckpointStore(opts: { home: string; fs: CheckpointFs }):
   function maxCommittedIndex(sessionId: string): number {
     const dir = sessionDir(home, sessionId)
     let max = -1
+    if (fs.listDirectSubdirs) {
+      for (const seg of fs.listDirectSubdirs(dir)) {
+        if (/^\d+$/.test(seg)) max = Math.max(max, Number(seg))
+      }
+      return max
+    }
     for (const entry of fs.listDir(dir)) {
       const rel = entry.slice(dir.length).replace(/^[\\/]+/, "")
       const seg = rel.split(/[\\/]/)[0]
@@ -422,9 +433,12 @@ export function createCheckpointStore(opts: { home: string; fs: CheckpointFs }):
   }
 
   function listCheckpoints(sessionId: string): Checkpoint[] {
+    const dir = sessionDir(home, sessionId)
+    const metaPaths = fs.listDirectSubdirs
+      ? fs.listDirectSubdirs(dir).map((seg) => path.join(dir, seg, "meta.json"))
+      : fs.listDir(dir).filter((entry) => path.basename(entry) === "meta.json")
     const metas: Checkpoint[] = []
-    for (const entry of fs.listDir(sessionDir(home, sessionId))) {
-      if (path.basename(entry) !== "meta.json") continue
+    for (const entry of metaPaths) {
       const raw = fs.read(entry)
       if (raw == null) continue
       let parsed: unknown
@@ -635,6 +649,20 @@ export const realCheckpointFs: CheckpointFs = {
   removeTree: (p) => nodeFs.rmSync(p, { recursive: true, force: true }),
   mkdirp: (p) => nodeFs.mkdirSync(p, { recursive: true }),
   listDir: (p) => walkFiles(p),
+  listDirectSubdirs: (p) => {
+    let entries: nodeFs.Dirent[]
+    try {
+      entries = nodeFs.readdirSync(p, { withFileTypes: true }) as nodeFs.Dirent[]
+    } catch (err) {
+      if (errno(err) === "ENOENT") return []
+      throw err
+    }
+    const out: string[] = []
+    for (const entry of entries) {
+      if (entry.isDirectory()) out.push(String(entry.name))
+    }
+    return out
+  },
 }
 
 /**

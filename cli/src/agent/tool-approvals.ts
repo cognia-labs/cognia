@@ -21,6 +21,7 @@
 import path from "node:path"
 
 import { defaultSyncStateFs, type SyncStateFs } from "../util/fs"
+import { bareToolName } from "./command-approval"
 
 export type ToolApprovalsFs = SyncStateFs
 
@@ -155,10 +156,8 @@ export function removeToolApproval(
  */
 export function matchApprovalRule(rule: string, candidate: string): boolean {
   if (rule === candidate) return true
-  const stripNs = (s: string) =>
-    s.startsWith("mcp__cognia-tools__") ? s.slice("mcp__cognia-tools__".length) : s
-  const r = stripNs(rule)
-  const c = stripNs(candidate)
+  const r = bareToolName(rule)
+  const c = bareToolName(candidate)
   if (r === c) return true
 
   const parse = (s: string): { tool: string; scope?: string } => {

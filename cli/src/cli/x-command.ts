@@ -265,9 +265,16 @@ export async function xCommand(args: ParsedArgs, deps: XCommandDeps = {}): Promi
   const verbose = boolFlag(args, "verbose")
   const connect = deps.connect ?? connectGateway
   const gatewayUrl = stringFlag(args, "gateway") ?? backend?.gateway
+  let builtProxyConfig: ReturnType<typeof buildProxyConfig> | undefined
+  const getProxyConfig = () => {
+    if (!builtProxyConfig) {
+      builtProxyConfig = buildProxyConfig(agent, config, verbose, egress, env)
+    }
+    return builtProxyConfig
+  }
   let gateway: GatewayConnection
   try {
-    gateway = await connect(() => buildProxyConfig(agent, config, verbose, egress, env), {
+    gateway = await connect(getProxyConfig, {
       ticketRequest: ticketRequestFor(agent, model, config.cwd),
       allowRemoteGateway: boolFlag(args, "allow-remote-gateway"),
       ...(gatewayUrl ? { gatewayUrl } : {}),
@@ -288,7 +295,7 @@ export async function xCommand(args: ParsedArgs, deps: XCommandDeps = {}): Promi
 
   if (gateway.mode === "node-proxy") {
     // Only the proxy uses upstream keys, so only here is a missing one a problem.
-    const proxyConfig = buildProxyConfig(agent, config, verbose, egress, env)
+    const proxyConfig = getProxyConfig()
     const requiredKey = agent === "claude" ? proxyConfig.anthropicApiKey : proxyConfig.openaiApiKey
     const providerName = agent === "claude" ? "Anthropic" : "OpenAI"
     if (!requiredKey) {

@@ -77,16 +77,33 @@ export function redactSpan(span: AgentTraceSpan, includeContent: boolean): Agent
  * of finished spans for export, and hands both JSON and OTLP JSON to callers.
  */
 export function createTraceBridge(options: { bufferSize?: number } = {}): TraceBridge {
-  const bufferSize = options.bufferSize ?? DEFAULT_SPAN_BUFFER
-  const finished: AgentTraceSpan[] = []
+  const bufferSize = Math.max(1, options.bufferSize ?? DEFAULT_SPAN_BUFFER)
+  // Fixed-capacity circular ring avoids O(N) Array.prototype.shift() on every span once full.
+  const ring: Array<AgentTraceSpan | undefined> = new Array(bufferSize)
+  let ringHead = 0
+  let ringSize = 0
   const listeners = new Set<(span: AgentTraceSpan) => void>()
   const previous = getAgentTraceWriter()
   let closed = false
 
+  const snapshotFinished = (): AgentTraceSpan[] => {
+    const out: AgentTraceSpan[] = []
+    for (let i = 0; i < ringSize; i += 1) {
+      const span = ring[(ringHead + i) % bufferSize]
+      if (span) out.push(span)
+    }
+    return out
+  }
+
   const writer: AgentTraceWriter = (span) => {
     if (closed) return
-    finished.push(span)
-    while (finished.length > bufferSize) finished.shift()
+    if (ringSize < bufferSize) {
+      ring[(ringHead + ringSize) % bufferSize] = span
+      ringSize += 1
+    } else {
+      ring[ringHead] = span
+      ringHead = (ringHead + 1) % bufferSize
+    }
     for (const listener of [...listeners]) listener(span)
     previous?.(span)
   }
@@ -102,9 +119,8 @@ export function createTraceBridge(options: { bufferSize?: number } = {}): TraceB
       endSpan(spanId, outcome)
     },
     export({ sessionId, format = "json" }) {
-      const spans = sessionId
-        ? finished.filter((span) => span.sessionId === sessionId)
-        : [...finished]
+      const all = snapshotFinished()
+      const spans = sessionId ? all.filter((span) => span.sessionId === sessionId) : all
       // Never leak content through export; a subscriber opts in per stream, and
       // an export has no subscriber to have opted in.
       const redacted = spans.map((span) => redactSpan(span, false))
@@ -121,7 +137,9 @@ export function createTraceBridge(options: { bufferSize?: number } = {}): TraceB
       if (closed) return
       closed = true
       listeners.clear()
-      finished.length = 0
+      ring.fill(undefined)
+      ringHead = 0
+      ringSize = 0
       setAgentTraceWriter(previous)
     },
   }

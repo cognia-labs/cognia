@@ -60,12 +60,25 @@ function collabCursorFile(cliHome: string, localAccountId: string): string {
  * Forget the account's read cursors. They mark one person's feed: after the
  * account is rebound they would skip or acknowledge the next person's.
  */
+const cursorCacheByFs = new WeakMap<object, Map<string, Record<string, string>>>()
+
+function fileCursorCache(fsImpl: object): Map<string, Record<string, string>> {
+  let map = cursorCacheByFs.get(fsImpl)
+  if (!map) {
+    map = new Map()
+    cursorCacheByFs.set(fsImpl, map)
+  }
+  return map
+}
+
 export function clearCollabCursors(
   cliHome: string,
   localAccountId: string,
   fsImpl: NonNullable<HeadlessCollabReaderDeps["cursorFs"]> = realSessionStoreFs
 ): void {
-  fsImpl.writeFileAtomic(collabCursorFile(cliHome, localAccountId), JSON.stringify({}))
+  const file = collabCursorFile(cliHome, localAccountId)
+  fileCursorCache(fsImpl).set(file, {})
+  fsImpl.writeFileAtomic(file, JSON.stringify({}))
 }
 
 /** Synchronous cursor updates, persisted atomically outside ephemeral Web Storage. */
@@ -75,14 +88,23 @@ export function createCollabCursorStorage(
   fsImpl: NonNullable<HeadlessCollabReaderDeps["cursorFs"]> = realSessionStoreFs
 ): HeadlessCollabAdapter["local"] {
   const file = collabCursorFile(cliHome, localAccountId)
+  const storeCache = fileCursorCache(fsImpl)
   const read = (): Record<string, string> => {
+    const hit = storeCache.get(file)
+    if (hit !== undefined) return hit
     const raw = fsImpl.readFile(file)
-    if (!raw) return {}
+    if (!raw) {
+      const empty: Record<string, string> = {}
+      storeCache.set(file, empty)
+      return empty
+    }
     let parsed: unknown
     try {
       parsed = JSON.parse(raw)
     } catch {
-      return {}
+      const empty: Record<string, string> = {}
+      storeCache.set(file, empty)
+      return empty
     }
     if (
       !parsed ||
@@ -90,18 +112,26 @@ export function createCollabCursorStorage(
       Array.isArray(parsed) ||
       Object.values(parsed).some((value) => typeof value !== "string")
     ) {
-      return {}
+      const empty: Record<string, string> = {}
+      storeCache.set(file, empty)
+      return empty
     }
-    return parsed as Record<string, string>
+    const valid = parsed as Record<string, string>
+    storeCache.set(file, valid)
+    return valid
   }
   return {
     getItem: (key) => read()[key] ?? null,
-    setItem: (key, value) =>
-      fsImpl.writeFileAtomic(file, JSON.stringify({ ...read(), [key]: value })),
+    setItem: (key, value) => {
+      const next = { ...read(), [key]: value }
+      storeCache.set(file, next)
+      fsImpl.writeFileAtomic(file, JSON.stringify(next))
+    },
     removeItem: (key) => {
-      const current = read()
-      delete current[key]
-      fsImpl.writeFileAtomic(file, JSON.stringify(current))
+      const next = { ...read() }
+      delete next[key]
+      storeCache.set(file, next)
+      fsImpl.writeFileAtomic(file, JSON.stringify(next))
     },
   }
 }

@@ -90,24 +90,23 @@ export async function probeLocally(deps: ProbeDeps): Promise<ProviderProbeReport
     return { via: "local", answeredBy: LOCAL_ANSWER, notConfigured: deps.providerId, rows: [] }
   }
   const ids = deps.providerId ? [deps.providerId] : configuredProviderIds(deps.config)
-  const rows: LocalProbeRow[] = []
-  for (const providerId of ids) {
-    const input = {
-      ...(deps.model ? { model: deps.model } : {}),
-      ...(deps.timeoutMs ? { timeoutMs: deps.timeoutMs } : {}),
-    }
-    const result = await deps.executor.execute<ProviderProbeResult>(
-      "health.probe",
-      providerId,
-      input,
-      deps.signal ? { signal: deps.signal } : {}
-    )
-    rows.push(
-      result.ok
+  const input = {
+    ...(deps.model ? { model: deps.model } : {}),
+    ...(deps.timeoutMs ? { timeoutMs: deps.timeoutMs } : {}),
+  }
+  const rows: LocalProbeRow[] = await Promise.all(
+    ids.map(async (providerId) => {
+      const result = await deps.executor.execute<ProviderProbeResult>(
+        "health.probe",
+        providerId,
+        input,
+        deps.signal ? { signal: deps.signal } : {}
+      )
+      return result.ok
         ? { providerId, ...(deps.model ? { model: deps.model } : {}), result: result.output }
         : { providerId, ...(deps.model ? { model: deps.model } : {}), failure: result }
-    )
-  }
+    })
+  )
   return { via: "local", answeredBy: LOCAL_ANSWER, rows }
 }
 

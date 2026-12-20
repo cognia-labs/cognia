@@ -445,16 +445,32 @@ export function applyLiveSubagentEvent(
       // Resolve by id when known; otherwise the most recent still-running tool
       // with a matching name (best-effort for channels that omit ids).
       const next: SubagentLiveTool["status"] = event.isError ? "error" : "done"
-      const target =
-        (event.id ? entry.tools.find((t) => t.id === event.id) : undefined) ??
-        [...entry.tools].reverse().find((t) => t.status === "running" && t.name === event.toolName)
-      const seg =
-        (event.id
-          ? entry.timeline.find((s) => s.kind === "tool" && s.id === event.id)
-          : undefined) ??
-        [...entry.timeline]
-          .reverse()
-          .find((s) => s.kind === "tool" && s.status === "running" && s.name === event.toolName)
+      let target = event.id ? entry.tools.find((t) => t.id === event.id) : undefined
+      if (!target) {
+        for (let i = entry.tools.length - 1; i >= 0; i -= 1) {
+          const candidate = entry.tools[i]!
+          if (candidate.status === "running" && candidate.name === event.toolName) {
+            target = candidate
+            break
+          }
+        }
+      }
+      let seg = event.id
+        ? entry.timeline.find((s) => s.kind === "tool" && s.id === event.id)
+        : undefined
+      if (!seg) {
+        for (let i = entry.timeline.length - 1; i >= 0; i -= 1) {
+          const candidate = entry.timeline[i]!
+          if (
+            candidate.kind === "tool" &&
+            candidate.status === "running" &&
+            candidate.name === event.toolName
+          ) {
+            seg = candidate
+            break
+          }
+        }
+      }
       if (!target && !seg) return
       if (target) target.status = next
       if (seg && seg.kind === "tool") {

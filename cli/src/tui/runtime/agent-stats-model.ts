@@ -10,6 +10,7 @@
  */
 import type { UIMessage } from "ai"
 
+import { sourceOfSessionId as parseSourceOfSessionId } from "../../provider/usage-filters"
 import type { ImportedConversation } from "@/lib/session-import"
 import type { SessionUsageRow } from "@/lib/db/session-usage"
 import type { DailyUsage } from "@/types/system/usage"
@@ -144,8 +145,7 @@ export function convRowTitle(row: ConvStatRow, columns: number): string {
  * up under "unknown" while the app attributes it correctly.
  */
 export function sourceOfSessionId(id: string): string {
-  const m = /^(?:import|ext):([^:]+)(?::|$)/.exec(id)
-  return m && m[1].length > 0 ? m[1] : "unknown"
+  return parseSourceOfSessionId(id) ?? "unknown"
 }
 
 function dayKey(ms: number): string {
@@ -232,7 +232,7 @@ export function buildAgentStats(
       updatedAt,
     })
 
-    allUsage.push(...usageRows)
+    for (const row of usageRows) allUsage.push(row)
     messages += conv.messages.length
     toolCalls += convToolCalls
     firstAt = firstAt === 0 ? createdAt : Math.min(firstAt, createdAt)

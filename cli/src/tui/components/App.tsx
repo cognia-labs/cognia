@@ -502,6 +502,18 @@ export interface AppProps {
 }
 
 const defaultMintId = () => mintSessionId()
+const defaultPersistDb = () => {
+  // Runtime mutations already dirty their own tables through the database
+  // middleware. A read-only command must neither open nor dirty the store.
+  void flushOpenCliDb().catch(() => {})
+}
+const defaultLoadPlanFile = (file: string) => {
+  try {
+    return fs.readFileSync(file, "utf8")
+  } catch {
+    return null
+  }
+}
 
 /**
  * Where a resume request ended up: resumed in this pane, moved to a pane for
@@ -558,7 +570,7 @@ function SessionPane({
   onExit,
   onShutdown,
   now = Date.now,
-  mintId = () => mintSessionId(),
+  mintId = defaultMintId,
   listDir,
   home,
   osHome = os.homedir(),
@@ -572,11 +584,7 @@ function SessionPane({
   listExternalModels,
   persistCredential,
   clearScreen = clearTerminal,
-  persistDb = () => {
-    // Runtime mutations already dirty their own tables through the database
-    // middleware. A read-only command must neither open nor dirty the store.
-    void flushOpenCliDb().catch(() => {})
-  },
+  persistDb = defaultPersistDb,
   runShell = defaultRunShell,
   runInteractiveShell = defaultRunInteractiveShell,
   persistToolApproval = addToolApproval,
@@ -587,13 +595,7 @@ function SessionPane({
   persistMascot = setMascotConfig,
   persistEditor = setEditorConfig,
   openInEditorFn = openInEditor,
-  loadPlanFile = (file: string) => {
-    try {
-      return fs.readFileSync(file, "utf8")
-    } catch {
-      return null
-    }
-  },
+  loadPlanFile = defaultLoadPlanFile,
   persistPluginTools = setPluginToolsConfig,
   initialHistory = [],
   initialCommand,
@@ -601,13 +603,7 @@ function SessionPane({
   onSessionIdChange,
   onRegisterFaultSink,
   sessionOnlyPermissionMode,
-  persistHistory = (entry) => {
-    try {
-      appendHistory(home, entry)
-    } catch {
-      // best-effort — a read-only home shouldn't break the turn.
-    }
-  },
+  persistHistory: injectedPersistHistory,
   resolveMeta = resolveModelMeta,
   initOpenRouterCatalog = defaultInitOpenRouterCatalog,
   activateCustomCommands = defaultActivateCustomCommands,
@@ -637,6 +633,20 @@ function SessionPane({
   replay?: boolean
 }) {
   const active = workspace.selected === paneKey
+  const persistHistory = useCallback(
+    (entry: string) => {
+      if (injectedPersistHistory) {
+        injectedPersistHistory(entry)
+        return
+      }
+      try {
+        appendHistory(home, entry)
+      } catch {
+        // best-effort — a read-only home shouldn't break the turn.
+      }
+    },
+    [injectedPersistHistory, home]
+  )
   const { syncTerminal, shutdown, ids, open } = workspace
   const [screenReader] = useState(config.screenReader ?? false)
   const { exit, suspendTerminal, waitUntilRenderFlush } = useApp()
@@ -1725,13 +1735,15 @@ function SessionPane({
   // updates; only the heavy `<Static>` repaint below is debounced.
   const columns = workspace.size.columns - sidebar.width
   const { rows } = workspace.size
-  const layoutBudget = {
-    ...terminalLayout(columns, rows),
-    ...(screenReader ? { showMascot: false } : {}),
-    ...(screenReader || state.cells.some((cell) => cell.kind === "user")
-      ? { showBanner: false }
-      : {}),
-  }
+  const hasUserCell = state.cells.some((cell) => cell.kind === "user")
+  const layoutBudget = useMemo(
+    () => ({
+      ...terminalLayout(columns, rows),
+      ...(screenReader ? { showMascot: false } : {}),
+      ...(screenReader || hasUserCell ? { showBanner: false } : {}),
+    }),
+    [columns, rows, screenReader, hasUserCell]
+  )
   // Row budget for inline popups, which sit above the composer so they stay
   // compact while the composer consumes its separate density-tier row budget.
   const popupRows = Math.max(3, Math.min(10, rows - 6))
@@ -3878,6 +3890,66 @@ function SessionPane({
     lastActivityAtRef.current = isStreaming ? Date.now() : null
   }, [isStreaming, state.streamSeq])
 
+  const handlePreview = useCallback(
+    async (
+      result: Parameters<typeof registerAgentPreview>[0]["result"],
+      allowAgent: boolean,
+      signal: AbortSignal
+    ) => {
+      const previous = previewCleanup.current
+      previous?.()
+      previewCleanup.current = undefined
+      if (
+        active &&
+        !state.attached &&
+        allowAgent &&
+        result.binding &&
+        agent.requestSubagentPermission
+      ) {
+        previewCleanup.current = registerAgentPreview({
+          sessionId: state.sessionId,
+          config: state.config,
+          result,
+          approve: agent.requestSubagentPermission,
+          invalidate: invalidateSession,
+        })
+      }
+      if (previous || previewCleanup.current) invalidateSession()
+      const release = previewCleanup.current
+      if (!release) return false
+      if (isBuiltinBackend(state.config.agentBackend)) return true
+      // Check the current policy on every binding, including retries on a live host.
+      const ready = await standaloneAgent.preparePreviewHost?.(signal).catch(() => false)
+      if (previewCleanup.current !== release) return false
+      if (ready && !signal.aborted) return true
+      release()
+      previewCleanup.current = undefined
+      invalidateSession()
+      return false
+    },
+    [
+      active,
+      state.attached,
+      state.sessionId,
+      state.config,
+      agent.requestSubagentPermission,
+      invalidateSession,
+      standaloneAgent,
+    ]
+  )
+
+  const handleSkillsChanged = useCallback(() => {
+    mentionProviders.invalidate?.()
+    persistDb()
+    setEnabledSkillIds(readEnabledSkills(home))
+    agent.invalidate()
+  }, [mentionProviders, persistDb, home, agent])
+
+  const handlePluginInstalled = useCallback(() => {
+    persistDb()
+    agent.invalidate()
+  }, [persistDb, agent])
+
   // Every pre-chat phase draws in the SAME shell (see LaunchShell): a fixed
   // banner region, a bounded body, and a hint line the body can never push off.
   // Before this they each replaced the whole layout tree, so in fullscreen the
@@ -3965,48 +4037,9 @@ function SessionPane({
   const overlays = (
     <AppOverlays
       osHome={osHome}
-      onPreview={async (result, allowAgent, signal) => {
-        const previous = previewCleanup.current
-        previous?.()
-        previewCleanup.current = undefined
-        if (
-          active &&
-          !state.attached &&
-          allowAgent &&
-          result.binding &&
-          agent.requestSubagentPermission
-        ) {
-          previewCleanup.current = registerAgentPreview({
-            sessionId: state.sessionId,
-            config: state.config,
-            result,
-            approve: agent.requestSubagentPermission,
-            invalidate: invalidateSession,
-          })
-        }
-        if (previous || previewCleanup.current) invalidateSession()
-        const release = previewCleanup.current
-        if (!release) return false
-        if (isBuiltinBackend(state.config.agentBackend)) return true
-        // Check the current policy on every binding, including retries on a live host.
-        const ready = await standaloneAgent.preparePreviewHost?.(signal).catch(() => false)
-        if (previewCleanup.current !== release) return false
-        if (ready && !signal.aborted) return true
-        release()
-        previewCleanup.current = undefined
-        invalidateSession()
-        return false
-      }}
-      onSkillsChanged={() => {
-        mentionProviders.invalidate?.()
-        persistDb()
-        setEnabledSkillIds(readEnabledSkills(home))
-        agent.invalidate()
-      }}
-      onPluginInstalled={() => {
-        persistDb()
-        agent.invalidate()
-      }}
+      onPreview={handlePreview}
+      onSkillsChanged={handleSkillsChanged}
+      onPluginInstalled={handlePluginInstalled}
       state={state}
       dispatch={dispatch}
       agent={agent}

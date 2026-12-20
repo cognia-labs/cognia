@@ -18,7 +18,7 @@
 
 import os from "node:os"
 import path from "node:path"
-import fs from "node:fs"
+import { readTextFileOrNull } from "../util/fs"
 import { supportedEngineModes } from "@cognia/agent-contracts/engine-mode"
 
 import {
@@ -959,14 +959,7 @@ export function describeProviderCredentials(
 }
 
 /** Real-fs reader: returns file text or `null` when missing. */
-export const fsReader: FileReader = (absPath) => {
-  try {
-    return fs.readFileSync(absPath, "utf8")
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null
-    throw err
-  }
-}
+export const fsReader: FileReader = readTextFileOrNull
 
 /**
  * Load + resolve config using the real environment and filesystem. `flags`

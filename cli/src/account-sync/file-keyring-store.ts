@@ -12,11 +12,18 @@
  * keys never lose each other's writes.
  */
 
-import { randomBytes } from "node:crypto"
 import fs from "node:fs"
+import fsPromises from "node:fs/promises"
 import path from "node:path"
 
 import type { KeyringStore } from "@/lib/credentials/keyring-store"
+
+import {
+  readTextFileOrNull,
+  readTextFileOrNullAsync,
+  writeAtomicFileAsync,
+  writeAtomicFileSync,
+} from "../util/fs"
 
 const DIR_MODE = 0o700
 const FILE_MODE = 0o600
@@ -29,23 +36,9 @@ export interface KeyringFs {
 }
 
 export const realKeyringFs: KeyringFs = {
-  readFile(file) {
-    try {
-      return fs.readFileSync(file, "utf8")
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null
-      throw error
-    }
-  },
+  readFile: readTextFileOrNull,
   writeFileAtomic(file, content) {
-    const temp = `${file}.${randomBytes(6).toString("hex")}.tmp`
-    fs.writeFileSync(temp, content, { mode: FILE_MODE })
-    try {
-      fs.chmodSync(temp, FILE_MODE)
-    } catch {
-      // Best effort: Windows ignores chmod.
-    }
-    fs.renameSync(temp, file)
+    writeAtomicFileSync(file, content, FILE_MODE)
   },
   removeFile(file) {
     try {
@@ -75,6 +68,32 @@ export function keyFileName(keyId: string): string {
 
 export function createFileKeyringStore(dir: string, io: KeyringFs = realKeyringFs): KeyringStore {
   const fileOf = (keyId: string) => path.join(dir, keyFileName(keyId))
+  if (io === realKeyringFs) {
+    return {
+      async save(keyId, value) {
+        await fsPromises.mkdir(dir, { recursive: true, mode: DIR_MODE })
+        if (process.platform !== "win32") {
+          try {
+            await fsPromises.chmod(dir, DIR_MODE)
+          } catch {
+            // Best effort.
+          }
+        }
+        await writeAtomicFileAsync(fileOf(keyId), value, FILE_MODE)
+      },
+      async load(keyId) {
+        return readTextFileOrNullAsync(fileOf(keyId))
+      },
+      async delete(keyId) {
+        try {
+          await fsPromises.unlink(fileOf(keyId))
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+        }
+      },
+      isPersistent: () => true,
+    }
+  }
   return {
     async save(keyId, value) {
       io.mkdirp(dir)

@@ -119,29 +119,36 @@ async function listUpstreamModels(
       ownedBy: "openai",
     })
   }
-  for (const source of sources) {
-    try {
-      const res = await fetchImpl(source.url, { headers: source.headers })
-      if (!res.ok) {
-        errors.push(`${source.ownedBy}: HTTP ${res.status}`)
-        continue
+  const results = await Promise.all(
+    sources.map(async (source) => {
+      try {
+        const res = await fetchImpl(source.url, { headers: source.headers })
+        if (!res.ok) {
+          return { rows: [] as ModelRow[], error: `${source.ownedBy}: HTTP ${res.status}` }
+        }
+        const body = (await res.json()) as {
+          data?: Array<{ id?: string; created?: number; created_at?: string; owned_by?: string }>
+        }
+        const rows: ModelRow[] = []
+        for (const row of body.data ?? []) {
+          if (!row.id) continue
+          rows.push({
+            id: row.id,
+            object: "model",
+            created:
+              row.created ?? (row.created_at ? Math.floor(Date.parse(row.created_at) / 1000) : 0),
+            owned_by: row.owned_by ?? source.ownedBy,
+          })
+        }
+        return { rows, error: null as string | null }
+      } catch (error) {
+        return { rows: [] as ModelRow[], error: `${source.ownedBy}: ${(error as Error).message}` }
       }
-      const body = (await res.json()) as {
-        data?: Array<{ id?: string; created?: number; created_at?: string; owned_by?: string }>
-      }
-      for (const row of body.data ?? []) {
-        if (!row.id) continue
-        data.push({
-          id: row.id,
-          object: "model",
-          created:
-            row.created ?? (row.created_at ? Math.floor(Date.parse(row.created_at) / 1000) : 0),
-          owned_by: row.owned_by ?? source.ownedBy,
-        })
-      }
-    } catch (error) {
-      errors.push(`${source.ownedBy}: ${(error as Error).message}`)
-    }
+    })
+  )
+  for (const item of results) {
+    data.push(...item.rows)
+    if (item.error) errors.push(item.error)
   }
   return { data, errors }
 }
@@ -199,9 +206,22 @@ function agentJsonFetch(agentFor: (url: URL) => http.Agent | undefined): JsonFet
         url,
         { method: "GET", headers: init.headers, agent: agentFor(url) },
         (res) => {
+          const MAX_JSON_FETCH_BYTES = 16 * 1024 * 1024
           const chunks: Buffer[] = []
-          res.on("data", (chunk: Buffer) => chunks.push(chunk))
+          let totalBytes = 0
+          let overflowed = false
+          res.on("data", (chunk: Buffer) => {
+            if (overflowed) return
+            totalBytes += chunk.byteLength
+            if (totalBytes > MAX_JSON_FETCH_BYTES) {
+              overflowed = true
+              req.destroy(new Error(`Upstream response exceeded ${MAX_JSON_FETCH_BYTES} bytes`))
+              return
+            }
+            chunks.push(chunk)
+          })
           res.on("end", () => {
+            if (overflowed) return
             const status = res.statusCode ?? 0
             const text = Buffer.concat(chunks).toString("utf8")
             resolve({
@@ -363,24 +383,28 @@ export async function startProxyServer(config: ProxyConfig): Promise<ProxyServer
         shutdown: async () => {
           egress.destroy()
           return new Promise<void>((res) => {
-            server.close(() => res())
-            // Graceful drain: wait for in-flight to finish (max 5s)
-            const deadline = setTimeout(() => {
-              // Force-destroy remaining connections
-              for (const resp of activeResponses) {
-                resp.destroy()
-              }
-              activeResponses.clear()
+            let settled = false
+            let deadline: ReturnType<typeof setTimeout> | null = null
+            const finish = () => {
+              if (settled) return
+              settled = true
+              if (deadline !== null) clearTimeout(deadline)
               res()
-            }, SHUTDOWN_DRAIN_MS)
-            // If all connections close naturally before the deadline, resolve early
-            const check = setInterval(() => {
-              if (activeResponses.size === 0) {
-                clearInterval(check)
-                clearTimeout(deadline)
-                res()
-              }
-            }, 50)
+            }
+            server.close(() => finish())
+            ;(server as { closeIdleConnections?: () => void }).closeIdleConnections?.()
+            if (activeResponses.size > 0) {
+              // Graceful drain: wait for in-flight to finish (max 5s), then force-close.
+              deadline = setTimeout(() => {
+                for (const resp of activeResponses) {
+                  resp.destroy()
+                }
+                activeResponses.clear()
+                ;(server as { closeAllConnections?: () => void }).closeAllConnections?.()
+                finish()
+              }, SHUTDOWN_DRAIN_MS)
+              deadline.unref?.()
+            }
           })
         },
       })
@@ -506,10 +530,19 @@ function proxyRequest(
       clientRes.writeHead(proxyRes.statusCode ?? 502, responseHeaders)
 
       // Reset idle timeout on each data chunk (keeps active SSE streams alive)
+      // and respect downstream backpressure so slow consumers cannot grow RAM unboundedly.
+      let downstreamPaused = false
       proxyRes.on("data", (chunk: Buffer) => {
         proxyReq.setTimeout(UPSTREAM_IDLE_TIMEOUT_MS)
         attempt?.observe(chunk)
-        clientRes.write(chunk)
+        if (!clientRes.write(chunk) && !downstreamPaused) {
+          downstreamPaused = true
+          proxyRes.pause()
+          clientRes.once("drain", () => {
+            downstreamPaused = false
+            proxyRes.resume()
+          })
+        }
       })
       proxyRes.on("end", () => {
         if (attempt) void attempt.finish(proxyRes.statusCode).then(() => clientRes.end())
@@ -522,13 +555,14 @@ function proxyRequest(
     }
   )
 
-  if (attempt)
-    clientRes.once("close", () => {
-      if (!clientRes.writableEnded) {
-        proxyReq.destroy()
-        void attempt.finish()
-      }
-    })
+  // Always abort upstream requests when the local client disconnects, even when
+  // the proxy ledger is disabled.
+  clientRes.once("close", () => {
+    if (!clientRes.writableEnded) {
+      proxyReq.destroy()
+      if (attempt) void attempt.finish()
+    }
+  })
   // Set upstream idle timeout — abort if no response within the window
   proxyReq.setTimeout(UPSTREAM_IDLE_TIMEOUT_MS, () => {
     void attempt?.finish()
@@ -565,6 +599,7 @@ function proxyRequest(
   }
   // Pipe the client request body to the upstream with size limit
   let bytesReceived = 0
+  let upstreamPaused = false
   clientReq.on("data", (chunk: Buffer) => {
     if (clientRes.writableEnded) return
     bytesReceived += chunk.length
@@ -585,7 +620,14 @@ function proxyRequest(
       clientReq.resume()
       return
     }
-    proxyReq.write(chunk)
+    if (!proxyReq.write(chunk) && !upstreamPaused) {
+      upstreamPaused = true
+      clientReq.pause()
+      proxyReq.once("drain", () => {
+        upstreamPaused = false
+        clientReq.resume()
+      })
+    }
   })
   clientReq.on("end", () => {
     proxyReq.end()

@@ -49,8 +49,14 @@ import {
   readManagedLayers,
   type SettingsFs,
 } from "./load-hooks"
-import { resolvePluginHookLayers, type DirLister } from "./plugin-hooks"
+import {
+  createPluginHookLayerResolver,
+  resolvePluginHookLayers,
+  type DirLister,
+} from "./plugin-hooks"
 import type { HooksConfig } from "./types"
+
+const defaultCachedPluginHookResolver = createPluginHookLayerResolver()
 
 export interface ResolveCliHooksDeps {
   /** Cognia config home (`~/.cognia`). */
@@ -125,8 +131,13 @@ export function resolveCliHooks(deps: ResolveCliHooksDeps): CliHooks {
   const pluginDirs = pluginDiscoveryRoots(process.env, deps.cwd ?? "", deps.home)
     .filter((root) => path.resolve(root) !== projectRoot || trustedCwd !== undefined)
     .map((root) => path.join(root, ".cognia", "plugins"))
+  const useDefaultCachedResolver =
+    !deps.resolvePluginLayers && !deps.readDir && !deps.settingsFs?.readFile
   layers.push(
-    ...(deps.resolvePluginLayers ?? resolvePluginHookLayers)({
+    ...(
+      deps.resolvePluginLayers ??
+      (useDefaultCachedResolver ? defaultCachedPluginHookResolver : resolvePluginHookLayers)
+    )({
       pluginDirs,
       disabled: readDisabledPlugins(deps.home),
       readDir: deps.readDir ?? defaultReadDir,

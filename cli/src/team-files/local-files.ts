@@ -196,14 +196,57 @@ export async function localDownloadTarget(
   const meta = `${part}.json`
   const active = `${part}.${process.pid}.${randomUUID()}.active`
   const overwrite = options.overwrite ?? true
+  let writeHandle: fs.FileHandle | null = null
+  let openingHandle: Promise<fs.FileHandle> | null = null
+
+  const openWriteHandle = async (): Promise<fs.FileHandle> => {
+    if (writeHandle) return writeHandle
+    if (!openingHandle) {
+      openingHandle = fs
+        .open(active, "a", 0o600)
+        .then((handle) => {
+          writeHandle = handle
+          return handle
+        })
+        .finally(() => {
+          openingHandle = null
+        })
+    }
+    return openingHandle
+  }
+
+  const closeWriteHandle = async () => {
+    if (openingHandle) {
+      try {
+        await openingHandle
+      } catch {
+        openingHandle = null
+      }
+    }
+    if (!writeHandle) return
+    const h = writeHandle
+    writeHandle = null
+    await h.close()
+  }
+
+  const writeAll = async (handle: fs.FileHandle, bytes: Uint8Array): Promise<void> => {
+    let offset = 0
+    while (offset < bytes.byteLength) {
+      const { bytesWritten } = await handle.write(bytes, offset, bytes.byteLength - offset)
+      if (bytesWritten <= 0) throw new Error("short write to download staging file")
+      offset += bytesWritten
+    }
+  }
 
   const ensureActive = async () => {
+    await closeWriteHandle()
     await fs.writeFile(active, new Uint8Array(), { mode: 0o600 })
   }
 
   return {
     sink: {
       held: async () => {
+        await closeWriteHandle()
         // Atomically claim a matching saved partial if one exists and nobody else claimed it.
         const recorded = await readMeta(meta)
         const same =
@@ -227,11 +270,18 @@ export async function localDownloadTarget(
         await ensureActive()
         return 0
       },
-      readHeld: () => readChunks(active),
-      append: (bytes) => fs.appendFile(active, bytes),
+      readHeld: async function* () {
+        await closeWriteHandle()
+        yield* readChunks(active)
+      },
+      append: async (bytes) => {
+        const handle = await openWriteHandle()
+        await writeAll(handle, bytes)
+      },
       reset: () => ensureActive(),
     },
     commit: async () => {
+      await closeWriteHandle()
       try {
         // Re-verify the exact file being published on disk before moving it into place.
         await verifyFileOnDisk(active, version)
@@ -274,6 +324,7 @@ export async function localDownloadTarget(
       }
     },
     preservePartial: async () => {
+      await closeWriteHandle()
       const size = await sizeOf(active)
       if (size === null || size === 0 || size >= version.byteLength) {
         await fs.rm(active, { force: true }).catch(() => undefined)
@@ -289,6 +340,7 @@ export async function localDownloadTarget(
       }
     },
     abort: async () => {
+      await closeWriteHandle().catch(() => undefined)
       await fs.rm(active, { force: true }).catch(() => undefined)
     },
   }

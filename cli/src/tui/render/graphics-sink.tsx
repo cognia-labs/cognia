@@ -354,15 +354,17 @@ export function useGraphicsOverlay(opts: {
     })
   }, [protocol, sink.frames, controller])
 
-  // Sync after every React commit (handles scroll offset changes, overlay
-  // open/close, and standalone renders without a FrameBuffer).
+  // Sync after every React commit. When `sink.frames` is present, pass an empty
+  // dirty-row set so initial mount, geometry changes, and `isActive` flips still
+  // reconcile immediately while unchanged iTerm2 images skip redundant repaints
+  // (actual dirty-row repaints remain owned by `sink.frames.onFrame` above).
   useEffect(() => {
     if (protocol === "none") return
     if (!activeRef.current()) {
       controller.clear()
       return
     }
-    controller.sync(resolveRef.current())
+    controller.sync(resolveRef.current(), sink.frames ? { dirtyRows: new Set() } : undefined)
   })
 
   // Clean up Kitty placements on unmount or protocol change.

@@ -30,8 +30,12 @@ export function resolveCommand(name: string): CommandDescriptor | undefined {
   return getCommand(name)
 }
 
+const recentHistoryCache = new WeakMap<string[], Map<string, number>>()
+
 /** Build a map from canonical command name to its most recent history index. */
 function recentCommandIndex(history: string[]): Map<string, number> {
+  const cached = recentHistoryCache.get(history)
+  if (cached) return cached
   const index = new Map<string, number>()
   for (let i = 0; i < history.length; i++) {
     const parsed = parseSlash(history[i])
@@ -39,6 +43,7 @@ function recentCommandIndex(history: string[]): Map<string, number> {
     const canonical = getCommand(parsed.command)?.name ?? parsed.command
     index.set(canonical, i)
   }
+  recentHistoryCache.set(history, index)
   return index
 }
 

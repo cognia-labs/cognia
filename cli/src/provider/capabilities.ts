@@ -48,22 +48,22 @@ export async function readProviderCapabilities(
 ): Promise<ProviderCapabilitiesReport> {
   const manifest = PROVIDER_OPERATION_MANIFEST
   const ids = deps.providerId ? [deps.providerId] : configuredProviderIds(deps.config)
-  const providers: ProviderCapabilityEntry[] = []
-  for (const providerId of ids) {
-    const result = await deps.executor.execute<ProviderOperationProfile>(
-      "capabilities.read",
-      providerId,
-      {}
-    )
-    if (!result.ok) {
-      providers.push({ providerId, failure: result })
-      continue
-    }
-    const cells = deps.operationId
-      ? result.output.cells.filter((cell) => cell.operationId === deps.operationId)
-      : result.output.cells
-    providers.push({ providerId, profile: { ...result.output, cells } })
-  }
+  const providers: ProviderCapabilityEntry[] = await Promise.all(
+    ids.map(async (providerId) => {
+      const result = await deps.executor.execute<ProviderOperationProfile>(
+        "capabilities.read",
+        providerId,
+        {}
+      )
+      if (!result.ok) {
+        return { providerId, failure: result }
+      }
+      const cells = deps.operationId
+        ? result.output.cells.filter((cell) => cell.operationId === deps.operationId)
+        : result.output.cells
+      return { providerId, profile: { ...result.output, cells } }
+    })
+  )
   return {
     answeredBy: LOCAL_ANSWER,
     schemaVersion: manifest.schemaVersion,

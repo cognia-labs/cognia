@@ -133,7 +133,7 @@ function handle(ctx: CommandContext): CommandEffect {
           label: name,
           hint: name === current ? "current" : undefined,
         })),
-        index: 0,
+        index: Math.max(0, THEME_CHOICES.indexOf(current as (typeof THEME_CHOICES)[number])),
         onSelectCommand: "theme set",
       },
     }

@@ -136,9 +136,14 @@ function isEmoji(cp: number): boolean {
   return DINGBAT_EMOJI_RANGES.some(([lo, hi]) => cp >= lo && cp <= hi)
 }
 
+const PRINTABLE_ASCII_RE = /^[\x20-\x7e]*$/
+
 function fallbackStringWidth(text: string): number {
+  if (PRINTABLE_ASCII_RE.test(text)) return text.length
+  const plain = stripAnsi(text)
+  if (PRINTABLE_ASCII_RE.test(plain)) return plain.length
   let width = 0
-  for (const { segment } of graphemeSegments(stripAnsi(text))) {
+  for (const { segment } of graphemeSegments(plain)) {
     // Keycap sequences use an ASCII base plus U+20E3, and U+FE0F asks for the
     // emoji *presentation* of an otherwise-narrow symbol ("☝️"). Terminals paint
     // both as a two-cell glyph, whatever the base character measures alone.
@@ -174,7 +179,7 @@ export function truncateToWidth(text: string, max: number): string {
   let out = ""
   let w = 0
   for (const { segment } of graphemeSegments(text)) {
-    const cw = stringWidth(segment)
+    const cw = graphemeDisplayWidth(segment)
     if (w + cw > max - 1) break
     out += segment
     w += cw

@@ -42,20 +42,21 @@ export function Help({
 }) {
   const theme = useTheme()
   const t = useCliTranslations("cliUiCommands")
-  const bindings = resolveKeybindings(keybindings)
-  const fallback = workflowInspectionFallback(bindings)
+  const bindings = React.useMemo(() => resolveKeybindings(keybindings), [keybindings])
+  const fallback = React.useMemo(() => workflowInspectionFallback(bindings), [bindings])
   const contentViewportRows = Math.max(1, viewportRows - PANEL_CHROME_ROWS)
   const scroll = usePanelScroll(contentViewportRows)
   useModalInput((input, key) => {
     if (scroll.onKey(input, key)) return
     if (key.escape || key.return) onClose()
   })
-  const groups = groupByCategory(listVisibleCommands())
-  // One name column across every group, sized to the longest visible command so
-  // the descriptions line up. `padEnd(10)` used to do this, and any name of ten
-  // characters or more ("/transcript", "/capabilities") came out glued to its
-  // description with no separating space at all.
-  const nameColumn = helpNameColumn(groups.flatMap((group) => group.commands.map((c) => c.name)))
+  const { groups, nameColumn } = React.useMemo(() => {
+    const grouped = groupByCategory(listVisibleCommands())
+    return {
+      groups: grouped,
+      nameColumn: helpNameColumn(grouped.flatMap((group) => group.commands.map((c) => c.name))),
+    }
+  }, [])
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1}>
       <Text bold color={theme.accent}>

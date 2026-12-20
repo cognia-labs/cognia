@@ -39,11 +39,15 @@ export function ToolBrowser({
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [detailId, setDetailId] = useState<string | null>(null)
   const columns = typeof width === "number" ? width : 80
-  const filtered = entries.filter((entry) =>
-    [entry.name, entry.description, entry.source, entry.detail].some((value) =>
-      value.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
+  const filtered = React.useMemo(() => {
+    const needle = query.trim().toLocaleLowerCase()
+    if (!needle) return entries
+    return entries.filter((entry) =>
+      [entry.name, entry.description, entry.source, entry.detail].some((value) =>
+        value.toLocaleLowerCase().includes(needle)
+      )
     )
-  )
+  }, [entries, query])
   const found = filtered.findIndex((entry) => entry.id === selectedId)
   const index = found < 0 ? 0 : found
   const footer = t(onToggle ? "toolsBrowser.navigationToggle" : "toolsBrowser.navigation")

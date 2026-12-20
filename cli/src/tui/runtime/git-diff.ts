@@ -122,21 +122,34 @@ export async function loadGitDiff(
     }
     return file
   }
-  for (const { scope, args } of commands) {
-    const tracked = [...args, ...flags, "--no-relative", "--no-renames"]
-    const combined = await git([...tracked, "--raw", "-z", "--patch", "--"])
-    const patches = splitRawGitDiff(combined)
-    if (patches) {
-      for (const patch of patches) getFile(patch.path)[scope] = patch.body
-    } else {
+  const FILE_CONCURRENCY = 6
+  const scopeResults = await Promise.all(
+    commands.map(async ({ scope, args }) => {
+      const tracked = [...args, ...flags, "--no-relative", "--no-renames"]
+      const combined = await git([...tracked, "--raw", "-z", "--patch", "--"])
+      const patches = splitRawGitDiff(combined)
+      if (patches) {
+        return patches.map((patch) => ({ scope, path: patch.path, body: patch.body }))
+      }
       // Combined/unmerged diff formats vary. Preserve their full git output
       // with literal per-path queries instead of guessing a file association.
       const names = await git([...tracked, "--name-only", "-z", "--"])
-      for (const path of new Set(names.split("\0").filter(Boolean))) {
-        const body = await git([...tracked, "--", `:(top,literal)${path}`])
-        if (body) getFile(path)[scope] = body
+      const uniquePaths = [...new Set(names.split("\0").filter(Boolean))]
+      const fallback: Array<{ scope: typeof scope; path: string; body: string }> = []
+      for (let i = 0; i < uniquePaths.length; i += FILE_CONCURRENCY) {
+        const batch = uniquePaths.slice(i, i + FILE_CONCURRENCY)
+        const bodies = await Promise.all(
+          batch.map((p) => git([...tracked, "--", `:(top,literal)${p}`]))
+        )
+        for (let j = 0; j < batch.length; j += 1) {
+          if (bodies[j]) fallback.push({ scope, path: batch[j]!, body: bodies[j]! })
+        }
       }
-    }
+      return fallback
+    })
+  )
+  for (const entries of scopeResults) {
+    for (const entry of entries) getFile(entry.path)[entry.scope] = entry.body
   }
   const untracked = await git([
     "ls-files",
@@ -149,7 +162,6 @@ export async function loadGitDiff(
   ])
   const nullDevice = process.platform === "win32" ? "NUL" : "/dev/null"
   const untrackedPaths = untracked.split("\0").filter(Boolean)
-  const FILE_CONCURRENCY = 6
   const processUntracked = async (filePath: string): Promise<void> => {
     // Never pass a directory to --no-index with /dev/null: Git would compare
     // against <directory>/null. Keep the boundary Git reported without traversing it.

@@ -292,16 +292,16 @@ async function checkChain(deps: StackDeps): Promise<void> {
     return
   }
   const git = gitRunnerOf(deps)
-  const problems: string[] = []
-  for (const { branch: layer, parent } of tree.nodes) {
-    const head = await git(["rev-parse", "--verify", "--quiet", layer], deps.cwd)
-    if (head.code !== 0) {
-      problems.push(`${layer}: branch is missing`)
-      continue
-    }
-    const contains = await git(["merge-base", "--is-ancestor", parent, layer], deps.cwd)
-    if (contains.code !== 0) problems.push(`${layer}: behind ${parent} — restack`)
-  }
+  const layerProblems = await Promise.all(
+    tree.nodes.map(async ({ branch: layer, parent }) => {
+      const head = await git(["rev-parse", "--verify", "--quiet", layer], deps.cwd)
+      if (head.code !== 0) return `${layer}: branch is missing`
+      const contains = await git(["merge-base", "--is-ancestor", parent, layer], deps.cwd)
+      if (contains.code !== 0) return `${layer}: behind ${parent} — restack`
+      return null
+    })
+  )
+  const problems = layerProblems.filter((item): item is string => item !== null)
   const names = tree.nodes.map((n) => n.branch)
   if (problems.length === 0) {
     notice(deps, `${names.join(" → ")} on ${tree.trunk}: every layer contains its parent.`)

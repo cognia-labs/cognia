@@ -1,6 +1,6 @@
 /** Typed CLI access to the Claude Agent SDK product surface (ADR-0090 Stage 5). */
 import { boolFlag, stringFlag, type ParsedArgs } from "./args"
-import type { OutputSink } from "./output"
+import { emitJson as emit, type OutputSink } from "./output"
 import type { AgentCapabilitySnapshot } from "@/lib/ai/agent/execution/capability-snapshot"
 
 export const SDK_HELP = `cognia-agent sdk — Claude Agent SDK management
@@ -83,11 +83,6 @@ async function defaultDeps(out: OutputSink, args: ParsedArgs): Promise<Required<
         sessionApi.resolveSdkSettings({ cwd: cwd ?? sessionOptions.cwd }, sessionOptions),
     },
   }
-}
-
-function emit(out: OutputSink, value: unknown, json: boolean): void {
-  if (json) out.json(value)
-  else out.write(`${JSON.stringify(value, null, 2)}\n`)
 }
 
 export async function sdkCommand(args: ParsedArgs, provided?: SdkCommandDeps): Promise<number> {

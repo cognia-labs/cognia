@@ -61,7 +61,11 @@ export interface FilterableRow extends ProviderUsageRow {
  * every external row, because that total is the one a budget is compared
  * against and blending another tool's bill into it would misfire the gate.
  */
-export function rowMatches(row: FilterableRow, filters: UsageFilters): boolean {
+export function rowMatches(
+  row: FilterableRow,
+  filters: UsageFilters,
+  normalizedModel?: string
+): boolean {
   const external = row.sessionId ? isExternalSessionId(row.sessionId) : false
   if (filters.scope === "cognia" && external) return false
   if (filters.sourceId) {
@@ -69,7 +73,8 @@ export function rowMatches(row: FilterableRow, filters: UsageFilters): boolean {
     if (sourceOfSessionId(row.sessionId) !== filters.sourceId) return false
   }
   if (filters.providerId && row.providerId !== filters.providerId) return false
-  if (filters.model && !row.model.toLowerCase().includes(filters.model.toLowerCase())) {
+  const needle = normalizedModel ?? filters.model?.toLowerCase()
+  if (needle && !row.model.toLowerCase().includes(needle)) {
     return false
   }
   return true
@@ -79,7 +84,8 @@ export function applyFilters<T extends FilterableRow>(
   rows: readonly T[],
   filters: UsageFilters
 ): T[] {
-  return rows.filter((row) => rowMatches(row, filters))
+  const normalizedModel = filters.model?.toLowerCase()
+  return rows.filter((row) => rowMatches(row, filters, normalizedModel))
 }
 
 /** Parse and validate a `--scope` value. */

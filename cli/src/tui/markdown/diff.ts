@@ -180,6 +180,120 @@ function parseApplyPatch(body: string, fallbackPath?: string): DiffLine[] {
   return out
 }
 
+function countTextLines(text: string): number {
+  let count = 1
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) count++
+  }
+  return count
+}
+
+function countDiffStringPair(
+  oldText: string,
+  newText: string,
+  budget: ReturnType<typeof diffBudget>
+): { added: number; removed: number } {
+  let added = 0
+  let removed = 0
+  for (const op of computeDiff(oldText, newText, {
+    budget: performance.now() < budget.until ? 1_000_000 : 0,
+  })) {
+    if (op.type === "added") added++
+    else if (op.type === "removed") removed++
+  }
+  return { added, removed }
+}
+
+/**
+ * Count added/removed lines for a diff tool input without running inline word
+ * pairing (`pairDelAddLines`), move detection (`markMoves`), context collapsing,
+ * or allocating `DiffLine[]` rows. Matches {@link formatEditDiff} counts.
+ */
+export function countEditDiff(
+  toolName: string,
+  input: Record<string, unknown>
+): { added: number; removed: number } {
+  const name = bareToolName(toolName).toLowerCase()
+  const budget = diffBudget(FIRST_PAINT_MS)
+
+  if (name === "apply_patch") {
+    const patchBody =
+      str(input.patch) ?? str(input.diff) ?? str(input.input) ?? str(input.content) ?? ""
+    if (!patchBody.trim()) return { added: 0, removed: 0 }
+    if (/^(?:diff --git |--- .*\n\+\+\+ )/m.test(patchBody)) {
+      const filePath = diffFilePath(input)
+      const wrapped = /^diff --git /m.test(patchBody)
+        ? patchBody
+        : `diff --git a/${filePath ?? "patch"} b/${filePath ?? "patch"}\n${patchBody}`
+      const parsed = parsePatchBody(wrapped)
+      let added = 0
+      let removed = 0
+      for (const section of parsed.sections) {
+        for (const hunk of section.hunks) {
+          for (const row of hunk.rows) {
+            if (row.kind === "add") added++
+            else if (row.kind === "del") removed++
+          }
+        }
+      }
+      return { added, removed }
+    }
+    let added = 0
+    let removed = 0
+    for (const line of patchBody.replace(/\r\n?/g, "\n").split("\n")) {
+      if (
+        line === "*** Begin Patch" ||
+        line === "*** End Patch" ||
+        line === "*** End of File" ||
+        /^\*\*\* (?:Update|Add|Delete) File: /.test(line) ||
+        line.startsWith("*** Move to: ") ||
+        line.startsWith("@@")
+      ) {
+        continue
+      }
+      if (line.startsWith("+")) added++
+      else if (line.startsWith("-")) removed++
+    }
+    return { added, removed }
+  }
+
+  if (name === "write" || name === "create") {
+    const content = str(input.content) ?? str(input.contents) ?? ""
+    return { added: content ? countTextLines(content) : 0, removed: 0 }
+  }
+
+  if (name === "multi_edit" || name === "multiedit") {
+    const edits = Array.isArray(input.edits) ? input.edits : []
+    let added = 0
+    let removed = 0
+    for (const edit of edits) {
+      if (!edit || typeof edit !== "object") continue
+      const rec = edit as Record<string, unknown>
+      const oldS = str(rec.old_string) ?? str(rec.oldString)
+      const newS = str(rec.new_string) ?? str(rec.newString)
+      if (oldS !== undefined && newS !== undefined) {
+        const pair = countDiffStringPair(oldS, newS, budget)
+        added += pair.added
+        removed += pair.removed
+      } else {
+        if (oldS) removed += countTextLines(oldS)
+        if (newS) added += countTextLines(newS)
+      }
+    }
+    return { added, removed }
+  }
+
+  const oldS = str(input.old_string) ?? str(input.oldString)
+  const newS = str(input.new_string) ?? str(input.newString)
+  if (oldS !== undefined && newS !== undefined && (oldS.length > 0 || newS.length > 0)) {
+    return countDiffStringPair(oldS, newS, budget)
+  }
+  return {
+    added: newS ? countTextLines(newS) : 0,
+    removed: oldS ? countTextLines(oldS) : 0,
+  }
+}
+
 export function formatEditDiff(toolName: string, input: Record<string, unknown>): DiffLine[] {
   const name = bareToolName(toolName).toLowerCase()
   const out: DiffLine[] = []

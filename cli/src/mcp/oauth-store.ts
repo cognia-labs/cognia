@@ -11,6 +11,8 @@
 import nodeFs from "node:fs"
 import path from "node:path"
 
+import { writeAtomicFileSync } from "../util/fs"
+
 export interface McpAuthEntry {
   /** OAuth tokens (access/refresh) as returned by the SDK. */
   tokens?: Record<string, unknown>
@@ -33,8 +35,9 @@ const defaultFs: McpAuthFs = {
   readText: (p) => nodeFs.readFileSync(p, "utf8"),
   writeText: (p, data) => {
     nodeFs.mkdirSync(path.dirname(p), { recursive: true })
-    // 0600 so other users on a shared box can't read the tokens.
-    nodeFs.writeFileSync(p, data, { encoding: "utf8", mode: 0o600 })
+    // 0600 atomic write so other users on a shared box can't read the tokens
+    // and crashes cannot truncate the token store.
+    writeAtomicFileSync(p, data, 0o600)
   },
 }
 

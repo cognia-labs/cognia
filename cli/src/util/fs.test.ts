@@ -2,7 +2,14 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-import { defaultAsyncDiscoveryFs, defaultSyncStateFs } from "./fs"
+import {
+  defaultAsyncDiscoveryFs,
+  defaultSyncStateFs,
+  readTextFileOrNull,
+  readTextFileOrNullAsync,
+  writeAtomicFileAsync,
+  writeAtomicFileSync,
+} from "./fs"
 
 describe("cli/src/util/fs", () => {
   let tmpDir: string
@@ -31,5 +38,31 @@ describe("cli/src/util/fs", () => {
     expect(await defaultAsyncDiscoveryFs.exists(file)).toBe(true)
     expect(await defaultAsyncDiscoveryFs.readDir(tmpDir)).toEqual(["hello.md"])
     expect(await defaultAsyncDiscoveryFs.readText(file)).toBe("world")
+  })
+
+  it("writes atomically (sync & async) and cleans up temp files on beforePublish failure", async () => {
+    const syncFile = path.join(tmpDir, "secret-sync.json")
+    expect(readTextFileOrNull(syncFile)).toBeNull()
+    writeAtomicFileSync(syncFile, '{"a":1}', 0o600)
+    expect(readTextFileOrNull(syncFile)).toBe('{"a":1}')
+    expect(() =>
+      writeAtomicFileSync(syncFile, '{"a":2}', 0o600, () => {
+        throw new Error("abort publish")
+      })
+    ).toThrow("abort publish")
+    expect(readTextFileOrNull(syncFile)).toBe('{"a":1}')
+    expect(fs.readdirSync(tmpDir).filter((name) => name.endsWith(".tmp"))).toEqual([])
+
+    const asyncFile = path.join(tmpDir, "secret-async.json")
+    expect(await readTextFileOrNullAsync(asyncFile)).toBeNull()
+    await writeAtomicFileAsync(asyncFile, '{"b":1}', 0o600)
+    expect(await readTextFileOrNullAsync(asyncFile)).toBe('{"b":1}')
+    await expect(
+      writeAtomicFileAsync(asyncFile, '{"b":2}', 0o600, () => {
+        throw new Error("abort async publish")
+      })
+    ).rejects.toThrow("abort async publish")
+    expect(await readTextFileOrNullAsync(asyncFile)).toBe('{"b":1}')
+    expect(fs.readdirSync(tmpDir).filter((name) => name.endsWith(".tmp"))).toEqual([])
   })
 })

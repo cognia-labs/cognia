@@ -9,9 +9,10 @@
  * detection is pure over an injected `env` so it unit-tests without a terminal;
  * the only side effects (spawn, PATH probe) are injectable too.
  */
-import { spawn as nodeSpawn, spawnSync } from "node:child_process"
+import { spawn as nodeSpawn } from "node:child_process"
 import { pathToFileURL } from "node:url"
 import { splitTemplateArgs } from "@/lib/slash-commands/apply-template"
+import fs from "node:fs"
 import path from "node:path"
 
 import { type Spawn } from "../../mcp/open-browser"
@@ -198,19 +199,57 @@ export function describeEditor(
   return descriptor
 }
 
-/** Default PATH probe: is `command` runnable? Uses `where`/`which` via a sync
- * spawn. Injectable so tests never touch the filesystem. */
+const commandExistsCache = new Map<string, { found: boolean; at: number }>()
+const COMMAND_EXISTS_TTL_MS = 30_000
+
+/** Default PATH probe: is `command` runnable? Checks PATH directories directly
+ * via `fs.accessSync` (avoiding 7× `spawnSync("which"|"where")` subprocesses)
+ * with short TTL caching keyed on `(platform, PATH, PATHEXT, command)`. */
 export function commandExists(
   command: string,
   platform: NodeJS.Platform = process.platform
 ): boolean {
-  const finder = platform === "win32" ? "where" : "which"
-  try {
-    const res = spawnSync(finder, [command], { stdio: "ignore" })
-    return res.status === 0
-  } catch {
-    return false
+  const pathEnv = process.env.PATH ?? ""
+  const pathExtEnv = platform === "win32" ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM") : ""
+  const cacheKey = `${platform}\0${pathEnv}\0${pathExtEnv}\0${command}`
+  const now = Date.now()
+  const cached = commandExistsCache.get(cacheKey)
+  if (cached && now - cached.at < COMMAND_EXISTS_TTL_MS) return cached.found
+
+  const mode = platform === "win32" ? fs.constants.F_OK : fs.constants.X_OK
+  const isExecutable = (candidate: string): boolean => {
+    try {
+      if (!fs.statSync(candidate).isFile()) return false
+      fs.accessSync(candidate, mode)
+      return true
+    } catch {
+      return false
+    }
   }
+
+  let found = false
+  if (path.isAbsolute(command) || command.includes("/") || command.includes("\\")) {
+    found = isExecutable(command)
+  } else {
+    const delimiter = platform === "win32" ? ";" : ":"
+    const dirs = pathEnv
+      .split(delimiter)
+      .map((dir) => (platform === "win32" ? dir.replace(/^"|"$/g, "") : dir))
+      .filter(Boolean)
+    // On Windows include `""` first so commands with explicit extensions (e.g. `code.cmd`, `notepad.exe`) match directly.
+    const exts = platform === "win32" ? ["", ...pathExtEnv.split(";").filter(Boolean)] : [""]
+    outer: for (const dir of dirs) {
+      for (const ext of exts) {
+        const candidate = path.join(dir, ext ? `${command}${ext}` : command)
+        if (isExecutable(candidate)) {
+          found = true
+          break outer
+        }
+      }
+    }
+  }
+  commandExistsCache.set(cacheKey, { found, at: now })
+  return found
 }
 
 /** Trim an env value to a meaningful string, or undefined when empty/blank. */

@@ -40,33 +40,37 @@ export function HooksOverlay({
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [detailId, setDetailId] = useState<string | null>(null)
   const normalized = query.trim().toLocaleLowerCase()
-  const filtered = rows.filter((row) =>
-    [
-      row.label,
-      row.event,
-      row.source,
-      row.sourcePath ?? "",
-      row.detail,
-      t(`ui.sources.${row.source}`),
-    ].some((value) => value.toLocaleLowerCase().includes(normalized))
-  )
-  const items = filtered.map((row) => ({
-    id: row.id,
-    label: `${row.source === "builtin" ? (row.enabled ? "[✓] " : "[ ] ") : ""}${row.label}`,
-    hint: `${row.event} · ${t(`ui.sources.${row.source}`)}`,
-    row,
-  }))
-  const listItems = diagnostics.length
-    ? [
-        {
-          id: DIAGNOSTICS,
-          label: t("ui.diagnostics", { count: diagnostics.length }),
-          hint: "",
-          row: undefined,
-        },
-        ...items,
-      ]
-    : items
+  const listItems = React.useMemo(() => {
+    const filtered = normalized
+      ? rows.filter((row) =>
+          [
+            row.label,
+            row.event,
+            row.source,
+            row.sourcePath ?? "",
+            row.detail,
+            t(`ui.sources.${row.source}`),
+          ].some((value) => value.toLocaleLowerCase().includes(normalized))
+        )
+      : rows
+    const items = filtered.map((row) => ({
+      id: row.id,
+      label: `${row.source === "builtin" ? (row.enabled ? "[✓] " : "[ ] ") : ""}${row.label}`,
+      hint: `${row.event} · ${t(`ui.sources.${row.source}`)}`,
+      row,
+    }))
+    return diagnostics.length
+      ? [
+          {
+            id: DIAGNOSTICS,
+            label: t("ui.diagnostics", { count: diagnostics.length }),
+            hint: "",
+            row: undefined,
+          },
+          ...items,
+        ]
+      : items
+  }, [rows, diagnostics.length, normalized, t])
   const selectedIndex = listItems.findIndex((item) => item.id === selectedId)
   const index = selectedIndex < 0 ? 0 : selectedIndex
   const selected = listItems[index]?.row

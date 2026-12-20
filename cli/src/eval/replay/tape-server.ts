@@ -114,15 +114,37 @@ export interface TapeServer {
   readonly handled: TapeServerHandledRequest[]
 }
 
-export function readBody(request: IncomingMessage): Promise<string> {
+const MAX_TAPE_REQUEST_BYTES = 64 * 1024 * 1024
+
+export function readBody(
+  request: IncomingMessage,
+  maxBytes = MAX_TAPE_REQUEST_BYTES
+): Promise<string> {
   return new Promise((resolve, reject) => {
-    let body = ""
-    request.setEncoding("utf8")
-    request.on("data", (chunk: string) => {
-      body += chunk
+    const chunks: Buffer[] = []
+    let total = 0
+    let failed = false
+    request.on("data", (chunk: Buffer | string) => {
+      if (failed) return
+      const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk
+      total += buf.byteLength
+      if (total > maxBytes) {
+        failed = true
+        request.destroy()
+        reject(new Error(`Request body exceeds ${maxBytes} bytes`))
+        return
+      }
+      chunks.push(buf)
     })
-    request.on("end", () => resolve(body))
-    request.on("error", reject)
+    request.on("end", () => {
+      if (!failed) resolve(Buffer.concat(chunks).toString("utf8"))
+    })
+    request.on("error", (err) => {
+      if (!failed) {
+        failed = true
+        reject(err)
+      }
+    })
   })
 }
 

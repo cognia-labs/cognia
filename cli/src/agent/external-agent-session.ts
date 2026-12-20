@@ -746,7 +746,15 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
   // the context version changes, so a bridge can never outlive the context it
   // was minted for.
   let broker: ToolHostBroker | null = null
+  const MAX_SEEN_UI_EFFECTS = 1_000
   const seenUiEffects = new Set<string>()
+  const markUiEffectSeen = (key: string): void => {
+    seenUiEffects.add(key)
+    if (seenUiEffects.size > MAX_SEEN_UI_EFFECTS) {
+      const oldest = seenUiEffects.values().next().value
+      if (oldest !== undefined) seenUiEffects.delete(oldest)
+    }
+  }
   const uiHydrators = new Set<(nativeSessionId?: string) => void>()
   const hydrateSessionUi = (nativeId = externalSessionId) => {
     if (nativeId) for (const hydrate of uiHydrators) hydrate(nativeId)
@@ -1604,13 +1612,13 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
         if (saved.title !== undefined)
           emit(`${nativeId}:snapshot:title`, { kind: "title", title: saved.title })
         if (saved.editor && !seenUiEffects.has(`${nativeId}:${saved.editor.id}`)) {
-          seenUiEffects.add(`${nativeId}:${saved.editor.id}`)
+          markUiEffectSeen(`${nativeId}:${saved.editor.id}`)
           emit(saved.editor.id, { kind: "editor", text: saved.editor.text })
         }
         for (const notification of saved.notifications) {
           const key = `${nativeId}:${notification.id}`
           if (seenUiEffects.has(key)) continue
-          seenUiEffects.add(key)
+          markUiEffectSeen(key)
           emit(notification.id, {
             kind: "notification",
             message: notification.message,
@@ -1628,7 +1636,7 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
         }
         if (event.type === "extension_ui_update") {
           track(event.update)
-          seenUiEffects.add(`${event.sessionId}:${event.id}`)
+          markUiEffectSeen(`${event.sessionId}:${event.id}`)
         }
         if (event.type === "input_queue_cleared") {
           const inputs = [...event.queue.steering, ...event.queue.followUp]

@@ -64,22 +64,38 @@ export function SkillFilesOverlay({
     for (const file of files) {
       const parts = file.relPath.split("/")
       parts.forEach((name, depth) => {
-        const path = parts.slice(0, depth + 1).join("/")
-        nodes.set(path, { path, name, depth, file: depth === parts.length - 1 ? file : undefined })
+        const nodePath = parts.slice(0, depth + 1).join("/")
+        nodes.set(nodePath, {
+          path: nodePath,
+          name,
+          depth,
+          file: depth === parts.length - 1 ? file : undefined,
+        })
       })
     }
-    const children = (parent: string): TreeEntry[] =>
-      [...nodes.values()]
-        .filter((node) => node.path.slice(0, Math.max(0, node.path.lastIndexOf("/"))) === parent)
-        .sort(
-          (a, b) =>
-            Number(Boolean(a.file)) - Number(Boolean(b.file)) || a.name.localeCompare(b.name)
-        )
-        .flatMap((node) => [
-          node,
-          ...(!node.file && expanded.has(node.path) ? children(node.path) : []),
-        ])
-    return children("")
+    // Group children by parent path once (O(N)) instead of rescanning all nodes per directory (O(D×N)).
+    const byParent = new Map<string, TreeEntry[]>()
+    for (const node of nodes.values()) {
+      const slash = node.path.lastIndexOf("/")
+      const parent = slash < 0 ? "" : node.path.slice(0, slash)
+      const list = byParent.get(parent)
+      if (list) list.push(node)
+      else byParent.set(parent, [node])
+    }
+    for (const list of byParent.values()) {
+      list.sort(
+        (a, b) => Number(Boolean(a.file)) - Number(Boolean(b.file)) || a.name.localeCompare(b.name)
+      )
+    }
+    const out: TreeEntry[] = []
+    const walk = (parent: string) => {
+      for (const node of byParent.get(parent) ?? []) {
+        out.push(node)
+        if (!node.file && expanded.has(node.path)) walk(node.path)
+      }
+    }
+    walk("")
+    return out
   }, [files, expanded])
   const index = Math.max(
     0,

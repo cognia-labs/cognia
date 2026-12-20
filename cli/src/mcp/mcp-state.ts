@@ -73,11 +73,11 @@ export function setDisabled(
   disabled: boolean,
   fs: McpStateFs = defaultFs
 ): Set<string> {
-  const set = readDisabled(home, fs)
-  if (disabled) set.add(name)
-  else set.delete(name)
-  writeDisabled(home, set, fs)
-  return set
+  const state = readState(home, fs)
+  if (disabled) state.disabled.add(name)
+  else state.disabled.delete(name)
+  writeState(home, state, fs)
+  return state.disabled
 }
 
 /** The disabled per-tool overlay: namespaced `mcp__server__tool` names. */

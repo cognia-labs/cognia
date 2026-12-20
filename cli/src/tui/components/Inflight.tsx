@@ -42,7 +42,7 @@ export const INFLIGHT_REPLY_ID = "inflight"
 /** Only the committed cell's kind matters to the spacing rule. */
 const REPLY_CELL: Cell = { id: INFLIGHT_REPLY_ID, kind: "assistant", raw: "" }
 
-export function Inflight({
+export const Inflight = React.memo(function Inflight({
   inflight,
   pending = [],
   awaitingApproval = false,
@@ -90,6 +90,10 @@ export function Inflight({
   const hasThinking = inflight.thinking.length > 0
   const hasText = inflight.text.length > 0
   const hasTools = inflight.tools.length > 0
+  const toolRuns = React.useMemo(
+    () => (hasTools ? groupContextRuns(inflight.tools, verbose) : []),
+    [hasTools, inflight.tools, verbose]
+  )
   if (!hasThinking && !hasText && !hasTools && pending.length === 0) return null
   const renderCell = (cell: Cell): React.ReactNode =>
     awaitingApproval && cell.kind === "tool" && cell.status === "running" ? (
@@ -116,7 +120,7 @@ export function Inflight({
               one line the moment it finished. The live region is where the
               flood actually hurts: it is on screen while the reader is trying
               to follow what the agent is doing. */}
-          {groupContextRuns(inflight.tools, verbose).map((run) =>
+          {toolRuns.map((run) =>
             run.kind === "group" ? (
               <ContextGroupView
                 key={`context:${run.tools[0].id}`}
@@ -173,7 +177,7 @@ export function Inflight({
       {pending.map(renderCell)}
     </Box>
   )
-}
+})
 
 /**
  * The live region in the fullscreen viewport: the head (tool cards, the

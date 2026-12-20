@@ -14,7 +14,7 @@
  * rather than wall clock.
  */
 import { BinaryPrefetcher, type BinaryPrefetcherOptions } from "./binary-prefetch"
-import { canonicalJson, decodeKey, encodeKey } from "./canonical"
+import { decodeKey, encodeKey } from "./canonical"
 import {
   SNAPSHOT_DERIVED_TABLES,
   snapshotRowsForTable,
@@ -404,9 +404,8 @@ export async function openDurabilityStore(opts: DurabilityStoreOptions): Promise
     const commit = { sequence, committedAt: now(), mutations }
     backend.commitSync(commit)
     for (const scope of scopes) prefetcher.release(scope)
-    // Match the bytes already committed, rather than retaining mutable Dexie
-    // values while the authoritative snapshot's promise settles.
-    compactionTail?.push(JSON.parse(canonicalJson(commit)) as DurabilityCommit)
+    // Match the bytes already committed without recursive key-sorting JSON round-trip.
+    compactionTail?.push(structuredClone(commit))
     commits += 1
     sinceCompaction += 1
     // Upkeep is off the commit path on purpose: the transaction is already

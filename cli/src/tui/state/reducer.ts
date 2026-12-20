@@ -404,7 +404,10 @@ function appendTranscriptCell(state: TuiState, make: (id: string) => Cell): TuiS
 }
 
 function sessionTodoCell(state: TuiState): TodoCell | undefined {
-  return [...state.cells, ...state.pendingCells].find((cell) => cell.kind === "todo")
+  // Match `replaceTodoCalls` order (`cells`, then `pendingCells`).
+  for (const cell of state.cells) if (cell.kind === "todo") return cell
+  for (const cell of state.pendingCells) if (cell.kind === "todo") return cell
+  return undefined
 }
 
 /** Keep one visible list and its ordered source calls together across turns. */
@@ -667,10 +670,11 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
           }),
         }
       }
+      const isDuplicateCanonicalEvent = (cell: Cell) =>
+        cell.kind === "canonical-event" && cell.eventId === action.eventId
       if (
-        [...state.cells, ...state.pendingCells].some(
-          (cell) => cell.kind === "canonical-event" && cell.eventId === action.eventId
-        )
+        state.cells.some(isDuplicateCanonicalEvent) ||
+        state.pendingCells.some(isDuplicateCanonicalEvent)
       ) {
         return state
       }
@@ -767,7 +771,6 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       if (refined) return refined
       state = advanceTranscript(state)
       let seq = state.seq
-      const cells = [...state.cells]
       const remainingTools = [...state.inflight.tools]
       const toolStats = bumpToolStat(state.toolStats, action.toolName, "calls")
       // ── add the new tool to the live inflight area ───────────────────────
@@ -788,7 +791,6 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       remainingTools.push(tool)
       return {
         ...state,
-        cells,
         seq,
         inflight: { text: "", thinking: "", tools: remainingTools },
         toolStats,
@@ -856,31 +858,71 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
           ? appendTranscriptCell(state, (id) => ({ ...toolCalls[taskIndex], id }))
           : state
       }
-      // Search the entire live sequence before restored cells. Correlation must
-      // not depend on which side of a notice a tool happens to occupy.
-      const locations = [
-        ...state.inflight.tools.map((tool, index) => ({ tool, index, region: "tools" as const })),
-        ...state.pendingCells.flatMap((cell, index) =>
-          cell.kind === "tool" ? [{ tool: cell, index, region: "pendingCells" as const }] : []
-        ),
-        ...state.cells.flatMap((cell, index) =>
-          cell.kind === "tool" ? [{ tool: cell, index, region: "cells" as const }] : []
-        ),
-      ]
-      const running = locations.filter(({ tool }) => tool.status === "running")
-      let match = action.callKey
-        ? running.find(({ tool }) => tool.callKey === action.callKey)
-        : undefined
+      // Search hot regions first (`inflight.tools`, then `pendingCells`, then `state.cells`)
+      // without building a flatMap copy of the entire transcript history on every tool result.
+      type ToolLocation = {
+        tool: ToolCell
+        index: number
+        region: "tools" | "pendingCells" | "cells"
+      }
+      let match: ToolLocation | undefined
+      let settledKeySeen = false
+      let nameFallback: ToolLocation | undefined
+      let runningCount = 0
+      let soleRunning: ToolLocation | undefined
+
+      const inspectTool = (
+        tool: ToolCell,
+        index: number,
+        region: ToolLocation["region"]
+      ): boolean => {
+        if (tool.status === "running") {
+          runningCount += 1
+          if (runningCount === 1) soleRunning = { tool, index, region }
+          if (action.callKey && tool.callKey === action.callKey) {
+            match = { tool, index, region }
+            return true
+          }
+          if (!nameFallback && action.toolName && tool.toolName === action.toolName) {
+            nameFallback = { tool, index, region }
+          }
+        } else if (action.callKey && tool.callKey === action.callKey) {
+          settledKeySeen = true
+        }
+        return false
+      }
+
+      let foundExact = false
+      for (let i = 0; i < state.inflight.tools.length; i += 1) {
+        if (inspectTool(state.inflight.tools[i]!, i, "tools")) {
+          foundExact = true
+          break
+        }
+      }
+      if (!foundExact) {
+        for (let i = 0; i < state.pendingCells.length; i += 1) {
+          const cell = state.pendingCells[i]!
+          if (cell.kind === "tool" && inspectTool(cell, i, "pendingCells")) {
+            foundExact = true
+            break
+          }
+        }
+      }
+      if (!foundExact) {
+        for (let i = 0; i < state.cells.length; i += 1) {
+          const cell = state.cells[i]!
+          if (cell.kind === "tool" && inspectTool(cell, i, "cells")) {
+            foundExact = true
+            break
+          }
+        }
+      }
       // A key whose call already settled is a repeat (a re-sent envelope, a
       // replay): it must never settle a different call of the same name (A13).
-      // Only a key no call carried falls back to the name, for providers whose
-      // result ids differ from their call ids.
-      if (!match && action.callKey && locations.some(({ tool }) => tool.callKey === action.callKey))
-        return state
-      if (!match && action.toolName)
-        match = running.find(({ tool }) => tool.toolName === action.toolName)
+      if (!match && action.callKey && settledKeySeen) return state
+      if (!match && action.toolName) match = nameFallback
       // ADR0053: never guess among concurrent tools for a nameless/keyless result.
-      if (!match && !action.callKey && !action.toolName && running.length === 1) match = running[0]
+      if (!match && !action.callKey && !action.toolName && runningCount === 1) match = soleRunning
       if (!match) return state
       const { tool, index, region } = match
       const updated: ToolCell = {
@@ -1428,7 +1470,13 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       if (idx < 0) return state
       const updated = [...state.cells]
       const cell = updated[idx] as Extract<Cell, { kind: "bash" }>
-      updated[idx] = { ...cell, output: cell.output + action.chunk }
+      const MAX_LIVE_OUTPUT_CHARS = 2 * 1024 * 1024
+      const combined = cell.output + action.chunk
+      const bounded =
+        combined.length > MAX_LIVE_OUTPUT_CHARS
+          ? combined.slice(combined.length - MAX_LIVE_OUTPUT_CHARS)
+          : combined
+      updated[idx] = { ...cell, output: bounded }
       return { ...state, cells: updated }
     }
     case "BASH_RESULT": {
@@ -2408,11 +2456,16 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
     case "BACKEND_INSTALL_OUTPUT": {
       // Ignore a late line that arrives after the phase moved on (retry / cancel).
       if (!state.backendInstall) return state
+      const MAX_INSTALL_OUTPUT_CHARS = 2 * 1024 * 1024
+      const combined = state.backendInstall.output + action.chunk
       return {
         ...state,
         backendInstall: {
           ...state.backendInstall,
-          output: state.backendInstall.output + action.chunk,
+          output:
+            combined.length > MAX_INSTALL_OUTPUT_CHARS
+              ? combined.slice(combined.length - MAX_INSTALL_OUTPUT_CHARS)
+              : combined,
         },
       }
     }

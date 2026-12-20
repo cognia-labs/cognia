@@ -15,28 +15,37 @@ import fs from "node:fs"
 import { GLOBAL_FLAG_NAMES } from "../cli/format"
 import type { ApiCommandEntry, ApiCommandFlag } from "./types"
 
-const validator = new Ajv({ strict: false, allErrors: true, logger: false })
-validator.addFormat("uuid", /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
-validator.addFormat("uri", {
-  validate: (value: string) => {
-    try {
-      return Boolean(new URL(value).protocol)
-    } catch {
-      return false
-    }
-  },
-})
-validator.addFormat("date-time", {
-  validate: (value: string) =>
-    /^\d{4}-\d\d-\d\dT.+(?:Z|[+-]\d\d:\d\d)$/i.test(value) && Number.isFinite(Date.parse(value)),
-})
-for (const name of ["int64", "uint64", "uint32", "uint16", "uint", "int32"])
-  validator.addFormat(name, {
-    type: "number",
-    validate: (value: number) =>
-      Number.isSafeInteger(value) && (!name.startsWith("u") || value >= 0),
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+let validatorInstance: Ajv | null = null
+
+function getValidator(): Ajv {
+  if (validatorInstance) return validatorInstance
+  const validator = new Ajv({ strict: false, allErrors: true, logger: false })
+  validator.addFormat("uuid", UUID_RE)
+  validator.addFormat("uri", {
+    validate: (value: string) => {
+      try {
+        return Boolean(new URL(value).protocol)
+      } catch {
+        return false
+      }
+    },
   })
-validator.addFormat("double", { type: "number", validate: Number.isFinite })
+  validator.addFormat("date-time", {
+    validate: (value: string) =>
+      /^\d{4}-\d\d-\d\dT.+(?:Z|[+-]\d\d:\d\d)$/i.test(value) && Number.isFinite(Date.parse(value)),
+  })
+  for (const name of ["int64", "uint64", "uint32", "uint16", "uint", "int32"])
+    validator.addFormat(name, {
+      type: "number",
+      validate: (value: number) =>
+        Number.isSafeInteger(value) && (!name.startsWith("u") || value >= 0),
+    })
+  validator.addFormat("double", { type: "number", validate: Number.isFinite })
+  validatorInstance = validator
+  return validator
+}
 const compiled = new WeakMap<object, ValidateFunction>()
 
 export function validateContract(
@@ -48,7 +57,7 @@ export function validateContract(
   if (!schema) return undefined
   let check = compiled.get(schema)
   if (!check) {
-    check = validator.compile(schema)
+    check = getValidator().compile(schema)
     compiled.set(schema, check)
   }
   if (check(value)) return undefined

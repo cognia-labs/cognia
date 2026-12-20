@@ -109,12 +109,13 @@ export function makeNodeBuiltinAssetFetcher(
 ): typeof fetch {
   const readFile = options.readFile ?? fs.readFileSync
   const fallbackFetch = options.fallbackFetch ?? fetch
+  let cachedRoot: string | null = null
 
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
     if (!url.startsWith(BUILTIN_ASSET_URL_PREFIX)) return fallbackFetch(input, init)
 
-    const root = resolveBuiltinAssetRoot(options)
+    const root = cachedRoot ?? (cachedRoot = resolveBuiltinAssetRoot(options) ?? null)
     if (!root) {
       throw new Error(
         `No built-in plugin chunk tree found for ${url}. Expected ` +

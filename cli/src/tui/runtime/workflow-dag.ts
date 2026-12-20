@@ -67,6 +67,7 @@ function layerGraph(
 ): { layers: string[][]; cyclic: string[] } {
   const remaining = new Map(indegree)
   const placed = new Set<string>()
+  const orderIndex = new Map<string, number>(nodes.map((node, index) => [node.id, index]))
   const layers: string[][] = []
 
   // Seed with all indegree-0 nodes, in declaration order for stable output.
@@ -74,16 +75,16 @@ function layerGraph(
   while (frontier.length > 0) {
     layers.push(frontier)
     for (const id of frontier) placed.add(id)
-    const next: string[] = []
+    const next = new Set<string>()
     for (const id of frontier) {
       for (const t of outgoing.get(id) ?? []) {
         const d = (remaining.get(t) ?? 0) - 1
         remaining.set(t, d)
-        if (d === 0 && !placed.has(t)) next.push(t)
+        if (d === 0 && !placed.has(t)) next.add(t)
       }
     }
-    // Preserve declaration order within the next layer.
-    frontier = nodes.map((n) => n.id).filter((id) => next.includes(id))
+    // Preserve declaration order within the next layer in O(K log K) instead of O(V²).
+    frontier = [...next].sort((a, b) => (orderIndex.get(a) ?? 0) - (orderIndex.get(b) ?? 0))
   }
 
   const cyclic = nodes.map((n) => n.id).filter((id) => !placed.has(id))

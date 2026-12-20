@@ -1,4 +1,4 @@
-import { stringWidth } from "../markdown/width"
+import { graphemeDisplayWidth, stringWidth } from "../markdown/width"
 import type { InputBuffer } from "../state/types"
 import { graphemeSegments } from "../text/graphemes"
 import { displayColumnToBufferColumn } from "./buffer"
@@ -42,7 +42,7 @@ function visualRowsForLine(line: string, logicalRow: number, columns: number): C
   }
 
   for (const grapheme of graphemeSegments(line)) {
-    const graphemeWidth = Math.max(1, stringWidth(grapheme.segment))
+    const graphemeWidth = Math.max(1, graphemeDisplayWidth(grapheme.segment))
     if (text.length > 0 && used + graphemeWidth > width) push(grapheme.index)
     text += grapheme.segment
     used += graphemeWidth

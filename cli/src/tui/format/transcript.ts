@@ -11,6 +11,7 @@
  * text says so instead of looking like a reply that used no tools.
  */
 import type { TranscriptEntry } from "../../agent/transcript"
+import { isRecord } from "../primitives"
 import type { Cell } from "../state/types"
 import {
   ReplayCells,
@@ -29,10 +30,6 @@ interface PendingRow {
 }
 
 type Rec = Record<string, unknown>
-
-function isRecord(value: unknown): value is Rec {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
 
 /** The text a provider user message carries, its text parts joined as blocks. */
 function userText(message: unknown): string | undefined {

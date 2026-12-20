@@ -28,7 +28,7 @@ export interface BannerStatus {
   sessionTokens?: number
 }
 
-export function Banner({
+function BannerImpl({
   version,
   provider,
   model,
@@ -103,3 +103,6 @@ export function Banner({
     </Box>
   )
 }
+
+export const Banner = React.memo(BannerImpl)
+Banner.displayName = "Banner"

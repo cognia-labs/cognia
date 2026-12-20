@@ -56,6 +56,8 @@ export interface PluginInfo {
   tools: PluginToolInfo[]
   /** MCP server presets the manifest contributes (`manifest.mcpServerPresets`). */
   mcpServerPresets: PluginMcpServerPresetDef[]
+  /** Full parsed manifest object, retained so host bootstrap avoids reading `plugin.json` twice. */
+  rawManifest?: Record<string, unknown>
 }
 
 function parseManifest(text: string, dir: string): PluginInfo | null {
@@ -78,6 +80,7 @@ function parseManifest(text: string, dir: string): PluginInfo | null {
     supported: m.type === "frontend",
     tools: parseTools(m.tools),
     mcpServerPresets: parseMcpServerPresets(m.mcpServerPresets),
+    rawManifest: m,
   }
 }
 

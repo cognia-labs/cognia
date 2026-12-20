@@ -1,4 +1,4 @@
-import React, { useState } from "react"
+import React, { useMemo, useState } from "react"
 import { ToolBrowser } from "./ToolBrowser"
 import { useCliTranslations } from "../i18n"
 import type { McpPanelTool } from "../runtime/mcp-panel-model"
@@ -23,16 +23,32 @@ export function McpToolsPanel({
 }: McpToolsPanelProps) {
   const t = useCliTranslations("cliUiCommon")
   const [overrides, setOverrides] = useState<Record<string, boolean>>({})
-  const entries = tools.map((tool) => ({
-    id: tool.name,
-    name: tool.name,
-    description: tool.description ?? "",
-    source: server,
-    enabled: overrides[tool.name] ?? tool.enabled,
-    detail: tool.inputSchema
-      ? `## ${t("toolsBrowser.schema")}\n\n\x60\x60\x60json\n${JSON.stringify(tool.inputSchema, null, 2)}\n\x60\x60\x60`
-      : t("toolsBrowser.schemaUnknown"),
-  }))
+  const schemaHeading = t("toolsBrowser.schema")
+  const schemaUnknown = t("toolsBrowser.schemaUnknown")
+  const detailsByTool = useMemo(
+    () =>
+      new Map(
+        tools.map((tool) => [
+          tool.name,
+          tool.inputSchema
+            ? `## ${schemaHeading}\n\n\x60\x60\x60json\n${JSON.stringify(tool.inputSchema, null, 2)}\n\x60\x60\x60`
+            : schemaUnknown,
+        ])
+      ),
+    [tools, schemaHeading, schemaUnknown]
+  )
+  const entries = useMemo(
+    () =>
+      tools.map((tool) => ({
+        id: tool.name,
+        name: tool.name,
+        description: tool.description ?? "",
+        source: server,
+        enabled: overrides[tool.name] ?? tool.enabled,
+        detail: detailsByTool.get(tool.name) ?? schemaUnknown,
+      })),
+    [tools, server, overrides, detailsByTool, schemaUnknown]
+  )
   return (
     <ToolBrowser
       title={t("toolsBrowser.mcpTitle", {

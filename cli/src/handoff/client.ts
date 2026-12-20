@@ -8,7 +8,7 @@
  */
 
 import os from "node:os"
-import fs from "node:fs"
+import { readTextFileOrNull } from "../util/fs"
 
 import { endpointFilePath, parseEndpoint, type BridgeEndpoint } from "./endpoint"
 
@@ -43,20 +43,11 @@ export interface HandoffClientDeps {
   requestTimeoutMs?: number
 }
 
-function defaultReadFile(p: string): string | null {
-  try {
-    return fs.readFileSync(p, "utf8")
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null
-    throw err
-  }
-}
-
 function resolveEndpoint(deps: HandoffClientDeps): BridgeEndpoint | null {
   const platform = deps.platform ?? process.platform
   const env = deps.env ?? process.env
   const homedir = deps.homedir ?? os.homedir()
-  const readFile = deps.readFile ?? defaultReadFile
+  const readFile = deps.readFile ?? readTextFileOrNull
   const file = endpointFilePath(platform, env, homedir)
   return parseEndpoint(readFile(file))
 }

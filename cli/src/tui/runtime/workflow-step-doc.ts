@@ -35,7 +35,11 @@ function logText(e: WorkflowRunEventRow): string | undefined {
 }
 
 /** Build the inspector markdown for `step` from the run's raw `events`. */
-export function buildStepInspectorDoc(step: RunStepView, events: WorkflowRunEventRow[]): string {
+export function buildStepInspectorDoc(
+  step: RunStepView,
+  events: WorkflowRunEventRow[],
+  precomputed?: { stepUsage?: ReturnType<typeof aggregateRunUsage>["perStep"][string] }
+): string {
   const lines: string[] = [`# ${stepStatusIcon(step.status)} ${step.label}`, ""]
 
   const meta: string[] = [`**Status:** ${step.status}`]
@@ -49,7 +53,10 @@ export function buildStepInspectorDoc(step: RunStepView, events: WorkflowRunEven
   if (step.error) lines.push(`> ⚠️ ${step.error}`, "")
 
   // ── Usage ──────────────────────────────────────────────────────────────────
-  const usage = aggregateRunUsage(events).perStep[step.id]
+  const usage =
+    precomputed && "stepUsage" in precomputed
+      ? precomputed.stepUsage
+      : aggregateRunUsage(events).perStep[step.id]
   lines.push("## Usage")
   if (usage) {
     const parts = [
@@ -67,25 +74,27 @@ export function buildStepInspectorDoc(step: RunStepView, events: WorkflowRunEven
   }
   lines.push("")
 
-  // ── Output ─────────────────────────────────────────────────────────────────
-  const completed = [...events]
-    .reverse()
-    .find((e) => e.type === "step_completed" && e.stepId === step.id)
+  // ── Output / Input / Logs (single pass over events) ────────────────────────
+  let completed: WorkflowRunEventRow | undefined
+  let started: WorkflowRunEventRow | undefined
+  const logs: Array<{ level: string; text: string }> = []
+  for (const e of events) {
+    if (e.stepId !== step.id) continue
+    if (e.type === "step_completed") completed = e
+    else if (e.type === "step_started" && !started) started = e
+    else if (e.type === "run_log") {
+      const text = logText(e)
+      if (text) logs.push({ level: logLevel(e), text })
+    }
+  }
   lines.push("## Output")
   lines.push(completed ? "```\n" + pretty(completed.payload) + "\n```" : "_none_")
   lines.push("")
 
-  // ── Input ──────────────────────────────────────────────────────────────────
-  const started = events.find((e) => e.type === "step_started" && e.stepId === step.id)
   lines.push("## Input")
   lines.push(started?.payload ? "```\n" + pretty(started.payload) + "\n```" : "_none_")
   lines.push("")
 
-  // ── Logs ───────────────────────────────────────────────────────────────────
-  const logs = events
-    .filter((e) => e.type === "run_log" && e.stepId === step.id)
-    .map((e) => ({ level: logLevel(e), text: logText(e) }))
-    .filter((l): l is { level: string; text: string } => Boolean(l.text))
   lines.push("## Logs")
   if (logs.length === 0) {
     lines.push("_none_")

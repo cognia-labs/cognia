@@ -26,7 +26,7 @@
  * draft) stays with the caller, which is the only place that knows it.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import os from "node:os"
 import { withholdForReaders } from "@cognia/plugin-contract/types/execution/personal-visibility"
 import { resolveHome } from "../../config/load"
@@ -236,7 +236,9 @@ export function useInlineSuggest(options: UseInlineSuggestOptions): UseInlineSug
     Math.max(MIN_DEBOUNCE, debounceMs ?? DEFAULT_DEBOUNCE)
   )
   const active = localEnabled || !!aiComplete || !!agentComplete
-  const contextKey = JSON.stringify(recentMessages ?? [])
+  // Memoize by recentMessages reference so typing does not re-serialize up to
+  // 6×500-char messages on every keystroke.
+  const contextKey = useMemo(() => JSON.stringify(recentMessages ?? []), [recentMessages])
   // Keep recentMessages in a ref so each new turn refreshes context without
   // tearing down the engine instance; only the async cache is invalidated.
   const recentMessagesRef = useRef(recentMessages)

@@ -414,7 +414,11 @@ function InputImpl({
     buffer.cursorRow === buffer.lines.length - 1 &&
     buffer.cursorCol === buffer.lines[buffer.cursorRow].length
   const sQuery = cursorAtEnd ? slashQuery(text) : null
-  const slashMatches = sQuery !== null ? matchSlash(sQuery, { history: input.history.entries }) : []
+  const historyEntries = input.history.entries
+  const slashMatches = useMemo(() => {
+    const q = cursorAtEnd ? slashQuery(text) : null
+    return q !== null ? matchSlash(q, { history: historyEntries }) : []
+  }, [cursorAtEnd, text, historyEntries])
   const beforeCursor = buffer.lines[buffer.cursorRow].slice(0, buffer.cursorCol)
   // Bash shell-out mode (`!command …`): complete file-path ARGUMENTS, reusing the
   // mention popup + accept pipeline with a synthetic `file` mention. `@`-mention

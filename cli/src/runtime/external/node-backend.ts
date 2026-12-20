@@ -57,6 +57,7 @@ import {
   registeredNativeBridgeId,
   resolveBundledAgentBridge,
   validateNativeBridgeSandbox,
+  withNativeBridgeVerificationScope,
 } from "./native-bridges"
 
 /**
@@ -646,46 +647,72 @@ export class NodeExternalAgentBackend {
         throw new Error(
           "a personal launch needs loopback access this host's network policy does not grant"
         )
-      validateCommand(config, this.allowSmokeAgent, this.dataRoot)
-      const bridgeId = registeredNativeBridgeId(config.command, config.args ?? [])
-      validateNativeBridgeSandbox(bridgeId, config.sandboxPolicy?.network)
-      const root = this.selectedWorkspaceRoot ?? this.workspacesRoot
-      if (this.selectedWorkspaceRoot && fs.realpathSync(root) !== root) {
-        throw new Error(`Selected workspace changed on disk: ${root}`)
-      }
-      const cwd = validateCwd(root, config.cwd)
-      if (lease) {
-        config = { ...config, env: this.managedDshEnvironment(cwd, config.env, lease) }
-        this.validateDshWritableScope(cwd, config.env)
-      }
-      const gateway = prepareGatewayTask({ ...config, cwd })
-      let prepared: ReturnType<typeof prepareMcpConfigFile>
-      try {
-        prepared = prepareMcpConfigFile(gateway.config)
-      } catch (error) {
-        gateway.cleanup()
-        throw error
-      }
-      const cleanup = () => {
-        prepared.cleanup()
-        gateway.cleanup()
-      }
-      config = prepared.config
-      let stateIsolation: StateIsolationPlan | null
+      // Scope 1: deduplicate redundant bridge verify() walks across the
+      // synchronous pre-await admission & preparation burst. Seals immediately
+      // before any `await` or child process creation.
+      const { bridgeId, cwd, cleanup, stateIsolation, preparedConfig } =
+        withNativeBridgeVerificationScope(() => {
+          validateCommand(config, this.allowSmokeAgent, this.dataRoot)
+          const resolvedBridgeId = registeredNativeBridgeId(config.command, config.args ?? [])
+          validateNativeBridgeSandbox(resolvedBridgeId, config.sandboxPolicy?.network)
+          const root = this.selectedWorkspaceRoot ?? this.workspacesRoot
+          if (this.selectedWorkspaceRoot && fs.realpathSync(root) !== root) {
+            throw new Error(`Selected workspace changed on disk: ${root}`)
+          }
+          const resolvedCwd = validateCwd(root, config.cwd)
+          let nextConfig = config
+          if (lease) {
+            nextConfig = {
+              ...nextConfig,
+              env: this.managedDshEnvironment(resolvedCwd, nextConfig.env, lease),
+            }
+            this.validateDshWritableScope(resolvedCwd, nextConfig.env)
+          }
+          const gateway = prepareGatewayTask({ ...nextConfig, cwd: resolvedCwd })
+          let prepared: ReturnType<typeof prepareMcpConfigFile>
+          try {
+            prepared = prepareMcpConfigFile(gateway.config)
+          } catch (error) {
+            gateway.cleanup()
+            throw error
+          }
+          const release = () => {
+            prepared.cleanup()
+            gateway.cleanup()
+          }
+          nextConfig = prepared.config
+          let isolation: StateIsolationPlan | null
+          try {
+            // Resolved before the launcher so the Kimi / Cline / Qoder rebasing
+            // reads the isolated home from the config env.
+            const helperRoot = registeredHermesProbeStateRoot(
+              nextConfig.command,
+              nextConfig.args ?? [],
+              nextConfig.env,
+              hostAgentStateDataDir(this.stateIsolationHost)
+            )
+            if (helperRoot) isolation = null
+            else
+              ({ config: nextConfig, plan: isolation } = applyStateIsolation(
+                nextConfig,
+                this.stateIsolationHost
+              ))
+          } catch (error) {
+            release()
+            throw error
+          }
+          return {
+            bridgeId: resolvedBridgeId,
+            cwd: resolvedCwd,
+            cleanup: release,
+            stateIsolation: isolation,
+            preparedConfig: nextConfig,
+          }
+        })
+      config = preparedConfig
       let launch: ExternalAgentLaunch
       let workspaceEnv: Record<string, string>
       try {
-        // Resolved before the launcher so the Kimi / Cline / Qoder rebasing
-        // reads the isolated home from the config env.
-        const helperRoot = registeredHermesProbeStateRoot(
-          config.command,
-          config.args ?? [],
-          config.env,
-          hostAgentStateDataDir(this.stateIsolationHost)
-        )
-        if (helperRoot) stateIsolation = null
-        else
-          ({ config, plan: stateIsolation } = applyStateIsolation(config, this.stateIsolationHost))
         // A caller-selected host resolver cannot remove a bridge's OS/network
         // boundary. The production launcher fails closed if its sandbox is absent.
         launch =
@@ -703,44 +730,57 @@ export class NodeExternalAgentBackend {
       }
       this.emit(CHANNEL.spawn, { agentId: config.id, status: "starting" })
       this.emit(CHANNEL.state, { agentId: config.id, state: "Starting" })
-      const env = buildExternalAgentChildEnv(process.env, config.env, {
-        command: config.command,
-        args: config.args,
-        managedDsh: isDshLauncherInvocation(config.args ?? [], this.dataRoot),
-        stateIsolation: stateIsolation && {
-          root: stateIsolation.root,
-          isolated: isIsolatedLaunch(config.env),
-        },
-      })
-      // The isolated homes are host-resolved, so they are applied after the
-      // user-input filter (which drops e.g. XDG_DATA_HOME from the request).
-      if (stateIsolation) Object.assign(env, stateIsolation.env)
-      // The key is a request to this host, never child input — not even when
-      // this process inherited one.
-      delete env[AGENT_STATE_KEY_ENV]
-      Object.assign(env, launch.env)
-      // The overlay root is host-resolved, so it is applied after the filter.
+      // Scope 2: fresh post-await integrity re-verification shared only between
+      // `buildExternalAgentChildEnv` and the pre-spawn `validateCommand` TOCTOU
+      // check; sealed BEFORE `spawn()` creates any child/stdio AsyncResources.
       const mcpOverlay = mcpConfigOverlayOf(config)
-      if (mcpOverlay) env[mcpOverlay.rootEnv] = mcpOverlay.root
-      // The launcher child (and the sandboxed exec it starts) resolves the agent
-      // binary from PATH, so it must see the SAME enriched search path the
-      // readiness probe used — otherwise a binary the probe found in a fallback
-      // install root (Homebrew, ~/.cargo/bin, a native installer's dir) would be
-      // reported present yet fail to spawn.
-      env.PATH = resolveAgentSearchPath()
-      Object.assign(env, workspaceEnv)
+      let env: NodeJS.ProcessEnv
+      try {
+        env = withNativeBridgeVerificationScope(() => {
+          const nextEnv = buildExternalAgentChildEnv(process.env, config.env, {
+            command: config.command,
+            args: config.args,
+            managedDsh: isDshLauncherInvocation(config.args ?? [], this.dataRoot),
+            stateIsolation: stateIsolation && {
+              root: stateIsolation.root,
+              isolated: isIsolatedLaunch(config.env),
+            },
+          })
+          // The isolated homes are host-resolved, so they are applied after the
+          // user-input filter (which drops e.g. XDG_DATA_HOME from the request).
+          if (stateIsolation) Object.assign(nextEnv, stateIsolation.env)
+          // The key is a request to this host, never child input — not even when
+          // this process inherited one.
+          delete nextEnv[AGENT_STATE_KEY_ENV]
+          Object.assign(nextEnv, launch.env)
+          // The overlay root is host-resolved, so it is applied after the filter.
+          if (mcpOverlay) nextEnv[mcpOverlay.rootEnv] = mcpOverlay.root
+          // The launcher child (and the sandboxed exec it starts) resolves the agent
+          // binary from PATH, so it must see the SAME enriched search path the
+          // readiness probe used — otherwise a binary the probe found in a fallback
+          // install root (Homebrew, ~/.cargo/bin, a native installer's dir) would be
+          // reported present yet fail to spawn.
+          nextEnv.PATH = resolveAgentSearchPath()
+          Object.assign(nextEnv, workspaceEnv)
+          if (lease) {
+            Object.assign(nextEnv, this.managedDshEnvironment(cwd, nextEnv, lease))
+            this.validateDshWritableScope(cwd, nextEnv)
+          } else {
+            delete nextEnv.COGNIA_DSH_PROCESS_LEASE
+            delete nextEnv.COGNIA_DSH_PROCESS_LEASE_NONCE
+          }
+          // Launch preparation can await filesystem/host work; repeat integrity
+          // admission immediately before creating the child.
+          validateCommand(config, this.allowSmokeAgent, this.dataRoot)
+          return nextEnv
+        })
+      } catch (error) {
+        cleanup()
+        this.emit(CHANNEL.state, { agentId: config.id, state: "Error", message: String(error) })
+        throw error
+      }
       let child: ChildProcessWithoutNullStreams
       try {
-        if (lease) {
-          Object.assign(env, this.managedDshEnvironment(cwd, env, lease))
-          this.validateDshWritableScope(cwd, env)
-        } else {
-          delete env.COGNIA_DSH_PROCESS_LEASE
-          delete env.COGNIA_DSH_PROCESS_LEASE_NONCE
-        }
-        // Launch preparation can await filesystem/host work; repeat integrity
-        // admission immediately before creating the child.
-        validateCommand(config, this.allowSmokeAgent, this.dataRoot)
         validateNativeBridgeSandbox(bridgeId, config.sandboxPolicy?.network)
         child = spawn(launch.command, launch.args, {
           cwd,
@@ -766,13 +806,15 @@ export class NodeExternalAgentBackend {
       }
       const record: ProcessRecord = { child, stopping: false }
       this.processes.set(requestedId, record)
+      let stdoutRl: readline.Interface | null = null
       if (config.framing === "raw") {
         child.stdout.on("data", (chunk: Buffer) => {
           if (this.processes.get(requestedId) !== record) return
           this.emit(CHANNEL.stdoutRaw, { agentId: requestedId, data: chunk.toString("base64") })
         })
       } else {
-        readline.createInterface({ input: child.stdout }).on("line", (data) => {
+        stdoutRl = readline.createInterface({ input: child.stdout })
+        stdoutRl.on("line", (data) => {
           if (this.processes.get(requestedId) !== record) return
           this.emit(CHANNEL.stdout, { agentId: requestedId, data })
         })
@@ -780,15 +822,21 @@ export class NodeExternalAgentBackend {
       // stderr stays line-framed regardless: it is diagnostic output only and
       // never participates in protocol parsing, so losing exotic separators in
       // a log line is harmless where losing them in a frame is not.
-      readline.createInterface({ input: child.stderr }).on("line", (data) => {
+      const stderrRl = readline.createInterface({ input: child.stderr })
+      stderrRl.on("line", (data) => {
         if (this.processes.get(requestedId) !== record) return
         this.emit(CHANNEL.stderr, { agentId: requestedId, data })
       })
+      const closeReaders = () => {
+        stdoutRl?.close()
+        stderrRl.close()
+      }
       child.once("spawn", () => {
         if (this.processes.get(requestedId) !== record) return
         this.emit(CHANNEL.state, { agentId: requestedId, state: "Running" })
       })
       child.once("error", (error) => {
+        closeReaders()
         cleanup()
         if (this.processes.get(requestedId) === record) {
           this.processes.delete(requestedId)
@@ -797,6 +845,7 @@ export class NodeExternalAgentBackend {
         }
       })
       child.once("exit", (code, signal) => {
+        closeReaders()
         // A crashed ACP leader can leave MCP descendants alive with its tokens.
         // Reap only this launch's process group before discarding its overlay.
         if (mcpOverlay && process.platform !== "win32" && child.pid) {

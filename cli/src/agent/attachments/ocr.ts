@@ -40,7 +40,7 @@ export interface OcrRunDeps {
 export type OcrRunResult = { ok: true; text: string } | { ok: false; reason?: string }
 
 function bytesToBase64(data: ArrayBuffer): string {
-  return Buffer.from(new Uint8Array(data)).toString("base64")
+  return Buffer.from(data).toString("base64")
 }
 
 export async function ocrExtractText(

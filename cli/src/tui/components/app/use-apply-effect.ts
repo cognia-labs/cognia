@@ -1,5 +1,5 @@
 import { hooksList } from "../../runtime/hooks-controller"
-import { useCallback, useEffect, useRef } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react"
 import fs from "node:fs"
 import nodePath from "node:path"
 import type { Dispatch } from "react"
@@ -252,6 +252,13 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
   const drivenJob = useRef<DrivenJob | null>(null)
   const diffRequest = useRef(0)
   const modeRequest = useRef(0)
+  // Keep latest `state` in a commit-phase ref so `applyEffect` keeps a stable
+  // callback identity across streaming tokens, tool updates, and usage ticks
+  // while staying fresh for every child `useEffect` and input handler.
+  const stateRef = useRef(state)
+  useLayoutEffect(() => {
+    stateRef.current = state
+  }, [state])
   useEffect(
     () => () => {
       modeRequest.current++
@@ -270,6 +277,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
   )
   return useCallback(
     (effect: CommandEffect) => {
+      const state = stateRef.current
       const notice = (message: string) => dispatch({ type: "NOTICE", message })
       const t = createCliTranslator(state.config.locale, "cliUiEffects")
       const launchDriven = (
@@ -1510,10 +1518,6 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
     },
     [
       agent,
-      state.attached,
-      state.lastPlan,
-      state.turnStatus,
-      state.overlay,
       clearScreen,
       copyClipboard,
       doExit,
@@ -1566,22 +1570,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
       sessionOnlyPermissionMode,
       reloadCaches,
       renameSession,
-      state.config,
       getBackendAgentId,
-      state.backendCapabilities,
-      state.bypassAcknowledged,
-      state.sessionId,
-      state.inflight.tools,
-      state.usage,
-      state.modelMeta,
-      state.usageHistory,
-      state.toolStats,
-      state.rateLimits,
-      state.agentRateLimits,
-      state.initDraft,
-      state.commitDraft,
-      state.prDraft,
-      state.cells,
     ]
   )
 }

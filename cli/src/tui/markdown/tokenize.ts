@@ -540,8 +540,17 @@ export function codeFenceLabel(lang?: string): string {
 }
 
 /** The text the lexer sees: terminal controls removed, as for every render. */
+const C1_OR_ESC_RE = /[\u001b\u0080-\u009f]/
+
+function endsClean(s: string): boolean {
+  if (s.length === 0) return true
+  const last = s.charCodeAt(s.length - 1)
+  return last !== 0x0d && (last < 0xd800 || last > 0xdbff)
+}
+
 function lexerSource(src: string): string {
-  return sanitizeTerminalText(src).replace(/[\u001b\u0080-\u009f]/g, "")
+  const sanitized = sanitizeTerminalText(src)
+  return C1_OR_ESC_RE.test(sanitized) ? sanitized.replace(/[\u001b\u0080-\u009f]/g, "") : sanitized
 }
 
 export function tokenizeMarkdown(src: string): MdLine[] {
@@ -694,6 +703,8 @@ function settledLines(count: number): number {
  * links anywhere), a list whose looseness changed.
  */
 export class StreamingMarkdownTokenizer {
+  private rawSource = ""
+  private rawClean = true
   private source = ""
   private lines: MdLine[] = []
   /** Prefix of the text whose blocks are final, and their display lines. */
@@ -710,7 +721,30 @@ export class StreamingMarkdownTokenizer {
   lexedChars = 0
 
   tokenize(raw: string): MdLine[] {
-    const src = lexerSource(raw)
+    if (raw === this.rawSource) {
+      this.lexedChars = 0
+      return this.lines
+    }
+    let src: string
+    if (
+      this.rawClean &&
+      this.rawSource.length > 0 &&
+      raw.length > this.rawSource.length &&
+      raw.startsWith(this.rawSource)
+    ) {
+      const delta = raw.slice(this.rawSource.length)
+      if (!C1_OR_ESC_RE.test(delta)) {
+        src = this.source + lexerSource(delta)
+        this.rawClean = endsClean(delta)
+      } else {
+        src = lexerSource(raw)
+        this.rawClean = false
+      }
+    } else {
+      src = lexerSource(raw)
+      this.rawClean = !C1_OR_ESC_RE.test(raw) && endsClean(raw)
+    }
+    this.rawSource = raw
     if (src === this.source) {
       this.lexedChars = 0
       return this.lines

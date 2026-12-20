@@ -94,14 +94,25 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
    */
   function repaint(): void {
     const spans = selection ? selectionSpans(selection, frames.plain()) : []
+    const prevByRow = new Map(painted.map((span) => [span.row, span]))
     const byRow = new Map(spans.map((span) => [span.row, span]))
-    const rows = new Set<number>([...painted.map((s) => s.row), ...byRow.keys()])
-    if (rows.size === 0) {
+    const changedRows: number[] = []
+    for (const [row, span] of byRow) {
+      const prev = prevByRow.get(row)
+      if (!prev || prev.startCol !== span.startCol || prev.endCol !== span.endCol) {
+        changedRows.push(row)
+      }
+    }
+    for (const row of prevByRow.keys()) {
+      if (!byRow.has(row)) changedRows.push(row)
+    }
+    if (changedRows.length === 0) {
       painted = spans
       return
     }
+    changedRows.sort((a, b) => a - b)
     let out = SAVE_CURSOR
-    for (const row of [...rows].sort((a, b) => a - b)) out += rowPaint(row, byRow.get(row))
+    for (const row of changedRows) out += rowPaint(row, byRow.get(row))
     out += RESTORE_CURSOR
     frames.raw(out)
     painted = spans

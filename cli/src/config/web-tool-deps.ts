@@ -26,6 +26,11 @@ function getCliPublicFetch(): typeof fetch {
   return guardedPublicSearchFetch
 }
 
+function getCliPrivateFetch(): typeof fetch {
+  guardedPrivateSearchFetch ??= createGuardedWebFetch({ allowPrivateHosts: true })
+  return guardedPrivateSearchFetch
+}
+
 function getCliSearchFetch(): typeof fetch {
   return ((input: RequestInfo | URL, init?: RequestInit & { blockPrivateHosts?: boolean }) => {
     // Fail-closed by default: every search provider and vendor reader dials
@@ -40,8 +45,7 @@ function getCliSearchFetch(): typeof fetch {
       cleanInit = rest
     }
     if (allowPrivate) {
-      guardedPrivateSearchFetch ??= createGuardedWebFetch({ allowPrivateHosts: true })
-      return guardedPrivateSearchFetch(input, cleanInit)
+      return getCliPrivateFetch()(input, cleanInit)
     }
     return getCliPublicFetch()(input, cleanInit)
   }) as typeof fetch
@@ -72,9 +76,9 @@ export function buildCliWebToolDeps(config: ResolvedConfig): WebToolRunDeps {
 
   return {
     enabled: config.webTools !== false,
-    // Connection-time DNS guard: the Reader checks URLs and redirect hops, this
-    // refuses a public name that resolves to a private address.
-    fetchImpl: createGuardedWebFetch({ allowPrivateHosts }),
+    // Connection-time DNS guard: reuse the memoized guarded undici pool so
+    // repeated calls do not leak connection pools or drop HTTP keep-alive.
+    fetchImpl: allowPrivateHosts ? getCliPrivateFetch() : getCliPublicFetch(),
     allowPrivateHosts,
     readerPolicy: readerPolicyFromSettings(settings),
     credentialFor: (id, opts) => resolveVendorReaderCredential(settings, id, opts),

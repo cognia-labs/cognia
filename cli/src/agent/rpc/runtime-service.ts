@@ -1387,6 +1387,10 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
                 sessionId: session.id,
                 messages: boundary.messages,
               })
+              if (compactionSnapshots.size > 64) {
+                const oldestKey = compactionSnapshots.keys().next().value
+                if (oldestKey !== undefined) compactionSnapshots.delete(oldestKey)
+              }
             }
             return {
               ...receipt(commandId),
@@ -1451,15 +1455,7 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
             }
             state.recoveryRequired = hasPendingActions(state)
           })
-          const kind = decision.kind
-          pending?.resolve(
-            kind === "approve" || kind === "approve_always"
-              ? { decision: "allow" }
-              : {
-                  decision: "deny",
-                  ...(typeof decision.reason === "string" ? { message: decision.reason } : {}),
-                }
-          )
+          pending?.resolve(permissionDecision(decision))
           session.status = pending ? "running" : nextRecoveryStatus(session)
           return {
             ...receipt(commandId),
@@ -1502,24 +1498,7 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
             const request = parseAskUserArgs(
               (pending.request.args as Record<string, unknown> | undefined) ?? {}
             )
-            const kind = response.kind
-            const rawValue = response.value
-            const answer =
-              kind === "submit" && rawValue && typeof rawValue === "object"
-                ? (rawValue as { selected?: unknown; text?: unknown; cancelled?: unknown })
-                : {}
-            pending.resolve({
-              type: "plugin_tool_response",
-              sessionId: session.id,
-              toolUseId: requestId,
-              result: formatAskUserAnswer(request, {
-                selected: Array.isArray(answer.selected)
-                  ? answer.selected.filter((item): item is string => typeof item === "string")
-                  : [],
-                text: typeof answer.text === "string" ? answer.text : "",
-                cancelled: kind !== "submit" || answer.cancelled === true,
-              }),
-            })
+            pending.resolve(elicitationToolResponse(session.id, requestId, request, response))
             session.status = "running"
           } else {
             session.status = nextRecoveryStatus(session)
@@ -2130,11 +2109,6 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
         ...(workspaceCaptureLease ? { workspaceCaptureLease } : {}),
         ...(definition ? { agentDefinition: definition } : {}),
       }
-      if (Array.isArray(params.tags) && params.tags.length > 0) {
-        durableState.update(id, (state) => {
-          state.tags = [...new Set((params.tags as string[]).map((tag) => tag.trim()))]
-        })
-      }
       const agentBinding: AgentSessionBinding | undefined = definition
         ? {
             agentId: definition.agentId,
@@ -2145,25 +2119,27 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
             executionFingerprint: spec.executionFingerprint,
           }
         : undefined
-      if (agentBinding) {
-        session.agentBinding = agentBinding
-        durableState.update(id, (state) => {
-          state.agentBinding = agentBinding
-        })
-      }
+      if (agentBinding) session.agentBinding = agentBinding
       sessions.set(id, session)
       bindCliSessionHostRuntime(session.config, session.id)
       // `createSessionOnce` registers the session itself instead of going through
-      // `materialize`, so without this a freshly created session never bound its
-      // ceiling at all — only one recovered from disk on a later call did.
-      void bindSandboxRuntime(session)
+      // `materialize`, so await sandbox ceiling binding before returning so an
+      // immediate `session/prompt` cannot race ahead of it.
+      await bindSandboxRuntime(session)
       const createdResult = {
         sessionId: id,
         spec,
         commandId,
         ...(agentBinding ? { agentBinding } : {}),
       }
+      // Batch tags, agentBinding, and commandResults into a single atomic disk write.
+      const normalizedTags =
+        Array.isArray(params.tags) && params.tags.length > 0
+          ? [...new Set((params.tags as string[]).map((tag) => tag.trim()))]
+          : undefined
       durableState.update(id, (state) => {
+        if (normalizedTags) state.tags = normalizedTags
+        if (agentBinding) state.agentBinding = agentBinding
         state.commandResults[commandKey] = createdResult
       })
       transferredCapture = true
@@ -2543,6 +2519,9 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
     }
     await sandboxSessionRuntime.releaseSession(session.id).catch(() => undefined)
     clearSessionHostRuntime(session.id)
+    for (const [boundaryId, snap] of compactionSnapshots) {
+      if (snap.sessionId === session.id) compactionSnapshots.delete(boundaryId)
+    }
     session.status = "closed"
     sessions.delete(session.id)
   }
@@ -2784,7 +2763,7 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
       const candidate = options.mintSessionId
         ? options.mintSessionId(now(), random())
         : defaultMintSessionId(now(), random())
-      if (!store.list().some((entry) => entry.sessionId === candidate)) return candidate
+      if (store.summary(candidate) === null) return candidate
     }
     return `rpc-${now()}-${randomUUID().slice(0, 8)}`
   }

@@ -5,7 +5,7 @@
 import nodeFs from "node:fs"
 import path from "node:path"
 import { randomUUID } from "node:crypto"
-import { withCliFileLockSync } from "./file-lock"
+import { createCliFileLock, withCliFileLockSync } from "./file-lock"
 import type { AuthProviderOwnershipStore } from "@/lib/plugin/auth/auth-provider-registry"
 import {
   PluginLifecycleRevisionError,
@@ -192,6 +192,11 @@ export function createCliPluginLifecycleStateAdapter(
   home: string,
   fs: PluginStateFs = defaultFs
 ): PluginLifecycleStateAdapter {
+  const asyncLock = fs === defaultFs ? createCliFileLock(home) : null
+  const runWrite = <T>(task: (assertHeld: () => void) => T): Promise<T> =>
+    asyncLock
+      ? asyncLock("plugin-state", async (assertHeld) => task(assertHeld), "plugin-state")
+      : Promise.resolve(fs.withLock(home, task))
   return {
     async read(pluginId) {
       const document = readPluginState(home, fs)
@@ -205,7 +210,7 @@ export function createCliPluginLifecycleStateAdapter(
       )
     },
     async write(pluginId, expectedRevision, patch) {
-      return fs.withLock(home, (assertHeld) => {
+      return runWrite((assertHeld) => {
         const document = loadPluginState(home, fs)
         const current =
           document.lifecycle[pluginId] ??

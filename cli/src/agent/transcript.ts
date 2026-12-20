@@ -171,10 +171,12 @@ export class TranscriptSnapshots {
   private base?: string
   private provider?: string
   private messages: unknown[] = []
+  private messageJsons: string[] = []
 
   private advance(provider: string, base: string | undefined, added: unknown[], writing = false) {
     this.provider = provider
-    const json = JSON.stringify(added)
+    const addedJsons = added.map((item) => JSON.stringify(item) ?? "null")
+    const json = `[${addedJsons.join(",")}]`
     this.base = createHash("sha256")
       .update(base ?? "")
       .update(json)
@@ -182,8 +184,15 @@ export class TranscriptSnapshots {
     // The runner can mutate its conversation between turns. Compare with
     // the persisted values even when a message object is reused in-place.
     const items = writing ? (JSON.parse(json) as unknown[]) : added
-    if (!base) this.messages = items.slice()
-    else for (const item of items) this.messages.push(item)
+    if (!base) {
+      this.messages = items.slice()
+      this.messageJsons = addedJsons
+    } else {
+      for (let i = 0; i < items.length; i += 1) {
+        this.messages.push(items[i])
+        this.messageJsons.push(addedJsons[i])
+      }
+    }
   }
 
   /** Process one row in storage order, with no prefix copying on the tail path. */
@@ -218,7 +227,15 @@ export class TranscriptSnapshots {
     // canonical message is still available for display and export.
     this.base = undefined
     this.messages = []
+    this.messageJsons = []
     return entry
+  }
+
+  private prefixMatches(messages: unknown[], count: number): boolean {
+    for (let i = 0; i < count; i += 1) {
+      if (JSON.stringify(messages[i]) !== this.messageJsons[i]) return false
+    }
+    return true
   }
 
   encode(entry: TranscriptEntry): TranscriptEntry {
@@ -238,7 +255,7 @@ export class TranscriptSnapshots {
       h.provider !== this.provider ||
       n === 0 ||
       messages.length < n ||
-      JSON.stringify(messages.slice(0, n)) !== JSON.stringify(this.messages)
+      !this.prefixMatches(messages, n)
     ) {
       this.advance(h.provider, undefined, messages, true)
       return entry

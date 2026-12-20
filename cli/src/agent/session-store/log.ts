@@ -114,7 +114,11 @@ export interface MaterializedSession {
   lastAssistantText: string
 }
 
-function accumulateUsage(
+export function normalizeUsage(raw: Record<string, unknown>): AgentRunUsage {
+  return accumulateUsage(undefined, raw)
+}
+
+export function accumulateUsage(
   base: AgentRunUsage | undefined,
   raw: Record<string, unknown>
 ): AgentRunUsage {
@@ -123,9 +127,12 @@ function accumulateUsage(
   const map: Array<[Exclude<keyof AgentRunUsage, "incomplete">, string[]]> = [
     ["inputTokens", ["inputTokens", "input_tokens", "promptTokens"]],
     ["outputTokens", ["outputTokens", "output_tokens", "completionTokens"]],
-    ["cacheReadTokens", ["cacheReadTokens", "cache_read_input_tokens"]],
-    ["cacheCreationTokens", ["cacheCreationTokens", "cache_creation_input_tokens"]],
-    ["costUsd", ["costUsd", "total_cost_usd"]],
+    ["cacheReadTokens", ["cacheReadTokens", "cacheReadInputTokens", "cache_read_input_tokens"]],
+    [
+      "cacheCreationTokens",
+      ["cacheCreationTokens", "cacheCreationInputTokens", "cache_creation_input_tokens"],
+    ],
+    ["costUsd", ["costUsd", "totalCostUsd", "total_cost_usd"]],
   ]
   for (const [key, aliases] of map) {
     for (const alias of aliases) {
@@ -137,6 +144,199 @@ function accumulateUsage(
     }
   }
   return out
+}
+
+export interface SessionMaterializer {
+  apply(envelopes: readonly AgentEventEnvelope[]): void
+  snapshot(): MaterializedSession
+}
+
+/**
+ * Incremental canonical turn folder. `SessionHandle` feeds newly appended
+ * envelopes in O(delta) instead of re-reading and re-parsing `events.jsonl`
+ * from byte 0 on every `commitTurn()`.
+ */
+export function createSessionMaterializer(
+  initialEnvelopes: readonly AgentEventEnvelope[] = []
+): SessionMaterializer {
+  const permissions: CanonicalPermissionEvent[] = []
+  const checkpoints: CanonicalCheckpoint[] = []
+  let usage: AgentRunUsage | undefined
+
+  // Assistant turn under construction, keyed by turnId.
+  const assistantTextChunks = new Map<string, string[]>()
+  const assistantCalls = new Map<string, CanonicalToolCall[]>()
+  const assistantCallById = new Map<string, Map<string, CanonicalToolCall>>()
+  const assistantUsage = new Map<string, AgentRunUsage>()
+  const assistantAt = new Map<string, string>()
+  const userTurns = new Map<string, CanonicalTurn>()
+  const permissionById = new Map<string, CanonicalPermissionEvent>()
+  // First-sight order over ALL turn ids, so a turn whose assistant side never
+  // started still lands in conversation order rather than at the end.
+  const turnOrder: string[] = []
+  const seenTurns = new Set<string>()
+
+  const ensureAssistant = (turnId: string, at: string): void => {
+    if (!assistantTextChunks.has(turnId)) {
+      assistantTextChunks.set(turnId, [])
+      assistantCalls.set(turnId, [])
+      assistantCallById.set(turnId, new Map())
+      assistantAt.set(turnId, at)
+    }
+  }
+
+  const apply = (envelopes: readonly AgentEventEnvelope[]): void => {
+    for (const envelope of envelopes) {
+      const event: CanonicalAgentEvent = envelope.event
+      const turnId = envelope.turnId
+      if (!seenTurns.has(turnId)) {
+        seenTurns.add(turnId)
+        turnOrder.push(turnId)
+      }
+      switch (event.kind) {
+        case "user-input":
+          userTurns.set(turnId, {
+            turnId: `${turnId}:user`,
+            role: "user",
+            text: event.text,
+            at: envelope.timestamp,
+          })
+          break
+        case "text-delta":
+          if (event.parentToolCallId) break
+          ensureAssistant(turnId, envelope.timestamp)
+          if (event.delta.length > 0) assistantTextChunks.get(turnId)!.push(event.delta)
+          break
+        case "tool-call": {
+          ensureAssistant(turnId, envelope.timestamp)
+          const calls = assistantCalls.get(turnId)
+          const callMap = assistantCallById.get(turnId)
+          if (calls && callMap) {
+            const callId = event.toolCallId ?? `${turnId}:call:${calls.length}`
+            const call: CanonicalToolCall = {
+              callId,
+              toolName: event.toolName,
+              ...(event.input ? { input: event.input } : {}),
+            }
+            calls.push(call)
+            if (!callMap.has(callId)) callMap.set(callId, call)
+          }
+          break
+        }
+        case "tool-result": {
+          ensureAssistant(turnId, envelope.timestamp)
+          const calls = assistantCalls.get(turnId)
+          const callMap = assistantCallById.get(turnId)
+          // O(1) map lookup avoids quadratic folding on tool-heavy turns.
+          const existing = event.toolCallId ? callMap?.get(event.toolCallId) : undefined
+          const resultText =
+            typeof event.result === "string" ? event.result : JSON.stringify(event.result ?? null)
+          if (existing) {
+            existing.resultText = resultText
+            if (event.isError) existing.isError = true
+          } else if (calls && callMap) {
+            const callId = event.toolCallId ?? `${turnId}:result:${calls.length}`
+            const call: CanonicalToolCall = {
+              callId,
+              toolName: event.toolName,
+              resultText,
+              ...(event.isError ? { isError: true } : {}),
+            }
+            calls.push(call)
+            if (!callMap.has(callId)) callMap.set(callId, call)
+          }
+          break
+        }
+        case "usage": {
+          usage = accumulateUsage(usage, event.usage)
+          ensureAssistant(turnId, envelope.timestamp)
+          assistantUsage.set(turnId, accumulateUsage(assistantUsage.get(turnId), event.usage))
+          break
+        }
+        case "permission-request": {
+          const entry: CanonicalPermissionEvent = {
+            requestId: event.requestId,
+            toolName: event.toolName,
+            decision: "pending",
+            at: envelope.timestamp,
+          }
+          permissions.push(entry)
+          if (!permissionById.has(event.requestId)) permissionById.set(event.requestId, entry)
+          break
+        }
+        case "permission-resolved": {
+          const pending = permissionById.get(event.requestId)
+          if (pending) pending.decision = event.behavior === "allow" ? "allow" : "deny"
+          break
+        }
+        case "checkpoint":
+          checkpoints.push({
+            checkpointId: event.checkpointId,
+            afterTurnId: `${turnId}:assistant`,
+          })
+          break
+        default:
+          // Streaming/diagnostic kinds carry no canonical turn content.
+          break
+      }
+    }
+  }
+
+  const snapshot = (): MaterializedSession => {
+    // Splice assistant turns in after their matching user turn, in turn order.
+    const assembled: CanonicalTurn[] = []
+    for (const turnId of turnOrder) {
+      const user = userTurns.get(turnId)
+      if (user) assembled.push(user)
+      const chunks = assistantTextChunks.get(turnId)
+      const text =
+        chunks && chunks.length > 0 ? (chunks.length === 1 ? chunks[0] : chunks.join("")) : ""
+      const calls = assistantCalls.get(turnId) ?? []
+      const turnUsage = assistantUsage.get(turnId)
+      if (text.length > 0 || calls.length > 0) {
+        assembled.push({
+          turnId: `${turnId}:assistant`,
+          role: "assistant",
+          text,
+          ...(calls.length > 0 ? { toolCalls: calls } : {}),
+          at: assistantAt.get(turnId),
+          ...(turnUsage
+            ? {
+                usage: {
+                  ...(turnUsage.incomplete ? { incomplete: true } : {}),
+                  ...(turnUsage.inputTokens !== undefined
+                    ? { inputTokens: turnUsage.inputTokens }
+                    : {}),
+                  ...(turnUsage.outputTokens !== undefined
+                    ? { outputTokens: turnUsage.outputTokens }
+                    : {}),
+                },
+              }
+            : {}),
+        })
+      }
+    }
+
+    let lastAssistantText = ""
+    for (let i = assembled.length - 1; i >= 0; i -= 1) {
+      const turn = assembled[i]
+      if (turn && turn.role === "assistant") {
+        lastAssistantText = turn.text
+        break
+      }
+    }
+
+    return {
+      turns: assembled,
+      permissions: [...permissions],
+      checkpoints: [...checkpoints],
+      ...(usage ? { usage: { ...usage } } : {}),
+      lastAssistantText,
+    }
+  }
+
+  apply(initialEnvelopes)
+  return { apply, snapshot }
 }
 
 /**
@@ -152,176 +352,5 @@ function accumulateUsage(
  * per step, and taking the last one under-reports multi-step turns.
  */
 export function materializeSession(envelopes: readonly AgentEventEnvelope[]): MaterializedSession {
-  const permissions: CanonicalPermissionEvent[] = []
-  const checkpoints: CanonicalCheckpoint[] = []
-  let usage: AgentRunUsage | undefined
-
-  // Assistant turn under construction, keyed by turnId.
-  const assistantText = new Map<string, string>()
-  const assistantCalls = new Map<string, CanonicalToolCall[]>()
-  const assistantCallById = new Map<string, Map<string, CanonicalToolCall>>()
-  const assistantUsage = new Map<string, AgentRunUsage>()
-  const assistantAt = new Map<string, string>()
-  const userTurns = new Map<string, CanonicalTurn>()
-  const permissionById = new Map<string, CanonicalPermissionEvent>()
-  // First-sight order over ALL turn ids, so a turn whose assistant side never
-  // started still lands in conversation order rather than at the end.
-  const turnOrder: string[] = []
-  const seenTurns = new Set<string>()
-
-  const ensureAssistant = (turnId: string, at: string): void => {
-    if (!assistantText.has(turnId)) {
-      assistantText.set(turnId, "")
-      assistantCalls.set(turnId, [])
-      assistantCallById.set(turnId, new Map())
-      assistantAt.set(turnId, at)
-    }
-  }
-
-  for (const envelope of envelopes) {
-    const event: CanonicalAgentEvent = envelope.event
-    const turnId = envelope.turnId
-    if (!seenTurns.has(turnId)) {
-      seenTurns.add(turnId)
-      turnOrder.push(turnId)
-    }
-    switch (event.kind) {
-      case "user-input":
-        userTurns.set(turnId, {
-          turnId: `${turnId}:user`,
-          role: "user",
-          text: event.text,
-          at: envelope.timestamp,
-        })
-        break
-      case "text-delta":
-        if (event.parentToolCallId) break
-        ensureAssistant(turnId, envelope.timestamp)
-        assistantText.set(turnId, (assistantText.get(turnId) ?? "") + event.delta)
-        break
-      case "tool-call": {
-        ensureAssistant(turnId, envelope.timestamp)
-        const calls = assistantCalls.get(turnId)
-        const callMap = assistantCallById.get(turnId)
-        if (calls && callMap) {
-          const callId = event.toolCallId ?? `${turnId}:call:${calls.length}`
-          const call: CanonicalToolCall = {
-            callId,
-            toolName: event.toolName,
-            ...(event.input ? { input: event.input } : {}),
-          }
-          calls.push(call)
-          if (!callMap.has(callId)) callMap.set(callId, call)
-        }
-        break
-      }
-      case "tool-result": {
-        ensureAssistant(turnId, envelope.timestamp)
-        const calls = assistantCalls.get(turnId)
-        const callMap = assistantCallById.get(turnId)
-        // O(1) map lookup avoids quadratic folding on tool-heavy turns.
-        const existing = event.toolCallId ? callMap?.get(event.toolCallId) : undefined
-        const resultText =
-          typeof event.result === "string" ? event.result : JSON.stringify(event.result ?? null)
-        if (existing) {
-          existing.resultText = resultText
-          if (event.isError) existing.isError = true
-        } else if (calls && callMap) {
-          const callId = event.toolCallId ?? `${turnId}:result:${calls.length}`
-          const call: CanonicalToolCall = {
-            callId,
-            toolName: event.toolName,
-            resultText,
-            ...(event.isError ? { isError: true } : {}),
-          }
-          calls.push(call)
-          if (!callMap.has(callId)) callMap.set(callId, call)
-        }
-        break
-      }
-      case "usage": {
-        usage = accumulateUsage(usage, event.usage)
-        ensureAssistant(turnId, envelope.timestamp)
-        assistantUsage.set(turnId, accumulateUsage(assistantUsage.get(turnId), event.usage))
-        break
-      }
-      case "permission-request": {
-        const entry: CanonicalPermissionEvent = {
-          requestId: event.requestId,
-          toolName: event.toolName,
-          decision: "pending",
-          at: envelope.timestamp,
-        }
-        permissions.push(entry)
-        if (!permissionById.has(event.requestId)) permissionById.set(event.requestId, entry)
-        break
-      }
-      case "permission-resolved": {
-        const pending = permissionById.get(event.requestId)
-        if (pending) pending.decision = event.behavior === "allow" ? "allow" : "deny"
-        break
-      }
-      case "checkpoint":
-        checkpoints.push({
-          checkpointId: event.checkpointId,
-          afterTurnId: `${turnId}:assistant`,
-        })
-        break
-      default:
-        // Streaming/diagnostic kinds carry no canonical turn content.
-        break
-    }
-  }
-
-  // Splice assistant turns in after their matching user turn, in turn order.
-  const assembled: CanonicalTurn[] = []
-  for (const turnId of turnOrder) {
-    const user = userTurns.get(turnId)
-    if (user) assembled.push(user)
-    const text = assistantText.get(turnId) ?? ""
-    const calls = assistantCalls.get(turnId) ?? []
-    const turnUsage = assistantUsage.get(turnId)
-    // An assistant turn that produced neither text nor a tool call is a turn
-    // that failed before any output — recording an empty one would replay as a
-    // blank assistant message on resume.
-    if (text.length > 0 || calls.length > 0) {
-      assembled.push({
-        turnId: `${turnId}:assistant`,
-        role: "assistant",
-        text,
-        ...(calls.length > 0 ? { toolCalls: calls } : {}),
-        at: assistantAt.get(turnId),
-        ...(turnUsage
-          ? {
-              usage: {
-                ...(turnUsage.incomplete ? { incomplete: true } : {}),
-                ...(turnUsage.inputTokens !== undefined
-                  ? { inputTokens: turnUsage.inputTokens }
-                  : {}),
-                ...(turnUsage.outputTokens !== undefined
-                  ? { outputTokens: turnUsage.outputTokens }
-                  : {}),
-              },
-            }
-          : {}),
-      })
-    }
-  }
-
-  let lastAssistantText = ""
-  for (let i = assembled.length - 1; i >= 0; i -= 1) {
-    const turn = assembled[i]
-    if (turn && turn.role === "assistant") {
-      lastAssistantText = turn.text
-      break
-    }
-  }
-
-  return {
-    turns: assembled,
-    permissions,
-    checkpoints,
-    ...(usage ? { usage } : {}),
-    lastAssistantText,
-  }
+  return createSessionMaterializer(envelopes).snapshot()
 }

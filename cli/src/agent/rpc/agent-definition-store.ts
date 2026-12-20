@@ -221,14 +221,14 @@ export function createAgentDefinitionStore(options: {
     }
   }
 
-  function summarise(agentId: string): AgentDefinitionSummary {
-    const versions = listVersions(agentId)
+  function summarise(agentId: string, preloadedVersions?: number[]): AgentDefinitionSummary {
+    const versions = preloadedVersions ?? listVersions(agentId)
     const latest = versions.at(-1)
     if (latest === undefined) {
       throw new AgentDefinitionStoreError("not_found", `unknown agent ${agentId}`, { agentId })
     }
     const definition = readVersion(agentId, latest)
-    const first = readVersion(agentId, versions[0]!)
+    const first = versions[0] === latest ? definition : readVersion(agentId, versions[0]!)
     return {
       agentId,
       name: definition.name,
@@ -293,8 +293,9 @@ export function createAgentDefinitionStore(options: {
       const out: AgentDefinitionSummary[] = []
       for (const entry of entries) {
         if (!ID_PATTERN.test(entry)) continue
-        if (listVersions(entry).length === 0) continue
-        const summary = summarise(entry)
+        const versions = listVersions(entry)
+        if (versions.length === 0) continue
+        const summary = summarise(entry, versions)
         if (summary.archivedAt && listOptions.includeArchived !== true) continue
         out.push(summary)
       }

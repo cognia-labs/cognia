@@ -65,9 +65,19 @@ const SCOPES: readonly PromptScope[] = ["account", "workspace", "agent", "sessio
 const USAGE =
   "prompts: expected a subcommand — list | show <id> | set <id> | reset <id> | export | import <file>"
 
+const MAX_PROMPT_STDIN_BYTES = 10 * 1024 * 1024
+
 async function readAllStdin(): Promise<string> {
   const chunks: Buffer[] = []
-  for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk))
+  let total = 0
+  for await (const chunk of process.stdin) {
+    const buf = Buffer.from(chunk)
+    total += buf.byteLength
+    if (total > MAX_PROMPT_STDIN_BYTES) {
+      throw new UsageError(`prompts: stdin exceeds ${MAX_PROMPT_STDIN_BYTES} bytes limit`)
+    }
+    chunks.push(buf)
+  }
   return Buffer.concat(chunks).toString("utf8")
 }
 
@@ -205,10 +215,12 @@ async function targetArgs(
 async function listCommand(args: ParsedArgs, out: OutputSink): Promise<number> {
   const group = stringFlag(args, "group")
   const modifiedOnly = boolFlag(args, "modified")
+  const defs = listPromptDefinitions().filter((def) => !group || def.group === group)
+  const slotLists = await Promise.all(defs.map((def) => listPromptSlots(def.id)))
   const rows = []
-  for (const def of listPromptDefinitions()) {
-    if (group && def.group !== group) continue
-    const slots = (await listPromptSlots(def.id)).filter((slot) => slot.active)
+  for (let i = 0; i < defs.length; i++) {
+    const def = defs[i]
+    const slots = slotLists[i].filter((slot) => slot.active)
     if (modifiedOnly && slots.length === 0) continue
     rows.push({
       id: def.id,

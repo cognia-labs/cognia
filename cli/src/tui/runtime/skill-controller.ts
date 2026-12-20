@@ -244,7 +244,12 @@ export async function skillShow(id: string, deps: SkillDeps): Promise<void> {
     const discovered = await find(skill.canonicalId)
     if (deps.signal?.aborted) return
     if (discovered?.dir) {
-      await skillFiles(id, { ...deps, get: async () => skill, findDisk: async () => discovered })
+      await skillFiles(id, {
+        ...deps,
+        seedDisk: async () => undefined,
+        get: async () => skill,
+        findDisk: async () => discovered,
+      })
       return
     }
   }

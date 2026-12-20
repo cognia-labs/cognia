@@ -202,11 +202,9 @@ const PATH_ARRAY_KEYS = ["paths"]
 /**
  * Directory names whose contents are credentials, never workspace material.
  *
- * Kept in union with `sidecar/src/policy/confinement/secret-paths.ts`. The two
+ * Kept in union with `sidecar/src/platform/fs/secret-paths.ts`. The two
  * enforcement points stay separate on purpose — Cognia must not trust a check
- * running inside the process it confines — but the DATA must not drift, and it
- * had: `.gpg`, `.config/gcloud` and `.config/gh` existed only sidecar-side,
- * while `.pgpass`, `id_rsa`, `id_ed25519` and `known_hosts` existed only here.
+ * running inside the process it confines — but the DATA must not drift.
  */
 const SECRET_DIR_SEGMENTS = new Set([
   ".ssh",
@@ -223,6 +221,12 @@ const SECRET_DIR_SEGMENTS = new Set([
 const SECRET_SEGMENT_PAIRS: ReadonlyArray<readonly [string, string]> = [
   [".config", "gcloud"],
   [".config", "gh"],
+  [".config", "cognia"],
+  [".cargo", "credentials.toml"],
+  ["share", "cognia"],
+  ["local", "cognia"],
+  ["roaming", "cognia"],
+  ["application support", "cognia"],
 ]
 
 const SECRET_FILE_NAMES = new Set([
@@ -281,21 +285,37 @@ export function canonicalise(target: string): string {
   return path.resolve(target)
 }
 
-/** True when `abs` reaches into a credential store, wherever it lives. */
-export function isSecretPath(abs: string): boolean {
-  // Judge the lexical path AND its symlink-resolved form.
-  for (const candidate of [abs, canonicalise(abs)]) {
-    const segments = segmentsOf(candidate)
-    if (segments.some((s) => SECRET_DIR_SEGMENTS.has(s))) return true
-    for (let i = 0; i + 1 < segments.length; i++) {
-      for (const [a, b] of SECRET_SEGMENT_PAIRS) {
-        if (segments[i] === a && segments[i + 1] === b) return true
-      }
+function isSecretCandidate(candidate: string): boolean {
+  const segments = segmentsOf(candidate)
+  if (segments.some((s) => SECRET_DIR_SEGMENTS.has(s))) return true
+  for (let i = 0; i + 1 < segments.length; i++) {
+    const first = segments[i]!.toLowerCase()
+    const second = segments[i + 1]!.toLowerCase()
+    for (const [a, b] of SECRET_SEGMENT_PAIRS) {
+      if (first === a && second === b) return true
     }
-    const base = segments[segments.length - 1]
-    if (base !== undefined && SECRET_FILE_NAMES.has(base)) return true
   }
-  return false
+  const base = segments[segments.length - 1]
+  return base !== undefined && SECRET_FILE_NAMES.has(base)
+}
+
+/** True when `abs` reaches into a credential store, wherever it lives. */
+export function isSecretPath(abs: string, canonicalTarget?: string): boolean {
+  // Judge the lexical path AND its symlink-resolved form without canonicalising twice.
+  if (isSecretCandidate(abs)) return true
+  const resolved = canonicalTarget ?? canonicalise(abs)
+  return resolved !== abs && isSecretCandidate(resolved)
+}
+
+/** Fast check against pre-canonicalised root directories. */
+export function isInsideCanonicalRoots(
+  canonicalRoots: readonly string[],
+  canonicalTarget: string
+): boolean {
+  return canonicalRoots.some((base) => {
+    if (canonicalTarget === base) return true
+    return canonicalTarget.startsWith(base.endsWith(path.sep) ? base : `${base}${path.sep}`)
+  })
 }
 
 /**
@@ -356,16 +376,32 @@ export interface ConfinementVerdict {
  * Secret paths are refused unconditionally — being inside the workspace does not
  * make `.ssh/id_rsa` workspace material.
  */
-export function checkConfinement(roots: string[], cwd: string, args: unknown): ConfinementVerdict {
-  const targets = extractPathArguments(args, cwd)
-  for (const target of targets) {
-    if (isSecretPath(target)) {
-      return { allowed: false, reason: `refused: "${target}" is a credential path` }
+export function checkConfinement(
+  roots: string[],
+  cwd: string,
+  args: unknown,
+  precomputed?: {
+    canonicalRoots?: readonly string[]
+    targets?: readonly { lexical: string; canonical: string }[]
+  }
+): ConfinementVerdict {
+  const targets =
+    precomputed?.targets ??
+    extractPathArguments(args, cwd).map((lexical) => ({
+      lexical,
+      canonical: canonicalise(lexical),
+    }))
+  if (targets.length === 0) return { allowed: true }
+  const canonicalRoots =
+    precomputed?.canonicalRoots ?? (roots.length > 0 ? roots.map(canonicalise) : [])
+  for (const { lexical, canonical } of targets) {
+    if (isSecretPath(lexical, canonical)) {
+      return { allowed: false, reason: `refused: "${lexical}" is a credential path` }
     }
-    if (roots.length > 0 && !isInsideRoots(roots, target)) {
+    if (canonicalRoots.length > 0 && !isInsideCanonicalRoots(canonicalRoots, canonical)) {
       return {
         allowed: false,
-        reason: `refused: "${target}" is outside the session workspace`,
+        reason: `refused: "${lexical}" is outside the session workspace`,
       }
     }
   }

@@ -40,6 +40,7 @@ import type { CaptureStreamEvent } from "@/lib/ai/agent/execution/capture-types"
 import type { AgentCompositionSelectionV1 } from "@cognia/agent-config-types/agent-composition"
 
 import { resolveHome } from "../../config/load"
+import { normalizeUsage } from "../session-store/log"
 import {
   openWorkerTurnCapture,
   isWorkspaceCaptureRefusal,
@@ -845,32 +846,6 @@ function buildSession(
   // A one-shot builtin run has no TUI dialog consumer. Explicit injected tool
   // responders (for example the RPC server) still own their existing channel.
   return (params.createSession ?? createAgentSession)({ ...base, allowUserInteraction: false })
-}
-
-function normalizeUsage(raw: Record<string, unknown>): AgentRunUsage {
-  const pick = (...names: string[]): number | undefined => {
-    for (const name of names) {
-      const value = raw[name]
-      if (typeof value === "number" && Number.isFinite(value)) return value
-    }
-    return undefined
-  }
-  const usage: AgentRunUsage = raw.incomplete === true ? { incomplete: true } : {}
-  const input = pick("inputTokens", "input_tokens", "promptTokens")
-  const output = pick("outputTokens", "output_tokens", "completionTokens")
-  const cacheRead = pick("cacheReadTokens", "cacheReadInputTokens", "cache_read_input_tokens")
-  const cacheCreate = pick(
-    "cacheCreationTokens",
-    "cacheCreationInputTokens",
-    "cache_creation_input_tokens"
-  )
-  const cost = pick("costUsd", "totalCostUsd", "total_cost_usd")
-  if (input !== undefined) usage.inputTokens = input
-  if (output !== undefined) usage.outputTokens = output
-  if (cacheRead !== undefined) usage.cacheReadTokens = cacheRead
-  if (cacheCreate !== undefined) usage.cacheCreationTokens = cacheCreate
-  if (cost !== undefined) usage.costUsd = cost
-  return usage
 }
 
 /** A failure that happened before any turn could start. */

@@ -21,6 +21,8 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 
+import { readTextFileOrNullAsync, writeAtomicFileAsync } from "../util/fs"
+
 import {
   SESSION_WORKING_SET_CONTRACT_VERSION,
   type SessionWorkingSetV1,
@@ -39,24 +41,10 @@ export interface WorkingSetFs {
 }
 
 export const realWorkingSetFs: WorkingSetFs = {
-  readFile: async (p) => {
-    try {
-      return await fs.readFile(p, "utf8")
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null
-      throw err
-    }
-  },
+  readFile: readTextFileOrNullAsync,
   writeFileAtomic: async (p, content) => {
     await fs.mkdir(path.dirname(p), { recursive: true })
-    const tmp = `${p}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`
-    try {
-      await fs.writeFile(tmp, content)
-      await fs.rename(tmp, p)
-    } catch (err) {
-      await fs.rm(tmp, { force: true })
-      throw err
-    }
+    await writeAtomicFileAsync(p, content, 0o600)
   },
 }
 

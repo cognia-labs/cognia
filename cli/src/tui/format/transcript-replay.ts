@@ -13,6 +13,7 @@ import type { CanonicalContentPart } from "@cognia/agent-config-types/agent-exec
 
 import { classifyRef, extractFileRefs } from "../../agent/attachments/classify"
 import type { TranscriptEntry } from "../../agent/transcript"
+import { isRecord } from "../primitives"
 import { validateContentPart } from "../render/content-part-policy"
 import { isExitPlanTool, planBodyFromExitInput } from "../runtime/plan"
 import type { Cell, NoticeCell, ToolCell } from "../state/types"
@@ -33,10 +34,6 @@ export type MissingStepsReason = "elsewhere" | "compacted" | "notSaved"
 
 type SourceReference = Extract<CanonicalContentPart, { type: "sources" }>["sources"][number]
 type Rec = Record<string, unknown>
-
-function isRecord(value: unknown): value is Rec {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
 
 function str(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined

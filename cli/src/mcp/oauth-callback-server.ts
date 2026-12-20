@@ -153,6 +153,7 @@ export function startCallbackServer(deps: StartCallbackDeps = {}): Promise<Callb
       res.setHeader("content-type", "text/html; charset=utf-8")
       res.setHeader("cache-control", "no-store")
       res.setHeader("referrer-policy", "no-referrer")
+      res.setHeader("connection", "close")
       res.end(resultPage(result, callbackPageLocale(req.headers["accept-language"])))
       if (result.error) {
         const err = new Error(
@@ -170,21 +171,40 @@ export function startCallbackServer(deps: StartCallbackDeps = {}): Promise<Callb
     server.listen(deps.port ?? 0, "127.0.0.1", () => {
       const addr = server.address()
       const port = typeof addr === "object" && addr ? addr.port : deps.port
+      let activeTimeout: ReturnType<typeof setTimeout> | null = null
+      const clearPendingTimeout = () => {
+        if (activeTimeout !== null) {
+          clearTimeout(activeTimeout)
+          activeTimeout = null
+        }
+      }
       resolve({
         redirectUrl: `http://127.0.0.1:${port}${path}`,
         waitForCode: (timeoutMs: number) =>
           new Promise<CallbackResult>((res2, rej2) => {
             if (capturedError) return rej2(capturedError)
             if (captured) return res2(captured)
-            settle = res2
-            fail = rej2
-            const t = setTimeout(
-              () => rej2(new Error(`Timed out waiting for OAuth callback after ${timeoutMs}ms`)),
-              timeoutMs
-            )
-            if (typeof t === "object" && "unref" in t) t.unref()
+            settle = (value) => {
+              clearPendingTimeout()
+              res2(value)
+            }
+            fail = (error) => {
+              clearPendingTimeout()
+              rej2(error)
+            }
+            activeTimeout = setTimeout(() => {
+              activeTimeout = null
+              rej2(new Error(`Timed out waiting for OAuth callback after ${timeoutMs}ms`))
+            }, timeoutMs)
+            if (typeof activeTimeout === "object" && "unref" in activeTimeout) {
+              activeTimeout.unref()
+            }
           }),
-        close: () => server.close(),
+        close: () => {
+          clearPendingTimeout()
+          server.close()
+          ;(server as { closeAllConnections?: () => void }).closeAllConnections?.()
+        },
       })
     })
   })

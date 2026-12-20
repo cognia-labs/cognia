@@ -262,36 +262,32 @@ export function collectDoctorReport(deps: DoctorReportDeps): DoctorReport {
 
 export async function runDoctor(deps: DoctorReportDeps): Promise<void> {
   const report = collectDoctorReport(deps)
-  try {
-    const inspect =
-      deps.inspectTools ??
-      (async () => {
-        const { companionReport } = await import("./companion-tools")
-        return companionReport({
-          config: deps.config,
-          home: deps.home,
-          env: deps.env,
-          platform: deps.os.platform(),
-          osHome: deps.os.homedir(),
-        })
+  const inspect =
+    deps.inspectTools ??
+    (async () => {
+      const { companionReport } = await import("./companion-tools")
+      return companionReport({
+        config: deps.config,
+        home: deps.home,
+        env: deps.env,
+        platform: deps.os.platform(),
+        osHome: deps.os.homedir(),
       })
-    report.companionTools = await inspect()
-  } catch {
-    // A companion probe failure cannot hide other diagnostics.
-    report.companionTools = undefined
-  }
-  // Read-only: the report names the commands that would reclaim space and
-  // runs none of them. A failing walk leaves the section out, never the panel.
-  try {
-    report.disk = await buildDiskReport({
+    })
+
+  // Run independent companion tool probes and disk walks concurrently so
+  // `/doctor` does not pay sequential subprocess + directory-walk latency.
+  const [companionRes, diskRes] = await Promise.allSettled([
+    inspect(),
+    buildDiskReport({
       home: deps.home,
       repoRoot: deps.config.cwd,
       ...(deps.diskFs ? { fsx: deps.diskFs } : {}),
       ...(deps.statfs ? { statfs: deps.statfs } : {}),
-    })
-  } catch {
-    report.disk = undefined
-  }
+    }),
+  ])
+  report.companionTools = companionRes.status === "fulfilled" ? companionRes.value : undefined
+  report.disk = diskRes.status === "fulfilled" ? diskRes.value : undefined
   if (report.agentBackend !== "builtin") {
     // CLI v1 deliberately leaves desktop hook state and ACP terminal methods
     // inactive. Keep the diagnostic report explicit so dormant compatibility

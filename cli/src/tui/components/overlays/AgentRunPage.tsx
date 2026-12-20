@@ -180,17 +180,43 @@ export function AgentRunPage({
 
   const entry = getEntry(liveId)
   const status: AgentRowStatus = entry?.status ?? "running"
+  const getEntryRef = React.useRef(getEntry)
+  const entrySignature = (item: SubagentLiveEntry | undefined): string => {
+    if (!item) return ""
+    const tail = item.timeline.at(-1)
+    const tailLen =
+      tail && (tail.kind === "text" || tail.kind === "thinking") ? tail.text.length : 0
+    return `${item.version}:${item.status}:${item.timeline.length}:${tailLen}:${item.toolUseCount}`
+  }
+  const currentSig = entrySignature(entry)
+  const lastSigRef = React.useRef<string>(currentSig)
+  React.useEffect(() => {
+    getEntryRef.current = getEntry
+    lastSigRef.current = currentSig
+  })
 
   // Poll the live store while the run is in flight; stop once it settles.
+  // Skip redundant React renders when neither entry state nor the 1s elapsed second changed.
   React.useEffect(() => {
     if (!isActive || status !== "running") return
+    let lastSecond = Math.floor(Date.now() / 1000)
     const handle = setInterval(() => {
-      setTick((t) => t + 1)
-      // Advance the elapsed clock alongside the poll when uncontrolled.
-      if (nowProp === undefined && !screenReader) setNowTick(Date.now())
+      const latest = getEntryRef.current(liveId)
+      const sig = entrySignature(latest)
+      if (sig !== lastSigRef.current) {
+        lastSigRef.current = sig
+        setTick((t) => t + 1)
+      }
+      if (nowProp === undefined && !screenReader) {
+        const sec = Math.floor(Date.now() / 1000)
+        if (sec !== lastSecond) {
+          lastSecond = sec
+          setNowTick(Date.now())
+        }
+      }
     }, pollMs)
     return () => clearInterval(handle)
-  }, [isActive, status, pollMs, liveId, getEntry, nowProp, screenReader])
+  }, [isActive, status, pollMs, liveId, nowProp, screenReader])
 
   useModalInput(
     (input, key) => {

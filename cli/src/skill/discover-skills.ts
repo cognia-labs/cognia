@@ -411,7 +411,14 @@ export async function findDiskSkillByCanonicalId(
   canonicalId: string,
   fs: SkillFs = defaultFs
 ): Promise<DiscoveredSkill | undefined> {
-  const all = await discoverDiskSkills(skillScanDirs(opts), fs)
+  // Canonical disk ids have the form `cli-disk:<source>:<id>`: narrow discovery
+  // to that id so we avoid reading every skill's bundled files from disk.
+  let onlyName: string | undefined
+  if (canonicalId.startsWith("cli-disk:")) {
+    const parts = canonicalId.split(":")
+    if (parts.length >= 3 && parts[2]) onlyName = parts.slice(2).join(":")
+  }
+  const all = await discoverDiskSkills(skillScanDirs(opts), fs, onlyName)
   return all.find((s) => s.canonicalId === canonicalId)
 }
 

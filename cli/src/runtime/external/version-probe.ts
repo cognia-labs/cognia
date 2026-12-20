@@ -258,13 +258,16 @@ export async function probeRuntimeVersion(
       })
     }, timeoutMs)
 
-    // Several of these CLIs print their version on stderr.
-    child.stdout?.on("data", (chunk: Buffer) => {
-      collected += chunk.toString()
-    })
-    child.stderr?.on("data", (chunk: Buffer) => {
-      collected += chunk.toString()
-    })
+    // Several of these CLIs print their version on stderr. Cap accumulation in
+    // the data listeners so a misbehaving binary cannot exhaust memory before close.
+    const maxCollectedChars = MAX_OUTPUT_BYTES * 2
+    const appendChunk = (chunk: Buffer) => {
+      if (collected.length < maxCollectedChars) {
+        collected += chunk.toString("utf8").slice(0, maxCollectedChars - collected.length)
+      }
+    }
+    child.stdout?.on("data", appendChunk)
+    child.stderr?.on("data", appendChunk)
 
     child.on("error", (error: Error) => {
       settle({

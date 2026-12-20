@@ -1,5 +1,7 @@
-import { readFile, rename, writeFile } from "node:fs/promises"
+import { readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
+
+import { writeAtomicFileAsync } from "../util/fs"
 import type {
   EvalEnvironmentCompatibility,
   EvalPreflightResult,
@@ -91,9 +93,7 @@ async function readJson(pathname: string): Promise<unknown> {
 
 async function writeJson(pathname: string, value: unknown): Promise<void> {
   const target = path.resolve(pathname)
-  const temporary = `${target}.tmp-${process.pid}`
-  await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, "utf8")
-  await rename(temporary, target)
+  await writeAtomicFileAsync(target, `${JSON.stringify(value, null, 2)}\n`, 0o600)
 }
 
 async function executeProject(

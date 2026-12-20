@@ -13,7 +13,7 @@
 import { listRunEvents } from "@/lib/workflow/runtime/event-log"
 import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { createDexieLiveWatch, dexieLiveQuerySubscribe } from "./shared"
-import { foldRunEvents, type RunFoldState, type RunStepView } from "./workflow-run-fold"
+import { createRunEventFolder, type RunFoldState, type RunStepView } from "./workflow-run-fold"
 
 export type RunWatchSubscribe = (
   runId: string,
@@ -39,8 +39,9 @@ function defaultSubscribe(
 
 export function startRunWatch(deps: RunWatchDeps): { stop: () => void } {
   const subscribe = deps.subscribe ?? defaultSubscribe
+  const fold = createRunEventFolder(deps.initial)
   return createDexieLiveWatch<WorkflowRunEventRow[]>(
     (next) => subscribe(deps.runId, next),
-    (events) => deps.onState(foldRunEvents(deps.initial, events), events)
+    (events) => deps.onState(fold(events), events)
   )
 }

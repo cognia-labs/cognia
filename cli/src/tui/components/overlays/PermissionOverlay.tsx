@@ -194,21 +194,25 @@ export function PermissionOverlay({
   }
   const title = t("title", { name })
   const command = shellCommandOf(req.toolName, req.input)
-  const body = [
-    title,
-    req.description,
-    req.blockedPath,
-    reason,
-    command ? `${t("command")}\n${command}` : undefined,
-    `${t("parameters")}\n${JSON.stringify(req.input ?? {}, null, 2)}`,
-    diff.length
-      ? `${t("diff")}\n${diff.map((line) => `${line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "} ${line.text}`).join("\n")}`
-      : undefined,
-  ]
-    .filter(Boolean)
-    .join("\n\n")
+  // Gate JSON.stringify + terminal wrapping behind `reading.open` so arrow-key
+  // selection and deny-feedback typing do not serialize & wrap large tool inputs.
+  const body = reading.open
+    ? [
+        title,
+        req.description,
+        req.blockedPath,
+        reason,
+        command ? `${t("command")}\n${command}` : undefined,
+        `${t("parameters")}\n${JSON.stringify(req.input ?? {}, null, 2)}`,
+        diff.length
+          ? `${t("diff")}\n${diff.map((line) => `${line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "} ${line.text}`).join("\n")}`
+          : undefined,
+      ]
+        .filter(Boolean)
+        .join("\n\n")
+    : ""
   const lines = React.useMemo(
-    () => wrapTerminalSpans([{ text: body, style: "plain" }], width),
+    () => (body ? wrapTerminalSpans([{ text: body, style: "plain" }], width) : []),
     [body, width]
   )
   const viewport = Math.max(1, height - (height >= 3 ? 2 : height >= 2 ? 1 : 0))

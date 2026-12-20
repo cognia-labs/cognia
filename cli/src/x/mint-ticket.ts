@@ -275,6 +275,7 @@ export async function revokeRouteTicket(
         method: "POST",
         headers: { "content-type": "application/json", [DEV_TOKEN_HEADER]: endpoint.devToken },
         body: JSON.stringify({ ticketId }),
+        signal: AbortSignal.timeout(5_000),
       })
     } catch (error) {
       return { ok: false, via, reason: "network", message: (error as Error).message }
@@ -302,6 +303,7 @@ export async function revokeRouteTicket(
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${serviceToken}` },
         body: JSON.stringify({ ticketId }),
+        signal: AbortSignal.timeout(5_000),
       }
     )
   } catch (error) {

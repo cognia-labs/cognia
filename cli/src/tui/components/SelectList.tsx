@@ -4,7 +4,7 @@
  * `onMove` / `onSelect` / `onCancel`, so the same primitive backs both
  * reducer-driven overlays and input-local popups.
  */
-import React, { useRef } from "react"
+import React, { useMemo, useRef } from "react"
 import { Box, Text, type DOMElement } from "ink"
 import { useModalInput } from "../input/input-router"
 import { singleLinePasteText } from "../input/use-text-input-keys"
@@ -13,7 +13,7 @@ import { useTheme } from "../theme/context"
 import { useScreenReader } from "../render/context"
 import { stringWidth } from "../markdown/width"
 import { windowList } from "./list-window"
-import { windowByWrappedRows } from "./overlay-layout"
+import { windowByRowHeights, wrappedRows } from "./overlay-layout"
 import { OverlayFooter } from "./OverlayFooter"
 import { usePanelClick } from "../input/use-panel-click"
 import { isMouseSequence } from "../input/mouse"
@@ -115,15 +115,21 @@ export function SelectList({
   // the highlighted row off screen, the exact clipping this cap exists to
   // prevent. Falls back to the item-count window when the width is unknown.
   const rowWidth = typeof width === "number" ? Math.max(1, width - LIST_ROW_CHROME) : 0
-  const win =
-    maxRows !== undefined && rowWidth > 0
-      ? (() => {
-          const wrapped = windowByWrappedRows(
-            items.map((item) => (item.hint ? `${item.label}  ${item.hint}` : item.label)),
-            index,
-            maxRows,
-            rowWidth
+  // Memoize per-item wrapped row heights by [items, rowWidth] so ↑/↓ cursor
+  // navigation does not recompute Unicode display widths for every item.
+  const itemRowHeights = useMemo(
+    () =>
+      rowWidth > 0
+        ? items.map((item) =>
+            wrappedRows(item.hint ? `${item.label}  ${item.hint}` : item.label, rowWidth)
           )
+        : null,
+    [items, rowWidth]
+  )
+  const win =
+    maxRows !== undefined && itemRowHeights !== null
+      ? (() => {
+          const wrapped = windowByRowHeights(itemRowHeights, index, maxRows)
           return {
             start: wrapped.start,
             end: wrapped.start + wrapped.count,

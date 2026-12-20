@@ -9,6 +9,40 @@
 /** A match is impossible (some query char is absent or out of order). */
 export const NO_MATCH = Number.NEGATIVE_INFINITY
 
+function isBoundaryChar(ch: string): boolean {
+  const code = ch.charCodeAt(0)
+  return (
+    code <= 32 ||
+    code === 45 || // -
+    code === 46 || // .
+    code === 47 || // /
+    code === 58 || // :
+    code === 95 || // _
+    code === 0x00a0 || // NBSP
+    code === 0x3000 // ideographic space
+  )
+}
+
+function scoreNormalized(q: string, text: string): number {
+  const s = text.toLowerCase()
+  let score = 0
+  let qi = 0
+  let prevMatch = -2
+  for (let si = 0; si < s.length && qi < q.length; si++) {
+    if (s[si] !== q[qi]) continue
+    score += 1
+    if (si === prevMatch + 1) score += 5
+    if (si === 0 || isBoundaryChar(s[si - 1]!)) score += 8
+    if (si < 4) score += 2
+    prevMatch = si
+    qi++
+  }
+  if (qi < q.length) return NO_MATCH
+  if (s.startsWith(q)) score += 15
+  score -= Math.min(s.length, 40) * 0.1
+  return score
+}
+
 /**
  * Score how well `query` fuzzy-matches `text` (both compared case-insensitively).
  * Returns {@link NO_MATCH} when `text` is not a supersequence of `query`. An
@@ -17,29 +51,7 @@ export const NO_MATCH = Number.NEGATIVE_INFINITY
 export function fuzzyScore(query: string, text: string): number {
   const q = query.trim().toLowerCase()
   if (q.length === 0) return 0
-  const s = text.toLowerCase()
-  let score = 0
-  let qi = 0
-  let prevMatch = -2
-  for (let si = 0; si < s.length && qi < q.length; si++) {
-    if (s[si] !== q[qi]) continue
-    // Base point for the char.
-    score += 1
-    // Consecutive run with the previous matched char.
-    if (si === prevMatch + 1) score += 5
-    // Word boundary (start of string, or after a separator).
-    if (si === 0 || /[\s\-_./:]/.test(s[si - 1])) score += 8
-    // Match near the front of the string.
-    if (si < 4) score += 2
-    prevMatch = si
-    qi++
-  }
-  if (qi < q.length) return NO_MATCH
-  // Exact prefix is the strongest signal.
-  if (s.startsWith(q)) score += 15
-  // Shorter strings that still match the whole query rank slightly higher.
-  score -= Math.min(s.length, 40) * 0.1
-  return score
+  return scoreNormalized(q, text)
 }
 
 /**
@@ -53,7 +65,7 @@ export function fuzzyFilter<T>(
   query: string,
   keys: (item: T) => string | string[]
 ): T[] {
-  const q = query.trim()
+  const q = query.trim().toLowerCase()
   if (q.length === 0) return items.slice()
   const scored: { item: T; score: number; idx: number }[] = []
   items.forEach((item, idx) => {
@@ -61,7 +73,7 @@ export function fuzzyFilter<T>(
     const list = Array.isArray(fields) ? fields : [fields]
     let best = NO_MATCH
     for (const f of list) {
-      const sc = fuzzyScore(q, f)
+      const sc = scoreNormalized(q, f)
       if (sc > best) best = sc
     }
     if (best > NO_MATCH) scored.push({ item, score: best, idx })

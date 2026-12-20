@@ -8,7 +8,7 @@
  */
 
 import { withFileLockSync } from "../plugin/file-lock"
-import { randomBytes } from "node:crypto"
+import { readTextFileOrNull, writeAtomicFileSync } from "../util/fs"
 import fs from "node:fs"
 import path from "node:path"
 
@@ -51,46 +51,12 @@ export function writeAtomicFile(
   mode: number,
   beforePublish?: () => void
 ): void {
-  const tmp = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`
-  let fd: number | null = null
-  try {
-    fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, mode)
-    fs.writeFileSync(fd, content, "utf8")
-    fs.fsyncSync(fd)
-    fs.closeSync(fd)
-    fd = null
-    if (process.platform !== "win32") {
-      fs.chmodSync(tmp, mode)
-    }
-    beforePublish?.()
-    fs.renameSync(tmp, target)
-  } catch (error) {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd)
-      } catch {
-        // Ignore close errors during cleanup.
-      }
-    }
-    try {
-      fs.rmSync(tmp, { force: true })
-    } catch {
-      // Ignore cleanup errors.
-    }
-    throw error
-  }
+  writeAtomicFileSync(target, content, mode, beforePublish)
 }
 
 /** Real-fs implementation. */
 export const realCredentialsFs: CredentialsFs = {
-  read: (p) => {
-    try {
-      return fs.readFileSync(p, "utf8")
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null
-      throw err
-    }
-  },
+  read: readTextFileOrNull,
   write: writeAtomicFile,
   mkdirp: (dir) => {
     fs.mkdirSync(dir, { recursive: true })

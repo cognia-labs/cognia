@@ -92,21 +92,26 @@ export function AgentStatsPanel({
     { isActive }
   )
 
-  const models = overview.byModel.slice(0, MODEL_COLORS.length)
-  const modelBar = stackedBar(
-    models.map((m, i) => ({
-      value: m.inputTokens + m.outputTokens + m.cacheReadTokens,
-      color: theme[MODEL_COLORS[i]],
-    })),
-    24
-  )
-  const convSeries = overview.convsPerDay.map((d) => d.count)
-  const tokenSeries = overview.tokensPerDay.map((d) => d.tokens)
-  const topTools = overview.topTools.slice(0, 5).map((t) => ({
-    name: t.name,
-    count: t.count,
-    countLabel: formatTokens(t.count),
-  }))
+  const { models, modelBar, convSeries, tokenSeries, topTools } = React.useMemo(() => {
+    const topModels = overview.byModel.slice(0, MODEL_COLORS.length)
+    return {
+      models: topModels,
+      modelBar: stackedBar(
+        topModels.map((m, i) => ({
+          value: m.inputTokens + m.outputTokens + m.cacheReadTokens,
+          color: theme[MODEL_COLORS[i]],
+        })),
+        24
+      ),
+      convSeries: overview.convsPerDay.map((d) => d.count),
+      tokenSeries: overview.tokensPerDay.map((d) => d.tokens),
+      topTools: overview.topTools.slice(0, 5).map((t) => ({
+        name: t.name,
+        count: t.count,
+        countLabel: formatTokens(t.count),
+      })),
+    }
+  }, [overview, theme])
 
   return (
     <Box

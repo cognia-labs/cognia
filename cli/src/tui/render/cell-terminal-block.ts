@@ -1072,40 +1072,50 @@ export interface StreamingReplyOptions {
   trailingBlank: boolean
 }
 
-/** One markdown line at one width: its physical rows and the text it copies as. */
+/** One markdown line at one width: its physical rows (plain text derived lazily from rows). */
 interface LaidOutLine {
   rows: TerminalLine[]
-  plain: string
+  spans: TerminalSpan[]
 }
 
 /** A blank row. Rows are never mutated once laid out, so one object serves all. */
 const BLANK_ROW: TerminalLine = { spans: [], plain: "" }
 
 /** An empty document still lays out as one (empty) row, as a whole-text wrap does. */
-const NO_LINES: readonly LaidOutLine[] = [{ rows: [BLANK_ROW], plain: "" }]
+const NO_LINES: readonly LaidOutLine[] = [{ rows: [BLANK_ROW], spans: [] }]
 
-/**
- * The reply that is still streaming, as the block {@link cellToTerminalBlock}
- * builds for the assistant cell it commits as — same rows, same spans, same
- * copy text — laid out incrementally.
- *
- * A markdown line's rows depend on that line alone (a row break separates
- * lines, and wrapping restarts at every break), so each line is laid out once
- * per width and kept against the line object. {@link StreamingMarkdownTokenizer}
- * hands back the same objects for every block that is already final, so an
- * append lays out only the open tail block: the cost of a frame stops growing
- * with the length of the reply, and the rows it shows are exactly the rows the
- * committed cell will show, so committing never moves them.
- *
- * One instance follows one stream; text that does not extend the last call
- * (a new turn, a rewrite) starts the tokenizer over.
- */
 export class StreamingReplyBlock {
   private readonly tokenizer = new StreamingMarkdownTokenizer()
   private laidOut = new WeakMap<MdLine, LaidOutLine>()
   private layoutKey: readonly unknown[] = []
+  private lastRaw = ""
+  private sanitizedRaw = ""
+  private hasEscape = false
   /** Markdown lines the last call laid out anew (render-cost gate). */
   laidOutLines = 0
+
+  private sanitizeIncremental(raw: string): string {
+    if (raw === this.lastRaw) return this.sanitizedRaw
+    if (
+      this.lastRaw.length > 0 &&
+      raw.startsWith(this.lastRaw) &&
+      !this.lastRaw.endsWith("\r") &&
+      !this.hasEscape
+    ) {
+      const delta = raw.slice(this.lastRaw.length)
+      if (!delta.includes("\x1b")) {
+        this.lastRaw = raw
+        this.sanitizedRaw += sanitizeTerminalText(delta)
+        return this.sanitizedRaw
+      }
+      this.hasEscape = true
+    } else {
+      this.hasEscape = raw.includes("\x1b")
+    }
+    this.lastRaw = raw
+    this.sanitizedRaw = sanitizeTerminalText(raw)
+    return this.sanitizedRaw
+  }
 
   layout(id: string, raw: string, options: StreamingReplyOptions): TerminalBlock {
     const { width, highlight, palette, hyperlinks, trailingBlank } = options
@@ -1115,7 +1125,8 @@ export class StreamingReplyBlock {
       this.layoutKey = key
     }
     this.laidOutLines = 0
-    const lines = measurePhase("markdown", () => this.tokenizer.tokenize(sanitizeTerminalText(raw)))
+    const sanitized = this.sanitizeIncremental(raw)
+    const lines = measurePhase("markdown", () => this.tokenizer.tokenize(sanitized))
     const parts =
       lines.length === 0
         ? NO_LINES
@@ -1123,10 +1134,7 @@ export class StreamingReplyBlock {
             let part = this.laidOut.get(line)
             if (!part) {
               const spans = markdownLineSpans(line, highlight, palette, width, hyperlinks)
-              part = {
-                rows: wrapTerminalSpans(spans, width),
-                plain: spans.map((span) => sanitizeTerminalText(span.text)).join(""),
-              }
+              part = { rows: wrapTerminalSpans(spans, width), spans }
               this.laidOut.set(line, part)
               this.laidOutLines += 1
             }
@@ -1139,9 +1147,14 @@ export class StreamingReplyBlock {
       id,
       lines: rows,
       rowCount: rows.length,
-      // Joined on demand: no frame of a stream reads it.
+      // Joined on demand: no frame of a stream reads it, so avoid per-frame
+      // sanitization/joining while keeping exact parity with `cellToTerminalBlock`.
       get plainText() {
-        return parts.map((part) => part.plain).join("\n") + (trailingBlank ? "\n" : "")
+        return (
+          parts
+            .map((part) => part.spans.map((span) => sanitizeTerminalText(span.text)).join(""))
+            .join("\n") + (trailingBlank ? "\n" : "")
+        )
       },
     }
   }
@@ -1203,6 +1216,8 @@ function sameKey(entry: CacheEntry, key: TerminalBlockCacheKey): boolean {
   )
 }
 
+const MAX_BLOCK_CACHE_ENTRIES = 8192
+
 export class TerminalBlockCache {
   private readonly entries = new Map<string, CacheEntry>()
   private hits = 0
@@ -1218,7 +1233,12 @@ export class TerminalBlockCache {
     if (cached) return cached
     this.misses += 1
     const block = build(this.entries.get(key.id)?.block)
+    this.entries.delete(key.id)
     this.entries.set(key.id, { ...key, block })
+    if (this.entries.size > MAX_BLOCK_CACHE_ENTRIES) {
+      const oldest = this.entries.keys().next().value
+      if (oldest !== undefined) this.entries.delete(oldest)
+    }
     return block
   }
 
@@ -1227,6 +1247,9 @@ export class TerminalBlockCache {
     const cached = this.entries.get(key.id)
     if (!cached || !sameKey(cached, key)) return undefined
     this.hits += 1
+    // Refresh recency for LRU eviction.
+    this.entries.delete(key.id)
+    this.entries.set(key.id, cached)
     return cached.block
   }
 

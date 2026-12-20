@@ -22,6 +22,7 @@
 import fs from "node:fs"
 import path from "node:path"
 
+import { readTextFileOrNull, writeAtomicFileSync } from "../../util/fs"
 import { SESSIONS_DIR } from "../transcript"
 
 export { SESSIONS_DIR }
@@ -60,21 +61,10 @@ export const realSessionStoreFs: SessionStoreFs = {
       return false
     }
   },
-  readFile: (p) => {
-    try {
-      return fs.readFileSync(p, "utf8")
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null
-      throw err
-    }
-  },
+  readFile: readTextFileOrNull,
   writeFileAtomic: (p, content) => {
     fs.mkdirSync(path.dirname(p), { recursive: true })
-    // Same-directory temp so the rename stays on one filesystem (rename across
-    // devices is not atomic and throws EXDEV).
-    const tmp = `${p}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`
-    fs.writeFileSync(tmp, content)
-    fs.renameSync(tmp, p)
+    writeAtomicFileSync(p, content, 0o600)
   },
   appendFile: (p, content) => {
     fs.mkdirSync(path.dirname(p), { recursive: true })

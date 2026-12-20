@@ -146,10 +146,11 @@ export function createTurnCancellation(options: CancellationOptions = {}): TurnC
 
   const onSigint = (): void => cancel("sigint")
   const onSigterm = (): void => cancel("sigterm")
+  const onExternalAbort = (): void => cancel("abort")
 
   if (options.signal) {
     if (options.signal.aborted) cancel("abort")
-    else options.signal.addEventListener("abort", () => cancel("abort"), { once: true })
+    else options.signal.addEventListener("abort", onExternalAbort, { once: true })
   }
   if (options.timeoutMs !== undefined && options.timeoutMs > 0) {
     wallTimer = setTimeout(() => cancel("timeout"), options.timeoutMs)
@@ -161,12 +162,28 @@ export function createTurnCancellation(options: CancellationOptions = {}): TurnC
   }
 
   let idlePauseDepth = 0
+  let lastActivityAt = Date.now()
+  const scheduleIdleCheck = (delayMs: number): void => {
+    if (idleTimer) clearTimeout(idleTimer)
+    idleTimer = setTimeout(() => {
+      idleTimer = null
+      if (idlePauseDepth > 0 || finalized || reason !== null) return
+      const idleLimit = options.idleTimeoutMs ?? 0
+      const remaining = idleLimit - (Date.now() - lastActivityAt)
+      if (remaining <= 0) {
+        cancel("idle-timeout")
+      } else {
+        scheduleIdleCheck(remaining)
+      }
+    }, delayMs)
+    idleTimer.unref?.()
+  }
   const armIdle = (): void => {
     if (options.idleTimeoutMs === undefined || options.idleTimeoutMs <= 0) return
+    lastActivityAt = Date.now()
     if (idlePauseDepth > 0) return
-    if (idleTimer) clearTimeout(idleTimer)
-    idleTimer = setTimeout(() => cancel("idle-timeout"), options.idleTimeoutMs)
-    idleTimer.unref?.()
+    // Avoid clearTimeout+setTimeout churn on every stream delta when a timer is already armed.
+    if (!idleTimer) scheduleIdleCheck(options.idleTimeoutMs)
   }
   const pauseIdle = (): void => {
     idlePauseDepth += 1
@@ -213,6 +230,9 @@ export function createTurnCancellation(options: CancellationOptions = {}): TurnC
       if (finalized) return
       finalized = true
       clearTimers()
+      if (options.signal) {
+        options.signal.removeEventListener("abort", onExternalAbort)
+      }
       if (options.handleSignals) {
         proc.off("SIGINT", onSigint)
         proc.off("SIGTERM", onSigterm)

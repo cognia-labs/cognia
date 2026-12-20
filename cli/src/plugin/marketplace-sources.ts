@@ -8,6 +8,8 @@
 import nodeFs from "node:fs"
 import path from "node:path"
 
+import { writeAtomicFileSync } from "../util/fs"
+
 export interface SourcesFs {
   readFileSync: (p: string, enc?: BufferEncoding) => string
   writeFileSync: (p: string, data: string) => void
@@ -16,7 +18,7 @@ export interface SourcesFs {
 
 const defaultFs: SourcesFs = {
   readFileSync: (p) => nodeFs.readFileSync(p, "utf8"),
-  writeFileSync: (p, d) => nodeFs.writeFileSync(p, d),
+  writeFileSync: (p, d) => writeAtomicFileSync(p, d, 0o600),
   mkdirSync: (p, o) => void nodeFs.mkdirSync(p, o),
 }
 

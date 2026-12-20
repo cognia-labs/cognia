@@ -154,8 +154,11 @@ function validBootId(value: unknown): value is string {
   return typeof value === "string" && SAFE_INSTALL_ID.test(value) && value === value.toLowerCase()
 }
 
+let cachedBootId: string | null = null
+
 /** Only a kernel boot identifier may invalidate uncertain ownership. */
 export function dshBootId(): string {
+  if (cachedBootId !== null) return cachedBootId
   let value: string
   if (process.platform === "linux")
     value = fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8")
@@ -164,6 +167,7 @@ export function dshBootId(): string {
   else throw new DshInstallError("DeepSeek Harness ownership requires a supported boot identity")
   const identity = value.trim().toLowerCase()
   if (!validBootId(identity)) throw new DshInstallError("Cannot verify system boot identity")
+  cachedBootId = identity
   return identity
 }
 

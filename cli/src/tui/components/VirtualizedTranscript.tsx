@@ -13,6 +13,7 @@ import { isDiffTool } from "../format/tools"
 import type { Cell } from "../state/types"
 import {
   anchorAtRow,
+  buildVirtualBlockIndex,
   settleVirtualWindow,
   virtualWindow,
   type LazyBlockMetric,
@@ -325,7 +326,28 @@ export function VirtualizedTranscript({
   const effectiveViewport = viewportRows > 0 ? viewportRows : DEFAULT_ROWS
   // Background layout finished for this set of entries: re-read the cache.
   const [settled, markSettled] = React.useReducer((n: number) => n + 1, 0)
+  const settledEntriesRef = React.useRef<typeof entries | null>(null)
+  // Fast path decoupled from `top`: once every entry is already exact in
+  // `blockCache` (steady-state scrolling after idle layout finishes), keep the
+  // built index & block table stable across scroll ticks instead of re-peeking
+  // every cell and rebuilding the virtual index on each row change.
+  const exactLayout = React.useMemo(() => {
+    const blocks: TerminalBlock[] = []
+    const metrics: VirtualBlockMetric[] = []
+    for (let i = 0; i < entries.length; i++) {
+      const block = blockCache.peek(entries[i].key)
+      if (!block) return null
+      blocks.push(block)
+      metrics.push({ id: entries[i].key.id, rows: block.rowCount })
+    }
+    const index = buildVirtualBlockIndex(metrics)
+    const blockAt = (position: number): TerminalBlock | undefined => blocks[position]
+    return { blockAt, index, pending: [] as number[] }
+    // `settled` re-reads the cache once background layout has filled it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [blockCache, entries, settled])
   const layout = React.useMemo(() => {
+    if (exactLayout) return exactLayout
     // Exact heights where a block is already laid out for its key; otherwise
     // the height it had under its previous key (another width), or — for a
     // block never laid out — the mean height of those that were.
@@ -402,14 +424,22 @@ export function VirtualizedTranscript({
     return { blockAt, index, pending }
     // `settled` re-reads the cache once background layout has filled it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [blockCache, entries, top, effectiveViewport, matchHit, settled])
+  }, [exactLayout, blockCache, entries, top, effectiveViewport, matchHit, settled])
   const { blockAt, index } = layout
   // Lay out the rest of the history in short slices once the view has been
   // still for a moment, then publish the exact heights in one update. A
   // resize drag keeps restarting the wait, so intermediate widths cost only
-  // their window.
+  // their window. When synchronous layout already filled every entry (e.g. a
+  // short history or post-stream turn), trigger `markSettled()` once so
+  // subsequent scroll ticks hit `exactLayout` without re-peeking every cell.
   React.useEffect(() => {
-    if (layout.pending.length === 0) return
+    if (layout.pending.length === 0) {
+      if (!exactLayout && entries.length > 0 && settledEntriesRef.current !== entries) {
+        settledEntriesRef.current = entries
+        markSettled()
+      }
+      return
+    }
     const { start, end } = virtualWindow(layout.index, top, effectiveViewport, OVERSCAN_VIEWPORTS)
     const centre = (start + end) / 2
     const queue = [...layout.pending].sort((a, b) => Math.abs(b - centre) - Math.abs(a - centre))

@@ -18,7 +18,7 @@ import { installWorkerService, uninstallWorkerService } from "../worker/daemon-s
 import { loadConfig, resolveHome } from "../config/load"
 import { VERSION } from "../version"
 import { boolFlag, numberFlag, stringFlag, type ParsedArgs } from "./args"
-import { realOutput, type OutputSink } from "./output"
+import { emitJson, realOutput, type OutputSink } from "./output"
 
 /** How long a rotated log or an abandoned task workspace survives a GC pass. */
 const DAEMON_GC_TTL_MS = 7 * 24 * 60 * 60 * 1000
@@ -151,8 +151,7 @@ export async function workerCommand(
         )
         return 2
     }
-    if (boolFlag(args, "json")) out.json(result)
-    else out.write(`${JSON.stringify(result, null, 2)}\n`)
+    emitJson(out, result, boolFlag(args, "json"))
     return args.subcommand === "undo" && (result as { state?: string })?.state !== "reverted"
       ? 4
       : 0
@@ -192,34 +191,36 @@ async function daemonSubcommand(
 ): Promise<number> {
   const profile = stringFlag(args, "profile")
   const action = args.positionals[0]
-  const emit = (value: unknown) => {
-    if (boolFlag(args, "json")) out.json(value)
-    else out.write(`${JSON.stringify(value, null, 2)}\n`)
-  }
+  const emit = (value: unknown) => emitJson(out, value, boolFlag(args, "json"))
 
   switch (action) {
     case "start": {
       const foreground = boolFlag(args, "foreground")
-      const result = await (deps.daemon?.start ?? startWorkerDaemon)(
-        {
-          home,
-          ...(profile ? { profile } : {}),
-          foreground,
-          connectOptions: connectOptions(args, deps, home, workspace),
-          ...(foreground ? { signal: shutdownSignal() } : {}),
-        },
-        {
-          version: VERSION,
-          ...(deps.execPath ? { execPath: deps.execPath } : {}),
-          ...(deps.scriptPath ? { scriptPath: deps.scriptPath } : {}),
+      const shutdown = foreground ? shutdownSignal() : null
+      try {
+        const result = await (deps.daemon?.start ?? startWorkerDaemon)(
+          {
+            home,
+            ...(profile ? { profile } : {}),
+            foreground,
+            connectOptions: connectOptions(args, deps, home, workspace),
+            ...(shutdown ? { signal: shutdown.signal } : {}),
+          },
+          {
+            version: VERSION,
+            ...(deps.execPath ? { execPath: deps.execPath } : {}),
+            ...(deps.scriptPath ? { scriptPath: deps.scriptPath } : {}),
+          }
+        )
+        if (result.alreadyRunning) {
+          out.error(`worker daemon is already running (pid ${result.pid})\n`)
+          return 1
         }
-      )
-      if (result.alreadyRunning) {
-        out.error(`worker daemon is already running (pid ${result.pid})\n`)
-        return 1
+        if (!foreground) emit(result)
+        return 0
+      } finally {
+        shutdown?.dispose()
       }
-      if (!foreground) emit(result)
-      return 0
     }
     case "stop": {
       const result = await (deps.daemon?.stop ?? stopWorkerDaemon)(home, profile)
@@ -282,12 +283,18 @@ function serviceSubcommand(args: ParsedArgs, deps: WorkerCommandDeps, out: Outpu
  * Abort the connection loop on SIGINT/SIGTERM so a foreground daemon unwinds
  * the same way `serve` does, rather than being killed mid-turn by the OS.
  */
-function shutdownSignal(): AbortSignal {
+function shutdownSignal(): { signal: AbortSignal; dispose: () => void } {
   const controller = new AbortController()
   const stop = () => controller.abort()
   process.once("SIGINT", stop)
   process.once("SIGTERM", stop)
-  return controller.signal
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      process.removeListener("SIGINT", stop)
+      process.removeListener("SIGTERM", stop)
+    },
+  }
 }
 
 function requiredFlag(args: ParsedArgs, name: string): string {

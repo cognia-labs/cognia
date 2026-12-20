@@ -219,22 +219,26 @@ export function installTerminalReportTap(
 
 export function TuiInputProvider({ children }: { children: React.ReactNode }): React.ReactElement {
   const routes = useRef(new Map<symbol, RouteRegistration>())
+  const orderedCache = useRef<RouteRegistration[] | null>(null)
   const sequence = useRef(0)
   const register = useCallback((route: RouteRegistration) => {
     const registered = { ...route, sequence: ++sequence.current }
     routes.current.set(route.id, registered)
+    orderedCache.current = null
     return () => {
       routes.current.delete(route.id)
+      orderedCache.current = null
     }
   }, [])
 
-  const orderedRoutes = useCallback(
-    () =>
-      [...routes.current.values()]
+  const orderedRoutes = useCallback(() => {
+    if (!orderedCache.current) {
+      orderedCache.current = [...routes.current.values()]
         .filter((route) => route.active)
-        .sort((a, b) => b.priority - a.priority || b.sequence - a.sequence),
-    []
-  )
+        .sort((a, b) => b.priority - a.priority || b.sequence - a.sequence)
+    }
+    return orderedCache.current
+  }, [])
   const dispatchRoute = useCallback(
     (input: string, key: Key) => {
       measurePhase("input", () => {
@@ -324,7 +328,7 @@ export function useTuiInput(
   const router = useContext(InputRouterContext)
   const handlerRef = useRef(handler)
   const pasteRef = useRef(options.onPaste)
-  useEffect(() => {
+  useLayoutEffect(() => {
     handlerRef.current = handler
     pasteRef.current = options.onPaste
   })
@@ -345,7 +349,7 @@ export function useTuiInput(
   })
   usePaste((text) => void currentPaste(text), { isActive: router === null && active })
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!router) return
     return router.register({
       id: id.current,

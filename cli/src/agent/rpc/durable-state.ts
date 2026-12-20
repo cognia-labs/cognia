@@ -3,6 +3,7 @@ import path from "node:path"
 
 import { isAgentSessionBinding, type AgentSessionBinding } from "@/packages/agent/src/types"
 import { isHandoffEnvelope, type HandoffEnvelope } from "@/packages/agent/src/handoff-envelope"
+import { writeAtomicFileSync } from "../../util/fs"
 
 export interface DurableRpcSessionState {
   workerHandoff?: HandoffEnvelope
@@ -117,9 +118,7 @@ export function createDurableRpcStateStore(
     const next = mutate(current) ?? current
     const target = filePath(sessionId)
     fs.mkdirSync(path.dirname(target), { recursive: true })
-    const temporary = `${target}.${process.pid}.${Date.now()}.tmp`
-    fs.writeFileSync(temporary, `${JSON.stringify(next)}\n`, { mode: 0o600 })
-    fs.renameSync(temporary, target)
+    writeAtomicFileSync(target, `${JSON.stringify(next)}\n`, 0o600)
     return next
   }
 

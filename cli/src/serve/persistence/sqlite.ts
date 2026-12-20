@@ -281,6 +281,8 @@ function prepareBackend(
     return materializeSqlite(db, sequence)
   }
 
+  const knownSchemaTables = new Map<string, Set<string>>()
+
   /**
    * List every table a commit touches: a table added after the schema row was
    * written (a live upgrade, a plugin table) is listed from its first commit,
@@ -294,16 +296,26 @@ function prepareBackend(
       tables.add(mutation.table)
     }
     for (const [database, tables] of touched) {
-      const row = selectSchemaTables.get(database) as { tables?: string } | undefined
-      if (!row) continue
-      const listed = parseSchemaTables(database, row.tables)
-      const missing = [...tables].filter((table) => !listed.includes(table))
+      let known = knownSchemaTables.get(database)
+      if (!known) {
+        const row = selectSchemaTables.get(database) as { tables?: string } | undefined
+        if (!row) continue
+        known = new Set(parseSchemaTables(database, row.tables))
+        knownSchemaTables.set(database, known)
+      }
+      const missing: string[] = []
+      for (const table of tables) {
+        if (!known.has(table)) missing.push(table)
+      }
       if (missing.length === 0) continue
-      updateSchemaTables.run(canonicalJson([...listed, ...missing].sort()), database)
+      const next = [...known, ...missing].sort()
+      updateSchemaTables.run(canonicalJson(next), database)
+      for (const table of missing) known.add(table)
     }
   }
 
   function rollback(error: unknown): never {
+    knownSchemaTables.clear()
     try {
       db.exec("ROLLBACK")
     } catch {
@@ -351,6 +363,7 @@ function prepareBackend(
    * and seeds an empty store on first boot.
    */
   function replaceAll(state: DurabilityState): void {
+    knownSchemaTables.clear()
     db.exec("BEGIN IMMEDIATE")
     try {
       db.exec(`DELETE FROM ${SQLITE_ROWS_TABLE}`)
@@ -415,7 +428,8 @@ function prepareBackend(
           })
         )
           return { ...result, prunedBinaries: [] }
-        const references = collectSqliteBinaryReferences(opts.root, new Set<string>())
+        if (!fs.existsSync(file)) return { ...result, prunedBinaries: [] }
+        const references = collectSqliteBinaryReferencesFromDb(db, new Set<string>())
         return { ...result, prunedBinaries: pruneBinaries(opts.root, references, now) }
       } finally {
         releaseBinaries()
@@ -440,31 +454,38 @@ function prepareBackend(
  * binary garbage collection keeps them. A store that does not exist references
  * nothing.
  */
+function collectSqliteBinaryReferencesFromDb(
+  db: SqliteDatabaseLike,
+  into: Set<string>
+): Set<string> {
+  assertNoLegacyRowsTable(db)
+  if (!tableExists(db, SQLITE_ROWS_TABLE)) return into
+  for (const raw of db
+    .prepare(`SELECT value FROM ${SQLITE_ROWS_TABLE} WHERE ${BINARY_CANDIDATE}`)
+    .iterate()) {
+    let value: unknown
+    try {
+      value = JSON.parse(String(raw.value))
+    } catch {
+      throw new DurabilityFault(
+        "sqlite-integrity-failure",
+        "SQLite binary reference row holds unreadable JSON"
+      )
+    }
+    collectBinaryReferences(value, into)
+  }
+  return into
+}
+
 export function collectSqliteBinaryReferences(root: string, into: Set<string>): Set<string> {
   const file = sqliteFile(root)
   if (!fs.existsSync(file)) return into
   const db = new DatabaseSync(file, { readOnly: true }) as unknown as SqliteDatabaseLike
   try {
-    assertNoLegacyRowsTable(db)
-    if (!tableExists(db, SQLITE_ROWS_TABLE)) return into
-    for (const raw of db
-      .prepare(`SELECT value FROM ${SQLITE_ROWS_TABLE} WHERE ${BINARY_CANDIDATE}`)
-      .iterate()) {
-      let value: unknown
-      try {
-        value = JSON.parse(String(raw.value))
-      } catch {
-        throw new DurabilityFault(
-          "sqlite-integrity-failure",
-          "SQLite binary reference row holds unreadable JSON"
-        )
-      }
-      collectBinaryReferences(value, into)
-    }
+    return collectSqliteBinaryReferencesFromDb(db, into)
   } finally {
     db.close()
   }
-  return into
 }
 
 function parseSchemaTables(database: string, value: unknown): string[] {

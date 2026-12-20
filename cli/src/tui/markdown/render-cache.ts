@@ -23,9 +23,18 @@ export { LruCache } from "@cognia/primitives/lru-cache"
 
 const NUL = "\0"
 
-const TOKENIZE_CACHE = new LruCache<MdLine[]>(128)
-const HIGHLIGHT_CACHE = new LruCache<string>(512)
-const HIGHLIGHT_BLOCK_CACHE = new LruCache<string[]>(256)
+const TOKENIZE_CACHE = new LruCache<MdLine[]>(128, {
+  maxWeight: 4 * 1024 * 1024,
+  weigh: (lines) => lines.length * 128,
+})
+const HIGHLIGHT_CACHE = new LruCache<string>(512, {
+  maxWeight: 4 * 1024 * 1024,
+  weigh: (value) => value.length * 2,
+})
+const HIGHLIGHT_BLOCK_CACHE = new LruCache<string[]>(256, {
+  maxWeight: 4 * 1024 * 1024,
+  weigh: (lines) => lines.reduce((sum, line) => sum + line.length * 2 + 32, 0),
+})
 
 /** {@link tokenizeMarkdown} with an LRU on the raw source. */
 export function tokenizeCached(raw: string): MdLine[] {
