@@ -47,8 +47,8 @@ import { OPENCODE_SESSION_SOURCE_ID } from "./manifest"
 /** The OpenCode version this reader was last verified against. */
 export const OPENCODE_HISTORY_FORMAT: HistoryFormatInfo = Object.freeze({
   sourceId: OPENCODE_SESSION_SOURCE_ID,
-  verifiedVersion: "1.18.25",
-  verifiedAt: "2026-08-29",
+  verifiedVersion: "2.6.4",
+  verifiedAt: "2026-12-18",
   acceptedExtensions: Object.freeze([".json"]),
 })
 
@@ -59,11 +59,14 @@ export interface OpencodePart {
   text?: string
   tool?: string
   callID?: string
+  call_id?: string
   state?: {
     status?: string
     input?: unknown
     output?: unknown
-    error?: string
+    /** V2 tool result content (string or structured content blocks). */
+    content?: unknown
+    error?: string | { type?: string; message?: string }
   }
   /** OpenCode `FilePart` MIME field (the SDK sends and stores `mime`). */
   mime?: string
@@ -71,7 +74,10 @@ export interface OpencodePart {
   mediaType?: string
   filename?: string
   url?: string
-  /** Agent-delegation part: the subagent's name. */
+  /** V2 inline file payload (`data` base64 + `source.uri`). */
+  data?: string
+  source?: { type?: string; uri?: string }
+  /** Agent-delegation part or V2 tool part name. */
   name?: string
 }
 
@@ -140,9 +146,22 @@ function mapPart(part: OpencodePart, losses: LossLedger): HistoryPart | null {
     case "tool":
     case "tool-invocation": {
       const state = part.state ?? {}
-      const isError = state.status === "error" || !!state.error
-      const recorded = state.output !== undefined || isError
-      const output = recorded ? (isError ? state.error : state.output) : undefined
+      const rawError = state.error
+      const errorText =
+        typeof rawError === "string"
+          ? rawError
+          : rawError && typeof rawError === "object"
+            ? rawError.message || rawError.type
+            : undefined
+      const isError = state.status === "error" || Boolean(errorText)
+      const v2Output =
+        state.output !== undefined
+          ? state.output
+          : state.content !== undefined
+            ? normalizeV2ToolContent(state.content)
+            : undefined
+      const recorded = v2Output !== undefined || isError
+      const output = recorded ? (isError ? errorText : v2Output) : undefined
       if (isError && output === undefined) {
         losses.add({
           path: "parts.tool.error",
@@ -151,8 +170,8 @@ function mapPart(part: OpencodePart, losses: LossLedger): HistoryPart | null {
         })
       }
       return historyTool({
-        name: part.tool || "tool",
-        toolCallId: part.callID || "unknown",
+        name: part.tool || part.name || "tool",
+        toolCallId: part.callID || part.call_id || part.id || "unknown",
         input: state.input ?? {},
         ...(output === undefined
           ? {}
@@ -163,12 +182,16 @@ function mapPart(part: OpencodePart, losses: LossLedger): HistoryPart | null {
             }),
       })
     }
-    case "file":
+    case "file": {
       // OpenCode's FilePart stores the MIME type under `mime` (the SDK sends it
-      // that way too); `mediaType` is only seen in older share exports. Reading
-      // only `mediaType` used to flatten every file to application/octet-stream,
-      // so pasted screenshots never rendered inline after import.
-      if (!part.url) {
+      // that way too); `mediaType` is only seen in older share exports. V2 files
+      // may supply `source.uri` or inline base64 `data` instead of `url`.
+      const mediaType = part.mime || part.mediaType || "application/octet-stream"
+      const url =
+        part.url ||
+        (part.source?.uri ? part.source.uri : undefined) ||
+        (part.data ? `data:${mediaType};base64,${part.data}` : undefined)
+      if (!url) {
         losses.add({
           path: "parts.file",
           kind: "dropped",
@@ -177,10 +200,11 @@ function mapPart(part: OpencodePart, losses: LossLedger): HistoryPart | null {
         return null
       }
       return historyFile({
-        mediaType: part.mime || part.mediaType || "application/octet-stream",
-        url: part.url,
-        filename: part.filename,
+        mediaType,
+        url,
+        filename: part.filename || part.name,
       })
+    }
     case "patch":
     case "snapshot": {
       // Structural markers between turns. A compact marker keeps an applied
@@ -370,11 +394,37 @@ function numOr(value: unknown): number {
   return Number.isFinite(n) ? n : 0
 }
 
+function normalizeV2ToolContent(content: unknown): unknown {
+  if (typeof content === "string") return content
+  if (Array.isArray(content)) {
+    const texts = content
+      .map((item) => {
+        const rec = asRecord(item)
+        if (!rec) return undefined
+        if (rec.type === "text" && typeof rec.text === "string") return rec.text
+        return undefined
+      })
+      .filter((t): t is string => t !== undefined)
+    if (texts.length === content.length && texts.length > 0) return texts.join("\n")
+  }
+  return content
+}
+
+function formatModelRef(raw: unknown): string | undefined {
+  if (typeof raw === "string" && raw) return raw
+  const obj = asRecord(raw)
+  if (!obj) return undefined
+  const id = typeof obj.id === "string" ? obj.id : typeof obj.model === "string" ? obj.model : ""
+  if (!id) return undefined
+  const provider = typeof obj.providerID === "string" ? obj.providerID : ""
+  return provider ? `${provider}/${id}` : id
+}
+
 /** Model, cost and tokens off a raw OpenCode message `data` object. */
 function readUsage(c: Record<string, unknown>): Pick<OpencodeMessage, "model" | "cost" | "tokens"> {
   const out: Pick<OpencodeMessage, "model" | "cost" | "tokens"> = {}
-  const model = c.modelID ?? c.model
-  if (typeof model === "string" && model) out.model = model
+  const model = formatModelRef(c.modelID ?? c.model)
+  if (model) out.model = model
   if (typeof c.cost === "number") out.cost = c.cost
   const tk = c.tokens
   if (tk && typeof tk === "object") {
@@ -391,6 +441,113 @@ function readUsage(c: Record<string, unknown>): Pick<OpencodeMessage, "model" | 
   return out
 }
 
+function normalizeV2ExportMessage(info: Record<string, unknown>): OpencodeMessage | null {
+  const kind = typeof info.type === "string" ? info.type : ""
+  if (!kind) return null
+  const createdAt = Number(asRecord(info.time)?.created ?? 0)
+  const usage = readUsage(info)
+  switch (kind) {
+    case "user": {
+      const parts: OpencodePart[] = []
+      if (typeof info.text === "string" && info.text) parts.push({ type: "text", text: info.text })
+      if (Array.isArray(info.files)) {
+        for (const rawFile of info.files) {
+          const file = asRecord(rawFile)
+          if (!file) continue
+          parts.push({
+            type: "file",
+            mime: typeof file.mime === "string" ? file.mime : undefined,
+            name: typeof file.name === "string" ? file.name : undefined,
+            data: typeof file.data === "string" ? file.data : undefined,
+            source: asRecord(file.source) as OpencodePart["source"],
+            url: typeof file.url === "string" ? file.url : undefined,
+          })
+        }
+      }
+      return { role: "user", parts, createdAt, ...usage }
+    }
+    case "assistant": {
+      const content = Array.isArray(info.content)
+        ? info.content.filter(
+            (part): part is OpencodePart => !!asRecord(part) && typeof part.type === "string"
+          )
+        : []
+      return { role: "assistant", parts: content, createdAt, ...usage }
+    }
+    case "shell": {
+      const status = typeof info.status === "string" ? info.status : "completed"
+      const exit = typeof info.exit === "number" ? info.exit : undefined
+      const failed =
+        status === "timeout" || status === "killed" || (exit !== undefined && exit !== 0)
+      const output = typeof info.output === "string" ? info.output : ""
+      return {
+        role: "tool",
+        createdAt,
+        parts: [
+          {
+            type: "tool",
+            tool: "shell",
+            callID: typeof info.shellID === "string" ? info.shellID : String(info.id ?? "shell"),
+            state: {
+              status: failed ? "error" : status,
+              input: { command: typeof info.command === "string" ? info.command : "" },
+              ...(failed ? { error: output || status } : { output }),
+            },
+          },
+        ],
+      }
+    }
+    case "compaction":
+      return {
+        role: "system",
+        createdAt,
+        parts: [
+          {
+            type: "compaction",
+            id: typeof info.id === "string" ? info.id : undefined,
+            text: typeof info.summary === "string" ? info.summary : "",
+          },
+        ],
+      }
+    case "system":
+    case "synthetic":
+    case "skill":
+      return {
+        role: "system",
+        createdAt,
+        parts:
+          typeof info.text === "string" && info.text ? [{ type: "text", text: info.text }] : [],
+      }
+    case "agent-switched":
+      return {
+        role: "system",
+        createdAt,
+        parts:
+          typeof info.agent === "string" && info.agent
+            ? [{ type: "text", text: `[agent: ${info.agent}]` }]
+            : [],
+      }
+    case "model-switched": {
+      const model = formatModelRef(info.model)
+      return {
+        role: "system",
+        createdAt,
+        parts: model ? [{ type: "text", text: `[model: ${model}]` }] : [],
+      }
+    }
+    case "location-switched": {
+      const dir = asRecord(info.location)?.directory
+      return {
+        role: "system",
+        createdAt,
+        parts: typeof dir === "string" && dir ? [{ type: "text", text: `[location: ${dir}]` }] : [],
+      }
+    }
+    default:
+      return null
+  }
+}
+
 function normalizeNested(obj: Record<string, unknown>): OpencodeSession | null {
   const sessionInfo = asRecord(obj.session) ?? asRecord(obj.info) ?? obj
   const id = String(sessionInfo.id ?? "")
@@ -401,6 +558,10 @@ function normalizeNested(obj: Record<string, unknown>): OpencodeSession | null {
     const wrapper = asRecord(m)
     if (!wrapper) return []
     const info = asRecord(wrapper.info) ?? wrapper
+    if (!Array.isArray(wrapper.parts) && typeof info.type === "string" && !info.role) {
+      const mapped = normalizeV2ExportMessage(info)
+      return mapped ? [mapped] : []
+    }
     return [
       {
         role: String(info.role ?? "user"),
@@ -414,10 +575,18 @@ function normalizeNested(obj: Record<string, unknown>): OpencodeSession | null {
       },
     ]
   })
+  const locationDir = asRecord(sessionInfo.location)?.directory
+  const cwd =
+    typeof sessionInfo.directory === "string"
+      ? sessionInfo.directory
+      : typeof locationDir === "string"
+        ? locationDir
+        : undefined
   return {
     id,
     title: typeof sessionInfo.title === "string" ? sessionInfo.title : "OpenCode session",
-    cwd: typeof sessionInfo.directory === "string" ? sessionInfo.directory : undefined,
+    cwd,
+    model: formatModelRef(sessionInfo.model),
     parentId:
       typeof sessionInfo.parentID === "string" && sessionInfo.parentID
         ? sessionInfo.parentID

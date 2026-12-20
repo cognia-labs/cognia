@@ -436,3 +436,85 @@ describe("opencodeSessionRevision", () => {
     expect(opencodeSessionRevision({ ...root, title: "changed" }, [a, b])).not.toBe(revision)
   })
 })
+
+describe("OpenCode V2 SessionTransferData export and V2 tool parts", () => {
+  it("parses V2 SessionTransferData exports with location.directory, type-tagged messages, and V2 tool state.content", () => {
+    const transfer = JSON.stringify({
+      info: {
+        id: "ses_v2_export",
+        title: "V2 Export",
+        location: { directory: "/work/app" },
+        model: { providerID: "anthropic", id: "claude-sonnet-5-5", variant: "high" },
+        time: { created: 1000, updated: 2000 },
+      },
+      messages: [
+        {
+          id: "msg_1",
+          type: "user",
+          text: "Check status",
+          time: { created: 1000 },
+        },
+        {
+          id: "msg_2",
+          type: "assistant",
+          model: { providerID: "anthropic", id: "claude-sonnet-5-5" },
+          cost: 0.02,
+          tokens: { input: 50, output: 20, reasoning: 5, cache: { read: 0, write: 0 } },
+          time: { created: 1500 },
+          content: [
+            { type: "text", text: "Running shell." },
+            {
+              type: "tool",
+              id: "call_shell",
+              name: "shell",
+              state: {
+                status: "completed",
+                input: { command: "git status" },
+                content: [{ type: "text", text: "clean" }],
+              },
+            },
+            {
+              type: "tool",
+              id: "call_fail",
+              name: "edit",
+              state: {
+                status: "error",
+                input: { filePath: "a.ts" },
+                error: { type: "permission.denied", message: "Denied" },
+              },
+            },
+          ],
+        },
+      ],
+    })
+
+    const sessions = parseOpencodeExport(transfer)
+    expect(sessions).toHaveLength(1)
+    expect(sessions[0]).toMatchObject({
+      id: "ses_v2_export",
+      title: "V2 Export",
+      cwd: "/work/app",
+      model: "anthropic/claude-sonnet-5-5",
+    })
+    const parsed = readOpencodeSession(sessions[0])
+    expect(parsed.messages).toHaveLength(2)
+    expect(parsed.messages[0]).toMatchObject({
+      role: "user",
+      parts: [{ type: "text", text: "Check status" }],
+    })
+    expect(parsed.messages[1].role).toBe("assistant")
+    expect(parsed.messages[1].usageModel).toBe("anthropic/claude-sonnet-5-5")
+    expect(parsed.messages[1].parts[1]).toMatchObject({
+      type: "tool",
+      name: "shell",
+      toolCallId: "call_shell",
+      result: { ok: true, output: "clean" },
+    })
+    expect(parsed.messages[1].parts[2]).toMatchObject({
+      type: "tool",
+      name: "edit",
+      toolCallId: "call_fail",
+      result: { ok: false, errorText: "Denied" },
+    })
+  })
+})

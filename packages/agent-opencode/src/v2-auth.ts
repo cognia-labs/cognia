@@ -7,15 +7,18 @@ import type {
   FormField,
   IntegrationAttempt,
   IntegrationInfo,
+  IntegrationKeyMethod,
   IntegrationOAuthMethod,
   OpenCodeClient,
 } from "@opencode/client"
 
 import { OpenCodeV2Catalog, type OpenCodeDiscoveryState } from "./v2-catalog"
 
-export type { FormAnswer, FormField, IntegrationOAuthMethod }
+export type { FormAnswer, FormField, IntegrationKeyMethod, IntegrationOAuthMethod }
 export type OpenCodeAuthClient = {
-  integration: Pick<OpenCodeClient["integration"], "list" | "oauth">
+  integration: Pick<OpenCodeClient["integration"], "list" | "oauth"> &
+    Partial<Pick<OpenCodeClient["integration"], "connect">>
+  credential?: Pick<OpenCodeClient["credential"], "activate" | "remove">
   model: Pick<OpenCodeClient["model"], "list">
   event: Pick<OpenCodeClient["event"], "subscribe">
 }
@@ -24,11 +27,21 @@ export interface OpenCodeAuthIntegration {
   id: string
   name: string
   methods: IntegrationOAuthMethod[]
+  keyMethods: IntegrationKeyMethod[]
   connections: Array<{ id?: string; label: string; method: string; needsAuth: boolean }>
 }
 
 export type OpenCodeAuthError =
-  "load" | "start" | "status" | "complete" | "cancel" | "expired" | "failed" | "invalidUrl"
+  | "load"
+  | "start"
+  | "status"
+  | "complete"
+  | "cancel"
+  | "expired"
+  | "failed"
+  | "invalidUrl"
+  | "connectKey"
+  | "credentialAction"
 export interface OpenCodeAuthSnapshot {
   integrations: OpenCodeAuthIntegration[]
   loading: boolean
@@ -71,6 +84,9 @@ export function summarizeOpenCodeIntegrations(
     name: entry.name,
     methods: entry.methods.filter(
       (method): method is IntegrationOAuthMethod => method.type === "oauth"
+    ),
+    keyMethods: entry.methods.filter(
+      (method): method is IntegrationKeyMethod => method.type === "key"
     ),
     connections: entry.connections.map((connection) => ({
       ...(connection.type === "credential" ? { id: connection.id } : {}),
@@ -145,9 +161,78 @@ export class OpenCodeV2Auth {
     this.timer = undefined
   }
 
+  get canConnectKey(): boolean {
+    return typeof this.client.integration.connect?.key === "function"
+  }
+
+  get canManageCredentials(): boolean {
+    return (
+      typeof this.client.credential?.activate === "function" &&
+      typeof this.client.credential?.remove === "function"
+    )
+  }
+
   async refresh(): Promise<void> {
     if (this.disposed) return
     await this.catalog.refresh()
+  }
+
+  async connectKey(
+    integrationID: string,
+    key: string,
+    label?: string,
+    answer?: FormAnswer
+  ): Promise<boolean> {
+    const trimmed = key.trim()
+    if (this.disposed || !trimmed || !this.client.integration.connect?.key) return false
+    const revision = ++this.revision
+    this.publish({ phase: "submitting", error: undefined })
+    try {
+      await this.client.integration.connect.key(
+        {
+          ...this.location,
+          integrationID,
+          key: trimmed,
+          ...(label?.trim() ? { label: label.trim() } : {}),
+          ...(answer && Object.keys(answer).length ? { answer } : {}),
+        },
+        { signal: AbortSignal.timeout(15_000) }
+      )
+      if (this.disposed || revision !== this.revision) return false
+      this.publish({ phase: "complete", attempt: undefined, error: undefined })
+      await this.refresh()
+      return true
+    } catch {
+      if (revision === this.revision) this.publish({ phase: "idle", error: "connectKey" })
+      return false
+    }
+  }
+
+  async activateCredential(credentialID: string): Promise<boolean> {
+    if (this.disposed || !credentialID || !this.client.credential?.activate) return false
+    try {
+      await this.client.credential.activate(
+        { credentialID },
+        { signal: AbortSignal.timeout(15_000) }
+      )
+      await this.refresh()
+      return true
+    } catch {
+      this.publish({ error: "credentialAction" })
+      return false
+    }
+  }
+
+  async removeCredential(credentialID: string): Promise<boolean> {
+    if (this.disposed || !credentialID || !this.client.credential?.remove) return false
+    try {
+      await this.client.credential.remove({ credentialID }, { signal: AbortSignal.timeout(15_000) })
+      await this.refresh()
+      return true
+    } catch {
+      this.publish({ error: "credentialAction" })
+      return false
+    }
   }
 
   private reference(attempt: NonNullable<OpenCodeAuthSnapshot["attempt"]>) {

@@ -42,7 +42,7 @@
   },
   "peerDependencies": {
     "@opencode-ai/sdk": "^1.19.6",
-    "@opencode/client": "^2.5.1"
+    "@opencode/client": "^2.6.4"
   },
   "engines": {
     "node": ">=20.19.0"

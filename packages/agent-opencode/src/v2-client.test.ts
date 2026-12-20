@@ -2174,12 +2174,40 @@ describe("OpenCodeV2ClientAdapter — host ports", () => {
   })
 })
 
-it("intersects native action grants without widening the mode's read-only floor", () => {
-  const rules = permissionRules("plan", [], { allow: ["Read", "Bash"], deny: ["Bash"] })
+it("intersects native action grants using V2 action names without widening the mode's read-only floor", () => {
+  const rules = permissionRules("plan", [], {
+    allow: ["Read", "Bash"],
+    deny: ["Bash", "Write", "Task", "WebFetch", "WebSearch"],
+  })
   expect(rules).toContainEqual({ action: "read", resource: "*", effect: "allow" })
+  expect(rules).toContainEqual({ action: "question", resource: "*", effect: "allow" })
+  expect(rules.some((rule) => rule.action === "list")).toBe(false)
   expect(
-    rules.filter((rule) => rule.action === "bash").every((rule) => rule.effect === "deny")
+    rules.filter((rule) => rule.action === "shell").every((rule) => rule.effect === "deny")
   ).toBe(true)
+  expect(permissionRuleEffect(rules, "shell")).toBe("deny")
+  expect(permissionRuleEffect(rules, "edit")).toBe("deny")
+  expect(permissionRuleEffect(rules, "subagent")).toBe("deny")
+  expect(permissionRuleEffect(rules, "webfetch")).toBe("deny")
+  expect(permissionRuleEffect(rules, "websearch")).toBe("deny")
+  expect(
+    permissionRuleEffect(
+      permissionRules("bypassPermissions", [], { deny: ["Bash", "Write", "Task"] }),
+      "shell"
+    )
+  ).toBe("deny")
+  expect(
+    permissionRuleEffect(
+      permissionRules("bypassPermissions", [], { deny: ["Bash", "Write", "Task"] }),
+      "edit"
+    )
+  ).toBe("deny")
+  expect(
+    permissionRuleEffect(
+      permissionRules("bypassPermissions", [], { deny: ["Bash", "Write", "Task"] }),
+      "subagent"
+    )
+  ).toBe("deny")
   expect(permissionRules("bypassPermissions", [], { allow: [] }).at(-1)).toEqual({
     action: "*",
     resource: "*",
@@ -2200,9 +2228,10 @@ it("turns allows into asks for hook checks, except Cognia's projected tools", ()
 it("reads a ruleset as OpenCode does: the last matching rule wins, no match asks", () => {
   const rules = permissionRules("plan", ["cognia-tools"])
   expect(permissionRuleEffect(rules, "read")).toBe("allow")
-  expect(permissionRuleEffect(rules, "bash")).toBe("deny")
+  expect(permissionRuleEffect(rules, "question")).toBe("allow")
+  expect(permissionRuleEffect(rules, "shell")).toBe("deny")
   expect(permissionRuleEffect(rules, "cognia-tools_grep")).toBe("allow")
-  expect(permissionRuleEffect(permissionRules("acceptEdits"), "bash")).toBe("ask")
+  expect(permissionRuleEffect(permissionRules("acceptEdits"), "shell")).toBe("ask")
   expect(permissionRuleEffect([], "read")).toBe("ask")
   expect(permissionRuleEffect([{ action: "a.b", resource: "*", effect: "allow" }], "axb")).toBe(
     "ask"
@@ -2213,4 +2242,46 @@ it("refuses argument denies instead of converting them to blanket action denials
   expect(() => permissionRules("bypassPermissions", [], { deny: ["Bash(rm:*)"] })).toThrow(
     "tools.deny: Bash(rm:*)"
   )
+})
+
+it("enumerates enabled models without creating a live session via listModels()", async () => {
+  const adapter = new OpenCodeV2ClientAdapter(v2Deps())
+  const fakeClient = {
+    server: { info: jest.fn().mockResolvedValue({ version: "2.6.4", pid: 42 }) },
+    session: { list: jest.fn().mockResolvedValue({ data: [], cursor: { next: null } }) },
+    model: {
+      list: jest.fn().mockResolvedValue({
+        data: [
+          {
+            providerID: "anthropic",
+            id: "claude-sonnet-5-5",
+            name: "Claude Sonnet 5.5",
+            enabled: true,
+          },
+          { providerID: "openai", id: "legacy-off", name: "Disabled", enabled: false },
+        ],
+      }),
+    },
+    integration: { list: jest.fn(), oauth: {}, connect: { key: jest.fn(), external: jest.fn() } },
+    credential: { activate: jest.fn(), remove: jest.fn() },
+    event: { subscribe: jest.fn() },
+  }
+  jest.mocked(OpenCode.make).mockReturnValueOnce(fakeClient as never)
+  await adapter.connect({
+    id: "oc-v2",
+    name: "OpenCode V2",
+    enabled: true,
+    protocol: "opencode-v2",
+    transport: "sse",
+    network: { endpoint: "http://127.0.0.1:49374" },
+    process: { command: "opencode", cwd: "/repo" },
+  })
+  await expect(adapter.listModels()).resolves.toEqual([
+    { id: "anthropic/claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+  ])
+  expect(fakeClient.model.list).toHaveBeenCalledWith(
+    { location: { directory: "/repo" } },
+    expect.objectContaining({ signal: expect.any(AbortSignal) })
+  )
+  await adapter.disconnect()
 })

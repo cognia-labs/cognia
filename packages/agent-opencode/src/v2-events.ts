@@ -223,6 +223,9 @@ function formProperty(
 /** Current native V2 wire projection; transport and outbound policy remain in the adapter. */
 export class OpenCodeV2EventMapper {
   readonly pendingForms = new Map<string, FormInfo>()
+  /** Maps permission request ID -> owning OpenCode session ID (parent or child). */
+  readonly pendingPermissions = new Map<string, string>()
+  private readonly childSessions = new Map<string, { parentID: string; title?: string }>()
   private readonly tools = new Map<string, string>()
   private readonly steps = new Map<string, { tokens: TokenUsageInfo; cost: number }>()
   private terminalEmitted = false
@@ -232,6 +235,29 @@ export class OpenCodeV2EventMapper {
     private readonly sessionId: string,
     private readonly mountedServers: string[] = []
   ) {}
+
+  /** Register a child (subagent) session descended from this session. */
+  trackChildSession(id: string, parentID: string, title?: string): boolean {
+    if (!id || id === this.sessionId) return false
+    if (parentID !== this.sessionId && !this.childSessions.has(parentID)) return false
+    this.childSessions.set(id, { parentID, ...(title ? { title } : {}) })
+    return true
+  }
+
+  /** True when `id` is this session or one of its tracked child (subagent) sessions. */
+  hasSession(id: string | undefined): boolean {
+    return typeof id === "string" && (id === this.sessionId || this.childSessions.has(id))
+  }
+
+  /** Owning OpenCode session ID for a permission request (falls back to parent). */
+  permissionSessionId(requestId: string): string {
+    return this.pendingPermissions.get(requestId) ?? this.sessionId
+  }
+
+  /** Owning OpenCode session ID for a pending form (falls back to parent). */
+  formSessionId(formId: string): string {
+    return this.pendingForms.get(formId)?.sessionID ?? this.sessionId
+  }
 
   private toolName(name: string): string {
     for (const server of this.mountedServers) {
@@ -272,12 +298,171 @@ export class OpenCodeV2EventMapper {
 
   map(event: OpenCodeEvent): ExternalAgentEvent[] {
     const data = event.data as Record<string, unknown>
+    if (event.type === "session.created") {
+      const info = data as { id?: string; parentID?: string; title?: string }
+      if (typeof info.id === "string" && typeof info.parentID === "string") {
+        this.trackChildSession(info.id, info.parentID, info.title)
+      }
+      return []
+    }
     const eventSessionId =
-      event.type === "form.created" ? event.data.form.sessionID : data.sessionID
-    if (eventSessionId !== this.sessionId) return []
+      event.type === "form.created"
+        ? event.data.form.sessionID
+        : typeof data.sessionID === "string"
+          ? data.sessionID
+          : undefined
+    if (!this.hasSession(eventSessionId)) return []
+    const isChild = eventSessionId !== this.sessionId
+    const childMeta = isChild && eventSessionId ? this.childSessions.get(eventSessionId) : undefined
+    const toolIdFor = (id: string) => (isChild && eventSessionId ? `${eventSessionId}:${id}` : id)
     const base = {
       sessionId: this.sessionId,
       timestamp: new Date("created" in event ? event.created : Date.now()),
+    }
+    if (isChild) {
+      // Child (subagent) sessions must never terminate or corrupt the parent turn's
+      // assistant stream or token accounting, but their interactive requests
+      // (permissions and forms) and tool activity must surface to the host.
+      switch (event.type) {
+        case "session.tool.input.started": {
+          const toolUseId = toolIdFor(event.data.id)
+          const name = this.toolName(event.data.name)
+          this.tools.set(toolUseId, name)
+          return [
+            {
+              ...base,
+              type: "tool_use_start",
+              toolUseId,
+              toolName: name,
+              ...(childMeta?.title ? { title: `${childMeta.title}: ${name}` } : {}),
+            },
+          ]
+        }
+        case "session.tool.input.delta":
+          return [
+            {
+              ...base,
+              type: "tool_use_delta",
+              toolUseId: toolIdFor(event.data.id),
+              delta: event.data.delta,
+            },
+          ]
+        case "session.tool.called": {
+          const toolUseId = toolIdFor(event.data.id)
+          const events: ExternalAgentEvent[] = []
+          if (!this.tools.has(toolUseId)) {
+            this.tools.set(toolUseId, "unknown")
+            events.push({
+              ...base,
+              type: "tool_use_start",
+              toolUseId,
+              toolName: "unknown",
+              rawInput: event.data.input,
+            })
+          }
+          events.push({ ...base, type: "tool_use_end", toolUseId, input: event.data.input })
+          return events
+        }
+        case "session.tool.success": {
+          const toolUseId = toolIdFor(event.data.id)
+          return [
+            {
+              ...base,
+              type: "tool_result",
+              toolUseId,
+              toolName: this.tools.get(toolUseId),
+              result: { content: event.data.content },
+              rawOutput: { content: event.data.content, metadata: event.data.metadata },
+              isError: false,
+            },
+          ]
+        }
+        case "session.tool.failed": {
+          const toolUseId = toolIdFor(event.data.id)
+          return [
+            {
+              ...base,
+              type: "tool_result",
+              toolUseId,
+              toolName: this.tools.get(toolUseId),
+              result: {
+                error: event.data.error,
+                ...(event.data.content ? { content: event.data.content } : {}),
+              },
+              isError: true,
+            },
+          ]
+        }
+        case "permission.asked":
+          this.pendingPermissions.set(event.data.id, event.data.sessionID)
+          return [
+            {
+              ...base,
+              type: "permission_request",
+              request: {
+                id: event.data.id,
+                requestId: event.data.id,
+                sessionId: this.sessionId,
+                toolCallId: event.data.source?.id ? toolIdFor(event.data.source.id) : undefined,
+                title: event.data.message ?? event.data.action,
+                toolInfo: { id: event.data.action, name: this.toolName(event.data.action) },
+                rawInput: { resources: event.data.resources },
+                metadata: {
+                  ...event.data.metadata,
+                  save: event.data.save,
+                  source: event.data.source,
+                  openCodeSessionId: event.data.sessionID,
+                  ...(childMeta
+                    ? { openCodeChildSession: { id: event.data.sessionID, ...childMeta } }
+                    : {}),
+                },
+              },
+            },
+          ]
+        case "permission.replied":
+          this.pendingPermissions.delete(event.data.requestID)
+          return [
+            {
+              ...base,
+              type: "permission_response",
+              response: {
+                requestId: event.data.requestID,
+                granted: event.data.reply !== "reject",
+                rememberChoice: event.data.reply === "always",
+                scope: event.data.reply === "always" ? "always" : "once",
+              },
+            },
+          ]
+        case "form.created":
+          return this.mapForm(event.data.form, base)
+        case "form.replied":
+        case "form.cancelled":
+          this.pendingForms.delete(event.data.id)
+          return [{ ...base, type: "elicitation_complete", elicitationId: event.data.id }]
+        case "session.tool.progress": {
+          const metadata = event.data.metadata
+          const raw =
+            typeof metadata.title === "string"
+              ? metadata.title
+              : typeof metadata.description === "string"
+                ? metadata.description
+                : undefined
+          const message = raw && childMeta?.title ? `${childMeta.title}: ${raw}` : raw
+          return [
+            {
+              ...base,
+              type: "progress",
+              progress:
+                typeof metadata.progress === "number"
+                  ? Math.max(0, Math.min(1, metadata.progress))
+                  : 0,
+              ...(message ? { message } : {}),
+            },
+          ]
+        }
+        default:
+          return []
+      }
     }
     switch (event.type) {
       case "session.usage.updated":
@@ -432,6 +617,7 @@ export class OpenCodeV2EventMapper {
         return events
       }
       case "permission.asked":
+        this.pendingPermissions.set(event.data.id, event.data.sessionID)
         return [
           {
             ...base,
@@ -448,11 +634,13 @@ export class OpenCodeV2EventMapper {
                 ...event.data.metadata,
                 save: event.data.save,
                 source: event.data.source,
+                openCodeSessionId: event.data.sessionID,
               },
             },
           },
         ]
       case "permission.replied":
+        this.pendingPermissions.delete(event.data.requestID)
         return [
           {
             ...base,

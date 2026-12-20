@@ -41,12 +41,32 @@ const openCodeAgentFields = {
     .optional(),
   steps: z.number().int().positive().optional(),
 }
+const openCodeV2ModelRef = z.union([
+  z.string().min(1),
+  z
+    .object({
+      providerID: z.string().min(1),
+      model: z.string().min(1),
+      variant: z.string().min(1).optional(),
+    })
+    .strict(),
+])
 const openCodeCommand = z
   .object({
     template: z.string(),
     description: z.string().optional(),
     agent: z.string().optional(),
     model: z.string().optional(),
+    subtask: z.boolean().optional(),
+  })
+  .strict()
+const openCodeV2Command = z
+  .object({
+    template: z.string(),
+    description: z.string().optional(),
+    agent: z.string().optional(),
+    model: openCodeV2ModelRef.optional(),
+    subagent: z.boolean().optional(),
     subtask: z.boolean().optional(),
   })
   .strict()
@@ -92,18 +112,7 @@ const openCodeV2Customization = z
         z
           .object({
             ...openCodeAgentFields,
-            model: z
-              .union([
-                z.string().min(1),
-                z
-                  .object({
-                    providerID: z.string().min(1),
-                    model: z.string().min(1),
-                    variant: z.string().min(1).optional(),
-                  })
-                  .strict(),
-              ])
-              .optional(),
+            model: openCodeV2ModelRef.optional(),
             system: z.string().optional(),
             disabled: z.boolean().optional(),
             permissions: openCodePermissions.optional(),
@@ -111,17 +120,37 @@ const openCodeV2Customization = z
           .strict()
       )
       .optional(),
-    commands: z.record(z.string(), openCodeCommand).optional(),
+    commands: z.record(z.string(), openCodeV2Command).optional(),
     permissions: openCodePermissions.optional(),
     skills: z.array(z.string()).max(128).optional(),
     snapshots: z.boolean().optional(),
   })
   .strict()
 
+function hasV2CustomizationShape(input: Record<string, unknown>): boolean {
+  return (
+    "agents" in input ||
+    "commands" in input ||
+    "permissions" in input ||
+    "snapshots" in input ||
+    Array.isArray(input.skills)
+  )
+}
+
+function isV2CustomizationFor(
+  config: Pick<ExternalAgentConfig, "protocol">,
+  input?: Record<string, unknown>
+): boolean {
+  if (config.protocol === "opencode-v2") return true
+  if (config.protocol === "acp" && input) return hasV2CustomizationShape(input)
+  return false
+}
+
 /** Parse once with the same schema at admission and launch. */
-function readOpenCodeCustomization(
-  config: Pick<ExternalAgentConfig, "process" | "protocol">
-): Record<string, unknown> {
+function readOpenCodeCustomization(config: Pick<ExternalAgentConfig, "process" | "protocol">): {
+  data: Record<string, unknown>
+  v2: boolean
+} {
   const source = config.process?.env
   if (source?.OPENCODE_CONFIG || source?.OPENCODE_CONFIG_DIR)
     throw new Error(
@@ -148,10 +177,10 @@ function readOpenCodeCustomization(
     "disabled_providers",
   ])
     delete input[key]
-  const v2 = config.protocol === "opencode-v2"
+  const v2 = isV2CustomizationFor(config, input)
   const result = (v2 ? openCodeV2Customization : openCodeV1Customization).safeParse(input)
   if (!result.success) throw invalid()
-  return { ...result.data }
+  return { data: { ...result.data }, v2 }
 }
 
 /** Implicit built-in primary agents must not receive a child default. */
@@ -214,8 +243,7 @@ export function openCodeSubagentModelBindings(
   config: Pick<ExternalAgentConfig, "protocol" | "transport" | "process" | "metadata" | "network">,
   providerId: string
 ): Record<string, ExternalAgentCogniaModelBinding & { variant?: string }> {
-  const custom = readOpenCodeCustomization(config)
-  const v2 = config.protocol === "opencode-v2"
+  const { data: custom, v2 } = readOpenCodeCustomization(config)
   const agents = custom[v2 ? "agents" : "agent"] as
     Record<string, Record<string, unknown>> | undefined
   const commands = custom[v2 ? "commands" : "command"] as
@@ -245,9 +273,8 @@ function openCodeCustomization(
   providerId: string,
   allowedModels: readonly string[],
   plan?: TaskModelPlan
-): Record<string, unknown> {
-  const output = readOpenCodeCustomization(config)
-  const v2 = config.protocol === "opencode-v2"
+): { data: Record<string, unknown>; v2: boolean } {
+  const { data: output, v2 } = readOpenCodeCustomization(config)
   const agentKey = v2 ? "agents" : "agent"
   const agentDefinitions = (output[agentKey] ?? {}) as Record<string, Record<string, unknown>>
   for (const key of [agentKey, v2 ? "commands" : "command"]) {
@@ -297,7 +324,7 @@ function openCodeCustomization(
     }
     output[agentKey] = agents
   }
-  return output
+  return { data: output, v2 }
 }
 const OPENCODE_EVIDENCE = "opencode v1.19.3 (tool/task.ts, v1 + v2 config schema)"
 const OPENCODE_V1_SLOTS: readonly AgentModelSlotDescriptor[] = [
@@ -343,7 +370,7 @@ export const opencodeGatewayProfile: GatewayRuntimeProfile = {
     let selectedModel: string | undefined = model
 
     selectedModel = `cognia/${model}`
-    const custom = openCodeCustomization(
+    const { data: custom, v2: useV2Config } = openCodeCustomization(
       config,
       selectedModel,
       subagent ? `cognia/${subagent.modelId}` : undefined,
@@ -382,10 +409,11 @@ export const opencodeGatewayProfile: GatewayRuntimeProfile = {
     }
     const modelsFor = (v2: boolean) =>
       Object.fromEntries((modelPlan?.models ?? [model]).map((id) => [id, modelEntry(id, v2)]))
-    // The bundled ACP executable is OpenCode V1; V2 provider declarations are
-    // explicitly unsupported by its compatibility reader (seen in v1.18.32).
+    // Emit V2 native `providers` whenever the protocol is `opencode-v2` or an
+    // ACP config explicitly carries V2 customization keys; otherwise keep the
+    // V1 provider block that OpenCode V1 reads directly and V2 normalizes.
     env.OPENCODE_CONFIG_CONTENT = JSON.stringify(
-      config.protocol !== "opencode-v2"
+      !useV2Config
         ? {
             ...custom,
             model: selectedModel,

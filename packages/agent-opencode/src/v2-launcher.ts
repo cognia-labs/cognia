@@ -207,6 +207,7 @@ export async function launchOpenCodeV2Service(
       env: {
         ...config.process?.env,
         OPENCODE_CONFIG_CONTENT: JSON.stringify(inline),
+        OPENCODE_PASSWORD: password,
         OPENCODE_SERVER_PASSWORD: password,
       },
     })

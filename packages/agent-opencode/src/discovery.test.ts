@@ -86,4 +86,16 @@ describe("discoverOpenCodeV2InProcess", () => {
       )
     ).rejects.toThrow("incompatible health contract")
   })
+
+  it("rejects beta prerelease versions during in-process discovery", async () => {
+    jest.mocked(Service.discover).mockResolvedValue({ url: "http://127.0.0.1:5566" } as never)
+    jest.mocked(Service.headers).mockReturnValue({ authorization: "Basic x" } as never)
+    const fetch = jest.fn<ReturnType<AgentFetch>, Parameters<AgentFetch>>(
+      async () =>
+        new Response(JSON.stringify({ version: "2.0.0-beta.1", pid: 42 }), { status: 200 })
+    )
+    await expect(discoverOpenCodeV2InProcess(fetch, signal())).rejects.toThrow(
+      "incompatible health contract"
+    )
+  })
 })

@@ -19,7 +19,7 @@ export interface OpenCodeV2Discovery {
 /** How a host locates the service; rejects when none is running. */
 export type OpenCodeV2ServiceDiscovery = (signal: AbortSignal) => Promise<OpenCodeV2Discovery>
 
-/** The stable OpenCode `/api` contract the adapter speaks. */
+/** The stable OpenCode `/api` contract the adapter speaks (stable 2.x only; beta prereleases rejected). */
 export const OPENCODE_V2_CURRENT_VERSION = /^2\.\d+\.\d+(?:\+[\w.-]+)?$/
 
 export function validateOpenCodeV2Discovery(result: unknown): OpenCodeV2Discovery {

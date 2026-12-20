@@ -1978,3 +1978,40 @@ it("refuses argument denies before sending an over-narrowed native tool map", as
   expect(client.session.promptAsync).not.toHaveBeenCalled()
   await adapter.disconnect()
 })
+
+it("deduplicates cumulative full-text message.part.updated snapshots when delta is absent", () => {
+  const adapter = new OpenCodeClientAdapter(deps())
+  const first = adapter.translateSdkEvent("s1", {
+    type: "message.part.updated",
+    properties: {
+      part: { id: "p1", sessionID: "s1", messageID: "m1", type: "text", text: "Hello" },
+    },
+  } as never)
+  const second = adapter.translateSdkEvent("s1", {
+    type: "message.part.updated",
+    properties: {
+      part: { id: "p1", sessionID: "s1", messageID: "m1", type: "text", text: "Hello world" },
+    },
+  } as never)
+  const duplicate = adapter.translateSdkEvent("s1", {
+    type: "message.part.updated",
+    properties: {
+      part: { id: "p1", sessionID: "s1", messageID: "m1", type: "text", text: "Hello world" },
+    },
+  } as never)
+  expect(first).toEqual([
+    expect.objectContaining({ type: "message_delta", delta: { type: "text", text: "Hello" } }),
+  ])
+  expect(second).toEqual([
+    expect.objectContaining({ type: "message_delta", delta: { type: "text", text: " world" } }),
+  ])
+  expect(duplicate).toEqual([])
+})
+
+it("rejects non-JSON HTML responses on /config with an OpenCode V2 hint", async () => {
+  const client = makeFakeClient()
+  client.config.get.mockResolvedValue({ data: "<!doctype html><html>OpenCode V2</html>" })
+  mockCreateOpencodeClient.mockReturnValue(client)
+  const adapter = new OpenCodeClientAdapter(deps())
+  await expect(adapter.connect(buildConfig())).rejects.toThrow(/OpenCode V2/)
+})

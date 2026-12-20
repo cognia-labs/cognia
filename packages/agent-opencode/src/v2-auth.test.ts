@@ -236,3 +236,67 @@ it("ignores an older in-flight poll when submitting a code completes the attempt
   expect(api.oauth.complete).toHaveBeenCalledTimes(1)
   auth.dispose()
 })
+
+it("supports API key connect and credential activation/removal when exposed by the client", async () => {
+  const connectKey = jest.fn(async () => undefined)
+  const activate = jest.fn(async () => undefined)
+  const remove = jest.fn(async () => undefined)
+  const list = jest.fn(async () => ({
+    data: [
+      {
+        id: "anthropic",
+        name: "Anthropic",
+        methods: [{ type: "key", label: "API Key" }],
+        connections: [{ type: "credential", id: "cred_1", label: "Work", method: "key" }],
+      },
+    ],
+  }))
+  const auth = new OpenCodeV2Auth(
+    {
+      integration: {
+        list: list as never,
+        oauth: {
+          connect: jest.fn(),
+          status: jest.fn(),
+          complete: jest.fn(),
+          cancel: jest.fn(),
+        } as never,
+        connect: { key: connectKey as never, external: jest.fn() as never },
+      },
+      credential: { activate: activate as never, remove: remove as never },
+      model: { list: jest.fn(async () => ({ data: [{ id: "m" }] })) as never },
+      event: {
+        subscribe: jest.fn(({ signal }: { signal: AbortSignal }) => ({
+          async *[Symbol.asyncIterator]() {
+            yield { type: "server.connected" }
+            await new Promise<void>((resolve) => {
+              if (signal.aborted) resolve()
+              else signal.addEventListener("abort", () => resolve(), { once: true })
+            })
+          },
+        })) as never,
+      },
+    },
+    "/repo"
+  )
+  await auth.refresh()
+  expect(auth.canConnectKey).toBe(true)
+  expect(auth.canManageCredentials).toBe(true)
+  expect(auth.getSnapshot().integrations[0].keyMethods).toHaveLength(1)
+
+  expect(await auth.connectKey("anthropic", "sk-ant-123", "Work")).toBe(true)
+  expect(connectKey).toHaveBeenCalledWith(
+    {
+      location: { directory: "/repo" },
+      integrationID: "anthropic",
+      key: "sk-ant-123",
+      label: "Work",
+    },
+    expect.objectContaining({ signal: expect.any(AbortSignal) })
+  )
+  expect(await auth.activateCredential("cred_1")).toBe(true)
+  expect(activate).toHaveBeenCalledWith({ credentialID: "cred_1" }, expect.any(Object))
+  expect(await auth.removeCredential("cred_1")).toBe(true)
+  expect(remove).toHaveBeenCalledWith({ credentialID: "cred_1" }, expect.any(Object))
+  auth.dispose()
+})

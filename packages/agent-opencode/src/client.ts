@@ -403,6 +403,8 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
   private pendingInteractions = new Map<string, PendingOpenCodeInteraction>()
   private summarizeUnsupported = false
   private subscriptions = new Map<string, SessionSubscription>()
+  /** Accumulated full text per `${sessionId}:${partId}` when a server omits incremental `delta`. */
+  private streamedPartText = new Map<string, string>()
 
   /** Agent id of an auto-spawned `opencode serve` process, if any. */
   private spawnedServerId: string | null = null
@@ -516,6 +518,11 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
         const resp = await this.client.config.get()
         if (resp.error !== undefined) {
           throw new Error(`OpenCode config.get returned an error: ${JSON.stringify(resp.error)}`)
+        }
+        if (resp.data !== undefined && (typeof resp.data !== "object" || resp.data === null)) {
+          throw new Error(
+            "Connected endpoint did not return an OpenCode V1 JSON config (OpenCode V2 servers serve HTML on /config; use the OpenCode V2 preset instead)"
+          )
         }
         return
       } catch (error) {
@@ -697,6 +704,17 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
           settled = true
           cleanup()
           resolve(match[1])
+          return
+        }
+        // OpenCode V2 prints `server listening on http://...` without the V1 `opencode` prefix.
+        if (/(?:^|\n)server listening on https?:\/\/\S+/i.test(buffer)) {
+          settled = true
+          cleanup()
+          reject(
+            new Error(
+              "Detected an OpenCode V2 server (`server listening on ...`); use the OpenCode V2 preset instead of the legacy V1 OpenCode server preset"
+            )
+          )
         }
       }
 
@@ -769,6 +787,7 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
     this._sessions.clear()
     this.sessionClients.clear()
     this.pendingInteractions.clear()
+    this.streamedPartText.clear()
     this.baseUrl = ""
     this.requestFetch = undefined
     this._connectionStatus = "disconnected"
@@ -897,6 +916,9 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
     this.sessionModels.delete(sessionId)
     this.sessionModelOverrides.delete(sessionId)
     this.sessionConfigOptions.delete(sessionId)
+    for (const key of this.streamedPartText.keys()) {
+      if (key.startsWith(`${sessionId}:`)) this.streamedPartText.delete(key)
+    }
   }
 
   // ============================================================================
@@ -2446,6 +2468,37 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
   // ============================================================================
 
   /**
+   * Compute incremental text for a `message.part.updated` event. Uses the
+   * server-supplied `delta` directly when present; otherwise deduplicates
+   * cumulative `fullText` updates per part ID so repeated full snapshots emit
+   * only the unseen suffix.
+   */
+  private dedupPartText(
+    sessionId: string,
+    partId: string | undefined,
+    delta: string | undefined,
+    fullText: string | undefined
+  ): string | undefined {
+    const key = partId ? `${sessionId}:${partId}` : undefined
+    if (typeof delta === "string" && delta.length > 0) {
+      if (key) {
+        const next =
+          typeof fullText === "string" ? fullText : (this.streamedPartText.get(key) ?? "") + delta
+        this.streamedPartText.set(key, next)
+      }
+      return delta
+    }
+    if (typeof fullText !== "string" || fullText.length === 0) return undefined
+    if (!key) return fullText
+    const previous = this.streamedPartText.get(key)
+    this.streamedPartText.set(key, fullText)
+    if (!previous) return fullText
+    if (fullText === previous) return undefined
+    if (fullText.startsWith(previous)) return fullText.slice(previous.length)
+    return fullText
+  }
+
+  /**
    * Translate SDK events to Cognia external agent events.
    * The SDK provides typed discriminated union events.
    */
@@ -2563,8 +2616,7 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
         switch (part.type) {
           case "text": {
             const textPart = part as OcTextPart
-            // Use delta if available, otherwise use full text with dedup
-            const text = delta ?? textPart.text
+            const text = this.dedupPartText(sessionId, textPart.id, delta, textPart.text)
             if (text) {
               events.push({
                 type: "message_delta",
@@ -2578,7 +2630,12 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
 
           case "reasoning": {
             const reasoningPart = part as OcReasoningPart
-            const thinking = delta ?? reasoningPart.text
+            const thinking = this.dedupPartText(
+              sessionId,
+              reasoningPart.id,
+              delta,
+              reasoningPart.text
+            )
             if (thinking) {
               events.push({
                 type: "thinking",

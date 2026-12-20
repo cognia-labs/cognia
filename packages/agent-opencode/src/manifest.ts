@@ -71,12 +71,13 @@ export const OPENCODE_RUNTIMES: readonly ExternalAgentRuntimeCatalogEntry[] = [
       parser: "semver-anywhere",
       timeoutMs: 10000,
     },
+    supportedRange: "<2.0.0",
     distributions: [],
     sandbox: {
       required: true,
       windowsExceptionEligible: false,
     },
-    docsUrl: "https://opencode.ai/docs/server/",
+    docsUrl: "https://opencode.ai/docs/cli/web/",
   },
   {
     runtimeId: "opencode-acp",
@@ -99,7 +100,7 @@ export const OPENCODE_RUNTIMES: readonly ExternalAgentRuntimeCatalogEntry[] = [
       required: true,
       windowsExceptionEligible: false,
     },
-    docsUrl: "https://opencode.ai/docs/acp/",
+    docsUrl: "https://opencode.ai/docs/cli/acp/",
   },
   {
     runtimeId: "opencode-remote",
@@ -114,7 +115,7 @@ export const OPENCODE_RUNTIMES: readonly ExternalAgentRuntimeCatalogEntry[] = [
       required: false,
       windowsExceptionEligible: false,
     },
-    docsUrl: "https://opencode.ai/docs/server/",
+    docsUrl: "https://opencode.ai/docs/cli/web/",
   },
   {
     runtimeId: "opencode-v2-service",
@@ -129,7 +130,7 @@ export const OPENCODE_RUNTIMES: readonly ExternalAgentRuntimeCatalogEntry[] = [
       required: false,
       windowsExceptionEligible: false,
     },
-    docsUrl: "https://opencode.ai/v2/docs/build/client",
+    docsUrl: "https://opencode.ai/docs/build/client/",
   },
 ]
 
@@ -160,7 +161,12 @@ export const opencodeManifest: AgentIntegrationManifest = Object.freeze({
       match: { kind: "contains", values: ["opencode"] },
       // The config content carries the provider's API key.
       env: { prefixes: ["OPENCODE_"], secret: ["OPENCODE_CONFIG_CONTENT"] },
-      stateRoots: [".config/opencode", ".local/share/opencode"],
+      stateRoots: [
+        ".config/opencode",
+        ".local/share/opencode",
+        ".local/state/opencode",
+        ".cache/opencode",
+      ],
       isolation: {
         env: {
           OPENCODE_CONFIG_DIR: "config/opencode",
@@ -168,7 +174,12 @@ export const opencodeManifest: AgentIntegrationManifest = Object.freeze({
           XDG_STATE_HOME: "state",
           XDG_CACHE_HOME: "cache",
         },
-        denyReadable: [".config/opencode", ".local/share/opencode"],
+        denyReadable: [
+          ".config/opencode",
+          ".local/share/opencode",
+          ".local/state/opencode",
+          ".cache/opencode",
+        ],
       },
     },
   ],
@@ -394,7 +405,7 @@ export const OPENCODE_CAPABILITIES: AgentCapabilityContribution = {
     "opencode-v2": {
       label: "OpenCode V2 native API",
       hooks: hostBridgeHookEffects({ toolEvents: true, toolGate: "forceable" }),
-      note: "Current stable @opencode/client 2.0.0 /api contract; no V1 or beta fallback. Native SDK operations are exposed separately from the canonical chat surface.",
+      note: "Current stable @opencode/client V2 /api contract; no V1 or beta fallback. Native SDK operations are exposed separately from the canonical chat surface.",
       capabilities: {
         streaming: {
           level: "native",
@@ -477,8 +488,8 @@ export const OPENCODE_CAPABILITIES: AgentCapabilityContribution = {
           evidence: "protocol-spec",
         },
         "subagents.native": {
-          level: "unknown",
-          evidence: "none",
+          level: "native",
+          evidence: "adapter-code",
         },
         steer: {
           level: "native",
@@ -522,9 +533,8 @@ export const OPENCODE_CAPABILITIES: AgentCapabilityContribution = {
           evidence: "none",
         },
         "input.elicitation": {
-          level: "unsupported",
-          evidence: "protocol-spec",
-          reasonKey: "noProtocolSlot",
+          level: "native",
+          evidence: "adapter-code",
         },
         "input.dialog": {
           level: "unknown",
@@ -589,9 +599,8 @@ export const OPENCODE_CAPABILITIES: AgentCapabilityContribution = {
           evidence: "none",
         },
         "models.list": {
-          level: "unsupported",
-          evidence: "protocol-spec",
-          reasonKey: "noProtocolSlot",
+          level: "native",
+          evidence: "adapter-code",
         },
         "web.search": {
           level: "unknown",

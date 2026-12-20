@@ -716,3 +716,72 @@ it("preserves authoritative session totals separately from turn usage", () => {
   ])
   expect(mapper.tokenUsage).toBeUndefined()
 })
+
+it("surfaces tracked child-session tool activity, permission requests and forms without ending the parent turn", () => {
+  const mapper = new OpenCodeV2EventMapper("ses_parent")
+  expect(
+    mapper.map(
+      event("session.created", {
+        id: "ses_child",
+        parentID: "ses_parent",
+        title: "Explore codebase",
+      })
+    )
+  ).toEqual([])
+  expect(mapper.hasSession("ses_child")).toBe(true)
+  expect(mapper.hasSession("ses_unrelated")).toBe(false)
+
+  expect(
+    mapper.map(
+      event("session.tool.input.started", {
+        sessionID: "ses_child",
+        assistantMessageID: "msg_c1",
+        id: "call_1",
+        name: "shell",
+      })
+    )
+  ).toEqual([
+    expect.objectContaining({
+      type: "tool_use_start",
+      sessionId: "ses_parent",
+      toolUseId: "ses_child:call_1",
+      toolName: "shell",
+      title: "Explore codebase: shell",
+    }),
+  ])
+
+  const permEvents = mapper.map(
+    event("permission.asked", {
+      id: "perm_child",
+      sessionID: "ses_child",
+      action: "shell",
+      resources: ["git status"],
+      message: "Run git status",
+      save: [],
+      metadata: {},
+      source: { type: "tool", messageID: "msg_c1", id: "call_1" },
+    })
+  )
+  expect(permEvents).toEqual([
+    expect.objectContaining({
+      type: "permission_request",
+      sessionId: "ses_parent",
+      request: expect.objectContaining({
+        id: "perm_child",
+        toolCallId: "ses_child:call_1",
+        metadata: expect.objectContaining({
+          openCodeSessionId: "ses_child",
+          openCodeChildSession: expect.objectContaining({
+            id: "ses_child",
+            parentID: "ses_parent",
+            title: "Explore codebase",
+          }),
+        }),
+      }),
+    }),
+  ])
+  expect(mapper.permissionSessionId("perm_child")).toBe("ses_child")
+
+  // Child execution completion must never prematurely finish the parent turn.
+  expect(mapper.map(event("session.execution.succeeded", { sessionID: "ses_child" }))).toEqual([])
+})

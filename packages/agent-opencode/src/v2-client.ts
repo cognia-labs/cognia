@@ -116,7 +116,7 @@ export function permissionRules(
           { action: "read", resource: "*", effect: "allow" },
           { action: "glob", resource: "*", effect: "allow" },
           { action: "grep", resource: "*", effect: "allow" },
-          { action: "list", resource: "*", effect: "allow" },
+          { action: "question", resource: "*", effect: "allow" },
           ...projected,
         ]
       default:
@@ -125,21 +125,26 @@ export function permissionRules(
   })()
   if (!tools) return base
   assertNativeToolDeniesExpressible("opencode-v2", tools)
-  // Preserve the mode's floor while intersecting the native action surface.
+  // Preserve the mode's floor while intersecting OpenCode V2's native action
+  // names (`shell`, `edit`, `subagent`, `webfetch`, `websearch`).
   const nativeName = (name: string) =>
     name.startsWith("mcp__")
       ? name.slice(5).replace("__", "_")
       : ({
           Read: "read",
-          Bash: "bash",
+          Bash: "shell",
           Edit: "edit",
-          Write: "write",
+          Write: "edit",
+          Patch: "edit",
           Glob: "glob",
           Grep: "grep",
-          Task: "task",
+          Task: "subagent",
+          WebFetch: "webfetch",
+          WebSearch: "websearch",
         }[name] ?? name)
   const effect = (action: string): "ask" | "deny" | "allow" => {
-    if (mode === "plan") return ["read", "glob", "grep", "list"].includes(action) ? "allow" : "deny"
+    if (mode === "plan")
+      return ["read", "glob", "grep", "question"].includes(action) ? "allow" : "deny"
     if (mode === "bypassPermissions") return "allow"
     if (mode === "acceptEdits" && ["read", "edit"].includes(action)) return "allow"
     return "ask"
@@ -309,6 +314,11 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
   private modelCatalogRequests = new Map<string, AbortController>()
   private active = new Map<string, ActiveTurn>()
   private restoredForms = new Map<string, { sessionId: string; request: AcpElicitationRequest }>()
+  /** Maps permission request ID -> owning OpenCode session ID (parent or child). */
+  private permissionSessions = new Map<
+    string,
+    { parentSessionId: string; targetSessionId: string }
+  >()
   private connection = new AbortController()
   private owned = new Map<string, OpenCodeV2OwnedService & { client: OpenCodeClient }>()
   private mountedMcp = new Map<string, string[]>()
@@ -476,19 +486,23 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
             await this.refreshSessionCommands(sessionId)
             continue
           }
-          if (
-            (native.data as { sessionID?: string }).sessionID !== sessionId &&
-            native.type !== "form.created"
-          )
+          const eventSessionId =
+            native.type === "form.created"
+              ? native.data.form.sessionID
+              : typeof (native.data as { sessionID?: unknown }).sessionID === "string"
+                ? (native.data as { sessionID: string }).sessionID
+                : undefined
+          if (native.type !== "session.created" && !channel.mapper.hasSession(eventSessionId))
             continue
-          if (native.type === "session.execution.started") {
+          const isParent = eventSessionId === sessionId
+          if (isParent && native.type === "session.execution.started") {
             channel.discarding = false
             channel.running = true
             this.updateSession(sessionId, { status: "executing" })
             if (!channel.queue)
               this.publish(sessionId, { type: "session_start", sessionId, timestamp: new Date() })
           }
-          if (native.type === "session.model.selected") {
+          if (isParent && native.type === "session.model.selected") {
             this.models.set(sessionId, native.data.model)
             this.updateMetadata(sessionId)
             this.publish(sessionId, {
@@ -498,17 +512,26 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
               configOptions: this.getConfigOptions(sessionId) ?? [],
             })
           }
-          if (native.type === "session.renamed") {
+          if (isParent && native.type === "session.renamed") {
             const session = this.requireSession(sessionId)
             session.metadata = { ...session.metadata, title: native.data.title }
           }
           for (const mapped of channel.mapper.map(native)) {
             const event = this.markHookCheck(sessionId, mapped)
+            if (event.type === "permission_request") {
+              this.permissionSessions.set(event.request.id, {
+                parentSessionId: sessionId,
+                targetSessionId: string(event.request.metadata?.openCodeSessionId) ?? sessionId,
+              })
+            }
             if (event.type === "elicitation_request")
               this.restoredForms.set(event.request.id, { sessionId, request: event.request })
             if (event.type === "error" && event.code?.startsWith("opencode_form_")) {
               for (const formID of channel.mapper.pendingForms.keys()) {
-                await client.session.form.cancel({ sessionID: sessionId, formID })
+                await client.session.form.cancel({
+                  sessionID: channel.mapper.formSessionId(formID),
+                  formID,
+                })
                 channel.mapper.pendingForms.delete(formID)
               }
             }
@@ -618,7 +641,19 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
           fetch: (input, init) => this.fetch(input, { ...init, readTimeout: 90_000 }),
         })
         return {
-          integration: { list: auth.integration.list, oauth: auth.integration.oauth },
+          integration: {
+            list: auth.integration.list,
+            oauth: auth.integration.oauth,
+            ...(auth.integration.connect ? { connect: auth.integration.connect } : {}),
+          },
+          ...(auth.credential
+            ? {
+                credential: {
+                  activate: auth.credential.activate,
+                  remove: auth.credential.remove,
+                },
+              }
+            : {}),
           model: { list: auth.model.list },
           event: { subscribe: auth.event.subscribe },
         }
@@ -694,6 +729,7 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
     this.mountedMcp.clear()
     this.active.clear()
     this.restoredForms.clear()
+    this.permissionSessions.clear()
     this.client = undefined
     this.authClient = undefined
     this.authFactory = undefined
@@ -1135,6 +1171,8 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
     this.mountedMcp.delete(sessionId)
     for (const [id, form] of this.restoredForms)
       if (form.sessionId === sessionId) this.restoredForms.delete(id)
+    for (const [id, entry] of this.permissionSessions)
+      if (entry.parentSessionId === sessionId) this.permissionSessions.delete(id)
   }
 
   async closeSession(sessionId: string): Promise<void> {
@@ -1339,12 +1377,21 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
         for (const mapped of turn.mapper.map(next.value)) {
           const event = this.markHookCheck(sessionId, mapped)
           this.retainSessionInfo(event)
+          if (event.type === "permission_request") {
+            this.permissionSessions.set(event.request.id, {
+              parentSessionId: sessionId,
+              targetSessionId: string(event.request.metadata?.openCodeSessionId) ?? sessionId,
+            })
+          }
           if (event.type === "error" && event.code?.startsWith("opencode_form_")) {
             // A form the shared renderer cannot represent must not leave the
             // server waiting indefinitely for an answer the user cannot send.
             for (const formID of turn.mapper.pendingForms.keys()) {
               if (!turn.requests.has(formID)) {
-                await client.session.form.cancel({ sessionID: sessionId, formID })
+                await client.session.form.cancel({
+                  sessionID: turn.mapper.formSessionId(formID),
+                  formID,
+                })
                 turn.mapper.pendingForms.delete(formID)
               }
             }
@@ -1498,8 +1545,10 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
   async respondToPermission(sessionId: string, response: AcpPermissionResponse): Promise<void> {
     this.requireSession(sessionId)
     assertSafe(response.reason, this.outboundGate)
+    const targetSessionId =
+      this.permissionSessions.get(response.requestId)?.targetSessionId ?? sessionId
     await this.getSdkClient(sessionId).permission.reply({
-      sessionID: sessionId,
+      sessionID: targetSessionId,
       requestID: response.requestId,
       decision: response.granted
         ? response.rememberChoice || response.scope === "always"
@@ -1508,6 +1557,7 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
         : "reject",
       ...(response.reason ? { message: response.reason } : {}),
     })
+    this.permissionSessions.delete(response.requestId)
     this.removePendingInteraction(sessionId, response.requestId, !response.granted)
   }
 
@@ -1576,13 +1626,21 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
     const formID =
       string(request.raw.openCodeForm && (request.raw.openCodeForm as { id?: string }).id) ??
       response.requestId
+    const formSessionId =
+      string(
+        request.raw.openCodeForm && (request.raw.openCodeForm as { sessionID?: string }).sessionID
+      ) ?? sessionId
     if (answer.action === "accept")
       await this.getSdkClient(sessionId).session.form.reply({
-        sessionID: sessionId,
+        sessionID: formSessionId,
         formID,
         answer: answer.content ?? {},
       })
-    else await this.getSdkClient(sessionId).session.form.cancel({ sessionID: sessionId, formID })
+    else
+      await this.getSdkClient(sessionId).session.form.cancel({
+        sessionID: formSessionId,
+        formID,
+      })
     entry?.[1].requests.delete(response.requestId)
     entry?.[1].mapper.pendingForms.delete(formID)
     this.channels.get(sessionId)?.mapper.pendingForms.delete(formID)
@@ -1619,6 +1677,18 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
       models: this.getSessionModels(sessionId),
       configOptions: this.getConfigOptions(sessionId),
     }
+  }
+
+  /** Session-less model enumeration from the connected OpenCode V2 service. */
+  async listModels(directory?: string): Promise<Array<{ id: string; name?: string }>> {
+    const location = directory ?? this._config?.process?.cwd
+    const result = await this.getSdkClient().model.list(
+      location ? { location: { directory: location } } : undefined,
+      { signal: AbortSignal.any([this.connection.signal, AbortSignal.timeout(30_000)]) }
+    )
+    return result.data
+      .filter((model) => model.enabled)
+      .map((model) => ({ id: `${model.providerID}/${model.id}`, name: model.name }))
   }
 
   getSessionModels(sessionId: string): AcpSessionModelState | undefined {
