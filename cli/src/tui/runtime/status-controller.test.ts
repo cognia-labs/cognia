@@ -92,10 +92,10 @@ describe("collectStatusReport — backend", () => {
     )
     expect(report.agentBackend).toBe("codex")
     expect(report.provider).toBe("codex (codex-app-server)")
-    expect(report.blockedFeatures).toEqual(
-      expect.arrayContaining(["Rate limits", "Lifecycle hooks", "MCP logs"])
-    )
-    // …and the bridged ones are NOT listed as blocked.
+    expect(report.blockedFeatures).toEqual(expect.arrayContaining(["Lifecycle hooks", "MCP logs"]))
+    // …and the bridged or native ones are NOT listed as blocked (Codex reports
+    // its own rate limits).
+    expect(report.blockedFeatures).not.toContain("Rate limits")
     expect(report.blockedFeatures).not.toContain("MCP servers")
     expect(report.blockedFeatures).not.toContain("Thinking level")
     // Nor is compaction. This row used to be reported blocked because the TUI

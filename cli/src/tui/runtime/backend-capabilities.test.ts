@@ -188,15 +188,10 @@ describe("externalCapabilities", () => {
     // `compact` and `resume` left this list because the native Codex
     // app-server really has `thread/compact/start` and `thread/resume`; the old
     // table had no per-protocol entry for either and greyed them out for every
-    // external backend.
+    // external backend. Rate limits left it too: the Codex manifest declares
+    // `rate-limit-reporting` natively, and the profile is what decides.
     const caps = externalCapabilities({ backend: "codex", presetId: "codex-app-server" })
-    expect(blockedFeatures(caps)).toEqual([
-      "plugins",
-      "rateLimits",
-      "mcpLogs",
-      "hooks",
-      "subagentModels",
-    ])
+    expect(blockedFeatures(caps)).toEqual(["plugins", "mcpLogs", "hooks", "subagentModels"])
   })
 
   it("attributes MCP logs to the agent that owns the servers", () => {

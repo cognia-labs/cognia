@@ -8,8 +8,18 @@ import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/
 
 const NOW = 1_700_000_000_000
 
-function deps(over: Partial<LimitsDeps> = {}): LimitsDeps & { actions: TuiAction[] } {
+type LimitsLoaded = Extract<TuiAction, { type: "LIMITS_LOADED" }>
+
+function deps(
+  over: Partial<LimitsDeps> = {}
+): LimitsDeps & { actions: TuiAction[]; loaded: Promise<LimitsLoaded> } {
   const actions: TuiAction[] = []
+  // Loading runs detached from runLimits: wait for the result itself, not for
+  // a number of ticks that depends on how the loader is imported (D07).
+  let settle!: (action: LimitsLoaded) => void
+  const loaded = new Promise<LimitsLoaded>((resolve) => {
+    settle = resolve
+  })
   const config: ResolvedConfig = {
     ...DEFAULT_RESOLVED_CONFIG,
     provider: "anthropic",
@@ -17,10 +27,14 @@ function deps(over: Partial<LimitsDeps> = {}): LimitsDeps & { actions: TuiAction
     providers: { anthropic: { authToken: "tok" } },
   }
   return {
-    dispatch: (a) => actions.push(a),
+    dispatch: (a) => {
+      actions.push(a)
+      if (a.type === "LIMITS_LOADED") settle(a)
+    },
     config,
     now: () => NOW,
     actions,
+    loaded,
     ...over,
   }
 }
@@ -85,7 +99,7 @@ describe("runLimits", () => {
       loadLimits,
     })
     runLimits(d)
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    await d.loaded
     expect(openedLimits(d.actions)?.activeProvider).toBe("codex")
     expect(loadLimits).not.toHaveBeenCalled()
     expect(loadedLimits(d.actions)?.snapshots).toEqual([
@@ -108,7 +122,7 @@ describe("runLimits", () => {
       activeProvider: "anthropic",
     })
     resolveLimits([snap("anthropic")])
-    await Promise.resolve()
+    await d.loaded
     expect(loadedLimits(d.actions)).toMatchObject({
       requestId: openedLimits(d.actions)?.requestId,
       snapshots: [snap("anthropic")],
@@ -137,7 +151,7 @@ describe("runLimits", () => {
   it("opens an empty panel when no provider yields data", async () => {
     const d = deps({ loadLimits: async () => [] })
     runLimits(d)
-    await Promise.resolve()
+    await d.loaded
     expect(loadedLimits(d.actions)?.snapshots).toEqual([])
   })
 
@@ -152,7 +166,7 @@ describe("runLimits", () => {
       config: { ...DEFAULT_RESOLVED_CONFIG, provider: "x", cwd: "/w", providers: {} },
     })
     runLimits(d)
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    await d.loaded
     const snaps = loadedLimits(d.actions)?.snapshots ?? []
     expect(snaps).toHaveLength(1)
     expect(snaps[0]).toMatchObject({ accountId: "x", provider: "x", meters: [] })
@@ -218,7 +232,7 @@ it.each(["codex-acp", "pi", "opencode-server"])(
       loadLimits,
     })
     runLimits(d)
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    await d.loaded
     expect(loadCodexLimits).not.toHaveBeenCalled()
     expect(loadLimits).not.toHaveBeenCalled()
     expect(loadedLimits(d.actions)?.snapshots[0]).toMatchObject({
@@ -239,11 +253,11 @@ it("renders pushed native quotas for Claude and reports when none have arrived",
     agentRateLimits: { five_hour: { kind: "rate-limit", status: "allowed", utilization: 0.42 } },
   })
   runLimits(d)
-  await Promise.resolve()
+  await d.loaded
   expect(loadedLimits(d.actions)?.snapshots[0].meters[0].usedPct).toBe(42)
   const empty = deps({ config: d.config })
   runLimits(empty)
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  await empty.loaded
   expect(loadedLimits(empty.actions)?.snapshots[0].notice).toContain("尚未")
 })
 
@@ -254,7 +268,7 @@ it("prefers pushed native SDK quotas over the built-in billable probe", async ()
     loadLimits,
   })
   runLimits(d)
-  await Promise.resolve()
+  await d.loaded
   expect(loadLimits).not.toHaveBeenCalled()
   expect(loadedLimits(d.actions)?.snapshots[0].meters[0]).toMatchObject({
     usedPct: 0,
@@ -275,8 +289,7 @@ it.each([new Error("Native quota read failed"), "Native quota read failed"])(
       loadLimits,
     })
     runLimits(d)
-    await Promise.resolve()
-    await Promise.resolve()
+    await d.loaded
     expect(loadedLimits(d.actions)?.snapshots[0]).toMatchObject({
       provider: "codex",
       meters: [],

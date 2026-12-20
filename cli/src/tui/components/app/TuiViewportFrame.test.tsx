@@ -78,9 +78,11 @@ function runRealYoga(script: string): string {
         "--input-type=module",
         "-e",
         `
-      import {build} from 'esbuild'; import {renderToString,Box,Text} from 'ink';
+      import {bundleInkProbe} from './scripts/build/bundle-tui-fixture.mjs'; import {renderToString,Box,Text} from 'ink';
       import React from 'react'; import assert from 'node:assert/strict';
-      await build({stdin:{contents:"export {TuiViewportFrame} from './cli/src/tui/components/app/TuiViewportFrame'; export {SettingsOverlay} from './cli/src/tui/components/overlays/SettingsOverlay'; export {ScrollView} from './cli/src/tui/components/ScrollView'; export {PermissionOverlay, DEFAULT_PERMISSION_CHOICES} from './cli/src/tui/components/overlays/PermissionOverlay';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',packages:'external',outfile:${JSON.stringify(outfile)},logLevel:'silent'});
+      // The CLI's own esbuild options (loaders included: a component that pulls
+      // in a CSS module bundles as it ships), not a bare build (D05).
+      await bundleInkProbe(${JSON.stringify(outfile)}, "export {TuiViewportFrame} from './cli/src/tui/components/app/TuiViewportFrame'; export {SettingsOverlay} from './cli/src/tui/components/overlays/SettingsOverlay'; export {ScrollView} from './cli/src/tui/components/ScrollView'; export {PermissionOverlay, DEFAULT_PERMISSION_CHOICES} from './cli/src/tui/components/overlays/PermissionOverlay';");
       const {TuiViewportFrame,SettingsOverlay,ScrollView,PermissionOverlay,DEFAULT_PERMISSION_CHOICES}=await import(${JSON.stringify(outfile)});
       const text=value=>React.createElement(Text,null,value);
       const frame=over=>React.createElement(TuiViewportFrame,{columns:40,rows:12,fullscreen:true,overlayOpen:true,transcript:text('TRANSCRIPT'),overlays:text('PANEL'),bottom:text('FOOTER'),...over});

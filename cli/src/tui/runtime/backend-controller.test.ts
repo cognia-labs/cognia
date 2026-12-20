@@ -234,10 +234,12 @@ describe("connectBackend", () => {
   })
 
   it("points to the catalog instructions when a missing agent has no installer", async () => {
+    // Kiro's installer needs an interactive sign-in, so its plan is docs only.
+    // (MiniMax Code, used here before, gained an npm installer.)
     const result = await connectBackend(
       deps({
-        backend: "minimax-code",
-        readPreset: (() => ({ process: { command: "mcode" } })) as never,
+        backend: "kiro-cli",
+        readPreset: (() => ({ process: { command: "kiro-cli" } })) as never,
         commandExists: async () => false,
       })
     )
@@ -245,8 +247,8 @@ describe("connectBackend", () => {
       ok: false,
       failure: {
         kind: "command",
-        command: "mcode",
-        hint: expect.stringContaining("https://github.com/MiniMax-AI/minimax-code"),
+        command: "kiro-cli",
+        hint: expect.stringContaining("https://kiro.dev/docs/cli/installation/"),
       },
     })
   })

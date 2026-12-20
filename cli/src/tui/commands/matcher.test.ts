@@ -76,9 +76,12 @@ describe("matchSlash", () => {
   })
 
   it("falls back to a fuzzy subsequence match when no prefix matches", () => {
-    // `ext` is not a prefix of any command but is a subsequence of `exit`.
-    const names = matchSlash("ext").map((c) => c.name)
+    // `eit` is neither a prefix nor a substring of any command, but is a
+    // subsequence of `exit`. (`ext` stopped qualifying once `/extensions`
+    // landed: it is that command's prefix.)
+    const names = matchSlash("eit").map((c) => c.name)
     expect(names).toContain("exit")
+    expect(matchSlash("ext").map((c) => c.name)).toEqual(["extensions"])
     // prefix query keeps prefix matches at the top and excludes scattered subsequence noise
     expect(
       matchSlash("mo")
