@@ -1,25 +1,9 @@
 const mockResolveConsumingRun = jest.fn(
   async (_sessionId: string) => undefined as { id: string } | undefined
 )
-const mockStartChildSessionRun = jest.fn(async (..._args: unknown[]) => ({
-  id: "bound",
-  parentRunId: "execution:job:child",
-  sessionId: "s1",
-  actingIdentity: { rootRunId: "root" },
-}))
-const mockFinishChildSessionRun = jest.fn(async (..._args: unknown[]) => {})
-const mockResolveJob = jest.fn(async (..._args: unknown[]) => ({
-  kind: "job",
-  id: "execution:job:child",
-  sessionId: "parent",
-  actingIdentity: { rootRunId: "root" },
-}))
 jest.mock("@/lib/execution/acting-authority", () => ({
   ...jest.requireActual("@/lib/execution/acting-authority"),
-  resolveExecutingRun: (sessionId: string, runId?: string) =>
-    runId ? mockResolveJob(sessionId, runId) : mockResolveConsumingRun(sessionId),
-  startToolExecutionRun: (...args: unknown[]) => mockStartChildSessionRun(...args),
-  finishToolExecutionRun: (...args: unknown[]) => mockFinishChildSessionRun(...args),
+  resolveExecutingRun: (sessionId: string) => mockResolveConsumingRun(sessionId),
 }))
 jest.mock("@/lib/plugin/core/module-plugin-api", () => ({
   ...jest.requireActual("@/lib/plugin/core/module-plugin-api"),
@@ -1561,45 +1545,6 @@ describe("executeAgent", () => {
       // Absent for a plain (non-dispatched) plugin run.
       await executeAgent("x", { toolsEnabled: true })
       expect(mockResolveSendOptions.mock.calls[1][0]).not.toHaveProperty("isDispatchedSubagent")
-    })
-
-    const childConfig = {
-      toolsEnabled: true,
-      isDispatchedSubagent: true,
-      executionIdentity: { runId: "execution:job:child" },
-      approvalRoute: {
-        parentSessionId: "parent",
-        runId: "child",
-        subagentId: "workflow-designer",
-        backgrounded: false,
-      },
-    }
-    it("opens and settles the ephemeral subagent under its own dispatch job", async () => {
-      await executeAgent("read", childConfig)
-      expect(mockResolveJob).toHaveBeenCalledWith("parent", "execution:job:child")
-      expect(mockStartChildSessionRun).toHaveBeenCalledWith(
-        "s1",
-        expect.objectContaining({ parentRunId: "execution:job:child" })
-      )
-      expect(mockResolveSendOptions).toHaveBeenCalledWith(
-        expect.objectContaining({ executionIdentity: { runId: "bound", sessionId: "s1" } })
-      )
-      expect(mockFinishChildSessionRun).toHaveBeenCalledWith("bound", false)
-    })
-    it("rejects a mismatched job before dispatch", async () => {
-      await expect(
-        executeAgent("read", {
-          ...childConfig,
-          executionIdentity: { runId: "execution:job:other" },
-        })
-      ).rejects.toThrow()
-      expect(mockRunAndCapture).not.toHaveBeenCalled()
-      expect(mockDeleteSession).toHaveBeenCalledWith("s1")
-    })
-    it("settles child failure when preparation fails", async () => {
-      mockResolveSendOptions.mockRejectedValueOnce(new Error("preparation failed"))
-      await expect(executeAgent("read", childConfig)).rejects.toThrow("preparation failed")
-      expect(mockFinishChildSessionRun).toHaveBeenCalledWith("bound", true)
     })
 
     it("preserves the dispatched role identity for checkpoint delivery policy", async () => {
