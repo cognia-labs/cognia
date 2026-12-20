@@ -13,6 +13,7 @@ import {
 import { RENDER_DEFAULTS } from "../../config/schema"
 import { BUILTIN_THEMES } from "../theme/builtins"
 import { stringWidth } from "../markdown/width"
+import { CODE_HIGHLIGHT_CHUNK } from "../markdown/tokenize"
 import type { Cell, ToolCell } from "../state/types"
 import { resetRenderDiagnostics, snapshotRenderDiagnostics } from "../runtime/render-diagnostics"
 
@@ -749,6 +750,102 @@ describe("localized plan and shell cards (A17)", () => {
   })
 })
 
+describe("a growing shell command output (B02)", () => {
+  type Bash = Extract<Cell, { kind: "bash" }>
+  const bash = (output: string, extra: Partial<Bash> = {}): Bash => ({
+    id: "b",
+    kind: "bash",
+    command: "job",
+    status: "running",
+    output,
+    ...extra,
+  })
+  const pieces = [
+    "plain line\n",
+    "a line long enough to wrap at the narrow width it is laid out at here\n",
+    "\u001b[32mgreen\u001b[0m and \u001b]8;;http://x.test\u0007link\u001b]8;;\u0007\n",
+    "windows line\r\n",
+    "progress 10%\rprogress 50%\rprogress 100%\n",
+    "tab\there\n",
+    "中文输出与 emoji 😀 混排\n",
+    "\n",
+    "partial",
+    " continued\n",
+    "trailing cr\r",
+  ]
+
+  it("lays out every step as a whole layout does, however the chunks split", () => {
+    let seed = 7
+    const rand = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      return seed % n
+    }
+    for (const width of [13, 40, 100]) {
+      for (const trailingBlank of [true, false]) {
+        let source = ""
+        for (let i = 0; i < 60; i++) source += pieces[rand(pieces.length)]
+        let output = ""
+        let previous = cellToTerminalBlock(bash(""), { width, verbose: false, trailingBlank })
+        for (let at = 0; at < source.length;) {
+          // Chunks split lines, CRLFs, escapes and surrogate pairs anywhere.
+          at = Math.min(source.length, at + 1 + rand(40))
+          output = source.slice(0, at)
+          const options = { width, verbose: false, trailingBlank }
+          const grown = cellToTerminalBlock(bash(output), { ...options, previous })
+          const whole = cellToTerminalBlock(bash(output), options)
+          expect({ output, lines: grown.lines, plainText: grown.plainText }).toEqual({
+            output,
+            lines: whole.lines,
+            plainText: whole.plainText,
+          })
+          expect(grown.rowCount).toBe(whole.rowCount)
+          previous = grown
+        }
+        // Settling restyles or rewrites the output: laid out whole again.
+        for (const settled of [
+          bash(output, { status: "error", exitCode: 1 }),
+          bash(output.trim() + "\n[exit 1]", { status: "done" }),
+        ]) {
+          const options = { width, verbose: false, trailingBlank }
+          expect(cellToTerminalBlock(settled, { ...options, previous })).toEqual(
+            cellToTerminalBlock(settled, options)
+          )
+        }
+        // Another width lays it out whole.
+        const wider = { width: width + 7, verbose: false, trailingBlank }
+        expect(cellToTerminalBlock(bash(output), { ...wider, previous })).toEqual(
+          cellToTerminalBlock(bash(output), wider)
+        )
+      }
+    }
+  })
+
+  it("keeps the rows of finished lines and lays out only the lines that grew", () => {
+    const output = "log: some text and a long description\n".repeat(5000)
+    const options = { width: 100, verbose: false }
+    const before = cellToTerminalBlock(bash(output), options)
+    const after = cellToTerminalBlock(bash(output + "next"), { ...options, previous: before })
+    expect(after.rowCount).toBe(before.rowCount)
+    // Every finished line keeps its rows; the header (it shows the status) and
+    // the open last line are laid out again.
+    expect(after.lines.slice(1, -2).every((row, i) => row === before.lines[i + 1])).toBe(true)
+    expect(after.lines.at(-2)).toEqual({
+      spans: [{ text: "  │ next", style: "muted" }],
+      plain: "  │ next",
+    })
+  })
+
+  it("versions a bash cell by object, without serializing its output", () => {
+    const cell = bash("x".repeat(1_000))
+    const stringify = jest.spyOn(JSON, "stringify")
+    const revision = cellRenderRevision(cell)
+    expect(stringify).not.toHaveBeenCalled()
+    stringify.mockRestore()
+    expect(cellRenderRevision(cell)).toBe(revision)
+    expect(cellRenderRevision({ ...cell })).not.toBe(revision)
+  })
+})
+
 describe("TerminalBlockCache", () => {
   it("does not serialize hidden task history in a render revision", () => {
     const cell: Cell = {
@@ -809,6 +906,18 @@ describe("TerminalBlockCache", () => {
     cache.retain(["assistant"])
     expect(cache.stats().size).toBe(1)
   })
+  it("hands a rebuild the block last laid out for the same id", () => {
+    const cache = new TerminalBlockCache()
+    const key = { id: "n", width: 40, theme: "dark", preferences: "compact", revision: "x" }
+    const build = jest.fn((_previous?: unknown) =>
+      cellToTerminalBlock({ id: "n", kind: "notice", message: "x" }, { width: 40, verbose: false })
+    )
+    const first = cache.get(key, build)
+    expect(build).toHaveBeenLastCalledWith(undefined)
+    cache.get({ ...key, revision: "y" }, build)
+    expect(build).toHaveBeenLastCalledWith(first)
+  })
+
   it("keys entries by id, width, theme, preferences, and revision", () => {
     const cache = new TerminalBlockCache()
     const build = jest.fn(() =>
@@ -1464,6 +1573,35 @@ describe("StreamingReplyBlock", () => {
     expect(next.lines).toEqual(
       committed(list.join("\n") + " more", 80, false, { hyperlinks: false }).lines
     )
+  })
+
+  it("lays out only the last highlight window of a long code block on an append (B01)", () => {
+    // 3000 lines of an unclosed TypeScript fence, highlighted: the audit's case.
+    const code = Array.from({ length: 3000 }, (_, i) => `const value${i} = foo(${i})`)
+    const open = "Intro\n\n```ts\n" + code.join("\n") + "\n/* a comment"
+    const stream = new StreamingReplyBlock()
+    const options = (width: number, palette = BUILTIN_THEMES.ansi) => ({
+      width,
+      highlight: true,
+      palette,
+      hyperlinks: false,
+      trailingBlank: false,
+    })
+    const first = stream.layout("reply", open, options(100))
+    const next = stream.layout("reply", open + "\nover lines */", options(100))
+    // Only the open window: never more than one window of lines.
+    expect(stream.laidOutLines).toBeLessThanOrEqual(CODE_HIGHLIGHT_CHUNK)
+    const kept = 2 + Math.floor(3001 / CODE_HIGHLIGHT_CHUNK) * CODE_HIGHLIGHT_CHUNK
+    expect(next.lines.slice(0, kept).every((row, i) => row === first.lines[i])).toBe(true)
+    const as = (raw: string, width: number, palette = BUILTIN_THEMES.ansi) =>
+      committed(raw, width, false, { hyperlinks: false, palette }).lines
+    expect(next.lines).toEqual(as(open + "\nover lines */", 100))
+    // Closing the fence, a new width and a new theme each match the committed cell.
+    const closed = open + "\nover lines */\n```\n\nDone."
+    expect(stream.layout("reply", closed, options(100)).lines).toEqual(as(closed, 100))
+    expect(stream.layout("reply", closed, options(61)).lines).toEqual(as(closed, 61))
+    const dark = BUILTIN_THEMES.cognia
+    expect(stream.layout("reply", closed, options(61, dark)).lines).toEqual(as(closed, 61, dark))
   })
 
   it("lays everything out again at a new width and starts over on a new stream", () => {

@@ -83,6 +83,29 @@ describe("VirtualizedTranscript", () => {
     rerender(view([{ id: "next-session", kind: "assistant", raw: "New session" }]))
     expect(terminalBlockCacheStats().size).toBe(1)
   })
+  it("shows a running command's output as it grows, then its settled form (B02)", () => {
+    const bash = (output: string, status: "running" | "error" = "running"): Cell => ({
+      id: "grow",
+      kind: "bash",
+      command: "job",
+      status,
+      output,
+    })
+    const view = (cell: Cell) => (
+      <VirtualizedTranscript cells={[cell]} width={40} top={0} viewportRows={0} verbose={false} />
+    )
+    const { container, rerender } = render(view(bash("first line\nsec")))
+    expect(container.textContent).toContain("sec")
+    rerender(view(bash("first line\nsecond line\nthird")))
+    expect(container.textContent).toContain("second line")
+    expect(container.textContent).toContain("third")
+    expect(container.textContent).toContain("first line")
+    rerender(view(bash("first line\nsecond line\nfailed", "error")))
+    expect(container.textContent).toContain("failed")
+    expect(container.textContent).not.toContain("third")
+    expect(container.textContent).not.toContain("…")
+  })
+
   it("invalidates cached todo headings when the locale changes", () => {
     const cells: Cell[] = [
       { id: "localized-task", kind: "todo", todos: [{ content: "Ship", status: "skipped" }] },

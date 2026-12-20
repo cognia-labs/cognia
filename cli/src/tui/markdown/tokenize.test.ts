@@ -3,6 +3,8 @@
  */
 import {
   blocksToLines,
+  CODE_HIGHLIGHT_CHUNK,
+  CODE_HIGHLIGHT_CONTEXT,
   inlineToSpans,
   orderedMarker,
   renderMathUnicode,
@@ -79,14 +81,16 @@ describe("tokenizeMarkdown", () => {
     expect(lines.some((l) => l.kind === "blockquote")).toBe(true)
   })
 
-  it("stamps every code line with the block's widest display width", () => {
-    // "const yy = 22" is 13 columns and the longest line; both lines carry it.
-    const code = tokenizeMarkdown("```ts\nx\nconst yy = 22\n```").filter(
+  it("stamps the block's widest display width on its boundary lines only", () => {
+    // "const yy = 22" is 13 columns and the longest line. The frame is drawn on
+    // the first and last line; a line between never depends on the widest one.
+    const code = tokenizeMarkdown("```ts\nx\nconst yy = 22\nz\n```").filter(
       (l) => l.kind === "code"
     ) as Array<{ width?: number }>
-    expect(code).toHaveLength(2)
+    expect(code).toHaveLength(3)
     expect(code[0].width).toBe(13)
-    expect(code[1].width).toBe(13)
+    expect(code[1].width).toBeUndefined()
+    expect(code[2].width).toBe(13)
   })
 
   it("counts CJK code lines as double-width when sizing the block", () => {
@@ -331,6 +335,8 @@ describe("blocksToLines (defensive)", () => {
       lang: undefined,
       text: "",
       width: 0,
+      highlightText: "",
+      highlightIndex: 0,
       first: true,
       last: true,
     })
@@ -599,6 +605,97 @@ describe("StreamingMarkdownTokenizer", () => {
     expect(streamer.tokenize(closed)).toEqual(tokenizeMarkdown(closed))
     const code = streamer.tokenize(closed).filter((line) => line.kind === "code")
     expect(code.at(-1)).toMatchObject({ last: true })
+  })
+
+  describe("a long fenced block streaming in (B01)", () => {
+    const body = (count: number, from = 0) =>
+      Array.from({ length: count }, (_, i) => `const value${from + i} = foo(${from + i})\n`).join(
+        ""
+      )
+    const code = (lines: MdLine[]) => lines.filter((line) => line.kind === "code")
+
+    it("lexes only the open line and keeps the lines of finished highlight windows", () => {
+      const fence = "```ts\n" + body(1000)
+      const streamer = new StreamingMarkdownTokenizer()
+      const before = streamer.tokenize(fence + "x")
+      const after = streamer.tokenize(fence + "xy")
+      expect(after).toEqual(tokenizeMarkdown(fence + "xy"))
+      // The opening line and the last body line, not the 999 lines before it.
+      expect(streamer.lexedChars).toBe("```ts\nxy".length)
+      const settled = Math.floor(1000 / CODE_HIGHLIGHT_CHUNK) * CODE_HIGHLIGHT_CHUNK
+      expect(after.slice(0, settled).every((line, i) => line === before[i])).toBe(true)
+      // Only the last window is built again.
+      expect(after.slice(settled).some((line, i) => line === before[settled + i])).toBe(false)
+    })
+
+    it("keeps the frame width on the first line until a wider line arrives", () => {
+      const fence = "```ts\n" + body(400)
+      const streamer = new StreamingMarkdownTokenizer()
+      const before = streamer.tokenize(fence)
+      const same = streamer.tokenize(fence + "short")
+      expect(same[0]).toBe(before[0])
+      const wide = fence + "short\n" + "w".repeat(80)
+      const after = streamer.tokenize(wide)
+      expect(after).toEqual(tokenizeMarkdown(wide))
+      expect(after[0]).not.toBe(before[0])
+      expect(after[0]).toMatchObject({ first: true, width: 80 })
+      expect(after[1]).toBe(before[1])
+    })
+
+    it("ends the tail before a fence that follows a paragraph directly", () => {
+      const lead = "Here is the module:\n```ts\n"
+      const streamer = new StreamingMarkdownTokenizer()
+      streamer.tokenize(lead + body(300))
+      const text = lead + body(300) + "end"
+      expect(streamer.tokenize(text)).toEqual(tokenizeMarkdown(text))
+      // The opening line, then the body from its last line on: text that ends
+      // with a newline has its last complete line last.
+      expect(streamer.lexedChars).toBe("```ts\nconst value299 = foo(299)\nend".length)
+    })
+
+    it("closes the fence without building its finished lines again", () => {
+      const fence = "Intro\n\n```ts\n" + body(300)
+      const streamer = new StreamingMarkdownTokenizer()
+      const open = streamer.tokenize(fence + "``")
+      for (const text of [fence + "```", fence + "```\n", fence + "```\n\nAfter"]) {
+        const lines = streamer.tokenize(text)
+        expect(lines).toEqual(tokenizeMarkdown(text))
+        expect(lines.slice(0, 256).every((line, i) => line === open[i])).toBe(true)
+        expect(code(lines).at(-1)).toMatchObject({ text: "const value299 = foo(299)", last: true })
+      }
+    })
+
+    it("highlights each line with its window and the context before it", () => {
+      const lines = code(tokenizeMarkdown("```ts\n" + body(300) + "```"))
+      const text = (from: number, to: number) => body(to - from, from).slice(0, -1)
+      const window = (start: number, end: number) => ({ start, text: text(start, end) })
+      const expected = [
+        window(0, CODE_HIGHLIGHT_CHUNK),
+        window(CODE_HIGHLIGHT_CHUNK - CODE_HIGHLIGHT_CONTEXT, 2 * CODE_HIGHLIGHT_CHUNK),
+        window(2 * CODE_HIGHLIGHT_CHUNK - CODE_HIGHLIGHT_CONTEXT, 300),
+      ]
+      lines.forEach((line, i) => {
+        const { start, text } = expected[Math.floor(i / CODE_HIGHLIGHT_CHUNK)]
+        expect(line).toMatchObject({ highlightText: text, highlightIndex: i - start })
+      })
+      // A block that fits one window is highlighted whole.
+      const short = code(tokenizeMarkdown("```ts\na\nb\n```"))
+      expect(short.map((line) => line.kind === "code" && line.highlightText)).toEqual([
+        "a\nb",
+        "a\nb",
+      ])
+    })
+
+    it("agrees with the whole-text tokenizer across windows, widths and closings", () => {
+      const docs = [
+        "```ts\n" + body(140) + "/* a comment\nover lines */\n" + body(130, 140) + "```\n\nafter",
+        "Lead\n```\n" + body(129) + "  ```\nnot closed: indented by two is a closer\n",
+        "- item\n\n```py\n" + body(260) + "~~~\nstill code\n```",
+        "  ```js\n  " + body(150).replace(/\n/g, "\n  ") + "```\nx",
+        "```\n\n\n" + body(128) + "\n```",
+      ]
+      for (const doc of docs) for (const chunks of [[97], [13, 211, 7]]) streamMatches(doc, chunks)
+    })
   })
 
   it("starts over when the text is not an extension of the last one", () => {

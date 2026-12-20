@@ -333,6 +333,77 @@ function plainSpans(text: string): MdSpan[] {
   return text.length > 0 ? [{ text: decodeHtmlEntities(text) }] : []
 }
 
+/**
+ * A fenced block is highlighted in windows: each run of this many lines is
+ * highlighted together with up to {@link CODE_HIGHLIGHT_CONTEXT} lines before
+ * it, and the window's colours for its own lines are kept. A block of this many
+ * lines or fewer is one window, the whole block. The window bounds the work of
+ * colouring one line: a block streaming in re-highlights only its last window,
+ * and lines in a finished window keep their colours, however long the block
+ * grows (B01). A comment, string or docstring that opens more than the context
+ * before a window and runs into it is the one construct a window can colour
+ * differently from a whole-block pass.
+ */
+export const CODE_HIGHLIGHT_CHUNK = 128
+
+/** Lines before a window that are highlighted with it, so the lexer has met
+ * whatever multi-line construct is open when the window starts. */
+export const CODE_HIGHLIGHT_CONTEXT = 64
+
+/** The text a fenced block's `chunk`-th window is highlighted from, and the
+ * block line it starts at. */
+function highlightWindow(lines: readonly string[], chunk: number): { text: string; start: number } {
+  const start = Math.max(0, chunk * CODE_HIGHLIGHT_CHUNK - CODE_HIGHLIGHT_CONTEXT)
+  const end = Math.min(lines.length, (chunk + 1) * CODE_HIGHLIGHT_CHUNK)
+  return { text: lines.slice(start, end).join("\n"), start }
+}
+
+/** A fenced block's language: the first word of its info string. */
+function codeLang(token: BlockToken): string | undefined {
+  return token.lang?.trim().split(/\s+/)[0] || undefined
+}
+
+/** Widest line in display columns, so the renderer can size the frame to the
+ * code instead of a fixed width. */
+function widestLine(lines: readonly string[]): number {
+  return lines.reduce((widest, line) => Math.max(widest, stringWidth(line)), 0)
+}
+
+/** Display lines `from` onward of a fenced block whose body is `lines`. The
+ * one constructor of code lines, so a block built whole and one built as it
+ * streams in are the same lines. */
+function codeLines(
+  lines: readonly string[],
+  lang: string | undefined,
+  width: number,
+  from: number,
+  to = lines.length
+): MdLine[] {
+  const out: MdLine[] = []
+  let chunk = -1
+  let window = { text: "", start: 0 }
+  for (let i = from; i < to; i++) {
+    const at = Math.floor(i / CODE_HIGHLIGHT_CHUNK)
+    if (at !== chunk) {
+      chunk = at
+      window = highlightWindow(lines, at)
+    }
+    const first = i === 0
+    const last = i === lines.length - 1
+    out.push({
+      kind: "code",
+      lang,
+      text: lines[i],
+      ...(first || last ? { width } : {}),
+      highlightText: window.text,
+      highlightIndex: i - window.start,
+      ...(first ? { first: true } : {}),
+      ...(last ? { last: true } : {}),
+    })
+  }
+  return out
+}
+
 /** Flatten block tokens into display lines. Exported for direct testing of the
  * defensive branches synthetic/partial token trees exercise. */
 export function blocksToLines(tokens: BlockToken[], depth = 0): MdLine[] {
@@ -353,23 +424,8 @@ function blockToLines(tokens: BlockToken[], depth: number, out: MdLine[]): void 
       case "code": {
         // Verbatim, for the same reason as `codespan` above — a fenced block
         // containing `&amp;` must render those six characters, not `&`.
-        const blockText = token.text ?? ""
-        const lines = blockText.split("\n")
-        const lang = token.lang?.trim().split(/\s+/)[0] || undefined
-        // Widest body line (display columns) so the renderer can size the frame
-        // to the code instead of a fixed width.
-        const width = lines.reduce((m, l) => Math.max(m, stringWidth(l)), 0)
-        lines.forEach((line, i) => {
-          out.push({
-            kind: "code",
-            lang,
-            text: line,
-            width,
-            ...(lines.length > 1 ? { blockText, lineIndex: i } : {}),
-            ...(i === 0 ? { first: true } : {}),
-            ...(i === lines.length - 1 ? { last: true } : {}),
-          })
-        })
+        const lines = (token.text ?? "").split("\n")
+        out.push(...codeLines(lines, codeLang(token), widestLine(lines), 0))
         break
       }
       case "blockquote": {
@@ -570,6 +626,50 @@ function joinsAcrossBlankLines(token: RawToken): boolean {
   return token.type === "list" || (token.type === "code" && token.codeBlockStyle === "indented")
 }
 
+/** A fenced code block whose opening line is complete. Its language is fixed,
+ * and every block before it is closed: a fence interrupts a paragraph, ends a
+ * list or quote it is not indented into, and is never a lazy continuation. */
+function opensFence(token: RawToken | undefined): token is RawToken {
+  return token?.type === "code" && token.codeBlockStyle !== "indented" && /\n/.test(token.raw ?? "")
+}
+
+/** Offset just past the `count`-th newline of `text` (0 for none). */
+function afterNewlines(text: string, count: number): number {
+  let at = 0
+  for (let seen = 0; seen < count; seen++) at = text.indexOf("\n", at) + 1
+  return at
+}
+
+/** The fenced block that opens the still-changing tail. Its body lines before
+ * the last are final: only a closing fence ends the block, and the lines it
+ * would close were lexed already. So only the last line and what follows it
+ * are lexed again, and the display lines of every highlight window made of
+ * final lines are kept (B01). */
+interface OpenFence {
+  /** The opening line, newline included. */
+  opening: string
+  /** Tail text before the last body line: the opening line and the final lines. */
+  source: string
+  /** Body lines before the last. */
+  lines: string[]
+  /** Widest of {@link lines} in display columns. */
+  widest: number
+  /** The frame width the display lines were built with: the widest body line. */
+  width: number
+  lang: string | undefined
+  /** Display lines last built for the block, one per body line. */
+  display: MdLine[]
+  /** Display lines before this index sit in highlight windows that were made
+   * of final lines when they were built, so they never change. */
+  settled: number
+}
+
+/** Display lines before this index sit in windows made of final lines: every
+ * line of the window and its context comes before the block's last line. */
+function settledLines(count: number): number {
+  return Math.floor(Math.max(0, count - 1) / CODE_HIGHLIGHT_CHUNK) * CODE_HIGHLIGHT_CHUNK
+}
+
 /**
  * Markdown tokenizer for one growing streamed answer. It returns exactly the
  * lines {@link tokenizeMarkdown} returns for the same text, but lexes only the
@@ -583,6 +683,12 @@ function joinsAcrossBlankLines(token: RawToken): boolean {
  * opens that tail is split further: an item followed by the next item's
  * marker is final too, so a long list being written lexes its last item.
  *
+ * A fenced code block that opens the tail is split the same way: its body
+ * lines before the last are final, so only the last line and the text after
+ * it are lexed again, and the display lines of finished highlight windows are
+ * kept (B01). A fence whose opening line is complete also ends the tail before
+ * it, blank line or not: nothing after it reaches back past it.
+ *
  * Anything this cannot prove final it lexes again: text that is not an
  * extension of the previous text, a link reference definition (it changes
  * links anywhere), a list whose looseness changed.
@@ -594,6 +700,10 @@ export class StreamingMarkdownTokenizer {
   private stableSource = ""
   private stableLines: MdLine[] = []
   private open: OpenList | null = null
+  private fence: OpenFence | null = null
+  /** The token the open fence was continued into this call, its body from the
+   * previous last line on, and the block's display lines. */
+  private continued: { token: RawToken; rest: string[]; lines: MdLine[] } | null = null
   /** The last text held a link reference definition, so it was lexed whole. */
   private defines = false
   /** Characters handed to the lexer by the last call (render-cost gate). */
@@ -623,9 +733,11 @@ export class StreamingMarkdownTokenizer {
     this.stableSource = ""
     this.stableLines = []
     this.open = null
+    this.fence = null
   }
 
   private advance(src: string): MdLine[] {
+    this.continued = null
     if (!src) {
       this.reset()
       this.lexedChars = 0
@@ -637,6 +749,7 @@ export class StreamingMarkdownTokenizer {
     // opens the text with its own marker, so it lexes as the same list —
     // unless more text turned it into something else (`-` into `---`).
     const open = this.open
+    const fence = this.fence
     if (open && tail.startsWith(open.source) && tail.length > open.source.length) {
       const fragment = tail.slice(open.source.length)
       const lexed = lexer(fragment) as unknown as RawToken[]
@@ -645,13 +758,24 @@ export class StreamingMarkdownTokenizer {
         tokens = lexed
         this.lexedChars = fragment.length
       }
+    } else if (fence && tail.startsWith(fence.source) && tail.length > fence.source.length) {
+      // The open fence continues: its opening line and the body from its last
+      // line on lex as the same block, closed only where a closing fence is.
+      const fragment = tail.slice(fence.source.length)
+      const lexed = lexer(fence.opening + fragment) as unknown as RawToken[]
+      if (opensFence(lexed[0])) {
+        tokens = lexed
+        this.lexedChars = fence.opening.length + fragment.length
+        this.continued = this.continueFence(fence, lexed[0], fragment)
+      }
     }
     if (!tokens) {
       this.open = null
+      this.fence = null
       tokens = lexer(tail) as unknown as RawToken[]
       this.lexedChars = tail.length
     }
-    if (definesLinks(tokens) && (this.stableSource || this.open)) {
+    if (definesLinks(tokens) && (this.stableSource || this.open || this.continued)) {
       // The definition can link text in blocks already final: lex it all.
       this.reset()
       this.defines = true
@@ -660,16 +784,23 @@ export class StreamingMarkdownTokenizer {
     this.defines = definesLinks(tokens)
     tokens = this.absorbFinalItems(tokens)
 
-    // Block-level cut: the longest run of leading tokens that is final.
+    // Block-level cut: the longest run of leading tokens that is final. A
+    // continued fence's opening line stands for the final body before it.
     const starts: number[] = []
-    let offset = this.open?.source.length ?? 0
+    let offset =
+      this.open?.source.length ??
+      (this.continued && fence ? fence.source.length - fence.opening.length : 0)
     for (const token of tokens) {
       starts.push(offset)
       offset += token.raw?.length ?? 0
     }
     let cut = 0
-    for (let j = tokens.length - 1; j >= 2; j--) {
-      if (tokens[j - 1].type !== "space") continue
+    for (let j = tokens.length - 1; j >= 1; j--) {
+      if (opensFence(tokens[j])) {
+        cut = j
+        break
+      }
+      if (j < 2 || tokens[j - 1].type !== "space") continue
       // A list or indented code block ends once a complete line after the
       // blank does not continue it.
       if (joinsAcrossBlankLines(tokens[j - 2]) && tail.indexOf("\n", starts[j]) === -1) continue
@@ -688,16 +819,77 @@ export class StreamingMarkdownTokenizer {
     }
     const fresh: MdLine[] = []
     tokens.forEach((token, i) => fresh.push(...this.linesOf(token, i)))
+    this.fence = opensFence(tokens[0]) ? this.fenceAt(tokens[0], fresh) : null
     return normalizeBlanks([...this.stableLines, ...(this.open?.lines ?? []), ...fresh])
   }
 
   /** Lines of one tail token; the open list's last item is numbered after
    * its final items. */
   private linesOf(token: RawToken, position: number): MdLine[] {
+    if (token === this.continued?.token) return this.continued.lines
     const open = this.open
     return blocksToLines([
       position === 0 && open ? { ...token, start: open.start + open.count } : token,
     ])
+  }
+
+  /** The display lines of the open fence continued into `token` (lexed from
+   * its opening line and the body from its last line on): kept for every line
+   * in a highlight window that was final when built, new from there on. */
+  private continueFence(
+    fence: OpenFence,
+    token: RawToken,
+    fragment: string
+  ): NonNullable<StreamingMarkdownTokenizer["continued"]> {
+    const text = token.text ?? ""
+    // A closing fence on the fragment's first line ends the body at the final
+    // lines, as it does lexed whole (where a body with no line is one empty line).
+    const closed = text === "" && !fragment.startsWith("\n") && fence.lines.length > 0
+    const rest = closed ? [] : text.split("\n")
+    const lines = fence.lines.concat(rest)
+    const width = Math.max(fence.widest, widestLine(rest))
+    const kept = fence.display.slice(0, Math.min(fence.settled, settledLines(lines.length)))
+    // The first line carries the frame width, which a wider line changes.
+    if (kept.length > 0 && width !== fence.width)
+      kept[0] = codeLines(lines, fence.lang, width, 0, 1)[0]
+    return { token, rest, lines: kept.concat(codeLines(lines, fence.lang, width, kept.length)) }
+  }
+
+  /** The fence that opens the tail after this call, for the next one to
+   * continue. `fresh` starts with its display lines. */
+  private fenceAt(token: RawToken, fresh: MdLine[]): OpenFence {
+    const previous = this.fence
+    if (previous && this.continued && token === this.continued.token) {
+      // Continued: `tail` is the body from the previous last line on. The
+      // source grows by the lines this call finalized.
+      const tail = this.continued.rest
+      const count = previous.lines.length + tail.length
+      const finalized = tail.slice(0, -1)
+      const rest = token.raw!.slice(previous.opening.length)
+      previous.source += rest.slice(0, afterNewlines(rest, finalized.length))
+      previous.lines.push(...finalized)
+      previous.widest = Math.max(previous.widest, widestLine(finalized))
+      previous.width = Math.max(previous.widest, widestLine(tail.slice(-1)))
+      previous.display = fresh.slice(0, count)
+      previous.settled = settledLines(count)
+      return previous
+    }
+    const tail = (token.text ?? "").split("\n")
+    const raw = token.raw ?? ""
+    const opening = raw.slice(0, raw.indexOf("\n") + 1)
+    const lines = tail.slice(0, -1)
+    const rest = raw.slice(opening.length)
+    const widest = widestLine(lines)
+    return {
+      opening,
+      source: opening + rest.slice(0, afterNewlines(rest, lines.length)),
+      lines,
+      widest,
+      width: Math.max(widest, widestLine(tail.slice(-1))),
+      lang: codeLang(token),
+      display: fresh.slice(0, tail.length),
+      settled: settledLines(tail.length),
+    }
   }
 
   /** When the tokens open with a list of several items, move every item but

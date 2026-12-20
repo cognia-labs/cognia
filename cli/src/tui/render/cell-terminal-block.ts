@@ -63,7 +63,7 @@ import { RENDER_DEFAULTS, type ResolvedRenderConfig } from "../../config/schema"
 import type { ThemePalette } from "../theme/palette"
 import { planStats, planTitle } from "../runtime/plan"
 import { measurePhase } from "../runtime/render-diagnostics"
-import type { Cell, ToolCell } from "../state/types"
+import type { BashCell, Cell, ToolCell } from "../state/types"
 import {
   buildTerminalBlock,
   sanitizeTerminalText,
@@ -244,11 +244,11 @@ export function markdownLineSpans(
       const highlighted =
         highlight && line.lang
           ? (highlightBlockLinesCached(
-              line.blockText ?? line.text,
+              line.highlightText,
               line.lang,
               palette ? paletteCodeTheme(palette) : undefined,
               palette ? themeCodeKey(palette) : ""
-            )[line.lineIndex ?? 0] ?? line.text)
+            )[line.highlightIndex] ?? line.text)
           : null
       return [
         ...(line.first
@@ -413,6 +413,11 @@ export interface CellRenderOptions {
    * and does not shorten that line.
    */
   reveal?: { line: number; query: string }
+  /**
+   * The block this cell was last laid out as. A shell command's output that
+   * only grew since, at the same width, lays out just its new lines (B02).
+   */
+  previous?: TerminalBlock
 }
 
 /** Where a revealed match sits in a tool card: a diff body line or a result line. */
@@ -644,14 +649,6 @@ const TOOL_STYLE: Record<ToolCell["status"], TerminalStyle> = {
  * bordered box the Ink card draws. */
 const RULE = "  │ "
 
-/** Prefix every physical line of `text` with the body rule. */
-function ruled(text: string): string {
-  return text
-    .split("\n")
-    .map((line) => `${RULE}${line}`)
-    .join("\n")
-}
-
 /** A parsed diff as styled rows, reusing `patch-view.ts` (`renderDiffRows`) so
  * the fullscreen transcript, `DiffView`, and `/diff` share dynamic line numbers,
  * whole-block syntax highlight, row tints, and word-diff emphasis. */
@@ -795,7 +792,7 @@ export function userMessageSpans(text: string): TerminalSpan[] {
 }
 
 function cellSpans(
-  cell: Cell,
+  cell: Exclude<Cell, BashCell>,
   verbose: boolean,
   prefs: ResolvedRenderConfig,
   palette: ThemePalette | undefined,
@@ -908,21 +905,6 @@ function cellSpans(
     }
     case "content-part":
       return contentPartSpans(cell)
-    case "bash": {
-      const t = createCliTranslator(locale, "cliUiCommon")
-      return {
-        spans: [
-          seg("! ", "accent", { bold: true }),
-          seg(cell.command, "plain", { bold: true }),
-          ...(cell.status === "running"
-            ? [seg(cell.background ? ` ${t("cell.bashBackground")} …` : " …", "warning")]
-            : []),
-          ...(cell.output
-            ? [BREAK, seg(ruled(cell.output), cell.status === "error" ? "danger" : "muted")]
-            : []),
-        ],
-      }
-    }
     case "plan": {
       const t = createCliTranslator(locale, "cliUiCommon")
       return {
@@ -946,6 +928,7 @@ function cellSpans(
 }
 
 export function cellToTerminalBlock(cell: Cell, options: CellRenderOptions): TerminalBlock {
+  if (cell.kind === "bash") return bashTerminalBlock(cell, options)
   const prefs = options.prefs ?? RENDER_DEFAULTS
   const hyperlinks =
     prefs === VERBATIM_RENDER_PREFS ? false : (options.hyperlinks ?? supportsHyperlinks())
@@ -967,10 +950,114 @@ export function cellToTerminalBlock(cell: Cell, options: CellRenderOptions): Ter
     spans: options.trailingBlank === false ? rendered.spans : [...rendered.spans, BREAK],
     width: options.width,
     ...(rendered.target ? { target: rendered.target } : {}),
-    // Preformatted bash output and tool diff/result blocks preserve verbatim
-    // whitespace and indentation with hard character-cell wrapping.
-    ...(cell.kind === "bash" || cell.kind === "tool" ? { hard: true } : {}),
+    // Tool diff/result blocks preserve verbatim whitespace and indentation
+    // with hard character-cell wrapping.
+    ...(cell.kind === "tool" ? { hard: true } : {}),
   })
+}
+
+/**
+ * A shell command's output as rows, one hard-wrapped run per line, so output
+ * that grows lays out only its new lines (B02). Terminal controls are removed
+ * per line and a CRLF ends a line as an LF does; a lone CR still breaks the row
+ * (progress output), without the gutter.
+ */
+interface BashOutputLayout {
+  width: number
+  style: TerminalStyle
+  output: string
+  /** Where the output's last line starts: every line before it is final. */
+  lastStart: number
+  /** Rows of the lines before the last. */
+  settledRows: TerminalLine[]
+  /** Plain text of the lines before the last, each with its newline. */
+  settledPlain: string
+}
+
+/** The output layout behind each bash block, for the next layout to extend. */
+const BASH_OUTPUT_LAYOUTS = new WeakMap<TerminalBlock, BashOutputLayout>()
+
+function bashOutputLine(
+  line: string,
+  style: TerminalStyle,
+  width: number
+): { rows: TerminalLine[]; plain: string } {
+  const text = RULE + line
+  return {
+    rows: wrapTerminalSpans([{ text, style }], width, { hard: true }),
+    plain: sanitizeTerminalText(text),
+  }
+}
+
+/** Lay out the final lines of `output`, after those `prior` laid out when the
+ * output only grew since at the same width and style. */
+function layoutBashOutput(
+  output: string,
+  style: TerminalStyle,
+  width: number,
+  prior: BashOutputLayout | undefined
+): BashOutputLayout {
+  const extend =
+    prior !== undefined &&
+    prior.width === width &&
+    prior.style === style &&
+    output.startsWith(prior.output)
+  let lastStart = extend ? prior.lastStart : 0
+  let settledPlain = extend ? prior.settledPlain : ""
+  const settled: TerminalLine[] = []
+  for (
+    let end = output.indexOf("\n", lastStart);
+    end !== -1;
+    end = output.indexOf("\n", lastStart)
+  ) {
+    const line = output.slice(
+      lastStart,
+      output[end - 1] === "\r" && end > lastStart ? end - 1 : end
+    )
+    const laid = bashOutputLine(line, style, width)
+    for (const row of laid.rows) settled.push(row)
+    settledPlain += laid.plain + "\n"
+    lastStart = end + 1
+  }
+  const kept = extend ? prior.settledRows : []
+  return {
+    width,
+    style,
+    output,
+    lastStart,
+    settledRows: settled.length > 0 ? kept.concat(settled) : kept,
+    settledPlain,
+  }
+}
+
+/** A bash cell: its command header, then each output line behind the gutter. */
+function bashTerminalBlock(cell: BashCell, options: CellRenderOptions): TerminalBlock {
+  const t = createCliTranslator(options.locale, "cliUiCommon")
+  const header = [
+    seg("! ", "accent", { bold: true }),
+    seg(cell.command, "plain", { bold: true }),
+    ...(cell.status === "running"
+      ? [seg(cell.background ? ` ${t("cell.bashBackground")} …` : " …", "warning")]
+      : []),
+  ]
+  let lines = wrapTerminalSpans(header, options.width, { hard: true })
+  let plainText = header.map((span) => sanitizeTerminalText(span.text)).join("")
+  let layout: BashOutputLayout | undefined
+  if (cell.output) {
+    const style: TerminalStyle = cell.status === "error" ? "danger" : "muted"
+    const prior = options.previous && BASH_OUTPUT_LAYOUTS.get(options.previous)
+    layout = layoutBashOutput(cell.output, style, options.width, prior)
+    const last = bashOutputLine(cell.output.slice(layout.lastStart), style, options.width)
+    lines = lines.concat(layout.settledRows, last.rows)
+    plainText += "\n" + layout.settledPlain + last.plain
+  }
+  if (options.trailingBlank !== false) {
+    lines.push(BLANK_ROW)
+    plainText += "\n"
+  }
+  const block: TerminalBlock = { id: cell.id, lines, plainText, rowCount: lines.length }
+  if (layout) BASH_OUTPUT_LAYOUTS.set(block, layout)
+  return block
 }
 
 /** How an in-flight reply is laid out: the assistant-cell options of
@@ -1073,11 +1160,23 @@ export interface TerminalBlockCacheKey {
  * update serializes only the cells it touched instead of the whole history. */
 const RENDER_REVISIONS = new WeakMap<Cell, string>()
 
-/** Hidden task replay data cannot affect pixels or become part of cache keys. */
+/** Revisions handed to bash cell objects so far. */
+let bashRevisions = 0
+
+/** Hidden task replay data cannot affect pixels or become part of cache keys.
+ * A shell command's output grows chunk by chunk, and serializing it on every
+ * chunk would cost its whole length each time, so a bash cell's revision is a
+ * serial number per cell object instead (B02): every change is a new object.
+ * An equal copy is a new revision too, and its layout extends the old block. */
 export function cellRenderRevision(cell: Cell): string {
   const cached = RENDER_REVISIONS.get(cell)
   if (cached !== undefined) return cached
   let revision: string
+  if (cell.kind === "bash") {
+    revision = `bash#${++bashRevisions}`
+    RENDER_REVISIONS.set(cell, revision)
+    return revision
+  }
   try {
     revision = JSON.stringify(
       cell.kind === "todo" ? cell.todos.map((todo) => [todo.status, todoLabel(todo)]) : cell
@@ -1109,11 +1208,16 @@ export class TerminalBlockCache {
   private hits = 0
   private misses = 0
 
-  get(key: TerminalBlockCacheKey, build: () => TerminalBlock): TerminalBlock {
+  /** The block for `key`, built on a miss from the block last laid out for
+   * the same id (under any key), which a builder may extend. */
+  get(
+    key: TerminalBlockCacheKey,
+    build: (previous?: TerminalBlock) => TerminalBlock
+  ): TerminalBlock {
     const cached = this.peek(key)
     if (cached) return cached
     this.misses += 1
-    const block = build()
+    const block = build(this.entries.get(key.id)?.block)
     this.entries.set(key.id, { ...key, block })
     return block
   }

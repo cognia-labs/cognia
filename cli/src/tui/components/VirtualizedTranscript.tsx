@@ -79,7 +79,8 @@ const CONTENT_CHANGE_LAYOUT_LIMIT = 32
 /** One transcript block: its cache key and how to build it at that key. */
 interface LayoutEntry {
   key: TerminalBlockCacheKey
-  build: () => TerminalBlock
+  /** Lay the block out; `previous` is the block last laid out for its id. */
+  build: (previous?: TerminalBlock) => TerminalBlock
 }
 
 /** A row's leading gutter: indentation and the quote / code bars a renderer
@@ -285,8 +286,9 @@ export function VirtualizedTranscript({
           preferences: `${locale}:${cellVerbose ? "verbose" : "compact"}:${blank}:${graphics}:${linksEnabled}${reveal ? `:reveal:${reveal.line}:${reveal.query}` : ""}`,
           revision: cellRenderRevision(cell),
         },
-        build: () =>
+        build: (previous) =>
           cellToTerminalBlock(cell, {
+            ...(previous ? { previous } : {}),
             width: cellWidth,
             verbose: cellVerbose,
             prefs,

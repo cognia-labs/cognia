@@ -266,12 +266,9 @@ export const MarkdownLine = React.memo(function MarkdownLine({
       const head = truncateToWidth(`╭─ ${label} `, frame)
       const top = head + "─".repeat(Math.max(0, frame - stringWidth(head)))
       const highlightedLine =
-        line.blockText !== undefined && line.lineIndex !== undefined
-          ? (highlightBlockLinesCached(line.blockText, line.lang, codeHi.theme, codeHi.key)[
-              line.lineIndex
-            ] ?? line.text)
-          : (highlightBlockLinesCached(line.text, line.lang, codeHi.theme, codeHi.key)[0] ??
-            line.text)
+        highlightBlockLinesCached(line.highlightText, line.lang, codeHi.theme, codeHi.key)[
+          line.highlightIndex
+        ] ?? line.text
       return (
         <Box flexDirection="column" width={maxWidth}>
           {line.first ? (

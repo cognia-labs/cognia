@@ -22,10 +22,13 @@ export type MdLine =
   | { kind: "paragraph"; spans: MdSpan[] }
   // One physical line of a fenced code block. `first`/`last` flag the block's
   // boundary lines so the renderer can draw a framed top rule (with the language
-  // label) and a closing rule around the highlighted body. `width` is the block's
-  // widest line (display columns) so the frame can be sized to its content.
-  // `blockText` + `lineIndex` allow whole-block syntax highlighting (P19) so
-  // multi-line comments, template strings and docstrings preserve lexer state.
+  // label) and a closing rule around the highlighted body. `width`, on those two
+  // lines only, is the block's widest line (display columns) so the frame can be
+  // sized to its content; the lines between never depend on it.
+  // `highlightText` + `highlightIndex` highlight the line in context (P19) so
+  // multi-line comments, template strings and docstrings keep lexer state: the
+  // text is the line's highlight window (see `CODE_HIGHLIGHT_CHUNK` in
+  // tokenize.ts), shared by every line of that window.
   | {
       kind: "code"
       lang?: string
@@ -33,8 +36,8 @@ export type MdLine =
       first?: boolean
       last?: boolean
       width?: number
-      blockText?: string
-      lineIndex?: number
+      highlightText: string
+      highlightIndex: number
     }
   // A blockquote line. `depth` is the nesting level (1 = outermost) so the
   // renderer can cascade the `│ ` gutter for `> >` quotes.
