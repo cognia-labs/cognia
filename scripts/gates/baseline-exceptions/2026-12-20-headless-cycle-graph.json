@@ -1,0 +1,8 @@
+{
+  "file": "scripts/gates/modules-baseline.json",
+  "measure": "cycles",
+  "allowGrowth": 7,
+  "owner": "lib/modules",
+  "repaymentPhase": "4",
+  "reason": "G6 now builds its owner graph from value imports among lib/, stores/ and types/, not lib/ alone, so cycles that pass through a types/ or stores/ file are counted. No import changed: seven owners (i18n, network-proxy, observability, plugin-runtime, project, stores-root, system) were already in the largest cycle through those layers, which takes it from 164 to 171. Each is repaid by inverting the import that ties it in."
+}

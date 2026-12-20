@@ -1,0 +1,8 @@
+{
+  "file": "scripts/gates/modules-baseline.json",
+  "measure": "cycle-members",
+  "allowGrowth": 7,
+  "owner": "lib/modules",
+  "repaymentPhase": "4",
+  "reason": "The same change as 2026-12-20-headless-cycle-graph.json: counting value imports through types/ and stores/ records seven owners that were already in the largest cycle (i18n, network-proxy, observability, plugin-runtime, project, stores-root, system). No import changed."
+}

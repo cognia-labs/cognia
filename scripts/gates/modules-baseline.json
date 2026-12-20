@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "note": "Measures of the module gate (scripts/gates/check-modules.mjs, ADR-0250 §14). Every one may only fall: `direction` (G2, blocking since M1), `publicApi` (G3, blocking since M1), `tableAccess` (G4, blocking since M2), `settingsAccess` (G4, blocking since M3), `cycles` and `cycleMembers` (G6), `size` (G7) and `vendorNeutral` (G8). scripts/gates/check-baseline-growth.mjs compares this file against the merge base. Rewrite it with `--write-baseline` only after paying a measure down.",
+  "note": "Measures of the module gate (scripts/gates/check-modules.mjs, ADR-0250 §14). Every one may only fall: `direction` (G2, blocking since M1), `publicApi` (G3, blocking since M1), `tableAccess` (G4, blocking since M2), `settingsAccess` (G4, blocking since M3), `cycles` and `cycleMembers` (G6, over the headless owner graph: value imports among lib/, stores/ and types/), `size` (G7) and `vendorNeutral` (G8). scripts/gates/check-baseline-growth.mjs compares this file against the merge base. Rewrite it with `--write-baseline` only after paying a measure down.",
   "cycles": {
-    "largestLibComponent": 164
+    "largestLibComponent": 171
   },
   "cycleMembers": [
     "a2ui",
@@ -71,6 +71,7 @@
     "headless",
     "host-admin",
     "host-secrets",
+    "i18n",
     "icons",
     "identity",
     "images",
@@ -94,8 +95,10 @@
     "native",
     "navigation",
     "network",
+    "network-proxy",
     "notifications",
     "oauth",
+    "observability",
     "perf",
     "pet",
     "pi-packages",
@@ -105,8 +108,10 @@
     "plugin-convert",
     "plugin-devtools",
     "plugin-marketplace",
+    "plugin-runtime",
     "policy",
     "profile",
+    "project",
     "project-coordinator",
     "project-environment",
     "project-knowledge",
@@ -142,10 +147,12 @@
     "squads",
     "stack",
     "storage",
+    "stores-root",
     "subscription",
     "support-agent",
     "support-report",
     "sync",
+    "system",
     "task-workspace",
     "tasks",
     "tauri",

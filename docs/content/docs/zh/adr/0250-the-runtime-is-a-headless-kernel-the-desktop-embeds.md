@@ -478,6 +478,11 @@ M 开头的各行是 §14 的模块线。它们与内核各阶段并行，遵循
   - **collab 成为清单模块**，提供 `shared-session-access` 端口，内核通过 `lib/execution/shared-session-access.ts` 读取。没有提供方时一律拒绝：共享会话的读取和本地修改都被拒绝，也不认为有正在运行的共享任务。`lib/collab/file-host.ts` 移到 `lib/filespace/collab-file-host.ts`，解开了声明清单会造成的环。`lib/identity` 对 collab 登录与连接部分的引用仍留在基线里，要另做一个连接端口。
   - **appearance** 通过 `pluginApi` 提供 `theme` 插件命名空间以及 `themes`、`theme-pack` 两个桥，插件管理器像其他模块桥一样用 `moduleBridge` 注册它们。
   - **新增端口：** `personal-delivery`、`background-runs`、`wallpaper-assets-backup`、`shared-session-access`。账户数据库名和账户 ID 校验移到基础层（`lib/runtime/account-database-name.ts`），数据层不再为此引用账户内核。
+- **修订（2026-12-20）：模块门禁按代码实际行为判断。** 对 `audit:modules` 的一次审查发现，门禁有几处只看文件名、函数名或路径，没有看代码。27412817a7 和 744c682ce3 修复了大部分，加入本修订的改动修复其余部分。
+  - **端口。** provision 的 `load` 必须解析为端口 ID 对应的契约（`BoundPortProvision`）。契约文件只有把自己的 ID 加进 `PortMap` 或 `PortCollectionMap`，才算声明了端口。`requires` 按代码实际调用的绑定统计，不按函数名。提供方文件不能列为 `api`。
+  - **归属。** 路径覆盖不能拿走模块的清单文件；清单的 `owner` 必须是 `.github/CODEOWNERS` 按 GitHub 匹配规则分配给该路径的所有者。
+  - **公开接口。** 只有 type-only 导入 `types/**` 才免于 G3 和 G4：从 `types/<id>/` 读取的值属于 `<id>` 的代码。`ARTIFACT_TYPES` 移到插件契约中 `ArtifactType` 旁边，上文记录的 workflow → artifact 反转因此保留。重导出两个及以上应用文件的 `api` 文件就是 barrel，不论它还声明了什么；已拆分六个。只有模块可以导入 shell 的贡献工具包。
+  - **G6 与 G7。** 环图由 `lib/`、`stores/`、`types/` 之间的值导入构成，基线记录每个环的每个成员，所以比最大环小的新环也会失败。有七个所有者原本就经这些层连进环里，最大环因此从 164 变为 171（有例外记录）。模块求值时就执行的 `import()` 计为 eager。
 
 **模块之间怎么通信。**
 - **公开接口文件。** 一个模块只能通过另一个模块 `api` 里列出的具体文件，以及 `types/<id>/**`，来 import 它。不建 barrel，这是 `check-root-loading-boundaries` 已有的要求。对方必须写在 `dependsOn` 里，且 `dependsOn` 图无环。

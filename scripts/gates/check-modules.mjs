@@ -27,7 +27,9 @@
  *                  the sanctioned inversion and are not source files here.
  *   G3 public API  an import between two modules where either has a manifest
  *                  reaches only a file the target lists as `api` (its
- *                  manifest's, or its table row's), or `types/**`. An `api`
+ *                  manifest's, or its table row's), or `types/**` for a
+ *                  type-only import. A value read from `types/<id>/` is a
+ *                  dependency on `<id>` like any other (G3 and G4). An `api`
  *                  file is never a barrel. Existing violations are baselined
  *                  (fingerprint `file -> target`); a new one fails. Imports
  *                  among subsystems still in the table join as each gains a
@@ -60,10 +62,12 @@
  *                  sidecar's `PER_CALL_PLUGIN_TOOL_NAMES`; one module at most
  *                  places a context section in the `identity` slot.
  *   G6 cycles      `dependsOn` across manifests is acyclic (blocking), the
- *                  largest strongly connected component of the lib/ owner
- *                  graph may only shrink, and no node joins a cycle: every
- *                  member of every cycle is recorded (`cycleMembers`), so a
- *                  new cycle smaller than the largest fails too.
+ *                  largest strongly connected component of the headless
+ *                  owner graph (value imports among lib/, stores/ and
+ *                  types/; the baseline keeps the key `largestLibComponent`)
+ *                  may only shrink, and no node joins a cycle: every member
+ *                  of every cycle is recorded (`cycleMembers`), so a new
+ *                  cycle smaller than the largest fails too.
  *   G7 size        module count, experimental modules, Dexie tables, tables
  *                  no manifest claims, data modules with a single user,
  *                  `SettingsState` members, settings-store importers and the
@@ -157,6 +161,8 @@ export const DATA_LAYER_PATH = "lib/db/"
 export const CLASSES = ["foundation", "kernel", "module", "shell"]
 const RANK = { foundation: 0, kernel: 1, module: 2, shell: 3 }
 const UI_LAYERS = new Set(["app", "components", "hooks"])
+/** The layers whose value imports form the G6 graph: everything that runs without a UI. */
+const HEADLESS_LAYERS = new Set(["lib", "stores", "types"])
 
 /**
  * Framework directories that must stay vendor-neutral (G8), each with the
@@ -1898,7 +1904,7 @@ export function computeModules(ctx) {
   const direction = []
   const publicApi = []
   const actualDeps = new Map()
-  const libGraph = new Map()
+  const headlessGraph = new Map()
   const vendorNeutral = []
   const settingsImporters = new Set()
   // Files that reach the settings directly: the store, a view or the data module.
@@ -1957,7 +1963,9 @@ export function computeModules(ctx) {
         source.class === "module" &&
         destination.class === "module" &&
         (manifests.host.has(source.owner) || manifests.host.has(destination.owner)) &&
-        !target.startsWith("types/")
+        // A type-only import of types/** crosses no runtime boundary; a value
+        // read from a module's types/ directory is that module's code.
+        !(target.startsWith("types/") && record.typeOnly)
       ) {
         if (manifests.host.has(source.owner) && source.owner !== destination.owner) {
           if (!actualDeps.has(source.owner)) actualDeps.set(source.owner, new Set())
@@ -1972,9 +1980,9 @@ export function computeModules(ctx) {
         source.class === "module" && destination.class === "shell" && shellApi.has(target)
       if (RANK[source.class] < RANK[destination.class] && !contributionKit)
         direction.push(`${file} -> ${destination.node}`)
-      if (source.layer === "lib" && destination.layer === "lib") {
-        if (!libGraph.has(source.node)) libGraph.set(source.node, new Set())
-        libGraph.get(source.node).add(destination.node)
+      if (HEADLESS_LAYERS.has(source.layer) && HEADLESS_LAYERS.has(destination.layer)) {
+        if (!headlessGraph.has(source.node)) headlessGraph.set(source.node, new Set())
+        headlessGraph.get(source.node).add(destination.node)
       }
     }
     if (framework)
@@ -2027,8 +2035,8 @@ export function computeModules(ctx) {
       publicApi: sorted([...new Set(publicApi)]),
       tableAccess: sorted(tableAccess),
       settingsAccess: sorted(settingsAccess),
-      cycles: { largestLibComponent: largestComponent(libGraph).largest },
-      cycleMembers: cycleMembers(libGraph),
+      cycles: { largestLibComponent: largestComponent(headlessGraph).largest },
+      cycleMembers: cycleMembers(headlessGraph),
       size: {
         modules: classCount("module"),
         experimental: [...manifests.host.values()].filter(
@@ -2051,7 +2059,7 @@ export function computeModules(ctx) {
 }
 
 const BASELINE_NOTE =
-  "Measures of the module gate (scripts/gates/check-modules.mjs, ADR-0250 §14). Every one may only fall: `direction` (G2, blocking since M1), `publicApi` (G3, blocking since M1), `tableAccess` (G4, blocking since M2), `settingsAccess` (G4, blocking since M3), `cycles` and `cycleMembers` (G6), `size` (G7) and `vendorNeutral` (G8). scripts/gates/check-baseline-growth.mjs compares this file against the merge base. Rewrite it with `--write-baseline` only after paying a measure down."
+  "Measures of the module gate (scripts/gates/check-modules.mjs, ADR-0250 §14). Every one may only fall: `direction` (G2, blocking since M1), `publicApi` (G3, blocking since M1), `tableAccess` (G4, blocking since M2), `settingsAccess` (G4, blocking since M3), `cycles` and `cycleMembers` (G6, over the headless owner graph: value imports among lib/, stores/ and types/), `size` (G7) and `vendorNeutral` (G8). scripts/gates/check-baseline-growth.mjs compares this file against the merge base. Rewrite it with `--write-baseline` only after paying a measure down."
 
 /** Compare the computed measures with the baseline. */
 export function compare(measures, baseline) {
@@ -2108,7 +2116,7 @@ export function compare(measures, baseline) {
   const cycles = listDelta("cycleMembers", measures.cycleMembers ?? [], baseline.cycleMembers)
   if (cycles.added.length)
     failures.push(
-      `G6 cycles: ${cycles.added.length} node(s) joined a lib cycle — break the import that closes it (a port, a contribution, or moving the code to its owner); a member that must stay needs a record under scripts/gates/baseline-exceptions/\n${cycles.added
+      `G6 cycles: ${cycles.added.length} node(s) joined a headless cycle (lib/, stores/, types/) — break the import that closes it (a port, a contribution, or moving the code to its owner); a member that must stay needs a record under scripts/gates/baseline-exceptions/\n${cycles.added
         .map((node) => `  ${node}`)
         .join("\n")}`
     )
@@ -2204,7 +2212,7 @@ export function main(argv = [], output = console) {
     return 1
   }
   output.log(
-    `[modules] OK — ${result.owners.size} files across ${result.registry.size} owners (${result.tableRows} still in the transitional table); ${result.measures.direction.length} direction edge(s) baselined, largest lib cycle ${result.measures.cycles.largestLibComponent}`
+    `[modules] OK — ${result.owners.size} files across ${result.registry.size} owners (${result.tableRows} still in the transitional table); ${result.measures.direction.length} direction edge(s) baselined, largest headless cycle ${result.measures.cycles.largestLibComponent}`
   )
   return 0
 }

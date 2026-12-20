@@ -44,13 +44,16 @@ only literals and lazy `() => import("…")` entries.
   like any other.
 
 - **G3, public API.** An import into or out of a manifest module must reach
-  `types/**` or a file the target lists as `api`. An `api` file is never a
-  barrel: a file that re-exports two or more of the app's own files, whatever
-  else it declares, because it would make every file it passes on public
-  through one entry. Passing on a package (`@cognia/*`, npm) or `types/**`,
-  which every module may import anyway, does not count. If you need another
-  module's internal file, add it to the owner's `api`; do not baseline the
-  import.
+  a file the target lists as `api`, or `types/**` when the import is
+  type-only. A value read from `types/<id>/` (a constant, a default, a
+  function) is `<id>`'s code: the file goes in `<id>`'s `api` and `<id>` in
+  `dependsOn` (G4). A list several modules share, such as every value of a
+  contract union, belongs in the contract package beside the type. An `api`
+  file is never a barrel: a file that re-exports two or more of the app's own
+  files, whatever else it declares, because it would make every file it
+  passes on public through one entry. Passing on a package (`@cognia/*`, npm)
+  or a `types/**` file does not count. If you need another module's internal
+  file, add it to the owner's `api`; do not baseline the import.
 - **G4, declared = actual.**
   - `dependsOn` names exactly the modules the files import, and `requires`
     exactly the ports they ask for.
@@ -341,10 +344,11 @@ A `per-call` tool must also be on `PER_CALL_PLUGIN_TOOL_NAMES`
     list.
   - At most one `identity` slot exists.
   - Every required port has a provider.
-- **G6 cycles.** `dependsOn` is acyclic, the largest `lib/` cycle only
-  shrinks, and no owner joins a `lib/` cycle: `cycleMembers` in the baseline
-  lists every member of every cycle, so a new cycle fails even when it is
-  smaller than the largest.
+- **G6 cycles.** `dependsOn` is acyclic. The owner graph of value imports
+  among `lib/`, `stores/` and `types/` (everything that runs without a UI)
+  has a largest cycle that only shrinks (`cycles.largestLibComponent`), and no
+  owner joins a cycle: `cycleMembers` in the baseline lists every member of
+  every cycle, so a new cycle fails even when it is smaller than the largest.
 - **G7 size.** These counts only shrink:
   - modules and experimental modules;
   - Dexie tables and unclaimed tables;

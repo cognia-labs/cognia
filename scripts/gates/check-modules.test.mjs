@@ -511,6 +511,27 @@ test("G3: passing on a package or types/** is not a barrel; two app files are", 
   ])
 })
 
+test("G3/G4: a value read from types/<id>/ depends on <id>; a type-only import does not", () => {
+  const result = run({
+    [OWNERSHIP_FILE]: ownership({ modules: "kernel" }),
+    "lib/modules/define.ts": DEFINE,
+    "lib/crew/module.ts": hostManifest("crew"),
+    "lib/pet/module.ts": hostManifest("pet"),
+    "lib/crew/run.ts": [
+      'import type { Shape } from "@/types/pet/shape"',
+      'import { PET_KINDS } from "@/types/pet/kinds"',
+      "export const run = (shape: Shape) => [shape, PET_KINDS]",
+      "",
+    ].join("\n"),
+    "types/pet/shape.ts": "export type Shape = 1\n",
+    "types/pet/kinds.ts": 'export const PET_KINDS = ["cat"]\n',
+  })
+  assert.deepEqual(declarationErrors(result), [
+    'G4 lib/crew/module.ts: "crew" imports module "pet" but its dependsOn does not name it',
+  ])
+  assert.deepEqual(result.measures.publicApi, ["lib/crew/run.ts -> types/pet/kinds.ts"])
+})
+
 test("G4: dependsOn names exactly the modules a manifest's files import", () => {
   const result = run({
     [OWNERSHIP_FILE]: ownership({ modules: "kernel", pet: "module", twin: "module", ui: "shell" }),
@@ -2638,6 +2659,20 @@ test("G6, G7 and G8 fail on growth and hint when paid down", () => {
   assert.ok(paid.hints.includes("size.tables: 2 < baseline 3"))
 })
 
+test("G6: value imports through types/ and stores/ close a cycle as lib/ ones do", () => {
+  // a's half of the cycle passes through types/b/ (b's) and stores/c/ (c's);
+  // a type-only import adds no edge.
+  const result = run({
+    [OWNERSHIP_FILE]: ownership({ a: "kernel", b: "kernel", c: "kernel", d: "kernel" }),
+    "lib/a/m.ts": `import { B } from "@/types/b/vocab"\nimport type { D } from "@/lib/d/m"\nexport const a = B\n`,
+    "types/b/vocab.ts": `import { c } from "@/stores/c/store"\nexport const B = c\n`,
+    "stores/c/store.ts": `import { a } from "@/lib/a/m"\nexport const c = a\n`,
+    "lib/d/m.ts": `import { a } from "@/lib/a/m"\nexport type D = typeof a\nexport const d = a\n`,
+  })
+  assert.equal(result.measures.cycles.largestLibComponent, 3)
+  assert.deepEqual(result.measures.cycleMembers, ["a", "b", "c"])
+})
+
 test("G6: a new cycle smaller than the largest fails; every member is recorded", () => {
   // An existing three-node cycle, and a new independent two-node one.
   const result = run({
@@ -2659,7 +2694,7 @@ test("G6: a new cycle smaller than the largest fails; every member is recorded",
   const before = { ...MEASURES, cycles: { largestLibComponent: 3 }, cycleMembers: ["a", "b", "c"] }
   const grown = compare({ ...MEASURES, ...pick(result.measures) }, before)
   assert.ok(
-    grown.failures.some((f) => f.startsWith("G6 cycles: 2 node(s) joined a lib cycle")),
+    grown.failures.some((f) => f.startsWith("G6 cycles: 2 node(s) joined a headless cycle")),
     grown.failures.join("\n")
   )
   assert.ok(!grown.failures.some((f) => f.startsWith("G6 cycles.largestLibComponent")))
