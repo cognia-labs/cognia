@@ -1174,6 +1174,38 @@ test("G5: a port contract imports packages, types/**, foundation and kernel code
   )
 })
 
+test("G2: a types/** file reads runtime values only from types/** and packages", () => {
+  const result = run({
+    [OWNERSHIP_FILE]: ownership({ subscription: "kernel", utils: "foundation", pet: "module" }),
+    "types/subscription/presets.ts": [
+      'import { getProvider } from "@/lib/subscription/registry"',
+      'import type { Plan } from "@/lib/subscription/plan"',
+      'import { type Tier, type Seat } from "@/lib/subscription/tier"',
+      'import { CURRENCIES } from "@/types/subscription/currency"',
+      'import { slug } from "@cognia/strings/slug"',
+      'export { clamp } from "@/lib/utils/clamp"',
+      "export type Preset = ReturnType<typeof getProvider> & Plan & Tier & Seat & typeof CURRENCIES",
+      'export const load = () => import("@/lib/pet/brain")',
+      'export type Brain = import("@/lib/pet/brain").Brain',
+      "export const id = slug",
+    ].join("\n"),
+    "types/subscription/currency.ts": "export const CURRENCIES = []\n",
+    "lib/subscription/registry.ts": "export function getProvider() { return 1 }\n",
+    "lib/subscription/plan.ts": "export type Plan = 1\n",
+    "lib/subscription/tier.ts": "export type Tier = 1\nexport type Seat = 1\n",
+    "lib/utils/clamp.ts": "export const clamp = 1\n",
+    "lib/pet/brain.ts": "export type Brain = 1\n",
+  })
+  assert.deepEqual(
+    result.errors.filter((e) => e.includes("types/** reads a runtime value")),
+    [
+      "G2 types/subscription/presets.ts: types/** reads a runtime value from lib/subscription/registry.ts; move the code that needs it out of types/, beside lib/subscription/registry.ts",
+      "G2 types/subscription/presets.ts: types/** reads a runtime value from lib/utils/clamp.ts; move the code that needs it out of types/, beside lib/utils/clamp.ts",
+      "G2 types/subscription/presets.ts: types/** reads a runtime value from lib/pet/brain.ts; move the code that needs it out of types/, beside lib/pet/brain.ts",
+    ]
+  )
+})
+
 test("declaredPorts reads one port per contract file under types/modules/ports/", () => {
   const sources = {
     "types/modules/ports/speech.ts": contract("speech"),

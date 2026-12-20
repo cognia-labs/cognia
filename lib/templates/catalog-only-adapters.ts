@@ -15,7 +15,7 @@ import { TASK_TEMPLATES } from "@/lib/scheduler/task-templates"
 import {
   buildPresetTemplates,
   type PresetTemplateProvider,
-} from "@/types/subscription/preset-templates"
+} from "@/lib/subscription/core/preset-templates"
 import { projectPortableTemplateValue } from "./adapters"
 import { TemplateCatalog } from "./catalog"
 import {

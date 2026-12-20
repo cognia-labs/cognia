@@ -25,6 +25,9 @@
  *                  a module importing it is not an edge; foundation and the
  *                  kernel importing it still are. The generated registries are
  *                  the sanctioned inversion and are not source files here.
+ *                  A `types/**` file reads runtime values only from `types/**`
+ *                  and packages (blocking): implementation does not live
+ *                  under types/.
  *   G3 public API  an import between two modules where either has a manifest
  *                  reaches only a file the target lists as `api` (its
  *                  manifest's, or its table row's), or `types/**` for a
@@ -1020,6 +1023,30 @@ export function portContractImportErrors(ctx, files, owners) {
 }
 
 /**
+ * G2: `types/**` is the type surface of app code, the bottom of its layers. A
+ * file there reads runtime values only from other `types/**` files and from
+ * packages. A value read from `app/`, `components/`, `hooks/`, `lib/` or
+ * `stores/` means implementation lives under types/, where its dependency
+ * hides behind the path that G3 and G4 exempt for type-only imports.
+ */
+export function typesValueImportErrors(ctx, files) {
+  const errors = []
+  for (const file of files) {
+    if (!file.startsWith("types/")) continue
+    for (const record of importsIn(ctx, file)) {
+      if (record.typeOnly) continue
+      const target = resolveModule(ctx, record.spec, file)
+      if (!target || target.startsWith("types/") || !LAYERED_ROOTS.includes(target.split("/")[0]))
+        continue
+      errors.push(
+        `G2 ${file}: types/** reads a runtime value from ${target}; move the code that needs it out of types/, beside ${target}`
+      )
+    }
+  }
+  return errors
+}
+
+/**
  * Ports (G4, G5). A manifest module's `requires` names exactly the ports its
  * files ask for (with or without `?`), and a port it requires without `?` has
  * an active provider. A module does not require a port it provides.
@@ -1916,6 +1943,7 @@ export function computeModules(ctx) {
     ...registryErrors(ctx, manifests),
     ...portErrors(ctx, manifests, owners),
     ...portContractImportErrors(ctx, files, owners),
+    ...typesValueImportErrors(ctx, files),
     ...promptContributionErrors(ctx, manifests, owners),
     ...perCallToolErrors(ctx, manifests),
   ]

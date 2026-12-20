@@ -37,6 +37,9 @@ only literals and lazy `() => import("…")` entries.
   - Foundation imports nothing above it.
   - The kernel imports no module and no shell.
   - A module imports no shell.
+  - A `types/**` file reads runtime values only from other `types/**` files
+    and packages. Code that calls into `lib/`, `stores/`, `hooks/`,
+    `components/` or `app/` belongs beside what it calls, not under `types/`.
 
   A shell's contribution kit (settings section parts, search provider helpers)
   is listed as that shell's `api` in the ownership table, so modules may import
@@ -150,6 +153,9 @@ agent loaders named by bare file name live in
 
 - A port's contract lives in `types/modules/ports/<id>.ts` and merges into
   `PortMap`. That directory is the list of ports.
+- The contract states the port in its own terms. It imports packages,
+  `types/**`, the foundation and the kernel, never a module's or a shell's
+  code, so reading it never means loading the implementation (G5).
 - One active module `provides` it as `{ port, load }`.
 - Callers use `loadPort`, `readPort` or `usePort`
   (`hooks/modules/use-port.ts`), never the implementation. They get `null`
@@ -343,7 +349,8 @@ A `per-call` tool must also be on `PER_CALL_PLUGIN_TOOL_NAMES`
   - Each tool name has one declarer, and `per-call` tools are on the sidecar
     list.
   - At most one `identity` slot exists.
-  - Every required port has a provider.
+  - Every required port has a provider, and a port contract imports no module
+    or shell code (§3).
 - **G6 cycles.** `dependsOn` is acyclic. The owner graph of value imports
   among `lib/`, `stores/` and `types/` (everything that runs without a UI)
   has a largest cycle that only shrinks (`cycles.largestLibComponent`), and no

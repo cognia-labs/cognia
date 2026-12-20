@@ -13,7 +13,7 @@ jest.mock("next-intl", () => ({
 }))
 
 // Deterministic template set so the dropdown content is predictable.
-jest.mock("@/types/subscription/preset-templates", () => ({
+jest.mock("@/lib/subscription/core/preset-templates", () => ({
   buildPresetTemplates: (provider: "anthropic" | "codex") => [
     { templateId: "custom", label: "Custom", baseUrl: "", provider },
     {

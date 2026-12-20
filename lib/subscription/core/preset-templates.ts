@@ -1,5 +1,5 @@
 // Preset templates — a pure projection of the Provider System catalog
-// (`types/provider/built-in-provider-catalog.ts`) into ready-to-instantiate
+// (`@cognia/provider-types/built-in-provider-catalog`) into ready-to-instantiate
 // subscription presets. No duplicate endpoint table: when the catalog grows,
 // the template list grows for free.
 //
@@ -13,7 +13,7 @@ import {
   type BuiltInProviderCatalogEntry,
 } from "@cognia/provider-types/built-in-provider-catalog"
 
-import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
+import { getSubscriptionProvider } from "./provider-registry"
 
 /** Subscription providers that offer preset templates. */
 export type PresetTemplateProvider = string

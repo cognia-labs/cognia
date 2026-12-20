@@ -19,6 +19,7 @@ Before changing a manifest, a port, a topic or the module kernel, read `docs/dev
 
 - A contribution (settings section, search provider, slash command, nav entry, agent tool, context section, prompt, built-in skill, runtime, task executor, sync handler, write command, plugin API, workflow node, built-in seed, slot, effect) goes in the owning module's manifest, never into a central registry file. `settingsSections`, `slots` and `effects` belong to the UI manifest (`components/<id>/module.ui.ts`); the rest to the host manifest (`lib/<id>/module.ts`).
 - Cross-module imports reach only files the target lists as `api`, or `types/**` for a type-only import; a value read from `types/<id>/` depends on `<id>`. Needing another module's internal file means listing it as that module's `api`, not baselining the import.
+- `types/**` holds types and constants: it reads runtime values only from `types/**` and packages, and a port contract imports no module or shell code.
 - `dependsOn`, `tables` and `settings.keys` must match what the module's files actually import and touch.
 - `module-ownership.json` and `modules-baseline.json` only shrink. A new row, cycle member, module or vendor branch needs a record under `scripts/gates/baseline-exceptions/`.
 - Run `pnpm audit:modules` after any change here.
