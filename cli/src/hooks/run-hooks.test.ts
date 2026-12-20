@@ -285,22 +285,25 @@ describe("runHooks", () => {
   })
 
   it("posts an http handler's redacted payload through the shared kernel", async () => {
-    const fetchMock = jest
-      .fn()
+    const fetchSpy = jest
+      .spyOn(globalThis, "fetch")
       .mockResolvedValue(new Response(JSON.stringify({ additionalContext: "remote ctx" })))
-    const spawn = jest.fn() as unknown as Spawn
-    const res = await runHooks({
-      event: "UserPromptSubmit",
-      payload: { prompt: "email alice@example.com" },
-      groups: [{ hooks: [{ type: "http", url: "https://hooks.example/p" }] }],
-      spawn,
-      fetch: fetchMock as unknown as typeof fetch,
-    })
-    expect(res.decision.additionalContext).toBe("remote ctx")
-    const body = String((fetchMock.mock.calls[0]![1] as RequestInit).body)
-    expect(body).not.toContain("alice@example.com")
-    expect(body).toContain("<EMAIL_001>")
-    expect(spawn).not.toHaveBeenCalled()
+    try {
+      const spawn = jest.fn() as unknown as Spawn
+      const res = await runHooks({
+        event: "UserPromptSubmit",
+        payload: { prompt: "email alice@example.com" },
+        groups: [{ hooks: [{ type: "http", url: "https://hooks.example/p" }] }],
+        spawn,
+      })
+      expect(res.decision.additionalContext).toBe("remote ctx")
+      const body = String((fetchSpy.mock.calls[0]![1] as RequestInit).body)
+      expect(body).not.toContain("alice@example.com")
+      expect(body).toContain("<EMAIL_001>")
+      expect(spawn).not.toHaveBeenCalled()
+    } finally {
+      fetchSpy.mockRestore()
+    }
   })
 
   it.each([
