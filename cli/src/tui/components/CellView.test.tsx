@@ -1040,6 +1040,28 @@ describe("CellView", () => {
     // inside the approval overlay instead.
     expect(text).not.toContain("step one")
   })
+
+  it("counts a plan's steps and lines in the session's language (A17)", () => {
+    const zh = (cell: Cell) =>
+      render(
+        <CliI18nProvider locale="zh-CN">
+          <CellView cell={cell} />
+        </CliI18nProvider>
+      ).container.textContent ?? ""
+    expect(zh({ id: "1", kind: "plan", raw: "# 方案\n- 第一步\n- 第二步" })).toContain("2 个步骤")
+    expect(renderCell({ id: "2", kind: "plan", raw: "# One\n- only" })).toContain("1 step ·")
+    expect(renderCell({ id: "3", kind: "plan", raw: "Just prose" })).toContain("1 line ·")
+    expect(
+      zh({
+        id: "4",
+        kind: "bash",
+        command: "serve",
+        output: "",
+        status: "running",
+        background: true,
+      })
+    ).toContain("（后台） …")
+  })
 })
 
 it("renders structured output as readable labels with a bounded narrow preview", () => {

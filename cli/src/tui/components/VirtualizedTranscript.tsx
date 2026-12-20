@@ -93,30 +93,38 @@ const ROW_GUTTER = /^[\s│┃|>]+/
  * may continue on the next row behind that row's gutter ("MATC" / "│ H"): the
  * rows are searched as one string with each later row's gutter dropped. Null
  * when the block holds fewer occurrences.
+ *
+ * A tool card that shows only a window of its text marks the row where the
+ * hit's source line starts (`revealRow`): earlier occurrences may be outside
+ * the window, so the scan starts there. A hit is the first occurrence on its
+ * line, so it is the first one from that row on (A14).
  */
 export function blockMatchRow(block: TerminalBlock, hit: SearchHit, query: string): number | null {
   const needle = query.trim().toLowerCase()
   if (!needle) return null
+  const from = block.revealRow ?? 0
+  const occurrence = block.revealRow === undefined ? (hit.occurrence ?? 0) : 0
   const locate = (joinWithSpace: boolean): number | null => {
     let text = ""
     const rowAt: number[] = []
-    block.lines.forEach((line, row) => {
-      const part = (row === 0 ? line.plain : line.plain.replace(ROW_GUTTER, "")).toLowerCase()
-      if (joinWithSpace && row > 0 && text.length > 0 && part.length > 0) {
+    for (let row = from; row < block.lines.length; row++) {
+      const plain = block.lines[row].plain
+      const part = (row === from ? plain : plain.replace(ROW_GUTTER, "")).toLowerCase()
+      if (joinWithSpace && row > from && text.length > 0 && part.length > 0) {
         text += " "
         rowAt.push(row)
       }
       text += part
       for (let i = 0; i < part.length; i++) rowAt.push(row)
-    })
-    let skip = hit.occurrence ?? 0
+    }
+    let skip = occurrence
     for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + needle.length)) {
       if (skip === 0) return rowAt[at]
       skip--
     }
     return null
   }
-  return locate(false) ?? locate(true)
+  return locate(false) ?? locate(true) ?? block.revealRow ?? null
 }
 
 const BlockView = React.memo(function BlockView({

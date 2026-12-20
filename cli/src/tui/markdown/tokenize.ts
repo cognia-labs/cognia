@@ -529,10 +529,15 @@ function normalizeBlanks(lines: MdLine[]): MdLine[] {
   return filtered
 }
 
-/** A link reference definition anywhere in the text. Definitions resolve
+/** Whether lexed text holds a link reference definition. Definitions resolve
  * reference links in every paragraph, before and after them, so text that
- * holds one is always lexed whole. */
-const LINK_DEFINITION = /^ {0,3}\[[^\]\n]+\]:/m
+ * holds one is always lexed whole. The lexer records each one it parses, at the
+ * top level or inside a quote or list item, with a label over several lines
+ * too (A15). */
+function definesLinks(tokens: readonly RawToken[]): boolean {
+  const links = (tokens as { links?: Record<string, unknown> }).links
+  return links !== undefined && Object.keys(links).length > 0
+}
 
 /** The list that opens the still-changing tail: every item but the last is
  * final (the next item's marker ended it), so only the last is lexed again. */
@@ -589,6 +594,8 @@ export class StreamingMarkdownTokenizer {
   private stableSource = ""
   private stableLines: MdLine[] = []
   private open: OpenList | null = null
+  /** The last text held a link reference definition, so it was lexed whole. */
+  private defines = false
   /** Characters handed to the lexer by the last call (render-cost gate). */
   lexedChars = 0
 
@@ -599,7 +606,7 @@ export class StreamingMarkdownTokenizer {
       return this.lines
     }
     this.source = src
-    if (!src.startsWith(this.stableSource) || LINK_DEFINITION.test(src)) this.reset()
+    if (!src.startsWith(this.stableSource) || this.defines) this.reset()
     try {
       this.lines = this.advance(src)
     } catch {
@@ -644,6 +651,13 @@ export class StreamingMarkdownTokenizer {
       tokens = lexer(tail) as unknown as RawToken[]
       this.lexedChars = tail.length
     }
+    if (definesLinks(tokens) && (this.stableSource || this.open)) {
+      // The definition can link text in blocks already final: lex it all.
+      this.reset()
+      this.defines = true
+      return this.advance(src)
+    }
+    this.defines = definesLinks(tokens)
     tokens = this.absorbFinalItems(tokens)
 
     // Block-level cut: the longest run of leading tokens that is final.

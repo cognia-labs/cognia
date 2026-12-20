@@ -299,6 +299,8 @@ export function tailDiffPreview(
 export interface FocusedDiffWindow extends TailTruncatedDiff {
   /** Body lines dropped after the window, 0 when the window reaches the end. */
   after: number
+  /** Index in `lines` of the focused body line, when the diff holds it. */
+  focus?: number
 }
 
 /**
@@ -315,7 +317,7 @@ export function focusedDiffPreview(
 ): FocusedDiffWindow {
   const tail = { ...tailDiffPreview(diff, max), after: 0 }
   const firstBody = diff.findIndex((l) => l.kind !== "meta")
-  if (firstBody === -1 || tail.hidden === 0) return tail
+  if (firstBody === -1) return tail
   const body = diff.slice(firstBody)
   let position = -1
   for (let i = 0, seen = 0; i < body.length; i++) {
@@ -325,12 +327,17 @@ export function focusedDiffPreview(
       break
     }
   }
-  if (position === -1 || position >= body.length - max) return tail
+  if (position === -1) return tail
+  // The tail preview starts `tail.hidden` body lines in, after the meta lines.
+  if (tail.hidden === 0 || position >= body.length - max) {
+    return { ...tail, focus: firstBody + position - tail.hidden }
+  }
   const start = Math.max(0, position - Math.floor(max / 3))
   return {
     lines: [...diff.slice(0, firstBody), ...body.slice(start, start + max)],
     hidden: start,
     after: body.length - start - max,
+    focus: firstBody + position - start,
   }
 }
 

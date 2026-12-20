@@ -718,6 +718,37 @@ describe("cellToTerminalBlock", () => {
   })
 })
 
+describe("localized plan and shell cards (A17)", () => {
+  const plain = (cell: Cell, locale?: "en" | "zh-CN") =>
+    cellToTerminalBlock(cell, {
+      width: 60,
+      verbose: false,
+      hyperlinks: false,
+      trailingBlank: false,
+      ...(locale ? { locale } : {}),
+    }).plainText
+
+  it("titles and sizes a plan in the session's language", () => {
+    const plan: Cell = { id: "p", kind: "plan", raw: "# 方案\n- 一\n- 二\n- 三" }
+    expect(plain(plan, "zh-CN")).toContain("📋 计划待审阅")
+    expect(plain(plan, "zh-CN")).toContain("方案 · 3 个步骤 · 使用 /plan 查看全文")
+    expect(plain({ ...plan, raw: "# One\n- only" })).toContain("One · 1 step · full text via /plan")
+  })
+
+  it("marks a background command in the session's language", () => {
+    const bash: Cell = {
+      id: "b",
+      kind: "bash",
+      command: "serve",
+      output: "",
+      status: "running",
+      background: true,
+    }
+    expect(plain(bash, "zh-CN")).toContain("serve （后台） …")
+    expect(plain(bash)).toContain("serve (background) …")
+  })
+})
+
 describe("TerminalBlockCache", () => {
   it("does not serialize hidden task history in a render revision", () => {
     const cell: Cell = {

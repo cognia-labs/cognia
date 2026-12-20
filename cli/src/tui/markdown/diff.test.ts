@@ -346,9 +346,11 @@ describe("focusedDiffPreview", () => {
 
   it("is the tail preview when the diff is small or the line is in the tail", () => {
     const small: DiffLine[] = [{ kind: "meta", text: "/a" }, ...body(10)]
-    expect(focusedDiffPreview(small, 2)).toEqual({ ...tailDiffPreview(small), after: 0 })
+    expect(focusedDiffPreview(small, 2)).toEqual({ ...tailDiffPreview(small), after: 0, focus: 3 })
     const large: DiffLine[] = [{ kind: "meta", text: "/a" }, ...body(80)]
-    expect(focusedDiffPreview(large, 79, 50)).toEqual({ ...tailDiffPreview(large, 50), after: 0 })
+    const tail = focusedDiffPreview(large, 79, 50)
+    expect(tail).toEqual({ ...tailDiffPreview(large, 50), after: 0, focus: 50 })
+    expect(tail.lines[tail.focus!].text).toBe("l79")
     expect(focusedDiffPreview(large, 500, 50)).toEqual({ ...tailDiffPreview(large, 50), after: 0 })
   })
 
@@ -360,6 +362,7 @@ describe("focusedDiffPreview", () => {
       Array.from({ length: 30 }, (_, i) => `l${30 + i}`)
     )
     expect(window).toMatchObject({ hidden: 30, after: 60 })
+    expect(window.lines[window.focus!].text).toBe("l40")
   })
 
   it("counts only body lines, so an interleaved file header does not shift the match", () => {

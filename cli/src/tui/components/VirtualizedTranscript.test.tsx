@@ -12,6 +12,7 @@ import {
   VirtualizedTranscript,
 } from "./VirtualizedTranscript"
 import { buildTerminalBlock } from "../render/terminal-block"
+import { cellToTerminalBlock } from "../render/cell-terminal-block"
 import { RenderPrefsProvider } from "../render/context"
 import { RENDER_DEFAULTS } from "../../config/schema"
 import { contextGroupLines } from "../format/context-group"
@@ -578,6 +579,61 @@ describe("blockMatchRow", () => {
   it("returns null for an empty query or an occurrence the rows do not hold", () => {
     expect(blockMatchRow(block, hit(), "  ")).toBeNull()
     expect(blockMatchRow(block, hit(3), "alpha")).toBeNull()
+  })
+
+  describe("in a tool card that shows a window of its text (A14)", () => {
+    const rowOf = (block: ReturnType<typeof buildTerminalBlock>, text: string) =>
+      block.lines.findIndex((line) => line.plain.includes(text))
+    const revealed = (cell: ToolCell, query: string, index: number) => {
+      const found = findInCells([cell], query).hitAt(index)!
+      const block = cellToTerminalBlock(cell, {
+        width: 77,
+        verbose: true,
+        hyperlinks: false,
+        trailingBlank: false,
+        reveal: { line: found.lineIndex, query },
+      })
+      return { found, block }
+    }
+
+    it.each([0, 15, 60, 120, 199])("lands on result line %i past the hidden lines", (n) => {
+      const tool: ToolCell = {
+        id: "long",
+        kind: "tool",
+        callKey: "long",
+        toolName: "bash",
+        input: { command: "build" },
+        status: "done",
+        collapsed: true,
+        result: Array.from({ length: 200 }, (_, i) => `line ${i}`).join("\n"),
+      }
+      const { found, block } = revealed(tool, "line", n)
+      expect(found.excerpt).toBe(`line ${n}`)
+      expect(blockMatchRow(block, found, "line")).toBe(rowOf(block, `line ${n}`))
+    })
+
+    it("lands on a diff line whose earlier matches the tail preview dropped", () => {
+      const tool: ToolCell = {
+        id: "edit",
+        kind: "tool",
+        callKey: "edit",
+        toolName: "Write",
+        input: {
+          file_path: "/repo/a.txt",
+          content: Array.from({ length: 120 }, (_, i) => `row ${i}`).join("\n"),
+        },
+        status: "done",
+        collapsed: true,
+        result: "ok",
+      }
+      for (const n of [10, 115]) {
+        const index = findInCells([tool], "row")
+          .slice(0, 200)
+          .findIndex((hit) => hit.excerpt.endsWith(`row ${n}`))
+        const { found, block } = revealed(tool, "row", index)
+        expect(blockMatchRow(block, found, "row")).toBe(rowOf(block, `row ${n}`))
+      }
+    })
   })
 })
 

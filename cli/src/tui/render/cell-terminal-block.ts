@@ -444,6 +444,15 @@ function toolRevealTarget(
   return parts.body !== undefined ? { section: "body", index: line, needle } : null
 }
 
+/** A plan's size in the reader's language: its steps, or its lines when it
+ * has no numbered steps. */
+export function planSizeLabel(t: ReturnType<typeof createCliTranslator>, raw: string): string {
+  const { steps, lines } = planStats(raw)
+  if (steps > 0)
+    return steps === 1 ? t("cell.planStepsOne") : t("cell.planStepsMany", { count: steps })
+  return lines === 1 ? t("cell.planLinesOne") : t("cell.planLinesMany", { count: lines })
+}
+
 function hiddenNote(
   t: ReturnType<typeof createCliTranslator>,
   count: number,
@@ -523,7 +532,12 @@ function resultBodySpans(
   }
   body.lines.forEach((line, index) => {
     if (out.length > 0 || index > 0) out.push(BREAK)
-    out.push(seg(RULE, "muted"), ...ansiToSpans(line, "plain"))
+    // The window may start past the top of the result: mark the matched line so
+    // the view finds it by position, not by counting earlier hits (A14).
+    out.push(
+      seg(RULE, "muted", index === body.focusIndex ? { revealAnchor: true } : undefined),
+      ...ansiToSpans(line, "plain")
+    )
   })
   if (body.clipped) out.push(BREAK, seg(`${RULE}/expand · long lines shortened`, "warning"))
   const note = body.tooBig
@@ -644,10 +658,16 @@ function ruled(text: string): string {
 function diffSpans(
   diff: DiffLine[],
   lang: string | undefined,
-  palette: ThemePalette | undefined
+  palette: ThemePalette | undefined,
+  focus?: number
 ): TerminalSpan[] {
   const rows = renderDiffRows(diff, { lang, palette, rulePrefix: RULE })
-  return rows.flatMap((row, index) => (index === 0 ? row : [BREAK, ...row]))
+  return rows.flatMap((row, index) => {
+    // Mark where the revealed match's line starts (see TerminalBlock.revealRow).
+    const marked: TerminalSpan[] =
+      index === focus && row.length > 0 ? [{ ...row[0], revealAnchor: true }, ...row.slice(1)] : row
+    return index === 0 ? marked : [BREAK, ...marked]
+  })
 }
 
 /** Append the header's result chip when present (errors stay on the detail row). */
@@ -723,7 +743,7 @@ function toolCardSpans(
       if (window.hidden > 0) {
         out.push(BREAK, seg(`${RULE}    ${hiddenNote(t, window.hidden, "Earlier")}`, "muted"))
       }
-      out.push(BREAK, ...diffSpans(window.lines, lang, palette))
+      out.push(BREAK, ...diffSpans(window.lines, lang, palette, window.focus))
       if (window.after > 0) {
         out.push(BREAK, seg(`${RULE}    ${hiddenNote(t, window.after, "Later")}`, "muted"))
       }
@@ -888,27 +908,29 @@ function cellSpans(
     }
     case "content-part":
       return contentPartSpans(cell)
-    case "bash":
+    case "bash": {
+      const t = createCliTranslator(locale, "cliUiCommon")
       return {
         spans: [
           seg("! ", "accent", { bold: true }),
           seg(cell.command, "plain", { bold: true }),
           ...(cell.status === "running"
-            ? [seg(cell.background ? " (background) …" : " …", "warning")]
+            ? [seg(cell.background ? ` ${t("cell.bashBackground")} …` : " …", "warning")]
             : []),
           ...(cell.output
             ? [BREAK, seg(ruled(cell.output), cell.status === "error" ? "danger" : "muted")]
             : []),
         ],
       }
+    }
     case "plan": {
-      const { steps, lines } = planStats(cell.raw)
+      const t = createCliTranslator(locale, "cliUiCommon")
       return {
         spans: [
-          seg("📋 Plan ready for review", "accent", { bold: true }),
+          seg(t("cell.planReady"), "accent", { bold: true }),
           BREAK,
           seg(
-            `${planTitle(cell.raw)} · ${steps > 0 ? `${steps} step${steps === 1 ? "" : "s"}` : `${lines} lines`} · full text via /plan`,
+            `${planTitle(cell.raw)} · ${planSizeLabel(t, cell.raw)} · ${t("cell.planFullText")}`,
             "muted"
           ),
           BREAK,

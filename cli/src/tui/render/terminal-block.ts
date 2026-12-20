@@ -25,6 +25,9 @@ export interface TerminalSpan {
   attachmentPath?: string
   /** Internal anchor tag resolved into `TerminalBlock.images` after wrapping. */
   imageAnchor?: Omit<TerminalImagePlacement, "startRow">
+  /** Internal tag on the first span of a revealed find match's source line,
+   * resolved into `TerminalBlock.revealRow` after wrapping. */
+  revealAnchor?: true
 }
 
 /** One inline terminal image reserved inside a {@link TerminalBlock}'s rows. */
@@ -63,6 +66,9 @@ export interface TerminalBlock {
   target?: string
   /** Inline graphics placements anchored to exact reserved rows inside `lines`. */
   images?: TerminalImagePlacement[]
+  /** The row where the revealed find match's source line starts, when the block
+   * shows only part of its text (a tool card's window around the match). */
+  revealRow?: number
 }
 
 const ANSI_SEQUENCE = new RegExp(ANSI_ESCAPE_SEQUENCE.source, "g")
@@ -378,6 +384,7 @@ function sameStyle(a: TerminalSpan, b: TerminalSpan): boolean {
     a.href === b.href &&
     Boolean(a.trustedHref) === Boolean(b.trustedHref) &&
     a.imageAnchor === b.imageAnchor &&
+    a.revealAnchor === b.revealAnchor &&
     Boolean(a.bold) === Boolean(b.bold) &&
     Boolean(a.italic) === Boolean(b.italic) &&
     Boolean(a.underline) === Boolean(b.underline) &&
@@ -440,8 +447,13 @@ export function buildTerminalBlock(options: {
   // even when headers above the image wrapped, and each image id appears once.
   const images: TerminalImagePlacement[] = []
   const seenImageIds = new Set<number>()
+  let revealRow: number | undefined
   lines.forEach((line, rowIndex) => {
     for (const span of line.spans) {
+      if (span.revealAnchor) {
+        delete span.revealAnchor
+        revealRow ??= rowIndex
+      }
       if (!span.imageAnchor) continue
       const anchor = span.imageAnchor
       delete span.imageAnchor
@@ -457,5 +469,6 @@ export function buildTerminalBlock(options: {
     rowCount: lines.length,
     ...(options.target ? { target: options.target } : {}),
     ...(images.length > 0 ? { images } : {}),
+    ...(revealRow !== undefined ? { revealRow } : {}),
   }
 }

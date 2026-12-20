@@ -183,6 +183,27 @@ describe("TerminalBlock", () => {
   })
 })
 
+describe("revealRow", () => {
+  it("is the wrapped row of the first span tagged as the revealed line", () => {
+    const block = buildTerminalBlock({
+      id: "r",
+      spans: [
+        { text: "a long header that wraps over two rows\n", style: "plain" },
+        { text: "│ ", style: "muted", revealAnchor: true },
+        { text: "target", style: "plain" },
+      ],
+      width: 20,
+    })
+    expect(block.revealRow).toBe(block.lines.findIndex((line) => line.plain.includes("target")))
+    expect(block.revealRow).toBeGreaterThan(1)
+    expect(block.lines.every((line) => line.spans.every((span) => !span.revealAnchor))).toBe(true)
+  })
+
+  it("is absent without a tagged span", () => {
+    expect(buildTerminalBlock({ id: "n", text: "plain", width: 20 }).revealRow).toBeUndefined()
+  })
+})
+
 describe("truncateTerminalSpans", () => {
   it("returns the input untouched when it fits", () => {
     const spans = [{ text: "abc", style: "plain" as const }]

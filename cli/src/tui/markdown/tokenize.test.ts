@@ -462,6 +462,11 @@ describe("StreamingMarkdownTokenizer", () => {
     indented: "Para\n\n    code 1\n\n    code 2\n\n  not code\n\n    code again",
     linkDefinition:
       "See [docs][d] and [x].\n\n- a\n- b\n\n[d]: http://example.test\n[x]: http://x.test\n\nmore [d]",
+    // A15: definitions inside containers and with labels over several lines.
+    quotedDefinition: "[doc]\n\n> [doc]: https://example.com\n\nafter [doc]",
+    itemDefinition: "[x] first\n\n- a\n- [x]: http://x.test\n\n- b\n\nlast [x]",
+    multilineLabel: "[foo bar] early\n\npara\n\n[foo\nbar]: http://e.test\n\nlate [foo bar]",
+    nestedQuoteDefinition: "> > [q]: http://q.test\n\n[q] and [q][]",
     tasks: "- [ ] one\n- [x] two\n\n- [ ] loose three\n- four",
     mixedMarkers: "- a\n- b\n* c\n* d\n+ e\n\n1) x\n2) y\n3. z",
     dashToRule: "- a\n- b\n---\nafter\n\n1. x\n2. y\n1.5 not an item\n\n* p\n* q\n* * *\nend",
@@ -571,6 +576,19 @@ describe("StreamingMarkdownTokenizer", () => {
     expect(after).toEqual(tokenizeMarkdown(doc + "\nTail growing"))
     expect(streamer.lexedChars).toBe("Tail growing".length)
     expect(after.slice(0, -1).every((line, i) => line === before[i])).toBe(true)
+  })
+
+  it("lexes whole text only while it holds a definition (A15)", () => {
+    const streamer = new StreamingMarkdownTokenizer()
+    const quoted = "[doc]\n\n> [doc]: https://example.com"
+    expect(streamer.tokenize(quoted)).toEqual(tokenizeMarkdown(quoted))
+    expect(streamer.tokenize(quoted + "\n\nmore")).toEqual(tokenizeMarkdown(quoted + "\n\nmore"))
+    expect(streamer.lexedChars).toBe((quoted + "\n\nmore").length)
+    // A new answer without one is incremental again.
+    const plain = "Para one\n\nPara two\n\nTail"
+    streamer.tokenize(plain)
+    streamer.tokenize(plain + " grows")
+    expect(streamer.lexedChars).toBe("Tail grows".length)
   })
 
   it("closes a fence the tail was holding open", () => {

@@ -38,11 +38,11 @@ import {
   type ResultTone,
   type ToolResultDescriptor,
 } from "../format/tool-result"
-import { planStats, planTitle } from "../runtime/plan"
+import { planTitle } from "../runtime/plan"
 import { useCliTranslations } from "../i18n"
 import { terminalFileHref } from "../runtime/editor"
 import { osc8Link, supportsHyperlinks } from "../markdown/hyperlink"
-import { userMessageSpans } from "../render/cell-terminal-block"
+import { planSizeLabel, userMessageSpans } from "../render/cell-terminal-block"
 import { defaultStyleColors, TerminalSpans } from "./TerminalSpans"
 import type {
   AssistantCell,
@@ -551,9 +551,8 @@ function TodoView({
 function PlanView({ cell }: { cell: PlanCell }) {
   const theme = useTheme()
   const t = useCliTranslations("cliUiCommon")
-  const { steps, lines } = planStats(cell.raw)
   const title = planTitle(cell.raw)
-  const size = steps > 0 ? `${steps} step${steps === 1 ? "" : "s"}` : `${lines} lines`
+  const size = planSizeLabel(t, cell.raw)
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1}>
       <Text color={theme.accent} bold>
@@ -717,7 +716,9 @@ function BashView({ cell }: { cell: BashCell }) {
         <Text color={theme.secondary}>! </Text>
         <Text bold>{cell.command}</Text>
         {cell.status === "running" ? (
-          <Text color={theme.statusRunning}> {cell.background ? "(background) …" : "…"}</Text>
+          <Text color={theme.statusRunning}>
+            {cell.background ? ` ${t("cell.bashBackground")} …` : " …"}
+          </Text>
         ) : null}
       </Text>
       {cell.output ? (
