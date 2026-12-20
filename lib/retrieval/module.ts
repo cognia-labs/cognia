@@ -57,6 +57,9 @@ export default defineHostModule({
     "lib/retrieval/search-rows.ts",
     "lib/retrieval/search.ts",
     "lib/retrieval/settings-store.ts",
+    // The settings shape with its defaults and budget bounds, which the twin
+    // worker and the Knowledge Base reader use as values.
+    "types/retrieval/settings.ts",
   ],
   // The reranker's system prompt and its per-call request.
   prompts: () => import("./prompts"),

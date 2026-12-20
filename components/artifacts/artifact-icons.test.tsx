@@ -4,7 +4,7 @@
 
 import { render } from "@testing-library/react"
 import { getArtifactTypeIcon, ARTIFACT_TYPE_ICONS } from "./artifact-icons"
-import { ARTIFACT_TYPES } from "@/lib/artifacts"
+import { ARTIFACT_TYPES } from "@cognia/plugin-contract/types/artifact/artifact"
 
 describe("getArtifactTypeIcon", () => {
   it.each(ARTIFACT_TYPES)("returns a renderable element for %s", (type) => {

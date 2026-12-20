@@ -9,9 +9,9 @@ import type {
   ArtifactLanguage,
   ArtifactRendererProfile,
 } from "@/types"
+import { ARTIFACT_TYPES } from "@cognia/plugin-contract/types/artifact/artifact"
 import {
   LANGUAGE_MAP,
-  ARTIFACT_TYPES,
   ALWAYS_CREATE_TYPES,
   DETECTION_PATTERNS,
   generateArtifactTitle,

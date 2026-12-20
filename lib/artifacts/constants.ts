@@ -63,9 +63,6 @@ export const ARTIFACT_COLORS: Record<ArtifactType, string> = {
   jupyter: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
 }
 
-/** All artifact types as an array (single source of truth: `@/types/artifact/artifact-types`). */
-export { ARTIFACT_TYPES } from "@/types/artifact/artifact-types"
-
 /**
  * Types whose content is something the user can execute or run a live preview
  * of, as opposed to read.

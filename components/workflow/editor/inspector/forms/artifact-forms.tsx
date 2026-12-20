@@ -29,7 +29,7 @@ import {
 import { Textarea } from "@/components/ui/textarea"
 import { Field, FieldGroup, patchParam, readString } from "./shared"
 import { ExpressionField } from "./shared/expression-field"
-import { ARTIFACT_TYPES } from "@/types/artifact/artifact-types"
+import { ARTIFACT_TYPES } from "@cognia/plugin-contract/types/artifact/artifact"
 
 type Params = Record<string, unknown>
 interface ConfigProps {

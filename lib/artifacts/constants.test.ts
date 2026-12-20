@@ -1,5 +1,5 @@
+import { ARTIFACT_TYPES } from "@cognia/plugin-contract/types/artifact/artifact"
 import {
-  ARTIFACT_TYPES,
   ARTIFACT_TYPE_KEYS,
   ARTIFACT_I18N_TYPE_KEYS,
   ARTIFACT_EXTENSIONS,

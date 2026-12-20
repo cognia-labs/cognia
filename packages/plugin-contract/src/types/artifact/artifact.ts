@@ -21,6 +21,22 @@ export type ArtifactType =
   | "math" // LaTeX math expressions
   | "jupyter" // Jupyter notebooks (.ipynb)
 
+/**
+ * Every artifact type, in display order: the one list the artifact module, its
+ * settings and the workflow editor's artifact forms offer.
+ */
+export const ARTIFACT_TYPES: readonly ArtifactType[] = [
+  "code",
+  "document",
+  "svg",
+  "html",
+  "react",
+  "mermaid",
+  "chart",
+  "math",
+  "jupyter",
+]
+
 export type ArtifactLanguage =
   | "javascript"
   | "typescript"
