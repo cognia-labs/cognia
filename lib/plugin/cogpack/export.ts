@@ -10,7 +10,9 @@
  *    so the importer knows what to fill in.
  * 2. `exportCogsetPreview` builds and signs the file from the reviewed preview,
  *    minus any config the user chose to leave out, plus the agent extension
- *    packages the user chose to carry along (Cogpack schema 2).
+ *    packages the user chose to carry along (Cogpack schema 2). Without a
+ *    preview it builds an agent-only cogpack (ADR-0271 §9); one with neither
+ *    plugins nor agent packages is refused.
  *
  * Always-on plugins are this host's choice, not the cogset's, and are never
  * exported.
@@ -141,7 +143,8 @@ export async function previewCogsetExport(
 }
 
 export interface ExportCogsetPreviewInput {
-  preview: CogpackExportPreview
+  /** The reviewed cogset; null exports the agent packages alone. */
+  preview: CogpackExportPreview | null
   id: string
   version: string
   name: string
@@ -161,8 +164,12 @@ export async function exportCogsetPreview(
   input: ExportCogsetPreviewInput,
   deps?: CogpackExportDeps
 ): Promise<ExportedCogpack> {
+  const previewMembers = input.preview?.members ?? []
+  if (previewMembers.length === 0 && (input.agentPackages ?? []).length === 0) {
+    throw new Error("A cogpack must carry plugins, agent packages or both")
+  }
   const d = deps ?? (await defaultDeps())
-  const members: CogpackExportMember[] = input.preview.members.map((member) => ({
+  const members: CogpackExportMember[] = previewMembers.map((member) => ({
     id: member.pluginId,
     name: member.name,
     version: member.version,
@@ -174,7 +181,7 @@ export async function exportCogsetPreview(
     ...(member.secretFields.length > 0 ? { secretFields: member.secretFields } : {}),
   }))
   const embedded = new Map<string, EmbeddedPluginFile[]>()
-  for (const member of input.preview.members) {
+  for (const member of previewMembers) {
     if (member.source.kind === "embedded") {
       embedded.set(member.pluginId, await d.readTree(member.pluginId))
     }

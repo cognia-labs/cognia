@@ -225,6 +225,18 @@ describe("cogpack schema 2 agent packages", () => {
     expect(inspected.manifest).toEqual(a.manifest)
   })
 
+  it("exports agent packages alone, and refuses a pack with nothing in it", async () => {
+    const agentOnly = await exportCogpack(
+      input({ members: [], embedded: new Map(), agentPackages: [pi] })
+    )
+    expect(agentOnly.manifest.schemaVersion).toBe(COGPACK_SCHEMA_VERSION)
+    expect(agentOnly.manifest.members).toEqual([])
+    expect((await inspectCogpack(agentOnly.bytes)).manifest).toEqual(agentOnly.manifest)
+    await expect(exportCogpack(input({ members: [], embedded: new Map() }))).rejects.toThrow(
+      "members must not be empty"
+    )
+  })
+
   it("refuses an agent package its host cannot install, before signing", async () => {
     await expect(
       exportCogpack(

@@ -6,6 +6,7 @@ import {
   cogpackFilename,
   cogpackSignaturePayload,
   embeddedRelativePath,
+  isAgentOnlyCogpack,
   validateCogpackManifest,
 } from "./manifest"
 
@@ -325,6 +326,28 @@ describe("validateCogpackManifest agent packages (schema 2)", () => {
     expect(() =>
       validateCogpackManifest(manifest({ schemaVersion: 2, agentPackages: many }))
     ).toThrow(`agentPackages exceeds ${COGPACK_MAX_AGENT_PACKAGES}`)
+  })
+
+  it("accepts a schema 2 cogpack that carries only agent packages", () => {
+    const parsed = validateCogpackManifest(
+      manifest({ schemaVersion: 2, members: [], agentPackages: [agentPackage()] })
+    )
+    expect(parsed.members).toEqual([])
+    expect(parsed.agentPackages).toHaveLength(1)
+    expect(isAgentOnlyCogpack(parsed)).toBe(true)
+    expect(isAgentOnlyCogpack(validateCogpackManifest(manifest()))).toBe(false)
+  })
+
+  it("refuses an empty cogpack in either schema", () => {
+    expect(() =>
+      validateCogpackManifest(manifest({ schemaVersion: 2, members: [], agentPackages: [] }))
+    ).toThrow("must carry plugins, agent packages or both")
+    expect(() => validateCogpackManifest(manifest({ members: [] }))).toThrow(
+      "members must not be empty"
+    )
+    expect(() =>
+      validateCogpackManifest(manifest({ schemaVersion: 2, members: "x", agentPackages: [] }))
+    ).toThrow("members must be an array")
   })
 })
 

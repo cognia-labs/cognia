@@ -185,6 +185,11 @@ export async function installTransferredCogpack(
   if (previous) return previous
 
   const manifest = await verifiedManifest(request.manifest)
+  // A transfer carries plugin files. An agent-only cogpack has none, and its
+  // agent packages belong to the hosts of the machine that opens it.
+  if (manifest.members.length === 0) {
+    throw new TransferRefusedError("cogpack_manifest_invalid", "it carries no plugins to install")
+  }
   const notEmbedded = manifest.members.filter((member) => member.source.kind !== "embedded")
   if (notEmbedded.length > 0) {
     throw new TransferRefusedError(

@@ -165,10 +165,7 @@ describe("installTransferredCogpack", () => {
 
   it("leaves a member whose intent is disabled here stopped", async () => {
     const exported = await exportCogpack(input())
-    const d = deps(
-      {},
-      packages({ "acme-notes": "disabled" }, { "acme-notes": "disabled" })
-    )
+    const d = deps({}, packages({ "acme-notes": "disabled" }, { "acme-notes": "disabled" }))
     const result = await installTransferredCogpack(
       { uploadId: UPLOAD, operationId: OP, manifest: exported.manifest },
       d
@@ -248,6 +245,31 @@ describe("installTransferredCogpack", () => {
         deps()
       )
     ).rejects.toThrow(/^cogpack_member_not_embedded: gh-tools/)
+  })
+
+  it("refuses an agent-only cogpack: there are no plugin files to install", async () => {
+    const exported = await exportCogpack(
+      input({
+        members: [],
+        embedded: new Map(),
+        agentPackages: [
+          {
+            host: "opencode",
+            name: "opencode-wakatime",
+            scope: "user",
+            source: { kind: "npm", spec: "opencode-wakatime@1.2.0" },
+          },
+        ],
+      })
+    )
+    const d = deps()
+    await expect(
+      installTransferredCogpack(
+        { uploadId: UPLOAD, operationId: OP, manifest: exported.manifest },
+        d
+      )
+    ).rejects.toThrow(/^cogpack_manifest_invalid: it carries no plugins/)
+    expect(d.installStaged).not.toHaveBeenCalled()
   })
 
   it("reports a plugin that installed but could not be enabled as not installed", async () => {

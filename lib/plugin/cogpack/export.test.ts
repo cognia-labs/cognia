@@ -188,6 +188,33 @@ describe("exportCogsetPreview", () => {
   })
 })
 
+describe("exportCogsetPreview without a cogset", () => {
+  const wakatime = {
+    host: "opencode" as const,
+    name: "opencode-wakatime",
+    scope: "user" as const,
+    source: { kind: "npm" as const, spec: "opencode-wakatime@1.2.0" },
+  }
+
+  it("exports agent packages alone as a schema 2 cogpack", async () => {
+    const d = deps()
+    const exported = await exportCogsetPreview(
+      { preview: null, id: "agents", version: "1.0.0", name: "Agents", agentPackages: [wakatime] },
+      d
+    )
+    const inspected = await inspectCogpack(exported.bytes)
+    expect(inspected.manifest.schemaVersion).toBe(2)
+    expect(inspected.manifest.members).toEqual([])
+    expect(inspected.manifest.agentPackages).toEqual([wakatime])
+  })
+
+  it("refuses a cogpack with neither plugins nor agent packages", async () => {
+    await expect(
+      exportCogsetPreview({ preview: null, id: "x", version: "1.0.0", name: "X" }, deps())
+    ).rejects.toThrow("A cogpack must carry plugins, agent packages or both")
+  })
+})
+
 describe("suggestCogpackId", () => {
   it("slugifies a name", () => {
     expect(suggestCogpackId("Deep Writer — v2!")).toBe("deep-writer-v2")

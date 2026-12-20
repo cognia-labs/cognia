@@ -3,8 +3,11 @@
  */
 
 jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
-    vars ? `${key}:${JSON.stringify(vars)}` : key,
+  useTranslations: (namespace: string) => (key: string, vars?: Record<string, unknown>) => {
+    const label =
+      namespace === "plugins.cogpacks.import.agentPackages" ? `agentPackages.${key}` : key
+    return vars ? `${label}:${JSON.stringify(vars)}` : label
+  },
 }))
 jest.mock("@/hooks/plugins/use-permission-description", () => ({
   usePermissionDescription: () => (p: string) => p,
@@ -12,6 +15,10 @@ jest.mock("@/hooks/plugins/use-permission-description", () => ({
 const requestGrant = jest.fn(async (..._a: unknown[]) => null)
 jest.mock("@/hooks/plugins/use-wasm-capability-grant", () => ({
   useWasmCapabilityGrant: () => ({ requestGrant, sheet: null, cancel: jest.fn() }),
+}))
+let mockWorkspaceRoot: string | null = null
+jest.mock("@/hooks/plugins/use-workspace-root", () => ({
+  useWorkspaceRoot: () => mockWorkspaceRoot,
 }))
 const planCogpackImport = jest.fn()
 const applyCogpackImport = jest.fn()
@@ -74,6 +81,8 @@ function plan(overrides: Record<string, unknown> = {}) {
         reviewAfterInstall: false,
       },
     ],
+    agentPackages: [],
+    piContext: null,
     missingDependencies: [{ pluginId: "gh", dependencyId: "docs", constraint: "^1.0.0" }],
     disabledOnActivation: ["games"],
     ...overrides,
@@ -82,9 +91,221 @@ function plan(overrides: Record<string, unknown> = {}) {
 
 const file = { name: "deep-writer-2.0.0.cogpack", bytes: new Uint8Array([1]) }
 
-beforeEach(() => jest.clearAllMocks())
+beforeEach(() => {
+  mockWorkspaceRoot = null
+  jest.clearAllMocks()
+})
 
 describe("CogpackImportDialog", () => {
+  const agentPackage = {
+    key: "pi|project|npm:voice",
+    action: "install",
+    installByDefault: true,
+    entry: {
+      host: "pi",
+      name: "Voice",
+      scope: "project",
+      source: { kind: "npm", spec: "npm:voice" },
+    },
+    command: "pi install -l npm:voice",
+    degraded: false,
+  } as const
+
+  it("plans verified agent-only packs once, shows manual steps and applies only explicit choices", async () => {
+    mockWorkspaceRoot = "/project"
+    const inspected = {
+      bytes: file.bytes,
+      manifest: {
+        ...plan().inspected.manifest,
+        kind: "cognia.cogpack" as const,
+        schemaVersion: 2 as const,
+        agentPackages: [agentPackage.entry],
+        compatibility: { minHostVersion: "0.4.0" },
+      },
+      embedded: new Map(),
+      signed: true,
+      fingerprint: "f",
+    }
+    const other = {
+      ...agentPackage,
+      key: "pi|user|npm:other",
+      entry: {
+        host: "pi",
+        scope: "user",
+        name: "Other",
+        source: { kind: "npm", spec: "npm:other" },
+      },
+      command: null,
+      degraded: true,
+    }
+    const manual = {
+      ...agentPackage,
+      key: "codex|user|voice",
+      entry: {
+        host: "codex",
+        scope: "user",
+        name: "Codex voice",
+        source: { kind: "marketplace", spec: "voice", marketplace: "org/market" },
+      },
+      action: "manual",
+      command: "codex plugin add voice",
+      installByDefault: false,
+    }
+    planCogpackImport.mockResolvedValue(
+      plan({
+        inspected,
+        members: [],
+        missingDependencies: [],
+        disabledOnActivation: [],
+        piContext: { cwd: mockWorkspaceRoot },
+        agentPackages: [agentPackage, other, manual],
+      })
+    )
+    applyCogpackImport.mockResolvedValue({
+      installId: "i",
+      cogsetId: null,
+      installed: [],
+      failed: [],
+      missing: [],
+      agentPackages: [
+        {
+          key: agentPackage.key,
+          outcome: "failed",
+          message: "not available",
+          output: "pi exited 1",
+        },
+        { key: other.key, outcome: "skipped" },
+        { key: manual.key, outcome: "manual" },
+      ],
+    })
+    const onSwitch = jest.fn()
+    render(
+      <CogpackImportDialog
+        file={{ ...file, inspected }}
+        onOpenChange={jest.fn()}
+        pluginName={(id) => id}
+        onSwitch={onSwitch}
+      />
+    )
+    await screen.findByText("trust.signed-unknown")
+    expect(planCogpackImport).toHaveBeenCalledTimes(1)
+    expect(planCogpackImport).toHaveBeenCalledWith(inspected, undefined, {
+      workspaceRoot: "/project",
+    })
+    expect(screen.queryByText("members")).not.toBeInTheDocument()
+    expect(screen.getByText("agentPackages.agentOnly")).toBeVisible()
+    expect(screen.getByText(/project.*\/project/)).toBeVisible()
+    expect(screen.getByText(agentPackage.command)).toBeVisible()
+    expect(screen.getByText(manual.command)).toBeVisible()
+    expect(screen.getByText("org/market")).toBeVisible()
+    expect(screen.getByText("cli.missingBody")).toBeVisible()
+    const choices = screen.getAllByRole("checkbox", { name: /agentPackages.install/ })
+    expect(choices).toHaveLength(2)
+    choices.forEach((choice) => expect(choice).not.toBeChecked())
+    fireEvent.click(choices[0])
+    expect(applyCogpackImport).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId("cogpack-import-submit"))
+    await screen.findByText(/^resultTitle/)
+    expect([...applyCogpackImport.mock.calls[0][1].installAgentPackages]).toEqual([
+      agentPackage.key,
+    ])
+    expect(screen.getByText("agentPackages.failed")).toBeVisible()
+    expect(screen.getByText("not available")).toBeVisible()
+    expect(screen.getByText("pi exited 1")).toBeInTheDocument()
+    expect(screen.getByText("agentPackages.skipped")).toBeVisible()
+    expect(screen.getByText(manual.command)).toBeVisible()
+    expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining("agentPackages.warning"))
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("cogpack-import-switch")).not.toBeInTheDocument()
+    expect(onSwitch).not.toHaveBeenCalled()
+  })
+
+  it("rechecks the target workspace and never carries over installation consent", async () => {
+    mockWorkspaceRoot = "/one"
+    const withPi = plan({ agentPackages: [agentPackage], piContext: { cwd: mockWorkspaceRoot } })
+    planCogpackImport.mockResolvedValueOnce(withPi).mockResolvedValueOnce(
+      plan({
+        agentPackages: [{ ...agentPackage, action: "needs-workspace", installByDefault: false }],
+      })
+    )
+    const dialog = () => (
+      <CogpackImportDialog
+        file={file}
+        onOpenChange={jest.fn()}
+        pluginName={(id) => id}
+        onSwitch={jest.fn()}
+      />
+    )
+    const { rerender } = render(dialog())
+    fireEvent.click(await screen.findByRole("checkbox", { name: /agentPackages.install/ }))
+    mockWorkspaceRoot = null
+    rerender(dialog())
+    await screen.findByText("agentPackages.needsWorkspace")
+    expect(screen.queryByRole("checkbox", { name: /agentPackages.install/ })).toBeNull()
+    expect(screen.queryByText(agentPackage.command)).toBeNull()
+    expect(planCogpackImport).toHaveBeenLastCalledWith(file.bytes, undefined, {
+      workspaceRoot: null,
+    })
+    applyCogpackImport.mockResolvedValue({
+      installId: "i",
+      cogsetId: "c",
+      installed: [],
+      missing: [],
+      failed: [],
+      agentPackages: [{ key: agentPackage.key, outcome: "needs-workspace" }],
+    })
+    fireEvent.click(screen.getByTestId("cogpack-import-submit"))
+    await screen.findByText(/^resultTitle/)
+    expect(applyCogpackImport.mock.calls[0][1].installAgentPackages).toEqual(new Set())
+    expect(screen.getByTestId("cogpack-import-switch")).toBeVisible()
+  })
+
+  it("distinguishes an existing package from a settings-only Pi installation", async () => {
+    const present = {
+      ...agentPackage,
+      key: "pi|project|npm:prior",
+      entry: {
+        ...agentPackage.entry,
+        name: "Existing",
+        source: { kind: "npm", spec: "npm:prior" },
+      },
+      action: "installed",
+      command: null,
+    }
+    planCogpackImport.mockResolvedValue(
+      plan({
+        agentPackages: [present, { ...agentPackage, command: null, degraded: true }],
+        piContext: { cwd: "/one" },
+      })
+    )
+    applyCogpackImport.mockResolvedValue({
+      installId: "i",
+      cogsetId: "c",
+      installed: [],
+      failed: [],
+      missing: [],
+      agentPackages: [
+        { key: present.key, outcome: "already-installed" },
+        { key: agentPackage.key, outcome: "installed" },
+      ],
+    })
+    render(
+      <CogpackImportDialog
+        file={file}
+        onOpenChange={jest.fn()}
+        pluginName={(id) => id}
+        onSwitch={jest.fn()}
+      />
+    )
+    await screen.findByText("agentPackages.alreadyInstalled")
+    fireEvent.click(screen.getByRole("checkbox", { name: /agentPackages.install/ }))
+    fireEvent.click(screen.getByTestId("cogpack-import-submit"))
+    await screen.findByText("agentPackages.recorded")
+    expect(screen.getByText("agentPackages.alreadyInstalled")).toBeVisible()
+    expect(screen.queryByRole("checkbox")).toBeNull()
+    expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("done"))
+  })
+
   it("reviews trust, compatibility, members, dependencies and what turns off, then imports", async () => {
     planCogpackImport.mockResolvedValue(plan())
     applyCogpackImport.mockResolvedValue({
@@ -92,6 +313,7 @@ describe("CogpackImportDialog", () => {
       cogsetId: "c",
       installed: ["gh"],
       failed: [],
+      agentPackages: [],
       missing: [{ pluginId: "shipped", reason: "builtin-missing" }],
     })
     const onSwitch = jest.fn()
@@ -152,6 +374,7 @@ describe("CogpackImportDialog", () => {
       cogsetId: "c",
       installed: [],
       failed: [],
+      agentPackages: [],
       missing: [],
     })
     render(
@@ -212,6 +435,7 @@ describe("CogpackImportDialog", () => {
       cogsetId: "c1",
       installed: [],
       failed: [],
+      agentPackages: [],
       missing: [],
     })
     render(

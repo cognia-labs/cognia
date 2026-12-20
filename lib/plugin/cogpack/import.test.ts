@@ -187,6 +187,15 @@ function planDeps(overrides: Partial<CogpackImportPlanDeps> = {}): CogpackImport
 }
 
 describe("planCogpackImport", () => {
+  it("reuses a verified catalog inspection but still resolves the host trust policy", async () => {
+    const verified = await inspectCogpack(await cogpackBytes())
+    const inspect = jest.fn(inspectCogpack)
+    const resolveTrust = jest.fn(planDeps().resolveTrust)
+    const plan = await planCogpackImport(verified, planDeps({ inspect, resolveTrust }))
+    expect(plan.inspected).toBe(verified)
+    expect(inspect).not.toHaveBeenCalled()
+    expect(resolveTrust).toHaveBeenCalledWith(verified.manifest.signature)
+  })
   it("classifies members and gathers what the review shows", async () => {
     const plan = await planCogpackImport(await cogpackBytes(), planDeps())
     const byId = Object.fromEntries(plan.members.map((m) => [m.member.id, m]))
@@ -593,5 +602,99 @@ describe("cogpack agent packages", () => {
     )
     expect(a.deps.installPiPackage).not.toHaveBeenCalled()
     expect(result.agentPackages).toEqual([{ key: plan.agentPackages[0].key, outcome: "skipped" }])
+  })
+})
+
+describe("agent-only cogpacks", () => {
+  async function agentOnlyBytes() {
+    return (
+      await exportCogpack({
+        id: "deep-writer",
+        version: "3.0.0",
+        name: "Deep writer agents",
+        minHostVersion: "0.1.0",
+        members: [],
+        embedded: new Map(),
+        agentPackages: AGENT_PACKAGES.slice(0, 2),
+      })
+    ).bytes
+  }
+
+  it("plans no activation and no cogset update", async () => {
+    const getState = jest.fn(async () => ({ id: "host" as const, alwaysOn: [], updatedAt: 1 }))
+    const listPreviousInstalls = jest.fn(async () => [
+      { id: "i1", cogsetId: "c1", manifest: {} } as CogpackInstallRow,
+    ])
+    const plan = await planCogpackImport(
+      await agentOnlyBytes(),
+      planDeps({ getState, listPreviousInstalls })
+    )
+    expect(plan.members).toEqual([])
+    // Activating an empty cogset would turn every installed plugin off; there is none to activate.
+    expect(plan.disabledOnActivation).toEqual([])
+    expect(plan.update).toBeUndefined()
+    expect(getState).not.toHaveBeenCalled()
+    expect(listPreviousInstalls).not.toHaveBeenCalled()
+    expect(plan.agentPackages.map((item) => item.action)).toEqual(["install", "installed"])
+  })
+
+  it("records the import without creating a cogset", async () => {
+    const plan = await planCogpackImport(await agentOnlyBytes(), planDeps())
+    const a = applyDeps()
+    const result = await applyCogpackImport(
+      plan,
+      {
+        install: new Set(),
+        secrets: {},
+        trustSigner: false,
+        mode: "new",
+        useNext: new Set(),
+        installAgentPackages: new Set([plan.agentPackages[0].key]),
+      },
+      { deps: a.deps }
+    )
+    expect(result.cogsetId).toBeNull()
+    expect(a.created).toEqual([])
+    expect(a.updated).toEqual([])
+    expect(a.deps.rescan).not.toHaveBeenCalled()
+    expect(a.installs).toHaveLength(1)
+    expect(a.installs[0]).not.toHaveProperty("cogsetId")
+    expect(a.installs[0].manifest.members).toEqual([])
+    expect(result.agentPackages.map((entry) => entry.outcome)).toEqual([
+      "installed",
+      "already-installed",
+    ])
+  })
+
+  it("skips an earlier agent-only import when looking for the cogset to update", async () => {
+    const bytes = await cogpackBytes()
+    const previous = (await inspectCogpack(bytes)).manifest
+    const cogset: CogsetRow = {
+      id: "c1",
+      name: "Deep writer",
+      members: [{ pluginId: "same", expectedVersion: "1.0.0" }],
+      source: {
+        kind: "cogpack",
+        cogpackId: "deep-writer",
+        version: "1.0.0",
+        fingerprint: "f",
+        installId: "i1",
+      },
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const getCogset = jest.fn(async (id: string) => (id === "c1" ? cogset : undefined))
+    const plan = await planCogpackImport(
+      bytes,
+      planDeps({
+        listPreviousInstalls: async () => [
+          { id: "i2", manifest: previous } as CogpackInstallRow,
+          { id: "i1", cogsetId: "c1", manifest: previous } as CogpackInstallRow,
+        ],
+        getCogset,
+      })
+    )
+    expect(getCogset).toHaveBeenCalledTimes(1)
+    expect(plan.update?.install.id).toBe("i1")
   })
 })

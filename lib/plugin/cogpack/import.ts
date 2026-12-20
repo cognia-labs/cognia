@@ -15,6 +15,10 @@
  * A member that could not be installed stays in the cogset and is listed as
  * missing, so the cogset is never quietly smaller than the cogpack.
  *
+ * A cogpack that carries only agent packages creates no cogset (ADR-0271 §9):
+ * switching to an empty cogset would turn every plugin off. Its install record
+ * stands without one, and the plan offers no cogset update or activation.
+ *
  * Agent extension packages (schema 2) are not cogset members. The plan lists
  * each one: a Pi package is an install step through Pi's own install path
  * (`runPiMutation`, the path the Agent Packages pane uses); every other host
@@ -55,7 +59,7 @@ import type {
   CogsetStateRow,
 } from "@/types/plugin/plugin-cogset"
 
-import { cogpackAgentPackages } from "./manifest"
+import { cogpackAgentPackages, isAgentOnlyCogpack } from "./manifest"
 
 import type { InspectedCogpack } from "./package"
 import type { CogpackUnavailableReason, MemberResolution, StagedWasmReview } from "./resolvers"
@@ -130,9 +134,15 @@ export interface CogpackImportPlan {
   compatibility: { minHostVersion: string; hostVersion: string; satisfied: boolean }
   members: CogpackImportMemberPlan[]
   missingDependencies: CogpackMissingDependency[]
-  /** Installed plugins that activating the imported cogset would turn off. */
+  /**
+   * Installed plugins that activating the imported cogset would turn off.
+   * Empty for an agent-only cogpack, which creates no cogset.
+   */
   disabledOnActivation: string[]
-  /** Present when this cogpack was imported before and its cogset still exists. */
+  /**
+   * Present when this cogpack was imported before and its cogset still exists.
+   * Never for an agent-only cogpack: it has no members to update a cogset with.
+   */
   update?: { install: CogpackInstallRow; cogset: CogsetRow; entries: CogpackUpdateEntry[] }
   /** The agent extension packages the cogpack names (empty for schema 1). */
   agentPackages: CogpackAgentPackagePlan[]
@@ -281,14 +291,15 @@ export interface CogpackImportPlanOptions {
   workspaceRoot?: string | null
 }
 
+/** Local files need inspection. Catalog files have already passed inspection and both pins. */
 export async function planCogpackImport(
-  bytes: Uint8Array,
+  input: Uint8Array | InspectedCogpack,
   deps?: CogpackImportPlanDeps,
   options: CogpackImportPlanOptions = {}
 ): Promise<CogpackImportPlan> {
   const d = deps ?? (await defaultPlanDeps())
   const workspaceRoot = options.workspaceRoot?.trim() ? options.workspaceRoot.trim() : null
-  const inspected = await d.inspect(bytes)
+  const inspected = ArrayBuffer.isView(input) ? await d.inspect(input) : input
   const { manifest } = inspected
   const trust = await d.resolveTrust(manifest.signature)
   const installedRows = await d.listInstalled()
@@ -358,24 +369,31 @@ export async function planCogpackImport(
     }
   }
 
-  const state = await d.getState()
-  const disabledOnActivation = planCogsetActivation({
-    members: manifest.members.map(cogsetMemberFromCogpack),
-    alwaysOn: state.alwaysOn,
-    installed: installedRows.map(viewOf),
-    isBlocked: d.isBlocked,
-  }).disable
-
+  const agentOnly = isAgentOnlyCogpack(manifest)
+  let disabledOnActivation: string[] = []
   let update: CogpackImportPlan["update"]
-  for (const previous of await d.listPreviousInstalls(manifest.id)) {
-    const cogset = await d.getCogset(previous.cogsetId)
-    if (!cogset) continue
-    update = {
-      install: previous,
-      cogset,
-      entries: diffCogpackUpdate(previous.manifest, manifest, cogset),
+  if (!agentOnly) {
+    const state = await d.getState()
+    disabledOnActivation = planCogsetActivation({
+      members: manifest.members.map(cogsetMemberFromCogpack),
+      alwaysOn: state.alwaysOn,
+      installed: installedRows.map(viewOf),
+      isBlocked: d.isBlocked,
+    }).disable
+
+    // The newest earlier import whose cogset still exists. An agent-only
+    // import of the same id has no cogset and is passed over.
+    for (const previous of await d.listPreviousInstalls(manifest.id)) {
+      if (!previous.cogsetId) continue
+      const cogset = await d.getCogset(previous.cogsetId)
+      if (!cogset) continue
+      update = {
+        install: previous,
+        cogset,
+        entries: diffCogpackUpdate(previous.manifest, manifest, cogset),
+      }
+      break
     }
-    break
   }
 
   const agentEntries = cogpackAgentPackages(manifest)
@@ -446,7 +464,8 @@ export type CogpackAgentPackageOutcome =
 
 export interface CogpackImportResult {
   installId: string
-  cogsetId: string
+  /** The cogset created or updated; null for an agent-only cogpack, which creates none. */
+  cogsetId: string | null
   installed: string[]
   failed: Array<{ pluginId: string; message: string }>
   missing: Array<{ pluginId: string; reason: CogpackMissingReason }>
@@ -650,7 +669,7 @@ export async function applyCogpackImport(
         : member
     )
 
-  let cogsetId: string
+  let cogsetId: string | null = null
   const source = {
     kind: "cogpack" as const,
     cogpackId: manifest.id,
@@ -658,13 +677,15 @@ export async function applyCogpackImport(
     fingerprint,
     installId,
   }
+  // An agent-only cogpack gets no cogset: switching to an empty one would
+  // turn every plugin off.
   if (choices.mode === "update" && plan.update) {
     cogsetId = plan.update.cogset.id
     await d.updateCogset(cogsetId, {
       members: withKeptVersions(mergeCogpackUpdate(plan.update.entries, choices.useNext)),
       source,
     })
-  } else {
+  } else if (!isAgentOnlyCogpack(manifest)) {
     const created = await d.createCogset({
       name: manifest.name,
       ...(manifest.description ? { description: manifest.description } : {}),
@@ -685,7 +706,7 @@ export async function applyCogpackImport(
       ? { signerPublicKey: manifest.signature.publicKey, signerName: manifest.signature.publisher }
       : {}),
     manifest,
-    cogsetId,
+    ...(cogsetId ? { cogsetId } : {}),
     missing,
     installedAt: d.now(),
   })

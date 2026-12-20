@@ -10,9 +10,14 @@
  * Two schemas are read. Schema 1 names plugins only; schema 2 adds
  * `agentPackages`, the coding-agent extension packages (Pi, Claude Code, Codex
  * CLI, Gemini CLI, OpenCode, Cursor) that go with them, each limited to a
- * source its host's installer takes. Export always writes schema 2. A schema 1
- * manifest is returned exactly as signed — no `agentPackages` key is added —
- * so its signature still verifies; `cogpackAgentPackages` reads both.
+ * source its host's installer takes. Export writes the lowest schema that
+ * holds its content (schema 1 without agent packages). A schema 1 manifest is
+ * returned exactly as signed — no `agentPackages` key is added — so its
+ * signature still verifies; `cogpackAgentPackages` reads both.
+ *
+ * A cogpack carries plugins, agent packages or both (ADR-0271 §9). Schema 1
+ * must name at least one plugin; schema 2 may name none when it names agent
+ * packages. An empty cogpack is refused either way.
  */
 
 import { canonicalJsonBytes } from "@/lib/plugin/character-pack/canonical-json"
@@ -345,7 +350,7 @@ export function validateCogpackManifest(raw: unknown): CogpackManifest {
     64
   )
   if (!SEMVER.test(minHostVersion)) fail("compatibility.minHostVersion must be SemVer")
-  if (!Array.isArray(raw.members) || raw.members.length === 0) fail("members must not be empty")
+  if (!Array.isArray(raw.members)) fail("members must be an array")
   if (raw.members.length > COGPACK_MAX_MEMBERS) fail(`members exceeds ${COGPACK_MAX_MEMBERS}`)
   const members = raw.members.map(parseMember)
   const ids = new Set<string>()
@@ -356,8 +361,12 @@ export function validateCogpackManifest(raw: unknown): CogpackManifest {
   let agentPackages: CogpackAgentPackage[] | undefined
   if (schemaVersion === 1) {
     if (raw.agentPackages !== undefined) fail("agentPackages needs schemaVersion 2")
+    if (members.length === 0) fail("members must not be empty")
   } else {
     agentPackages = parseAgentPackages(raw.agentPackages)
+    if (members.length === 0 && agentPackages.length === 0) {
+      fail("a cogpack must carry plugins, agent packages or both")
+    }
   }
   const signature = parseSignature(raw.signature)
   return {
@@ -372,6 +381,15 @@ export function validateCogpackManifest(raw: unknown): CogpackManifest {
     ...(agentPackages ? { agentPackages } : {}),
     ...(signature ? { signature } : {}),
   }
+}
+
+/**
+ * True for a cogpack that names no plugins, only agent packages. Importing one
+ * creates no cogset: an empty cogset would turn every plugin off when switched
+ * to.
+ */
+export function isAgentOnlyCogpack(manifest: Pick<CogpackManifest, "members">): boolean {
+  return manifest.members.length === 0
 }
 
 /** The agent packages a manifest names: none for a schema 1 file. */

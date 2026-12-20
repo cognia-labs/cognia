@@ -22,6 +22,7 @@ import { Label } from "@/components/ui/label"
 import { Progress } from "@/components/ui/progress"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { PermissionListCard } from "@/components/plugins/dialogs/plugin-pre-install-dialog"
+import { useWorkspaceRoot } from "@/hooks/plugins/use-workspace-root"
 import { useWasmCapabilityGrant } from "@/hooks/plugins/use-wasm-capability-grant"
 import { packageFormatErrorCode, type PackageFormatErrorCode } from "@/lib/packaging/archive-path"
 import { requestPythonPreparePrompt } from "@/lib/plugin/python/prepare-prompt-requests"
@@ -37,6 +38,8 @@ import {
 export interface CogpackImportFile {
   name: string
   bytes: Uint8Array
+  /** Catalog downloads already inspected and matched against their pinned digest. */
+  inspected?: CogpackImportPlan["inspected"]
 }
 
 export interface CogpackImportDialogProps {
@@ -83,6 +86,98 @@ function TrustBanner({ plan }: { plan: CogpackImportPlan }) {
   )
 }
 
+/** Show the planner's exact commands and the result of each choice in the same order. */
+function AgentPackages({
+  plan,
+  result,
+  selected,
+  onSelect,
+}: {
+  plan: CogpackImportPlan
+  result?: CogpackImportResult
+  selected: ReadonlySet<string>
+  onSelect: (key: string, checked: boolean) => void
+}) {
+  const t = useTranslations("plugins.cogpacks.import.agentPackages")
+  const tAgent = useTranslations("plugins.agentPackages")
+  if (plan.agentPackages.length === 0) return null
+  const outcomes = new Map(result?.agentPackages.map((item) => [item.key, item]))
+  return (
+    <section className="space-y-2" aria-label={t("title")}>
+      <h3 className="text-sm font-medium">{t("title")}</h3>
+      {plan.members.length === 0 && (
+        <p className="text-xs text-muted-foreground">{t("agentOnly")}</p>
+      )}
+      {!result && plan.agentPackages.some((item) => item.action === "install") && (
+        <p className="text-xs text-muted-foreground">{t("consent")}</p>
+      )}
+      <ul className="divide-y rounded-md border text-sm">
+        {plan.agentPackages.map(({ key, entry, action, command, degraded }) => {
+          const outcome = outcomes.get(key)
+          const status = outcome?.outcome ?? (action === "installed" ? "already-installed" : action)
+          const labels = {
+            installed: degraded ? "recorded" : "installed",
+            "already-installed": "alreadyInstalled",
+            "needs-workspace": "needsWorkspace",
+            manual: command ? "manualCommand" : "manual",
+            failed: "failed",
+            skipped: "skipped",
+          } as const
+          return (
+            <li key={key} className="space-y-1.5 break-words px-3 py-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium">
+                  {entry.name} {entry.version}
+                </span>
+                <Badge variant="outline">{tAgent(`center.hosts.${entry.host}`)}</Badge>
+                <Badge variant="secondary">{tAgent(`scope.${entry.scope}`)}</Badge>
+              </div>
+              <code className="block break-all text-xs">{entry.source.spec}</code>
+              {entry.source.marketplace && (
+                <code className="block break-all text-xs">{entry.source.marketplace}</code>
+              )}
+              {entry.scope === "project" && plan.piContext?.cwd && (
+                <p className="text-xs text-muted-foreground">
+                  {t("project", { path: plan.piContext.cwd })}
+                </p>
+              )}
+              {status === "install" ? (
+                <label className="flex items-center gap-2">
+                  <Checkbox
+                    checked={selected.has(key)}
+                    onCheckedChange={(checked) => onSelect(key, checked === true)}
+                    disabled={!!plan.trust.refusedBy}
+                  />
+                  {t("install", { name: entry.name })}
+                </label>
+              ) : (
+                <p className="text-xs" role={status === "failed" ? "alert" : undefined}>
+                  {t(labels[status])}
+                </p>
+              )}
+              {status === "install" && degraded && (
+                <p className="text-xs text-muted-foreground">{tAgent("cli.missingBody")}</p>
+              )}
+              {(status === "manual" || status === "install") && command && (
+                <pre className="overflow-x-auto rounded-md bg-muted p-2 text-xs">
+                  <code>{command}</code>
+                </pre>
+              )}
+              {outcome?.message && <p className="text-xs text-destructive">{outcome.message}</p>}
+              {outcome?.output && (
+                <details className="text-xs">
+                  <summary>{tAgent("install.outputLabel")}</summary>
+                  <pre className="max-h-40 overflow-auto whitespace-pre-wrap">{outcome.output}</pre>
+                </details>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
 /**
  * Import a `.cogpack` (ADR-0209): one review of everything that will change,
  * then the installs, then — for git WASM members, which cannot be previewed —
@@ -96,26 +191,35 @@ export function CogpackImportDialog({
 }: CogpackImportDialogProps) {
   const t = useTranslations("plugins.cogpacks.import")
   const grant = useWasmCapabilityGrant()
+  const workspaceRoot = useWorkspaceRoot()
   const [stage, setStage] = useState<Stage>({ kind: "planning" })
   const [install, setInstall] = useState<Set<string>>(new Set())
+  const [installAgentPackages, setInstallAgentPackages] = useState<Set<string>>(new Set())
   const [secrets, setSecrets] = useState<Record<string, Record<string, string>>>({})
   const [trustSigner, setTrustSigner] = useState(false)
   const [mode, setMode] = useState<"new" | "update">("new")
   const [useNext, setUseNext] = useState<Set<string>>(new Set())
-  // A new file restarts the review; reset during render so no stale plan paints.
+  // A workspace switch changes the installation target. Discard stale consent
+  // before a review can paint, but keep an in-flight import tied to its plan.
   const [plannedFile, setPlannedFile] = useState(file)
-  if (plannedFile !== file) {
+  const [plannedRoot, setPlannedRoot] = useState(workspaceRoot)
+  if (
+    plannedFile !== file ||
+    (plannedRoot !== workspaceRoot && stage.kind !== "installing" && stage.kind !== "result")
+  ) {
     setPlannedFile(file)
+    setPlannedRoot(workspaceRoot)
     setStage({ kind: "planning" })
   }
 
   useEffect(() => {
     if (!file) return
     let cancelled = false
-    void planCogpackImport(file.bytes)
+    void planCogpackImport(file.inspected ?? file.bytes, undefined, { workspaceRoot: plannedRoot })
       .then((plan) => {
         if (cancelled) return
         setInstall(new Set(plan.members.filter((m) => m.installByDefault).map((m) => m.member.id)))
+        setInstallAgentPackages(new Set())
         setSecrets({})
         setTrustSigner(false)
         setMode(plan.update ? "update" : "new")
@@ -135,13 +239,14 @@ export function CogpackImportDialog({
     return () => {
       cancelled = true
     }
-  }, [file])
+  }, [file, plannedRoot])
 
   const plan =
     stage.kind === "review" || stage.kind === "installing" || stage.kind === "result"
       ? stage.plan
       : null
   const manifest = plan?.inspected.manifest
+  const importedCogsetId = stage.kind === "result" ? stage.result.cogsetId : null
   const names = useMemo(
     () => (ids: readonly string[]) => ids.map(pluginName).join(", "),
     [pluginName]
@@ -150,11 +255,15 @@ export function CogpackImportDialog({
   const submit = async () => {
     if (stage.kind !== "review") return
     const current = stage.plan
-    setStage({ kind: "installing", plan: current, progress: { done: 0, total: install.size } })
+    setStage({
+      kind: "installing",
+      plan: current,
+      progress: { done: 0, total: install.size + installAgentPackages.size },
+    })
     try {
       const result = await applyCogpackImport(
         current,
-        { install, secrets, trustSigner, mode, useNext },
+        { install, installAgentPackages, secrets, trustSigner, mode, useNext },
         {
           onProgress: (progress) => setStage({ kind: "installing", plan: current, progress }),
           // Git WASM members cannot be previewed: review each one once it is
@@ -177,6 +286,13 @@ export function CogpackImportDialog({
       const name = current.inspected.manifest.name
       if (result.missing.length > 0)
         toast.warning(t("doneWithMissing", { name, count: result.missing.length }))
+      else if (
+        result.agentPackages.some(
+          ({ outcome }) =>
+            outcome === "failed" || outcome === "needs-workspace" || outcome === "manual"
+        )
+      )
+        toast.warning(t("agentPackages.warning", { name }))
       else toast.success(t("done", { name }))
       setStage({ kind: "result", plan: current, result })
     } catch (error) {
@@ -357,126 +473,130 @@ export function CogpackImportDialog({
                   </div>
                 )}
 
-                <div className="space-y-2">
-                  <h3 className="text-sm font-medium">{t("members")}</h3>
-                  <ul className="space-y-2">
-                    {plan.members.map((item) => {
-                      const id = item.member.id
-                      const installId = `cogpack-install-${id}`
-                      const canInstall =
-                        item.installByDefault ||
-                        (item.status === "different-version" && !!item.install)
-                      return (
-                        <li
-                          key={id}
-                          className="space-y-2 rounded-md border p-3 text-sm"
-                          data-testid={`cogpack-import-member-${id}`}
-                        >
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-medium break-words">{item.member.name}</span>
-                            <span className="text-xs text-muted-foreground">
-                              {item.member.version}
-                            </span>
-                            {item.member.optional && (
-                              <Badge variant="outline">{t("optional")}</Badge>
-                            )}
-                            <Badge
-                              variant={item.status === "unavailable" ? "destructive" : "secondary"}
-                            >
-                              {t(`status.${item.status}`, {
-                                installed: item.installedVersion ?? "",
-                                version: item.member.version,
-                              })}
-                            </Badge>
-                          </div>
-                          {item.unavailable && (
-                            <p className="text-xs text-muted-foreground">
-                              {t(`unavailable.${item.unavailable.reason}`)}
-                              {item.unavailable.detail ? ` (${item.unavailable.detail})` : ""}
-                            </p>
-                          )}
-                          {canInstall && (
-                            <label
-                              htmlFor={installId}
-                              className="flex items-center gap-1.5 text-xs"
-                            >
-                              <Checkbox
-                                id={installId}
-                                checked={install.has(id)}
-                                onCheckedChange={(checked) =>
-                                  toggle(setInstall, id, checked === true)
+                {plan.members.length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="text-sm font-medium">{t("members")}</h3>
+                    <ul className="space-y-2">
+                      {plan.members.map((item) => {
+                        const id = item.member.id
+                        const installId = `cogpack-install-${id}`
+                        const canInstall =
+                          item.installByDefault ||
+                          (item.status === "different-version" && !!item.install)
+                        return (
+                          <li
+                            key={id}
+                            className="space-y-2 rounded-md border p-3 text-sm"
+                            data-testid={`cogpack-import-member-${id}`}
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-medium break-words">{item.member.name}</span>
+                              <span className="text-xs text-muted-foreground">
+                                {item.member.version}
+                              </span>
+                              {item.member.optional && (
+                                <Badge variant="outline">{t("optional")}</Badge>
+                              )}
+                              <Badge
+                                variant={
+                                  item.status === "unavailable" ? "destructive" : "secondary"
                                 }
-                              />
-                              {t("installPinned", { version: item.member.version })}
-                            </label>
-                          )}
-                          {install.has(id) &&
-                            (item.permissions.length > 0 ||
-                              item.optionalPermissions.length > 0) && (
-                              <PermissionListCard
-                                title={t("permissions", { name: item.member.name })}
-                                perms={[...item.permissions, ...item.optionalPermissions]}
-                              />
-                            )}
-                          {install.has(id) && item.reviewAfterInstall && (
-                            <p className="text-xs text-muted-foreground">
-                              {t("reviewAfterInstall")}
-                            </p>
-                          )}
-                          {install.has(id) && item.missingBinaries.length > 0 && (
-                            <p className="text-xs text-destructive">
-                              {t("missingBinaries", {
-                                names: item.missingBinaries.map((b) => b.name).join(", "),
-                              })}
-                            </p>
-                          )}
-                          {install.has(id) && item.conflicts.length > 0 && (
-                            <div className="text-xs">
-                              <p className="font-medium">{t("conflicts")}</p>
-                              <ul className="list-disc pl-4 text-muted-foreground">
-                                {item.conflicts.map((conflict) => (
-                                  <li key={conflict.message} className="break-words">
-                                    {conflict.message}
-                                  </li>
-                                ))}
-                              </ul>
+                              >
+                                {t(`status.${item.status}`, {
+                                  installed: item.installedVersion ?? "",
+                                  version: item.member.version,
+                                })}
+                              </Badge>
                             </div>
-                          )}
-                          {item.secretFields.length > 0 && item.status !== "unavailable" && (
-                            <fieldset className="space-y-1.5">
-                              <legend className="text-xs font-medium">
-                                {t("secrets", { name: item.member.name })}
-                              </legend>
-                              {item.secretFields.map((field) => {
-                                const inputId = `cogpack-secret-${id}-${field}`
-                                return (
-                                  <div key={field} className="space-y-1">
-                                    <Label htmlFor={inputId} className="text-xs">
-                                      {field}
-                                    </Label>
-                                    <Input
-                                      id={inputId}
-                                      type="password"
-                                      autoComplete="off"
-                                      placeholder={t("secretPlaceholder")}
-                                      value={secrets[id]?.[field] ?? ""}
-                                      onChange={(event) =>
-                                        setSecrets((current) => ({
-                                          ...current,
-                                          [id]: { ...current[id], [field]: event.target.value },
-                                        }))
-                                      }
-                                    />
-                                  </div>
-                                )
-                              })}
-                            </fieldset>
-                          )}
-                        </li>
-                      )
-                    })}
-                  </ul>
-                </div>
+                            {item.unavailable && (
+                              <p className="text-xs text-muted-foreground">
+                                {t(`unavailable.${item.unavailable.reason}`)}
+                                {item.unavailable.detail ? ` (${item.unavailable.detail})` : ""}
+                              </p>
+                            )}
+                            {canInstall && (
+                              <label
+                                htmlFor={installId}
+                                className="flex items-center gap-1.5 text-xs"
+                              >
+                                <Checkbox
+                                  id={installId}
+                                  checked={install.has(id)}
+                                  onCheckedChange={(checked) =>
+                                    toggle(setInstall, id, checked === true)
+                                  }
+                                />
+                                {t("installPinned", { version: item.member.version })}
+                              </label>
+                            )}
+                            {install.has(id) &&
+                              (item.permissions.length > 0 ||
+                                item.optionalPermissions.length > 0) && (
+                                <PermissionListCard
+                                  title={t("permissions", { name: item.member.name })}
+                                  perms={[...item.permissions, ...item.optionalPermissions]}
+                                />
+                              )}
+                            {install.has(id) && item.reviewAfterInstall && (
+                              <p className="text-xs text-muted-foreground">
+                                {t("reviewAfterInstall")}
+                              </p>
+                            )}
+                            {install.has(id) && item.missingBinaries.length > 0 && (
+                              <p className="text-xs text-destructive">
+                                {t("missingBinaries", {
+                                  names: item.missingBinaries.map((b) => b.name).join(", "),
+                                })}
+                              </p>
+                            )}
+                            {install.has(id) && item.conflicts.length > 0 && (
+                              <div className="text-xs">
+                                <p className="font-medium">{t("conflicts")}</p>
+                                <ul className="list-disc pl-4 text-muted-foreground">
+                                  {item.conflicts.map((conflict) => (
+                                    <li key={conflict.message} className="break-words">
+                                      {conflict.message}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+                            {item.secretFields.length > 0 && item.status !== "unavailable" && (
+                              <fieldset className="space-y-1.5">
+                                <legend className="text-xs font-medium">
+                                  {t("secrets", { name: item.member.name })}
+                                </legend>
+                                {item.secretFields.map((field) => {
+                                  const inputId = `cogpack-secret-${id}-${field}`
+                                  return (
+                                    <div key={field} className="space-y-1">
+                                      <Label htmlFor={inputId} className="text-xs">
+                                        {field}
+                                      </Label>
+                                      <Input
+                                        id={inputId}
+                                        type="password"
+                                        autoComplete="off"
+                                        placeholder={t("secretPlaceholder")}
+                                        value={secrets[id]?.[field] ?? ""}
+                                        onChange={(event) =>
+                                          setSecrets((current) => ({
+                                            ...current,
+                                            [id]: { ...current[id], [field]: event.target.value },
+                                          }))
+                                        }
+                                      />
+                                    </div>
+                                  )
+                                })}
+                              </fieldset>
+                            )}
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  </div>
+                )}
 
                 {plan.missingDependencies.length > 0 && (
                   <div className="space-y-1 text-sm" data-testid="cogpack-import-dependencies">
@@ -508,6 +628,14 @@ export function CogpackImportDialog({
                 )}
               </>
             )}
+            {(stage.kind === "review" || stage.kind === "result") && (
+              <AgentPackages
+                plan={stage.plan}
+                result={stage.kind === "result" ? stage.result : undefined}
+                selected={installAgentPackages}
+                onSelect={(key, checked) => toggle(setInstallAgentPackages, key, checked)}
+              />
+            )}
           </div>
 
           <DialogFooter className="shrink-0">
@@ -516,15 +644,17 @@ export function CogpackImportDialog({
                 <Button variant="outline" onClick={() => onOpenChange(false)}>
                   {t("close")}
                 </Button>
-                <Button
-                  data-testid="cogpack-import-switch"
-                  onClick={() => {
-                    onSwitch(stage.result.cogsetId)
-                    onOpenChange(false)
-                  }}
-                >
-                  {t("switchNow")}
-                </Button>
+                {importedCogsetId !== null && (
+                  <Button
+                    data-testid="cogpack-import-switch"
+                    onClick={() => {
+                      onSwitch(importedCogsetId)
+                      onOpenChange(false)
+                    }}
+                  >
+                    {t("switchNow")}
+                  </Button>
+                )}
               </>
             ) : (
               <>

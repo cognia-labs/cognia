@@ -41,6 +41,13 @@ function Harness() {
 }
 
 describe("useCogpackImport", () => {
+  it("reviews a downloaded file without opening a picker or applying it", () => {
+    render(<Harness />)
+    const file = { name: "catalog.cogpack", bytes: new Uint8Array([1, 2]) }
+    act(() => holder.current!.review(file))
+    expect(dialogProps!.file).toBe(file)
+    expect(request).not.toHaveBeenCalled()
+  })
   it("picks a .cogpack, opens the review with its bytes, and switches to the result", async () => {
     const inputs: HTMLInputElement[] = []
     const create = document.createElement.bind(document)

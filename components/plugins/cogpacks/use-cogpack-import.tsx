@@ -14,6 +14,7 @@ import { CogpackImportDialog, type CogpackImportFile } from "./cogpack-import-di
 export interface CogpackImportController {
   /** Opens the file picker; the review opens once a file is chosen. */
   pick: () => void
+  review: (file: CogpackImportFile) => void
   element: ReactNode
 }
 
@@ -62,5 +63,5 @@ export function useCogpackImport(): CogpackImportController {
     </>
   )
 
-  return { pick, element }
+  return { pick, review: setFile, element }
 }
