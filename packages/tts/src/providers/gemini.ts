@@ -7,6 +7,7 @@
 import { pcmToWav } from "../audio-response"
 export { pcmToWav } from "../audio-response"
 
+import { base64ToBytes } from "./_base64"
 import { proxyFetch } from "../proxy-fetch"
 import { ttsFailure, TTS_PROVIDERS, type GeminiTTSVoice, type TTSResponse } from "../types"
 
@@ -105,11 +106,4 @@ export async function generateGeminiTTS(
       providerMessage: error instanceof Error ? error.message : "Unknown error",
     })
   }
-}
-
-function base64ToBytes(b64: string): Uint8Array {
-  const binary = atob(b64)
-  const out = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
-  return out
 }

@@ -37,10 +37,16 @@ export function normalizeAudioMime(
   })
 }
 
-/** Wraps raw little-endian 16-bit PCM samples in a standard 44-byte RIFF/WAVE header. */
-export function pcmToWav(pcmData: ArrayBuffer, sampleRate = 24000, channels = 1): ArrayBuffer {
+/** Wrap little-endian PCM16 bytes or normalized Web Audio samples as PCM16 WAV. */
+export function pcmToWav(
+  pcmData: ArrayBuffer | Float32Array,
+  sampleRate = 24000,
+  channels = 1
+): ArrayBuffer {
   const bytesPerSample = 2
-  const dataLength = pcmData.byteLength
+  const dataLength = ArrayBuffer.isView(pcmData)
+    ? pcmData.length * bytesPerSample
+    : pcmData.byteLength
   const headerLength = 44
   const wav = new ArrayBuffer(headerLength + dataLength)
   const view = new DataView(wav)
@@ -59,8 +65,19 @@ export function pcmToWav(pcmData: ArrayBuffer, sampleRate = 24000, channels = 1)
   writeString(view, 36, "data")
   view.setUint32(40, dataLength, true)
 
-  const target = new Uint8Array(wav, headerLength)
-  target.set(new Uint8Array(pcmData))
+  if (ArrayBuffer.isView(pcmData)) {
+    // Quantize directly into the payload so long recordings need no second buffer.
+    for (let i = 0; i < pcmData.length; i++) {
+      const sample = Math.max(-1, Math.min(1, pcmData[i]))
+      view.setInt16(
+        headerLength + i * bytesPerSample,
+        Math.round(sample * (sample < 0 ? 32768 : 32767)),
+        true
+      )
+    }
+  } else {
+    new Uint8Array(wav, headerLength).set(new Uint8Array(pcmData))
+  }
   return wav
 }
 

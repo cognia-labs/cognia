@@ -6,6 +6,7 @@
  * API docs: https://platform.xiaomimimo.com/docs/usage-guide/speech-synthesis-v2.5
  */
 
+import { base64ToBytes } from "./_base64"
 import { proxyFetch } from "../proxy-fetch"
 import {
   ttsFailure,
@@ -124,11 +125,4 @@ export async function generateXiaomiTTS(
       providerMessage: error instanceof Error ? error.message : "Unknown error",
     })
   }
-}
-
-function base64ToBytes(b64: string): Uint8Array {
-  const binary = atob(b64)
-  const out = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
-  return out
 }
