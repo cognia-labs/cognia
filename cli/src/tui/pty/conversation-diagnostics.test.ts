@@ -126,7 +126,7 @@ maybe("conversation: input latency diagnostics", () => {
           await session.waitForText("Input and output timing")
           await session.waitForText("esc/q close")
           expect(rowOf(session, "Latency")).toMatch(/^\d+\.\dms render p95/)
-          expect(rowOf(session, "Input to echo")).toMatch(DURATIONS)
+          expect(rowOf(session, "Input to frame")).toMatch(DURATIONS)
           expect(rowOf(session, "Input queue")).toMatch(
             /^depth p95 \d+ · max \d+ · \d+ not echoed within 2s/
           )

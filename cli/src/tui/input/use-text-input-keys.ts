@@ -5,7 +5,8 @@
  *
  * Centralizes `Ctrl+U` clear, grapheme-safe `Backspace`/`Delete`, and
  * printable non-mouse text input so overlays don't repeat the same mouse-report
- * and modifier guards.
+ * and modifier guards. Bracketed pastes arrive on their own channel (the input
+ * router's `onPaste`) and go through {@link pasteSingleLineText}.
  */
 import type { Key } from "ink"
 
@@ -104,6 +105,54 @@ export function handleSingleLineTextKey(
       handlers.onChange(value + input)
       return true
     }
+  }
+  return false
+}
+
+/** C0/C1 control characters other than tab; a paste never inserts them. */
+const PASTE_CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g
+
+/**
+ * Normalize one bracketed paste for a single-line field: line breaks around the
+ * text are dropped (a copied API key usually ends in one), breaks inside it
+ * become one space, control characters and escape bytes are removed, and a tab
+ * becomes a space unless the field takes tabs.
+ */
+export function singleLinePasteText(text: string, allowTab = false): string {
+  const oneLine = text
+    .replace(/^[\r\n]+|[\r\n]+$/g, "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(PASTE_CONTROL_CHARS, "")
+  return allowTab ? oneLine : oneLine.replace(/\t/g, " ")
+}
+
+/**
+ * Normalize one bracketed paste for a multi-line field: CRLF/CR become LF,
+ * control characters and escape bytes are removed, tabs are kept.
+ */
+export function multiLinePasteText(text: string): string {
+  return text.replace(/\r\n?/g, "\n").replace(PASTE_CONTROL_CHARS, "")
+}
+
+/**
+ * Append one bracketed paste to an end-anchored single-line field. Returns
+ * whether the field changed; an empty paste (only line breaks or control bytes)
+ * leaves it alone.
+ */
+export function pasteSingleLineText(
+  text: string,
+  value: string,
+  handlers: Pick<SingleLineTextKeyHandlers, "onChange" | "onChar" | "allowTab">
+): boolean {
+  const insert = singleLinePasteText(text, handlers.allowTab)
+  if (!insert) return false
+  if (handlers.onChar) {
+    handlers.onChar(insert)
+    return true
+  }
+  if (handlers.onChange) {
+    handlers.onChange(value + insert)
+    return true
   }
   return false
 }

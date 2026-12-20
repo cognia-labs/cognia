@@ -7,6 +7,7 @@
 import React from "react"
 import { Box, Text } from "ink"
 import { useModalInput } from "../../input/input-router"
+import { singleLinePasteText } from "../../input/use-text-input-keys"
 
 import {
   formEditField,
@@ -86,63 +87,74 @@ export function FormOverlay({ form, onUpdate, onSubmit, onCancel, maxRows = 8 }:
     Math.max(1, contentRows(maxRows, chromeRows))
   )
 
-  useModalInput((input, key) => {
-    if (key.escape) return onCancel()
-    if (key.return) return onSubmit()
-    if (key.tab) return onUpdate(key.shift ? formPrevField(form) : formNextField(form))
-    if (key.downArrow) return onUpdate(formNextField(form))
-    if (key.upArrow) return onUpdate(formPrevField(form))
-    if (!field) return
+  useModalInput(
+    (input, key) => {
+      if (key.escape) return onCancel()
+      if (key.return) return onSubmit()
+      if (key.tab) return onUpdate(key.shift ? formPrevField(form) : formNextField(form))
+      if (key.downArrow) return onUpdate(formNextField(form))
+      if (key.upArrow) return onUpdate(formPrevField(form))
+      if (!field) return
 
-    if (field.spec.type === "enum" && field.spec.options && field.spec.options.length > 0) {
-      if (key.leftArrow || key.rightArrow) {
-        const opts = field.spec.options
-        const cur = opts.indexOf(field.value)
-        const delta = key.rightArrow ? 1 : -1
-        const next = opts[(((cur + delta) % opts.length) + opts.length) % opts.length]
-        onUpdate(formSetValue(form, next))
+      if (field.spec.type === "enum" && field.spec.options && field.spec.options.length > 0) {
+        if (key.leftArrow || key.rightArrow) {
+          const opts = field.spec.options
+          const cur = opts.indexOf(field.value)
+          const delta = key.rightArrow ? 1 : -1
+          const next = opts[(((cur + delta) % opts.length) + opts.length) % opts.length]
+          onUpdate(formSetValue(form, next))
+        }
+        return
       }
-      return
-    }
-    if (field.spec.type === "boolean") {
-      if (input === " " || key.leftArrow || key.rightArrow) {
-        onUpdate(formSetValue(form, field.value === "true" ? "false" : "true"))
+      if (field.spec.type === "boolean") {
+        if (input === " " || key.leftArrow || key.rightArrow) {
+          onUpdate(formSetValue(form, field.value === "true" ? "false" : "true"))
+        }
+        return
       }
-      return
+      if (key.leftArrow) {
+        return onUpdate(
+          formEditField(form, { op: "move", dir: key.meta || key.ctrl ? "word-left" : "left" })
+        )
+      }
+      if (key.rightArrow) {
+        return onUpdate(
+          formEditField(form, { op: "move", dir: key.meta || key.ctrl ? "word-right" : "right" })
+        )
+      }
+      if (key.home || (key.ctrl && input === "a")) {
+        return onUpdate(formEditField(form, { op: "move", dir: "home" }))
+      }
+      if (key.end || (key.ctrl && input === "e")) {
+        return onUpdate(formEditField(form, { op: "move", dir: "end" }))
+      }
+      if (key.ctrl && input === "u") return onUpdate(formEditField(form, { op: "kill-to-start" }))
+      if (key.ctrl && input === "k") return onUpdate(formEditField(form, { op: "kill-to-end" }))
+      if ((key.ctrl && input === "w") || (key.meta && key.backspace)) {
+        return onUpdate(formEditField(form, { op: "delete-word" }))
+      }
+      if (key.meta && input === "b") {
+        return onUpdate(formEditField(form, { op: "move", dir: "word-left" }))
+      }
+      if (key.meta && input === "f") {
+        return onUpdate(formEditField(form, { op: "move", dir: "word-right" }))
+      }
+      if (key.backspace) return onUpdate(formEditField(form, { op: "backspace" }))
+      if (key.delete) return onUpdate(formEditField(form, { op: "delete-forward" }))
+      if (input && !key.ctrl && !key.meta && !isMouseSequence(input)) {
+        onUpdate(formEditField(form, { op: "insert", text: input }))
+      }
+    },
+    {
+      // A paste fills the focused text field at its cursor; choice fields
+      // (enum, boolean) take no text, so a pasted space never flips a toggle.
+      onPaste: (text) => {
+        if (!field || field.spec.type === "enum" || field.spec.type === "boolean") return
+        const insert = singleLinePasteText(text)
+        if (insert) onUpdate(formEditField(form, { op: "insert", text: insert }))
+      },
     }
-    if (key.leftArrow) {
-      return onUpdate(
-        formEditField(form, { op: "move", dir: key.meta || key.ctrl ? "word-left" : "left" })
-      )
-    }
-    if (key.rightArrow) {
-      return onUpdate(
-        formEditField(form, { op: "move", dir: key.meta || key.ctrl ? "word-right" : "right" })
-      )
-    }
-    if (key.home || (key.ctrl && input === "a")) {
-      return onUpdate(formEditField(form, { op: "move", dir: "home" }))
-    }
-    if (key.end || (key.ctrl && input === "e")) {
-      return onUpdate(formEditField(form, { op: "move", dir: "end" }))
-    }
-    if (key.ctrl && input === "u") return onUpdate(formEditField(form, { op: "kill-to-start" }))
-    if (key.ctrl && input === "k") return onUpdate(formEditField(form, { op: "kill-to-end" }))
-    if ((key.ctrl && input === "w") || (key.meta && key.backspace)) {
-      return onUpdate(formEditField(form, { op: "delete-word" }))
-    }
-    if (key.meta && input === "b") {
-      return onUpdate(formEditField(form, { op: "move", dir: "word-left" }))
-    }
-    if (key.meta && input === "f") {
-      return onUpdate(formEditField(form, { op: "move", dir: "word-right" }))
-    }
-    if (key.backspace) return onUpdate(formEditField(form, { op: "backspace" }))
-    if (key.delete) return onUpdate(formEditField(form, { op: "delete-forward" }))
-    if (input && !key.ctrl && !key.meta && !isMouseSequence(input)) {
-      onUpdate(formEditField(form, { op: "insert", text: input }))
-    }
-  })
+  )
 
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1}>

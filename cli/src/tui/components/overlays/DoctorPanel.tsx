@@ -46,8 +46,8 @@ function statusIcon(condition: boolean): { icon: string; color: string } {
     : { icon: STATUS.fail, color: "danger" }
 }
 
-function formatCrashReportRow(item: CrashReportItem): string {
-  const kind = item.kind ?? "unknown"
+function formatCrashReportRow(item: CrashReportItem, unknownKind: string): string {
+  const kind = item.kind ?? unknownKind
   const at = item.capturedAt ? ` · ${item.capturedAt}` : ""
   const size = formatBytes(item.sizeBytes)
   return `${kind}${at} · ${size}`
@@ -63,6 +63,7 @@ export function DoctorPanel({
 }: DoctorPanelProps) {
   const theme = useTheme()
   const tools = useCliTranslations("cliUiTools")
+  const d = useCliTranslations("cliUiDiagnostics")
   const screenReader = useScreenReader()
   const [index, setIndex] = useState(0)
   const reports =
@@ -111,15 +112,15 @@ export function DoctorPanel({
       paddingX={1}
     >
       <Text bold color={theme.accent}>
-        {`Doctor · cognia-agent v${report.version}`}
+        {d("doctor.title", { version: report.version })}
       </Text>
 
       {/* Config */}
       <Box flexDirection="column" marginTop={1}>
         <Text bold color={theme.muted}>
-          Config
+          {d("doctor.sections.config")}
         </Text>
-        <KeyValueRow label="Backend">
+        <KeyValueRow label={d("doctor.labels.backend")}>
           {report.agentBackend}
           {report.externalAgentCommand && (
             <Text color={theme[backendStatus.color as keyof typeof theme]}>
@@ -128,49 +129,58 @@ export function DoctorPanel({
           )}
         </KeyValueRow>
         {report.externalAgentSandboxReady !== undefined && (
-          <KeyValueRow label="Sandbox">
+          <KeyValueRow label={d("doctor.labels.sandbox")}>
             {report.externalAgentPlatformSupported === false ? (
-              <Text color={theme.danger}>{`unsupported on this platform ${STATUS.fail}`}</Text>
+              <Text color={theme.danger}>{`${d("doctor.sandboxUnsupported")} ${STATUS.fail}`}</Text>
             ) : (
               <Text color={report.externalAgentSandboxReady ? theme.success : theme.danger}>
                 {report.externalAgentSandboxReady
-                  ? `strict launcher ${STATUS.pass}`
-                  : `launcher missing ${STATUS.fail}`}
+                  ? `${d("doctor.sandboxReady")} ${STATUS.pass}`
+                  : `${d("doctor.sandboxMissing")} ${STATUS.fail}`}
               </Text>
             )}
           </KeyValueRow>
         )}
         {(report.externalAgentHooksActive === false ||
           report.externalAgentTerminalActive === false) && (
-          <KeyValueRow label="Capabilities">
+          <KeyValueRow label={d("doctor.labels.capabilities")}>
             {report.externalAgentHooksActive === false && (
-              <Text color={theme.warning}>Hooks inert</Text>
+              <Text color={theme.warning}>{d("doctor.hooksInert")}</Text>
             )}
             {report.externalAgentHooksActive === false &&
               report.externalAgentTerminalActive === false && <Text color={theme.muted}> · </Text>}
             {report.externalAgentTerminalActive === false && (
-              <Text color={theme.warning}>ACP terminal unavailable</Text>
+              <Text color={theme.warning}>{d("doctor.terminalUnavailable")}</Text>
             )}
           </KeyValueRow>
         )}
-        <KeyValueRow label="Provider" value={report.provider} />
-        <KeyValueRow label="Model">
+        <KeyValueRow label={d("doctor.labels.provider")} value={report.provider} />
+        <KeyValueRow label={d("doctor.labels.model")}>
           <Text
             color={theme[modelStatus.color as keyof typeof theme]}
           >{`${report.model} ${modelStatus.icon}`}</Text>
-          {!report.modelValid && <Text color={theme.warning}>{" (not in catalog)"}</Text>}
+          {!report.modelValid && (
+            <Text color={theme.warning}>{` (${d("doctor.notInCatalog")})`}</Text>
+          )}
         </KeyValueRow>
-        <KeyValueRow label="Credential" value={report.auth} />
+        <KeyValueRow label={d("doctor.labels.credential")} value={report.auth} />
         <KeyValueRow
-          label="Credentialed"
+          label={d("doctor.labels.credentialed")}
           value={
-            report.credentialedProviders.length ? report.credentialedProviders.join(", ") : "none"
+            report.credentialedProviders.length
+              ? report.credentialedProviders.join(", ")
+              : d("doctor.none")
           }
         />
         {report.providerOperations ? (
           <KeyValueRow
-            label="Operations"
-            value={`${report.providerOperations.served} served · ${report.providerOperations.unsupported} unsupported · ${report.providerOperations.unknown} unknown (contract v${report.providerOperations.contractVersion}, /provider inspect)`}
+            label={d("doctor.labels.operations")}
+            value={d("doctor.operations", {
+              served: report.providerOperations.served,
+              unsupported: report.providerOperations.unsupported,
+              unknown: report.providerOperations.unknown,
+              version: report.providerOperations.contractVersion,
+            })}
           />
         ) : null}
       </Box>
@@ -201,11 +211,11 @@ export function DoctorPanel({
       {/* Workspace */}
       <Box flexDirection="column" marginTop={1}>
         <Text bold color={theme.muted}>
-          Workspace
+          {d("doctor.sections.workspace")}
         </Text>
-        <KeyValueRow label="Working dir" value={report.cwd} />
+        <KeyValueRow label={d("doctor.labels.cwd")} value={report.cwd} />
         <KeyValueRow
-          label="Local store"
+          label={d("doctor.labels.store")}
           valueColor={theme[storeStatus.color as keyof typeof theme]}
           value={`${storeStatus.icon} ${report.dbSnapshotPath}`}
         />
@@ -214,18 +224,21 @@ export function DoctorPanel({
       {report.disk ? (
         <Box flexDirection="column" marginTop={1}>
           <Text bold color={theme.muted}>
-            Disk
+            {d("doctor.sections.disk")}
           </Text>
-          <KeyValueRow label="Free space" value={formatBytes(report.disk.freeBytes)} />
+          <KeyValueRow
+            label={d("doctor.labels.freeSpace")}
+            value={formatBytes(report.disk.freeBytes)}
+          />
           {report.disk.entries.map((entry) => (
             <KeyValueRow
               key={entry.path}
               label={entry.label}
-              value={`${entry.bytes === undefined ? "absent" : formatBytes(entry.bytes)}  ${entry.path}`}
+              value={`${entry.bytes === undefined ? d("doctor.absent") : formatBytes(entry.bytes)}  ${entry.path}`}
             />
           ))}
           {report.disk.entries.some((entry) => entry.reclaim && (entry.bytes ?? 0) > 0) ? (
-            <Text color={theme.muted}>{"To reclaim (nothing is deleted by /doctor):"}</Text>
+            <Text color={theme.muted}>{d("doctor.reclaim")}</Text>
           ) : null}
           {report.disk.entries
             .filter((entry) => entry.reclaim && (entry.bytes ?? 0) > 0)
@@ -244,30 +257,35 @@ export function DoctorPanel({
       {/* Crash & Logs */}
       <Box flexDirection="column" marginTop={1}>
         <Text bold color={theme.muted}>
-          Crash & Logs
+          {d("doctor.sections.crash")}
         </Text>
         <KeyValueRow
-          label="Reports dir"
+          label={d("doctor.labels.reportsDir")}
           valueColor={hasCrashDir ? undefined : theme.warning}
-          value={report.crashReportsDir ?? "unable to resolve"}
+          value={report.crashReportsDir ?? d("doctor.unresolved")}
         />
-        <KeyValueRow label="Reports" value={report.crashReportCount} />
+        <KeyValueRow label={d("doctor.labels.reports")} value={report.crashReportCount} />
         {report.latestCrash && (
           <KeyValueRow
-            label="Latest"
+            label={d("doctor.labels.latest")}
             valueColor={theme.warning}
-            value={formatCrashReportRow(report.latestCrash)}
+            value={formatCrashReportRow(report.latestCrash, d("doctor.unknownKind"))}
           />
         )}
         <KeyValueRow
-          label="Logs"
-          value={hasLogsDir ? formatBytes(report.logDirBytes) : "unable to resolve"}
+          label={d("doctor.labels.logs")}
+          value={hasLogsDir ? formatBytes(report.logDirBytes) : d("doctor.unresolved")}
         />
 
         {reports.length > 0 && (
           <Box flexDirection="column" marginTop={1}>
-            <Text color={theme.muted}>Recent crash reports</Text>
-            {win.above > 0 && <Text color={theme.muted} dimColor>{`  ↑ ${win.above} more`}</Text>}
+            <Text color={theme.muted}>{d("doctor.recent")}</Text>
+            {win.above > 0 && (
+              <Text
+                color={theme.muted}
+                dimColor
+              >{`  ${d("doctor.moreAbove", { count: win.above })}`}</Text>
+            )}
             {visibleReports.map((item, i) => {
               const row = win.start + i
               const selected = row === index
@@ -275,20 +293,32 @@ export function DoctorPanel({
                 <Text key={item.stem} color={selected ? theme.accent : undefined} bold={selected}>
                   {selected ? "❯ " : "  "}
                   {item.stem}
-                  <Text color={theme.muted}>{` · ${formatCrashReportRow(item)}`}</Text>
+                  <Text color={theme.muted}>
+                    {` · ${formatCrashReportRow(item, d("doctor.unknownKind"))}`}
+                  </Text>
                 </Text>
               )
             })}
-            {win.below > 0 && <Text color={theme.muted} dimColor>{`  ↓ ${win.below} more`}</Text>}
+            {win.below > 0 && (
+              <Text
+                color={theme.muted}
+                dimColor
+              >{`  ${d("doctor.moreBelow", { count: win.below })}`}</Text>
+            )}
           </Box>
         )}
       </Box>
 
       <Box marginTop={1}>
         <Text color={theme.muted} dimColor>
-          {reports.length > 0
-            ? `↑↓ enter view${onCopy ? " · y copy" : ""} · o open dir · esc/q close`
-            : `${onCopy ? "y copy · " : ""}o open dir · esc/q close`}
+          {[
+            reports.length > 0 ? d("doctor.hintView") : null,
+            onCopy ? d("doctor.hintCopy") : null,
+            d("doctor.hintOpen"),
+            d("doctor.hintClose"),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </Text>
       </Box>
     </Box>

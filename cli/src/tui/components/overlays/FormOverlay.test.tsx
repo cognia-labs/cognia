@@ -1,6 +1,6 @@
 import React from "react"
 import { act, render } from "@testing-library/react"
-import { __fireInput, __resetInk } from "ink"
+import { __fireInput, __firePaste, __resetInk } from "ink"
 
 import { FormOverlay } from "./FormOverlay"
 import type { FormOverlayState } from "../../state/form"
@@ -55,6 +55,47 @@ describe("FormOverlay", () => {
     expect(onUpdate).toHaveBeenCalledTimes(2)
     expect(onSubmit).toHaveBeenCalledTimes(1)
     expect(onCancel).toHaveBeenCalledTimes(1)
+  })
+
+  it("pastes one line into a text field and never into a choice field (A01)", () => {
+    const updates: FormOverlayState[] = []
+    const choices: FormOverlayState = {
+      title: "Edit",
+      commandName: "demo",
+      activeField: 0,
+      fields: [
+        {
+          spec: { name: "on", label: "On", type: "boolean" },
+          value: "false",
+        },
+      ],
+    }
+    const onSubmit = jest.fn()
+    const view = render(
+      <FormOverlay
+        form={choices}
+        onUpdate={(next) => updates.push(next)}
+        onSubmit={onSubmit}
+        onCancel={() => {}}
+      />
+    )
+    act(() => __firePaste(" \r"))
+    expect(updates).toEqual([])
+    expect(onSubmit).not.toHaveBeenCalled()
+    view.unmount()
+
+    __resetInk()
+    render(
+      <FormOverlay
+        form={form()}
+        onUpdate={(next) => updates.push(next)}
+        onSubmit={onSubmit}
+        onCancel={() => {}}
+      />
+    )
+    act(() => __firePaste("owner/repo\n"))
+    expect(updates.at(-1)?.fields[0]?.value).toBe("value-0owner/repo")
+    expect(onSubmit).not.toHaveBeenCalled()
   })
 
   it("supports cursor movement, mid-string insertion, and Ctrl+U clear", () => {

@@ -6,6 +6,7 @@ import { useSessionBodySearch } from "../hooks/useSessionBodySearch"
 import { useCliLocale, useCliTranslations } from "../i18n"
 import { fitToWidth, stringWidth, truncateToWidth } from "../markdown/width"
 import { sanitizeTerminalText, wrapTerminalText } from "../render/terminal-block"
+import { singleLinePasteText } from "../input/use-text-input-keys"
 import {
   BODY_QUERY_MIN,
   bodyNeedleReady,
@@ -26,6 +27,8 @@ import { clampIndex, filterRowsByQuery, moveIndex } from "./select-list-state"
 
 export interface SidebarControls {
   input(input: string, key: Key): void
+  /** A bracketed paste: text for an open rename/find field, never a shortcut. */
+  paste(text: string): void
   mouse(x: number, y: number, event: "click" | "up" | "down"): void
 }
 
@@ -397,7 +400,17 @@ export function SessionSidebar({
     }
   }
 
-  useImperativeHandle(controls, () => ({ input, mouse }))
+  // Pasted text only lands in an open rename or find field; with none open it
+  // is dropped, so a pasted `d` can never confirm a pending delete.
+  const paste = (text: string) => {
+    if (!editor) return
+    const insert = singleLinePasteText(oneLine(text))
+    if (!insert) return
+    setEditor({ ...editor, value: editor.value + insert })
+    if (!editor.id) setCursor(undefined)
+  }
+
+  useImperativeHandle(controls, () => ({ input, paste, mouse }))
 
   const next = filters[moveIndex(tab, 1, filters.length)]
   const tabLabel = (name: typeof filter) => t("sidebar." + name) + " " + tabs[name].length

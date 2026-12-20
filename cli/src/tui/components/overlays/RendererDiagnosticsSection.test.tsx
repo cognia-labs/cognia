@@ -24,7 +24,13 @@ const unmeasured: TuiRenderDiagnostics = {
   totalBlocks: 12,
   unknownParts: 0,
   input: { echoMs: null, queueDepth: null, handlerMs: null, unechoed: 0, echoTimeoutMs: 2000 },
-  phases: { markdownMs: null, diskReadMs: null, terminalWriteMs: null, terminalWriteBytes: null },
+  phases: {
+    markdownMs: null,
+    diskReadMs: null,
+    terminalWriteMs: null,
+    terminalWriteBytes: null,
+    terminalDrainMs: null,
+  },
   longTasks: {
     monitored: false,
     thresholdMs: 50,
@@ -51,6 +57,7 @@ const measured: TuiRenderDiagnostics = {
     diskReadMs: summary({ count: 2, p50: 3, p95: 6, max: 6 }),
     terminalWriteMs: summary({ count: 210, p50: 0.1, p95: 0.4, max: 2.5 }),
     terminalWriteBytes: summary({ count: 210, p95: 6144, max: 20480, total: 1_048_576 }),
+    terminalDrainMs: summary({ count: 2, p50: 3, p95: 9, max: 9 }),
   },
   longTasks: {
     monitored: true,
@@ -79,12 +86,13 @@ describe("RendererDiagnosticsSection", () => {
     const text = rows(unmeasured).join("\n")
     expect(text).toContain("— render p95 · — resize p95")
     for (const label of [
-      "Input to echo",
+      "Input to frame",
       "Input queue",
       "Key handlers",
       "Markdown",
       "Disk reads",
       "Terminal write",
+      "Terminal drain",
       "Frame size",
     ]) {
       expect(text).toMatch(new RegExp(`${label}\\s+—`))
@@ -99,7 +107,7 @@ describe("RendererDiagnosticsSection", () => {
     expect(text).toContain("3/12 visible · 50.0% cache hits")
     expect(text).toContain("4.3ms render p95 · 31.0ms resize p95")
     expect(text).toMatch(/Unknown\/rejected parts\s+2/)
-    expect(text).toMatch(/Input to echo\s+p50 12\.3ms · p95 40\.0ms · max 88\.8ms \(n=42\)/)
+    expect(text).toMatch(/Input to frame\s+p50 12\.3ms · p95 40\.0ms · max 88\.8ms \(n=42\)/)
     expect(text).toMatch(/Input queue\s+depth p95 2 · max 5 · 1 not echoed within 2s/)
     expect(text).toMatch(/Key handlers\s+p50 0\.2ms · p95 1\.5ms · max 3\.0ms \(n=42\)/)
     expect(text).toMatch(/Markdown\s+p50 1\.0ms · p95 9\.5ms · max 15\.0ms \(n=7\)/)
@@ -128,7 +136,7 @@ describe("RendererDiagnosticsSection", () => {
       const padding = line.length - label.length - value.length
       return label.length * 2 + padding
     }
-    expect(valueColumn("输入到回显")).toBe(16)
+    expect(valueColumn("输入到出帧")).toBe(16)
     expect(valueColumn("终端写入")).toBe(16)
     expect(valueColumn("长任务")).toBe(16)
   })

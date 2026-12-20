@@ -2,6 +2,7 @@ import React from "react"
 import { Box, Text } from "ink"
 import { useModalInput } from "../../input/input-router"
 import { isMouseSequence } from "../../input/mouse"
+import { multiLinePasteText, singleLinePasteText } from "../../input/use-text-input-keys"
 
 import { buildA2UIRows, buildA2UISubmitData, type A2UIRow } from "../../a2ui/surface-model"
 import type { TuiA2UISurface } from "../../a2ui/surface"
@@ -127,107 +128,125 @@ export function A2UISurfaceOverlay({
     Math.max(20, columns - 6)
   )
 
-  useModalInput((input, key) => {
-    const isEditing =
-      selected?.kind === "control" && Boolean(selected.editable) && !selected.disabled
-    if (key.escape || (!isEditing && input === "q")) {
-      if (confirming) return setConfirming(null)
-      return onClose()
-    }
-    if (!isEditing && input === "r") return onRaw(JSON.stringify(surface, null, 2))
-    if (key.upArrow || (key.tab && key.shift)) {
-      setConfirming(null)
-      setValidationError(null)
-      return setIndex((value) => nextFocusableIndex(rows, value, -1))
-    }
-    if (key.downArrow || key.tab) {
-      setConfirming(null)
-      setValidationError(null)
-      return setIndex((value) => nextFocusableIndex(rows, value, 1))
-    }
-    if (!selected || selected.kind !== "control" || selected.disabled) return
-    if (selected.editable) {
-      if (key.backspace || key.delete) {
-        setValidationError(null)
-        return setValues((current) => ({
-          ...current,
-          [selected.id]: String(current[selected.id] ?? selected.value ?? "").slice(0, -1),
-        }))
+  useModalInput(
+    (input, key) => {
+      const isEditing =
+        selected?.kind === "control" && Boolean(selected.editable) && !selected.disabled
+      if (key.escape || (!isEditing && input === "q")) {
+        if (confirming) return setConfirming(null)
+        return onClose()
       }
-      if (key.return) {
-        if (selected.component === "TextArea") {
+      if (!isEditing && input === "r") return onRaw(JSON.stringify(surface, null, 2))
+      if (key.upArrow || (key.tab && key.shift)) {
+        setConfirming(null)
+        setValidationError(null)
+        return setIndex((value) => nextFocusableIndex(rows, value, -1))
+      }
+      if (key.downArrow || key.tab) {
+        setConfirming(null)
+        setValidationError(null)
+        return setIndex((value) => nextFocusableIndex(rows, value, 1))
+      }
+      if (!selected || selected.kind !== "control" || selected.disabled) return
+      if (selected.editable) {
+        if (key.backspace || key.delete) {
           setValidationError(null)
           return setValues((current) => ({
             ...current,
-            [selected.id]: String(current[selected.id] ?? selected.value ?? "") + "\n",
+            [selected.id]: String(current[selected.id] ?? selected.value ?? "").slice(0, -1),
+          }))
+        }
+        if (key.return) {
+          if (selected.component === "TextArea") {
+            setValidationError(null)
+            return setValues((current) => ({
+              ...current,
+              [selected.id]: String(current[selected.id] ?? selected.value ?? "") + "\n",
+            }))
+          }
+          return
+        }
+        if (input && !key.ctrl && !key.meta && !isMouseSequence(input)) {
+          setValidationError(null)
+          return setValues((current) => ({
+            ...current,
+            [selected.id]: String(current[selected.id] ?? selected.value ?? "") + input,
           }))
         }
         return
       }
-      if (input && !key.ctrl && !key.meta && !isMouseSequence(input)) {
+      if (selected.component === "Slider" && (key.leftArrow || key.rightArrow)) {
         setValidationError(null)
         return setValues((current) => ({
           ...current,
-          [selected.id]: String(current[selected.id] ?? selected.value ?? "") + input,
+          [selected.id]: nextControlValue(selected, key.leftArrow ? -1 : 1, { clampSlider: true }),
         }))
       }
-      return
-    }
-    if (selected.component === "Slider" && (key.leftArrow || key.rightArrow)) {
-      setValidationError(null)
-      return setValues((current) => ({
-        ...current,
-        [selected.id]: nextControlValue(selected, key.leftArrow ? -1 : 1, { clampSlider: true }),
-      }))
-    }
-    if (!key.return && input !== " ") return
-    if (selected.component === "Button") {
-      const action = selected.action ?? selected.id
-      // Do not block dismiss/cancel/back/reset buttons on required-field checks.
-      const isDismissAction = /^(cancel|back|reset|close|dismiss)$/i.test(action)
-      if (!isDismissAction) {
-        const missing = rows.find(
-          (r) =>
-            r.kind === "control" &&
-            r.required &&
-            !r.disabled &&
-            (r.value === undefined ||
-              r.value === null ||
-              (typeof r.value === "string" && r.value.trim() === "") ||
-              r.value === false)
-        )
-        if (missing) {
-          setValidationError(`Required field missing: ${missing.id}`)
-          return
-        }
-      }
-      if (selected.destructive && confirming !== selected.id) {
-        return setConfirming(selected.id)
-      }
-      setConfirming(null)
-      setValidationError(null)
-      return onSubmit({
-        action,
-        componentId: selected.id,
-        data: buildA2UISubmitData(surface, values),
-      })
-    }
-    setValidationError(null)
-    if (selected.component === "Radio") {
-      // Radio mutual exclusion within the same `radioGroup`.
-      setValues((current) => {
-        const next: Record<string, unknown> = { ...current }
-        for (const sibling of rows) {
-          if (sibling.component === "Radio" && sibling.radioGroup === selected.radioGroup) {
-            next[sibling.id] = sibling.id === selected.id
+      if (!key.return && input !== " ") return
+      if (selected.component === "Button") {
+        const action = selected.action ?? selected.id
+        // Do not block dismiss/cancel/back/reset buttons on required-field checks.
+        const isDismissAction = /^(cancel|back|reset|close|dismiss)$/i.test(action)
+        if (!isDismissAction) {
+          const missing = rows.find(
+            (r) =>
+              r.kind === "control" &&
+              r.required &&
+              !r.disabled &&
+              (r.value === undefined ||
+                r.value === null ||
+                (typeof r.value === "string" && r.value.trim() === "") ||
+                r.value === false)
+          )
+          if (missing) {
+            setValidationError(`Required field missing: ${missing.id}`)
+            return
           }
         }
-        return next
-      })
-      return
+        if (selected.destructive && confirming !== selected.id) {
+          return setConfirming(selected.id)
+        }
+        setConfirming(null)
+        setValidationError(null)
+        return onSubmit({
+          action,
+          componentId: selected.id,
+          data: buildA2UISubmitData(surface, values),
+        })
+      }
+      setValidationError(null)
+      if (selected.component === "Radio") {
+        // Radio mutual exclusion within the same `radioGroup`.
+        setValues((current) => {
+          const next: Record<string, unknown> = { ...current }
+          for (const sibling of rows) {
+            if (sibling.component === "Radio" && sibling.radioGroup === selected.radioGroup) {
+              next[sibling.id] = sibling.id === selected.id
+            }
+          }
+          return next
+        })
+        return
+      }
+      setValues((current) => ({ ...current, [selected.id]: nextControlValue(selected) }))
+    },
+    {
+      // Pasted text goes into the focused editable control only (a TextArea keeps
+      // its line breaks); buttons and choices never act on a paste.
+      onPaste: (text) => {
+        if (!selected || selected.kind !== "control" || selected.disabled || !selected.editable)
+          return
+        const insert =
+          selected.component === "TextArea" ? multiLinePasteText(text) : singleLinePasteText(text)
+        if (!insert) return
+        setValidationError(null)
+        setValues((current) => ({
+          ...current,
+          [selected.id]: String(current[selected.id] ?? selected.value ?? "") + insert,
+        }))
+      },
     }
-    setValues((current) => ({ ...current, [selected.id]: nextControlValue(selected) }))
-  })
+  )
 
   return (
     <Box

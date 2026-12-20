@@ -1,6 +1,6 @@
 import { parseMouseEvent } from "../../input/mouse"
 import { usePanelClick } from "../../input/use-panel-click"
-import { handleSingleLineTextKey } from "../../input/use-text-input-keys"
+import { handleSingleLineTextKey, pasteSingleLineText } from "../../input/use-text-input-keys"
 import React from "react"
 import { Text, type DOMElement } from "ink"
 import { useCriticalInput } from "../../input/input-router"
@@ -209,6 +209,13 @@ export function GitDiffOverlay({
           key.tab ||
           Boolean(key.ctrl && (key.leftArrow || key.rightArrow || input === "r"))
         )
+      },
+      // Only the file search takes pasted text; otherwise the patch pane below
+      // gets it (its own search field), and no review shortcut ever does.
+      onPaste: (text) => {
+        if (searchDraft === null) return false
+        pasteSingleLineText(text, searchDraft, { onChange: setSearchDraft })
+        return true
       },
     }
   )

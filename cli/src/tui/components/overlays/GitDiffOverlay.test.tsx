@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process"
 import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { act, render } from "@testing-library/react"
-import { __fireInput, __resetInk } from "ink"
+import { __fireInput, __firePaste, __resetInk } from "ink"
 import { TuiInputProvider } from "../../input/input-router"
 import { GitDiffOverlay } from "./GitDiffOverlay"
 import { CliI18nProvider } from "../../i18n"
@@ -30,6 +30,30 @@ const fire = (input: string, key: Record<string, boolean> = {}) =>
 beforeEach(() => {
   __resetInk()
   jest.mocked(absoluteTopLeft).mockReturnValue(null)
+})
+
+it("pastes into the file search and never runs review shortcuts from a paste (A01)", () => {
+  const onClose = jest.fn()
+  const onRefresh = jest.fn()
+  const { container } = render(
+    <TuiInputProvider>
+      <GitDiffOverlay
+        review={review}
+        columns={60}
+        viewportRows={20}
+        onClose={onClose}
+        onRefresh={onRefresh}
+      />
+    </TuiInputProvider>
+  )
+  for (const text of ["q", "r", "x"]) act(() => __firePaste(text))
+  expect(onClose).not.toHaveBeenCalled()
+  expect(onRefresh).not.toHaveBeenCalled()
+  fire("/")
+  act(() => __firePaste("new.t\n"))
+  fire("", { return: true })
+  expect(container.textContent).toContain("new.ts")
+  expect(container.textContent).not.toContain("a.ts")
 })
 
 it("opens a selected file, searches/copies its entire patch and returns to files", () => {

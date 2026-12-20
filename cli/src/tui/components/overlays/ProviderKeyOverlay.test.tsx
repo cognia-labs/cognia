@@ -1,6 +1,6 @@
 import React from "react"
 import { render } from "@testing-library/react"
-import { __fireInput, __resetInk } from "ink"
+import { __fireInput, __firePaste, __resetInk } from "ink"
 
 import { ProviderKeyOverlay, maskSecret } from "./ProviderKeyOverlay"
 import { ThemeProvider } from "../../theme/context"
@@ -57,6 +57,15 @@ describe("ProviderKeyOverlay", () => {
     expect(onInput).toHaveBeenCalledWith("sk-1")
     __fireInput("", { backspace: true })
     expect(onInput).toHaveBeenLastCalledWith("sk")
+  })
+
+  it("takes a pasted key without its trailing line break and never submits on it", () => {
+    const onInput = jest.fn()
+    const onSubmit = jest.fn()
+    wrap(<ProviderKeyOverlay {...baseProps} value="" onInput={onInput} onSubmit={onSubmit} />)
+    __firePaste("sk-pasted-123\r\n")
+    expect(onInput).toHaveBeenCalledWith("sk-pasted-123")
+    expect(onSubmit).not.toHaveBeenCalled()
   })
 
   it("toggles reveal on Ctrl+R without inserting the character", () => {

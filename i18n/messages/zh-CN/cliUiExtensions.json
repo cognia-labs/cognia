@@ -14,6 +14,8 @@
   "navigation": "←/→ 或 Tab 选择 · Enter 打开 · Esc 返回",
   "addSource": "添加 GitHub 插件市场源",
   "sourceLabel": "仓库（owner/repo 或 owner/repo@ref）",
+  "customSource": "其他仓库…",
+  "customSourceHint": "owner/repo 或 owner/repo@ref",
   "sourcesFailed": "部分市场加载失败：{sources}",
   "presets": "预设",
   "missing": "缺少成员：{names}",

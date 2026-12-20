@@ -12,6 +12,7 @@ import type { MutableRefObject } from "react"
 
 import { bufferText, bufferFromText } from "../../input/buffer"
 import { previousGraphemeBoundary } from "../../text/graphemes"
+import { multiLinePasteText, singleLinePasteText } from "../../input/use-text-input-keys"
 import { clipboardFailureMessage } from "../../clipboard"
 import { cellToText } from "../../format/scrollback-search"
 import { isMouseSequence, mouseEventPosition, parseMouseEvent } from "../../input/mouse"
@@ -257,7 +258,18 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
       side.controls.current?.input(input, key)
       return true
     },
-    { priority: TUI_INPUT_PRIORITY.critical + 1, isActive: deps.active !== false && !!deps.sidebar }
+    {
+      priority: TUI_INPUT_PRIORITY.critical + 1,
+      isActive: deps.active !== false && !!deps.sidebar,
+      // A focused sidebar owns pastes (its rename/find field takes the text);
+      // unfocused, the paste goes on to the approval or composer below.
+      onPaste: (text) => {
+        const side = deps.sidebar
+        if (!side?.focused || deps.state.phase !== "chat") return false
+        side.controls.current?.paste(text)
+        return true
+      },
+    }
   )
 
   useCriticalInput(
@@ -1002,6 +1014,34 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
         }
       }
     },
-    { isActive: deps.active, shouldHandle: shouldHandleGlobal }
+    {
+      isActive: deps.active,
+      shouldHandle: shouldHandleGlobal,
+      // A paste is text: it extends an open find query, starts editing the
+      // highlighted backtrack message like typing does, is dropped while a
+      // non-chat phase owns the keyboard, and otherwise reaches the composer.
+      // No chord or shortcut ever sees it.
+      onPaste: (text) => {
+        const { state, cursor, dispatch } = deps
+        if (state.phase !== "chat") return true
+        if (cursor.state.find) {
+          const insert = singleLinePasteText(text)
+          if (insert) cursor.setQuery(cursor.state.find.query + insert)
+          return true
+        }
+        if (!state.backtrack) return false
+        const insert = multiLinePasteText(text)
+        if (!insert) return true
+        const idx = state.backtrack.index
+        const cell = state.cells[idx]
+        if (!deps.fullscreen) deps.clearScreen()
+        dispatch({
+          type: "INPUT_SET",
+          buffer: bufferFromText((cell?.kind === "user" ? cell.text : "") + insert),
+        })
+        dispatch({ type: "BACKTRACK_COMMIT", index: idx })
+        return true
+      },
+    }
   )
 }

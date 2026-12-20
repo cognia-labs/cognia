@@ -12,12 +12,16 @@
  * trees render under jsdom and React Testing Library can assert on text content
  * and structure. Layout props (flexDirection, gap, borderStyle, …) are accepted
  * and dropped. Keyboard input is captured: every `useInput(handler)` registers
- * its handler so a test can drive it via `__fireInput(input, key)`.
+ * its handler so a test can drive it via `__fireInput(input, key)`. Bracketed
+ * pastes go through `__firePaste(text)`, which reaches `usePaste` listeners and,
+ * like Ink 8 (`components/App.js`), falls back to the `useInput` handlers as
+ * typed input only when no paste listener is mounted.
  */
 const React = require("react")
 
 // ── Registry so tests can drive keyboard input deterministically ──────────────
 const inputHandlers = new Set()
+const pasteHandlers = new Set()
 
 function __fireInput(input, key = {}) {
   const fullKey = {
@@ -40,8 +44,17 @@ function __fireInput(input, key = {}) {
   for (const handler of inputHandlers) handler(input, fullKey)
 }
 
+function __firePaste(text) {
+  if (pasteHandlers.size === 0) {
+    __fireInput(text)
+    return
+  }
+  for (const handler of pasteHandlers) handler(text)
+}
+
 function __resetInk() {
   inputHandlers.clear()
+  pasteHandlers.clear()
   suspendTerminalFn.mockReset()
   suspendTerminalFn.mockImplementation(defaultSuspendTerminal)
 }
@@ -122,6 +135,16 @@ function useInput(handler, options = {}) {
   })
 }
 
+function usePaste(handler, options = {}) {
+  React.useEffect(() => {
+    if (options.isActive === false) return undefined
+    pasteHandlers.add(handler)
+    return () => {
+      pasteHandlers.delete(handler)
+    }
+  })
+}
+
 const exitFn = jest.fn()
 // Real Ink resolves `suspendTerminal(callback)` with void; it waits for the
 // callback but deliberately does not forward its return value.
@@ -191,6 +214,7 @@ module.exports = {
   Static,
   Transform,
   useInput,
+  usePaste,
   useApp,
   useStdin,
   useStdout,
@@ -203,6 +227,7 @@ module.exports = {
   render,
   // Test helpers (not part of ink's public API).
   __fireInput,
+  __firePaste,
   __resetInk,
   __suspendTerminal: suspendTerminalFn,
 }

@@ -9,6 +9,7 @@ import {
   attributeStall,
   measurePhase,
   recordBlockCacheStats,
+  recordCommit,
   recordInputArrival,
   recordRenderer,
   recordRenderDuration,
@@ -17,6 +18,7 @@ import {
   resetRenderDiagnostics,
   snapshotRenderDiagnostics,
   startTerminalDiagnostics,
+  watchCommits,
   type TerminalDiagnostics,
 } from "./render-diagnostics"
 
@@ -163,6 +165,41 @@ describe("render diagnostics", () => {
     expect(report.phases.terminalWriteBytes?.total).toBe(10 + 9 + 3)
     // No key waited for those two frames.
     expect(report.input.echoMs?.count).toBe(2)
+  })
+
+  it("echoes a key only in a frame written after the UI committed it (B06)", () => {
+    const { out } = instrument()
+    const stopWatching = watchCommits()
+    try {
+      recordInputArrival(performance.now() - 5)
+      // An animation or stream frame rendered before the key's update.
+      out.write("unrelated frame")
+      expect(snapshotRenderDiagnostics().input).toMatchObject({ echoMs: null, unechoed: 0 })
+      recordCommit()
+      out.write("frame with the key")
+      expect(snapshotRenderDiagnostics().input.echoMs?.count).toBe(1)
+    } finally {
+      stopWatching()
+    }
+    // Without a commit watcher the next frame is taken to carry the key.
+    recordInputArrival()
+    out.write("frame")
+    expect(snapshotRenderDiagnostics().input.echoMs?.count).toBe(2)
+  })
+
+  it("times a full terminal buffer until it drains, once per full buffer (B06)", () => {
+    const terminal = new FakeTerminal()
+    terminal.write = (...args: unknown[]) => {
+      terminal.writes.push(args)
+      return false
+    }
+    const { out } = instrument(terminal)
+    expect(out.write("frame one")).toBe(false)
+    out.write("frame two")
+    expect(snapshotRenderDiagnostics().phases.terminalDrainMs).toBeNull()
+    expect(terminal.listenerCount("drain")).toBe(1)
+    terminal.emit("drain")
+    expect(snapshotRenderDiagnostics().phases.terminalDrainMs?.count).toBe(1)
   })
 
   it("counts keys no frame followed within the timeout as unechoed, not as latency", () => {

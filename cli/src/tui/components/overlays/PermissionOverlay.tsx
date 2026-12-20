@@ -19,7 +19,7 @@ import { classifyToolCommand, shellCommandOf } from "../../../agent/command-appr
 import type { CommandVerdict } from "@cognia/plugin-contract/lib/claude/permissions/command-safety"
 import { useCriticalInput, useModalInput } from "../../input/input-router"
 import { usePanelClick } from "../../input/use-panel-click"
-import { handleSingleLineTextKey } from "../../input/use-text-input-keys"
+import { handleSingleLineTextKey, pasteSingleLineText } from "../../input/use-text-input-keys"
 import { parseMouseEvent } from "../../input/mouse"
 import { wrapTerminalSpans, sanitizeTerminalText } from "../../render/terminal-block"
 import { clampScroll, positionLabel } from "../document-view"
@@ -266,87 +266,100 @@ export function PermissionOverlay({
         (reading.open || Boolean(exitCommandRef.current.text) || feedbackText !== null),
     }
   )
-  useModalInput((input, key) => {
-    // Inline deny-with-feedback mode (`f` key, P47): lets the user guide the
-    // model on what to do instead when denying a tool call.
-    if (feedbackText !== null) {
-      if (key.escape) {
-        setDenyFeedback({ req, text: null })
+  useModalInput(
+    (input, key) => {
+      // Inline deny-with-feedback mode (`f` key, P47): lets the user guide the
+      // model on what to do instead when denying a tool call.
+      if (feedbackText !== null) {
+        if (key.escape) {
+          setDenyFeedback({ req, text: null })
+          return
+        }
+        if (key.return) {
+          const msg = feedbackText.trim() || t("denied", { name: req.toolName })
+          setDenyFeedback({ req, text: null })
+          onResolve(choiceToDecision({ label: "Deny", value: "deny" }, req.toolName, msg))
+          return
+        }
+        handleSingleLineTextKey(input, key, feedbackText, {
+          onChange: (next) => setDenyFeedback({ req, text: next.slice(0, 240) }),
+        })
         return
       }
-      if (key.return) {
-        const msg = feedbackText.trim() || t("denied", { name: req.toolName })
-        setDenyFeedback({ req, text: null })
-        onResolve(choiceToDecision({ label: "Deny", value: "deny" }, req.toolName, msg))
+      // A pending approval owns Enter. Buffer an explicit exit command here so
+      // typing /exit can never accidentally approve the selected tool instead.
+      const bufferedCommand = exitCommandRef.current.text
+      if (onExit && !reading.open && (bufferedCommand || input.startsWith("/"))) {
+        if (key.return || /[\r\n]/.test(input)) {
+          const text = (bufferedCommand + input).replace(/[\r\n]+$/, "")
+          exitCommandRef.current = { req, text }
+          setExitCommand(exitCommandRef.current)
+          if (text.trim() === "/exit") onExit()
+        } else if (key.backspace || key.delete) {
+          exitCommandRef.current = { req, text: bufferedCommand.slice(0, -1) }
+          setExitCommand(exitCommandRef.current)
+        } else if (input && !key.ctrl && !key.meta) {
+          exitCommandRef.current = { req, text: (bufferedCommand + input).slice(0, 80) }
+          setExitCommand(exitCommandRef.current)
+        }
         return
       }
-      handleSingleLineTextKey(input, key, feedbackText, {
-        onChange: (next) => setDenyFeedback({ req, text: next.slice(0, 240) }),
-      })
-      return
-    }
-    // A pending approval owns Enter. Buffer an explicit exit command here so
-    // typing /exit can never accidentally approve the selected tool instead.
-    const bufferedCommand = exitCommandRef.current.text
-    if (onExit && !reading.open && (bufferedCommand || input.startsWith("/"))) {
-      if (key.return || /[\r\n]/.test(input)) {
-        const text = (bufferedCommand + input).replace(/[\r\n]+$/, "")
-        exitCommandRef.current = { req, text }
-        setExitCommand(exitCommandRef.current)
-        if (text.trim() === "/exit") onExit()
-      } else if (key.backspace || key.delete) {
-        exitCommandRef.current = { req, text: bufferedCommand.slice(0, -1) }
-        setExitCommand(exitCommandRef.current)
-      } else if (input && !key.ctrl && !key.meta) {
-        exitCommandRef.current = { req, text: (bufferedCommand + input).slice(0, 80) }
-        setExitCommand(exitCommandRef.current)
+      if (reading.open) {
+        if (key.escape || key.return || input === "q" || input === "v")
+          return setReading((state) => ({ ...state, open: false }))
+        if (applyDocumentScrollKey(input, key, { start, total: lines.length, viewport, move }))
+          return
+        const event = parseMouseEvent(input)
+        if (event?.kind === "wheel")
+          move(event.dir === "up" ? -WHEEL_SCROLL_LINES : WHEEL_SCROLL_LINES)
+        return
       }
-      return
-    }
-    if (reading.open) {
-      if (key.escape || key.return || input === "q" || input === "v")
-        return setReading((state) => ({ ...state, open: false }))
-      if (applyDocumentScrollKey(input, key, { start, total: lines.length, viewport, move })) return
-      const event = parseMouseEvent(input)
-      if (event?.kind === "wheel")
-        move(event.dir === "up" ? -WHEEL_SCROLL_LINES : WHEEL_SCROLL_LINES)
-      return
-    }
-    if (input === "v") return setReading((state) => ({ ...state, open: true }))
-    if (input === "f" && !key.ctrl && !key.meta) {
-      setDenyFeedback({ req, text: "" })
-      return
-    }
-    // Quick keys: 1-9 jump & resolve choice, y=allow, a=allow_always, n=deny (P47).
-    if (!key.ctrl && !key.meta && /^[1-9]$/.test(input)) {
-      const idx = Number(input) - 1
-      if (idx < choices.length) return resolve(idx)
-    }
-    if (!key.ctrl && !key.meta && (input === "y" || input === "Y")) {
-      const idx = choices.findIndex((c) => c.value === "allow")
-      if (idx >= 0) return resolve(idx)
-    }
-    if (!key.ctrl && !key.meta && (input === "a" || input === "A")) {
-      const idx = choices.findIndex((c) => c.value === "allow_always")
-      if (idx >= 0) return resolve(idx)
-    }
-    if (!key.ctrl && !key.meta && (input === "n" || input === "N")) {
-      const idx = choices.findIndex((c) => c.value === "deny")
-      if (idx >= 0) return resolve(idx)
-    }
-    if (mouse(input)) return
-    if (key.upArrow) return onMove(-1)
-    if (key.downArrow) return onMove(1)
-    if (key.return) return resolve(selected)
-    if (key.escape)
-      onResolve(
-        choiceToDecision(
-          { label: "Deny", value: "deny" },
-          req.toolName,
-          t("denied", { name: req.toolName })
+      if (input === "v") return setReading((state) => ({ ...state, open: true }))
+      if (input === "f" && !key.ctrl && !key.meta) {
+        setDenyFeedback({ req, text: "" })
+        return
+      }
+      // Quick keys: 1-9 jump & resolve choice, y=allow, a=allow_always, n=deny (P47).
+      if (!key.ctrl && !key.meta && /^[1-9]$/.test(input)) {
+        const idx = Number(input) - 1
+        if (idx < choices.length) return resolve(idx)
+      }
+      if (!key.ctrl && !key.meta && (input === "y" || input === "Y")) {
+        const idx = choices.findIndex((c) => c.value === "allow")
+        if (idx >= 0) return resolve(idx)
+      }
+      if (!key.ctrl && !key.meta && (input === "a" || input === "A")) {
+        const idx = choices.findIndex((c) => c.value === "allow_always")
+        if (idx >= 0) return resolve(idx)
+      }
+      if (!key.ctrl && !key.meta && (input === "n" || input === "N")) {
+        const idx = choices.findIndex((c) => c.value === "deny")
+        if (idx >= 0) return resolve(idx)
+      }
+      if (mouse(input)) return
+      if (key.upArrow) return onMove(-1)
+      if (key.downArrow) return onMove(1)
+      if (key.return) return resolve(selected)
+      if (key.escape)
+        onResolve(
+          choiceToDecision(
+            { label: "Deny", value: "deny" },
+            req.toolName,
+            t("denied", { name: req.toolName })
+          )
         )
-      )
-  })
+    },
+    {
+      // A paste is never a decision. Only the deny-feedback field takes text; with
+      // it closed the modal drops the paste (A01: a pasted `a` was "allow always").
+      onPaste: (text) => {
+        if (feedbackText === null) return
+        pasteSingleLineText(text, feedbackText, {
+          onChange: (next) => setDenyFeedback({ req, text: next.slice(0, 240) }),
+        })
+      },
+    }
+  )
   return (
     <Box flexDirection="column" flexShrink={0} width={width} height={height} overflow="hidden">
       {reading.open ? (

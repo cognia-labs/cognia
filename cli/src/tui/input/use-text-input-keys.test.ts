@@ -1,4 +1,9 @@
-import { handleSingleLineTextKey } from "./use-text-input-keys"
+import {
+  handleSingleLineTextKey,
+  multiLinePasteText,
+  pasteSingleLineText,
+  singleLinePasteText,
+} from "./use-text-input-keys"
 
 describe("handleSingleLineTextKey", () => {
   it("appends printable text via onChange and prefers onChar when provided", () => {
@@ -91,5 +96,31 @@ describe("handleSingleLineTextKey", () => {
       true
     )
     expect(onChange).toHaveBeenCalledWith("a\t")
+  })
+})
+
+describe("pasteSingleLineText", () => {
+  it("drops the trailing line break of a copied key and appends the rest", () => {
+    const onChange = jest.fn()
+    expect(pasteSingleLineText("sk-abc123\r\n", "", { onChange })).toBe(true)
+    expect(onChange).toHaveBeenCalledWith("sk-abc123")
+  })
+
+  it("joins interior lines with one space and strips control and escape bytes", () => {
+    expect(singleLinePasteText("one\r\ntwo\n\nthree")).toBe("one two three")
+    expect(singleLinePasteText("a\u001b[31mb\u0007c")).toBe("a[31mbc")
+    expect(singleLinePasteText("a\tb")).toBe("a b")
+    expect(singleLinePasteText("a\tb", true)).toBe("a\tb")
+    expect(multiLinePasteText("one\r\ntwo\rthree\t\u001b")).toBe("one\ntwo\nthree\t")
+  })
+
+  it("prefers onChar, keeps text with shortcut letters intact, and ignores empty pastes", () => {
+    const onChar = jest.fn()
+    const onChange = jest.fn()
+    expect(pasteSingleLineText("a", "x", { onChar, onChange })).toBe(true)
+    expect(onChar).toHaveBeenCalledWith("a")
+    expect(onChange).not.toHaveBeenCalled()
+    expect(pasteSingleLineText("\r\n\u0007", "x", { onChange })).toBe(false)
+    expect(onChange).not.toHaveBeenCalled()
   })
 })

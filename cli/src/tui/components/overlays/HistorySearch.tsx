@@ -16,7 +16,7 @@ import React from "react"
 import { Box, Text } from "ink"
 import { useModalInput } from "../../input/input-router"
 
-import { handleSingleLineTextKey } from "../../input/use-text-input-keys"
+import { handleSingleLineTextKey, pasteSingleLineText } from "../../input/use-text-input-keys"
 import { useTheme } from "../../theme/context"
 
 export function HistorySearch({
@@ -39,21 +39,26 @@ export function HistorySearch({
   onCancel: () => void
 }) {
   const theme = useTheme()
-  useModalInput((input, key) => {
-    if (key.escape) {
-      onCancel()
-      return
+  useModalInput(
+    (input, key) => {
+      if (key.escape) {
+        onCancel()
+        return
+      }
+      if (key.ctrl && input === "r") {
+        onNext()
+        return
+      }
+      if (key.return) {
+        onAccept()
+        return
+      }
+      handleSingleLineTextKey(input, key, query, { onChar, onBackspace })
+    },
+    {
+      onPaste: (text) => void pasteSingleLineText(text, query, { onChar }),
     }
-    if (key.ctrl && input === "r") {
-      onNext()
-      return
-    }
-    if (key.return) {
-      onAccept()
-      return
-    }
-    handleSingleLineTextKey(input, key, query, { onChar, onBackspace })
-  })
+  )
 
   const hasMatch = match !== null
   return (

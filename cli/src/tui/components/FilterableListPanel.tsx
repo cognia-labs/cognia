@@ -10,7 +10,7 @@ import { Box, Text, type DOMElement, type Key } from "ink"
 
 import { useCliTranslations } from "../i18n"
 import { useModalInput } from "../input/input-router"
-import { handleSingleLineTextKey } from "../input/use-text-input-keys"
+import { handleSingleLineTextKey, pasteSingleLineText } from "../input/use-text-input-keys"
 import { useScreenReader } from "../render/context"
 import { useTheme } from "../theme/context"
 import type { ListWindow } from "./list-window"
@@ -121,7 +121,13 @@ export function useListPanelInput({
       if (pageSize !== undefined && key.pageDown) return onNavigate?.(pageSize)
       if (filter) handleListTypeaheadKey(input, key, filter.query, filter.onQueryChange)
     },
-    { isActive }
+    {
+      isActive,
+      // A paste only refines the filter; panel shortcut keys never see it.
+      onPaste: (text) => {
+        if (filter) pasteSingleLineText(text, filter.query, { onChange: filter.onQueryChange })
+      },
+    }
   )
 }
 

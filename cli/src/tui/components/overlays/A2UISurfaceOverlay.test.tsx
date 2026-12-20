@@ -1,6 +1,6 @@
 import React from "react"
 import { act, render } from "@testing-library/react"
-import { __fireInput, __resetInk } from "ink"
+import { __fireInput, __firePaste, __resetInk } from "ink"
 
 import { A2UISurfaceOverlay } from "./A2UISurfaceOverlay"
 import type { TuiA2UISurface } from "../../a2ui/surface"
@@ -134,6 +134,24 @@ describe("A2UISurfaceOverlay", () => {
     expect(container.textContent).toContain("Action 6")
     expect(container.textContent).not.toContain("Action 0")
     expect(container.textContent).toContain("more")
+  })
+
+  it("pastes into the focused field only and never presses a button (A01)", () => {
+    const onClose = jest.fn()
+    const onSubmit = jest.fn()
+    const value = surface({ component: "Column", children: ["field", "safe"] })
+    value.components.field = { id: "field", component: "TextField", label: "Query", value: "" }
+    value.components.safe = { id: "safe", component: "Button", text: "Keep", action: "keep" }
+    const { container } = render(
+      <A2UISurfaceOverlay surface={value} onSubmit={onSubmit} onRaw={() => {}} onClose={onClose} />
+    )
+    act(() => __firePaste("one\ntwo\u001b"))
+    expect(container.textContent).toContain("Query: one two")
+    fire("", { downArrow: true })
+    act(() => __firePaste("\r"))
+    act(() => __firePaste("q"))
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
   })
 
   it("allows typing q/r in editable fields, filters mouse sequences, and clamps fractional sliders", () => {

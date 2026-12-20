@@ -1,6 +1,6 @@
 import React from "react"
 import { render, act } from "@testing-library/react"
-import { __fireInput as fireRaw, __resetInk } from "ink"
+import { __fireInput as fireRaw, __firePaste, __resetInk } from "ink"
 
 /** Drive a key through the registered `useInput` handler, flushing the
  * resulting state update before the next fire so multi-step sequences see
@@ -128,6 +128,21 @@ describe("AskUserDialog component", () => {
     __fireInput("y")
     __fireInput("", { return: true })
     expect(onResolve).toHaveBeenCalledWith({ selected: [], text: "hy", cancelled: false })
+  })
+
+  it("ignores a paste on option rows and pastes into the free-text row (A01)", () => {
+    const onResolve = jest.fn()
+    render(<AskUserDialog request={choice({ allowText: true })} onResolve={onResolve} />)
+    for (const text of ["1", " ", "\r"]) act(() => __firePaste(text))
+    expect(onResolve).not.toHaveBeenCalled()
+    __fireInput("", { tab: true })
+    act(() => __firePaste("from the\nclipboard\n"))
+    __fireInput("", { return: true })
+    expect(onResolve).toHaveBeenCalledWith({
+      selected: [],
+      text: "from the clipboard",
+      cancelled: false,
+    })
   })
 
   it("does not submit an empty answer on Enter", () => {

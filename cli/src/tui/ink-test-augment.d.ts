@@ -10,6 +10,8 @@ export {}
 
 declare module "ink" {
   export function __fireInput(input: string, key?: Record<string, boolean>): void
+  /** A bracketed paste: `usePaste` listeners, else typed input (Ink 8's fallback). */
+  export function __firePaste(text: string): void
   export function __resetInk(): void
   export const __suspendTerminal: jest.MockedFunction<
     (callback?: () => void | Promise<void>) => Promise<void>

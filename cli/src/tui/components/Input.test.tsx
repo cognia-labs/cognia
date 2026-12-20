@@ -12,7 +12,7 @@ import { RenderPrefsProvider } from "../render/context"
 import { RENDER_DEFAULTS } from "../../config/schema"
 import React, { useEffect, useReducer } from "react"
 import { act, render, waitFor } from "@testing-library/react"
-import { Text, __fireInput, __resetInk } from "ink"
+import { Text, __fireInput, __firePaste, __resetInk } from "ink"
 
 jest.mock("../../mcp/open-browser", () => ({ openBrowser: jest.fn(async () => true) }))
 
@@ -235,7 +235,7 @@ describe("Input (rich composer)", () => {
     const onSubmit = jest.fn()
     const { container } = render(<Harness onSubmit={onSubmit} />)
     act(() => {
-      __fireInput("Reply only OK.\nThis is the second line.")
+      __firePaste("Reply only OK.\nThis is the second line.")
       __fireInput("\r", { return: true })
     })
     expect(onSubmit).toHaveBeenCalledTimes(1)
@@ -550,9 +550,9 @@ describe("Input (rich composer)", () => {
     const onSubmit = jest.fn()
     const big = "l1\nl2\nl3\nl4\nl5\nl6"
     const { container } = render(<Harness onSubmit={onSubmit} />)
-    // Ink ≥7 coalesces a bracketed paste into a single `useInput` call, so the
-    // whole paste arrives as one `key(big)` insert (not char-by-char).
-    key(big)
+    // A bracketed paste arrives on the router's paste channel as one string,
+    // so the whole paste is one insert (not char-by-char).
+    act(() => __firePaste(big))
     expect(container.textContent).toContain("[Pasted 6 lines")
     key("", { return: true })
     expect(onSubmit).toHaveBeenCalledWith(big)
@@ -801,7 +801,12 @@ describe("Input (rich composer)", () => {
     expect(onSubmit).not.toHaveBeenCalled()
     key("", { return: true })
     expect(container.textContent).toContain("panel")
-    key("", { downArrow: true })
+    // Walk to `list` by its registered position, so adding or reordering other
+    // `/skill` subcommands never changes what this test selects (D01).
+    const subcommands = SKILL_COMMANDS.find((cmd) => cmd.name === "skill")!.subcommands!
+    const list = subcommands.findIndex((sub) => sub.name === "list")
+    expect(list).toBeGreaterThan(0)
+    for (let i = 0; i < list; i++) key("", { downArrow: true })
     key("", { return: true })
     expect(onSubmit).toHaveBeenCalledWith("/skill list")
   })
@@ -832,11 +837,13 @@ function GhostHarness({
   aiComplete,
   agentComplete,
   onSubmit = jest.fn(),
+  stdinTarget,
 }: {
   history: string[]
   aiComplete?: InlineCompleteFn | null
   agentComplete?: InlineCompleteFn | null
   onSubmit?: (text: string) => void
+  stdinTarget?: boolean
 }) {
   const [state, dispatch] = useReducer(tuiReducer, undefined, () => createInitialState(config, "s"))
   const seeded = React.useRef(false)
@@ -856,6 +863,7 @@ function GhostHarness({
       aiComplete={aiComplete ?? null}
       agentComplete={agentComplete ?? null}
       suggestDebounceMs={200}
+      stdinTarget={stdinTarget}
     />
   )
 }
@@ -898,6 +906,17 @@ describe("Input ghost-text autosuggest", () => {
     type(" today")
     key("", { return: true })
     expect(onSubmit).toHaveBeenCalledWith("write the release notes today")
+  })
+
+  it("suggests nothing for a line a foreground !command reads from stdin (A06)", async () => {
+    const aiComplete = jest.fn(async () => "yes please")
+    const { container } = render(
+      <GhostHarness history={["secret-passphrase-1"]} aiComplete={aiComplete} stdinTarget />
+    )
+    type("secret")
+    await settleGhost(300)
+    expect(aiComplete).not.toHaveBeenCalled()
+    expect(container.textContent).not.toContain("-passphrase-1")
   })
 
   it("shows the dim completion of a prior history entry", async () => {
@@ -991,15 +1010,14 @@ describe("routePasteInsert (paste routing)", () => {
     expect(r.display).toBe("hi there")
   })
 
-  it("collapses a coalesced paste (one useInput chunk) to a placeholder", () => {
-    // Ink ≥7 parses the bracketed-paste span natively and forwards the whole
-    // body to `useInput` as a SINGLE insert — simulated here by firing one large
-    // chunk. The composer must collapse it to a `[Pasted …]` placeholder rather
-    // than dumping the raw body into the buffer.
+  it("collapses a coalesced paste (one paste event) to a placeholder", () => {
+    // Ink parses the bracketed-paste span natively and hands the whole body to
+    // the paste listener as a SINGLE string. The composer must collapse it to a
+    // `[Pasted …]` placeholder rather than dumping the raw body into the buffer.
     const onSubmit = jest.fn()
     const { container } = render(<Harness onSubmit={onSubmit} />)
     const body = "y".repeat(1000)
-    key(body)
+    act(() => __firePaste(body))
     expect(container.textContent).toContain("[Pasted")
     expect(container.textContent).not.toContain(body)
   })
@@ -1017,6 +1035,20 @@ describe("Input vim mode (/vim)", () => {
     // `z` is not a vim motion — swallowed, never inserted.
     type("z")
     expect(container.textContent).not.toContain("helloz")
+  })
+
+  it("inserts a paste in NORMAL mode instead of running it as commands (A01)", () => {
+    const onSubmit = jest.fn()
+    const { container } = render(<Harness onSubmit={onSubmit} vimEnabled />)
+    type("keep")
+    key("", { escape: true })
+    act(() => __firePaste("ddx"))
+    expect(container.textContent).toContain("-- NORMAL --")
+    key("", { return: true })
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    const sent = String(onSubmit.mock.calls[0]![0])
+    expect(sent).toContain("ddx")
+    expect(sent.replace("ddx", "")).toBe("keep")
   })
 
   it("NORMAL-mode edits work end to end (0, dw)", () => {

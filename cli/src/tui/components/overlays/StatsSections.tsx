@@ -8,6 +8,7 @@ import { Box, Text } from "ink"
 
 import { progressBar } from "../../format/status-bar"
 import { useCliTranslations } from "../../i18n"
+import { stringWidth } from "../../markdown/width"
 import { builtinReadinessLines } from "../../runtime/cognia-parity-report"
 import type { CogniaParityReport } from "../../state/types"
 import { useTheme } from "../../theme/context"
@@ -129,7 +130,10 @@ export function KeyValueRow({
   const content = value !== undefined ? value : children
   return (
     <Text>
-      <Text color={theme.muted}>{label.padEnd(labelWidth)}</Text>
+      {/* Pad by display width: a CJK label takes two columns per character. */}
+      <Text color={theme.muted}>
+        {label + " ".repeat(Math.max(0, labelWidth - stringWidth(label)))}
+      </Text>
       {valueColor ? <Text color={valueColor}>{content}</Text> : content}
     </Text>
   )

@@ -2,7 +2,7 @@ import React from "react"
 import { Readable } from "node:stream"
 import { act, render, screen } from "@testing-library/react"
 import * as ink from "ink"
-import { __fireInput, __resetInk } from "ink"
+import { __fireInput, __firePaste, __resetInk } from "ink"
 
 import {
   TuiInputProvider,
@@ -143,6 +143,101 @@ describe("TuiInputProvider", () => {
     render(<BuiltinRoutes active="composer" calls={calls} />)
     act(() => __fireInput("x"))
     expect(calls).toEqual(["composer"])
+  })
+})
+
+describe("bracketed paste routing (A01)", () => {
+  beforeEach(() => __resetInk())
+
+  function PasteRoutes({
+    calls,
+    modal,
+    modalPaste,
+  }: {
+    calls: string[]
+    modal?: boolean
+    modalPaste?: boolean
+  }) {
+    useCriticalInput(() => calls.push("critical"), { shouldHandle: (_input, key) => key.escape })
+    useModalInput((input) => calls.push(`modal-key:${input}`), {
+      isActive: modal === true,
+      ...(modalPaste ? { onPaste: (text: string) => void calls.push(`modal-paste:${text}`) } : {}),
+    })
+    useGlobalInput(() => calls.push("global"), { shouldHandle: (input) => input === "g" })
+    useComposerInput((input) => calls.push(`composer-key:${input}`), {
+      onPaste: (text) => void calls.push(`composer-paste:${text}`),
+    })
+    return <></>
+  }
+
+  it("never delivers a paste to a key handler: a modal without a text field drops it", () => {
+    const calls: string[] = []
+    render(
+      <TuiInputProvider>
+        <PasteRoutes calls={calls} modal />
+      </TuiInputProvider>
+    )
+    for (const text of ["a", "y", "1", "\r", "line one\nline two"]) act(() => __firePaste(text))
+    expect(calls).toEqual([])
+  })
+
+  it("hands a paste to the topmost text field and passes filtered routes", () => {
+    const calls: string[] = []
+    const view = render(
+      <TuiInputProvider>
+        <PasteRoutes calls={calls} modal modalPaste />
+      </TuiInputProvider>
+    )
+    act(() => __firePaste("a"))
+    expect(calls).toEqual(["modal-paste:a"])
+
+    calls.length = 0
+    view.rerender(
+      <TuiInputProvider>
+        <PasteRoutes calls={calls} />
+      </TuiInputProvider>
+    )
+    act(() => __firePaste("g"))
+    expect(calls).toEqual(["composer-paste:g"])
+  })
+
+  it("lets a global text field decline a paste so the composer receives it", () => {
+    const calls: string[] = []
+    function Routes({ finding }: { finding: boolean }) {
+      useGlobalInput(() => calls.push("global"), {
+        shouldHandle: () => false,
+        onPaste: (text) => {
+          if (!finding) return false
+          calls.push(`find:${text}`)
+          return true
+        },
+      })
+      useComposerInput(() => calls.push("composer-key"), {
+        onPaste: (text) => void calls.push(`composer-paste:${text}`),
+      })
+      return <></>
+    }
+    const view = render(
+      <TuiInputProvider>
+        <Routes finding />
+      </TuiInputProvider>
+    )
+    act(() => __firePaste("needle"))
+    view.rerender(
+      <TuiInputProvider>
+        <Routes finding={false} />
+      </TuiInputProvider>
+    )
+    act(() => __firePaste("draft"))
+    expect(calls).toEqual(["find:needle", "composer-paste:draft"])
+  })
+
+  it("keeps pastes off key handlers in isolated component tests too", () => {
+    const calls: string[] = []
+    render(<PasteRoutes calls={calls} modal />)
+    act(() => __firePaste("a"))
+    expect(calls).toEqual(["composer-paste:a"])
+    expect(calls.some((call) => call.startsWith("modal-key"))).toBe(false)
   })
 })
 
@@ -311,6 +406,14 @@ describe("terminal focus reports (T26)", () => {
         expect(report.input.queueDepth?.count).toBe(1)
         expect(report.input.handlerMs?.count).toBe(1)
         expect(report.input.echoMs).toBeNull()
+        // A frame rendered before the key's update cannot show it (B06).
+        diagnostics.stdout.write("stale frame")
+        expect(snapshotRenderDiagnostics({}).input.echoMs).toBeNull()
+        // Ink notifies its root's layout listeners on every commit; the
+        // provider's probe hears it there (jsdom's root is the document).
+        const root = document as unknown as { internal_layoutListeners?: Set<() => void> }
+        expect(root.internal_layoutListeners?.size).toBe(1)
+        act(() => root.internal_layoutListeners!.forEach((listener) => listener()))
         diagnostics.stdout.write("x█")
         report = snapshotRenderDiagnostics({})
         expect(report.input.echoMs?.count).toBe(1)

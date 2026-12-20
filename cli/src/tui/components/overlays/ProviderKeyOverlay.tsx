@@ -10,7 +10,7 @@ import React from "react"
 import { Box, Text } from "ink"
 import { useModalInput } from "../../input/input-router"
 
-import { handleSingleLineTextKey } from "../../input/use-text-input-keys"
+import { handleSingleLineTextKey, pasteSingleLineText } from "../../input/use-text-input-keys"
 import { useScreenReader } from "../../render/context"
 import { useTheme } from "../../theme/context"
 
@@ -68,7 +68,11 @@ export function ProviderKeyOverlay({
       if (existing && onClear && key.ctrl && (input === "d" || input === "D")) return onClear()
       handleSingleLineTextKey(input, key, value, { onChange: onInput })
     },
-    { isActive }
+    {
+      isActive,
+      // A pasted key usually ends in a line break; it must not submit early.
+      onPaste: (text) => void pasteSingleLineText(text, value, { onChange: onInput }),
+    }
   )
 
   const shown = value.length === 0 ? "" : reveal ? value : maskSecret(value)

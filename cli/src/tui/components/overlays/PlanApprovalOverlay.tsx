@@ -3,7 +3,7 @@ import React from "react"
 import { Box, Text, type DOMElement } from "ink"
 import { useModalInput } from "../../input/input-router"
 import { usePanelClick } from "../../input/use-panel-click"
-import { handleSingleLineTextKey } from "../../input/use-text-input-keys"
+import { handleSingleLineTextKey, pasteSingleLineText } from "../../input/use-text-input-keys"
 import { useTheme } from "../../theme/context"
 import { useScreenReader } from "../../render/context"
 import { markdownSpans } from "../../render/cell-terminal-block"
@@ -118,45 +118,56 @@ export function PlanApprovalOverlay({
     onPick: select,
     onWheel: (dir) => move(dir === "up" ? -WHEEL_SCROLL_LINES : WHEEL_SCROLL_LINES),
   })
-  useModalInput((input, key) => {
-    if (feedbackDraft !== null) {
-      if (key.escape) return setFeedbackDraft(null)
-      if (key.return) {
-        const fb = feedbackDraft.trim()
-        setFeedbackDraft(null)
-        if (fb && onRefine) onRefine(fb)
-        else onSelect("keep")
+  useModalInput(
+    (input, key) => {
+      if (feedbackDraft !== null) {
+        if (key.escape) return setFeedbackDraft(null)
+        if (key.return) {
+          const fb = feedbackDraft.trim()
+          setFeedbackDraft(null)
+          if (fb && onRefine) onRefine(fb)
+          else onSelect("keep")
+          return
+        }
+        handleSingleLineTextKey(input, key, feedbackDraft, {
+          onChange: (next) => setFeedbackDraft(next.slice(0, 240)),
+        })
         return
       }
-      handleSingleLineTextKey(input, key, feedbackDraft, {
-        onChange: (next) => setFeedbackDraft(next.slice(0, 240)),
-      })
-      return
-    }
-    if (key.ctrl && input.toLowerCase() === "g") return onSelect("edit-then-approve")
-    if (key.escape) return onCancel()
-    if (handleMouse(input)) return
-    if (input === "d" && prevPlan != null && raw != null) return setShowDiff((v) => !v)
-    if (input === "f" && !key.ctrl && !key.meta) return setFeedbackDraft("")
-    // 1-5 quick-select directly chooses a plan approval decision.
-    if (!key.ctrl && !key.meta && /^[1-5]$/.test(input)) {
-      const picked = PLAN_APPROVAL_CHOICES[Number(input) - 1]
-      if (picked && (raw?.trim() || !picked.id.startsWith("approve-"))) {
-        return onSelect(picked.id)
+      if (key.ctrl && input.toLowerCase() === "g") return onSelect("edit-then-approve")
+      if (key.escape) return onCancel()
+      if (handleMouse(input)) return
+      if (input === "d" && prevPlan != null && raw != null) return setShowDiff((v) => !v)
+      if (input === "f" && !key.ctrl && !key.meta) return setFeedbackDraft("")
+      // 1-5 quick-select directly chooses a plan approval decision.
+      if (!key.ctrl && !key.meta && /^[1-5]$/.test(input)) {
+        const picked = PLAN_APPROVAL_CHOICES[Number(input) - 1]
+        if (picked && (raw?.trim() || !picked.id.startsWith("approve-"))) {
+          return onSelect(picked.id)
+        }
       }
+      if (key.tab) return setReading((state) => ({ ...state, actions: !state.actions }))
+      if (key.return) return select()
+      if (reading.actions && (key.upArrow || key.downArrow)) {
+        return onMove(key.upArrow ? -1 : 1)
+      }
+      applyDocumentScrollKey(input, key, {
+        start,
+        total: lines.length,
+        viewport,
+        move,
+      })
+    },
+    {
+      // Pasted text only fills the feedback field; it never picks a decision.
+      onPaste: (text) => {
+        if (feedbackDraft === null) return
+        pasteSingleLineText(text, feedbackDraft, {
+          onChange: (next) => setFeedbackDraft(next.slice(0, 240)),
+        })
+      },
     }
-    if (key.tab) return setReading((state) => ({ ...state, actions: !state.actions }))
-    if (key.return) return select()
-    if (reading.actions && (key.upArrow || key.downArrow)) {
-      return onMove(key.upArrow ? -1 : 1)
-    }
-    applyDocumentScrollKey(input, key, {
-      start,
-      total: lines.length,
-      viewport,
-      move,
-    })
-  })
+  )
   const revision = prevPlan != null && raw != null ? planDiffStat(prevPlan, raw) : null
   const stats = planStats(raw ?? "")
   const progress = `${positionLabel(start, viewport, lines.length)} · ${Math.round((Math.min(lines.length, start + viewport) / lines.length) * 100)}%`

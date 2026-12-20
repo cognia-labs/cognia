@@ -75,6 +75,7 @@ function mount(locale: CliLocale = "en", rows = 22, searchBodies?: SessionBodySe
       act(() => controls.current!.input(input, flags as Key)),
     mouse: (y: number, event: "up" | "down" | "click" = "click", x = 2) =>
       act(() => controls.current!.mouse(x, y, event)),
+    paste: (text: string) => act(() => controls.current!.paste(text)),
   }
 }
 
@@ -161,6 +162,16 @@ it("retains the highlighted session across reordered catalog updates and edits i
     ["b", { title: "Bravo 测试" }],
     ["b", { archived: true }],
   ])
+})
+
+it("takes a paste only into an open rename field, never as row shortcuts (A01)", () => {
+  const { key, paste, onEdit } = mount()
+  paste("pa")
+  expect(onEdit).not.toHaveBeenCalled()
+  key("r")
+  paste(" new\ntitle\n")
+  key("", { return: true })
+  expect(onEdit.mock.calls).toEqual([["a", { title: "Alpha new title" }]])
 })
 
 it("maps clicks to both lines of a session and scrolls the keyboard selection", () => {

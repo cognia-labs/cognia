@@ -84,6 +84,14 @@ describe("KeyValueRow", () => {
     )
     expect(viaChildren.textContent).toBe("Turns           4")
   })
+
+  it("pads a CJK label by display width so values line up (A17)", () => {
+    const { container: wide } = render(<KeyValueRow label="工作目录" value="/w" labelWidth={13} />)
+    const { container: narrow } = render(<KeyValueRow label="Logs" value="/w" labelWidth={13} />)
+    // 4 two-column characters + 5 spaces = 13 columns, the same as "Logs" + 9.
+    expect(wide.textContent).toBe("工作目录     /w")
+    expect(narrow.textContent).toBe("Logs         /w")
+  })
 })
 
 describe("CogniaParitySection", () => {

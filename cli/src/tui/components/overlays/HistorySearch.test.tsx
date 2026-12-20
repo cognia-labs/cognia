@@ -1,6 +1,6 @@
 import React from "react"
 import { render } from "@testing-library/react"
-import { __fireInput, __resetInk } from "ink"
+import { __fireInput, __firePaste, __resetInk } from "ink"
 
 import { HistorySearch } from "./HistorySearch"
 
@@ -56,6 +56,25 @@ describe("HistorySearch", () => {
     )
     __fireInput("g")
     expect(onChar).toHaveBeenCalledWith("g")
+  })
+
+  it("refines the query with a paste and never accepts on its line break", () => {
+    const onChar = jest.fn()
+    const onAccept = jest.fn()
+    render(
+      <HistorySearch
+        query="git"
+        match={null}
+        onChar={onChar}
+        onBackspace={noop}
+        onNext={noop}
+        onAccept={onAccept}
+        onCancel={noop}
+      />
+    )
+    __firePaste(" push\n")
+    expect(onChar).toHaveBeenCalledWith(" push")
+    expect(onAccept).not.toHaveBeenCalled()
   })
 
   it("backspaces, cycles older, accepts, and cancels via the right keys", () => {

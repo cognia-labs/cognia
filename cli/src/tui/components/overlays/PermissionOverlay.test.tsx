@@ -1,6 +1,6 @@
 import React from "react"
 import { act, render } from "@testing-library/react"
-import { __fireInput, __resetInk } from "ink"
+import { __fireInput, __firePaste, __resetInk } from "ink"
 
 import {
   choiceToDecision,
@@ -695,6 +695,53 @@ it("SDK hints remove persistent approval and select deny even for a non-shell to
   const choices = permissionChoicesForRequest({ suppressAlwaysAllowRule: true })
   expect(choices.map((choice) => choice.value)).toEqual(["allow", "deny"])
   expect(initialChoiceIndex("Edit", {}, choices, true)).toBe(1)
+})
+
+it("never turns a bracketed paste into a decision, while real shortcut keys still work (A01)", () => {
+  __resetInk()
+  const onResolve = jest.fn()
+  const deny = DEFAULT_PERMISSION_CHOICES.findIndex((choice) => choice.value === "deny")
+  render(
+    <TuiInputProvider>
+      <PermissionOverlay
+        req={req}
+        choices={DEFAULT_PERMISSION_CHOICES}
+        index={deny}
+        onMove={() => {}}
+        onResolve={onResolve}
+      />
+    </TuiInputProvider>
+  )
+  for (const text of ["a", "A", "y", "1", "2", "\r", "\n", "allow\nalways", "/exit\r"]) {
+    act(() => __firePaste(text))
+  }
+  expect(onResolve).not.toHaveBeenCalled()
+  act(() => __fireInput("a"))
+  expect(onResolve).toHaveBeenCalledWith({ decision: "allow_always" })
+})
+
+it("pastes into the deny feedback field as one line", () => {
+  __resetInk()
+  const onResolve = jest.fn()
+  render(
+    <TuiInputProvider>
+      <PermissionOverlay
+        req={req}
+        choices={DEFAULT_PERMISSION_CHOICES}
+        index={0}
+        onMove={() => {}}
+        onResolve={onResolve}
+      />
+    </TuiInputProvider>
+  )
+  act(() => __fireInput("f"))
+  act(() => __firePaste("use the dry-run\nflag instead\n"))
+  expect(onResolve).not.toHaveBeenCalled()
+  act(() => __fireInput("", { return: true }))
+  expect(onResolve).toHaveBeenCalledWith({
+    decision: "deny",
+    message: "use the dry-run flag instead",
+  })
 })
 
 it("supports inline deny feedback capped at 240 chars and ignores SGR mouse sequences", () => {

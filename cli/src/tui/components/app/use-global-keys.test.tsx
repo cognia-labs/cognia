@@ -1,6 +1,6 @@
 import React from "react"
 import { act, render } from "@testing-library/react"
-import { __fireInput, __resetInk } from "ink"
+import { __fireInput, __firePaste, __resetInk } from "ink"
 
 import { useGlobalKeys, type GlobalKeysDeps } from "./use-global-keys"
 import { absoluteTopLeft } from "../../input/element-position"
@@ -235,6 +235,50 @@ describe("useGlobalKeys", () => {
         buffer: bufferFromText("first-requestx"),
       })
     }
+  })
+
+  it("routes a paste to the find query, a backtrack edit or the composer, never to chords (A01)", () => {
+    const setQuery = jest.fn()
+    const finding = { state: { find: { query: "ab" } }, setQuery } as unknown as TranscriptCursor
+    let deps = buildDeps({ cursor: finding })
+    const receive = withComposer(deps)
+    act(() => __firePaste("cd\n"))
+    expect(setQuery).toHaveBeenCalledWith("abcd")
+    expect(receive).not.toHaveBeenCalled()
+
+    __resetInk()
+    const base = createInitialState(config, "s1", true, [])
+    const state = {
+      ...base,
+      cells: [{ kind: "user", id: "u1", text: "first" }],
+      backtrack: { index: 0 },
+    } as unknown as TuiState
+    deps = buildDeps({ state })
+    withComposer(deps)
+    act(() => __firePaste(" second\r\nline"))
+    expect(deps.dispatch).toHaveBeenCalledWith({
+      type: "INPUT_SET",
+      buffer: bufferFromText("first second\nline"),
+    })
+    expect(deps.dispatch).toHaveBeenCalledWith({ type: "BACKTRACK_COMMIT", index: 0 })
+
+    __resetInk()
+    deps = buildDeps()
+    const pasted = jest.fn()
+    function PasteComposer() {
+      useComposerInput(receive, { onPaste: pasted })
+      return null
+    }
+    render(
+      <TuiInputProvider>
+        <Harness deps={deps} />
+        <PasteComposer />
+      </TuiInputProvider>
+    )
+    act(() => __firePaste("?"))
+    expect(pasted).toHaveBeenCalledWith("?")
+    expect(receive).not.toHaveBeenCalled()
+    expect(deps.dispatch).not.toHaveBeenCalled()
   })
 
   it("clears the draft on Ctrl+C when the composer holds text", () => {

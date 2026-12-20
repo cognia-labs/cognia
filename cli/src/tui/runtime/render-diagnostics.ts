@@ -38,7 +38,10 @@ export interface SampleSummary {
 }
 
 export interface TuiInputDiagnostics {
-  /** Key arrives on stdin → the next frame that carries it is written. */
+  /** Key arrives on stdin → the first frame written after the UI committed
+   * the key's update (B06). A frame from before that commit (an animation, a
+   * stream) does not count. "Written" means handed to the terminal: a write
+   * the terminal has not drained yet is timed in `terminalDrainMs`. */
   echoMs: SampleSummary | null
   /** Keys waiting for a frame, sampled as each one arrives (itself included). */
   queueDepth: SampleSummary | null
@@ -57,6 +60,8 @@ export interface TuiPhaseDiagnostics {
   terminalWriteMs: SampleSummary | null
   /** UTF-8 size of each write that carried a frame. */
   terminalWriteBytes: SampleSummary | null
+  /** How long a write that filled the terminal's buffer waited for it to drain. */
+  terminalDrainMs: SampleSummary | null
 }
 
 export interface TuiLongTaskDiagnostics {
@@ -167,11 +172,19 @@ const phaseSamples: Record<MeasuredPhase, SampleRing> = {
 }
 const writeSamples = new SampleRing()
 const writeBytes = new SampleRing()
+const drainSamples = new SampleRing()
 const longTaskSamples = new SampleRing()
 let longTasksByPhase = zeroByPhase()
-/** Arrival times of keys no frame has shown yet, oldest first. */
-const pendingKeys: number[] = []
+/** Keys no frame has shown yet, oldest first. `committed` once the UI
+ * committed an update after the key arrived: only a frame written after that
+ * can show it. */
+const pendingKeys: Array<{ arrived: number; committed: boolean }> = []
 let unechoed = 0
+/** Commit observers (see {@link watchCommits}). Without one a key's commit
+ * cannot be seen, so the next frame is taken to carry it. */
+let commitWatchers = 0
+/** Outputs waiting for a `drain`, so one full buffer is timed once. */
+const draining = new WeakSet<object>()
 /** Instrumented terminal outputs. Without one no frame is seen, so a key's
  * echo cannot be timed and arrivals are not recorded at all. */
 let instrumentedOutputs = 0
@@ -242,7 +255,7 @@ export function measurePhase<T>(phase: MeasuredPhase, run: () => T): T {
  */
 export function recordInputArrival(now: number = performance.now()): void {
   if (instrumentedOutputs === 0) return
-  while (pendingKeys.length > 0 && now - pendingKeys[0] > ECHO_TIMEOUT_MS) {
+  while (pendingKeys.length > 0 && now - pendingKeys[0].arrived > ECHO_TIMEOUT_MS) {
     pendingKeys.shift()
     unechoed += 1
   }
@@ -250,19 +263,57 @@ export function recordInputArrival(now: number = performance.now()): void {
     pendingKeys.shift()
     unechoed += 1
   }
-  pendingKeys.push(now)
+  pendingKeys.push({ arrived: now, committed: commitWatchers === 0 })
   queueSamples.push(pendingKeys.length)
+}
+
+/** The UI committed an update: every key waiting now has been handled, so the
+ * next frame written shows it. */
+export function recordCommit(): void {
+  for (const key of pendingKeys) key.committed = true
+}
+
+/**
+ * Observe the UI's commits from now on (the input provider calls
+ * {@link recordCommit} on each). While one watches, a key echoes only in a
+ * frame written after a commit that followed it. Returns the stop function.
+ */
+export function watchCommits(): () => void {
+  commitWatchers += 1
+  let stopped = false
+  return () => {
+    if (stopped) return
+    stopped = true
+    commitWatchers -= 1
+  }
 }
 
 function recordFrame(bytes: number, durationMs: number, writtenAt: number): void {
   writeSamples.push(durationMs)
   writeBytes.push(bytes)
-  for (const arrived of pendingKeys) {
-    const waited = writtenAt - arrived
+  let kept = 0
+  for (const key of pendingKeys) {
+    const waited = writtenAt - key.arrived
     if (waited > ECHO_TIMEOUT_MS) unechoed += 1
-    else echoSamples.push(waited)
+    else if (key.committed) echoSamples.push(waited)
+    // A frame rendered before the key's update cannot show it.
+    else pendingKeys[kept++] = key
   }
-  pendingKeys.length = 0
+  pendingKeys.length = kept
+}
+
+/** A write that returned false filled the terminal's buffer: time the wait
+ * for its `drain`, once per full buffer. */
+function recordBackpressure(target: object, from: number): void {
+  if (draining.has(target)) return
+  const once = Reflect.get(target, "once", target) as
+    ((event: string, listener: () => void) => unknown) | undefined
+  if (typeof once !== "function") return
+  draining.add(target)
+  once.call(target, "drain", () => {
+    draining.delete(target)
+    drainSamples.push(performance.now() - from)
+  })
 }
 
 function carriesFrame(data: unknown): boolean {
@@ -281,7 +332,9 @@ function timedWrite(target: object, data: unknown, rest: unknown[]): unknown {
   const write = Reflect.get(target, "write", target) as (...args: unknown[]) => unknown
   const entry = openPhase("terminalWrite")
   try {
-    return write.call(target, data, ...rest)
+    const accepted = write.call(target, data, ...rest)
+    if (accepted === false) recordBackpressure(target, performance.now())
+    return accepted
   } finally {
     const writtenAt = performance.now()
     const duration = closePhase(entry, writtenAt)
@@ -439,6 +492,7 @@ export function snapshotRenderDiagnostics(
       diskReadMs: phaseSamples.diskRead.summary(),
       terminalWriteMs: writeSamples.summary(),
       terminalWriteBytes: writeBytes.summary(),
+      terminalDrainMs: drainSamples.summary(),
     },
     longTasks: {
       monitored: monitorTimer !== null,
@@ -470,6 +524,7 @@ export function resetRenderDiagnostics(): void {
     phaseSamples.diskRead,
     writeSamples,
     writeBytes,
+    drainSamples,
     longTaskSamples,
   ]) {
     ring.clear()

@@ -128,6 +128,12 @@ export function BottomRegion(props: BottomRegionProps): React.ReactElement {
     footerSegmentsRef,
   } = props
   const recentMessages = useMemo(() => recentSuggestionMessages(state.cells), [state.cells])
+  // A running foreground `!command` of this conversation takes the next line
+  // as stdin (`handleSubmit`), so the composer suggests nothing for it.
+  const foregroundStdin = useMemo(
+    () => state.cells.some((c) => c.kind === "bash" && c.status === "running" && !c.background),
+    [state.cells]
+  )
   const settledBashCount = useMemo(
     () =>
       state.cells.reduce((n, c) => n + (c.kind === "bash" && c.status !== "running" ? 1 : 0), 0),
@@ -247,6 +253,7 @@ export function BottomRegion(props: BottomRegionProps): React.ReactElement {
             // Enter then); otherwise stays active even during a turn so a `btw`
             // steer can be typed mid-stream (`handleSubmit` queues it).
             disabled={!!state.backtrack}
+            stdinTarget={foregroundStdin}
             focused={props.composerFocused}
             cwd={state.config.cwd}
             listDir={listDir}

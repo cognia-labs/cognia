@@ -266,6 +266,7 @@ function InputImpl({
   onHistoryPush,
   onRecallQueued,
   disabled = false,
+  stdinTarget = false,
   focused = true,
   cwd,
   listDir: listDirProp,
@@ -302,6 +303,10 @@ function InputImpl({
    * for editing. Returns whether one was recalled; history browses otherwise. */
   onRecallQueued?: () => boolean
   disabled?: boolean
+  /** A foreground `!command` reads the submitted line from stdin. The line is
+   * that command's answer (a `y/n`, a passphrase), so nothing is suggested and
+   * no completion model ever sees it (A06). */
+  stdinTarget?: boolean
   /** Sidebar focus hides the caret but keeps right-pane clicks available. */
   focused?: boolean
   cwd: string
@@ -586,7 +591,7 @@ function InputImpl({
   )
   const inline = useInlineSuggest({
     text,
-    suppress: disabled || popupOpen || !cursorAtEnd || text.includes("\n"),
+    suppress: disabled || stdinTarget || popupOpen || !cursorAtEnd || text.includes("\n"),
     history: input.history.entries,
     commands: suggestCommands,
     localEnabled: localSuggestEnabled,
@@ -718,9 +723,9 @@ function InputImpl({
   }
 
   // Insert a chunk, collapsing it to a `[Pasted …]` placeholder when it's large.
-  // Ink ≥7 coalesces a bracketed paste (mount.tsx enables `ESC[?2004h`) into a
-  // SINGLE routed composer callback, so a multi-line/huge paste arrives here as one
-  // `chunk` and `routePasteInsert` collapses it — no raw-stdin tee needed. (The
+  // A bracketed paste (mount.tsx enables `ESC[?2004h`) arrives through the input
+  // router's paste channel as ONE string, so a multi-line/huge paste lands here as
+  // one `chunk` and `routePasteInsert` collapses it — no raw-stdin tee needed. (The
   // old `createPasteParser` + `stdin.on("data")` shim, required when older Ink
   // surfaced paste bodies char-by-char, attached a `data` listener that flipped
   // stdin into flowing mode and starved Ink's paused-mode `readable` reads —
@@ -1028,8 +1033,12 @@ function InputImpl({
   // the handler always runs against current state. (Text edits also go through
   // INPUT_EDIT so they survive even a same-tick burst, which no ref can cover.)
   const onKeyRef = useRef(handleKey)
+  // A bracketed paste is text in every mode (vim NORMAL included): it never runs
+  // through the keymap, so pasted letters cannot act as commands.
+  const onPasteRef = useRef(applyInsert)
   useEffect(() => {
     onKeyRef.current = handleKey
+    onPasteRef.current = applyInsert
   })
   // Only attachment hits outrank transcript mouse handling. Coordinates use the
   // same wrapped rows and prompt gutter as the visible composer, not raw paths.
@@ -1059,6 +1068,7 @@ function InputImpl({
   useComposerInput((inputCh, key) => onKeyRef.current(inputCh, key), {
     isActive: !disabled,
     popupOpen,
+    onPaste: (text) => onPasteRef.current(text),
   })
 
   // Command mode: the first char of the draft selects a distinct submit path —

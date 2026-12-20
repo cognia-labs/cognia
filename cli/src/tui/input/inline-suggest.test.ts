@@ -6,6 +6,7 @@ jest.mock("../../agent/transcript", () => ({
 import { act, renderHook, waitFor } from "@testing-library/react"
 
 import {
+  isChatDraft,
   recentSuggestionMessages,
   recentCanonicalSuggestionMessages,
   useInlineSuggest,
@@ -272,6 +273,52 @@ describe("useInlineSuggest — model tier", () => {
     await waitFor(() => expect(result.current.ghost).toBe("the build properly"))
     expect(result.current.suggestion?.source).toBe("ai")
     expect(result.current.candidates.length).toBe(2)
+  })
+
+  it("never hands a command, shell or memory line to the model tiers (A06)", async () => {
+    expect(isChatDraft("fix the build")).toBe(true)
+    expect(isChatDraft("/preview https://intranet.example/?token=abc")).toBe(false)
+    expect(isChatDraft("!cat ~/.ssh/config")).toBe(false)
+    expect(isChatDraft("# the vault code is 1234")).toBe(false)
+    const aiComplete = jest.fn(async () => "continued")
+    const agentComplete = jest.fn(async () => "continued")
+    const { rerender, result } = render({
+      text: "/preview https://intranet.example/?token=abc ",
+      localEnabled: false,
+      aiComplete,
+      agentComplete,
+      debounceMs: 200,
+    })
+    await settle(300)
+    act(() => result.current.requestManual())
+    await settle(50)
+    for (const text of ["!cat ~/.ssh/config ", "# the vault code is 1234 "]) {
+      rerender({
+        text,
+        suppress: false,
+        history: [],
+        commands: COMMANDS,
+        localEnabled: false,
+        aiComplete,
+        agentComplete,
+        debounceMs: 200,
+      })
+      await settle(300)
+    }
+    expect(aiComplete).not.toHaveBeenCalled()
+    expect(agentComplete).not.toHaveBeenCalled()
+    rerender({
+      text: "fix ",
+      suppress: false,
+      history: [],
+      commands: COMMANDS,
+      localEnabled: false,
+      aiComplete,
+      agentComplete,
+      debounceMs: 200,
+    })
+    await waitFor(() => expect(result.current.ghost).toBe("continued"))
+    expect(aiComplete).toHaveBeenCalledTimes(1)
   })
 
   it("keeps the local suggestion when the model fails", async () => {

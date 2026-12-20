@@ -30,10 +30,10 @@ const LONG_TASK_PHASES: readonly LongTaskPhase[] = [
   "other",
 ]
 
-/** `KeyValueRow` pads by UTF-16 length; widen it so a wide-glyph label lines
- * up with the rest in display columns. */
+/** The label column in display columns (`KeyValueRow` pads by display
+ * width), at least one column past a label longer than the column. */
 function labelWidth(label: string, columns: number): number {
-  return Math.max(columns, stringWidth(label) + 1) + label.length - stringWidth(label)
+  return Math.max(columns, stringWidth(label) + 1)
 }
 
 export function RendererDiagnosticsSection({
@@ -152,6 +152,7 @@ export function RendererDiagnosticsSection({
         {timing(t("timing.markdown"), durations(phases.markdownMs))}
         {timing(t("timing.diskReads"), durations(phases.diskReadMs))}
         {timing(t("timing.terminalWrite"), durations(phases.terminalWriteMs))}
+        {timing(t("timing.terminalDrain"), durations(phases.terminalDrainMs))}
         {timing(
           t("timing.frameSize"),
           phases.terminalWriteBytes

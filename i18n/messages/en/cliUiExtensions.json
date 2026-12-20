@@ -14,6 +14,8 @@
   "navigation": "←/→ or Tab select · Enter open · Esc back",
   "addSource": "Add a GitHub marketplace source",
   "sourceLabel": "Repository (owner/repo or owner/repo@ref)",
+  "customSource": "Another repository…",
+  "customSourceHint": "owner/repo or owner/repo@ref",
   "sourcesFailed": "Some catalogs failed: {sources}",
   "presets": "Presets",
   "missing": "Missing: {names}",

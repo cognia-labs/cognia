@@ -4,6 +4,7 @@ import { __fireInput, __resetInk } from "ink"
 
 import { snapshotRenderDiagnostics } from "../../runtime/render-diagnostics"
 import { DoctorPanel } from "./DoctorPanel"
+import { CliI18nProvider } from "../../i18n"
 import type { DoctorReport } from "../../state/types"
 
 const report: DoctorReport = {
@@ -39,6 +40,30 @@ const report: DoctorReport = {
 describe("DoctorPanel", () => {
   beforeEach(() => __resetInk())
 
+  it("speaks the session's language, capability states included (A17)", () => {
+    const { container } = render(
+      <CliI18nProvider locale="zh-CN">
+        <DoctorPanel
+          report={{ ...report, latestCrash: { ...report.latestCrash!, kind: undefined } }}
+          onClose={jest.fn()}
+          onViewReport={jest.fn()}
+          onOpenDir={jest.fn()}
+          onCopy={jest.fn()}
+        />
+      </CliI18nProvider>
+    )
+    const text = container.textContent ?? ""
+    expect(text).toContain("诊断 · cognia-agent v1.2.3")
+    expect(text).toContain("Hooks 未生效")
+    expect(text).toContain("ACP 终端不可用")
+    expect(text).toContain("崩溃与日志")
+    expect(text).toContain("未知 · ")
+    expect(text).toContain("↑↓ Enter 查看 · y 复制 · o 打开目录 · Esc/q 关闭")
+    for (const english of ["Hooks inert", "ACP terminal", "Config", "Working dir", "esc/q close"]) {
+      expect(text).not.toContain(english)
+    }
+  })
+
   it("distinguishes missing samples from zero latency", () => {
     const { container } = render(
       <DoctorPanel
@@ -51,7 +76,7 @@ describe("DoctorPanel", () => {
     expect(container.textContent).toContain("— render p95 · — resize p95")
     // Where a key's wait goes is part of the same report.
     expect(container.textContent).toContain("Input and output timing")
-    expect(container.textContent).toMatch(/Input to echo\s+—/)
+    expect(container.textContent).toMatch(/Input to frame\s+—/)
   })
   it("renders all diagnostic sections", () => {
     const { container } = render(

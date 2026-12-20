@@ -7,6 +7,7 @@
 import React, { useRef } from "react"
 import { Box, Text, type DOMElement } from "ink"
 import { useModalInput } from "../input/input-router"
+import { singleLinePasteText } from "../input/use-text-input-keys"
 
 import { useTheme } from "../theme/context"
 import { useScreenReader } from "../render/context"
@@ -177,6 +178,13 @@ export function SelectList({
         (key.escape && onCancel !== undefined) ||
         (onQueryChange !== undefined &&
           (key.backspace || key.delete || Boolean(input && !key.ctrl && !key.meta && !key.tab))),
+      // A paste refines the search box; a list without one leaves it to its host.
+      onPaste: (text) => {
+        if (!onQueryChange) return false
+        const insert = singleLinePasteText(text)
+        if (insert) onQueryChange((query ?? "") + insert)
+        return true
+      },
     }
   )
 

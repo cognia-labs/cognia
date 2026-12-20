@@ -3,12 +3,18 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react"
-import { useInput, useStdin, type Key } from "ink"
-import { measurePhase, recordInputArrival } from "../runtime/render-diagnostics"
+import { Box, useInput, usePaste, useStdin, type DOMElement, type Key } from "ink"
+import {
+  measurePhase,
+  recordCommit,
+  recordInputArrival,
+  watchCommits,
+} from "../runtime/render-diagnostics"
 import { parseFocusEvent } from "../screen"
 import { extractSgrMouseSequences } from "./mouse"
 
@@ -36,10 +42,24 @@ const EMPTY_KEY: Key = {
 }
 
 export type TuiInputHandler = (input: string, key: Key) => boolean
+/**
+ * Receives one bracketed paste as text. Returns true when the paste stops here
+ * (inserted, or dropped by a surface that owns the keyboard); false lets the
+ * routes below see it.
+ */
+export type TuiPasteHandler = (text: string) => boolean
 type CapturedInputHandler = (input: string, key: Key) => void
+/** A paste a text field took; `false` passes it on from a filtered or global route. */
+type CapturedPasteHandler = (text: string) => boolean | void
 type CapturedInputOptions = {
   isActive?: boolean
   shouldHandle?: (input: string, key: Key) => boolean
+  /**
+   * Pasted text for a text field this route owns. Paste never reaches the key
+   * handler: a modal without `onPaste` drops pastes, so a pasted `a` can never
+   * act as a shortcut key such as "allow always".
+   */
+  onPaste?: CapturedPasteHandler
 }
 
 export const TUI_INPUT_PRIORITY = {
@@ -57,6 +77,7 @@ interface RouteRegistration {
   priority: number
   active: boolean
   handler: TuiInputHandler
+  paste?: TuiPasteHandler
 }
 
 interface InputRouterContextValue {
@@ -207,18 +228,40 @@ export function TuiInputProvider({ children }: { children: React.ReactNode }): R
     }
   }, [])
 
-  const dispatchRoute = useCallback((input: string, key: Key) => {
-    measurePhase("input", () => {
-      const ordered = [...routes.current.values()]
+  const orderedRoutes = useCallback(
+    () =>
+      [...routes.current.values()]
         .filter((route) => route.active)
-        .sort((a, b) => b.priority - a.priority || b.sequence - a.sequence)
-      for (const route of ordered) {
-        if (route.handler(input, key)) break
-      }
-    })
-  }, [])
+        .sort((a, b) => b.priority - a.priority || b.sequence - a.sequence),
+    []
+  )
+  const dispatchRoute = useCallback(
+    (input: string, key: Key) => {
+      measurePhase("input", () => {
+        for (const route of orderedRoutes()) {
+          if (route.handler(input, key)) break
+        }
+      })
+    },
+    [orderedRoutes]
+  )
+  // Pasted text is text, never keys. With a paste listener mounted, Ink keeps a
+  // bracketed paste off `useInput` entirely (without one it replays the paste
+  // as typed input, where every shortcut handler would read it as keys). Only
+  // routes that accept text see it; a modal that owns the keyboard drops it.
+  const dispatchPaste = useCallback(
+    (text: string) => {
+      measurePhase("input", () => {
+        for (const route of orderedRoutes()) {
+          if (route.paste?.(text)) break
+        }
+      })
+    },
+    [orderedRoutes]
+  )
 
   useInput(dispatchRoute)
+  usePaste(dispatchPaste)
 
   // Mouse reports go through the routes like keys; focus reports are terminal
   // state, published to every pane through `useTerminalFocus`.
@@ -235,9 +278,34 @@ export function TuiInputProvider({ children }: { children: React.ReactNode }): R
   const value = useMemo(() => ({ register }), [register])
   return (
     <InputRouterContext.Provider value={value}>
-      <TerminalFocusContext.Provider value={focused}>{children}</TerminalFocusContext.Provider>
+      <TerminalFocusContext.Provider value={focused}>
+        {children}
+        <CommitProbe />
+      </TerminalFocusContext.Provider>
     </InputRouterContext.Provider>
   )
+}
+
+/**
+ * Tells the input-to-frame timing when the UI commits (B06). Ink notifies its
+ * root's layout listeners on every commit, before that commit's frame is
+ * written; this hidden box is how the provider reaches the root.
+ */
+function CommitProbe() {
+  const ref = useRef<DOMElement>(null)
+  useLayoutEffect(() => {
+    let root = ref.current
+    if (!root) return
+    while (root.parentNode) root = root.parentNode
+    const listeners = (root.internal_layoutListeners ??= new Set())
+    const stop = watchCommits()
+    listeners.add(recordCommit)
+    return () => {
+      listeners.delete(recordCommit)
+      stop()
+    }
+  }, [])
+  return <Box ref={ref} display="none" />
 }
 
 /**
@@ -251,26 +319,31 @@ export function useTerminalFocus(): boolean | undefined {
 
 export function useTuiInput(
   handler: TuiInputHandler,
-  options: { priority: number; isActive?: boolean }
+  options: { priority: number; isActive?: boolean; onPaste?: TuiPasteHandler }
 ): void {
   const router = useContext(InputRouterContext)
   const handlerRef = useRef(handler)
+  const pasteRef = useRef(options.onPaste)
   useEffect(() => {
     handlerRef.current = handler
-  }, [handler])
+    pasteRef.current = options.onPaste
+  })
   const currentHandler = useCallback(
     (input: string, key: Key) => handlerRef.current(input, key),
     []
   )
+  const currentPaste = useCallback((text: string) => pasteRef.current?.(text) ?? false, [])
   const id = useRef(Symbol("tui-input-route"))
   const active = options.isActive !== false
 
   // Isolated component tests intentionally omit the application provider. Keep
   // that public test seam working while production mounts exactly one active
-  // Ink listener in TuiInputProvider.
+  // Ink listener in TuiInputProvider. The paste listener is mounted with it, so
+  // an isolated component sees pastes exactly as it would behind the router.
   useInput((input, key) => void currentHandler(input, key), {
     isActive: router === null && active,
   })
+  usePaste((text) => void currentPaste(text), { isActive: router === null && active })
 
   useEffect(() => {
     if (!router) return
@@ -280,8 +353,9 @@ export function useTuiInput(
       priority: options.priority,
       active,
       handler: currentHandler,
+      paste: currentPaste,
     })
-  }, [router, options.priority, active, currentHandler])
+  }, [router, options.priority, active, currentHandler, currentPaste])
 }
 
 function useCapturedInput(
@@ -289,13 +363,26 @@ function useCapturedInput(
   priority: number,
   options: CapturedInputOptions = {}
 ): void {
+  // A route that owns every key (no `shouldHandle` filter, not the global
+  // pass-through tier) owns pastes too: without a text field it drops them.
+  const ownsKeyboard = !options.shouldHandle && priority !== TUI_INPUT_PRIORITY.global
   useTuiInput(
     (input, key) => {
       if (options.shouldHandle && !options.shouldHandle(input, key)) return false
       const handled = handler(input, key)
       return priority !== TUI_INPUT_PRIORITY.global || handled !== false
     },
-    { priority, ...(options.isActive === undefined ? {} : { isActive: options.isActive }) }
+    {
+      priority,
+      ...(options.isActive === undefined ? {} : { isActive: options.isActive }),
+      onPaste: (text) => {
+        if (!options.onPaste) return ownsKeyboard
+        const handled = options.onPaste(text)
+        // Only a filtered or global route may hand a paste on (`false`); a
+        // route that owns the keyboard never lets it reach the composer below.
+        return ownsKeyboard || handled !== false
+      },
+    }
   )
 }
 
@@ -317,7 +404,7 @@ export function useModalBodyInput(
 
 export function useComposerInput(
   handler: CapturedInputHandler,
-  options: { isActive?: boolean; popupOpen?: boolean } = {}
+  options: { isActive?: boolean; popupOpen?: boolean; onPaste?: CapturedPasteHandler } = {}
 ): void {
   useCapturedInput(
     handler,

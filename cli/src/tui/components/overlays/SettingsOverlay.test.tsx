@@ -1,6 +1,6 @@
 import React from "react"
 import { act, render } from "@testing-library/react"
-import { __fireInput as fireInput, __resetInk } from "ink"
+import { __fireInput as fireInput, __firePaste, __resetInk } from "ink"
 
 import { CliI18nProvider } from "../../i18n"
 import { RenderPrefsProvider } from "../../render/context"
@@ -57,6 +57,22 @@ const sections: SettingsSectionView[] = [
     ],
   },
 ]
+
+describe("SettingsOverlay paste (A01)", () => {
+  beforeEach(() => __resetInk())
+
+  it("drops a paste outside search and pastes into the open search box", () => {
+    const { container, onToggle, onClose, onReset } = setup()
+    for (const text of [" ", "r", "q", "\r"]) act(() => __firePaste(text))
+    expect(onToggle).not.toHaveBeenCalled()
+    expect(onReset).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+    __fireInput("/", {})
+    act(() => __firePaste("desktop\n"))
+    expect(container.textContent).toContain("/ desktop")
+    expect(onToggle).not.toHaveBeenCalled()
+  })
+})
 
 function setup(over: Partial<React.ComponentProps<typeof SettingsOverlay>> = {}) {
   const mocks = {

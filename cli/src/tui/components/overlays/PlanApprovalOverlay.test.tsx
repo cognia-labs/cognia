@@ -1,6 +1,6 @@
 import React from "react"
 import { act, render } from "@testing-library/react"
-import { __fireInput, __resetInk } from "ink"
+import { __fireInput, __firePaste, __resetInk } from "ink"
 import { PlanApprovalOverlay } from "./PlanApprovalOverlay"
 import { PLAN_APPROVAL_CHOICES } from "../../runtime/plan"
 import { TuiInputProvider } from "../../input/input-router"
@@ -19,6 +19,25 @@ function mount(props: Partial<React.ComponentProps<typeof PlanApprovalOverlay>> 
     </TuiInputProvider>
   )
 }
+
+describe("PlanApprovalOverlay paste (A01)", () => {
+  beforeEach(() => {
+    __resetInk()
+    jest.clearAllMocks()
+  })
+
+  it("never picks a decision from a paste and pastes refinement feedback as one line", () => {
+    const onRefine = jest.fn()
+    mount({ onRefine })
+    for (const text of ["1", "2", "f", "\r"]) act(() => __firePaste(text))
+    expect(defaults.onSelect).not.toHaveBeenCalled()
+    expect(defaults.onCancel).not.toHaveBeenCalled()
+    fire("f")
+    act(() => __firePaste("Split step 2\ninto two\n"))
+    fire("", { return: true })
+    expect(onRefine).toHaveBeenCalledWith("Split step 2 into two")
+  })
+})
 
 describe("PlanApprovalOverlay", () => {
   beforeEach(() => {

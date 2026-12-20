@@ -1,6 +1,6 @@
 import React, { useState } from "react"
 import { act, render } from "@testing-library/react"
-import { Text, __fireInput, __resetInk, type Key } from "ink"
+import { Text, __fireInput, __firePaste, __resetInk, type Key } from "ink"
 
 import { RENDER_DEFAULTS } from "../../config/schema"
 import { CliI18nProvider } from "../i18n"
@@ -278,6 +278,16 @@ describe("useListPanelInput", () => {
     })
     return <Text>{`q:${query}`}</Text>
   }
+
+  it("pastes into the filter only, never into panel shortcut keys (A01)", () => {
+    const onKey = jest.fn()
+    const onSelect = jest.fn()
+    const { container } = render(<Harness onCancel={jest.fn()} onSelect={onSelect} onKey={onKey} />)
+    act(() => __firePaste("de\nploy\r"))
+    expect(container.textContent).toContain("q:de ploy")
+    expect(onKey).not.toHaveBeenCalled()
+    expect(onSelect).not.toHaveBeenCalled()
+  })
 
   it("handles typeahead, backspace, Esc-clear-then-cancel, navigation, Enter, and custom keys", () => {
     const onCancel = jest.fn()

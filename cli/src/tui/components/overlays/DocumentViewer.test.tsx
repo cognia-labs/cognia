@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process"
 import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { act, render } from "@testing-library/react"
-import { __fireInput, __resetInk } from "ink"
+import { __fireInput, __firePaste, __resetInk } from "ink"
 
 import { DocumentViewer } from "./DocumentViewer"
 
@@ -37,6 +37,28 @@ describe("DocumentViewer", () => {
     fire("", { escape: true })
     fire("t")
     expect(onCompanions).toHaveBeenCalledTimes(1)
+  })
+  it("takes a paste only into its search field (A01)", () => {
+    __resetInk()
+    const onClose = jest.fn()
+    const onCompanions = jest.fn()
+    const { container } = render(
+      <DocumentViewer
+        title="Plugin"
+        format="text"
+        body={longBody}
+        onClose={onClose}
+        onCompanions={onCompanions}
+      />
+    )
+    for (const text of ["q", "t", "\r"]) act(() => __firePaste(text))
+    expect(onClose).not.toHaveBeenCalled()
+    expect(onCompanions).not.toHaveBeenCalled()
+    fire("/")
+    act(() => __firePaste("line 42\n"))
+    fire("", { return: true })
+    expect(onClose).not.toHaveBeenCalled()
+    expect(container.textContent).toContain("line 42")
   })
   it("bounds long inspect blocks to real terminal rows and columns", () => {
     const dir = mkdtempSync(join(process.cwd(), "cli/node_modules/.inspect-layout-"))

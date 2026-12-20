@@ -1,6 +1,6 @@
 import React from "react"
 import { render } from "@testing-library/react"
-import { __fireInput, __resetInk } from "ink"
+import { __fireInput, __firePaste, __resetInk } from "ink"
 
 import { SelectList, hintGutter } from "./SelectList"
 
@@ -175,6 +175,28 @@ describe("SelectList", () => {
       expect(container.textContent ?? "").not.toContain("🔎")
       __fireInput("t", {})
       expect(onQueryChange).toHaveBeenCalledWith("t")
+    })
+
+    it("pastes into the search box without selecting, and ignores pastes without one", () => {
+      const onQueryChange = jest.fn()
+      const onSelect = jest.fn()
+      const view = render(
+        <SelectList
+          items={items}
+          index={0}
+          query="op"
+          onQueryChange={onQueryChange}
+          onMove={() => {}}
+          onSelect={onSelect}
+        />
+      )
+      __firePaste("us\n")
+      expect(onQueryChange).toHaveBeenCalledWith("opus")
+      view.unmount()
+      __resetInk()
+      render(<SelectList items={items} index={0} onMove={() => {}} onSelect={onSelect} />)
+      __firePaste("\r")
+      expect(onSelect).not.toHaveBeenCalled()
     })
 
     it("appends printable keys and trims on backspace", () => {

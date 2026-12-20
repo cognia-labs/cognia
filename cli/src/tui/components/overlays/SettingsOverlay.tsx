@@ -16,6 +16,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react"
 import { Box, Text, type DOMElement } from "ink"
 import { useModalInput } from "../../input/input-router"
+import { singleLinePasteText } from "../../input/use-text-input-keys"
 
 import { useCliTranslations } from "../../i18n"
 import { useScreenReader } from "../../render/context"
@@ -509,7 +510,17 @@ export function SettingsOverlay({
         triggerRowAction(current)
       }
     },
-    { isActive }
+    {
+      isActive,
+      // Only the open search field takes pasted text; row shortcuts never do.
+      onPaste: (text) => {
+        if (!searchOpen || editing) return
+        const insert = singleLinePasteText(text)
+        if (!insert) return
+        setQuery((q) => q + insert)
+        setSearchIndex(0)
+      },
+    }
   )
 
   const visibleRows = searchOpen

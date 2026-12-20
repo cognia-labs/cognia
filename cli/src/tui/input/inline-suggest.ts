@@ -43,6 +43,7 @@ import {
 } from "@/lib/chat/completion/inline/ai-provider"
 import type { GhostMessage } from "@/lib/chat/completion/ghost-prompt"
 import type { Cell } from "../state/types"
+import { parseHashMemory } from "./hash-memory"
 import type {
   InlineCommandInfo,
   InlineCompletionProvider,
@@ -102,6 +103,27 @@ const EMPTY_VIEW: InlineEngineView = {
   completionError: false,
   manualAvailable: false,
   manualPending: false,
+}
+
+/**
+ * Whether a draft is a chat message, the only kind a completion model may read.
+ * A `/command` line (its arguments can be paths, URLs with private queries or
+ * keys), a `!` shell command and a `# fact` memory capture are not prose meant
+ * for the model, so the model tiers never see them (A06).
+ */
+export function isChatDraft(draft: string): boolean {
+  return !draft.startsWith("/") && !draft.startsWith("!") && parseHashMemory(draft) === null
+}
+
+/** A model tier that only ever reads chat drafts (see {@link isChatDraft}). */
+function chatDraftsOnly(provider: InlineCompletionProvider): InlineCompletionProvider {
+  return {
+    ...provider,
+    getCompletions: (context, signal, emit) =>
+      isChatDraft(context.draft)
+        ? provider.getCompletions(context, signal, emit)
+        : Promise.resolve([]),
+  }
 }
 
 export interface UseInlineSuggestOptions {
@@ -245,15 +267,19 @@ export function useInlineSuggest(options: UseInlineSuggestOptions): UseInlineSug
     }
     if (aiComplete)
       providers.push(
-        createAiCompletionProvider({
-          complete: aiComplete,
-          stream: aiStream,
-          resolveRecentMessages,
-        })
+        chatDraftsOnly(
+          createAiCompletionProvider({
+            complete: aiComplete,
+            stream: aiStream,
+            resolveRecentMessages,
+          })
+        )
       )
     if (agentComplete)
       providers.push(
-        createAgentCompletionProvider({ complete: agentComplete, resolveRecentMessages })
+        chatDraftsOnly(
+          createAgentCompletionProvider({ complete: agentComplete, resolveRecentMessages })
+        )
       )
     if (providers.length === 0) {
       engineRef.current = null

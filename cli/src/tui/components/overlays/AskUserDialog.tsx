@@ -20,7 +20,7 @@ import type { DOMElement } from "ink"
 import { useTheme } from "../../theme/context"
 import { useScreenReader } from "../../render/context"
 import { usePanelClick } from "../../input/use-panel-click"
-import { handleSingleLineTextKey } from "../../input/use-text-input-keys"
+import { handleSingleLineTextKey, pasteSingleLineText } from "../../input/use-text-input-keys"
 import { sanitizeTerminalText } from "../../render/terminal-block"
 import { OverlayFooter } from "../OverlayFooter"
 import { windowByRowHeights, wrappedRows } from "../overlay-layout"
@@ -218,63 +218,75 @@ export function AskUserDialog({
     },
   })
 
-  useModalInput((input, key) => {
-    if (handleMouse(input)) return
-    if (key.escape) {
-      cancel()
-      return
-    }
-    if (key.return) {
-      const onOption = !isTextRow(request, draft.cursor) && draft.cursor < request.options.length
-      if (onOption && !request.multiSelect && draft.selected.length === 0) {
-        const picked = toggleOption(request, draft, request.options[draft.cursor].value)
-        if (canSubmitAsk(request, picked)) onResolve(buildAnswer(picked))
+  useModalInput(
+    (input, key) => {
+      if (handleMouse(input)) return
+      if (key.escape) {
+        cancel()
         return
       }
-      submit()
-      return
-    }
-    if (key.upArrow) {
-      setDraft((d) => moveCursor(request, d, -1))
-      return
-    }
-    if (key.downArrow) {
-      setDraft((d) => moveCursor(request, d, 1))
-      return
-    }
-    if (key.tab && request.allowText && request.options.length > 0) {
-      setDraft((d) => ({
-        ...d,
-        cursor: isTextRow(request, d.cursor) ? 0 : request.options.length,
-      }))
-      return
-    }
-    const onText = isTextRow(request, draft.cursor)
-    if (onText) {
-      handleSingleLineTextKey(input, key, draft.text, {
-        onChange: (text) => setDraft((d) => ({ ...d, text })),
-      })
-      return
-    }
-    // 1-9 number quick-select on option rows (P46).
-    if (!key.ctrl && !key.meta && /^[1-9]$/.test(input)) {
-      const idx = Number(input) - 1
-      const opt = request.options[idx]
-      if (opt) {
-        const picked = toggleOption(request, { ...draft, cursor: idx }, opt.value)
-        if (!request.multiSelect && canSubmitAsk(request, picked)) {
-          onResolve(buildAnswer(picked))
+      if (key.return) {
+        const onOption = !isTextRow(request, draft.cursor) && draft.cursor < request.options.length
+        if (onOption && !request.multiSelect && draft.selected.length === 0) {
+          const picked = toggleOption(request, draft, request.options[draft.cursor].value)
+          if (canSubmitAsk(request, picked)) onResolve(buildAnswer(picked))
           return
         }
-        setDraft(picked)
+        submit()
+        return
       }
-      return
+      if (key.upArrow) {
+        setDraft((d) => moveCursor(request, d, -1))
+        return
+      }
+      if (key.downArrow) {
+        setDraft((d) => moveCursor(request, d, 1))
+        return
+      }
+      if (key.tab && request.allowText && request.options.length > 0) {
+        setDraft((d) => ({
+          ...d,
+          cursor: isTextRow(request, d.cursor) ? 0 : request.options.length,
+        }))
+        return
+      }
+      const onText = isTextRow(request, draft.cursor)
+      if (onText) {
+        handleSingleLineTextKey(input, key, draft.text, {
+          onChange: (text) => setDraft((d) => ({ ...d, text })),
+        })
+        return
+      }
+      // 1-9 number quick-select on option rows (P46).
+      if (!key.ctrl && !key.meta && /^[1-9]$/.test(input)) {
+        const idx = Number(input) - 1
+        const opt = request.options[idx]
+        if (opt) {
+          const picked = toggleOption(request, { ...draft, cursor: idx }, opt.value)
+          if (!request.multiSelect && canSubmitAsk(request, picked)) {
+            onResolve(buildAnswer(picked))
+            return
+          }
+          setDraft(picked)
+        }
+        return
+      }
+      // On an option row, Space toggles the focused choice.
+      if (input === " " && draft.cursor < request.options.length) {
+        setDraft((d) => toggleOption(request, d, request.options[d.cursor].value))
+      }
+    },
+    {
+      // Pasted text fills the free-text row only; on an option row a paste could
+      // otherwise pick or toggle answers by number or space.
+      onPaste: (text) => {
+        if (!isTextRow(request, draft.cursor)) return
+        pasteSingleLineText(text, draft.text, {
+          onChange: (next) => setDraft((d) => ({ ...d, text: next })),
+        })
+      },
     }
-    // On an option row, Space toggles the focused choice.
-    if (input === " " && draft.cursor < request.options.length) {
-      setDraft((d) => toggleOption(request, d, request.options[d.cursor].value))
-    }
-  })
+  )
 
   const hint = request.multiSelect
     ? "↑/↓ move · 1-9/Space toggle · Enter submit · Esc cancel"

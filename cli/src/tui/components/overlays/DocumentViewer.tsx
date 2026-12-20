@@ -11,7 +11,7 @@ import React from "react"
 import { Box, Text } from "ink"
 import { useCliTranslations } from "../../i18n"
 import { useModalInput } from "../../input/input-router"
-import { handleSingleLineTextKey } from "../../input/use-text-input-keys"
+import { handleSingleLineTextKey, pasteSingleLineText } from "../../input/use-text-input-keys"
 
 import { useDiffLanguage } from "../../markdown/shiki-terminal"
 import { supportsHyperlinks } from "../../markdown/hyperlink"
@@ -222,38 +222,48 @@ export function DocumentViewer({
     scrollTo(hunkRows[target], undefined, target)
   }
 
-  useModalInput((input, key) => {
-    if (searchDraft !== null) {
-      if (key.escape) return setSearchDraft(null)
-      if (key.return) return commitSearch(searchDraft)
-      handleSingleLineTextKey(input, key, searchDraft, { onChange: setSearchDraft })
-      return
+  useModalInput(
+    (input, key) => {
+      if (searchDraft !== null) {
+        if (key.escape) return setSearchDraft(null)
+        if (key.return) return commitSearch(searchDraft)
+        handleSingleLineTextKey(input, key, searchDraft, { onChange: setSearchDraft })
+        return
+      }
+      if (input === "t" && !key.ctrl && !key.meta && onCompanions) return onCompanions()
+      if (input === "w" && !key.ctrl && !key.meta && onToggleWhitespace) return onToggleWhitespace()
+      if (key.escape || key.return || input === "q") return onClose()
+      if (
+        applyDocumentScrollKey(input, key, { start, total, viewport, move, setScroll: scrollTo })
+      ) {
+        return
+      }
+      if (key.ctrl && input === "u") return move(-Math.max(1, Math.floor(viewport / 2)))
+      if (key.ctrl && input === "d") return move(Math.max(1, Math.floor(viewport / 2)))
+      if (input === "/") return setSearchDraft("")
+      if (input === "n") return moveMatch(1)
+      if (input === "N") return moveMatch(-1)
+      if (isDiff && input === "[") return jumpHunk(-1)
+      if (isDiff && input === "]") return jumpHunk(1)
+      if (isDiff && input === "s") return setLayout(layout === "unified" ? "split" : "unified")
+      if (input === "y" && onCopy) return onCopy(body)
+      if (input === "i" && onInsert) return onInsert()
+      // Mouse wheel (SGR tracking is on in fullscreen): scroll a few lines per
+      // notch; other mouse events are swallowed so they don't fall through.
+      const mouse = parseMouseEvent(input)
+      if (mouse) {
+        if (mouse.kind === "wheel")
+          move(mouse.dir === "up" ? -WHEEL_SCROLL_LINES : WHEEL_SCROLL_LINES)
+        return
+      }
+    },
+    {
+      onPaste: (text) => {
+        if (searchDraft !== null)
+          pasteSingleLineText(text, searchDraft, { onChange: setSearchDraft })
+      },
     }
-    if (input === "t" && !key.ctrl && !key.meta && onCompanions) return onCompanions()
-    if (input === "w" && !key.ctrl && !key.meta && onToggleWhitespace) return onToggleWhitespace()
-    if (key.escape || key.return || input === "q") return onClose()
-    if (applyDocumentScrollKey(input, key, { start, total, viewport, move, setScroll: scrollTo })) {
-      return
-    }
-    if (key.ctrl && input === "u") return move(-Math.max(1, Math.floor(viewport / 2)))
-    if (key.ctrl && input === "d") return move(Math.max(1, Math.floor(viewport / 2)))
-    if (input === "/") return setSearchDraft("")
-    if (input === "n") return moveMatch(1)
-    if (input === "N") return moveMatch(-1)
-    if (isDiff && input === "[") return jumpHunk(-1)
-    if (isDiff && input === "]") return jumpHunk(1)
-    if (isDiff && input === "s") return setLayout(layout === "unified" ? "split" : "unified")
-    if (input === "y" && onCopy) return onCopy(body)
-    if (input === "i" && onInsert) return onInsert()
-    // Mouse wheel (SGR tracking is on in fullscreen): scroll a few lines per
-    // notch; other mouse events are swallowed so they don't fall through.
-    const mouse = parseMouseEvent(input)
-    if (mouse) {
-      if (mouse.kind === "wheel")
-        move(mouse.dir === "up" ? -WHEEL_SCROLL_LINES : WHEEL_SCROLL_LINES)
-      return
-    }
-  })
+  )
 
   const colors = defaultStyleColors(theme, { plain: undefined })
 

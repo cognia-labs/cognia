@@ -118,6 +118,37 @@ describe("BottomRegion", () => {
     read.mockImplementation(jest.requireActual("../../../agent/transcript").readTranscript)
   })
 
+  it("suggests nothing for a line that goes to a foreground command's stdin (A06)", async () => {
+    const aiComplete = jest.fn(async (_args: { prompt: string }) => "secret completion")
+    const running = (background: boolean, draft: string): TuiState => {
+      const state = baseState({
+        cells: [
+          { id: "b", kind: "bash", command: "read pw", output: "", status: "running", background },
+        ],
+      })
+      state.input = { ...state.input, buffer: bufferFromText(draft) }
+      return state
+    }
+    // In the background the line is a chat draft: it is suggested for, and how
+    // long that takes bounds the wait below.
+    const started = performance.now()
+    const view = wrap(
+      <BottomRegion
+        {...baseProps({ state: running(true, "explain "), aiComplete, suggestDebounceMs: 10 })}
+      />
+    )
+    await waitFor(() => expect(aiComplete).toHaveBeenCalledTimes(1))
+    const took = performance.now() - started
+    view.unmount()
+    wrap(
+      <BottomRegion
+        {...baseProps({ state: running(false, "hunter2 "), aiComplete, suggestDebounceMs: 10 })}
+      />
+    )
+    await new Promise((resolve) => setTimeout(resolve, took * 3 + 100))
+    expect(aiComplete).toHaveBeenCalledTimes(1)
+  })
+
   it("renders the composer when no overlay/find is active", () => {
     const { container } = wrap(<BottomRegion {...baseProps()} />)
     expect(container.firstElementChild).toHaveAttribute("data-flex-shrink", "0")
