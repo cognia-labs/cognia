@@ -1,37 +1,66 @@
 "use client"
 
-// Publishes the `pet.status` topic (`types/pet/events.ts`, ADR-0250 §14): the
-// tray menu, the tray panel's glance and a phone's glance read the pet's mood
-// and needs from it instead of importing the pet.
+// Publishes the `pet.status` topic (`types/pet/topics.ts`, ADR-0250 §14,
+// ADR-0273): whether the pet is on, whether its figure shows, and when do not
+// disturb ends. The tray and the plugin API read the pet from it instead of
+// importing the pet.
 //
-// Mounted by `ModuleEffectsHost` in every window, on every host, because the
-// readers are spread across them (the main window's tray and glance builds,
-// Settings' tray-panel preview, a standalone phone's glance). It reads the
-// same stored profile they used to read themselves, and only while the pet is
-// switched on. When it unmounts the topic is withdrawn, and readers fall back
-// to "no pet".
+// Mounted by `ModuleEffectsHost` in every window, but it publishes only where
+// the account database is open (the main desktop window, or the browser's
+// single context): do not disturb lives in the `petState` row. Elsewhere the
+// topic stays unset, which readers take as "the pet's publisher is not
+// running here". It publishes again the moment do not disturb ends, without
+// the ended stretch, so a subscriber hears the end too. When it unmounts the
+// topic is withdrawn.
 
-import { useEffect, useMemo } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
-import { getPetProfile } from "@/lib/db/pet"
-import { petStatusTopic } from "@/lib/pet/status"
-import { clearTopic, publishTopic } from "@/lib/runtime/topics"
+import {
+  DEFAULT_PET_DESKTOP_OVERLAY,
+  DEFAULT_PET_SETTINGS,
+} from "@cognia/plugin-contract/types/pet/index"
+import { getPetState } from "@/lib/db/pet"
 import { usePetSettingsView } from "@/lib/pet/settings"
+import { isTauri } from "@/lib/platform/detect"
+import { getWindowRole } from "@/lib/platform/window-role"
+import { clearTopic, publishTopic } from "@/lib/runtime/topics"
+import type { PetStatusTopic } from "@/types/pet/topics"
 
 export function PetStatusPublisher(): null {
-  const enabled = usePetSettingsView((s) => s?.petSettings?.enabled ?? false)
-  // `null` (not `undefined`) once read, so "no profile yet" is a value and
-  // not "still loading"; off, the table is not read at all.
-  const profile = useLiveQuery(
-    async () => (enabled ? ((await getPetProfile()) ?? null) : null),
-    [enabled],
+  const settings = usePetSettingsView((s) => s)
+  const ownsData = useMemo(() => {
+    const role = getWindowRole()
+    return role === "main" || role === "web"
+  }, [])
+  const dndUntil = useLiveQuery(
+    async () => (ownsData ? (await getPetState()).dndUntil : null),
+    [ownsData],
     null
   )
-  const status = useMemo(() => petStatusTopic(enabled, profile), [enabled, profile])
-
+  // The stretch of do not disturb that has run out. The topic carries only a
+  // running one, so a reader never compares the end with its own clock: when
+  // the timer fires (at once for a row that ended while the app was closed)
+  // the status is published again without it.
+  const [endedUntil, setEndedUntil] = useState<number | null>(null)
   useEffect(() => {
-    publishTopic("pet.status", status)
-  }, [status])
+    if (dndUntil === null) return
+    const timer = setTimeout(() => setEndedUntil(dndUntil), Math.max(0, dndUntil - Date.now()))
+    return () => clearTimeout(timer)
+  }, [dndUntil])
+  const runningUntil = dndUntil !== null && dndUntil !== endedUntil ? dndUntil : null
+
+  const pet = settings?.petSettings ?? DEFAULT_PET_SETTINGS
+  const enabled = pet.enabled
+  const figureOpen = (pet.desktopPet ?? DEFAULT_PET_DESKTOP_OVERLAY).enabled
+  const status = useMemo<PetStatusTopic>(
+    () => ({ enabled, figureVisible: isTauri() && enabled && figureOpen, dndUntil: runningUntil }),
+    [enabled, figureOpen, runningUntil]
+  )
+
+  const ready = ownsData && settings !== null && settings !== undefined
+  useEffect(() => {
+    if (ready) publishTopic("pet.status", status)
+  }, [ready, status])
 
   useEffect(() => () => clearTopic("pet.status"), [])
 

@@ -88,7 +88,6 @@ function mockSources(slices: Record<string, unknown> = {}) {
       agenda: null,
       activity: null,
       recents: null,
-      pet: null,
       plugins: null,
       ...slices,
     },
@@ -179,7 +178,7 @@ describe("useWelcomeGlance", () => {
           { id: "fleet", size: "standard", hidden: false },
           { id: "recents", size: "standard", hidden: false },
           { id: "agenda", size: "standard", hidden: false },
-          { id: "pet", size: "standard", hidden: true },
+          { id: "activity", size: "standard", hidden: true },
         ]),
       }
       // Nothing running, no conversations yet: fleet and recents are quiet.
@@ -327,12 +326,12 @@ describe("useWelcomeGlance", () => {
           kind: "set-layout",
           entries: [
             { id: "quick", size: "standard", hidden: false },
-            { id: "pet", size: "standard", hidden: false },
+            { id: "activity", size: "standard", hidden: false },
           ],
         })
         expect(saved().preset).toBe("custom")
         expect(saved().entries.filter((e: GlanceLayoutEntry) => !e.hidden)).toEqual([
-          { id: "pet", size: "standard", hidden: false },
+          { id: "activity", size: "standard", hidden: false },
         ])
         expect(saved().entries.some((e: GlanceLayoutEntry) => e.id === "quick")).toBe(false)
       })

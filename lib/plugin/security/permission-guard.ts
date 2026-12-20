@@ -308,7 +308,6 @@ export const PERMISSION_DESCRIPTIONS: Record<PluginPermission, string> = {
   "integrations:execute": "Run Integration actions and authenticated platform requests",
   "integrations:manage": "Manage Integration accounts, subscriptions, and ingress",
   "pet:read": "Read the desktop pet's public state and subscribe to its events",
-  "pet:interact": "Care for the desktop pet and grant budget-capped rewards",
   "hooks:chat-intercept":
     "Intercept every chat prompt, tool call, and tool result — can rewrite or block them",
   "templates:read": "Read the unified template catalog and validation results",

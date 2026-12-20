@@ -177,6 +177,18 @@ export function PetAppearanceControls({ pet, patch }: PetControlsProps) {
         />
       </Field>
 
+      <Field orientation="responsive">
+        <FieldContent>
+          <FieldLabel htmlFor="pet-low-power">{t("lowPower.label")}</FieldLabel>
+          <FieldDescription>{t("lowPower.description")}</FieldDescription>
+        </FieldContent>
+        <Switch
+          id="pet-low-power"
+          checked={pet.lowPower ?? false}
+          onCheckedChange={(lowPower) => patch({ lowPower })}
+        />
+      </Field>
+
       <Field>
         <FieldTitle id="pet-skin-label">{t("skin.label")}</FieldTitle>
         <ToggleGroup

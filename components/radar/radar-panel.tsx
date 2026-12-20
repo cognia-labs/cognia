@@ -1,8 +1,8 @@
 "use client"
 
 /**
- * Attention Radar panel, which the radar module puts in the pet console's
- * Extensions tab (`pet.console.tab`, through `./pet-console-tab`). Shows the latest
+ * Attention Radar panel, the body of the radar module's Settings section
+ * (`./radar-settings-section`). Shows the latest
  * 7-dimension info-diet report, a "Run now" trigger, and a folded-in config /
  * schedule section (so radar setup lives with the feature rather than needing a
  * separate Settings-nav entry).

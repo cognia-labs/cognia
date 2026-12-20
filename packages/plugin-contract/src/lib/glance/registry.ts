@@ -28,7 +28,6 @@ export type GlanceOwnerSurface =
   | "notifications"
   | "connectivity"
   | "conversations"
-  | "pet"
   | "tray-actions"
 
 /**
@@ -37,7 +36,7 @@ export type GlanceOwnerSurface =
  * phone's layout on a phone. Neither crosses to the other platform.
  */
 export type GlanceSliceKey =
-  "fleet" | "usage" | "quota" | "agenda" | "activity" | "recents" | "pet" | "start" | "actions"
+  "fleet" | "usage" | "quota" | "agenda" | "activity" | "recents" | "start" | "actions"
 
 export interface GlanceModuleDefinition {
   id: GlanceModuleId
@@ -131,16 +130,6 @@ export const GLANCE_MODULES: Readonly<Record<GlanceModuleId, GlanceModuleDefinit
     slice: "recents",
     owner: "conversations",
     scopeable: true,
-    platforms: EVERYWHERE,
-  },
-  pet: {
-    id: "pet",
-    labelKey: "modules.pet.label",
-    icon: "heart",
-    sizes: ["compact", "standard"],
-    slice: "pet",
-    owner: "pet",
-    scopeable: false,
     platforms: EVERYWHERE,
   },
   start: {

@@ -4,8 +4,8 @@
  * The consumer renders and asks; the main window validates and decides. Every
  * request kind here is either a route to an owner surface or a light action
  * that ADR-0225 §1 allows on a glance surface (refresh, retry, enable a quota
- * source, change a panel option or the layout, a pet care command, one of a
- * plugin module's own actions). None approves, stops or answers anything:
+ * source, change a panel option or the layout, one of a plugin module's own
+ * actions). None approves, stops or answers anything:
  * those stay in Agent Fleet. Delegating and running the
  * user's quick actions keep their existing path (`tray-panel://run`).
  */
@@ -36,16 +36,6 @@ import { isGlancePluginLocalId } from "./plugin-data"
 import type { GlanceOwnerSurface } from "./registry"
 import { GLANCE_START_STEP_IDS, type GlanceStartStepId } from "./snapshot"
 
-/** Pet care commands a glance may run. Exactly the tray menu's pet submenu. */
-export const GLANCE_PET_COMMANDS = [
-  "pet.feed",
-  "pet.play",
-  "pet.pet",
-  "pet.sleep",
-  "pet.clean",
-] as const
-export type GlancePetCommand = (typeof GLANCE_PET_COMMANDS)[number]
-
 export type GlanceFleetFilter = "working" | "awaiting" | "failed"
 
 export type GlanceRequestBody =
@@ -67,7 +57,6 @@ export type GlanceRequestBody =
   | { kind: "set-activity-range"; range: GlanceActivityRange }
   | { kind: "set-max-height"; maxHeight: number }
   | { kind: "set-width"; width: GlanceWidthStep }
-  | { kind: "pet-care"; command: GlancePetCommand }
   /** The in-place editor's new entry list (makes the layout `custom`). */
   | { kind: "set-layout"; entries: GlanceLayoutEntry[] }
   /** Reset the layout to a built-in preset. */
@@ -115,7 +104,6 @@ const OWNERS: readonly GlanceOwnerSurface[] = [
   "notifications",
   "connectivity",
   "conversations",
-  "pet",
   "tray-actions",
 ]
 
@@ -231,10 +219,6 @@ export function parseGlanceRequest(value: unknown): GlanceRequest | null {
     case "set-width":
       return GLANCE_WIDTH_STEPS.includes(v.width as GlanceWidthStep)
         ? { ...base, kind: "set-width", width: v.width as GlanceWidthStep }
-        : null
-    case "pet-care":
-      return (GLANCE_PET_COMMANDS as readonly string[]).includes(v.command as string)
-        ? { ...base, kind: "pet-care", command: v.command as GlancePetCommand }
         : null
     case "set-layout": {
       const entries = parseEntries(v.entries)

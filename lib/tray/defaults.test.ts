@@ -11,8 +11,8 @@ describe("DEFAULT_TRAY_ITEMS", () => {
       "tray.panel-toggle",
       "tray.pet-toggle",
       "tray.pet-disable-click-through",
+      "tray.pet-dnd",
       "tray.island-toggle",
-      "tray.pet",
       "tray.new-chat",
       "tray.quick-goal",
       "tray.sep-1",
@@ -113,35 +113,18 @@ describe("DEFAULT_TRAY_ITEMS", () => {
     expect((recover as { when?: string }).when).toBeUndefined()
   })
 
-  it("gates the pet quick-actions submenu on pet.enabled and dispatches through the shared commands", () => {
-    const submenu = DEFAULT_TRAY_ITEMS.find((it) => it.kind === "submenu" && it.id === "tray.pet")
-    expect(submenu).toBeDefined()
-    if (!submenu || submenu.kind !== "submenu") return
-    expect(submenu.when).toBe("pet.enabled")
-    const ids = submenu.items.map((it) => it.id)
-    expect(ids).toEqual([
-      "tray.pet.feed",
-      "tray.pet.play",
-      "tray.pet.pet",
-      "tray.pet.sleep",
-      "tray.pet.clean",
-      "tray.pet.treat",
-      "tray.pet.sep-0",
-      "tray.pet.settings",
-    ])
-    const commandIds = submenu.items
-      .filter((it) => it.kind === "action" && it.payload.kind === "command")
-      .map((it) =>
-        it.kind === "action" && it.payload.kind === "command" ? it.payload.commandId : ""
-      )
-    expect(commandIds).toEqual([
-      "pet.feed",
-      "pet.play",
-      "pet.pet",
-      "pet.sleep",
-      "pet.clean",
-      "pet.treat",
-    ])
+  it("offers the pet's do not disturb as one checkable toggle, gated on pet.enabled", () => {
+    const dnd = DEFAULT_TRAY_ITEMS.find((it) => it.kind === "action" && it.id === "tray.pet-dnd")
+    // The same command the figure's menu and the shortcut sheet run
+    // (ADR-0273 §9); the builder resolves the tick from the snapshot.
+    expect(dnd).toMatchObject({
+      label: "tray.petDnd",
+      checked: false,
+      when: "pet.enabled",
+      payload: { kind: "command", commandId: "pet.toggle-dnd" },
+    })
+    // The nurture submenu is gone with the nurture game.
+    expect(DEFAULT_TRAY_ITEMS.some((it) => "id" in it && it.id === "tray.pet")).toBe(false)
   })
 
   it("attaches the documented accelerators to the built-in shortcut ids", () => {

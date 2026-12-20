@@ -366,14 +366,7 @@ import type {
   MemoryJob,
   MemoryOperationRow,
 } from "@cognia/memory/types/governance"
-import type {
-  PetProfile,
-  PetActivityRow,
-  PetCharacterBinding,
-  PetAchievementRecord,
-  PetConversationRow,
-  PetInventoryRow,
-} from "@cognia/plugin-contract/types/pet/index"
+import type { PetCharacterBinding, PetState } from "@cognia/plugin-contract/types/pet/index"
 import { encryptedAccountDatabaseName } from "@/lib/runtime/account-database-name"
 import { encryptedRuntimeTargetDatabaseName } from "@/lib/runtime/target-registry"
 import { rootsFromLegacy } from "@/lib/workspace/roots"
@@ -453,7 +446,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 281
+export const CURRENT_SCHEMA_VERSION = 282
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -635,10 +628,14 @@ const SCHEMA_V240: Record<string, string | null> = {
   traceAnnotations: "&id, &traceId, sessionId, failureMode, createdAt",
   memories:
     "&id, scope, type, characterId, projectId, agentId, status, reviewStatus, staleness, expiresAt, updatedAt, lastAccessedAt, vectorDocId, sourceSessionId, sourceMessageId, pinned, projectMemoryKind, trustState, [scope+type], [scope+status], [type+status], [projectId+status], [agentId+status], [projectId+projectMemoryKind]",
-  petProfile: "&id",
+  // v282 — nurture deleted (ADR-0273): the profile, ledger, achievements,
+  // inventory and the pet's private transcript are gone, and `petState` holds
+  // the pet's one row.
+  petProfile: null,
   petCharacterBindings: "&characterId, updatedAt",
-  petActivityLog: "++id, kind, ts, [kind+ts]",
-  petAchievements: "&id, unlockedAt",
+  petActivityLog: null,
+  petAchievements: null,
+  petState: "&id",
   notifications:
     "&id, createdAt, updatedAt, source, level, readState, dedupeKey, groupKey, snoozedUntil, expiresAt, logicalKey, scopeKey, [readState+createdAt], [source+createdAt]",
   evalDatasetVersions: "&id, datasetId, [datasetId+version], tag, createdAt",
@@ -661,7 +658,7 @@ const SCHEMA_V240: Record<string, string | null> = {
   // to an encrypted, minted `&id` had to be a drop and replace rather than a
   // re-key. The key stays here as `null` per the schema contract.
   petConversation: null,
-  petConversationV2: "&id, at",
+  petConversationV2: null,
   loops:
     "&id, sessionId, [sessionId+status], status, mode, scheduledTaskId, createdAt, projectId, [projectId+createdAt]",
   loopEvents: "&id, loopId, [loopId+ts], kind, ts, projectId",
@@ -680,7 +677,7 @@ const SCHEMA_V240: Record<string, string | null> = {
   sessionFolders: "id, projectId, [projectId+order], name, createdAt, updatedAt",
   remoteControlRunStatus: "&runId, target, status, startedAt, updatedAt",
   openrouterCatalog: "&id, fetchedAt",
-  petInventory: "&id",
+  petInventory: null,
   wikiLintResults: "&scope, lastRunAt",
   radarReports: "&id, generatedAt, [scope+generatedAt]",
   capturedItems: "&id, capturedAt, kind, sourceApp, fingerprint",
@@ -2204,13 +2201,10 @@ export class CogniaDB extends Dexie {
   modelsDevCatalog!: Table<ModelsDevCatalogRow, string>
   // v93 — OpenRouter live-models catalog cache (singleton). See `lib/db/openrouter-catalog.ts`.
   openrouterCatalog!: Table<OpenRouterCatalogRow, string>
-  // v67 — Pet subsystem. See `lib/db/pet.ts` and `@/types/pet`.
-  petProfile!: Table<PetProfile, "global">
+  // v67 — Pet per-Character skin bindings; v282 — the pet's one state row
+  // (ADR-0273). See `lib/db/pet.ts`.
   petCharacterBindings!: Table<PetCharacterBinding, string>
-  petActivityLog!: Table<PetActivityRow, number>
-  petAchievements!: Table<PetAchievementRecord, string>
-  // v94 — Pet item inventory (economy wave). See `lib/db/pet.ts`.
-  petInventory!: Table<PetInventoryRow, string>
+  petState!: Table<PetState, "pet">
   // Historical table name retained for schema compatibility; new rows are
   // outbound-only and written through `lib/webhooks/audit.ts`.
   remoteControlAudit!: Table<WebhookAuditEntry, string>
@@ -2260,8 +2254,6 @@ export class CogniaDB extends Dexie {
     import("@cognia/plugin-contract/types/routing/tool-route").ToolRouteRecord,
     string
   >
-  // v77 — Pet conversation history. See `lib/db/pet-conversation.ts`.
-  petConversationV2!: Table<PetConversationRow, string>
   // v96 — Attention Radar reports. See `lib/db/radar-reports.ts`.
   radarReports!: Table<import("@cognia/plugin-contract/types/radar/index").RadarReport, string>
   // v97 — Content capture store. See `lib/db/captured-items.ts`.
@@ -2491,7 +2483,7 @@ const BLOCKED_RENUDGE_MAX_ATTEMPTS = 20
  *
  * This is not hypothetical on desktop: the main window runs the plugin manager,
  * which bumps the schema past the static ceiling to register plugin Dexie
- * tables, while the pet-overlay / pet-popup / fleet-island webviews render the
+ * tables, while secondary webviews such as the fleet island render the
  * minimal shell (no plugin manager) and so hold the *base* version open. They
  * share this origin's IndexedDB, so the overlay's stale connection blocks the
  * main window's upgrade and boot hangs on the loading spinner.

@@ -127,28 +127,12 @@ import {
   registerAuthenticationProvider,
   unregisterProvidersByPlugin,
 } from "@/lib/plugin/auth/auth-provider-registry"
-import {
-  registerPetAchievement,
-  unregisterPetAchievementsByPlugin,
-} from "@/lib/plugin/registries/pet-achievement-registry"
-import {
-  registerPetItem,
-  unregisterPetItemsByPlugin,
-} from "@/lib/plugin/registries/pet-item-registry"
-import {
-  assertValidPetAchievementDef,
-  assertValidPetItemDef,
-} from "@/lib/plugin/registries/pet-contribution-validation"
 import type {
   PluginQuickActionDef,
   PluginAuthProviderDef,
 } from "@cognia/plugin-contract/types/plugin/index"
 import { registerTrayItem, unregisterTrayItemsByPlugin } from "@/lib/tray/registry"
 import { glancePluginModules } from "@/lib/glance/plugin-registry"
-import type {
-  PluginPetAchievementDef,
-  PluginPetItemDef,
-} from "@cognia/plugin-contract/types/plugin/plugin-pet"
 import type { PluginPiPackageDef } from "@cognia/plugin-contract/types/plugin/plugin-pi-package"
 import {
   registerContributedPiPackage,
@@ -540,31 +524,6 @@ export const OVERLAY_REGISTRY_CAPABILITIES = {
       })
     },
     unregisterAllByPlugin: unregisterProvidersByPlugin,
-  }),
-  "pet-achievement": defineOverlayCapability<PluginPetAchievementDef>({
-    // Data-only pet achievements (condition DSL, compiled at check time by
-    // lib/plugin/registries/pet-achievement-registry.ts). Ids namespace as
-    // `plugin:<pluginId>:<id>` inside the compiled view, so unlock records
-    // can't collide with the static PET_ACHIEVEMENTS.
-    manifestField: "petAchievements",
-    registerEntry: (def, ctx) => {
-      // Shape-checked here too, not only at manifest validation: a manifest
-      // stored before the check existed must not register an achievement that
-      // can never unlock. Throwing drops this entry alone.
-      assertValidPetAchievementDef(def, `petAchievements "${String(def?.id)}"`)
-      registerPetAchievement(def.id, def, ctx)
-    },
-    unregisterAllByPlugin: unregisterPetAchievementsByPlugin,
-  }),
-  "pet-item": defineOverlayCapability<PluginPetItemDef>({
-    // Data-only pet shop items, unioned into the host catalog static-first
-    // (lib/pet/economy/item-catalog.ts listAllPetItems/getPetItem).
-    manifestField: "petItems",
-    registerEntry: (def, ctx) => {
-      assertValidPetItemDef(def, `petItems "${String(def?.id)}"`)
-      registerPetItem(def.id, def, ctx)
-    },
-    unregisterAllByPlugin: unregisterPetItemsByPlugin,
   }),
   "pi-package": defineOverlayCapability<PluginPiPackageDef>({
     // ADR-0210. Pi coding-agent packages shipped inside the plugin directory.

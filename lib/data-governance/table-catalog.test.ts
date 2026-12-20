@@ -90,7 +90,7 @@ describe("DataTableCatalog", () => {
     const catalog = DATA_TABLE_CATALOG.map((entry) => entry.name).sort()
 
     expect(catalog).toEqual(actual)
-    expect(new Set(CORE_TABLE_NAMES).size).toBe(401)
+    expect(new Set(CORE_TABLE_NAMES).size).toBe(397)
     db.close()
   })
 
@@ -129,8 +129,11 @@ describe("DataTableCatalog", () => {
     })
   })
 
-  it("maps all 64 companion tables and makes governed other tables discoverable", () => {
-    expect(COMPANION_SYNC_TABLES.size).toBe(64)
+  it("maps all 59 companion tables and makes governed other tables discoverable", () => {
+    // ADR-0273 dropped the pet's remote-care companion mirror (5 tables):
+    // the pet now runs only on the desktop and syncs nothing to a paired
+    // device.
+    expect(COMPANION_SYNC_TABLES.size).toBe(59)
     // Cognia Sites (ADR-0084): a paired client reads the Host's Sites
     // read-only. Build output and archive bytes stay on the Host, and a
     // deleted Site's rows leave with their tombstones.
@@ -159,24 +162,18 @@ describe("DataTableCatalog", () => {
     expect(policyForTable("chatGoalEvents")?.syncPolicy.mode).toBe("companion-readonly")
     expect(COMPANION_SYNC_PROTOCOL_TABLE_NAMES).toContain("goalEvents")
     expect(COMPANION_SYNC_DELETE_STRATEGY.goalEvents).toBe("retention-pruned")
-    // Remote pet care (ADR-0219): the phone mirrors the desktop pet read-only.
-    // Chat history and the model/sprite blobs deliberately stay host-local.
+    // The desktop pet (ADR-0273) does not sync to a paired device at all: it
+    // runs only on the desktop, and nothing about its state, bindings or
+    // appearance is exposed through the Companion data plane.
     for (const table of [
-      "petProfile",
-      "petAchievements",
-      "petInventory",
+      "petState",
       "petCharacterBindings",
-      "petActivityLog",
-    ]) {
-      expect(policyForTable(table)?.syncPolicy.mode).toBe("companion-readonly")
-    }
-    for (const table of [
-      "petConversationV2",
       "petModels",
       "petModelFiles",
       "petSpritePacks",
       "petMediaPacks",
     ]) {
+      expect(policyForTable(table)?.syncPolicy.mode).toBe("none")
       expect(COMPANION_SYNC_TABLES.has(table as never)).toBe(false)
     }
     // Conversation folders, so a paired device files its list into the Host's
@@ -507,11 +504,11 @@ describe("COMPANION_SYNC_DELETE_STRATEGY", () => {
 })
 
 describe("desktop pet", () => {
-  it("treats the singleton profile as the irreplaceable row it is", () => {
-    // Name, level, every XP earned since it hatched, coins, streak. Nothing
-    // anywhere can rebuild this, so it is authoritative by declaration rather
-    // than by falling through the default.
-    expect(policyForTable("petProfile")).toMatchObject({
+  it("treats the singleton state row as the irreplaceable row it is", () => {
+    // Which Character is the pet, its conversation id and its DND timer.
+    // Nothing anywhere can rebuild this, so it is authoritative by
+    // declaration rather than by falling through the default.
+    expect(policyForTable("petState")).toMatchObject({
       owner: "pet",
       role: "authoritative",
       accountScope: "account",
@@ -519,40 +516,17 @@ describe("desktop pet", () => {
     })
   })
 
-  it("names the interaction ledger an audit table, which its suffix hid", () => {
-    // AUDIT_TABLES keys on Events$ / History$ / Recordings$ and friends. This
-    // one ends in `Log`, so it slipped through and was classed authoritative.
-    expect(policyForTable("petActivityLog")).toMatchObject({ role: "audit" })
-  })
-
-  it("declares retention that matches what the domain code actually enforces", () => {
-    // Both were claiming permanent retention while trimming themselves on
-    // every write. A policy that overstates what is kept is still a lie.
-    expect(policyForTable("petActivityLog")?.retentionPolicy).toMatchObject({
-      mode: "cap",
-      maxRows: 2000,
-      enforcement: "domain",
-    })
-    expect(policyForTable("petConversationV2")?.retentionPolicy).toMatchObject({
-      mode: "cap",
-      maxRows: 200,
-      enforcement: "domain",
-    })
-  })
-
   it("gives the subsystem its own storage bucket", () => {
     // Two of these tables hold real binaries. Reporting them under "other"
-    // left the biggest thing a pet owner stores invisible in the breakdown.
+    // would leave the biggest thing a pet owner stores invisible in the
+    // breakdown.
     for (const table of [
-      "petProfile",
-      "petActivityLog",
-      "petConversationV2",
-      "petAchievements",
-      "petInventory",
+      "petState",
       "petCharacterBindings",
       "petModels",
       "petModelFiles",
       "petSpritePacks",
+      "petMediaPacks",
     ] as const) {
       expect(policyForTable(table)?.storageCategory).toBe("pet")
     }
@@ -565,28 +539,17 @@ describe("desktop pet", () => {
     expect(policyForTable("petSpritePacks")?.expectedScale).toBe("large")
   })
 
-  it("mirrors the pet's state to a paired phone and keeps its content and blobs home", () => {
-    // The pet still RUNS only on the desktop (ADR-0058 D9), but ADR-0219 lets
-    // a paired phone care for it remotely: the phone reads a read-only mirror
-    // of the state tables and sends every action back as a `pet_*` RPC.
+  it("does not mirror any pet table to a paired phone", () => {
+    // The nurture game (and its remote-care RPC surface, ADR-0219) is gone
+    // (ADR-0273): the pet runs only on the desktop, and none of its tables
+    // are exposed through the Companion data plane.
     for (const table of [
-      "petProfile",
-      "petActivityLog",
-      "petAchievements",
-      "petInventory",
+      "petState",
       "petCharacterBindings",
-    ] as const) {
-      expect(COMPANION_SYNC_TABLES.has(table)).toBe(true)
-      expect(policyForTable(table)?.syncPolicy.mode).toBe("companion-readonly")
-      expect(policyForTable(table)?.accountScope).toBe("account")
-    }
-    // Chat history is user content the phone reads live (`pet_chat_list`),
-    // and the Live2D models and sprite atlases are device-local assets.
-    for (const table of [
-      "petConversationV2",
       "petModels",
       "petModelFiles",
       "petSpritePacks",
+      "petMediaPacks",
     ] as const) {
       expect(COMPANION_SYNC_TABLES.has(table)).toBe(false)
       expect(policyForTable(table)?.syncPolicy.mode).toBe("none")
@@ -823,8 +786,8 @@ describe("table owners", () => {
   })
 
   it("uses the explicit claim even when it agrees with the prefix", () => {
-    expect(manifestTableOwner("petProfile")).toBe("pet")
-    expect(policyForTable("petProfile")?.owner).toBe("pet")
+    expect(manifestTableOwner("petState")).toBe("pet")
+    expect(policyForTable("petState")?.owner).toBe("pet")
   })
 
   it("keeps the transitional owner for a table no manifest claims", () => {

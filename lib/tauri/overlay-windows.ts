@@ -1,6 +1,6 @@
 /**
  * Native show and reveal commands for the desktop app's windows: bring the main
- * window back, and reveal a transparent overlay (the pet's two, the fleet
+ * window back, and reveal a transparent overlay (the pet figure, the fleet
  * island) once its first frame has painted.
  *
  * Shared by every secondary window, so they sit in the foundation layer
@@ -15,24 +15,16 @@ import { loggers } from "@cognia/logging"
 
 const tauriLog = loggers.native.child("tauri")
 
-/** Window labels allowed to request a native pet-panel reveal. */
-export type PetRevealTarget = "pet" | "pet-popup"
-
 /**
- * Reveal a pet overlay after its first paint, on every platform. Rust checks
+ * Reveal the pet figure after its first paint, on every platform. Rust checks
  * the window's open generation first, so a close that landed between the open
- * and the first frame wins over the reveal, and it records the sprite's first
- * paint. The target is explicit because an overlay can be hosted by a plain
- * Webview rather than a Tauri `WebviewWindow`; Rust resolves this label to its
- * native window.
+ * and the first frame wins over the reveal, and it records the figure's first
+ * paint.
  */
-export async function revealPetWindow(
-  focus = false,
-  targetLabel: PetRevealTarget = "pet"
-): Promise<boolean> {
+export async function revealPetWindow(focus = false): Promise<boolean> {
   if (!isTauri()) return false
   try {
-    await invoke("reveal_pet_window", { focus, targetLabel })
+    await invoke("reveal_pet_window", { focus })
     return true
   } catch (err) {
     tauriLog.warn("revealPetWindow failed", { error: err })

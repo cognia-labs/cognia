@@ -387,7 +387,7 @@
   "workspaceRow": "工作区",
   "chatTemplatesRow": "对话模板",
   "templatesRow": "模板库",
-  "petRow": "宠物",
+  "petRow": "桌宠",
   "searchProviders": {
     "retired": "已于 {date} 停用；已保存的凭据会保留。",
     "legacy": "旧版服务：不再接受新客户，将于 {date} 停止服务。",

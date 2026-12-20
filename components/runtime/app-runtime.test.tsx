@@ -187,7 +187,7 @@ describe("AppRuntime boot boundaries", () => {
     }
   )
 
-  it.each(["/pet-overlay", "/pet-popup", "/pet-overlay.html", "/pet-popup/"])(
+  it.each(["/pet-overlay", "/pet-overlay.html", "/pet-overlay/"])(
     "does not paint the workspace startup animation while %s loads its messages",
     (pathname) => {
       mockPathname = pathname

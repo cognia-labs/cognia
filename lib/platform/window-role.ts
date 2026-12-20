@@ -1,6 +1,6 @@
 // Resolves which window "role" the current webview is playing. The desktop
 // app opens one main window and several least-privilege secondary windows
-// (the pet's overlay and popup, the fleet island, the selection toolbar, the
+// (the pet figure, the fleet island, the selection toolbar, the
 // tray panel, the usage dock, the chat copilot, the recorder strip). They all
 // load the shared root layout, so anything that must run once (a controller,
 // boot initializers, the account gate, the wallpaper) gates on the role. The
@@ -25,7 +25,6 @@ import { isTauri } from "@/lib/platform/detect"
 export type WindowRole =
   | "main"
   | "overlay"
-  | "popup"
   | "island"
   | "selection-toolbar"
   | "tray-panel"
@@ -37,12 +36,6 @@ export type WindowRole =
 
 /** Label given to the desktop-pet overlay window by the Rust `open_pet_window`. */
 export const PET_WINDOW_LABEL = "pet"
-
-/**
- * Label given to the desktop-pet click popup window by the Rust
- * `open_pet_popup`. Kept in lockstep with `pet_window/popup.rs:PET_POPUP_LABEL`.
- */
-export const PET_POPUP_WINDOW_LABEL = "pet-popup"
 
 /**
  * Label given to the fleet agent-monitor island overlay by the Rust
@@ -106,12 +99,10 @@ function readWebviewLabel(): string | undefined {
  *
  * - Non-Tauri runtime → "web".
  * - Tauri, label "pet" → "overlay".
- * - Tauri, label "pet-popup" → "popup".
  * - Tauri, any other label (or missing) → "main".
  *
- * Both "overlay" and "popup" are secondary pet windows that must render
- * presentation only — `PetMount` mounts the controller (event bus + XP awards)
- * solely in "main"/"web", or XP double-awards.
+ * "overlay" is the pet figure's window: it renders presentation only and gets
+ * its data from the main window, the one that holds the account database.
  *
  * @param getLabel Optional DI seam for tests; defaults to the synchronous
  *   Tauri internals read.
@@ -120,7 +111,6 @@ export function getWindowRole(getLabel: () => string | undefined = readWebviewLa
   if (!isTauri()) return "web"
   const label = getLabel()
   if (label === PET_WINDOW_LABEL) return "overlay"
-  if (label === PET_POPUP_WINDOW_LABEL) return "popup"
   if (label === ISLAND_WINDOW_LABEL) return "island"
   if (label === SELECTION_TOOLBAR_WINDOW_LABEL) return "selection-toolbar"
   if (label === TRAY_PANEL_WINDOW_LABEL) return "tray-panel"
@@ -132,17 +122,16 @@ export function getWindowRole(getLabel: () => string | undefined = readWebviewLa
 }
 
 /**
- * True for the transparent secondary overlay windows (pet sprite, pet popup,
- * fleet island). These load the shared root layout but must render
- * presentation only: no controllers, no wallpaper, no account gate, no
- * boot-time initializers — they are least-privilege windows whose denied
- * capabilities would otherwise log spurious warnings (and the pet controller
- * would double-award XP).
+ * True for the transparent secondary overlay windows (the pet figure, the
+ * fleet island and the other always-on-top strips). These load the shared
+ * root layout but must render presentation only: no controllers, no
+ * wallpaper, no account gate, no boot-time initializers — they are
+ * least-privilege windows whose denied capabilities would otherwise log
+ * spurious warnings.
  */
 export function isSecondaryOverlayRole(role: WindowRole): boolean {
   return (
     role === "overlay" ||
-    role === "popup" ||
     role === "island" ||
     role === "selection-toolbar" ||
     role === "tray-panel" ||
@@ -157,7 +146,7 @@ export function isSecondaryOverlayRole(role: WindowRole): boolean {
  * True when the current webview runs the full app runtime — the main desktop
  * window or the browser/Capacitor shell ("main" / "web").
  *
- * The transparent pet overlay/popup windows load this same root layout but are
+ * The transparent pet figure window loads this same root layout but is
  * least-privilege (see `src-tauri/capabilities/pet.json`): they are granted
  * neither the notification, autostart, store, CLI, deep-link, nor
  * window-set-title permissions. Any boot-time hook that touches those APIs must

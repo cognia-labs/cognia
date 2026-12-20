@@ -1,242 +1,128 @@
-/** @jest-environment jsdom */
-import { setupDbTestFixture } from "@/lib/db/test-fixture"
-
-const emitPetEvent = jest.fn()
-jest.mock("@/lib/pet/events/pet-event-bus", () => ({
-  emitPetEvent: (e: unknown) => emitPetEvent(e),
-}))
-
-// Define jest.fn() inside the hoisted factory to avoid TDZ when imported
-// modules call `isTauri()` at evaluation time (F40).
-jest.mock("@/lib/platform/detect", () => ({
-  ...jest.requireActual("@/lib/platform/detect"),
-  detectPlatform: jest.fn(() => "web"),
-  isTauri: jest.fn(() => false),
-}))
-
-import { detectPlatform, isTauri } from "@/lib/platform/detect"
-import { upsertPetProfile } from "@/lib/db/pet"
-import { createDefaultProfile } from "@/lib/pet/defaults"
 import { dispatchPetSubcommand, parsePetArgs, type PetCommandDeps } from "./slash-command"
-import type { PetAccessResult, PetInteractionKind } from "@/lib/pet/access/gate"
-import type { PetProfile } from "@cognia/plugin-contract/types/pet/index"
+import type { PetState } from "@cognia/plugin-contract/types/pet/index"
 
-const detectPlatformMock = detectPlatform as jest.Mock
-const isTauriMock = isTauri as jest.Mock
+const NOW = Date.UTC(2026, 11, 20, 9, 0)
+const HOUR = 3_600_000
 
-function setMockPlatform(platform: "tauri" | "web" | "mobile") {
-  detectPlatformMock.mockReturnValue(platform)
-  isTauriMock.mockReturnValue(platform === "tauri")
-}
-
-/** A desktop main window with the pet on, and a recording gate. */
-function desktop(result: PetAccessResult = { ok: true, grantedXp: 3, grantedCoins: 1 }) {
-  const calls: PetInteractionKind[] = []
-  const deps: PetCommandDeps = {
-    availability: () => ({ available: true }),
-    interact: async (kind) => {
-      calls.push(kind)
-      return result
-    },
-  }
-  return { deps, calls }
-}
-
-async function seedProfile(patch: Partial<PetProfile> = {}) {
-  const profile: PetProfile = {
-    ...createDefaultProfile("acct-1", 0),
-    soul: { name: "Boba", personality: "curious", hatchDate: "2026-01-01" },
-    stage: "baby",
-    xp: 150,
-    level: 2,
+function state(patch: Partial<PetState> = {}): PetState {
+  return {
+    id: "pet",
+    characterId: null,
+    conversationId: null,
+    dndUntil: null,
+    updatedAt: 0,
     ...patch,
   }
-  await upsertPetProfile(profile)
-  return profile
 }
 
-const restoreDb = setupDbTestFixture()
-beforeEach(async () => {
-  await restoreDb()
-  emitPetEvent.mockClear()
-  setMockPlatform("web")
-})
+/** A desktop main window with the pet on and recording seams. */
+function desktop(overrides: Partial<PetCommandDeps> = {}): Required<PetCommandDeps> {
+  return {
+    availability: () => ({ available: true }),
+    status: jest.fn().mockResolvedValue({ figureVisible: true, state: state() }),
+    show: jest.fn().mockResolvedValue(true),
+    setDnd: jest.fn(async (ms: number | null) => ({
+      ok: true as const,
+      dndUntil: ms === null ? null : NOW + ms,
+    })),
+    ...overrides,
+  } as Required<PetCommandDeps>
+}
 
 describe("parsePetArgs", () => {
-  it.each([
-    ["", "status"],
-    ["   ", "status"],
-    ["status", "status"],
-    ["STATUS extra", "status"],
-    ["feed", "feed"],
-    ["play", "play"],
-    ["pet", "pet"],
-    ["sleep", "sleep"],
-    ["clean", "clean"],
-    ["treat", "treat"],
-  ])("parses %j → %s", (args, sub) => {
-    expect(parsePetArgs(args)).toEqual({ sub })
+  it("defaults to status and knows show and dnd", () => {
+    expect(parsePetArgs("")).toEqual({ sub: "status" })
+    expect(parsePetArgs(" Status ")).toEqual({ sub: "status" })
+    expect(parsePetArgs("show")).toEqual({ sub: "show" })
   })
 
-  it("rejects unknown subcommands with a usage line", () => {
-    const parsed = parsePetArgs("dance")
-    expect(parsed).toHaveProperty("error")
-    expect((parsed as { error: string }).error).toContain("/pet <status")
+  it("reads do-not-disturb lengths from the presets, default one hour", () => {
+    expect(parsePetArgs("dnd")).toEqual({ sub: "dnd", durationMs: HOUR })
+    expect(parsePetArgs("dnd 30m")).toEqual({ sub: "dnd", durationMs: HOUR / 2 })
+    expect(parsePetArgs("dnd 4h")).toEqual({ sub: "dnd", durationMs: 4 * HOUR })
+    expect(parsePetArgs("dnd off")).toEqual({ sub: "dnd", durationMs: null })
+    expect(parsePetArgs("dnd 3d")).toMatchObject({ error: expect.stringContaining("3d") })
+  })
+
+  it("refuses the nurture actions that no longer exist (ADR-0273 §3)", () => {
+    for (const removed of ["feed", "play", "pet", "sleep", "clean", "treat"]) {
+      expect(parsePetArgs(removed)).toMatchObject({ error: expect.stringContaining(removed) })
+    }
   })
 })
 
 describe("dispatchPetSubcommand", () => {
-  it("explains when no profile exists", async () => {
-    const result = await dispatchPetSubcommand("status", Date.now(), desktop().deps)
-    expect(result.system).toContain("No pet yet")
+  it("reports the pet, its figure and do not disturb", async () => {
+    const deps = desktop({
+      status: jest.fn().mockResolvedValue({
+        figureVisible: false,
+        state: state({ dndUntil: NOW + HOUR }),
+      }),
+    })
+    const { system } = await dispatchPetSubcommand("", NOW, deps)
+    expect(system).toContain("**Pet**: on")
+    expect(system).toContain("**Figure**: hidden")
+    expect(system).toMatch(/\*\*Do not disturb\*\*: on until/)
   })
 
-  it("points an unhatched egg at the console", async () => {
-    await seedProfile({ soul: null, stage: "egg" })
-    const result = await dispatchPetSubcommand("status", Date.now(), desktop().deps)
-    expect(result.system).toContain("egg")
+  it("reads an expired do not disturb as off", async () => {
+    const deps = desktop({
+      status: jest.fn().mockResolvedValue({ figureVisible: true, state: state({ dndUntil: NOW }) }),
+    })
+    expect((await dispatchPetSubcommand("status", NOW, deps)).system).toContain(
+      "**Do not disturb**: off"
+    )
   })
 
-  it("renders name, stage, level, needs, and condition", async () => {
-    await seedProfile()
-    const result = await dispatchPetSubcommand("status", 0, desktop().deps)
-    expect(result.system).toContain("Boba")
-    expect(result.system).toContain("baby")
-    expect(result.system).toContain("**Level** 2")
-    expect(result.system).toContain("energy")
-    expect(result.system).toContain("well")
+  it("shows a switched-off pet's status with the way back", async () => {
+    const deps = desktop({ availability: () => ({ available: false, reason: "disabled" }) })
+    const { system } = await dispatchPetSubcommand("status", NOW, deps)
+    expect(system).toContain("switched off")
+    expect(system).toContain("/pet show")
   })
 
-  it("includes coins and streak lines only when present on the profile", async () => {
-    await seedProfile()
-    const withoutEconomy = await dispatchPetSubcommand("status", 0, desktop().deps)
-    expect(withoutEconomy.system).not.toContain("Coins")
-    expect(withoutEconomy.system).not.toContain("streak")
-
-    await seedProfile({ coins: 42, streak: { days: 3, lastDay: "2026-07-01" } })
-    const withEconomy = await dispatchPetSubcommand("status", 0, desktop().deps)
-    expect(withEconomy.system).toContain("**Coins**: 42")
-    expect(withEconomy.system).toContain("3 day(s)")
+  it("summons the figure, saying when that switched the pet on", async () => {
+    expect((await dispatchPetSubcommand("show", NOW, desktop())).system).toContain("Here it is")
+    const off = desktop({ availability: () => ({ available: false, reason: "disabled" }) })
+    expect((await dispatchPetSubcommand("show", NOW, off)).system).toContain("Switched the pet on")
+    const broken = desktop({ show: jest.fn().mockResolvedValue(false) })
+    expect((await dispatchPetSubcommand("show", NOW, broken)).system).toContain(
+      "could not be opened"
+    )
   })
 
-  it.each([
-    ["feed", "fed"],
-    ["play", "played"],
-    ["pet", "petted"],
-    ["sleep", "slept"],
-    ["clean", "cleaned"],
-    ["treat", "treated"],
-  ])("/pet %s drives a %s interaction through the gate and confirms", async (sub, kind) => {
-    await seedProfile()
-    const { deps, calls } = desktop()
-    const result = await dispatchPetSubcommand(sub, Date.now(), deps)
-    expect(calls).toEqual([kind])
-    // The gate is the only door: nothing reaches the bus from here directly.
-    expect(emitPetEvent).not.toHaveBeenCalled()
-    expect(result.system.length).toBeGreaterThan(0)
+  it("starts and ends do not disturb, even while the pet is switched off", async () => {
+    const deps = desktop({ availability: () => ({ available: false, reason: "disabled" }) })
+    expect((await dispatchPetSubcommand("dnd 2h", NOW, deps)).system).toContain(
+      "Do not disturb until"
+    )
+    expect(deps.setDnd).toHaveBeenLastCalledWith(2 * HOUR)
+    expect((await dispatchPetSubcommand("dnd off", NOW, deps)).system).toContain("is off")
+    expect(deps.setDnd).toHaveBeenLastCalledWith(null)
   })
 
-  it("refuses interactions while the pet is an egg", async () => {
-    await seedProfile({ soul: null, stage: "egg" })
-    const { deps, calls } = desktop()
-    const result = await dispatchPetSubcommand("feed", Date.now(), deps)
-    expect(calls).toEqual([])
-    expect(result.system).toContain("hatch")
+  it("passes a refused length back as usage", async () => {
+    const deps = desktop({
+      setDnd: jest.fn().mockResolvedValue({ ok: false, reason: "invalid-duration" }),
+    })
+    expect((await dispatchPetSubcommand("dnd", NOW, deps)).system).toContain("Usage")
   })
 
-  it("returns the usage error for garbage", async () => {
-    const result = await dispatchPetSubcommand("dance")
-    expect(result.system).toContain("Unknown subcommand")
-    expect(emitPetEvent).not.toHaveBeenCalled()
-  })
-
-  it.each(["status", "feed"])(
-    "says the pet lives in the desktop app on a host that cannot run it (%s)",
-    async (sub) => {
-      await seedProfile()
-      const interact = jest.fn()
-      const result = await dispatchPetSubcommand(sub, 0, {
-        availability: () => ({ available: false, reason: "unsupported-host" }),
-        interact,
-      })
-      expect(result.system).toContain("desktop app")
-      expect(result.system).not.toContain("Boba")
-      expect(interact).not.toHaveBeenCalled()
-    }
-  )
-
-  it("points a secondary window at the main window", async () => {
-    const result = await dispatchPetSubcommand("feed", 0, {
+  it("answers a host that cannot run the pet before touching anything", async () => {
+    const deps = desktop({ availability: () => ({ available: false, reason: "unsupported-host" }) })
+    expect((await dispatchPetSubcommand("dnd", NOW, deps)).system).toContain("desktop app")
+    expect(deps.setDnd).not.toHaveBeenCalled()
+    const secondary = desktop({
       availability: () => ({ available: false, reason: "secondary-window" }),
     })
-    expect(result.system).toContain("main Cognia window")
+    expect((await dispatchPetSubcommand("show", NOW, secondary)).system).toContain("main Cognia")
+    expect(secondary.show).not.toHaveBeenCalled()
   })
 
-  it("shows a switched-off pet's record, with a note that nothing reacts", async () => {
-    await seedProfile()
-    const result = await dispatchPetSubcommand("status", 0, {
-      availability: () => ({ available: false, reason: "disabled" }),
-    })
-    expect(result.system).toContain("Boba")
-    expect(result.system).toContain("switched off")
-  })
-
-  it("refuses care for a switched-off pet instead of confirming into the void", async () => {
-    await seedProfile()
-    const interact = jest.fn()
-    const result = await dispatchPetSubcommand("feed", 0, {
-      availability: () => ({ available: false, reason: "disabled" }),
-      interact,
-    })
-    expect(result.system).toContain("switched off")
-    expect(result.system).not.toContain("Fed")
-    expect(interact).not.toHaveBeenCalled()
-  })
-
-  it("reports the wait while the action is still cooling, without asking the gate", async () => {
-    const now = 1_000_000
-    await seedProfile({ interactionGate: { lastAtByKind: { fed: now - 500 } } })
-    const { deps, calls } = desktop()
-    const result = await dispatchPetSubcommand("feed", now, deps)
-    expect(result.system).toContain("again in 1s")
-    expect(calls).toEqual([])
-  })
-
-  it("lets a cooled-down action through", async () => {
-    const now = 1_000_000
-    await seedProfile({ interactionGate: { lastAtByKind: { fed: now - 60_000 } } })
-    const { deps, calls } = desktop()
-    await dispatchPetSubcommand("feed", now, deps)
-    expect(calls).toEqual(["fed"])
-  })
-
-  it.each([
-    [{ code: "rate-limited" }, "give it a moment"],
-    [{ code: "kind-not-allowed", kind: "fed" }, "not a pet action"],
-    [{ code: "item-not-owned", itemId: "berry" }, "berry"],
-    [{ code: "unknown-item", itemId: "rock" }, "rock"],
-    [{ code: "unavailable", reason: "disabled" }, "switched off"],
-    [{ code: "unavailable", reason: "unsupported-host" }, "desktop app"],
-  ] as const)("maps the gate refusal %j to an honest reply", async (refusal, text) => {
-    await seedProfile()
-    const { deps } = desktop({ ok: false, refusal })
-    const result = await dispatchPetSubcommand("feed", Date.now(), deps)
-    expect(result.system).toContain(text)
-    expect(result.system).not.toContain("Fed your pet")
-  })
-
-  it("on the desktop, the live default path reaches the bus through the real gate", async () => {
-    setMockPlatform("tauri")
-    await seedProfile()
-    const result = await dispatchPetSubcommand("feed")
-    expect(emitPetEvent).toHaveBeenCalledWith({ source: "user", kind: "fed" })
-    expect(result.system).toContain("Fed your pet")
-  })
-
-  it("on the web, the live default path refuses without touching the bus", async () => {
-    await seedProfile()
-    const result = await dispatchPetSubcommand("feed")
-    expect(emitPetEvent).not.toHaveBeenCalled()
-    expect(result.system).toContain("desktop app")
+  it("answers a parse error without asking for availability", async () => {
+    const availability = jest.fn()
+    const deps = desktop({ availability })
+    expect((await dispatchPetSubcommand("feed", NOW, deps)).system).toContain("Unknown subcommand")
+    expect(availability).not.toHaveBeenCalled()
   })
 })

@@ -59,7 +59,6 @@ const SYNCED_TRIGGER_KINDS = new Set<WorkflowNode["type"]>([
   "trigger.team",
   "trigger.desktop.event",
   "trigger.terminal.command",
-  "trigger.pet.event",
   "trigger.workflow.completed",
   "trigger.plan.event",
   "trigger.scheduler.taskCompleted",
@@ -312,7 +311,6 @@ async function syncOneTrigger(
     case "trigger.workflow.completed":
     case "trigger.terminal.command":
     case "trigger.desktop.event":
-    case "trigger.pet.event":
     case "trigger.team":
     case "trigger.manual":
       // No Rust state for these — they ride existing TS hooks or synthesized runs.

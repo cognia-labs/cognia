@@ -367,16 +367,12 @@ export type {
   PluginExternalAgentsAPI,
 } from "@cognia/plugin-contract/lib/plugin/api/external-agents-api"
 export type {
-  PluginEmittablePetEventKind,
   PluginPetAvailability,
   PluginPetEvent,
   PluginPetUnavailableReason,
+  PluginPetView,
 } from "@cognia/plugin-contract/lib/plugin/api/pet-api-contract"
-export type {
-  PluginPetAPI,
-  PluginPetInteractionKind,
-  PluginPetSummary,
-} from "@cognia/plugin-contract/lib/plugin/api/pet-api"
+export type { PluginPetAPI } from "@cognia/plugin-contract/lib/plugin/api/pet-api"
 export type { PluginMessagePartAPI } from "@cognia/plugin-contract/lib/plugin/api/message-part-api"
 export type {
   PluginContextPanelAPI,

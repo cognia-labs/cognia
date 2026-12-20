@@ -2,15 +2,15 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { PetSection } from "./pet-section"
 
-// Settings → Pet: a pointer to the pet page's Appearance & settings, where the
-// pet's settings live beside the pet itself.
+// Settings → Pet (ADR-0273 §13): the on switch over a rail of panes
+// (Appearance, Windows, Do not disturb); on a paired phone, the desktop's pet.
 const meta = {
   title: "Settings/Pet/PetSection",
   component: PetSection,
   parameters: { layout: "padded" },
   decorators: [
     (Story) => (
-      <div className="w-[640px] max-w-full">
+      <div className="h-[640px] w-[960px] max-w-full">
         <Story />
       </div>
     ),

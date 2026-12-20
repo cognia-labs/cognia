@@ -41,7 +41,6 @@ function snapshot(epoch: number, revision: number): GlanceSnapshotV1 {
     agenda: null,
     activity: null,
     recents: null,
-    pet: null,
     actions: [],
   }
 }

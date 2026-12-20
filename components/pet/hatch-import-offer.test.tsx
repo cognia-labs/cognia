@@ -86,10 +86,7 @@ describe("PetHatchImportOffer", () => {
       displayName: "Fox",
     })
     expect(screen.getByRole("status")).toHaveTextContent('pet.hatchImport.installed{"name":"Fox"}')
-    expect(screen.getByRole("link")).toHaveAttribute(
-      "href",
-      "/settings?section=pet&petView=appearance"
-    )
+    expect(screen.getByRole("link")).toHaveAttribute("href", "/settings?section=pet")
     expect(screen.queryByTestId("pet-hatch-import")).not.toBeInTheDocument()
   })
 

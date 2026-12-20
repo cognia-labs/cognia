@@ -32,7 +32,6 @@ import { GlanceUnavailableModule } from "./glance-primitives"
 import { GlanceActivityModule } from "./modules/glance-activity-module"
 import { GlanceAgendaModule } from "./modules/glance-agenda-module"
 import { GlanceFleetModule } from "./modules/glance-fleet-module"
-import { GlancePetModule } from "./modules/glance-pet-module"
 import { GlancePluginModule } from "./modules/glance-plugin-module"
 import { GlanceQuotaModule } from "./modules/glance-quota-module"
 import { GlanceRecentsModule } from "./modules/glance-recents-module"
@@ -48,7 +47,6 @@ export const DEFAULT_GLANCE_RENDERERS: Partial<Record<GlanceModuleId, GlanceModu
   agenda: GlanceAgendaModule,
   activity: GlanceActivityModule,
   recents: GlanceRecentsModule,
-  pet: GlancePetModule,
   start: GlanceStartModule,
 }
 

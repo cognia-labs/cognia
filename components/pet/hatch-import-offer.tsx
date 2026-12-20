@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button"
 import type { ModuleSlotProps } from "@/lib/modules/manifest-types"
 import { messageTypedText } from "@/lib/chat/message-share"
 import { isTauri } from "@/lib/platform/detect"
-import { petConsoleHref } from "@/lib/pet/console-tabs"
+import { petSettingsHref } from "@/lib/pet/settings-panes"
 import { findHatchOutput } from "@/lib/pet/hatch/hatch-output"
 import {
   hatchSessionRecord,
@@ -116,7 +116,7 @@ function HatchImportOffer({
     }
   }
 
-  const appearanceHref = petConsoleHref("appearance")
+  const appearanceHref = petSettingsHref("appearance")
 
   return (
     <Surface

@@ -62,7 +62,6 @@ const KNOWN_TOP_LEVEL_ROUTES: ReadonlySet<string> = new Set([
   "pair",
   "performance",
   "pet-overlay",
-  "pet-popup",
   "plugin-auth",
   "plugins",
   "portal",

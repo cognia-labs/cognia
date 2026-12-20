@@ -35,7 +35,7 @@ import {
 import { listSkills } from "@/lib/db/skills"
 import { SpriteV2ImportError, type SpriteV2ImportErrorCode } from "@/lib/pet/sprite-v2/import"
 import { installSpritePack } from "@/lib/pet/sprite-v2/install"
-import { seedMainChat } from "@/lib/pet/chat/seed-main-chat"
+import { seedHatchChat } from "@/lib/pet/hatch/seed-hatch-chat"
 import { rememberHatchSession } from "@/lib/pet/hatch/hatch-sessions"
 import { buildHatchPetPrompt } from "@/lib/pet/hatch-prompt"
 import { isTauri } from "@/lib/platform/detect"
@@ -151,7 +151,7 @@ export function PetSpritePackManager({ settings, onPatch }: PetSpritePackManager
   async function openAgentTask() {
     setBusy(true)
     try {
-      const sessionId = await seedMainChat(
+      const sessionId = await seedHatchChat(
         await buildHatchPetPrompt(concept, {
           defaultConcept: t("agentPrompt.defaultConcept"),
           instruction: t("agentPrompt.instruction"),

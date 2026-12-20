@@ -30,7 +30,7 @@ import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
 import { isMainAppWindow } from "@/lib/platform/window-role"
 import { detectDesktopOsFamily } from "@/lib/platform/os"
 import { readTopic, subscribeTopic } from "@/lib/runtime/topics"
-import type { PetStatusTopic } from "@/types/pet/events"
+import type { PetStatusTopic } from "@/types/pet/topics"
 
 import { onAutostartChanged } from "./autostart-control"
 import { useTrayStore } from "./store"
@@ -48,19 +48,17 @@ const subscribePetStatus = (onChange: () => void) => subscribeTopic("pet.status"
 const readPetStatus = () => readTopic("pet.status")
 
 /**
- * The pet's quick-glance stats from its `pet.status` topic (ADR-0250 §14),
- * decayed to the current wall clock. `null` while the pet is off, has not
- * hatched a profile yet, or does not publish in this window.
+ * The pet's tray state from its `pet.status` topic (ADR-0250 §14, ADR-0273).
+ * `null` while the pet is off or does not publish in this window. The topic
+ * carries only a running do not disturb and is published again when it ends,
+ * so the tick clears on its own.
  */
-function snapshotPetStats(status: PetStatusTopic | undefined): TrayStateSnapshot["pet"] {
-  const view = status?.enabled ? status.at(Date.now()) : null
-  if (!view) return null
+function snapshotPetState(status: PetStatusTopic | undefined): TrayStateSnapshot["pet"] {
+  if (!status?.enabled) return null
   return {
     enabled: true,
-    energy: view.needs.energy,
-    mood: view.needs.mood,
-    bond: view.needs.bond,
-    band: view.band,
+    figureVisible: status.figureVisible,
+    doNotDisturb: status.dndUntil !== null,
   }
 }
 
@@ -114,12 +112,11 @@ export function useTrayStateSnapshot(): TrayStateSnapshot {
     [openGoal?.status, openGoal?.safeObjective]
   )
 
-  // Desktop-pet quick-glance stats, from the pet's `pet.status` topic: the
-  // pet decays its needs with the same `computePetView` its console shows, so
-  // the tray never disagrees, and gates them on `PetSettings.enabled` itself.
-  // Read straight off the topic bus: a `lib/` hook does not import `hooks/`.
+  // The desktop pet, from its `pet.status` topic, which gates itself on
+  // `PetSettings.enabled`. Read straight off the topic bus: a `lib/` hook does
+  // not import `hooks/`.
   const petStatus = useSyncExternalStore(subscribePetStatus, readPetStatus, readPetStatus)
-  const pet = useMemo(() => snapshotPetStats(petStatus), [petStatus])
+  const pet = useMemo(() => snapshotPetState(petStatus), [petStatus])
 
   // OS launch-at-login state. Read once on mount, then kept fresh by the
   // native wrapper's broadcasts, including settings and host-mode writes.

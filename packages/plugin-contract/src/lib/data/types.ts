@@ -77,22 +77,6 @@ export interface ImportSummary {
   /** Profile ids whose wrapped DEKs were restored before ciphertext rows. */
   restoredRetrievalKeyProfiles?: string[]
   /**
-   * Set when the package carried a DIFFERENT pet than the one on this machine.
-   *
-   * A pet is a singular thing. None of the three generic merge strategies is
-   * right for it: `duplicate` would mint a second row that `getPetProfile()`
-   * can never read, `overwrite` would silently delete a pet someone has raised
-   * for months, and `skip` would tell the user their pet was restored when it
-   * was not. So the import keeps the local pet, reports the collision, and
-   * lets the user decide.
-   */
-  petProfileConflict?: {
-    localName: string | null
-    localLevel: number
-    incomingName: string | null
-    incomingLevel: number
-  }
-  /**
    * Pet appearance assets this device lacks after the restore (ADR-0058):
    * a Live2D model whose files did not arrive, or a skin a setting or binding
    * selects that is not installed. The receipt names each with re-import as

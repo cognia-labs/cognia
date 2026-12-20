@@ -1214,62 +1214,6 @@ describe("Plugin Validation", () => {
       )
     })
 
-    it("checks pet item and achievement shapes with the shared validator", () => {
-      const manifest = createValidManifest()
-      manifest.capabilities = [...(manifest.capabilities ?? []), "pet-item", "pet-achievement"]
-      manifest.petItems = [
-        {
-          id: "star-cookie",
-          labels: { en: "Star cookie" },
-          category: "food",
-          price: 25,
-          consumable: true,
-          interactionKind: "fed",
-        },
-      ]
-      manifest.petAchievements = [
-        {
-          id: "quest-master",
-          labels: { en: "Quest master" },
-          condition: { type: "level", gte: 3 },
-        },
-      ]
-      expect(
-        (validatePluginManifest(manifest).diagnostics ?? []).filter((d) =>
-          d.code.startsWith("manifest.pet_")
-        )
-      ).toEqual([])
-
-      manifest.petItems[0] = { ...manifest.petItems[0], price: 0 }
-      manifest.petAchievements[0] = {
-        id: "never",
-        labels: { en: "Never" },
-        condition: { type: "counter", kind: "quest.completed", gte: 1 },
-      }
-      expect(validatePluginManifest(manifest).diagnostics).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            code: "manifest.pet_items.invalid",
-            field: "petItems[0].price",
-          }),
-          expect.objectContaining({
-            code: "manifest.pet_achievements.invalid",
-            field: "petAchievements[0].condition.kind",
-          }),
-        ])
-      )
-    })
-
-    it("rejects pet contributions that are not arrays", () => {
-      const manifest = createValidManifest() as unknown as Record<string, unknown>
-      manifest.petItems = { id: "x" }
-      expect(
-        (validatePluginManifest(manifest).diagnostics ?? []).some(
-          (d) => d.code === "manifest.pet_items.invalid" && d.field === "petItems"
-        )
-      ).toBe(true)
-    })
-
     it("enforces capability minimums through engines.cognia", () => {
       const manifest = createValidManifest()
       manifest.engines = { cognia: ">=0.0.9" }

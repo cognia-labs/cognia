@@ -5,7 +5,7 @@ description: "取代 ADR-0058，修订 ADR-0219。以前桌宠走的是一条更
 
 # ADR 0273 — 桌宠是一个你在一条对话里交谈的 Agent
 
-**状态：** 已接受（2026-12-20）。尚未实现；计划见 `docs/plans/2026-12-20-pet-conversation-companion.md`（阶段 P1–P4）。
+**状态：** 已接受（2026-12-20）。部分实现：P1 的 WP1、WP2 与 WP7 远程部分（删除养成、`petState`、立绘原生菜单、精简远程页）；计划见 `docs/plans/2026-12-20-pet-conversation-companion.md`（阶段 P1–P4）。
 **日期：** 2026-12-20
 **取代：** [ADR-0058](./0058-desktop-pet-subsystem)。其中关于皮肤、渲染器、拖拽投掷、hatch 导入和皮肤备份的记录仍然成立，仍有约束力的部分在下文重述。
 **修订：** [ADR-0219](./0219-pet-console-remote-care)。远程照护改为精简的远程桌宠页（§12）。
@@ -67,11 +67,11 @@ description: "取代 ADR-0058，修订 ADR-0219。以前桌宠走的是一条更
 
 ### 3. 养成全部删除
 
-删除：需求值及衰减、照护按钮及冷却、金币、商店、道具与背包、成就与图鉴、蛋与孵化、经验与等级、照护暂停、事件源与反应、日志与洞察、自主游走、soul、旧的桌宠聊天（`speakAsPet` / `respondAsPet` 路径、`petConversationV2`）、专注模式本身、快捷菜单任务列表、跨窗口状态镜像，以及雷达和 Twin 接入桌宠的钩子。
+删除：需求值及衰减、照护按钮及冷却、金币、商店、道具与背包、成就与图鉴、蛋与孵化、经验与等级、照护暂停、事件源与反应、日志与洞察、自主游走、soul、旧的桌宠聊天（`speakAsPet` / `respondAsPet` 路径、`petConversationV2`）、专注模式本身、快捷菜单任务列表、跨窗口状态镜像，以及雷达和 Twin 接入桌宠的钩子。爬到其他窗口顶上的行为也一并删除；它背后的窗口枚举保留，因为灵动岛要用。原先放在桌宠控制台里的注意力雷达报告和采集设置，移到它自己的设置区。
 
 保留：皮肤体系（SVG、Live2D、Sprite v2、媒体包）及其渲染器、表情和动画、`$hatch-pet` 导入和 Agent 任务启动入口、皮肤备份、按 Character 的皮肤绑定。
 
-数据不迁移。养成相关表和 `petConversationV2` 在 `CURRENT_SCHEMA` 里置为 `null` 并升版本；皮肤相关表（`petCharacterBindings`、`petModels`、`petModelFiles`、`petSpritePacks`、`petMediaPacks`）保留。原先镜像到配对设备的五张表只保留 `petCharacterBindings`，因为远程桌宠页要画立绘（§12）。
+数据不迁移。养成相关表和 `petConversationV2` 在 `CURRENT_SCHEMA` 里置为 `null` 并升版本；皮肤相关表（`petCharacterBindings`、`petModels`、`petModelFiles`、`petSpritePacks`、`petMediaPacks`）保留。原先镜像到配对设备的五张表一张都不再镜像：远程桌宠页按桌面端 `pet_get` 应答里的外观（SVG 骨骼）画立绘（§12），`petCharacterBindings` 只作为本地皮肤表保留。
 
 ### 4. 两个窗口：立绘和桌宠卡片
 

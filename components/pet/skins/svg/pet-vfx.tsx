@@ -14,19 +14,18 @@ const shimmerSpots = [
 ] as const
 const outline = { stroke: "#493351", strokeWidth: 1.4, strokeLinejoin: "round" } as const
 
-// A broken orbital track keeps the silhouette readable at icon size. Offset
-// the inner radiant track so both colors survive on a legendary pet.
-function Aura({ color, still, inner = false }: { color: string; still: boolean; inner?: boolean }) {
+// A broken orbital track keeps the silhouette readable at icon size.
+function Aura({ color, still }: { color: string; still: boolean }) {
   const ring = {
     cx: 50,
     cy: 50,
-    r: inner ? 42 : 45,
+    r: 45,
     fill: "none",
     stroke: color,
     strokeLinecap: "round",
-    strokeWidth: inner ? 1.2 : 1.6,
-    strokeDasharray: inner ? "5 5 27 29" : "45 6 3 16.7",
-    strokeDashoffset: inner ? 5 : 22.5,
+    strokeWidth: 1.6,
+    strokeDasharray: "45 6 3 16.7",
+    strokeDashoffset: 22.5,
   } as const
   if (still) return <circle data-pet-vfx="aura" data-static="true" {...ring} opacity={0.64} />
   return (
@@ -121,71 +120,8 @@ function Heart({
   )
 }
 
-function Sparkle({
-  x,
-  y,
-  duration,
-  delay,
-  cool = false,
-}: {
-  x: number
-  y: number
-  duration: number
-  delay: number
-  cool?: boolean
-}) {
-  return (
-    <motion.g
-      data-pet-vfx="sparkle"
-      initial={{ opacity: 0, scale: 0 }}
-      animate={{ opacity: [0, 1, 1, 0], scale: [0.2, 1.4, 1, 0.1], rotate: [-25, 0, 12, 38] }}
-      transition={{ duration, delay, ease: "easeOut" }}
-      style={{ transformOrigin: `${x}px ${y}px` }}
-    >
-      <path
-        d={glint(x, y)}
-        fill={cool ? ice : gold}
-        stroke={cool ? "#367bad" : "#ce6d21"}
-        strokeWidth="1.1"
-        strokeLinejoin="round"
-      />
-      <circle cx={x} cy={y} r={1.4} fill="white" />
-    </motion.g>
-  )
-}
-
-function LevelUpRing({ duration, delay }: { duration: number; delay: number }) {
-  return (
-    <motion.g
-      data-pet-vfx="levelup-ring"
-      initial={{ opacity: 0, scale: 0.5 }}
-      animate={{ opacity: [0, 1, 0.85, 0], scale: [0.5, 0.9, 1.06, 1.14], y: [0, 0, -3, -5] }}
-      transition={{ duration, delay, ease: "easeOut" }}
-      style={{ transformOrigin: "50px 88px" }}
-    >
-      <ellipse
-        cx="50"
-        cy="88"
-        rx="39"
-        ry="7"
-        fill="none"
-        stroke={delay ? "#ffac3c" : gold}
-        strokeWidth="2.4"
-      />
-      <path
-        d="M20 88l-4 -7 -4 7m68 0 4 -7 4 7"
-        stroke="#fff6d2"
-        strokeWidth="2.3"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        fill="none"
-      />
-    </motion.g>
-  )
-}
-
 /** Hand-drawn sleep marks drift from the outside cheek, clear of ears. */
-function Zzz({ delay, loop }: { delay: number; loop: boolean }) {
+function Zzz({ delay }: { delay: number }) {
   return (
     <motion.g
       data-pet-vfx="zzz"
@@ -197,12 +133,7 @@ function Zzz({ delay, loop }: { delay: number; loop: boolean }) {
         x: [0, 6, 3, 7],
         rotate: [-11, 4, -12, 2],
       }}
-      transition={{
-        duration: loop ? 2.4 : 1.2,
-        delay,
-        repeat: loop ? Infinity : 0,
-        ease: "easeInOut",
-      }}
+      transition={{ duration: 2.4, delay, repeat: Infinity, ease: "easeInOut" }}
       style={{ transformOrigin: "81px 35px" }}
     >
       <path
@@ -212,22 +143,6 @@ function Zzz({ delay, loop }: { delay: number; loop: boolean }) {
       />
       <path d="M74 23l.9 2.3L77 26l-2.1.7L74 29l-.9-2.3L71 26l2.1-.7Z" fill={gold} />
     </motion.g>
-  )
-}
-
-function Crumb({ x, delay, duration }: { x: number; delay: number; duration: number }) {
-  return (
-    <motion.path
-      data-pet-vfx="crumb"
-      d={`M${x} 64l2.6 1.4-.6 3-3.4.3-1.2-3Z`}
-      fill="#ffc06a"
-      stroke="#925235"
-      strokeWidth="1.1"
-      initial={{ opacity: 0 }}
-      animate={{ opacity: [0, 1, 1, 0], y: [0, -2, 6, 16], x: (x - 50) * 1.35, rotate: 125 }}
-      transition={{ duration, delay, ease: "easeIn" }}
-      style={{ transformOrigin: `${x}px 66px` }}
-    />
   )
 }
 
@@ -270,7 +185,6 @@ export function PetVfx({
   rarity,
   reducedMotion,
   lowPower = false,
-  flavorAuraColor = null,
 }: {
   state: PetVisualState
   oneShot: PetOneShot | null
@@ -278,20 +192,17 @@ export function PetVfx({
   rarity: PetRarity
   reducedMotion: boolean
   lowPower?: boolean
-  /** Radiant evolution-flavor aura color, or null when none. */
-  flavorAuraColor?: string | null
 }) {
   const still = reducedMotion || lowPower
   const shot = still ? null : oneShot
   // In these poses large or asymmetric heads sweep across the orbit. Let
   // the reaction replace the ambient decoration for the brief burst.
-  const burst = shot === "hatch" || shot === "evolving" || shot === "levelUp" || shot === "land"
+  const burst = shot === "land"
   const rarityVfx = burst ? null : resolveRarityVfx(rarity, { reducedMotion, lowPower })
   const shinyVfx = burst ? null : resolveShinyVfx(shiny, { reducedMotion, lowPower })
-  const radiant = !burst && !reducedMotion && flavorAuraColor
-  const sleeping = !still && !burst && (state === "sleeping" || shot === "sleepy")
+  const sleeping = !still && !burst && state === "sleeping"
   const error = !still && !burst && state === "error"
-  if (!rarityVfx && !radiant && !shinyVfx && !shot && !sleeping && !error) return null
+  if (!rarityVfx && !shinyVfx && !shot && !sleeping && !error) return null
 
   // Match the one-shot queue's release time. A short petting gesture should
   // complete both hearts before the next semantic state takes over.
@@ -305,11 +216,6 @@ export function PetVfx({
       pointerEvents="none"
     >
       {rarityVfx?.aura && <Aura color={rarityVfx.auraColor} still={still} />}
-      {radiant && (
-        <g data-pet-vfx="flavor-aura">
-          <Aura color={radiant} inner still={still} />
-        </g>
-      )}
       {rarityVfx && rarityVfx.particleCount > 0 && (
         <Motes
           count={rarityVfx.particleCount}
@@ -348,44 +254,6 @@ export function PetVfx({
           )}
         </>
       )}
-      {shot === "levelUp" && (
-        <>
-          <LevelUpRing duration={time * 0.63} delay={0} />
-          <LevelUpRing duration={time * 0.62} delay={time * 0.34} />
-          <motion.path
-            data-pet-vfx="rays"
-            d="M5 71l5-6 5 6m70 0 5-6 5 6M5 80l5-6 5 6m70 0 5-6 5 6"
-            fill="none"
-            stroke={gold}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeWidth={3.4}
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: [0, 1, 1, 0], y: -13 }}
-            transition={{ duration: time * 0.8, ease: "easeOut" }}
-          />
-        </>
-      )}
-      {(shot === "hatch" || shot === "evolving") && (
-        <>
-          <Sparkle x={10} y={24} delay={0} duration={time * 0.7} />
-          <Sparkle x={89} y={17} delay={time * 0.13} duration={time * 0.7} cool />
-          <Sparkle x={28} y={11} delay={time * 0.27} duration={time * 0.7} />
-          {shot === "evolving" && (
-            <>
-              <Sparkle x={10} y={84} delay={time * 0.26} duration={time * 0.69} cool />
-              <Sparkle x={90} y={82} delay={time * 0.15} duration={time * 0.65} />
-            </>
-          )}
-        </>
-      )}
-      {shot === "fed" && (
-        <>
-          <Crumb x={44} duration={time * 0.62} delay={0} />
-          <Crumb x={52} duration={time * 0.62} delay={time * 0.19} />
-          <Crumb x={58} duration={time * 0.62} delay={time * 0.36} />
-        </>
-      )}
       {shot === "surprised" && (
         <motion.g
           data-pet-vfx="exclaim"
@@ -409,8 +277,8 @@ export function PetVfx({
       )}
       {sleeping && (
         <>
-          <Zzz delay={0} loop={state === "sleeping"} />
-          <Zzz delay={state === "sleeping" ? 1.2 : time * 0.31} loop={state === "sleeping"} />
+          <Zzz delay={0} />
+          <Zzz delay={1.2} />
         </>
       )}
       {error && (

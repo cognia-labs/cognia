@@ -18,7 +18,7 @@ jest.mock("@/lib/tauri/os", () => ({ isMacPlatform: () => mockIsMac }))
 const revealPetWindowMock = jest.fn().mockResolvedValue(true)
 const revealIslandWindowMock = jest.fn().mockResolvedValue(true)
 jest.mock("@/lib/tauri/overlay-windows", () => ({
-  revealPetWindow: (focus: boolean, label: string) => revealPetWindowMock(focus, label),
+  revealPetWindow: (focus: boolean) => revealPetWindowMock(focus),
   revealIslandWindow: (focus: boolean) => revealIslandWindowMock(focus),
 }))
 
@@ -35,7 +35,6 @@ let mockWindowRole: ReturnType<typeof import("@/lib/platform/window-role").getWi
 jest.mock("@/lib/platform/window-role", () => ({
   getWindowRole: () => mockWindowRole,
   PET_WINDOW_LABEL: "pet",
-  PET_POPUP_WINDOW_LABEL: "pet-popup",
   ISLAND_WINDOW_LABEL: "island",
 }))
 
@@ -131,7 +130,7 @@ describe("scheduleOverlayWindowReveal", () => {
 
     // Off macOS the pet windows still go through the generation-guarded
     // native reveal, never a raw `show()` that a pending close cannot cancel.
-    expect(revealPetWindowMock).toHaveBeenCalledWith(false, "pet")
+    expect(revealPetWindowMock).toHaveBeenCalledWith(false)
     expect(showMock).not.toHaveBeenCalled()
     // No focus by default — the sprite overlay must never steal focus.
     expect(setFocusMock).not.toHaveBeenCalled()
@@ -153,7 +152,7 @@ describe("scheduleOverlayWindowReveal", () => {
 
     // Native NSPanel reveal uses `orderFrontRegardless`, so the pet remains
     // visible without activating Cognia or racing generic NSWindow.show().
-    expect(revealPetWindowMock).toHaveBeenCalledWith(false, "pet")
+    expect(revealPetWindowMock).toHaveBeenCalledWith(false)
     expect(showMock).not.toHaveBeenCalled()
     expect(setResizableMock).not.toHaveBeenCalled()
     expect(setSizeMock).not.toHaveBeenCalled()
@@ -169,21 +168,6 @@ describe("scheduleOverlayWindowReveal", () => {
 
     expect(rafSpy).not.toHaveBeenCalled()
     expect(revealIslandWindowMock).toHaveBeenCalledWith(false)
-  })
-
-  it("asks the native macOS panel to become key only for the popup", async () => {
-    mockIsTauri = true
-    mockIsMac = true
-    mockWindowRole = "popup"
-    scheduleOverlayWindowReveal({ focus: true })
-    flushRaf()
-    flushRaf()
-    await flushAsync()
-
-    expect(revealPetWindowMock).toHaveBeenCalledWith(true, "pet-popup")
-    expect(revealIslandWindowMock).not.toHaveBeenCalled()
-    expect(showMock).not.toHaveBeenCalled()
-    expect(setFocusMock).not.toHaveBeenCalled()
   })
 
   it("routes the macOS island reveal to the island-specific NSPanel command", async () => {
@@ -231,15 +215,15 @@ describe("scheduleOverlayWindowReveal", () => {
     expect(showMock).toHaveBeenCalled()
   })
 
-  it("asks the native owner to focus the popup off macOS (blur-to-close)", async () => {
+  it("hands a focus request for the pet figure to its native owner off macOS", async () => {
     mockIsTauri = true
-    mockWindowRole = "popup"
+    mockWindowRole = "overlay"
     scheduleOverlayWindowReveal({ focus: true })
     flushRaf()
     flushRaf()
     await flushAsync()
 
-    expect(revealPetWindowMock).toHaveBeenCalledWith(true, "pet-popup")
+    expect(revealPetWindowMock).toHaveBeenCalledWith(true)
     expect(showMock).not.toHaveBeenCalled()
     expect(setSizeMock).toHaveBeenCalledTimes(2)
   })

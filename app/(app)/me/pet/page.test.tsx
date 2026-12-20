@@ -29,7 +29,7 @@ jest.mock("@/components/mobile/me/sub-page-shell", () => ({
 import Page from "./page"
 
 describe("MobilePetPage", () => {
-  it("renders the Pet settings section, which is the whole console", () => {
+  it("renders the Pet settings section", () => {
     render(<Page />)
     expect(screen.getByTestId("mobile-pet-page")).toContainElement(
       screen.getByTestId("stub-pet-section")

@@ -1,5 +1,5 @@
 import { act, render, screen, waitFor } from "@testing-library/react"
-import type { PetBones, PetStage } from "@cognia/plugin-contract/types/pet/index"
+import type { PetBones } from "@cognia/plugin-contract/types/pet/index"
 import { getPetSkinRuntime, resetPetSkinRuntimeForTests } from "@/lib/pet/skin-runtime"
 
 // The lazy canvas is replaced with a probe that can optionally throw (sync error
@@ -36,7 +36,6 @@ import { live2dSkin } from "./live2d-skin"
 
 const baseProps = {
   bones: {} as PetBones,
-  stage: "baby" as PetStage,
   state: "idle" as const,
   oneShot: null,
   reducedMotion: false,
@@ -78,8 +77,6 @@ describe("live2dSkin", () => {
           lowPower: true,
           speaking: true,
           held: true,
-          mood: "lonely",
-          flavor: "radiant",
           lookTarget,
         })}
       </>

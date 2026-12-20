@@ -16,7 +16,6 @@ const OWNERS: readonly GlanceOwnerSurface[] = [
   "notifications",
   "connectivity",
   "conversations",
-  "pet",
   "tray-actions",
 ]
 
@@ -57,7 +56,6 @@ describe("glanceOwnerHref", () => {
 
   it("routes page-owned surfaces to their pages", () => {
     expect(glanceOwnerHref("conversations")).toBe("/conversations")
-    expect(glanceOwnerHref("pet")).toBe("/settings?section=pet")
     expect(glanceOwnerHref("fleet")).toBe("/agent-runs")
   })
 
@@ -67,7 +65,7 @@ describe("glanceOwnerHref", () => {
   })
 
   it("ignores an item id for owners that do not take one", () => {
-    expect(glanceOwnerHref("pet", "x")).toBe("/settings?section=pet")
+    expect(glanceOwnerHref("conversations", "x")).toBe("/conversations")
     expect(glanceOwnerHref("usage", "x")).toBe(glanceOwnerHref("usage"))
   })
 })
@@ -123,7 +121,6 @@ describe("glanceMobileOwnerHref", () => {
     expect(glanceMobileOwnerHref("connectivity")).toBe("/devices")
     expect(glanceMobileOwnerHref("scheduler", "task:1")).toBe(schedulerHref("task:1"))
     expect(glanceMobileOwnerHref("workflows", "wf")).toBe(workflowRunsHref("wf"))
-    expect(glanceMobileOwnerHref("pet")).toBe("/me/pet")
     expect(glanceMobileOwnerHref("conversations")).toBe("/conversations")
   })
 })

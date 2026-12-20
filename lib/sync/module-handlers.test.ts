@@ -46,21 +46,21 @@ describe("module sync handlers", () => {
 
   it("fails a table nobody owns as not_implemented, naming the table", async () => {
     __setModuleSyncHandlersForTesting([])
-    await expect(moduleSyncPull("petProfile")(transport, cursor)).resolves.toEqual({
+    await expect(moduleSyncPull("sessionUsage")(transport, cursor)).resolves.toEqual({
       ok: false,
       failure: {
-        table: "petProfile",
+        table: "sessionUsage",
         reason: "not_implemented",
-        message: "no module provides the petProfile sync handler",
+        message: "no module provides the sessionUsage sync handler",
       },
     })
   })
 
   it("fails a declared table the module's file does not provide", async () => {
     __setModuleSyncHandlersForTesting([
-      entry({ tables: ["memories", "petProfile"], load: entry().load }),
+      entry({ tables: ["memories", "sessionUsage"], load: entry().load }),
     ])
-    const outcome = await moduleSyncPull("petProfile")(transport, cursor)
+    const outcome = await moduleSyncPull("sessionUsage")(transport, cursor)
     expect(outcome.ok).toBe(false)
   })
 

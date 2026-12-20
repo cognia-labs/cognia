@@ -221,7 +221,6 @@ it.each([
   "/plugin-auth/callback/",
   "/plugin-auth/callback.html",
   "/pet-overlay.html",
-  "/pet-popup",
   "/island",
   "/selection-toolbar",
   "/selection-toolbar/region-picker.html",

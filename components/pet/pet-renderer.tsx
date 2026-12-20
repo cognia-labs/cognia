@@ -10,13 +10,10 @@ import { useReducedMotion } from "motion/react"
 import Image from "next/image"
 import type {
   PetBones,
-  PetEvolutionFlavor,
   PetLocomotion,
-  PetMood,
   PetOneShot,
   PetLookTarget,
   PetSkinSelection,
-  PetStage,
   PetVisualState,
 } from "@cognia/plugin-contract/types/pet/index"
 import { getSkin } from "./skins/registry"
@@ -30,7 +27,6 @@ import { PET_SKIN_CAPABILITIES, resolvePetBehaviorLayer } from "@/lib/pet/skin-g
 
 export interface PetRendererProps {
   bones: PetBones
-  stage: PetStage
   state: PetVisualState
   oneShot?: PetOneShot | null
   /** Force reduced motion. When undefined, falls back to the OS preference. */
@@ -45,15 +41,11 @@ export interface PetRendererProps {
   lookTarget?: PetLookTarget | null
   /** Explicit low-power mode, never read by a skin from global settings. */
   lowPower?: boolean
-  /** Overlay-only locomotion (walk/fall + facing). Absent = resting. */
+  /** Figure-only locomotion (a throw's fall + facing). Absent = resting. */
   locomotion?: PetLocomotion | null
   /** Render a still frame (window hidden / widget minimized). */
   paused?: boolean
-  /** Care-quality evolution flavor (cosmetic accent). Absent = normal. */
-  flavor?: PetEvolutionFlavor
-  /** Coarse mood — flavors the idle loop. */
-  mood?: PetMood
-  /** A speech bubble is showing — skins may lip-flap. */
+  /** A reply is streaming — skins may lip-flap. */
   speaking?: boolean
   /** The user is holding/dragging the pet — dangle pose. */
   held?: boolean
@@ -61,7 +53,6 @@ export interface PetRendererProps {
 
 export const PetRenderer = memo(function PetRenderer({
   bones,
-  stage,
   state,
   oneShot = null,
   reducedMotion,
@@ -73,8 +64,6 @@ export const PetRenderer = memo(function PetRenderer({
   lowPower,
   locomotion,
   paused,
-  flavor,
-  mood,
   speaking,
   held,
 }: PetRendererProps) {
@@ -115,7 +104,6 @@ export const PetRenderer = memo(function PetRenderer({
 
   const renderProps = {
     bones,
-    stage,
     state: behaviorLayer === "semanticState" ? state : ("idle" as const),
     oneShot: behaviorLayer === "oneShot" && capabilities.oneShots ? oneShot : null,
     reducedMotion: reduced,
@@ -125,8 +113,6 @@ export const PetRenderer = memo(function PetRenderer({
         ? (locomotion ?? undefined)
         : undefined,
     paused: Boolean(paused || (resolvedSelection.skinId === "svg" && renderMode !== "live")),
-    flavor: capabilities.flavor ? flavor : undefined,
-    mood: capabilities.mood ? mood : undefined,
     speaking: capabilities.speaking ? speaking : false,
     held: behaviorLayer === "held" && capabilities.heldPose ? held : false,
     selection: resolvedSelection,

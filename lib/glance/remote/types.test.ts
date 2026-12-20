@@ -32,6 +32,10 @@ describe("isGlanceHostModule", () => {
   it.each([["recents"], ["quick"]] as const)("%s is built on the phone", (id) => {
     expect(isGlanceHostModule(id)).toBe(false)
   })
+
+  it("no longer sources the pet, whose glance ADR-0273 retired", () => {
+    expect(isGlanceHostModule("pet")).toBe(false)
+  })
 })
 
 describe("glanceRefused", () => {
@@ -94,6 +98,13 @@ describe("parseGlanceDemand", () => {
       expect(parseGlanceDemand({ ...DEMAND, modules: ["fleet", bad] })).toBeNull()
     }
   )
+
+  it("drops the retired pet module from a phone that has not updated, keeping the rest", () => {
+    expect(parseGlanceDemand({ ...DEMAND, modules: ["fleet", "pet", "usage"] })?.modules).toEqual([
+      "fleet",
+      "usage",
+    ])
+  })
 
   it("keeps the workspace id with the workspace scope and nulls it with all", () => {
     expect(parseGlanceDemand({ ...DEMAND, scope: "workspace", workspaceId: "p1" })).toMatchObject({
@@ -291,10 +302,10 @@ describe("mergeGlanceDemands", () => {
   it("unions modules in first-seen order", () => {
     const merged = mergeGlanceDemands([
       { demand: { ...DEMAND, modules: ["usage", "quota"] }, announcedAt: 1 },
-      { demand: { ...DEMAND, modules: ["fleet", "quota", "pet"] }, announcedAt: 2 },
+      { demand: { ...DEMAND, modules: ["fleet", "quota", "activity"] }, announcedAt: 2 },
       { demand: { ...DEMAND, modules: ["usage", "agenda"] }, announcedAt: 3 },
     ])
-    expect(merged?.modules).toEqual(["usage", "quota", "fleet", "pet", "agenda"])
+    expect(merged?.modules).toEqual(["usage", "quota", "fleet", "activity", "agenda"])
   })
 
   it("takes the options of the newest announcement regardless of order", () => {
@@ -333,7 +344,7 @@ describe("mergeGlanceDemands", () => {
     const input = { ...DEMAND, modules: [...DEMAND.modules] }
     mergeGlanceDemands([
       { demand: input, announcedAt: 1 },
-      { demand: { ...DEMAND, modules: ["pet"] }, announcedAt: 2 },
+      { demand: { ...DEMAND, modules: ["agenda"] }, announcedAt: 2 },
     ])
     expect(input.modules).toEqual(["fleet", "usage"])
   })

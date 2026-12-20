@@ -1964,42 +1964,6 @@
     "required": "必填",
     "sectionTitle": "类型化输出"
   },
-  "petEventTrigger": {
-    "cooldownMs": {
-      "hint": "同一工作流两次触发之间的最短间隔，避免工作流自触发循环。",
-      "label": "冷却时间（毫秒）"
-    },
-    "intro": "当桌面宠物进入受支持的生命周期事件时触发。",
-    "kinds": {
-      "hint": "全部不选时会监听所有受支持的宠物生命周期事件。",
-      "label": "宠物事件",
-      "options": {
-        "achievementUnlocked": "解锁成就",
-        "evolved": "进化",
-        "levelUp": "升级",
-        "unwell": "不适"
-      }
-    }
-  },
-  "petInteract": {
-    "itemId": {
-      "hint": "可选的商店物品 ID，由宠物控制器消耗。",
-      "label": "物品 ID",
-      "placeholder": "pet_item_..."
-    },
-    "kind": {
-      "label": "互动",
-      "options": {
-        "cleaned": "清洁",
-        "fed": "喂食",
-        "petted": "抚摸",
-        "played": "玩耍",
-        "slept": "休息",
-        "talked": "聊天",
-        "treated": "治疗"
-      }
-    }
-  },
   "pickers": {
     "adapterInstance": "选择适配器实例",
     "addLiteral": "使用「{value}」",

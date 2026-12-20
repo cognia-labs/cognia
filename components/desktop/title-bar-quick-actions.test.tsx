@@ -22,9 +22,6 @@ jest.mock("@/stores/ui/ui-store", () => ({
     selector({ requestOpenSettings }),
 }))
 
-const routerPush = jest.fn()
-jest.mock("next/navigation", () => ({ useRouter: () => ({ push: routerPush }) }))
-
 let mockPlatform: "tauri" | "web" | "mobile" = "tauri"
 jest.mock("@/hooks/use-platform", () => ({ usePlatform: () => mockPlatform }))
 
@@ -44,7 +41,6 @@ beforeEach(() => {
   toggleDesktopPetWindow.mockReset().mockResolvedValue(false)
   toastError.mockClear()
   requestOpenSettings.mockClear()
-  routerPush.mockClear()
   mockPlatform = "tauri"
   mockPetEnabled = true
 })
@@ -103,13 +99,12 @@ describe("TitleBarQuickActions", () => {
     expect(requestOpenSettings).toHaveBeenCalledWith("ocr")
   })
 
-  it("opens the capture settings where they live: the pet console's Insights", () => {
-    // Settings → Pet has no capture controls; `CaptureSettingsPanel` is mounted
-    // only in the console's Insights (inside Activity).
+  it("opens the capture settings where they live: Settings → Attention Radar", () => {
+    // The radar reads what is captured, so its section holds the capture
+    // sources (`components/radar/radar-settings-section.tsx`).
     render(<TitleBarQuickActions />)
     fireEvent.click(screen.getByTestId("quick-action-capture"))
-    expect(routerPush).toHaveBeenCalledWith("/settings?section=pet&petTab=insights")
-    expect(requestOpenSettings).not.toHaveBeenCalled()
+    expect(requestOpenSettings).toHaveBeenCalledWith("radar")
   })
 
   it("does not offer a pet toggle for a pet that is switched off", () => {
@@ -120,7 +115,7 @@ describe("TitleBarQuickActions", () => {
   })
 
   it.each(["web", "mobile"] as const)(
-    "keeps only OCR on %s, where the pet and its console cannot run (ADR-0058 D9)",
+    "keeps only OCR on %s, where the desktop pet cannot run (ADR-0273)",
     (platform) => {
       mockPlatform = platform
       render(<TitleBarQuickActions />)

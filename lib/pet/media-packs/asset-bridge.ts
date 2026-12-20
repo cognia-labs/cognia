@@ -221,10 +221,7 @@ function client(): MediaAssetClient {
 export function loadMediaSkinAsset(id: string): Promise<MediaPackAsset | undefined> {
   const role = getWindowRole()
   return getPetSkinRuntime().loadAsset(`media:${id}`, async () => {
-    const asset =
-      role === "overlay" || role === "popup"
-        ? await client().request(id)
-        : await getPetMediaPack(id)
+    const asset = role === "overlay" ? await client().request(id) : await getPetMediaPack(id)
     return validateMediaAsset(asset) ? asset : undefined
   })
 }

@@ -1,6 +1,6 @@
 ---
 title: Tray Panel
-description: The desktop tray icon opens a glance surface — Fleet, usage, quota, agenda, activity, quick actions, recents, pet, Get started and plugin modules, assembled from modules — that summarizes and routes, fed by one snapshot the main window publishes. The same modules make up the phone's home screen and its Glance drawer; a composable menu-bar title and the Capacity Dock read the same sources.
+description: The desktop tray icon opens a glance surface — Fleet, usage, quota, agenda, activity, quick actions, recents, Get started and plugin modules, assembled from modules — that summarizes and routes, fed by one snapshot the main window publishes. The same modules make up the phone's home screen and its Glance drawer; a composable menu-bar title and the Capacity Dock read the same sources.
 ---
 
 # Tray Panel
@@ -44,7 +44,6 @@ owner surface it routes to. A size a module does not support degrades to the nea
 | `activity` | compact · standard · expanded | Daily heatmap over 1 / 3 / 12 months, streaks, peak hour                                    | Settings › Subscription › Usage              |
 | `quick`    | compact · standard            | Desktop: the tray actions other than the primary. Phone: the layout's shortcut grid        | Settings › Desktop / the phone's layout editor |
 | `recents`  | compact · standard            | The last few conversations                                                                  | That conversation                            |
-| `pet`      | compact · standard            | Pet needs, and feed / play / pet / sleep / clean                                            | The pet page                                 |
 | `start`    | compact · standard · expanded | First steps on a new device, each checked against live state (see [Get started](#get-started)) | Each step's own door; no single owner      |
 | `plugin:<plugin>:<id>` | as the plugin declares | The stats, rows and actions a plugin publishes (see [Plugin modules](#plugin-modules))   | The plugin's own commands                    |
 
@@ -128,7 +127,7 @@ send(request) ───── glance://request ────▶ executeGlanceRequ
   reveal, on the first snapshot that arrives after it, so they always use the current catalogue.
 - **Requests.** `parseGlanceRequest` validates every request strictly. Routes close the panel once
   the main window took them; light requests (scope, usage scope, spend, activity range, size,
-  quota refresh / enable, pet care) keep it open. A request with no answer resolves to a timeout
+  quota refresh / enable) keep it open. A request with no answer resolves to a timeout
   after 15 s, so no spinner hangs.
 
 ## Ownership rules
@@ -201,8 +200,7 @@ while the drawer is open, nothing in the background.
 A standalone phone builds every slice from its own data. A paired phone builds recents (sessions
 sync) and Get started (its steps are the phone's) itself, and takes the rest from the desktop: Fleet
 (the island lives in desktop memory), usage and activity (`sessionUsage` does not sync), quota
-(`providerLimits` and the unlocked vault), the agenda, and the pet (whether it is on is a desktop
-setting).
+(`providerLimits` and the unlocked vault) and the agenda.
 
 ```
 phone                                      desktop main window
@@ -259,7 +257,7 @@ in settings sync):
   two once there is room, an `expanded` module spanning both (`GlanceStack` `variant="grid"`).
   `quick` is never offered: the composer and the rail already are the welcome's quick actions.
 - **Defaults and presets.** Get started (expanded, across the row), fleet, recents, agenda, quota
-  and usage show; activity and pet are available but hidden. The welcome has its own preset table
+  and usage show; activity is available but hidden. The welcome has its own preset table
   (`lib/glance/home-layout.ts`), each laid out to fill the grid's rows.
 - **Summary.** After the date, "2 things need you · 1 task running", from the fleet slice (awaiting
   plus failed; working plus running workflows). Each part brings the fleet card into view while it

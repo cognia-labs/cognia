@@ -12,8 +12,6 @@ import {
   TeamTriggerConfig,
   TeamTaskDispatchConfig,
   DesktopEventTriggerConfig,
-  PetEventTriggerConfig,
-  PetInteractConfig,
   AiPromptConfig,
   AiClassifyConfig,
   AiExtractConfig,
@@ -295,39 +293,6 @@ const messages = {
             "property-changed": "Property changed",
             "text-selection-changed": "Text selection changed",
           },
-        },
-      },
-      petEventTrigger: {
-        intro: "Fires when the desktop pet lifecycle changes.",
-        cooldownMs: { label: "Cooldown (ms)", hint: "Minimum time between fires." },
-        kinds: {
-          label: "Pet events",
-          hint: "Leave all off to fire on every supported pet lifecycle event.",
-          options: {
-            levelUp: "Level up",
-            evolved: "Evolved",
-            achievementUnlocked: "Achievement unlocked",
-            unwell: "Unwell",
-          },
-        },
-      },
-      petInteract: {
-        kind: {
-          label: "Interaction",
-          options: {
-            fed: "Feed",
-            played: "Play",
-            petted: "Pet",
-            talked: "Talk",
-            slept: "Sleep",
-            cleaned: "Clean",
-            treated: "Treat",
-          },
-        },
-        itemId: {
-          label: "Item id",
-          hint: "Optional shop item consumed by the pet controller.",
-          placeholder: "pet_item_",
         },
       },
       aiPrompt: {
@@ -870,35 +835,6 @@ describe("DesktopEventTriggerConfig", () => {
     expect(input.value).toBe("element-1")
     fireEvent.change(input, { target: { value: "element-2" } })
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ scope: "element-2" }))
-  })
-})
-
-describe("PetEventTriggerConfig", () => {
-  it("toggles lifecycle kinds and edits the cooldown", () => {
-    const onChange = jest.fn()
-    const { container } = wrap(<PetEventTriggerConfig params={{}} onChange={onChange} />)
-    expect(container.querySelector('[data-field="kinds"]')).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("pet-event-levelUp"))
-    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ kinds: ["levelUp"] }))
-    fireEvent.change(fieldInput(container, "cooldownMs"), { target: { value: "999999" } })
-    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ cooldownMs: 300000 }))
-  })
-
-  it("removes a lifecycle kind when toggled off", () => {
-    const onChange = jest.fn()
-    wrap(<PetEventTriggerConfig params={{ kinds: ["levelUp"] }} onChange={onChange} />)
-    fireEvent.click(screen.getByTestId("pet-event-levelUp"))
-    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ kinds: [] }))
-  })
-})
-
-describe("PetInteractConfig", () => {
-  it("renders interaction controls and propagates item id edits", () => {
-    const onChange = jest.fn()
-    const { container } = wrap(<PetInteractConfig params={{ kind: "fed" }} onChange={onChange} />)
-    expect(container.querySelector('[data-field="kind"]')).toBeInTheDocument()
-    fireEvent.change(fieldInput(container, "itemId"), { target: { value: "snack_1" } })
-    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ itemId: "snack_1" }))
   })
 })
 

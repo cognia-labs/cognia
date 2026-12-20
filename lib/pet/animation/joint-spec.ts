@@ -68,58 +68,6 @@ const IDLE: Record<PetSpecies, Tracks> = {
   chonk: { armL: turn(-10, 3, -8, 2), armR: turn(10, -3, 8, -2), trinket: turn(-6, 5, -3) },
 }
 
-function stride(species: PetSpecies, climbing: boolean): Tracks {
-  // One left-right pair spans two body bobs. Hold the supporting paw
-  // against the ground during the other paw's forward arc.
-  const stride = species === "penguin" || species === "turtle" ? 2.2 : 4
-  const lift = climbing ? -6 : -3.5
-  const reach = climbing ? 46 : 18
-  const tracks: Tracks = {
-    footL: [rest, frame(-12, stride, lift), rest, frame(6, -stride, 1.8), rest],
-    footR: [rest, frame(6, -stride, 1.8), rest, frame(-12, stride, lift), rest],
-    armL: turn(reach, 0, -reach),
-    armR: turn(-reach, 0, reach),
-    wingL: turn(7, 22, 6),
-    wingR: turn(-7, -22, -6),
-    head: turn(-3, 0, 3),
-    tail: turn(-12, 2, 8),
-    fringe: turn(10, -5, 9),
-    trinket: turn(-13, 0, 13),
-    earL: turn(-6, 5, -3),
-    earR: turn(3, -5, 6),
-    crest: turn(9, -8, 5),
-  }
-  switch (species) {
-    case "duck":
-    case "penguin":
-      // Counter the second bob so the body rocks over the opposite foot.
-      tracks.balance = turn(0, 0, -8)
-      break
-    case "rabbit":
-      tracks.footL = [rest, frame(-10, 1, -3), rest, frame(-10, 1, -3), rest]
-      tracks.footR = tracks.footL
-      tracks.earL = turn(-14, 6, -14, 6)
-      tracks.earR = turn(12, -8, 12, -8)
-      break
-    case "snail":
-    case "blob":
-      tracks.head = [rest, frame(3, 2, 1, 1.06, 0.94), frame(-1, 0, -1, 0.96, 1.05), rest]
-      tracks.fringe = turn(-4, 3)
-      break
-    case "ghost":
-    case "octopus":
-      tracks.tail = turn(14, -12)
-      tracks.armR = turn(5, -24, 8)
-      tracks.wingL = turn(19, -7, 6)
-      break
-    case "cactus":
-      tracks.armL = turn(-7, 8)
-      tracks.armR = turn(-8, 7)
-      break
-  }
-  return tracks
-}
-
 export function jointTracks(species: PetSpecies, pose: PetPose): Tracks {
   const raised = species === "cactus" || species === "octopus"
   const wave = raised
@@ -130,9 +78,6 @@ export function jointTracks(species: PetSpecies, pose: PetPose): Tracks {
   switch (pose) {
     case "idle":
       return IDLE[species]
-    case "walking":
-    case "climbing":
-      return stride(species, pose === "climbing")
     case "greeting":
     case "wave":
       return {
@@ -166,7 +111,6 @@ export function jointTracks(species: PetSpecies, pose: PetPose): Tracks {
         tail: turn(-9, 4),
         crest: turn(7, -10),
       }
-    case "sleepy":
     case "sleeping":
       return {
         head: [rest, frame(5, 0, 2, 1.02, 0.94), frame(5, 0, 2, 1.01, 0.97), rest],
@@ -190,7 +134,6 @@ export function jointTracks(species: PetSpecies, pose: PetPose): Tracks {
         crest: turn(13, -12),
       }
     }
-    case "fed":
     case "interacting":
       return {
         head: [rest, frame(3, 0, 3, 1, 0.95), rest, frame(-3, 0, 2), rest],
@@ -210,16 +153,6 @@ export function jointTracks(species: PetSpecies, pose: PetPose): Tracks {
         tail: turn(-10, 8, -6),
         crest: turn(-8, 15, -4),
       }
-    case "unwell":
-    case "sad":
-      return {
-        head: [rest, frame(6, 0, 2), rest],
-        earL: turn(-13),
-        earR: turn(13),
-        wingL: turn(-9),
-        wingR: turn(9),
-        crest: turn(10),
-      }
     case "error":
     case "surprised":
       return {
@@ -230,7 +163,6 @@ export function jointTracks(species: PetSpecies, pose: PetPose): Tracks {
         tail: turn(-13, 7),
       }
     case "land":
-    case "hatch":
       return {
         head: [
           rest,
@@ -246,8 +178,6 @@ export function jointTracks(species: PetSpecies, pose: PetPose): Tracks {
         fringe: turn(-12, 9, -3),
       }
     case "happy":
-    case "levelUp":
-    case "evolving":
       return {
         head: [rest, frame(-4, 0, 1, 1.04, 0.94), frame(3, 0, -1, 0.98, 1.04), rest],
         armL: turn(raised ? 12 : 42, 4),

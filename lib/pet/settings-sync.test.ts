@@ -99,8 +99,8 @@ it("projects only presentation settings from main for a late secondary window", 
       ...DEFAULT_PET_SETTINGS,
       desktopPet: { ...DEFAULT_PET_DESKTOP_OVERLAY, size: 256 },
       activeMediaPackId: "mp_whale",
-      llmSpeak: { enabled: true },
-      customBubbles: ["private phrase"],
+      // Fields outside the presentation projection never reach a secondary window.
+      ...({ privateNote: "private phrase", speech: { enabled: true } } as object),
     })
   const stop = startPetSettingsFollower({
     readPersisted: store.readPersisted,
@@ -117,7 +117,7 @@ it("projects only presentation settings from main for a late secondary window", 
     })
   )
   expect(JSON.stringify(bus.posted)).not.toContain("private phrase")
-  expect(JSON.stringify(bus.posted)).not.toContain("llmSpeak")
+  expect(JSON.stringify(bus.posted)).not.toContain("speech")
   stop()
 })
 
@@ -151,7 +151,10 @@ it("applies validated main presentation without reopening a secondary account da
   bus.deliver(PET_SETTINGS_CHANNEL, {
     ...message,
     presentationRevision: 3,
-    presentation: { ...message.presentation, size: NaN },
+    presentation: {
+      ...message.presentation,
+      desktopPet: { ...DEFAULT_PET_DESKTOP_OVERLAY, size: NaN },
+    },
   })
   await flush()
   expect(readPersisted).not.toHaveBeenCalled()
@@ -165,27 +168,27 @@ it("applies validated main presentation without reopening a secondary account da
 
 describe("updatePetSettings", () => {
   it("applies the updater to the PERSISTED record, not a caller snapshot", async () => {
-    const store = makeStore({ ...DEFAULT_PET_SETTINGS, size: 120 })
+    const store = makeStore({ ...DEFAULT_PET_SETTINGS, activeLive2dModelId: "model-120" })
     const bus = createBus()
     // Another window changed the size after this window booted.
-    await store.write({ ...store.get(), size: 160 })
+    await store.write({ ...store.get(), activeLive2dModelId: "model-160" })
 
-    const result = await updatePetSettings((latest) => ({ ...latest, mutedBubbles: true }), {
+    const result = await updatePetSettings((latest) => ({ ...latest, gazeFollowing: false }), {
       readPersisted: store.readPersisted,
       write: store.write,
       withLock: (task) => task(),
       openChannel: bus.open,
     })
 
-    expect(result.size).toBe(160)
-    expect(result.mutedBubbles).toBe(true)
+    expect(result.activeLive2dModelId).toBe("model-160")
+    expect(result.gazeFollowing).toBe(false)
     expect(store.get()).toEqual(result)
   })
 
   it("broadcasts one versioned change message carrying this realm's id", async () => {
     const store = makeStore(DEFAULT_PET_SETTINGS)
     const bus = createBus()
-    await updatePetSettings((latest) => ({ ...latest, size: 140 }), {
+    await updatePetSettings((latest) => ({ ...latest, activeLive2dModelId: "model-140" }), {
       readPersisted: store.readPersisted,
       write: store.write,
       withLock: (task) => task(),
@@ -215,7 +218,7 @@ describe("updatePetSettings", () => {
   it("runs the whole read-modify-write inside the lock", async () => {
     const store = makeStore(DEFAULT_PET_SETTINGS)
     const order: string[] = []
-    await updatePetSettings((latest) => ({ ...latest, size: 150 }), {
+    await updatePetSettings((latest) => ({ ...latest, activeLive2dModelId: "model-150" }), {
       readPersisted: async () => {
         order.push("read")
         return store.get()
@@ -250,11 +253,11 @@ describe("updatePetSettings", () => {
       openChannel: () => null,
     }
     await Promise.all([
-      updatePetSettings((l) => ({ ...l, size: 200 }), deps),
-      updatePetSettings((l) => ({ ...l, mutedBubbles: true }), deps),
+      updatePetSettings((l) => ({ ...l, activeLive2dModelId: "model-200" }), deps),
+      updatePetSettings((l) => ({ ...l, gazeFollowing: false }), deps),
     ])
-    expect(store.get().size).toBe(200)
-    expect(store.get().mutedBubbles).toBe(true)
+    expect(store.get().activeLive2dModelId).toBe("model-200")
+    expect(store.get().gazeFollowing).toBe(false)
   })
 
   it("falls back to an in-realm queue when the Web Lock API is missing", async () => {
@@ -262,10 +265,10 @@ describe("updatePetSettings", () => {
     const store = makeStore(DEFAULT_PET_SETTINGS)
     const deps = { readPersisted: store.readPersisted, write: store.write, openChannel: () => null }
     await Promise.all([
-      updatePetSettings((l) => ({ ...l, size: 180 }), deps),
+      updatePetSettings((l) => ({ ...l, activeLive2dModelId: "model-180" }), deps),
       updatePetSettings((l) => ({ ...l, lowPower: true }), deps),
     ])
-    expect(store.get().size).toBe(180)
+    expect(store.get().activeLive2dModelId).toBe("model-180")
     expect(store.get().lowPower).toBe(true)
   })
 
@@ -274,7 +277,7 @@ describe("updatePetSettings", () => {
     Object.defineProperty(navigator, "locks", { value: { request }, configurable: true })
     try {
       const store = makeStore(DEFAULT_PET_SETTINGS)
-      await updatePetSettings((l) => ({ ...l, size: 130 }), {
+      await updatePetSettings((l) => ({ ...l, activeLive2dModelId: "model-130" }), {
         readPersisted: store.readPersisted,
         write: store.write,
         openChannel: () => null,
@@ -284,7 +287,7 @@ describe("updatePetSettings", () => {
         { mode: "exclusive" },
         expect.any(Function)
       )
-      expect(store.get().size).toBe(130)
+      expect(store.get().activeLive2dModelId).toBe("model-130")
     } finally {
       delete (navigator as unknown as { locks?: unknown }).locks
     }
@@ -341,10 +344,12 @@ describe("startPetSettingsFollower", () => {
       openChannel: bus.open,
       applyLocal,
     })
-    await store.write({ ...store.get(), size: 210 })
+    await store.write({ ...store.get(), activeLive2dModelId: "model-210" })
     bus.deliver(PET_SETTINGS_CHANNEL, { v: 1, kind: "pet-settings-changed", from: "other" })
     await flush()
-    expect(applyLocal).toHaveBeenCalledWith(expect.objectContaining({ size: 210 }))
+    expect(applyLocal).toHaveBeenCalledWith(
+      expect.objectContaining({ activeLive2dModelId: "model-210" })
+    )
     dispose()
   })
 
@@ -447,7 +452,7 @@ describe("default deps", () => {
       petSettingsView: { applyLocal: jest.Mock }
     }
     const { getSettings } = jest.requireMock("@/lib/db/settings") as { getSettings: jest.Mock }
-    const fresh = { ...DEFAULT_PET_SETTINGS, size: 222 }
+    const fresh = { ...DEFAULT_PET_SETTINGS, activeLive2dModelId: "model-222" }
     getSettings.mockResolvedValue({ petSettings: fresh })
     const bus = createBus()
     const dispose = startPetSettingsFollower({ openChannel: bus.open })
@@ -464,12 +469,14 @@ describe("default deps", () => {
     const { getSettings } = jest.requireMock("@/lib/db/settings") as { getSettings: jest.Mock }
     const save = petSettingsView.update.mockResolvedValue(undefined)
     getSettings.mockResolvedValue({ petSettings: undefined })
-    const next = await updatePetSettings((l) => ({ ...l, size: 111 }), {
+    const next = await updatePetSettings((l) => ({ ...l, activeLive2dModelId: "model-111" }), {
       withLock: (task) => task(),
       openChannel: () => null,
     })
-    expect(save).toHaveBeenCalledWith({ petSettings: { ...DEFAULT_PET_SETTINGS, size: 111 } })
-    expect(next.size).toBe(111)
+    expect(save).toHaveBeenCalledWith({
+      petSettings: { ...DEFAULT_PET_SETTINGS, activeLive2dModelId: "model-111" },
+    })
+    expect(next.activeLive2dModelId).toBe("model-111")
   })
 })
 
@@ -568,7 +575,7 @@ it("passes a captured database and active guard through the serialized settings 
     options!.scope!.assertActive()
     return { petSettings: DEFAULT_PET_SETTINGS } as never
   })
-  const pending = updatePetSettings((latest) => ({ ...latest, mutedBubbles: true }))
+  const pending = updatePetSettings((latest) => ({ ...latest, gazeFollowing: false }))
   const rejected = expect(pending).rejects.toThrow("Pet account changed")
   await flush()
   expect(resume).toBeDefined()

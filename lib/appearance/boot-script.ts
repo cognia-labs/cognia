@@ -27,14 +27,14 @@ export type BootMirrorKey = (typeof BOOT_MIRROR_KEYS)[number]
 export const BOOT_MIRROR_STORAGE_KEY = "cognia.appearance.mirror"
 
 /**
- * Routes rendered inside a transparent desktop-pet window (the sprite and its
- * click popup). The boot script marks `<html data-pet-overlay>` on them before
+ * Routes rendered inside a transparent desktop-pet window (the pet figure).
+ * The boot script marks `<html data-pet-overlay>` on them before
  * the first paint, so the page is transparent even when no React ever runs:
  * the native safety net force-reveals a sprite window whose renderer never
  * signalled its first frame, and the views set the same attribute only from
  * an effect, after hydration — without this that reveal showed an opaque box.
  */
-export const PET_OVERLAY_ROUTE_PATTERN = /^\/pet-(?:overlay|popup)(?:\.html)?(?:\/|$)/
+export const PET_OVERLAY_ROUTE_PATTERN = /^\/pet-overlay(?:\.html)?(?:\/|$)/
 
 /**
  * Mirror payload. The four flat color keys are the original FOUC-critical

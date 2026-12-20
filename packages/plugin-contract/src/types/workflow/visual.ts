@@ -322,13 +322,10 @@ export type WorkflowNodeKind =
   // workflow-spawned tabs are excluded to prevent self-trigger loops).
   // TS-hook trigger — fan-out lives in `lib/terminal/command-trigger.ts`.
   | "trigger.terminal.command"
-  // Desktop-pet lifecycle trigger (levelUp/evolved/achievementUnlocked/unwell)
-  // + nurture action. Runner lives in `lib/workflow/runtime/pet-event-trigger.ts`.
-  | "trigger.pet.event"
   | "trigger.issue.event"
   // Plan trail (ADR-0045). One kind with a `kinds[]` filter, the way
-  // `trigger.issue.event` covers seven and `trigger.pet.event` four. Until
-  // this, `action.plan.*` had seventeen nodes and nothing to react to one.
+  // `trigger.issue.event` covers seven. Until this, `action.plan.*` had
+  // seventeen nodes and nothing to react to one.
   | "trigger.plan.event"
   // A scheduled task settled (ADR-0128 / 0167). Fired from the settle point in
   // the scheduler's own `finally`, which is the only place that sees every
@@ -345,7 +342,6 @@ export type WorkflowNodeKind =
   // trigger's whole point is to fire while the app sits in the tray. Its mute
   // window is what stops a workflow's own writes re-triggering it.
   | "trigger.file.watch"
-  | "action.pet.interact"
   // Chained workflows (ADR-0081): fires when another workflow's run reaches a
   // terminal status (succeeded/failed). Emitted by the orchestrator through
   // `lib/workflow/runtime/workflow-completion-fanout.ts` with a chain-depth
@@ -618,14 +614,12 @@ export const WORKFLOW_NODE_KINDS: readonly WorkflowNodeKind[] = [
   "action.terminal.readRecent",
   "action.terminal.waitForExit",
   "trigger.terminal.command",
-  "trigger.pet.event",
   "trigger.issue.event",
   "trigger.plan.event",
   "trigger.scheduler.taskCompleted",
   "trigger.capture.item",
   "trigger.memory.written",
   "trigger.file.watch",
-  "action.pet.interact",
   "trigger.workflow.completed",
   "ai.prompt",
   "ai.classify",

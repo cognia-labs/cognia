@@ -157,6 +157,17 @@ describe("PetAppearanceControls", () => {
     expect(patch).toHaveBeenCalledWith({ gazeFollowing: false })
   })
 
+  it("keeps low-power mode off by default and lets the user turn it on", () => {
+    const patch = jest.fn()
+    render(
+      <PetAppearanceControls pet={{ ...DEFAULT_PET_SETTINGS, lowPower: undefined }} patch={patch} />
+    )
+    const lowPower = screen.getByRole("switch", { name: /low-power mode/i })
+    expect(lowPower).not.toBeChecked()
+    fireEvent.click(lowPower)
+    expect(patch).toHaveBeenCalledWith({ lowPower: true })
+  })
+
   it("warns when the live2d skin is selected but the core is missing", () => {
     coreAvailable = false
     render(

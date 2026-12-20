@@ -1,14 +1,8 @@
 // One answer to "may the pet subsystem act in this webview, right now?".
 //
-// Before this module the same question was asked in three different shapes:
-// `PetMount` computed `enabled && !secondary && !isMobile` inline, the command
-// registry asked nothing at all, and the plugin API asked only about the `pet`
-// capability. Three call sites, three answers, and the two that disagreed with
-// `PetMount` were the ones that could still award XP.
-//
-// The predicate is pure and framework-free on purpose: the React mount, the
-// command handlers, the agent tools, and the access gate all need it, and only
-// one of those is a component.
+// The React mount, the command handlers, the agent tool, the slash command and
+// the plugin API all ask it, so they never disagree. The predicate is pure and
+// framework-free on purpose: only one of those callers is a component.
 
 import type { Platform } from "@/lib/platform/detect"
 import { detectPlatform } from "@/lib/platform/detect"
@@ -18,11 +12,11 @@ import { getWindowRole, isSecondaryOverlayRole, type WindowRole } from "@/lib/pl
  * Why the pet may not act here.
  *
  * - `unsupported-host`: web and Capacitor mobile. The pet belongs to the
- *   native desktop shell; these hosts must not mount its widget or controller,
- *   even when synced settings still have the pet enabled.
- * - `secondary-window`: a transparent least-privilege pet window (overlay or
- *   popup) or another secondary overlay. These render presentation only. The
- *   controller lives solely in the main window, or XP double-awards.
+ *   native desktop shell; these hosts must not mount its runtime, even when
+ *   synced settings still have the pet enabled.
+ * - `secondary-window`: the pet figure's least-privilege window or another
+ *   secondary overlay. These render presentation only; the runtime lives
+ *   solely in the main window, the one that holds the account database.
  * - `disabled`: the user turned the pet off in Settings.
  */
 export type PetUnavailableReason = "unsupported-host" | "secondary-window" | "disabled"

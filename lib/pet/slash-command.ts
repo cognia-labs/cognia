@@ -2,62 +2,68 @@
 // (`lib/pet/module.ts`) lists the command, so the composer's picker shows it
 // without loading this file (ADR-0250 §14).
 //
-// Surface (7 subcommands):
-//   /pet | /pet status   — push a status card (name, stage, level, needs, care)
-//   /pet feed|play|pet|sleep|clean|treat — drive the matching care interaction
+// Surface (ADR-0273):
+//   /pet | /pet status — whether the pet is on, its figure shows, and do not disturb
+//   /pet show          — raise the pet figure (a summon, which switches the pet on)
+//   /pet dnd [30m|1h|2h|4h|off] — start do not disturb (default 1 hour) or end it
 //
-// The interactions go through the pet's access gate
-// (`requestPetInteraction({kind:"user"}, kind)`), the same door the global
-// hotkey and the tray use, so availability, the kind whitelist and the burst
-// bucket all apply, and XP, needs and achievements stay owned by the
-// controller. This used to emit straight onto the bus and always confirm, so
-// on the web, on mobile, or with the pet switched off (no controller
-// listening) it reported "Fed your pet." while nothing happened. Output is
-// chat-facing markdown (English, like the sibling /goal and /status commands).
+// Output is chat-facing markdown (English, like the sibling /goal and /status
+// commands). Every answer is one the pet can stand behind: a host that cannot
+// run the pet says so before anything is read or written.
 
 import type { SlashContext } from "@cognia/plugin-contract/lib/slash-commands/builtin"
-import { getPetProfile } from "@/lib/db/pet"
-import type { PetAccessResult, PetInteractionKind, PetRefusal } from "@/lib/pet/access/gate"
 import type { PetAvailability, PetUnavailableReason } from "@/lib/pet/access/availability"
-import { normalizeInteractionGate, remainingCooldownMs } from "@/lib/pet/interaction/gate"
-import { computePetView } from "@/lib/pet/runtime/pet-view"
-import { levelProgress } from "@/lib/pet/xp/leveling"
+import type { PetState } from "@cognia/plugin-contract/types/pet/index"
+import type { PetDndResult } from "@/lib/pet/set-dnd"
+import {
+  DEFAULT_PET_DND_MS,
+  isPetDndActive,
+  PET_DND_PRESETS,
+  type PetDndPresetKey,
+} from "@/lib/pet/dnd"
 
-export type PetSubcommand = "status" | "feed" | "play" | "pet" | "sleep" | "clean" | "treat"
+export type PetSubcommand = "status" | "show" | "dnd"
 
-const INTERACTION_EVENT_BY_SUB: Partial<Record<PetSubcommand, PetInteractionKind>> = {
-  feed: "fed",
-  play: "played",
-  pet: "petted",
-  sleep: "slept",
-  clean: "cleaned",
-  treat: "treated",
+/** `/pet dnd` durations, in the words a person types: the presets' lengths. */
+const DND_WORDS: Readonly<Record<PetDndPresetKey, string>> = {
+  halfHour: "30m",
+  hour: "1h",
+  twoHours: "2h",
+  fourHours: "4h",
 }
+const DND_DURATIONS: Readonly<Record<string, number>> = Object.fromEntries(
+  PET_DND_PRESETS.map((preset) => [DND_WORDS[preset.key], preset.ms])
+)
 
-const INTERACTION_CONFIRMATION: Partial<Record<PetSubcommand, string>> = {
-  feed: "🍪 Fed your pet.",
-  play: "🎮 Played with your pet.",
-  pet: "💛 Petted your pet.",
-  sleep: "🌙 Tucked your pet in for a nap.",
-  clean: "🫧 Cleaned your pet.",
-  treat: "🎁 Gave your pet a treat.",
-}
+const USAGE = "Usage: `/pet <status | show | dnd [30m | 1h | 2h | 4h | off]>`"
+
+export type PetCommand =
+  { sub: "status" } | { sub: "show" } | { sub: "dnd"; durationMs: number | null }
 
 export interface PetCommandResult {
   /** Markdown pushed into the chat as a system message. */
   system: string
 }
 
-/** Injection seams, mirroring `PetAccessDeps`; both default to the live pet. */
+/** What the pet is doing now, for `/pet status`. */
+export interface PetCommandStatus {
+  figureVisible: boolean
+  state: PetState
+}
+
+/** Injection seams; every one defaults to the live pet. */
 export interface PetCommandDeps {
   /** May the pet act in this webview right now, and if not, why. */
   availability?: () => PetAvailability | Promise<PetAvailability>
-  /** Drive one interaction through the access gate. */
-  interact?: (kind: PetInteractionKind) => Promise<PetAccessResult>
+  status?: () => Promise<PetCommandStatus>
+  /** Raise the figure; resolves whether it is on screen. */
+  show?: () => Promise<boolean>
+  /** Start (`durationMs`) or end (`null`) do not disturb. */
+  setDnd?: (durationMs: number | null) => Promise<PetDndResult>
 }
 
-// Reached lazily: the gate pulls the settings store and the plugin rate
-// limiter, which the parse-only paths of this module never need.
+// Reached lazily: these pull the settings store and Dexie, which the
+// parse-only paths of this module never need.
 async function liveAvailability(): Promise<PetAvailability> {
   const [{ resolveLivePetAvailability }, { petSettingsView }, { DEFAULT_PET_SETTINGS }] =
     await Promise.all([
@@ -65,112 +71,79 @@ async function liveAvailability(): Promise<PetAvailability> {
       import("@/lib/pet/settings"),
       import("@cognia/plugin-contract/types/pet/index"),
     ])
-  // Read exactly the way the gate's `readEnabled` does, so the two never
-  // disagree about an unset setting.
   const pet = petSettingsView.get()?.petSettings ?? DEFAULT_PET_SETTINGS
   return resolveLivePetAvailability(pet.enabled)
 }
 
-async function liveInteract(kind: PetInteractionKind): Promise<PetAccessResult> {
-  const { requestPetInteraction } = await import("@/lib/pet/access/gate")
-  return requestPetInteraction({ kind: "user" }, kind)
+async function liveStatus(): Promise<PetCommandStatus> {
+  const [{ getPetState }, { isPetWindowOpen }] = await Promise.all([
+    import("@/lib/db/pet"),
+    import("@/lib/tauri/pet-window"),
+  ])
+  const [state, figureVisible] = await Promise.all([getPetState(), isPetWindowOpen()])
+  return { state, figureVisible }
 }
 
-const SWITCHED_OFF_INTERACTION =
-  "💤 Your pet is switched off. Turn it on in **Settings → Pet** (or summon it from the tray), then try again."
+async function liveShow(): Promise<boolean> {
+  const { openDesktopPetWindow } = await import("@/lib/pet/commands")
+  return openDesktopPetWindow()
+}
+
+async function liveSetDnd(durationMs: number | null): Promise<PetDndResult> {
+  const { endPetDnd, startPetDnd } = await import("@/lib/pet/set-dnd")
+  return durationMs === null ? endPetDnd() : startPetDnd(durationMs)
+}
 
 /** Structural refusals: nothing the user can toggle here would change them. */
 function structuralRefusal(reason: Exclude<PetUnavailableReason, "disabled">): string {
   switch (reason) {
     case "unsupported-host":
-      return "🖥️ The pet lives in the Cognia desktop app. Open the desktop app to check on it or care for it."
+      return "🖥️ The pet lives in the Cognia desktop app. Open the desktop app to use it."
     case "secondary-window":
-      return "The pet can only be cared for from the main Cognia window."
+      return "The pet can only be controlled from the main Cognia window."
   }
 }
 
-function refusalMessage(refusal: PetRefusal): string {
-  switch (refusal.code) {
-    case "unavailable":
-      return refusal.reason === "disabled"
-        ? SWITCHED_OFF_INTERACTION
-        : structuralRefusal(refusal.reason)
-    case "rate-limited":
-      return "Too many pet actions in a row — give it a moment."
-    case "kind-not-allowed":
-      return `\`${refusal.kind}\` is not a pet action.`
-    case "unknown-item":
-    case "item-not-owned":
-      return `Your pet doesn't have \`${refusal.itemId}\`.`
-    case "item-kind-mismatch":
-      return `\`${refusal.itemId}\` isn't for that.`
-    // The gate leaves a user subject's cooldown and hatch state to the
-    // controller (whose bubble answers), so /pet never sees these three. They
-    // still read sensibly if that ever changes.
-    case "uninitialized":
-      return "No pet yet — the pet hatches once the widget is enabled (Settings → Pet)."
-    case "not-hatched":
-      return "Your pet is still an egg — hatch it in the pet panel first."
-    case "cooling-down":
-      return `Your pet is still recovering — try again in ${Math.ceil(refusal.retryAfterMs / 1000)}s.`
-  }
-}
-
-/** Parse the arg string into a subcommand; empty → status, unknown → error. */
-export function parsePetArgs(args: string): { sub: PetSubcommand } | { error: string } {
-  const head = (args ?? "").trim().split(/\s+/)[0]?.toLowerCase() ?? ""
+/** Parse the arg string; empty → status, unknown → error. */
+export function parsePetArgs(args: string): PetCommand | { error: string } {
+  const [head = "", value = ""] = (args ?? "").trim().toLowerCase().split(/\s+/)
   if (!head || head === "status") return { sub: "status" }
-  if (head in INTERACTION_EVENT_BY_SUB) return { sub: head as PetSubcommand }
-  return {
-    error: `Unknown subcommand \`${head}\`. Usage: \`/pet <status | feed | play | pet | sleep | clean | treat>\``,
+  if (head === "show") return { sub: "show" }
+  if (head === "dnd") {
+    if (!value) return { sub: "dnd", durationMs: DEFAULT_PET_DND_MS }
+    if (value === "off") return { sub: "dnd", durationMs: null }
+    const durationMs = DND_DURATIONS[value]
+    if (durationMs !== undefined) return { sub: "dnd", durationMs }
+    return { error: `Unknown do-not-disturb length \`${value}\`. ${USAGE}` }
   }
+  return { error: `Unknown subcommand \`${head}\`. ${USAGE}` }
 }
 
-async function commandStatus(now: number, switchedOff: boolean): Promise<PetCommandResult> {
-  const profile = await getPetProfile()
-  if (!profile) {
-    return {
-      system: "No pet yet — the pet hatches once the widget is enabled (Settings → Pet).",
-    }
-  }
-  if (!profile.soul) {
-    return {
-      system: "🥚 Your pet is still an egg — open Settings → Pet to hatch it.",
-    }
-  }
-  const view = computePetView(profile, null, now)
-  const progress = levelProgress(profile.xp)
+function formatUntil(until: number): string {
+  return new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+}
+
+function statusMessage(status: PetCommandStatus, switchedOff: boolean, now: number): string {
+  const dnd = isPetDndActive(status.state.dndUntil, now)
+    ? `on until ${formatUntil(status.state.dndUntil!)}`
+    : "off"
   const lines = [
-    `### ${profile.soul.name}`,
+    "### Desktop pet",
     "",
-    `- **Stage**: ${profile.stage} · **Level** ${progress.level} (${progress.intoLevel}/${progress.span} XP)`,
-    `- **Needs**: energy ${Math.round(view.needs.energy)} · mood ${Math.round(view.needs.mood)} · bond ${Math.round(view.needs.bond)}`,
-    `- **Condition**: ${view.condition === "unwell" ? "🤒 unwell — needs care" : "✅ well"}`,
+    `- **Pet**: ${switchedOff ? "switched off" : "on"}`,
+    `- **Figure**: ${status.figureVisible ? "on the desktop" : "hidden"}`,
+    `- **Do not disturb**: ${dnd}`,
   ]
-  if (typeof profile.coins === "number") {
-    lines.push(`- **Coins**: ${Math.floor(profile.coins)}`)
-  }
-  if (profile.streak && profile.streak.days > 0) {
-    lines.push(`- **Care streak**: ${profile.streak.days} day(s)`)
-  }
   if (switchedOff) {
-    lines.push(
-      "",
-      "_The pet is switched off — nothing reacts until you turn it on in **Settings → Pet**._"
-    )
+    lines.push("", "_Turn it on in **Settings → Pet**, or bring it back with `/pet show`._")
   }
-  return { system: lines.join("\n") }
+  return lines.join("\n")
 }
 
 /**
- * Dispatch a parsed `/pet` invocation.
- *
- * Every answer is one the pet can stand behind: a host that cannot run the pet
- * says so before any profile is read, a switched-off pet shows its record but
- * refuses care, an egg points at the console, and an action still cooling is
- * refused with the wait instead of being confirmed and then dropped by the
- * controller. The cooldown read is advisory (the controller stays the
- * authority, and its refusal bubble covers a tap that races this check).
+ * Dispatch a parsed `/pet` invocation. Do not disturb is the pet's own record,
+ * so it can be set while the pet is switched off: switching the pet back on
+ * then does not interrupt.
  */
 export async function dispatchPetSubcommand(
   args: string,
@@ -186,30 +159,32 @@ export async function dispatchPetSubcommand(
   }
   const switchedOff = !availability.available
 
-  if (parsed.sub === "status") return await commandStatus(now, switchedOff)
-  if (switchedOff) return { system: SWITCHED_OFF_INTERACTION }
-
-  const profile = await getPetProfile()
-  if (!profile?.soul) {
-    return { system: "🥚 Your pet hasn't hatched yet — open Settings → Pet to hatch it first." }
-  }
-  const kind = INTERACTION_EVENT_BY_SUB[parsed.sub]!
-  const waitMs = remainingCooldownMs(normalizeInteractionGate(profile.interactionGate), kind, now)
-  if (waitMs > 0) {
-    return {
-      system: `⏳ Your pet is still enjoying the last one — try \`/pet ${parsed.sub}\` again in ${Math.ceil(waitMs / 1000)}s.`,
+  switch (parsed.sub) {
+    case "status":
+      return { system: statusMessage(await (deps.status ?? liveStatus)(), switchedOff, now) }
+    case "show": {
+      const shown = await (deps.show ?? liveShow)()
+      if (!shown) return { system: "The pet's window could not be opened." }
+      return {
+        system: switchedOff ? "🐾 Switched the pet on and brought it back." : "🐾 Here it is.",
+      }
+    }
+    case "dnd": {
+      const result = await (deps.setDnd ?? liveSetDnd)(parsed.durationMs)
+      if (!result.ok) return { system: `That length is not allowed. ${USAGE}` }
+      return {
+        system:
+          result.dndUntil === null
+            ? "🔔 Do not disturb is off."
+            : `🔕 Do not disturb until ${formatUntil(result.dndUntil)}.`,
+      }
     }
   }
-
-  const result = await (deps.interact ?? liveInteract)(kind)
-  if (!result.ok) return { system: refusalMessage(result.refusal) }
-  return { system: INTERACTION_CONFIRMATION[parsed.sub]! }
 }
 
 /**
- * The `/pet` handler. Desktop-app only, like the pet itself (ADR-0058): it
- * stays listed on every host, following `/record-skill`, and answers honestly
- * where the pet cannot run instead of confirming care nothing received.
+ * The `/pet` handler. Desktop-app only, like the pet itself: it stays listed
+ * on every host and answers honestly where the pet cannot run.
  */
 export async function run(ctx: SlashContext): Promise<void> {
   const result = await dispatchPetSubcommand(ctx.args)

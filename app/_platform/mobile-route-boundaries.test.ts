@@ -148,7 +148,6 @@ it.each(bodyCases)(
 
 const windows = {
   "pet-overlay": "@/components/pet/pet-overlay-view",
-  "pet-popup": "@/components/pet/pet-popup-view",
   island: "@/components/fleet/island-view",
   "selection-toolbar": "@/components/selection-toolbar/selection-toolbar-view",
   "selection-toolbar/region-picker":

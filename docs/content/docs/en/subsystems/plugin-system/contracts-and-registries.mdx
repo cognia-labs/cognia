@@ -128,22 +128,17 @@ export function reportRegistryConflict(info: RegistryConflictInfo): void {
 | `workflow-template-registry.ts` | `PluginWorkflowTemplateDef` (validating) | `defineWorkflowTemplate` | `registerWorkflowTemplate :111`, `validateWorkflowTemplateRequires :77`, `getWorkflowTemplateWarnings :124` |
 | `shared-memory-adapter-registry.ts` | `PluginSharedMemoryAdapterDef` (plain) | `defineSharedMemoryAdapter` | `registerSharedMemoryAdapter :24`, `unregisterSharedMemoryAdaptersByPlugin :28` |
 | `command-safety-registry.ts` | `ToolRules` per pluginId (plain, merge) | (none — `ctx.terminal` imperative) | `registerPluginCommandRules :30`, `getPluginCommandRulesets :48` |
-| `pet-achievement-registry.ts` | `PluginPetAchievementDef` (plain, data-only condition DSL) | (manifest `petAchievements`) | `registerPetAchievement`, `compilePluginAchievement`, `listCompiledPluginAchievements` |
-| `pet-item-registry.ts` | `PluginPetItemDef` (plain, data-only) | (manifest `petItems`) | `registerPetItem`, `projectPluginItem`, `listProjectedPluginItems` |
 | `../pi-packages/registry.ts` (ADR-0210) | `PluginPiPackageDef` + install root (plain, keyed `<pluginId>/<id>`) | `definePiPackage` | `registerContributedPiPackage`, `listContributedPiPackages`, `getContributedPiPackage`; paths resolved by `resolveContributedPiPackage` |
 | `createOverlayRegistry.ts` | factory — substrate | — | `createOverlayRegistry :144` |
 | `createValidatingOverlayRegistry.ts` | factory — requires-warning wrapper | — | `createValidatingOverlayRegistry :63` |
 
 ## Desktop-pet integration surface
 
-The pet subsystem (ADR-0058) exposes four coordinated plugin surfaces:
+The pet subsystem (ADR-0273) exposes one read-only plugin surface:
 
-- **`ctx.pet`** (capability `pet`; permissions `pet:read` / `pet:interact`, `lib/plugin/api/pet-api.ts`) — read the PII-safe pet summary, subscribe to sanitized events, emit nurture interactions, and grant XP/coin rewards. Rewards are rate-limited (token buckets `pet:interact` / `pet:emit`) and clamped against a per-plugin daily budget (50 XP / 100 coins, `lib/pet/access/reward-budget.ts`); lifecycle kinds are not emittable. Availability, the kind whitelist, the burst bucket, item ownership and the budget are all decided by the shared pet access gate (`lib/pet/access/gate.ts`), which the command registry and the agent tools call too, so `ctx.pet` is a thin adapter over the same rules rather than the only path that enforces them.
-- **Hooks** — `onPetInteract`, `onPetLevelUp`, `onPetEvolved`, `onPetAchievementUnlocked`, `onPetUnwell`, dispatched fire-and-forget by `lib/pet/runtime/pet-controller.ts`. Payloads carry no event meta (PII red-line); radar/passive kinds never dispatch.
-- **UI slots** — `pet.console.tab` (a host-owned "Plugins" tab in the /pet console, shown only while a contribution exists) and `pet.panel.actions` (interaction-panel action row, limit 4). Context bag: `level` / `stage` / `mood` / `condition`.
-- **Workflow nodes** — the built-in `trigger.pet.event` (levelUp / evolved / achievementUnlocked / unwell, runner in `lib/pet/workflow-trigger.ts`) and `action.pet.interact`.
+- **`ctx.pet`** (capability `pet`; permission `pet:read`, `lib/plugin/api/pet-api.ts`) — `getAvailability()`, `getView()` and `onEvent(cb)`. The view is `{ enabled, figureVisible, doNotDisturb }`, projected from the pet's `pet.status` topic, so the API reads no pet code and no table and carries no conversation text or appearance data. Availability is the same predicate the pet's mount, commands and agent tool use (`resolvePetAvailability`, `lib/pet/access/availability.ts`). Without the capability every method is a warn-once no-op; without the permission the guard fails closed.
 
-`plugins/pet-daily-quests` is the end-to-end reference (quest board in the console tab, rewards through the budgeted API, goal hook integration).
+ADR-0273 deleted the nurture surfaces: `pet:interact` with `interact` / `emitEvent` / `getSummary` / `getRemainingBudget` and the reward budget, the five `onPet*` hook points, the `pet.console.tab` and `pet.panel.actions` slots, the `pet-item` / `pet-achievement` manifest contributions, and the workflow nodes `trigger.pet.event` and `action.pet.interact`. Deliveries (`deliver` behind `pet:deliver`, ADR-0273 §10) are planned, not built. The first-party `pet-daily-quests` plugin is gone from the product's plugin lists; its frozen mirror under `plugins/` stays until the next cognia-plugins release. See the [Desktop pet API](../../plugin-dev/pet).
 
 ## SDK define*() catalog
 

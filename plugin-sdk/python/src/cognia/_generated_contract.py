@@ -146,7 +146,6 @@ VALID_PERMISSIONS = (
     "native:filesystem",
     "native:process",
     "pet:read",
-    "pet:interact",
     "hooks:chat-intercept",
 )
 
@@ -240,8 +239,6 @@ VALID_CAPABILITIES = (
     "uri-handler",
     "editor",
     "pet",
-    "pet-achievement",
-    "pet-item",
     "bot",
     "library",
 )
@@ -457,12 +454,6 @@ CAPABILITY_FIELDS = {
     "uri-handler": [],
     "editor": [],
     "pet": [],
-    "pet-achievement": [
-        "petAchievements",
-    ],
-    "pet-item": [
-        "petItems",
-    ],
     "bot": [
         "bots",
     ],
@@ -551,8 +542,6 @@ CAPABILITY_SUPPORT = {
     "uri-handler": "supported",
     "editor": "supported",
     "pet": "supported",
-    "pet-achievement": "supported",
-    "pet-item": "supported",
     "bot": "supported",
     "library": "supported",
 }
@@ -636,8 +625,6 @@ CAPABILITY_INTRODUCED_VERSIONS = {
     "uri-handler": "0.1.0",
     "editor": "0.1.0",
     "pet": "0.1.0",
-    "pet-achievement": "0.1.0",
-    "pet-item": "0.1.0",
     "bot": "0.1.0",
     "library": "0.2.0",
 }
@@ -721,8 +708,6 @@ CAPABILITY_MINIMUM_HOST_VERSIONS = {
     "uri-handler": "0.1.0",
     "editor": "0.1.0",
     "pet": "0.1.0",
-    "pet-achievement": "0.1.0",
-    "pet-item": "0.1.0",
     "bot": "0.1.0",
     "library": "0.2.0",
 }
@@ -1216,20 +1201,6 @@ MANIFEST_CONTRIBUTIONS = [
         "field": "authProviders",
         "capabilities": [
             "auth-provider",
-        ],
-        "execution": "host",
-    },
-    {
-        "field": "petAchievements",
-        "capabilities": [
-            "pet-achievement",
-        ],
-        "execution": "host",
-    },
-    {
-        "field": "petItems",
-        "capabilities": [
-            "pet-item",
         ],
         "execution": "host",
     },
@@ -2082,24 +2053,6 @@ PLUGIN_POINT_CONTRACTS = [
         "formFactor": "block",
     },
     {
-        "id": "pet.console.tab",
-        "kind": "ui-slot",
-        "stability": "stable",
-        "status": "implemented",
-        "introducedIn": "0.1.0",
-        "permission": "extension:ui",
-        "formFactor": "panel",
-    },
-    {
-        "id": "pet.panel.actions",
-        "kind": "ui-slot",
-        "stability": "stable",
-        "status": "implemented",
-        "introducedIn": "0.1.0",
-        "permission": "extension:ui",
-        "formFactor": "row",
-    },
-    {
         "id": "perf.panel",
         "kind": "ui-slot",
         "stability": "stable",
@@ -2649,46 +2602,6 @@ PLUGIN_POINT_CONTRACTS = [
         "stability": "stable",
         "status": "implemented",
         "introducedIn": "0.1.0",
-    },
-    {
-        "id": "onPetInteract",
-        "kind": "hook",
-        "stability": "stable",
-        "status": "implemented",
-        "introducedIn": "0.1.0",
-        "permission": "pet:read",
-    },
-    {
-        "id": "onPetLevelUp",
-        "kind": "hook",
-        "stability": "stable",
-        "status": "implemented",
-        "introducedIn": "0.1.0",
-        "permission": "pet:read",
-    },
-    {
-        "id": "onPetEvolved",
-        "kind": "hook",
-        "stability": "stable",
-        "status": "implemented",
-        "introducedIn": "0.1.0",
-        "permission": "pet:read",
-    },
-    {
-        "id": "onPetAchievementUnlocked",
-        "kind": "hook",
-        "stability": "stable",
-        "status": "implemented",
-        "introducedIn": "0.1.0",
-        "permission": "pet:read",
-    },
-    {
-        "id": "onPetUnwell",
-        "kind": "hook",
-        "stability": "stable",
-        "status": "implemented",
-        "introducedIn": "0.1.0",
-        "permission": "pet:read",
     },
     {
         "id": "onShareLinkCreate",
@@ -14467,50 +14380,8 @@ API_NAMESPACE_CONTRACTS = [
         "lifecycle": "plugin",
         "methods": [
             {
-                "id": "pet.emitEvent",
-                "name": "emitEvent",
-                "requiredPermissions": [
-                    "pet:interact",
-                ],
-                "consentTier": "policy",
-                "risk": "medium",
-                "idempotent": False,
-                "cancellable": False,
-                "resourceEffect": {
-                    "kind": "none",
-                },
-            },
-            {
                 "id": "pet.getAvailability",
                 "name": "getAvailability",
-                "requiredPermissions": [
-                    "pet:read",
-                ],
-                "consentTier": "policy",
-                "risk": "medium",
-                "idempotent": True,
-                "cancellable": False,
-                "resourceEffect": {
-                    "kind": "none",
-                },
-            },
-            {
-                "id": "pet.getRemainingBudget",
-                "name": "getRemainingBudget",
-                "requiredPermissions": [
-                    "pet:read",
-                ],
-                "consentTier": "policy",
-                "risk": "medium",
-                "idempotent": True,
-                "cancellable": False,
-                "resourceEffect": {
-                    "kind": "none",
-                },
-            },
-            {
-                "id": "pet.getSummary",
-                "name": "getSummary",
                 "requiredPermissions": [
                     "pet:read",
                 ],
@@ -14531,20 +14402,6 @@ API_NAMESPACE_CONTRACTS = [
                 "consentTier": "policy",
                 "risk": "medium",
                 "idempotent": True,
-                "cancellable": False,
-                "resourceEffect": {
-                    "kind": "none",
-                },
-            },
-            {
-                "id": "pet.interact",
-                "name": "interact",
-                "requiredPermissions": [
-                    "pet:interact",
-                ],
-                "consentTier": "policy",
-                "risk": "medium",
-                "idempotent": False,
                 "cancellable": False,
                 "resourceEffect": {
                     "kind": "none",

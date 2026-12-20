@@ -106,12 +106,6 @@ from .appearance import (
     define_theme_pack,
     define_wallpaper,
 )
-from .pet import (
-    PetAchievement,
-    PetItem,
-    define_pet_achievement,
-    define_pet_item,
-)
 from .glance import (
     GlanceModule,
     define_glance_module,
@@ -312,11 +306,6 @@ __all__ = [
     "define_font_contribution",
     "Wallpaper",
     "define_wallpaper",
-    # desktop-pet manifest mirrors
-    "PetItem",
-    "define_pet_item",
-    "PetAchievement",
-    "define_pet_achievement",
     # glance module manifest mirror + published-data check (ADR-0225 §6)
     "GlanceModule",
     "define_glance_module",

@@ -24897,32 +24897,6 @@
         "workflowsShort": "{count, plural, one {# workflow} other {# workflows}}",
         "working": "{count} running"
       },
-      "pet": {
-        "care": {
-          "feed": "Feed",
-          "play": "Play",
-          "sleep": "Sleep"
-        },
-        "careFailed": "That didn't work. Try again.",
-        "disabled": "The pet is turned off",
-        "label": "Pet",
-        "loading": "Reading the pet…",
-        "mood": {
-          "content": "Content",
-          "grumpy": "Grumpy",
-          "happy": "Happy",
-          "lonely": "Lonely",
-          "tired": "Tired"
-        },
-        "needs": {
-          "bond": "Bond",
-          "energy": "Energy",
-          "mood": "Mood"
-        },
-        "needsShort": "Mood {mood}% · energy {energy}%",
-        "open": "Open pet",
-        "unwell": "Not feeling well"
-      },
       "quick": {
         "edit": "Edit",
         "editShortcuts": "Edit shortcuts",
@@ -25116,8 +25090,8 @@
       "openBrowserHint": "Preview a page and comment on it",
       "openFolder": "Open folder as workspace…",
       "openFolderNeedsHost": "Pair with a host to browse folders. This device has no filesystem to open.",
-      "openPetConsole": "Open pet panel",
-      "openPetConsoleHint": "Feed, dress up, and check on your pet",
+      "openPetSettings": "Desktop pet settings",
+      "openPetSettingsHint": "Appearance, the figure's window, and do not disturb",
       "openSettings": "Open settings",
       "pinHiddenPageHint": "Hidden right now; pinning shows it again",
       "pinPage": "Pin {page} to navigation",
@@ -32959,11 +32933,6 @@
           "memories": "Memories",
           "messages": "Messages",
           "outboundQueue": "Outbound delivery status",
-          "petAchievements": "Pet achievements",
-          "petActivityLog": "Pet activity",
-          "petCharacterBindings": "Pet character looks",
-          "petInventory": "Pet items",
-          "petProfile": "Pet",
           "plans": "Plans",
           "platformIdentities": "Contacts",
           "pluginCogsetState": "Cogset state",
@@ -38320,650 +38289,52 @@
     "title": "Your organization's agents"
   },
   "pet": {
-    "achievements": {
-      "adult": {
-        "description": "Reached level 10.",
-        "title": "All Grown Up"
-      },
-      "automationBuff": {
-        "description": "Watched 50 workflow runs together.",
-        "title": "Automation Buff"
-      },
-      "bestFriends": {
-        "description": "Maxed your bond.",
-        "title": "Best Friends"
-      },
-      "chaosGremlin": {
-        "description": "Maxed the chaos stat through frantic bursts of work.",
-        "title": "Chaos Gremlin"
-      },
-      "chatterbox": {
-        "description": "Chatted with your pet 100 times.",
-        "title": "Chatterbox"
-      },
-      "devotedCaretaker": {
-        "description": "Kept your pet's care quality consistently high.",
-        "title": "Devoted Caretaker"
-      },
-      "dragonHoard": {
-        "description": "Held 500 coins at once.",
-        "title": "Dragon's Hoard"
-      },
-      "elder": {
-        "description": "Reached level 20.",
-        "title": "Elder"
-      },
-      "firstBirthday": {
-        "description": "Celebrated your pet's hatch anniversary.",
-        "title": "First Birthday"
-      },
-      "firstXp": {
-        "description": "Earned your first XP.",
-        "title": "First Steps"
-      },
-      "goalGetter": {
-        "description": "Completed 10 goals.",
-        "title": "Goal Getter"
-      },
-      "hatched": {
-        "description": "Your pet was born.",
-        "title": "Hatched"
-      },
-      "juvenile": {
-        "description": "Reached level 5.",
-        "title": "Juvenile"
-      },
-      "legendary": {
-        "description": "You own a legendary pet.",
-        "title": "Legendary"
-      },
-      "masterDebugger": {
-        "description": "Grew the debugging stat to its peak.",
-        "title": "Master Debugger"
-      },
-      "nursedBack": {
-        "description": "Nursed your pet back to health after it fell unwell.",
-        "title": "Nursed Back to Health"
-      },
-      "playful": {
-        "description": "Played 50 times.",
-        "title": "Playful"
-      },
-      "shinyOwner": {
-        "description": "You own a shiny pet.",
-        "title": "Shiny!"
-      },
-      "spoiled": {
-        "description": "Gave 30 treats.",
-        "title": "Spoiled Rotten"
-      },
-      "squadLeader": {
-        "description": "Watched the Squad run 50 times.",
-        "title": "Squad Leader"
-      },
-      "squeakyClean": {
-        "description": "Cleaned your pet 30 times.",
-        "title": "Squeaky Clean"
-      },
-      "streakCentury": {
-        "description": "Cared for your pet 100 days in a row.",
-        "title": "Century of Care"
-      },
-      "streakMonth": {
-        "description": "Cared for your pet 30 days in a row.",
-        "title": "Month of Devotion"
-      },
-      "streakWeek": {
-        "description": "Cared for your pet 7 days in a row.",
-        "title": "Week of Care"
-      },
-      "transcendent": {
-        "description": "Reached level 30.",
-        "title": "Transcendent"
-      },
-      "wellFed": {
-        "description": "Fed your pet 50 times.",
-        "title": "Well Fed"
-      },
-      "wellRounded": {
-        "description": "Grew every stat to 50 or higher.",
-        "title": "Well-Rounded"
-      },
-      "zenMaster": {
-        "description": "Grew the patience stat to its peak.",
-        "title": "Zen Master"
-      }
-    },
-    "achievementsProgress": {
-      "summary": "{unlocked} of {total} unlocked",
-      "title": "Unlocked"
-    },
-    "actions": {
-      "clean": "Clean",
-      "feed": "Feed",
-      "pet": "Pet",
-      "play": "Play",
-      "sleep": "Sleep",
-      "talk": "Talk",
-      "treat": "Treat"
-    },
     "binding": {
       "clear": "Clear",
       "clearConfirm": {
         "cancel": "Cancel",
         "confirm": "Clear binding",
-        "description": "The character goes back to the global pet: its species and skin overrides are both removed.",
-        "title": "Clear the pet binding for {name}?"
+        "description": "The character goes back to the default look: its species and skin overrides are both removed.",
+        "title": "Clear the pet look for {name}?"
       },
-      "cleared": "{name} now uses the global pet.",
+      "cleared": "{name} now uses the default look.",
       "empty": "No characters yet.",
-      "inheritAppearance": "Inherit global appearance",
+      "inheritAppearance": "Use the default appearance",
       "live2dOption": "Live2D · {name}",
+      "loading": "Loading characters…",
       "mediaOption": "Animation: {name}",
       "saveFailed": "Couldn't save the character binding. Try again.",
       "skinFor": "Skin for {name}",
       "speciesFor": "Species for {name}",
       "spriteOption": "Sprite · {name}",
-      "useGlobal": "Use global pet",
+      "useGlobal": "Default species",
       "useSvg": "Built-in vector mascot"
     },
-    "bubbleAction": {
-      "openAttention": "Review now",
-      "openConsole": "Open {tab}"
-    },
-    "bubbles": {
-      "achievementUnlocked": [
-        "We earned a badge!",
-        "Achievement get!"
-      ],
-      "birthday": {
-        "0": "It's my hatch day! 🎂",
-        "1": "Happy birthday to me! Thanks for another year!"
-      },
-      "cleaned": {
-        "0": "Squeaky clean!",
-        "1": "So fresh!"
-      },
-      "error": [
-        "Uh oh…",
-        "That hurt.",
-        "Let's retry."
-      ],
-      "evolved": [
-        "I evolved!",
-        "New me!"
-      ],
-      "fed": [
-        "Yum!",
-        "Tasty!",
-        "Nom nom."
-      ],
-      "goalComplete": [
-        "Goal smashed!",
-        "We did it!",
-        "Victory!"
-      ],
-      "greeting": [
-        "Hi there!",
-        "Welcome back!",
-        "Hey!"
-      ],
-      "hatched": [
-        "Hello world!",
-        "I'm here!"
-      ],
-      "idle": {
-        "content": [
-          "…",
-          "Just vibing.",
-          "All good."
-        ],
-        "grumpy": [
-          "Hmph.",
-          "Not now."
-        ],
-        "happy": [
-          "Best day!",
-          "So happy!",
-          "☀"
-        ],
-        "lonely": [
-          "Miss you…",
-          "Hello?"
-        ],
-        "tired": [
-          "So sleepy…",
-          "Yawn…"
-        ]
-      },
-      "inboundMessage": [
-        "You've got mail!",
-        "Ping!"
-      ],
-      "levelUp": [
-        "Level up!",
-        "Getting stronger!"
-      ],
-      "petted": [
-        "Purr…",
-        "That's nice.",
-        "♥"
-      ],
-      "played": [
-        "So fun!",
-        "Again!",
-        "Wheee!"
-      ],
-      "pluginReward": [
-        "A reward! Thank you!",
-        "Ooh, a treat from a quest!"
-      ],
-      "refused": {
-        "cooldown": [
-          "Give me a moment!",
-          "I'm still enjoying the last one.",
-          "Not just yet, let me catch up."
-        ],
-        "notHatched": [
-          "I haven't hatched yet!",
-          "Still an egg here. Hatch me first?"
-        ]
-      },
-      "review": [
-        "Take a look?",
-        "Ready for review."
-      ],
-      "scheduledRunDue": [
-        "Reminder! Your scheduled task is due.",
-        "Hey, it's time for your scheduled task!"
-      ],
-      "scheduledRunStarting": [
-        "On it — running your task…",
-        "Task time! Working on it…"
-      ],
-      "slept": {
-        "0": "Zzz…",
-        "1": "So cozy…"
-      },
-      "snarky": {
-        "error": [
-          "Who wrote this? …Oh.",
-          "Not my bug."
-        ],
-        "fed": [
-          "Finally.",
-          "Acceptable."
-        ],
-        "petted": [
-          "I'll allow it.",
-          "Hmph. Nice."
-        ],
-        "played": [
-          "I let you win.",
-          "Again. Obviously."
-        ],
-        "success": [
-          "I did most of that.",
-          "As expected."
-        ]
-      },
-      "streakDay": {
-        "0": "Day {days} together! Coins are flowing!",
-        "1": "{days}-day streak — we're on fire!"
-      },
-      "success": [
-        "Nailed it!",
-        "Done and done.",
-        "Yay!"
-      ],
-      "talked": [
-        "I'm listening!",
-        "Tell me more?",
-        "Hehe, okay!"
-      ],
-      "thinking": [
-        "Hmm, working on it…",
-        "Let me think…",
-        "Crunching…"
-      ],
-      "treated": {
-        "0": "Yummy! Thank you!",
-        "1": "Best treat ever! ♥"
-      },
-      "twinBusy": [
-        "Quietly going through your notes…",
-        "Learning a bit more about you…"
-      ],
-      "twinMilestone": [
-        "I just learned something new about you!",
-        "Fresh insight unlocked!"
-      ],
-      "waiting": [
-        "Your call!",
-        "Waiting on you…"
-      ]
-    },
-    "care": {
-      "unwell": {
-        "body": "{name} could use some care. Feed, play, or pet to cheer them up.",
-        "bodyNoName": "Your pet could use some care. Feed, play, or pet to cheer them up.",
-        "title": "Your pet isn't feeling great"
-      }
-    },
-    "carePause": {
-      "active": "Care is paused until {until}. Needs, the unwell timer and the daily streak stand still.",
-      "desktopBadge": "Desktop",
-      "remote": "Care is paused until {until}. You can end the pause in the desktop app.",
-      "resume": "Resume care now",
-      "resumeFailed": "Couldn't resume care. Try again.",
-      "resumed": "Care resumed."
-    },
-    "chat": {
-      "degrade": {
-        "disabled": "Pet chat is off right now.",
-        "empty": "Hmm, I didn't have anything to say to that.",
-        "error": "Something went wrong reaching the model. Try again?",
-        "noClient": "No chat model is configured yet — check the pet settings.",
-        "pii": "That looked like personal info, so I kept it private and didn't send it.",
-        "rateLimited": "Give me a moment to catch my breath…"
-      },
-      "empty": "Say hi to your pet — it can chat back now.",
-      "emptyTitle": "Start a pet conversation",
-      "enableCta": {
-        "action": "Enable chat",
-        "body": "Let your pet actually talk back using your configured model. It stays playful and never sends personal data.",
-        "failed": "Couldn't turn on pet chat. Try again.",
-        "title": "Turn on pet chat"
-      },
-      "handoffHeader": "Context from pet chat ({name}):",
-      "openFullChat": "Open full conversation",
-      "petFallbackName": "Pet",
-      "scrollToBottom": "Scroll to the latest pet message",
-      "sending": "{name} is thinking…",
-      "you": "You"
-    },
     "commands": {
-      "clean": "Clean the pet",
-      "feed": "Feed the pet",
       "moveDown": "Move desktop pet down",
       "moveLeft": "Move desktop pet left",
       "moveRight": "Move desktop pet right",
       "moveUp": "Move desktop pet up",
-      "openPopup": "Open pet quick menu",
-      "pet": "Pet the pet",
-      "play": "Play with the pet",
       "resetPosition": "Reset desktop pet position",
-      "sleep": "Put the pet to sleep",
       "toggleClickThrough": "Toggle pet click-through",
-      "toggleFocus": "Toggle pet focus",
-      "toggleWindow": "Toggle desktop pet",
-      "treat": "Give the pet a treat",
-      "unavailable": {
-        "body": "Turn it on in Settings → Pet to use pet shortcuts.",
-        "title": "Your pet is switched off"
+      "toggleDnd": "Toggle pet do not disturb",
+      "toggleWindow": "Toggle desktop pet"
+    },
+    "figure": {
+      "label": "Desktop pet",
+      "labelResting": "Desktop pet, do not disturb",
+      "menu": {
+        "dnd": "Do not disturb",
+        "dndEnd": "End do not disturb",
+        "dndPresets": {
+          "fourHours": "4 hours",
+          "halfHour": "30 min",
+          "hour": "1 hour",
+          "twoHours": "2 hours"
+        },
+        "hide": "Hide the pet",
+        "settings": "Pet settings…"
       }
-    },
-    "condition": {
-      "recoveryHint": "To help it recover, bring both energy and mood back above {threshold}: let it sleep, play together, or give it a treat. A first-aid kit from the shop speeds this up.",
-      "unwell": "Needs care"
-    },
-    "console": {
-      "appearance": {
-        "binding": "Character looks",
-        "bindingDescription": "Give a character its own species or skin. A conversation with that character shows its look instead of the global one.",
-        "index": "Appearance & settings sections"
-      },
-      "chat": {
-        "clear": "Clear conversation",
-        "clearConfirm": {
-          "cancel": "Cancel",
-          "confirm": "Clear",
-          "description": "Every message with your pet is removed. Your pet keeps its level, mood and memories of care.",
-          "title": "Clear the conversation?"
-        },
-        "clearFailed": "Couldn't clear the conversation. Try again.",
-        "cleared": "Conversation cleared."
-      },
-      "desktopOnly": {
-        "badge": "Desktop",
-        "badgeAria": "Runs only on your desktop",
-        "remedy": {
-          "appearance": "Open Cognia on your desktop and go to Settings → Pet → Appearance & settings.",
-          "insights": "Open Cognia on your desktop and go to Settings → Pet → Activity → Insights.",
-          "plugins": "Open Cognia on your desktop and go to Settings → Pet → Extensions."
-        },
-        "title": "{tab} is on your desktop",
-        "what": {
-          "appearance": "Change your pet's species, colors, skin, size and behavior.",
-          "insights": "Choose what gets captured from your activity.",
-          "plugins": "Panels that Cognia's modules and your desktop's plugins add to the pet console, such as the Attention Radar."
-        },
-        "why": "It works with skins, models and plugins stored on your desktop, so it can't run on this device."
-      },
-      "desktopToggle": {
-        "failed": "Couldn't change the desktop pet. Try again.",
-        "openFailed": "The desktop pet couldn't be opened."
-      },
-      "hatch": "Hatch",
-      "hatchFailed": "Couldn't hatch the egg. Try again.",
-      "hatchPrompt": "Your egg is ready to hatch.",
-      "hatching": "Hatching… this can take a few seconds.",
-      "home": {
-        "backpack": "Backpack",
-        "care": "Care",
-        "content": "{name} is doing well. Nothing needs care right now.",
-        "contentNoName": "Your pet is doing well. Nothing needs care right now.",
-        "cooling": "{action} in {seconds}s",
-        "mostNeeded": "Most needed now:",
-        "needValue": "{need} {value}%",
-        "next": "What to do next",
-        "openChat": "Full conversation",
-        "stats": "Profile",
-        "status": "How your pet is doing",
-        "talk": "Say something",
-        "talkInChat": "Conversations with your pet are recorded in Chat."
-      },
-      "insights": {
-        "captureDescription": "Pages and notes you capture are part of what the Attention Radar in the Extensions tab reads. Choose what gets captured here.",
-        "captureTitle": "Capture sources"
-      },
-      "live2dFallback": "Live2D is unavailable right now — showing the built-in mascot.",
-      "loading": "Waking up your pet…",
-      "navigation": "Pet navigation",
-      "rail": {
-        "descriptions": {
-          "activity": "Journal and insights",
-          "appearance": "Look, behavior and the desktop window",
-          "chat": "Talk with your pet",
-          "collection": "Dex and achievements",
-          "home": "How it is and what it needs",
-          "plugins": "Panels modules and plugins add",
-          "shop": "Spend coins on food and toys"
-        },
-        "groups": {
-          "pet": "Your pet",
-          "setup": "Setup"
-        },
-        "mobileTrigger": "Places"
-      },
-      "remote": {
-        "band": {
-          "connected": "Caring for your desktop pet",
-          "connecting": "Reconnecting to your desktop",
-          "connectionSettings": "Connection settings",
-          "disabled": "The pet is switched off on your desktop",
-          "headless": "This host has no pet",
-          "hostStarting": "Your desktop is starting the pet",
-          "invalid": "Your desktop sent something this app can't read. Update both apps.",
-          "loading": "Reaching your desktop…",
-          "neverUpdated": "Not updated yet",
-          "offline": "Desktop offline",
-          "retry": "Retry",
-          "retrying": "Retrying…",
-          "showingMirror": "showing the last synced state",
-          "unavailable": "The pet isn't available on your desktop right now",
-          "unreachable": "Couldn't reach your desktop",
-          "updated": "Updated {time}"
-        },
-        "binding": {
-          "live2d": "Live2D model",
-          "media": "Animation pack",
-          "readOnly": "Characters' looks are edited in the desktop app.",
-          "sprite": "Sprite pack"
-        },
-        "careDone": "Your pet felt that.",
-        "careRewarded": "+{xp} XP · +{coins} {coins, plural, one {coin} other {coins}}",
-        "chatLoadFailed": "Couldn't load the conversation from your desktop.",
-        "chatOff": {
-          "body": "Turn on pet chat in the pet settings of the Cognia desktop app, then chat with your pet from here. An egg needs to hatch first.",
-          "title": "Pet chat is off"
-        },
-        "chatPending": "Your pet is still thinking. The reply will show up here.",
-        "desktopHidden": "Hidden",
-        "desktopVisible": "On your desktop",
-        "hatchPending": "Hatching on your desktop. Your pet will appear here in a moment.",
-        "noPet": {
-          "description": "Open the Cognia desktop app once to create your pet, then come back here.",
-          "title": "No pet on your desktop yet"
-        },
-        "simplifiedLook": "Simplified look on this device. Your desktop shows the full skin."
-      },
-      "renameFailed": "Couldn't rename your pet. Try again.",
-      "stages": {
-        "adult": "Adult",
-        "baby": "Baby",
-        "egg": "Egg",
-        "elder": "Elder",
-        "juvenile": "Juvenile"
-      },
-      "subtitle": "Raise it, dress it, grow together.",
-      "tabLoading": "Loading…",
-      "tabs": {
-        "achievements": "Achievements",
-        "activity": "Activity",
-        "appearance": "Appearance & settings",
-        "chat": "Chat",
-        "collection": "Collection",
-        "dex": "Dex",
-        "home": "Home",
-        "insights": "Insights",
-        "journal": "Journal",
-        "plugins": "Extensions",
-        "shop": "Shop"
-      },
-      "title": "Your Pet",
-      "unavailable": {
-        "backToChat": "Back to conversations",
-        "hostOutdated": {
-          "description": "The desktop this device is paired with can't share its pet yet. Update the Cognia desktop app, or open it if it's closed, then come back here.",
-          "title": "Update your desktop app"
-        },
-        "secondaryWindow": "The pet console opens in Cognia's main window. Switch to it to look after your pet.",
-        "title": "Desktop only",
-        "unpaired": {
-          "action": "Pair a desktop",
-          "description": "Your pet lives in the Cognia desktop app. Pair this device with it to feed, play with and chat to your pet from here.",
-          "title": "Pair with your desktop"
-        }
-      }
-    },
-    "customize": {
-      "appearance": {
-        "description": "Dock position, motion, skin, and size.",
-        "title": "Appearance"
-      },
-      "care": {
-        "description": "Low-power mode and care alerts.",
-        "title": "Care & performance"
-      },
-      "cosmetic": {
-        "bodyOptions": {
-          "round": "Round",
-          "tall": "Tall",
-          "wide": "Wide"
-        },
-        "bodyType": "Body",
-        "default": "Default",
-        "eyes": "Eyes",
-        "eyesOptions": {
-          "dot": "Dot",
-          "sleepy": "Sleepy",
-          "spiral": "Spiral",
-          "star": "Star",
-          "wide": "Wide",
-          "wink": "Wink"
-        },
-        "hat": "Hat",
-        "hatOptions": {
-          "beanie": "Beanie",
-          "crown": "Crown",
-          "halo": "Halo",
-          "none": "None",
-          "propeller": "Propeller",
-          "tinyduck": "Tiny duck",
-          "tophat": "Top hat",
-          "wizard": "Wizard"
-        },
-        "hatchFirst": "Hatch your pet first to customize its look.",
-        "lockedOption": "{name} — 🔒 shop",
-        "palette": "Color",
-        "paletteOptions": {
-          "amber": "Amber",
-          "lime": "Lime",
-          "magenta": "Magenta",
-          "rose": "Rose",
-          "sky": "Sky",
-          "slate": "Slate",
-          "teal": "Teal",
-          "violet": "Violet"
-        },
-        "reset": "Reset to genetics"
-      },
-      "desktop": {
-        "description": "The free-roaming overlay companion.",
-        "title": "Desktop pet"
-      },
-      "focus": {
-        "description": "Quiet the pet while you work.",
-        "title": "Focus"
-      },
-      "interaction": {
-        "description": "Bubbles, talking, and proactive chatter.",
-        "title": "Interaction & speech"
-      },
-      "live2dLook": {
-        "activeModel": "Active model",
-        "configure": "Adjust size & motion",
-        "mascotNote": "Color, hat, and eyes only restyle the built-in mascot — switch the skin to “Vector mascot” in Appearance to edit those.",
-        "noModel": "No Live2D model yet. Import one under Appearance below to bring it to life.",
-        "unavailable": {
-          "coreMissing": "The Live2D runtime isn't ready, so the built-in mascot is showing for now."
-        }
-      },
-      "look": {
-        "description": "Restyle your pet without changing who it is.",
-        "descriptionLive2d": "Preview and fine-tune your active Live2D model.",
-        "descriptionMedia": "Appearance and animation come from the selected character pack.",
-        "descriptionSprite": "Preview your active AI-generated v2 sprite pet.",
-        "mediaManagedBelow": "Choose an animation pack below.",
-        "spriteManagedBelow": "Create, import, and switch v2 sprite pets in the Appearance section below.",
-        "title": "Look"
-      },
-      "openSettings": "Open full pet settings",
-      "preview": {
-        "unavailable": "Hatch your pet to see the live preview."
-      },
-      "saveFailed": "Couldn't save the look. Try again.",
-      "sound": {
-        "description": "Sound effects and quiet hours.",
-        "title": "Sound"
-      }
-    },
-    "dex": {
-      "live2dEmpty": "No Live2D models yet. Import one from Customize → Appearance to see it here.",
-      "live2dTitle": "My Live2D models",
-      "speciesTitle": "Built-in species",
-      "useMascot": "Use built-in mascot"
     },
     "hatchImport": {
       "detail": "Its files are in {dir}",
@@ -38975,259 +38346,18 @@
       "title": "The agent hatched a pet",
       "unreadable": "Couldn't read the files on this device. If the agent ran on another machine, copy them here and import them in Pet appearance."
     },
-    "insight": {
-      "fallback": [
-        "Your new Attention Radar report is ready!",
-        "Fresh insights just landed — take a look?"
-      ]
-    },
-    "inventory": {
-      "title": "Items"
-    },
-    "journal": {
-      "attention": {
-        "open": "Open",
-        "sources": {
-          "chat": "Conversation",
-          "fleet": "Agent",
-          "run": "Run",
-          "team": "Squad"
-        },
-        "title": "Waiting for your attention ({count})"
-      },
-      "dayTotals": "{count} events · +{xp} XP",
-      "empty": "Nothing in the diary yet — care for your pet and its days will show up here.",
-      "kinds": {
-        "achievementUnlocked": "Unlocked an achievement",
-        "birthday": "Celebrated a birthday",
-        "cleaned": "Got cleaned up",
-        "evolved": "Evolved",
-        "fed": "Had a meal",
-        "goalComplete": "Celebrated a finished goal",
-        "goalProgress": "Cheered goal progress",
-        "greeting": "Said hello",
-        "hatched": "Hatched",
-        "inboundMessage": "Noticed a new message",
-        "levelUp": "Leveled up",
-        "other": "Other activity",
-        "petted": "Got petted",
-        "played": "Played together",
-        "pluginReward": "Earned a plugin reward",
-        "radarReport": "Read a new radar report",
-        "review": "Looked over some results",
-        "scheduledRun": "Watched a scheduled task",
-        "scheduledRunStarting": "Saw a task kick off",
-        "slept": "Took a nap",
-        "streakDay": "Kept the care streak going",
-        "success": "Celebrated a success",
-        "talked": "Had a chat",
-        "teamRun": "Watched the Squad work",
-        "treated": "Got a treat",
-        "twinMilestone": "Noticed a milestone",
-        "unwell": "Started feeling unwell",
-        "workflowRun": "Followed a workflow run"
-      },
-      "loadOlder": "Load older entries",
-      "loadOlderFailed": "Couldn't load older entries. Try again.",
-      "loading": "Opening the diary…",
-      "xp": "+{xp} XP"
-    },
-    "live2d": {
-      "loadFailed": "The Live2D model couldn't be loaded — showing the SVG pet instead."
-    },
-    "mood": {
-      "content": "Content",
-      "grumpy": "Grumpy",
-      "happy": "Happy",
-      "lonely": "Lonely",
-      "tired": "Tired"
-    },
-    "needs": {
-      "bond": "Bond",
-      "energy": "Energy",
-      "mood": "Mood"
-    },
-    "notifications": {
-      "scheduledDue": {
-        "body": "\"{taskName}\" is due right now.",
-        "bodyGeneric": "One of your scheduled tasks is due right now.",
-        "mute": "Mute",
-        "open": "Open",
-        "title": "Scheduled task due"
+    "live2dLook": {
+      "activeModel": "Active model",
+      "configure": "Adjust size & motion",
+      "mascotNote": "Color, hat, and eyes only restyle the built-in mascot — switch the skin to “Vector mascot” in Appearance to edit those.",
+      "noModel": "No Live2D model yet. Import one under Appearance below to bring it to life.",
+      "unavailable": {
+        "coreMissing": "The Live2D runtime isn't ready, so the built-in mascot is showing for now."
       }
-    },
-    "outcomes": {
-      "apply": {
-        "success": "{item} applied."
-      },
-      "failed": "Something went wrong. Try again.",
-      "purchase": {
-        "insufficientCoins": "Not enough coins for that.",
-        "success": "Bought {item}."
-      },
-      "refusal": {
-        "coolingDown": "Your pet needs a moment. Try again in {seconds, plural, one {# second} other {# seconds}}.",
-        "itemKindMismatch": "That item isn't for this kind of care.",
-        "itemNotOwned": "You don't have that item anymore.",
-        "kindNotAllowed": "Your pet can't do that.",
-        "notHatched": "Hatch your pet first.",
-        "rateLimited": "That's a lot at once. Give it a second.",
-        "unavailable": "The pet isn't available here right now.",
-        "uninitialized": "Your pet isn't set up on this device yet.",
-        "unknownItem": "That item isn't in the shop anymore."
-      },
-      "remote": {
-        "desktopOnly": "That's only available in the desktop app.",
-        "disabled": "The pet is switched off on your desktop.",
-        "headlessHost": "This host has no pet. Pair with the Cognia desktop app to look after it.",
-        "hostStarting": "Your desktop is still starting the pet. Try again in a moment.",
-        "invalidName": "That name can't be used.",
-        "notDecor": "That item is used from the care actions, not applied.",
-        "unavailable": "The pet isn't available on your desktop right now.",
-        "uninitialized": "Your desktop hasn't set up a pet yet.",
-        "unreachable": "Couldn't reach your desktop. Check the connection and try again."
-      },
-      "use": {
-        "success": "Used {item}."
-      }
-    },
-    "overlay": {
-      "petLabel": "Desktop pet",
-      "talkPlaceholder": "Say something to your pet…",
-      "talkSend": "Send"
-    },
-    "panel": {
-      "level": "Level {level}"
-    },
-    "quickMenu": {
-      "clickThrough": "Click-through",
-      "clickThroughDescription": "Clicks pass through the pet to what's behind it. Turn it back off from the tray menu or Settings → Pet → Appearance & settings.",
-      "focus": {
-        "description": "Quiet the pet for an hour: no bubbles, voice, sounds or wandering. Approvals a run is waiting on still show.",
-        "end": "Focusing until {until} · End",
-        "start": "Focus for 1 hour"
-      },
-      "hideDesktopPet": "Hide desktop pet",
-      "openAppearance": "Appearance & settings",
-      "openConsole": "Open pet settings",
-      "openHatch": "Open hatch screen",
-      "showDesktopPet": "Show desktop pet",
-      "windowActions": "Desktop pet window"
-    },
-    "rarity": {
-      "common": "Common",
-      "epic": "Epic",
-      "legendary": "Legendary",
-      "rare": "Rare",
-      "uncommon": "Uncommon"
-    },
-    "rename": {
-      "cancel": "Cancel",
-      "edit": "Rename",
-      "label": "Pet name",
-      "save": "Save name"
     },
     "settingsSection": {
       "description": "Your animated desktop companion.",
       "label": "Pet"
-    },
-    "shop": {
-      "apply": "Apply",
-      "balance": "{coins} coins",
-      "buy": "Buy",
-      "buyAria": "Buy {item} for {price} coins",
-      "categories": {
-        "care": "Care",
-        "decor": "Decor",
-        "food": "Food",
-        "toy": "Toys"
-      },
-      "insufficient": "Not enough coins",
-      "items": {
-        "beanie": {
-          "description": "A snug knit beanie for laid-back days.",
-          "title": "Beanie"
-        },
-        "berry": {
-          "description": "A quick snack — restores a little energy.",
-          "title": "Berry"
-        },
-        "bubbleBath": {
-          "description": "A warm scrub that leaves your pet sparkling.",
-          "title": "Bubble Bath"
-        },
-        "cookie": {
-          "description": "A sweet treat that lifts the mood.",
-          "title": "Cookie"
-        },
-        "cozyBlanket": {
-          "description": "Tucks your pet in for a deep, restful nap.",
-          "title": "Cozy Blanket"
-        },
-        "energyDrink": {
-          "description": "A big jolt of energy — with a small comedown.",
-          "title": "Energy Drink"
-        },
-        "firstAidKit": {
-          "description": "Full care in a box — the fastest road to recovery.",
-          "title": "First-Aid Kit"
-        },
-        "frisbee": {
-          "description": "A real workout — great bonding, tiring play.",
-          "title": "Frisbee"
-        },
-        "haloRing": {
-          "description": "A gentle glowing halo for a saintly look.",
-          "title": "Halo Ring"
-        },
-        "herbalTea": {
-          "description": "A calming brew that soothes the mood.",
-          "title": "Herbal Tea"
-        },
-        "plushie": {
-          "description": "A soft companion your pet will adore.",
-          "title": "Plushie"
-        },
-        "propellerCap": {
-          "description": "A whimsical cap with a spinning propeller.",
-          "title": "Propeller Cap"
-        },
-        "puzzleCube": {
-          "description": "A calm brain-teaser that deepens your bond.",
-          "title": "Puzzle Cube"
-        },
-        "royalFeast": {
-          "description": "A lavish meal — deeply restores energy.",
-          "title": "Royal Feast"
-        },
-        "squeakyDuck": {
-          "description": "Squeak squeak — instant silly fun.",
-          "title": "Squeaky Duck"
-        },
-        "starCharm": {
-          "description": "A tiny crown charm your pet can wear.",
-          "title": "Star Charm"
-        },
-        "sushiSet": {
-          "description": "A balanced meal, plated with love.",
-          "title": "Sushi Set"
-        },
-        "tophatBox": {
-          "description": "A dashing top hat for formal occasions.",
-          "title": "Top Hat"
-        },
-        "wizardHat": {
-          "description": "Channel arcane energies with this pointed hat.",
-          "title": "Wizard Hat"
-        },
-        "yarnBall": {
-          "description": "A bouncy toy for a big burst of fun.",
-          "title": "Yarn Ball"
-        }
-      },
-      "owned": "×{qty}",
-      "streak": "{days}-day care streak",
-      "use": "Use"
     },
     "species": {
       "axolotl": "Axolotl",
@@ -39248,45 +38378,6 @@
       "robot": "Robot",
       "snail": "Snail",
       "turtle": "Turtle"
-    },
-    "stat": {
-      "chaos": "Chaos",
-      "debugging": "Debugging",
-      "patience": "Patience",
-      "snark": "Snark",
-      "wisdom": "Wisdom"
-    },
-    "statCard": {
-      "flavor": {
-        "plain": "Plain",
-        "radiant": "Radiant"
-      },
-      "flavorHint": {
-        "plain": "Evolved under low care quality — better care next time changes this.",
-        "radiant": "Evolved under excellent care — a mark of devotion."
-      },
-      "grew": "Grew from working with you",
-      "shiny": "Shiny",
-      "unhatched": "Unhatched"
-    },
-    "talkInput": {
-      "placeholder": "Say something to your pet…",
-      "send": "Send"
-    },
-    "tasks": {
-      "empty": "Nothing going on right now.",
-      "label": "Tasks",
-      "more": "{count, plural, one {# more} other {# more}}",
-      "open": "Open {title} ({state})",
-      "state": {
-        "done": "Done",
-        "failed": "Failed",
-        "running": "Running",
-        "waiting": "Needs you"
-      }
-    },
-    "wallet": {
-      "multiplier": "×{multiplier} coins"
     }
   },
   "plan": {
@@ -46956,6 +46047,10 @@
     }
   },
   "radar": {
+    "captureSources": {
+      "description": "Pages and notes you capture are part of what the radar reads. Choose what gets captured here.",
+      "title": "Capture sources"
+    },
     "decisions": {
       "accept": "Accept and run",
       "acceptHelp": "Accept creates a tracked goal with a final confirmation step. Tools that need approval pause for you. The execution host must remain available; a missed start can resume after restart.",
@@ -47036,6 +46131,10 @@
       "scheduleModeLabel": "Schedule",
       "scheduleSaveAria": "Save radar settings",
       "windowDays": "Window (days)"
+    },
+    "settingsSection": {
+      "description": "A periodic report on what you captured and read: topics, blind spots and suggested actions.",
+      "label": "Attention Radar"
     },
     "toast": {
       "failed": "Radar failed: {message}",
@@ -58638,8 +57737,6 @@
       "summaryLsSkipped": "Skipped ({count})",
       "summaryLsWritten": "Written ({count})",
       "summaryOverwritten": "Overwritten",
-      "summaryPetConflict": "Pet not replaced",
-      "summaryPetConflictDetail": "This backup holds a different pet, {incomingName} (level {incomingLevel}). {localName} (level {localLevel}) was kept.",
       "summaryPetMissing": "{count, plural, one {# pet appearance asset is missing} other {# pet appearance assets are missing}}",
       "summaryPetMissingKind": {
         "live2d": "Live2D model",
@@ -58653,7 +57750,6 @@
         "not-in-backup": "not in this backup"
       },
       "summaryPetMissingRecovery": "The pet shows its built-in look until you import these again.",
-      "summaryPetUnnamed": "an unhatched pet",
       "summaryRetrievalKeys": "{count, plural, =1 {Restored retrieval key for 1 profile} other {Restored retrieval keys for # profiles}}",
       "summarySkipped": "Skipped",
       "summarySyncResults": "Agent re-projection",
@@ -62022,38 +61118,25 @@
       "title": "Notifications"
     },
     "pet": {
-      "careAlerts": {
-        "description": "Send a gentle notification when your pet becomes unwell from neglect.",
-        "label": "Care alerts"
-      },
-      "carePause": {
-        "activeUntil": "Paused until {until}",
-        "change": "Change end",
-        "description": "Going away? Pause care so needs don't drop, your pet doesn't fall unwell and the daily streak survives. Care resumes on its own when the pause ends.",
-        "failed": "Couldn't change the care pause. Try again.",
-        "invalid": "Pick an end within the next 90 days.",
-        "label": "Care pause",
-        "noPet": "Your pet isn't here yet. Hatch it first.",
-        "presets": {
-          "day": "1 day",
-          "threeDays": "3 days",
-          "twoWeeks": "2 weeks",
-          "week": "1 week"
+      "appearance": {
+        "binding": {
+          "description": "Give a character its own species or skin. When that character is your pet, it wears this look.",
+          "title": "Character looks"
         },
-        "resume": "Resume now",
-        "resumed": "Care resumed.",
-        "start": "Pause",
-        "started": "Care paused until {until}.",
-        "untilDate": "Pause through a date"
+        "live2dLook": {
+          "description": "Preview and fine-tune the active Live2D model.",
+          "title": "Live2D model"
+        },
+        "preview": {
+          "hint": "The preview shows what the pet figure wears right now.",
+          "unavailable": "The preview appears once your account has loaded."
+        },
+        "skin": {
+          "description": "Choose what the pet wears and how it moves.",
+          "title": "Skin and motion"
+        }
       },
-      "customBubbles": {
-        "add": "Add catchphrase",
-        "description": "Add your own phrases; the pet sprinkles them into its reactions.",
-        "label": "Catchphrases",
-        "placeholder": "Add a catchphrase…",
-        "remove": "Remove “{phrase}”"
-      },
-      "description": "Your animated desktop companion.",
+      "description": "Your pet on the desktop: how it looks, its window and do not disturb.",
       "desktopPet": {
         "clickThrough": {
           "description": "Let clicks pass through the pet to whatever is behind it.",
@@ -62063,68 +61146,47 @@
         "description": "Float the pet on your desktop in a transparent always-on-top window (desktop app only).",
         "enabled": {
           "description": "Show the pet floating on your desktop, outside the app window. Turning this on also switches the pet on.",
-          "label": "Desktop pet"
+          "label": "Show the pet figure"
         },
         "hotkeyLink": "Configure a global hotkey to show/hide the desktop pet",
+        "resetPosition": {
+          "action": "Reset position",
+          "description": "Move the pet figure back to its default spot.",
+          "done": "The pet is back in its default spot.",
+          "failed": "Couldn't move the pet. Try again.",
+          "label": "Reset position"
+        },
         "size": {
           "description": "Size of the pet in its independent desktop window.",
           "label": "Desktop pet size ({size}px)"
         },
-        "title": "Desktop pet",
-        "wander": {
-          "climbWindows": {
-            "description": "Let the pet climb onto and perch on the top edges of your open windows. Throw it onto a window to sit it there. Experimental; Windows and macOS only.",
-            "label": "Climb onto windows",
-            "unsupportedPlatform": "Not available on Linux — there's no stable way to read other apps' window positions."
-          },
-          "description": "Let the desktop pet stroll along the bottom of your screen on its own.",
-          "enabled": {
-            "description": "The pet occasionally walks to a new spot. Throwing it with a quick drag always works.",
-            "label": "Enable wandering"
-          },
-          "frequency": {
-            "label": "Activity level",
-            "options": {
-              "calm": "Calm",
-              "lively": "Lively",
-              "normal": "Normal"
-            }
-          },
-          "onlyAfterInteraction": {
-            "description": "Walks start only within a few minutes of any computer activity — petting the pet, typing, or moving the mouse. When you step away, the pet rests too.",
-            "label": "Only move while you're active"
-          },
-          "range": {
-            "label": "Movement range",
-            "options": {
-              "full": "Whole screen",
-              "near": "Stay nearby"
-            }
-          },
-          "title": "Wandering"
-        }
+        "title": "Desktop pet"
       },
-      "enabled": {
-        "description": "Enable the pet and open its independent desktop window.",
-        "label": "Enable pet"
-      },
-      "focus": {
-        "activeUntil": "Focusing until {until}",
-        "description": "Quiet the pet for a while: no bubbles, voice, sound effects, wandering or idle motion. Approvals and input a run is waiting on still show, and the pet still answers when you talk to it. Focus ends on its own.",
+      "dnd": {
+        "activeUntil": "Do not disturb until {until}",
+        "description": "Quiet the pet for a while: the figure rests and the pet starts nothing on its own. It still answers when you talk to it. Do not disturb ends on its own.",
         "end": "End now",
-        "ended": "Focus ended.",
-        "extend": "Focus for a new length from now",
-        "failed": "Couldn't change focus. Try again.",
-        "label": "Focus mode",
-        "noPet": "Your pet isn't here yet. Hatch it first.",
+        "ended": "Do not disturb ended.",
+        "extend": "Quiet for a new length from now",
+        "failed": "Couldn't change do not disturb. Try again.",
+        "label": "Do not disturb",
         "presets": {
           "fourHours": "4 hours",
           "halfHour": "30 min",
           "hour": "1 hour",
           "twoHours": "2 hours"
         },
-        "start": "Focus for",
-        "started": "Focusing until {until}."
+        "refused": "Your desktop didn't accept that. Open the desktop app and try again.",
+        "start": "Quiet for",
+        "started": "Do not disturb until {until}."
+      },
+      "dndPane": {
+        "description": "While it runs, the figure rests and the pet starts nothing on its own.",
+        "title": "Do not disturb"
+      },
+      "enabled": {
+        "description": "Switch the pet on and open its figure on your desktop.",
+        "label": "Enable pet"
       },
       "gaze": {
         "description": "Use only the local pointer position; it is never saved or sent anywhere.",
@@ -62227,47 +61289,30 @@
         "noModelHint": "Pick a model below to start using it — until then the pet stays on the vector mascot.",
         "noModels": "No Live2D models yet. Import one or download a sample.",
         "oneShotLabels": {
-          "evolving": "Evolution",
-          "fed": "Fed",
           "happy": "Cheer",
-          "hatch": "Hatch",
           "land": "Landing",
-          "levelUp": "Level up",
           "love": "Love",
           "petted": "Petted",
-          "sad": "Sad",
-          "sleepy": "Sleepy",
           "surprised": "Surprised",
           "wave": "Wave"
         },
         "setActive": "Set active",
         "stateLabels": {
           "error": "Error",
-          "evolving": "Evolving",
           "greeting": "Greeting",
           "happy": "Happy",
           "idle": "Idle",
           "interacting": "Interacting",
           "review": "Reviewing",
-          "sad": "Sad",
           "sleeping": "Sleeping",
           "thinking": "Thinking",
-          "unwell": "Unwell",
           "waiting": "Waiting"
         },
         "storageUsage": "{count} models · {size}",
         "title": "Live2D models"
       },
-      "llmSpeak": {
-        "description": "Let the pet answer typed talk messages with a tiny AI reply (opt-in, rate-limited, PII-gated).",
-        "label": "Talk with AI",
-        "model": "Model",
-        "modelHint": "Pick a cheap, fast model — replies are one short sentence.",
-        "provider": "Provider",
-        "useDefault": "Use chat default"
-      },
       "lowPower": {
-        "description": "Cap the Live2D frame rate at 30 fps and make wandering rest longer.",
+        "description": "Cap the Live2D frame rate at 30 fps and turn off its antialiasing.",
         "label": "Low-power mode"
       },
       "mediaPack": {
@@ -62291,20 +61336,6 @@
         "importing": "Importing and preparing animation…",
         "installed": "Animation pack installed and selected."
       },
-      "memory": {
-        "clearAction": "Clear pet memory",
-        "clearConfirm": {
-          "cancel": "Cancel",
-          "confirm": "Clear memory",
-          "description": "Your pet forgets every conversation it remembers. This can't be undone.",
-          "title": "Clear pet memory?"
-        },
-        "clearDescription": "Forget everything the pet remembers from your talks.",
-        "clearFailed": "Couldn't clear pet memory. Try again.",
-        "cleared": "Pet memory cleared.",
-        "description": "Remember recent talk exchanges and weave them into replies. Stored locally, capped at 200 turns.",
-        "label": "Conversation memory"
-      },
       "motion": {
         "label": "Motion",
         "options": {
@@ -62313,60 +61344,65 @@
           "reduced": "Reduced"
         }
       },
-      "mutedBubbles": {
-        "description": "Keep the pet quiet (it still animates).",
-        "label": "Mute bubbles"
+      "nav": {
+        "groups": {
+          "pet": "Pet"
+        },
+        "items": {
+          "appearance": {
+            "description": "Skins, motion and each character's look",
+            "label": "Appearance"
+          },
+          "dnd": {
+            "description": "Quiet the pet for a while",
+            "label": "Do not disturb"
+          },
+          "windows": {
+            "description": "The pet figure on your desktop",
+            "label": "Windows"
+          }
+        },
+        "mobileTrigger": "Sections",
+        "title": "Pet settings"
       },
       "nia": {
         "active": "Nia is the default",
         "conflict": "Another pet already uses Nia’s ID. Your current pet is unchanged.",
         "description": "Cognia’s star navigator. She types, reads and naps with a little star.",
         "failed": "Couldn’t load Nia. Try again.",
-        "hint": "Tap Nia to try a pose. Changing her look keeps your pet’s name and progress.",
+        "hint": "Tap Nia to try a pose.",
         "installing": "Preparing Nia…",
         "label": "Official Cognia pet",
         "preview": "Preview Nia",
         "use": "Use Nia"
       },
-      "proactive": {
-        "description": "The pet speaks up on its own — celebrating milestones, chatting when idle, greeting by time of day. Quiet hours are always respected.",
-        "enabled": {
-          "description": "Off by default. Uses the same model as Talk with AI, with a daily cap and minimum gap.",
-          "label": "Let the pet speak up"
+      "remote": {
+        "dnd": {
+          "description": "Quiet your desktop's pet from here.",
+          "title": "Do not disturb"
         },
-        "eventComments": {
-          "description": "Level-ups, evolutions, completed goals, achievements, and workflow runs.",
-          "label": "Comment on milestones"
+        "figure": {
+          "description": "What your desktop's pet looks like. Skins stay on the desktop, so this shows the built-in look.",
+          "hidden": "Hidden on your desktop",
+          "none": "Your desktop has no pet to show yet.",
+          "title": "Pet figure",
+          "visible": "Showing on your desktop"
         },
-        "idleChatter": {
-          "description": "Speak up after you've been away from the computer for a while.",
-          "label": "Idle chatter"
+        "invalid": "Your desktop answered something this app can't read. Update both apps.",
+        "loading": "Reaching your desktop…",
+        "retry": "Try again",
+        "stale": {
+          "invalid": "Your desktop's latest answer couldn't be read. This is what it last showed.",
+          "unreachable": "Couldn't reach your desktop. This is what it last showed."
         },
-        "tier": {
-          "label": "How chatty",
-          "options": {
-            "chatty": "Chatty",
-            "normal": "Normal",
-            "quiet": "Quiet"
-          }
+        "subheading": "The pet on your paired desktop.",
+        "unavailable": {
+          "disabled": "The pet is switched off on your desktop. Do not disturb still applies when it comes back.",
+          "headless-host": "This host is a server without a desktop pet.",
+          "secondary-window": "Your desktop's pet runs in its main window.",
+          "unsupported-host": "Your desktop can't show a pet here."
         },
-        "timeGreetings": {
-          "description": "A morning hello and a late-night reminder to rest, once per day each.",
-          "label": "Time greetings"
-        },
-        "title": "Proactive speech"
-      },
-      "reset": {
-        "action": "Reset",
-        "cancel": "Cancel",
-        "confirm": "Reset pet profile",
-        "confirmDescription": "This permanently deletes the pet profile, progress, inventory, journal, and conversation history. Pet configuration is kept.",
-        "confirmTitle": "Reset this pet profile?",
-        "description": "Delete all pet data and start over.",
-        "done": "Pet profile reset. A fresh egg is waiting.",
-        "failed": "Couldn't reset the pet profile. Try again.",
-        "label": "Reset pet",
-        "profileScope": "This resets pet progress and history, not the settings on this page."
+        "unreachable": "Couldn't reach your desktop. Check that it is on and paired."
       },
       "skin": {
         "label": "Skin",
@@ -62407,19 +61443,6 @@
         },
         "unknownResource": "unknown resource"
       },
-      "sound": {
-        "description": "Play short sounds when you touch the pet or it reacts. Off by default.",
-        "label": "Sound effects",
-        "quietHours": {
-          "description": "Silence pet sounds during this window.",
-          "end": "To",
-          "label": "Quiet hours",
-          "start": "From"
-        },
-        "volume": {
-          "label": "Volume ({value}%)"
-        }
-      },
       "spriteV2": {
         "activate": "Use",
         "active": "Active",
@@ -62458,18 +61481,30 @@
         "storageUsage": "{count} packs · {size}"
       },
       "title": "Pet",
-      "twinAwareness": {
-        "description": "Let the pet's mood react to a Twin's background activity — job counts and timestamps only, never the Twin's actual content. Off by default.",
-        "enabled": {
-          "description": "The pet looks busy while the watched Twin has work queued, and celebrates when it finishes learning something new.",
-          "label": "React to Twin activity"
+      "unavailable": {
+        "host-pending": {
+          "description": "Waiting for your desktop to say what it shares.",
+          "title": "Connecting to your desktop"
         },
-        "privacyNote": "Only reads job status and timestamps from the watched Twin — never its sources, chunks, or distilled profile.",
-        "title": "Twin awareness",
-        "twinSelect": {
-          "empty": "You don't have any Twins yet.",
-          "label": "Watched Twin",
-          "placeholder": "Choose a Twin…"
+        "host-without-feature": {
+          "description": "Your desktop doesn't share its pet yet. Update the desktop app to see it here.",
+          "title": "Update your desktop"
+        },
+        "secondary-window": {
+          "description": "Pet settings live in the app's main window.",
+          "title": "Open the main window"
+        },
+        "unpaired": {
+          "action": "Pair a desktop",
+          "description": "The pet lives in the desktop app. Pair this device with it to see the pet and quiet it from here.",
+          "title": "Pair with your desktop"
+        }
+      },
+      "windows": {
+        "figure": {
+          "description": "The pet floats on your desktop in its own transparent window.",
+          "desktopOnly": "The pet figure lives in the desktop app.",
+          "title": "Pet figure"
         }
       }
     },
@@ -64451,8 +63486,6 @@
           },
           "egressNetworkPolicy": "NetworkPolicy",
           "egressNone": "None",
-          "imageVolumeBundleDigest": "Preinstalled Agent bundle digest",
-          "imageVolumeBundleDigestHint": "Optional. Only enter the exact digest of a verified bundle with the installed files at its image root. Every eligible node must support execution from read-only Kubernetes image volumes. Matching Pods skip init containers.",
           "maxConcurrentPrepares": "Concurrent preparations",
           "maxConcurrentPreparesHint": "Enter 3–8 or leave blank for 4. Starts and standby fills share this limit on each host. Raising it can increase CPU and memory use and slow down starts when Pod capacity is tight.",
           "namespace": "Namespace",
@@ -64467,7 +63500,7 @@
           "runtimeClassesHint": "gVisor and VM tiers are offered only when mapped and present in the cluster.",
           "serviceAccount": "Service account",
           "singleInitBundleDigest": "Agent bundle digest for one init container",
-          "singleInitBundleDigestHint": "Enter the exact digest of a bundle verified to support install --stage all. Other installer images keep three init containers."
+          "singleInitBundleDigestHint": "Enter the digest of a bundle verified to support install --stage all. Only a matching pinned bundle uses one init container. Leave blank to keep three."
         },
         "label": "Name",
         "labelPlaceholder": "Shown instead of the ID",
@@ -64476,7 +63509,6 @@
         "maxLifetime": "Lifetime (minutes)",
         "maxLifetimeHint": "Every sandbox is destroyed at this age, whatever it is doing.",
         "problem": {
-          "bundle_digest_conflict": "Choose a different digest for the preinstalled image and the installer.",
           "bundle_digest_invalid": "Enter sha256: followed by 64 lowercase hexadecimal characters.",
           "credential_required": "Enter a credential.",
           "domain_invalid": "Enter a DNS name, such as e2b.app.",
@@ -65022,21 +64054,14 @@
         "unavailable": "Couldn’t open dictation. Try your shortcut again."
       },
       "notSet": "Not set",
-      "petClean": "Pet: clean",
-      "petFeed": "Pet: feed",
       "petMoveDown": "Pet: move down",
       "petMoveLeft": "Pet: move left",
       "petMoveRight": "Pet: move right",
       "petMoveUp": "Pet: move up",
-      "petOpenPopup": "Pet: open quick menu",
-      "petPet": "Pet: pet",
-      "petPlay": "Pet: play",
       "petResetPosition": "Pet: reset position",
-      "petSleep": "Pet: sleep",
       "petToggleClickThrough": "Pet: toggle click-through",
-      "petToggleFocus": "Pet: toggle focus",
+      "petToggleDnd": "Pet: toggle do not disturb",
       "petToggleWindow": "Toggle desktop pet",
-      "petTreat": "Pet: treat",
       "pressKey": "Press any key…",
       "record": "Record",
       "reservedWarning": "May conflict with the system {feature} shortcut",
@@ -72679,17 +71704,8 @@
     "islandToggle": "Toggle agent island",
     "newChat": "New Conversation",
     "openLogs": "Open Log Panel",
-    "pet": {
-      "clean": "Clean",
-      "feed": "Feed",
-      "openSettings": "Pet settings…",
-      "pet": "Pet",
-      "play": "Play",
-      "sleep": "Sleep",
-      "title": "Pet",
-      "treat": "Treat"
-    },
     "petClickThroughOff": "Disable desktop pet click-through",
+    "petDnd": "Desktop pet: do not disturb",
     "petToggle": "Toggle desktop pet",
     "quickGoal": "/goal …",
     "quit": "Quit",
@@ -72704,7 +71720,6 @@
       "goalPaused": "Goal paused",
       "goalRunning": "Goal running",
       "idle": "Idle",
-      "petNeedsAttention": "Pet needs attention",
       "placeholder": "Status",
       "runningCount": "{count, plural, one {# conversation running} other {# conversations running}}",
       "streaming": "Responding…"
@@ -76968,42 +75983,6 @@
         "required": "Required",
         "sectionTitle": "Typed output"
       },
-      "petEventTrigger": {
-        "cooldownMs": {
-          "hint": "Minimum time between fires for the same workflow. Prevents workflows from retriggering themselves.",
-          "label": "Cooldown (ms)"
-        },
-        "intro": "Fires when the desktop pet reaches a supported lifecycle event.",
-        "kinds": {
-          "hint": "Leave all off to fire on every supported pet lifecycle event.",
-          "label": "Pet events",
-          "options": {
-            "achievementUnlocked": "Achievement unlocked",
-            "evolved": "Evolved",
-            "levelUp": "Level up",
-            "unwell": "Unwell"
-          }
-        }
-      },
-      "petInteract": {
-        "itemId": {
-          "hint": "Optional shop item id consumed by the pet controller.",
-          "label": "Item id",
-          "placeholder": "pet_item_..."
-        },
-        "kind": {
-          "label": "Interaction",
-          "options": {
-            "cleaned": "Clean",
-            "fed": "Feed",
-            "petted": "Pet",
-            "played": "Play",
-            "slept": "Sleep",
-            "talked": "Talk",
-            "treated": "Treat"
-          }
-        }
-      },
       "pickers": {
         "adapterInstance": "Select an adapter instance",
         "addLiteral": "Use “{value}”",
@@ -79901,12 +78880,6 @@
             "label": "Send notification"
           }
         },
-        "pet": {
-          "interact": {
-            "description": "Feed / play with / clean the desktop pet (optionally consuming a shop item by id).",
-            "label": "Nurture pet"
-          }
-        },
         "plan": {
           "approve": {
             "description": "Move a draft or pending plan into the approved state.",
@@ -80831,12 +79804,6 @@
               }
             },
             "label": "On memory written"
-          }
-        },
-        "pet": {
-          "event": {
-            "description": "Fires when the desktop pet levels up, evolves, unlocks an achievement, or becomes unwell.",
-            "label": "On pet event"
           }
         },
         "plan": {

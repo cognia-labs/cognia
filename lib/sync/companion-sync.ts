@@ -330,35 +330,6 @@ const DEFAULT_HANDLERS: RegisteredHandler[] = [
   // never cross, so a mirrored device resolves those from its own plugin state
   // or reads the installation as an orphan, which the console already renders.
   { table: "botDefinitions", stage: "background", run: moduleSyncPull("botDefinitions") },
-  // Remote pet care (ADR-0219). Settings → Pet is a page the user opens, not the first
-  // screen, and its console reads the live `pet_get` snapshot first; the mirror
-  // is what paints offline. The profile leads: the ledger's reset rule reads
-  // the profile's birth time, and everything else is a row about that pet.
-  { table: "petProfile", stage: "background", run: moduleSyncPull("petProfile") },
-  {
-    table: "petAchievements",
-    stage: "background",
-    run: moduleSyncPull("petAchievements"),
-    after: ["petProfile"],
-  },
-  {
-    table: "petInventory",
-    stage: "background",
-    run: moduleSyncPull("petInventory"),
-    after: ["petProfile"],
-  },
-  {
-    table: "petCharacterBindings",
-    stage: "background",
-    run: moduleSyncPull("petCharacterBindings"),
-    after: ["petProfile"],
-  },
-  {
-    table: "petActivityLog",
-    stage: "background",
-    run: moduleSyncPull("petActivityLog"),
-    after: ["petProfile"],
-  },
   // Per-turn usage behind the welcome dashboard. An org member's turns run on
   // the Host, so this mirror is the member's only record of them; nothing on
   // the first screen waits for it.
@@ -551,16 +522,6 @@ export const COMPANION_SYNC_DOMAINS: Readonly<
   // (`lib/bot/sync/bot-event-deliveries.ts`). `opaque`: the cursor is a bounded
   // `receivedAt` scan filtered on `updatedAt`, not an indexed `updatedAt`.
   botEventDeliveries: syncDomain("ttl", "internal", "opaque"),
-  // The pet. `confidential` for the profile: the soul carries the generated
-  // personality, and the projection still names the pet. Achievements, items
-  // and bindings are ids, counts and appearance choices. A reset tombstones
-  // all four.
-  petProfile: syncDomain("tombstone"),
-  petAchievements: syncDomain("tombstone", "internal"),
-  petInventory: syncDomain("tombstone", "internal"),
-  petCharacterBindings: syncDomain("tombstone", "internal"),
-  // Capped on both sides without tombstones; the cursor is the numeric id.
-  petActivityLog: syncDomain("ttl", "internal", "opaque"),
   // Token counts, cost, model and ids; no content. Paged on `at` + message id,
   // and a deleted conversation tombstones its rows.
   sessionUsage: syncDomain("tombstone", "internal", "opaque"),

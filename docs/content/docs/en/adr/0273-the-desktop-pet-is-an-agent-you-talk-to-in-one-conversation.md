@@ -5,7 +5,7 @@ description: "Supersedes ADR-0058 and amends ADR-0219. The desktop pet talked th
 
 # ADR 0273 — The desktop pet is an Agent you talk to in one conversation
 
-**Status:** Accepted (2026-12-20). Not implemented; plan `docs/plans/2026-12-20-pet-conversation-companion.md` (stages P1–P4).
+**Status:** Accepted (2026-12-20). Partly implemented: P1 work packages WP1, WP2 and the remote part of WP7 (nurture deleted, `petState`, the native figure menu, the slim remote page); plan `docs/plans/2026-12-20-pet-conversation-companion.md` (stages P1–P4).
 **Date:** 2026-12-20
 **Supersedes:** [ADR-0058](./0058-desktop-pet-subsystem). Its skin, renderer, drag-and-throw, hatch-import and skin-backup records stay true and are restated below where they still bind.
 **Amends:** [ADR-0219](./0219-pet-console-remote-care). Remote care becomes a slim remote pet page (§12).
@@ -67,11 +67,11 @@ The pet conversation runs like any conversation: the main chat's default tools a
 
 ### 3. Nurture is deleted
 
-Deleted: needs and their decay, care buttons and cooldowns, coins, the shop, items and inventory, achievements and the collection, eggs and hatching, XP and levels, care pause, the event sources and reactions, the journal and insights, idle wandering, the soul, the old pet chat (`speakAsPet` / `respondAsPet` paths, `petConversationV2`), the focus mode as such, the quick-menu task list, the cross-window state mirror and the radar and Twin hooks into the pet.
+Deleted: needs and their decay, care buttons and cooldowns, coins, the shop, items and inventory, achievements and the collection, eggs and hatching, XP and levels, care pause, the event sources and reactions, the journal and insights, idle wandering, the soul, the old pet chat (`speakAsPet` / `respondAsPet` paths, `petConversationV2`), the focus mode as such, the quick-menu task list, the cross-window state mirror and the radar and Twin hooks into the pet. Climbing onto the tops of other windows goes too; the window enumeration behind it stays, because the fleet island uses it. The Attention Radar's report and capture settings, which sat in the pet console, move to their own Settings section.
 
 Kept: the skin system (SVG, Live2D, Sprite v2, media packs) and its renderer, expressions and animations, `$hatch-pet` import and the agent-task launcher, skin backup, per-Character skin binding.
 
-Data is not migrated. The nurture tables and `petConversationV2` are set to `null` in `CURRENT_SCHEMA` with a version bump; the skin tables (`petCharacterBindings`, `petModels`, `petModelFiles`, `petSpritePacks`, `petMediaPacks`) stay. Of the five tables mirrored to paired devices only `petCharacterBindings` remains, because the remote pet page draws the figure (§12).
+Data is not migrated. The nurture tables and `petConversationV2` are set to `null` in `CURRENT_SCHEMA` with a version bump; the skin tables (`petCharacterBindings`, `petModels`, `petModelFiles`, `petSpritePacks`, `petMediaPacks`) stay. None of the five tables mirrored to paired devices stays mirrored: the remote pet page draws the figure from the look (the SVG bones) in the desktop's `pet_get` answer (§12), and `petCharacterBindings` stays a local skin table.
 
 ### 4. Two windows: the pet figure and the pet card
 

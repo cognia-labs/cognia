@@ -15,7 +15,7 @@ import type { GlancePluginCatalogEntry } from "@/lib/glance/snapshot"
 
 import { defaultPluginSize, GlanceLayoutEditor } from "./glance-layout-editor"
 
-// balanced: fleet, usage, quota, agenda, activity, quick shown; recents, pet, start hidden.
+// balanced: fleet, usage, quota, agenda, activity, quick shown; recents, start hidden.
 const ENTRIES = layoutFromPreset("balanced")
 const ALL: readonly GlanceModuleId[] = [
   "fleet",
@@ -25,7 +25,6 @@ const ALL: readonly GlanceModuleId[] = [
   "activity",
   "quick",
   "recents",
-  "pet",
   "start",
 ]
 const NO_QUICK = ALL.filter((id) => id !== "quick")
@@ -66,10 +65,9 @@ describe("GlanceLayoutEditor", () => {
         "src",
         "/icons/cognia-mobile-spots/webp/fleet.webp"
       )
-      expect(screen.getByTestId("glance-editor-hidden-pet").querySelector("img")).toHaveAttribute(
-        "src",
-        "/icons/cognia-mobile-spots/webp/pet.webp"
-      )
+      expect(
+        screen.getByTestId("glance-editor-hidden-recents").querySelector("img")
+      ).toHaveAttribute("src", "/icons/cognia-mobile-spots/webp/command-history.webp")
       act(() => useSettingsStore.setState({ settings: { settingsIconStyle: "ordinary" } as never }))
       expect(container.querySelectorAll("img")).toHaveLength(0)
       expect(row("fleet").querySelector("svg.lucide-radar")).not.toBeNull()
@@ -90,7 +88,7 @@ describe("GlanceLayoutEditor", () => {
     expect(screen.getByRole("heading", { name: "Shown" })).toBeInTheDocument()
     expect(screen.getByRole("heading", { name: "Add modules" })).toBeInTheDocument()
     expect(screen.getByTestId("glance-editor-hidden-recents")).toBeInTheDocument()
-    expect(screen.getByTestId("glance-editor-hidden-pet")).toBeInTheDocument()
+    expect(screen.getByTestId("glance-editor-hidden-start")).toBeInTheDocument()
     expect(screen.queryByTestId("glance-editor-row-recents")).not.toBeInTheDocument()
     expect(screen.queryByTestId("glance-editor-hidden-fleet")).not.toBeInTheDocument()
   })
@@ -241,9 +239,12 @@ describe("GlanceLayoutEditor", () => {
   })
 
   describe("home pins (phone)", () => {
-    // balanced on a phone: fleet, quick, usage, activity, recents pinned;
-    // quota and agenda shown but not pinned; pet hidden.
-    const MOBILE: GlanceMobileEntry[] = mobileLayoutFromPreset("balanced")
+    // balanced on a phone: start, fleet, quick, usage, activity, recents
+    // pinned; quota shown but not pinned. The preset shows every module, so
+    // agenda is hidden here to give the editor something to add.
+    const MOBILE: GlanceMobileEntry[] = mobileLayoutFromPreset("balanced").map((entry) =>
+      entry.id === "agenda" ? { ...entry, hidden: true, home: false } : entry
+    )
 
     function renderMobile(onToggle = jest.fn()) {
       const onChange = jest.fn()
@@ -274,7 +275,7 @@ describe("GlanceLayoutEditor", () => {
       expect(quota).toHaveAttribute("aria-pressed", "false")
       expect(quota).toHaveAttribute("title", "Not on the home screen")
       // A hidden module has no pin to show.
-      expect(screen.queryByTestId("glance-editor-home-pet")).not.toBeInTheDocument()
+      expect(screen.queryByTestId("glance-editor-home-agenda")).not.toBeInTheDocument()
       expect(screen.getAllByTestId(/^glance-editor-home-/)).toHaveLength(shown.length)
     })
 
@@ -318,9 +319,11 @@ describe("GlanceLayoutEditor", () => {
       })
       expect(resized.every((e) => typeof e.home === "boolean")).toBe(true)
 
-      await user.click(screen.getByRole("button", { name: "Add Pet" }))
+      await user.click(
+        within(screen.getByTestId("glance-editor-hidden-agenda")).getByRole("button")
+      )
       const added = onChange.mock.calls[2][0] as GlanceMobileEntry[]
-      expect(added.find((e) => e.id === "pet")).toEqual(
+      expect(added.find((e) => e.id === "agenda")).toEqual(
         expect.objectContaining({ hidden: false, home: false })
       )
     })
@@ -395,7 +398,7 @@ describe("GlanceLayoutEditor", () => {
         "quick",
       ])
       // Hidden modules stay after the shown ones.
-      expect(next.slice(-3).map((e) => e.id)).toEqual(["recents", "pet", "start"])
+      expect(next.slice(-2).map((e) => e.id)).toEqual(["recents", "start"])
     })
 
     it("moves a module up with ArrowUp", async () => {

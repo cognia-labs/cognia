@@ -76,11 +76,8 @@ import { restoreWallpaperAssets } from "./wallpaper-assets-backup"
 import { parseInstallOriginRecord } from "@/lib/plugin/origin/install-origin"
 import { reconcileLibraryPins } from "@/lib/db/files-library-items"
 import type { DBScheduledTask } from "@/lib/db/scheduled-task-types"
-import type {
-  PetAchievementRecord,
-  PetCharacterBinding,
-  PetInventoryRow,
-} from "@cognia/plugin-contract/types/pet/index"
+import type { PetCharacterBinding } from "@cognia/plugin-contract/types/pet/index"
+import { PET_STATE_ID } from "@cognia/plugin-contract/types/pet/index"
 import type { PetModelRow } from "@/lib/db/pet-models"
 import type { TemplateDefinitionRow, TemplatePackageRow } from "@/lib/db/template-platform"
 import type { TemplateInstanceRecord } from "@/lib/templates/repository"
@@ -490,7 +487,6 @@ export function mergeImportSummary(target: ImportSummary, part: ImportSummary): 
       ]),
     ]
   }
-  if (part.petProfileConflict) target.petProfileConflict = part.petProfileConflict
 }
 
 export async function applyBackupPackage(
@@ -708,9 +704,7 @@ async function applyBackupPackageLocked(
       db.promptOverrides,
       db.promptOverrideRevisions,
       db.scheduledTasks,
-      db.petProfile,
-      db.petAchievements,
-      db.petInventory,
+      db.petState,
       db.petCharacterBindings,
       db.petModels,
       db.templateDefinitions,
@@ -986,89 +980,46 @@ async function applyBackupPackageLocked(
         summary,
       })
       await renewRestoreTransactionZone()
-      // --- the desktop pet (singleton + what it earned) -------------------
+      // --- the desktop pet (one state row + its appearance) ---------------
       //
-      // A pet is a singular thing, so none of the three generic strategies is
-      // right. `duplicate` would mint a second row `getPetProfile()` can never
-      // read, `overwrite` would delete a pet someone raised for months, and
-      // `skip` would report a restore that did not happen.
-      //
-      // No local pet is the overwhelmingly common case (a fresh machine), and
-      // there the incoming one is simply adopted. A local pet with the same
-      // `accountFingerprint` is the same pet on a second device, so the newer
-      // `updatedAt` wins. A different fingerprint means two genuinely different
-      // pets: keep the local one and report the collision for the user to
-      // resolve, because this is not a choice an importer should make quietly.
-      let adoptedPet = false
-      if (env.petProfile) {
-        const incoming = { ...env.petProfile, id: "global" as const }
-        const existing = await db.petProfile.get("global")
+      // `petState` (ADR-0273) is a singleton with nothing to merge: which
+      // Character is the pet, its conversation id and its do-not-disturb
+      // timer. No local row is the common case (a fresh machine, or one that
+      // never set up a pet) and the incoming row is simply adopted; otherwise
+      // the newer `updatedAt` wins, same as every other singleton here.
+      if (env.petState) {
+        const incoming = { ...env.petState, id: PET_STATE_ID }
+        const existing = await db.petState.get(PET_STATE_ID)
         if (!existing) {
-          await db.petProfile.put(incoming)
-          incrementCounter(summary.added, "petProfile")
-          adoptedPet = true
-        } else if (existing.accountFingerprint === incoming.accountFingerprint) {
-          const incomingIsNewer = (incoming.updatedAt ?? "") >= (existing.updatedAt ?? "")
-          if (opts.mergeStrategy === "skip" || !incomingIsNewer) {
-            incrementCounter(summary.skipped, "petProfile")
-          } else {
-            await db.petProfile.put({ ...existing, ...incoming })
-            incrementCounter(summary.overwritten, "petProfile")
-            adoptedPet = true
-          }
+          await db.petState.put(incoming)
+          incrementCounter(summary.added, "petState")
+        } else if (opts.mergeStrategy === "skip" || incoming.updatedAt < existing.updatedAt) {
+          incrementCounter(summary.skipped, "petState")
         } else {
-          incrementCounter(summary.skipped, "petProfile")
-          summary.petProfileConflict = {
-            localName: existing.soul?.name ?? null,
-            localLevel: existing.level,
-            incomingName: incoming.soul?.name ?? null,
-            incomingLevel: incoming.level,
-          }
+          await db.petState.put({ ...existing, ...incoming })
+          incrementCounter(summary.overwritten, "petState")
         }
       }
-
-      // These belong to whichever pet won. Importing a level-40 trophy case
-      // onto a level-3 pet the user kept would be worse than importing nothing.
-      if (adoptedPet || !env.petProfile) {
-        await applyKeyedCollection<PetAchievementRecord>({
-          rows: env.petAchievements,
-          table: db.petAchievements,
-          kind: "petAchievements",
-          opts,
-          summary,
-          // An unlock is monotonic: it never un-unlocks, so a union is the
-          // whole merge rule and an existing row needs no overwrite.
-          keyOf: (row) => row.id,
-        })
-        await applyKeyedCollection<PetInventoryRow>({
-          rows: env.petInventory,
-          table: db.petInventory,
-          kind: "petInventory",
-          opts,
-          summary,
-          keyOf: (row) => row.id,
-        })
-        await applyKeyedCollection<PetCharacterBinding>({
-          rows: env.petCharacterBindings,
-          table: db.petCharacterBindings,
-          kind: "petCharacterBindings",
-          opts,
-          summary,
-          keyOf: (row) => row.characterId,
-        })
-        // Metadata. A stream backup carries the model files in `petAssets`,
-        // written after this transaction commits; a package
-        // that does not leaves the model listed as missing in the receipt,
-        // and `resolveEffectiveSkin` falls back to the SVG skin meanwhile.
-        await applyKeyedCollection<PetModelRow>({
-          rows: env.petModels,
-          table: db.petModels,
-          kind: "petModels",
-          opts,
-          summary,
-          keyOf: (row) => row.id,
-        })
-      }
+      await applyKeyedCollection<PetCharacterBinding>({
+        rows: env.petCharacterBindings,
+        table: db.petCharacterBindings,
+        kind: "petCharacterBindings",
+        opts,
+        summary,
+        keyOf: (row) => row.characterId,
+      })
+      // Metadata. A stream backup carries the model files in `petAssets`,
+      // written after this transaction commits; a package
+      // that does not leaves the model listed as missing in the receipt,
+      // and `resolveEffectiveSkin` falls back to the SVG skin meanwhile.
+      await applyKeyedCollection<PetModelRow>({
+        rows: env.petModels,
+        table: db.petModels,
+        kind: "petModels",
+        opts,
+        summary,
+        keyOf: (row) => row.id,
+      })
 
       // Imported schedules land PAUSED. An archive can be months old, and a
       // restore that silently armed every cron in it would start firing work

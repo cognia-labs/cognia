@@ -21,28 +21,10 @@ export type StatusRowTranslator = (key: string, values?: Record<string, unknown>
 export const GOAL_TITLE_MAX = 48
 
 /**
- * Coarse 3-band mood indicator for the tray (a screenshot-able OS surface —
- * exact percentages are more precision than useful at a glance). The band is
- * the pet's own (`pet.status`, on its care thresholds), so the tray never
- * re-derives them.
- */
-const PET_BAND_EMOJI: Record<NonNullable<TrayStateSnapshot["pet"]>["band"], string> = {
-  low: "😟",
-  neutral: "😐",
-  high: "😊",
-}
-
-export function petMoodEmoji(pet: NonNullable<TrayStateSnapshot["pet"]>): string {
-  return PET_BAND_EMOJI[pet.band]
-}
-
-/**
  * Derive the single i18n key that names the app's current primary state.
  * Priority is alert-first: a running automation outranks an active goal,
- * which outranks raw streaming, which outranks the pet needing attention —
- * ambient pet-care is the lowest-priority signal, shown only when nothing
- * else is going on. Shared with `lib/tray/tooltip.ts` so the tooltip and the
- * status row never disagree.
+ * which outranks raw streaming. Shared with `lib/tray/tooltip.ts` so the
+ * tooltip and the status row never disagree.
  */
 export function deriveStatusKey(snapshot: TrayStateSnapshot): string {
   if (snapshot.automation.running) return "tray.status.automationRunning"
@@ -52,9 +34,6 @@ export function deriveStatusKey(snapshot: TrayStateSnapshot): string {
   // is the worst thing for an OS-level surface to hide.
   if (snapshot.chat.awaitingApproval) return "tray.status.awaitingApproval"
   if (snapshot.chat.streaming) return "tray.status.streaming"
-  if (snapshot.pet?.enabled && snapshot.pet.band === "low") {
-    return "tray.status.petNeedsAttention"
-  }
   return "tray.status.idle"
 }
 
@@ -109,18 +88,6 @@ export function buildStatusSection(
       kind: "action",
       id: "tray.status.goal",
       label: truncateTitle(title),
-      disabled: true,
-      payload: { kind: "native", action: "noop" },
-    })
-  }
-
-  if (snapshot.pet?.enabled) {
-    rows.push({
-      kind: "action",
-      id: "tray.status.pet",
-      // Literal (not an i18n key) — the resilient builder translator passes
-      // unknown keys through unchanged, same as the goal-title row above.
-      label: petMoodEmoji(snapshot.pet),
       disabled: true,
       payload: { kind: "native", action: "noop" },
     })

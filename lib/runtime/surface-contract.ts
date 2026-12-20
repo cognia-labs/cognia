@@ -425,26 +425,25 @@ export const standaloneInboxRequiresHost = {
 } as const
 
 /**
- * The pet's RUNTIME never leaves the desktop app (ADR-0058 D9): the pet
- * controller, the overlay window, the tray entries and the agent's pet tools
- * run only in the Tauri main window, and no host, pairing or setting lifts
- * that. What a paired device gets instead is remote care through the console
- * ({@link petConsoleRequiresPairedHost}).
+ * The pet's RUNTIME never leaves the desktop app (ADR-0273 §12): the figure
+ * window, the main-window runtime that feeds it (`PetMount`), the tray entries
+ * and the agent's `pet_show` tool run only in the Tauri main window, and no
+ * host, pairing or setting lifts that. A paired device sees the desktop's pet
+ * through Settings → Pet instead ({@link petSettingsRequiresPairedHost}).
  *
- * Intentional and permanent, so documented on all three axes (CLAUDE.md
+ * Intentional and permanent, so documented on all three axes (AGENTS.md
  * rule 7):
  *
  *  1. **Type** — this constant carries the reason, and
- *     `lib/pet/console/action-capabilities.ts` classifies each console
- *     capability that therefore stays on the desktop (customization, insights,
- *     plugins, binding edits, reset, the desktop toggle, skin retry).
- *  2. **UI** — `PetMount` refuses to start off desktop; in the console the
- *     desktop-only tabs carry a "Desktop" badge and render
- *     `components/pet/console/desktop-only-notice.tsx`, the binding tab is
- *     read-only and the desktop toggle is a status chip; ⌘K's toggle-desktop
- *     action is offered only on desktop.
- *  3. **Test** — pinned by `lib/pet/console/action-capabilities.test.ts`,
- *     `components/pet/console/pet-console.remote.test.tsx` and
+ *     `lib/pet/settings-mode.ts` resolves a device without the desktop shell
+ *     to the remote or the unavailable mode, never the local one.
+ *  2. **UI** — `PetMount` starts nothing outside the desktop main window; off
+ *     it, Settings → Pet shows only the remote pane (the figure and do not
+ *     disturb), the Windows pane renders a desktop-only notice, and ⌘K offers
+ *     the pet's commands only where the pet runs.
+ *  3. **Test** — pinned by `lib/pet/settings-mode.test.ts`,
+ *     `components/settings/pet/pet-section.test.tsx`,
+ *     `components/settings/pet/pet-windows-pane.test.tsx` and
  *     `lib/global-search/providers/actions.test.ts`.
  */
 export const petRuntimeRequiresDesktopShell = {
@@ -454,13 +453,13 @@ export const petRuntimeRequiresDesktopShell = {
 } as const
 
 /**
- * The pet's console off the desktop needs a paired desktop that advertises
- * remote pet care (ADR-0219): it is a remote control for that desktop's pet,
- * so a standalone browser or an unpaired phone has nothing to show. The
- * console is Settings → Pet (ADR-0058 D16), not a route of its own, so no
- * route contract carries this; the section's `hostOperation` does.
+ * Settings → Pet off the desktop needs a paired desktop that advertises the
+ * remote pet (ADR-0273 §12): it shows that desktop's pet and its do not
+ * disturb, so a standalone browser or an unpaired phone has nothing to show.
+ * The pet has no route of its own, so no route contract carries this; the
+ * section's `hostOperation` does.
  *
- * Documented on all three axes (CLAUDE.md rule 7):
+ * Documented on all three axes (AGENTS.md rule 7):
  *
  *  1. **Type** — the Pet settings section (`components/pet/module.ui.ts`)
  *     declares `hostOperation: "pet_get"`, as does the phone's Me row, and this
@@ -468,15 +467,15 @@ export const petRuntimeRequiresDesktopShell = {
  *  2. **UI** — the settings nav, ⌘K and the phone's Me tab offer the section
  *     only while the paired host advertises `pet_get`; a deep link to it gets
  *     the settings shell's "pair a host" notice, and
- *     `components/pet/console/pet-console.tsx` explains an unpaired device
+ *     `components/settings/pet/pet-section.tsx` explains an unpaired device
  *     (with a `/pair` link) and a desktop too old to share its pet.
  *  3. **Test** — pinned by `components/settings/settings-nav-config.test.ts`,
  *     `components/mobile/me/me-entries.test.ts` and
- *     `components/pet/console/pet-console.test.tsx`.
+ *     `components/settings/pet/pet-section.test.tsx`.
  *
  * Pairing with a current desktop lifts it.
  */
-export const petConsoleRequiresPairedHost = {
+export const petSettingsRequiresPairedHost = {
   surfaceId: "pet",
   reason: "no-paired-pet-host",
   remedy: "/pair",
@@ -558,7 +557,6 @@ export const INTERNAL_ROUTE_EXEMPTIONS = [
   // that hands off and navigates away, with no runtime of its own to classify.
   "/logto/callback",
   "/pet-overlay",
-  "/pet-popup",
   "/plugin-auth/callback",
   // An unauthenticated end-user portal for a published workflow app. Its API
   // origin comes from the `?api=` query parameter, so it boots no account, no

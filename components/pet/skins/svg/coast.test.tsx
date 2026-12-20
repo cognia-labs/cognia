@@ -14,7 +14,6 @@ function draw(kind: (typeof species)[number], hat: PetBones["hat"] = "crown") {
     shiny: false,
     bodyType: "round",
     palette: { primary: "#aabbee", secondary: "#ddeeff", accent: "#443388" },
-    stats: { debugging: 1, patience: 1, chaos: 1, wisdom: 1, snark: 1 },
   }
   return render(
     <svg>

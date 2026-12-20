@@ -7,10 +7,10 @@
 // dependency points from the publisher to this file and nowhere else.
 //
 // A topic keeps its latest value. Most of what an inverted reader needs is
-// state (how the pet is, whether a feature is on), not a one-off event, and a
-// reader that mounts after the last publish still needs the current value. A
-// topic nobody has published yet reads as `undefined`, which every reader
-// treats as "the publisher is not running here".
+// state (whether the pet is on, whether a feature is on), not a one-off event,
+// and a reader that mounts after the last publish still needs the current
+// value. A topic nobody has published yet reads as `undefined`, which every
+// reader treats as "the publisher is not running here".
 //
 // Declaring a topic is a type, not a value: the publisher augments `TopicMap`
 //

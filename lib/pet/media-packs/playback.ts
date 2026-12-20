@@ -15,12 +15,6 @@ export function planMediaMotion(
   if (props.held && pool("held")) state = "held"
   else if (props.oneShot)
     state = pool(props.oneShot) ? props.oneShot : pool("pet") ? "pet" : "happy"
-  else if (
-    props.locomotion &&
-    ["walking", "climbing"].includes(props.locomotion.mode) &&
-    pool("walking")
-  )
-    state = "walking"
   else if (props.locomotion?.mode === "falling" && pool("held")) state = "held"
   const ids = pool(state) ?? pool("idle")
   return {

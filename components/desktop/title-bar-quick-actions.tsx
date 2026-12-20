@@ -1,27 +1,22 @@
 "use client"
 
 /**
- * Title-bar quick-actions cluster — one-click access to the desktop pet,
+ * Title-bar quick-actions cluster: one-click access to the desktop pet,
  * screen OCR, and content capture. Each control reuses an existing entry
  * point: the pet toggle is the same "show / put away the desktop pet" as the
- * pet console header and the popup (`toggleDesktopPetWindow`, which persists
- * `PetSettings.desktopPet.enabled`); OCR opens its settings section via the
- * shared `requestOpenSettings` request; capture opens the pet console's
- * Insights (Activity), which is the only place `CaptureSettingsPanel` is
- * mounted. Gated by the parent (the `quickActions` title-bar item).
- *
- * The pet toggle used to flip `usePetStore.minimized`, which only the in-app
- * widget read; that widget was never mounted, so the button changed nothing.
+ * tray and the figure's menu (`toggleDesktopPetWindow`, which persists
+ * `PetSettings.desktopPet.enabled`); OCR and capture open their settings
+ * sections through the shared `requestOpenSettings` request (capture's
+ * settings sit in Settings → Attention Radar, which reads what is captured).
+ * Gated by the parent (the `quickActions` title-bar item).
  *
  * The pet and capture controls are desktop-shell only, like the pet itself
- * (ADR-0058): the title bar also renders in the web shell, where the pet
- * console only explains that. The pet toggle further needs the pet switched
- * on: switching it on is the master switch's job in Appearance & settings.
+ * (ADR-0273): the title bar also renders in the web shell. The pet toggle
+ * further needs the pet switched on: switching it on is Settings → Pet's job.
  */
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
-import { useRouter } from "next/navigation"
 import { ClipboardIcon, PawPrintIcon, ScanTextIcon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -29,7 +24,6 @@ import { Button } from "@/components/ui/button"
 import { usePlatform } from "@/hooks/use-platform"
 import { cn } from "@/lib/utils"
 import { toggleDesktopPetWindow } from "@/lib/pet/commands"
-import { petConsoleHref } from "@/lib/pet/console-tabs"
 import { usePetSettingsView } from "@/lib/pet/settings"
 import { useUIStore } from "@/stores/ui/ui-store"
 import {
@@ -80,7 +74,6 @@ export function TitleBarQuickActions({ className }: { className?: string }) {
   const petEnabled = petSettings.enabled
   const onDesktop = (petSettings.desktopPet ?? DEFAULT_PET_DESKTOP_OVERLAY).enabled
   const [toggling, setToggling] = useState(false)
-  const router = useRouter()
   const desktopShell = usePlatform() === "tauri"
 
   const toggleDesktopPet = async () => {
@@ -123,7 +116,7 @@ export function TitleBarQuickActions({ className }: { className?: string }) {
         <QuickButton
           label={t("capture")}
           testId="quick-action-capture"
-          onClick={() => router.push(petConsoleHref("insights"))}
+          onClick={() => requestOpenSettings("radar")}
         >
           <ClipboardIcon className="size-4" aria-hidden />
         </QuickButton>

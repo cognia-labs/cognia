@@ -2,7 +2,6 @@
 // `src-tauri/src/tray/dto.rs`; keep the two in lockstep when extending the
 // menu schema.
 
-import type { PetNeedsBand } from "@/types/pet/events"
 import type {
   LimitsMeterKind,
   LimitsMeterStatus,
@@ -131,21 +130,21 @@ export interface TrayStateSnapshot {
     version: string
   }
   /**
-   * Desktop-pet quick-glance stats. Optional (added after the original DTO
-   * shape shipped) so existing synthetic snapshots in tests don't need
-   * updating; absent/`null` when the pet subsystem is disabled
-   * (`PetSettings.enabled === false`) or its profile hasn't hatched yet, so
-   * tray items gated on `pet.enabled` (see `evaluateWhen`) hide cleanly.
-   * Needs are already lazily-decayed (same values the widget shows), and
-   * `band` is the pet's own coarse reading of the lower of energy and mood,
-   * read from its `pet.status` topic (ADR-0250 §14).
+   * The desktop pet, from its `pet.status` topic (ADR-0250 §14, ADR-0273).
+   * Optional so synthetic snapshots in tests need not carry it; `null` while
+   * the pet is switched off (`PetSettings.enabled === false`) or nothing
+   * publishes the topic in this window, so tray items gated on `pet.enabled`
+   * (see `evaluateWhen`) hide cleanly.
+   *
+   * `figureVisible` is whether the figure window is open; `doNotDisturb` is
+   * whether a do-not-disturb stretch covers the moment the topic last
+   * changed (the pet republishes when one ends). It ticks the tray's
+   * do-not-disturb toggle.
    */
   pet?: {
     enabled: boolean
-    energy: number
-    mood: number
-    bond: number
-    band: PetNeedsBand
+    figureVisible: boolean
+    doNotDisturb: boolean
   } | null
   /**
    * Subscription-quota glance data (ADR-0025 unified limits), populated by

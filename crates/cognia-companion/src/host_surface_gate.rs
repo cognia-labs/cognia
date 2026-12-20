@@ -1568,7 +1568,7 @@ mod tests {
                     "client.write", Some(arm), &device("device"), Some("forged"), true).await.unwrap();
             }
             assert!(provider.workspaces.lock().iter().all(Option::is_none));
-            for arm in ["pet_chat_send", "pet_soul_generate"] {
+            for arm in ["pet_dnd_set"] {
                 decide_with_person_fleet(DeploymentMode::MultiTenant, true, false, &provider,
                     "client.write", Some(arm), &device("device"), None, true).await.unwrap();
             }
@@ -1906,7 +1906,7 @@ mod tests {
                 }
             }
         }
-        for arm in ["message_send", "files_library_upload_init", "pet_chat_send", "issue_create", "register_push_token"] {
+        for arm in ["message_send", "files_library_upload_init", "pet_dnd_set", "issue_create", "register_push_token"] {
             assert!(refused.contains(arm), "missing pinned write {arm}");
         }
         let reads: Vec<_> = manifest["commands"].as_array().unwrap().iter()
@@ -2119,7 +2119,7 @@ mod tests {
                 }
                 if mode == DeploymentMode::SingleUser { assert_eq!(provider.calls.load(Ordering::SeqCst), 0); }
                 // Per-user data remains dormant until person partitioning.
-                for (capability, arm) in [("client.write", "pet_chat_send"), ("client.read", "session_list"), ("client.write", "files_library_rename")] {
+                for (capability, arm) in [("client.write", "pet_dnd_set"), ("client.read", "session_list"), ("client.write", "files_library_rename")] {
                     let result = decide(mode, true, false, &provider, capability, Some(arm), &device("device"), None).await;
                     if mode == DeploymentMode::MultiTenant {
                         assert_eq!(result.unwrap_err().code, "host_data_unpartitioned", "{arm}");

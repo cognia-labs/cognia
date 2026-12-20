@@ -198,7 +198,7 @@ it("offers no destructive actions for protected or native-only categories", () =
         displayName: "Desktop pet",
         itemCount: 1,
         totalSize: 50,
-        sources: ["petProfile"],
+        sources: ["petState"],
       },
       {
         category: "settings",

@@ -14,7 +14,6 @@ function makeBones(overrides: Partial<PetBones> = {}): PetBones {
     shiny: false,
     bodyType: "wide",
     palette: { primary: "#aabbcc", secondary: "#ddeeff", accent: "#112233" },
-    stats: { debugging: 1, patience: 1, chaos: 1, wisdom: 1, snark: 1 },
     ...overrides,
   }
 }
@@ -29,7 +28,7 @@ describe("PetRenderer", () => {
     const { container, unmount } = render(
       <PetRenderer
         bones={makeBones()}
-        stage="adult"
+
         state="idle"
         skinId="media"
         selection={{ skinId: "media", packId: "mp_whale" }}
@@ -42,13 +41,13 @@ describe("PetRenderer", () => {
   })
 
   it("renders the svg skin by default", () => {
-    const { container } = render(<PetRenderer bones={makeBones()} stage="baby" state="idle" />)
+    const { container } = render(<PetRenderer bones={makeBones()} state="idle" />)
     expect(container.querySelector('[data-pet-skin-root="svg"]')).not.toBeNull()
   })
 
   it("passes an explicit reducedMotion flag through (animation off, identity kept)", () => {
     const { container } = render(
-      <PetRenderer bones={makeBones({ shiny: true })} stage="adult" state="idle" reducedMotion />
+      <PetRenderer bones={makeBones({ shiny: true })} state="idle" reducedMotion />
     )
     // Epic rarity keeps a fully static aura (identity); animated effects
     // (shiny shimmer) are suppressed.
@@ -58,7 +57,7 @@ describe("PetRenderer", () => {
     const common = render(
       <PetRenderer
         bones={makeBones({ rarity: "common" })}
-        stage="adult"
+
         state="idle"
         reducedMotion
       />
@@ -67,9 +66,7 @@ describe("PetRenderer", () => {
   })
 
   it("falls back to the svg skin for an unknown skin id", () => {
-    const { container } = render(
-      <PetRenderer bones={makeBones()} stage="adult" state="idle" skinId="nope" />
-    )
+    const { container } = render(<PetRenderer bones={makeBones()} state="idle" skinId="nope" />)
     expect(container.querySelector('[data-pet-skin-root="svg"]')).not.toBeNull()
   })
 
@@ -82,26 +79,22 @@ describe("PetRenderer", () => {
     })
     const bones = makeBones()
     const { rerender } = render(
-      <PetRenderer bones={bones} stage="adult" state="idle" skinId="memo-test" reducedMotion />
+      <PetRenderer bones={bones} state="idle" skinId="memo-test" reducedMotion />
     )
     const initialRenderCount = renderSkin.mock.calls.length
 
-    rerender(
-      <PetRenderer bones={bones} stage="adult" state="idle" skinId="memo-test" reducedMotion />
-    )
+    rerender(<PetRenderer bones={bones} state="idle" skinId="memo-test" reducedMotion />)
     expect(renderSkin).toHaveBeenCalledTimes(initialRenderCount)
 
-    rerender(
-      <PetRenderer bones={bones} stage="adult" state="thinking" skinId="memo-test" reducedMotion />
-    )
+    rerender(<PetRenderer bones={bones} state="thinking" skinId="memo-test" reducedMotion />)
     expect(renderSkin).toHaveBeenCalledTimes(initialRenderCount + 1)
   })
 
   it("keeps non-owning SVG previews static under the one-renderer budget", async () => {
     const { container } = render(
       <>
-        <PetRenderer bones={makeBones()} stage="adult" state="idle" renderPriority="thumbnail" />
-        <PetRenderer bones={makeBones()} stage="adult" state="idle" renderPriority="interactive" />
+        <PetRenderer bones={makeBones()} state="idle" renderPriority="thumbnail" />
+        <PetRenderer bones={makeBones()} state="idle" renderPriority="interactive" />
       </>
     )
 

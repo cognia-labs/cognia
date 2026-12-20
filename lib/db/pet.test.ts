@@ -1,40 +1,20 @@
 /** @jest-environment jsdom */
-// Coverage for the pet Dexie CRUD layer (v67).
+// Coverage for the pet Dexie layer (ADR-0273): skin bindings and the state row.
 
 import { createRecreatedDbTestFixture } from "./test-fixture"
 import {
-  getPetProfile,
-  upsertPetProfile,
-  patchPetProfile,
-  appendPetActivity,
-  prunePetActivity,
-  listPetActivity,
-  listPetActivityPage,
-  listPetActivitySince,
-  getPetActivityCounters,
-  getPetBinding,
-  upsertPetBinding,
   deletePetBinding,
+  emptyPetState,
+  getPetBinding,
+  getPetState,
+  readPetStateRow,
   listPetBindings,
   listPetBindingsWithCharacters,
-  listPetAchievements,
-  recordPetAchievement,
-  listPetInventory,
-  getPetInventoryItem,
-  addPetInventory,
-  decrementPetInventory,
-  resetPet,
-  PET_ACTIVITY_CAP,
+  updatePetState,
+  upsertPetBinding,
 } from "./pet"
 import { getDb } from "./schema"
-import { createDefaultProfile } from "@/lib/pet/defaults"
-import { readTombstonesSince } from "./tombstones"
-import {
-  __resetHostInvalidateForTests,
-  __setHostInvalidateDepsForTests,
-  flushPendingSyncInvalidates,
-} from "@/lib/sync/host-invalidate"
-import type { PetActivityRow, PetCharacterBinding } from "@cognia/plugin-contract/types/pet/index"
+import type { PetCharacterBinding } from "@cognia/plugin-contract/types/pet/index"
 import type { Character } from "@cognia/agent-config-types"
 
 const dbFixture = createRecreatedDbTestFixture()
@@ -42,95 +22,7 @@ beforeAll(dbFixture.initialize)
 afterAll(dbFixture.dispose)
 beforeEach(async () => {
   await dbFixture.restore()
-  await Promise.all([
-    getDb().petProfile.clear(),
-    getDb().petCharacterBindings.clear(),
-    getDb().petActivityLog.clear(),
-    getDb().petAchievements.clear(),
-  ])
-})
-
-function activity(partial: Partial<PetActivityRow> = {}): Omit<PetActivityRow, "id"> {
-  return { kind: "fed", source: "user", xp: 5, ts: Date.now(), ...partial }
-}
-
-describe("profile", () => {
-  it("upserts and reads the singleton", async () => {
-    expect(await getPetProfile()).toBeUndefined()
-    const p = createDefaultProfile("acct-1", 1000)
-    await upsertPetProfile(p)
-    expect(await getPetProfile()).toMatchObject({ id: "global", accountFingerprint: "acct-1" })
-  })
-
-  it("patches an existing profile and bumps updatedAt", async () => {
-    await upsertPetProfile(createDefaultProfile("acct-1", 1000))
-    const next = await patchPetProfile({ xp: 42, level: 3 }, 5000)
-    expect(next).toMatchObject({ xp: 42, level: 3 })
-    expect(next?.updatedAt).toBe(new Date(5000).toISOString())
-  })
-
-  it("returns undefined when patching a missing profile", async () => {
-    expect(await patchPetProfile({ xp: 1 })).toBeUndefined()
-  })
-})
-
-describe("activity ledger", () => {
-  it("appends and lists newest-first", async () => {
-    await appendPetActivity(activity({ kind: "fed", ts: 1 }))
-    await appendPetActivity(activity({ kind: "played", ts: 2 }))
-    const rows = await listPetActivity()
-    expect(rows.map((r) => r.kind)).toEqual(["played", "fed"])
-  })
-
-  it("prunes the oldest rows beyond the cap", async () => {
-    // Insert cap + 3 rows directly for speed, then prune.
-    const rows: PetActivityRow[] = Array.from({ length: PET_ACTIVITY_CAP + 3 }, (_, i) => ({
-      kind: "fed",
-      source: "user",
-      xp: 1,
-      ts: i + 1,
-    }))
-    await getDb().petActivityLog.bulkAdd(rows)
-    const removed = await prunePetActivity()
-    expect(removed).toBe(3)
-    expect(await getDb().petActivityLog.count()).toBe(PET_ACTIVITY_CAP)
-    // The three oldest (ts 1,2,3) are gone.
-    const remaining = await getDb().petActivityLog.orderBy("ts").first()
-    expect(remaining?.ts).toBe(4)
-  })
-
-  it("pages newest-first by append order, strictly below the cursor", async () => {
-    for (let i = 1; i <= 5; i++) await appendPetActivity(activity({ kind: `k${i}`, ts: i }))
-    const head = await listPetActivityPage(undefined, 2)
-    expect(head.map((r) => r.kind)).toEqual(["k5", "k4"])
-    const next = await listPetActivityPage(head[head.length - 1]!.id, 2)
-    expect(next.map((r) => r.kind)).toEqual(["k3", "k2"])
-    const last = await listPetActivityPage(next[next.length - 1]!.id, 2)
-    expect(last.map((r) => r.kind)).toEqual(["k1"])
-    expect(await listPetActivityPage(last[0]!.id, 2)).toEqual([])
-  })
-
-  it("keeps an older page stable while new rows arrive at the head", async () => {
-    for (let i = 1; i <= 3; i++) await appendPetActivity(activity({ kind: `k${i}`, ts: i }))
-    const head = await listPetActivityPage(undefined, 1)
-    await appendPetActivity(activity({ kind: "k4", ts: 4 }))
-    const older = await listPetActivityPage(head[0]!.id, 10)
-    expect(older.map((r) => r.kind)).toEqual(["k2", "k1"])
-  })
-
-  it("lists every row from an id up, newest first", async () => {
-    const ids: number[] = []
-    for (let i = 1; i <= 4; i++)
-      ids.push(await appendPetActivity(activity({ kind: `k${i}`, ts: i })))
-    expect((await listPetActivitySince(ids[1]!)).map((r) => r.kind)).toEqual(["k4", "k3", "k2"])
-  })
-
-  it("tallies counters by kind", async () => {
-    await appendPetActivity(activity({ kind: "fed", ts: 1 }))
-    await appendPetActivity(activity({ kind: "fed", ts: 2 }))
-    await appendPetActivity(activity({ kind: "played", ts: 3 }))
-    expect(await getPetActivityCounters()).toEqual({ fed: 2, played: 1 })
-  })
+  await Promise.all([getDb().petCharacterBindings.clear(), getDb().petState.clear()])
 })
 
 describe("bindings", () => {
@@ -145,7 +37,12 @@ describe("bindings", () => {
     expect((await listPetBindings()).map((b) => b.characterId)).toEqual(["c2", "c1"])
     await deletePetBinding("c1")
     expect(await getPetBinding("c1")).toBeUndefined()
-    expect((await readTombstonesSince("petCharacterBindings", 0)).ids).toEqual(["c1"])
+  })
+
+  it("stamps a binding written without a time", async () => {
+    const stored = await upsertPetBinding(binding("c3", { updatedAt: "" }))
+    expect(Date.parse(stored.updatedAt)).toBeGreaterThan(0)
+    expect(await getPetBinding("c3")).toEqual(stored)
   })
 })
 
@@ -169,94 +66,48 @@ describe("bindings with characters", () => {
   })
 })
 
-describe("achievements", () => {
-  it("records an unlock once (idempotent) and lists them", async () => {
-    expect(await recordPetAchievement("first-feed", 100)).toBe(true)
-    expect(await recordPetAchievement("first-feed", 200)).toBe(false)
-    const list = await listPetAchievements()
-    expect(list).toEqual([{ id: "first-feed", unlockedAt: 100 }])
-  })
-})
-
-describe("inventory (v94)", () => {
-  it("adds quantity, creating the row on first acquisition", async () => {
-    const first = await addPetInventory("berry", 2, 100)
-    expect(first).toEqual({ id: "berry", qty: 2, acquiredAt: 100, updatedAt: 100 })
-    const second = await addPetInventory("berry", 3, 200)
-    expect(second).toEqual({ id: "berry", qty: 5, acquiredAt: 100, updatedAt: 200 })
-    expect(await getPetInventoryItem("berry")).toEqual(second)
-    expect(await listPetInventory()).toHaveLength(1)
+describe("pet state", () => {
+  it("reads an empty row before anything is written", async () => {
+    expect(await getPetState()).toEqual(emptyPetState(0))
+    expect(await getDb().petState.count()).toBe(0)
   })
 
-  it("decrements and deletes the row at zero", async () => {
-    await addPetInventory("berry", 2, 100)
-    expect(await decrementPetInventory("berry", 1, 300)).toBe(true)
-    expect((await getPetInventoryItem("berry"))?.qty).toBe(1)
-    expect((await readTombstonesSince("petInventory", 0)).ids).toEqual([])
-    expect(await decrementPetInventory("berry", 1, 400)).toBe(true)
-    expect(await getPetInventoryItem("berry")).toBeUndefined()
-    expect(await readTombstonesSince("petInventory", 0)).toEqual({
-      ids: ["berry"],
-      maxDeletedAt: 400,
+  it("writes a change with the given time and keeps the singleton id", async () => {
+    const next = await updatePetState((current) => ({ ...current, dndUntil: 5_000 }), 1_000)
+    expect(next).toEqual({
+      id: "pet",
+      characterId: null,
+      conversationId: null,
+      dndUntil: 5_000,
+      updatedAt: 1_000,
     })
+    expect(await getPetState()).toEqual(next)
   })
 
-  it("refuses to decrement below the owned quantity", async () => {
-    expect(await decrementPetInventory("berry")).toBe(false)
-    await addPetInventory("berry", 1, 100)
-    expect(await decrementPetInventory("berry", 2)).toBe(false)
-    expect((await getPetInventoryItem("berry"))?.qty).toBe(1)
-  })
-})
-
-describe("resetPet", () => {
-  it("clears every pet table", async () => {
-    await upsertPetProfile(createDefaultProfile("acct-1"))
-    await appendPetActivity(activity())
-    await recordPetAchievement("a")
-    await upsertPetBinding({ characterId: "c1", updatedAt: new Date().toISOString() })
-    await addPetInventory("berry", 2)
-    await resetPet()
-    expect(await getPetProfile()).toBeUndefined()
-    expect(await listPetActivity()).toEqual([])
-    expect(await listPetAchievements()).toEqual([])
-    expect(await listPetBindings()).toEqual([])
-    expect(await listPetInventory()).toEqual([])
+  it("leaves the row untouched when the change returns it unchanged", async () => {
+    await updatePetState((current) => ({ ...current, dndUntil: 5_000 }), 1_000)
+    const same = await updatePetState((current) => current, 2_000)
+    expect(same.updatedAt).toBe(1_000)
+    expect((await getPetState()).updatedAt).toBe(1_000)
   })
 
-  it("tombstones the mirrored tables and announces the clear to paired phones", async () => {
-    const published: string[] = []
-    const restore = __setHostInvalidateDepsForTests({
-      publish: (_topic, payload) => {
-        published.push(payload.table)
-      },
-      isRemoteHostActiveFn: () => false,
+  it("fills the fields a stored row lacks from the empty state", async () => {
+    await getDb().petState.put({ id: "pet", dndUntil: 7, updatedAt: 3 } as never)
+    expect(await getPetState()).toEqual({
+      id: "pet",
+      characterId: null,
+      conversationId: null,
+      dndUntil: 7,
+      updatedAt: 3,
     })
-    try {
-      await upsertPetProfile(createDefaultProfile("acct-1"))
-      await recordPetAchievement("a")
-      await upsertPetBinding({ characterId: "c1", updatedAt: new Date().toISOString() })
-      await addPetInventory("berry", 2)
-      __resetHostInvalidateForTests()
-      published.length = 0
-      await resetPet()
-      expect((await readTombstonesSince("petProfile", 0)).ids).toEqual(["global"])
-      expect((await readTombstonesSince("petAchievements", 0)).ids).toEqual(["a"])
-      expect((await readTombstonesSince("petInventory", 0)).ids).toEqual(["berry"])
-      expect((await readTombstonesSince("petCharacterBindings", 0)).ids).toEqual(["c1"])
-      flushPendingSyncInvalidates()
-      expect(new Set(published)).toEqual(
-        new Set([
-          "petProfile",
-          "petAchievements",
-          "petInventory",
-          "petCharacterBindings",
-          "petActivityLog",
-        ])
-      )
-    } finally {
-      __resetHostInvalidateForTests()
-      restore()
-    }
+    expect(readPetStateRow(undefined)).toEqual(emptyPetState(0))
+  })
+
+  it("serializes concurrent changes so neither is lost", async () => {
+    await Promise.all([
+      updatePetState((current) => ({ ...current, dndUntil: (current.dndUntil ?? 0) + 1 })),
+      updatePetState((current) => ({ ...current, dndUntil: (current.dndUntil ?? 0) + 1 })),
+    ])
+    expect((await getPetState()).dndUntil).toBe(2)
   })
 })

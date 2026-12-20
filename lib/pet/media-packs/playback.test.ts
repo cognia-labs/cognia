@@ -33,28 +33,30 @@ const manifest: MediaPackManifest = {
 }
 const props = {
   bones: {},
-  stage: "baby",
   state: "thinking",
   oneShot: null,
   reducedMotion: false,
   size: 256,
 } as PetSkinRenderProps
-it("prioritizes held, interaction, locomotion then semantic task state", () => {
+it("prioritizes held, interaction, a fall then semantic task state", () => {
   expect(planMediaMotion(manifest, props).ids).toEqual(["think"])
   expect(
-    planMediaMotion(manifest, { ...props, locomotion: { mode: "walking", facing: "left" } }).ids
-  ).toEqual(["walk"])
+    planMediaMotion(manifest, { ...props, locomotion: { mode: "falling", facing: "left" } }).ids
+  ).toEqual(["drag"])
+  expect(
+    planMediaMotion(manifest, { ...props, locomotion: { mode: "resting", facing: "left" } }).ids
+  ).toEqual(["think"])
   expect(
     planMediaMotion(manifest, {
       ...props,
       oneShot: "wave",
-      locomotion: { mode: "walking", facing: "left" },
+      locomotion: { mode: "falling", facing: "left" },
     }).ids
   ).toEqual(["pat"])
   expect(planMediaMotion(manifest, { ...props, held: true, oneShot: "wave" }).ids).toEqual(["drag"])
 })
 it("falls back to idle and lets a completion play only once", () => {
-  expect(planMediaMotion(manifest, { ...props, state: "unwell" }).ids).toEqual(["idle"])
+  expect(planMediaMotion(manifest, { ...props, state: "review" }).ids).toEqual(["idle"])
   expect(planMediaMotion(manifest, { ...props, state: "happy" }).repeat).toBe(false)
 })
 it("uses wall time and clamps at the final frame instead of wrapping a one-shot", () => {

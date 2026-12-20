@@ -54,8 +54,11 @@ describe("pet remote commands", () => {
   })
 
   it("recognises only its own names", () => {
-    expect(isPetRemoteCommand("pet_act")).toBe(true)
+    expect(isPetRemoteCommand("pet_get")).toBe(true)
+    expect(isPetRemoteCommand("pet_dnd_set")).toBe(true)
+    // The nurture commands are gone (ADR-0273 §12).
+    expect(isPetRemoteCommand("pet_act")).toBe(false)
+    expect(isPetRemoteCommand("pet_chat_send")).toBe(false)
     expect(isPetRemoteCommand("perf_hotspots")).toBe(false)
-    expect(isPetRemoteCommand("pet_toggle")).toBe(false)
   })
 })

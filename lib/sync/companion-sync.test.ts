@@ -1992,15 +1992,5 @@ describe("SYNC_TABLE_DEPENDENCIES", () => {
     // the other for a whole stage.
     expect(SYNC_TABLE_DEPENDENCIES.goalEvents).toEqual(["goals"])
     expect(SYNC_TABLE_STAGES.goalEvents).toBe(SYNC_TABLE_STAGES.goals)
-    // The pet ledger's reset rule reads the profile's birth time, and every
-    // other pet row is about the pet the profile names.
-    for (const table of [
-      "petAchievements",
-      "petInventory",
-      "petCharacterBindings",
-      "petActivityLog",
-    ] as const) {
-      expect(SYNC_TABLE_DEPENDENCIES[table]).toContain("petProfile")
-    }
   })
 })

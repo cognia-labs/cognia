@@ -135,7 +135,6 @@ export const CANONICAL_PLUGIN_PERMISSION_IDS = [
   "native:filesystem",
   "native:process",
   "pet:read",
-  "pet:interact",
   "hooks:chat-intercept",
 ] as const
 export type CanonicalPluginPermission = (typeof CANONICAL_PLUGIN_PERMISSION_IDS)[number]
@@ -2057,22 +2056,10 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.permissions.requestPermission": {
     kind: "none",
   },
-  "ctx.pet.emitEvent": {
-    kind: "none",
-  },
   "ctx.pet.getAvailability": {
     kind: "none",
   },
-  "ctx.pet.getRemainingBudget": {
-    kind: "none",
-  },
-  "ctx.pet.getSummary": {
-    kind: "none",
-  },
   "ctx.pet.getView": {
-    kind: "none",
-  },
-  "ctx.pet.interact": {
     kind: "none",
   },
   "ctx.pet.onEvent": {

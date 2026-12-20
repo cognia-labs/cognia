@@ -19,11 +19,11 @@ function component(text: string) {
 
 const zeta = {
   id: "zeta",
-  slots: { "pet.console.tab": component("zeta") },
+  slots: { "chat.footer": component("zeta") },
 } as unknown as UiModuleManifest
 const alpha = {
   id: "alpha",
-  slots: { "pet.console.tab": component("alpha"), "pet.panel.actions": component("actions") },
+  slots: { "chat.footer": component("alpha"), "artifact.actions": component("actions") },
 } as unknown as UiModuleManifest
 const silent = { id: "silent" } as unknown as UiModuleManifest
 
@@ -31,34 +31,36 @@ beforeEach(() => __resetModuleSlotsForTests())
 
 describe("moduleSlotEntries", () => {
   it("lists a point's contributors in module id order, and no one else", () => {
-    const entries = moduleSlotEntries("pet.console.tab", [zeta, silent, alpha])
+    const entries = moduleSlotEntries("chat.footer", [zeta, silent, alpha])
     expect(entries.map((entry) => entry.module)).toEqual(["alpha", "zeta"])
-    expect(moduleSlotEntries("pet.panel.actions", [zeta, alpha]).map((e) => e.module)).toEqual([
+    expect(moduleSlotEntries("artifact.actions", [zeta, alpha]).map((e) => e.module)).toEqual([
       "alpha",
     ])
     expect(moduleSlotEntries("chat.input.above", [zeta, alpha])).toEqual([])
   })
 
   it("loads each contribution once, however often the host renders", () => {
-    const first = moduleSlotEntries("pet.console.tab", [alpha])[0]!.Component
-    const second = moduleSlotEntries("pet.console.tab", [alpha])[0]!.Component
+    const first = moduleSlotEntries("chat.footer", [alpha])[0]!.Component
+    const second = moduleSlotEntries("chat.footer", [alpha])[0]!.Component
     expect(second).toBe(first)
   })
 
-  it("has the radar fill the pet console's Extensions tab from the generated registry", () => {
-    expect(moduleSlotEntries("pet.console.tab").map((entry) => entry.module)).toContain("radar")
+  it("has the project coordinator fill the chat footer from the generated registry", () => {
+    expect(moduleSlotEntries("chat.footer").map((entry) => entry.module)).toContain(
+      "project-coordinator"
+    )
   })
 
   it("reads the active modules by default, so an experimental module fills nothing", () => {
     const active = new Set(activeUiModules().map((manifest) => manifest.id))
-    for (const entry of moduleSlotEntries("pet.console.tab"))
+    for (const entry of moduleSlotEntries("chat.footer"))
       expect(active.has(entry.module)).toBe(true)
   })
 })
 
 describe("ModuleSlotContributions", () => {
   it("renders each contribution lazily with the host's form factor and context", async () => {
-    const entries = moduleSlotEntries("pet.console.tab", [zeta, alpha])
+    const entries = moduleSlotEntries("chat.footer", [zeta, alpha])
     const { container } = render(
       <ModuleSlotContributions entries={entries} formFactor="panel" context={{ level: 3 }} />
     )
@@ -73,12 +75,12 @@ describe("ModuleSlotContributions", () => {
     const broken = {
       id: "broken",
       slots: {
-        "pet.console.tab": () => Promise.reject(new Error("chunk failed")),
+        "chat.footer": () => Promise.reject(new Error("chunk failed")),
       },
     } as unknown as UiModuleManifest
     render(
       <ModuleSlotContributions
-        entries={moduleSlotEntries("pet.console.tab", [broken, zeta])}
+        entries={moduleSlotEntries("chat.footer", [broken, zeta])}
         formFactor="panel"
       />
     )

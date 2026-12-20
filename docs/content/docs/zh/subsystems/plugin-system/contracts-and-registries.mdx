@@ -128,22 +128,17 @@ export function reportRegistryConflict(info: RegistryConflictInfo): void {
 | `workflow-template-registry.ts` | `PluginWorkflowTemplateDef`（validating） | `defineWorkflowTemplate` | `registerWorkflowTemplate :111`、`validateWorkflowTemplateRequires :77`、`getWorkflowTemplateWarnings :124` |
 | `shared-memory-adapter-registry.ts` | `PluginSharedMemoryAdapterDef`（plain） | `defineSharedMemoryAdapter` | `registerSharedMemoryAdapter :24`、`unregisterSharedMemoryAdaptersByPlugin :28` |
 | `command-safety-registry.ts` | 按 pluginId 的 `ToolRules`（plain，合并） | （无 —— `ctx.terminal` 命令式） | `registerPluginCommandRules :30`、`getPluginCommandRulesets :48` |
-| `pet-achievement-registry.ts` | `PluginPetAchievementDef`（plain，纯数据条件 DSL） | （manifest `petAchievements`） | `registerPetAchievement`、`compilePluginAchievement`、`listCompiledPluginAchievements` |
-| `pet-item-registry.ts` | `PluginPetItemDef`（plain，纯数据） | （manifest `petItems`） | `registerPetItem`、`projectPluginItem`、`listProjectedPluginItems` |
 | `../pi-packages/registry.ts`（ADR-0210） | `PluginPiPackageDef` + 安装根目录（plain，键为 `<pluginId>/<id>`） | `definePiPackage` | `registerContributedPiPackage`、`listContributedPiPackages`、`getContributedPiPackage`；路径由 `resolveContributedPiPackage` 解析 |
 | `createOverlayRegistry.ts` | 工厂 —— 基底 | — | `createOverlayRegistry :144` |
 | `createValidatingOverlayRegistry.ts` | 工厂 —— requires 警告包装 | — | `createValidatingOverlayRegistry :63` |
 
 ## 桌宠集成面
 
-宠物子系统（ADR-0058）向插件暴露四个协同表面：
+桌宠子系统（ADR-0273）向插件暴露一个只读接口：
 
-- **`ctx.pet`**（capability `pet`；权限 `pet:read` / `pet:interact`，`lib/plugin/api/pet-api.ts`）—— 读取去 PII 的宠物摘要、订阅净化后的事件、发起养育互动、发放 XP/金币奖励。奖励受令牌桶限流（`pet:interact` / `pet:emit`）并被每插件每日预算钳制（50 XP / 100 金币，`lib/pet/access/reward-budget.ts`）；生命周期事件不可由插件发出。可用性、事件白名单、突发桶、道具所有权与预算统一由共享的宠物访问门（`lib/pet/access/gate.ts`）判定，命令注册表与 Agent 工具走的是同一个门，因此 `ctx.pet` 只是它的薄适配层，而不再是唯一执行这些规则的路径。
-- **Hooks** —— `onPetInteract`、`onPetLevelUp`、`onPetEvolved`、`onPetAchievementUnlocked`、`onPetUnwell`，由 `lib/pet/runtime/pet-controller.ts` fire-and-forget 分发。载荷不携带任何事件 meta（PII 红线）；雷达/被动事件从不分发。
-- **UI slot** —— `pet.console.tab`（/pet 控制台由宿主持有的「插件」tab，仅在有贡献时出现）与 `pet.panel.actions`（互动面板动作行，上限 4）。context 包：`level` / `stage` / `mood` / `condition`。
-- **工作流节点** —— 内置 `trigger.pet.event`（levelUp / evolved / achievementUnlocked / unwell，runner 在 `lib/pet/workflow-trigger.ts`）与 `action.pet.interact`。
+- **`ctx.pet`**（capability `pet`；权限 `pet:read`，`lib/plugin/api/pet-api.ts`）—— `getAvailability()`、`getView()` 与 `onEvent(cb)`。视图为 `{ enabled, figureVisible, doNotDisturb }`，由桌宠的 `pet.status` 话题投影而来，因此这个 API 不读取任何桌宠代码或数据表，也不携带对话文本或外观数据。可用性与桌宠的挂载、命令和 Agent 工具使用同一个判定（`resolvePetAvailability`，`lib/pet/access/availability.ts`）。没有该 capability 时每个方法都是只警告一次的空操作；缺少权限时守卫默认拒绝。
 
-`plugins/pet-daily-quests` 是端到端参考实现（控制台 tab 任务板、经预算 API 发奖、goal hook 联动）。
+ADR-0273 删除了养成相关的接口：`pet:interact` 及 `interact` / `emitEvent` / `getSummary` / `getRemainingBudget` 与奖励预算、五个 `onPet*` 钩子点、`pet.console.tab` 与 `pet.panel.actions` 插槽、`pet-item` / `pet-achievement` 清单贡献，以及工作流节点 `trigger.pet.event` 与 `action.pet.interact`。投递（受 `pet:deliver` 保护的 `deliver`，ADR-0273 §10）在计划中，尚未实现。第一方插件 `pet-daily-quests` 已从产品的插件列表中移除；它在 `plugins/` 下的冻结镜像会保留到下一次 cognia-plugins 发版。详见[桌宠 API](../../plugin-dev/pet)。
 
 ## SDK define*() 目录
 

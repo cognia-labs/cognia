@@ -75,11 +75,11 @@ test("the external-agent-preset loader installs the host's builtin catalog first
   )
 })
 
-test("loads the pet API against the host contribution registries", async () => {
+test("loads the types-only pet API subpath", async () => {
   const loaded = await PLUGIN_SDK_SUBPATH_LOADERS["@cognia/plugin-sdk/api/pet"]()
   const host = await import("@cognia/plugin-sdk/api/pet")
   expect(loaded).toEqual(host)
-  expect(typeof host.definePetItem).toBe("function")
+  expect(Object.keys(host)).toEqual([])
   const cliTsconfig = readFileSync(join(__dirname, "../../../cli/tsconfig.json"), "utf8")
   expect(cliTsconfig).toContain('"@cognia/plugin-sdk/api/pet"')
 })

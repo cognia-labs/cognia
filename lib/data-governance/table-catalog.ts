@@ -319,16 +319,12 @@ export const CORE_TABLE_NAMES = [
   "performanceCaptureChunks",
   "performanceCaptureGaps",
   "performanceCaptures",
-  "petAchievements",
-  "petActivityLog",
   "petCharacterBindings",
-  "petConversationV2",
-  "petInventory",
   "petModelFiles",
   "petModels",
   "petMediaPacks",
-  "petProfile",
   "petSpritePacks",
+  "petState",
   "platformIdentities",
   "pluginAnalytics",
   "pluginAuditLog",
@@ -599,18 +595,16 @@ export const PORTABLE_BACKUP_BINDINGS = {
   // it stays out of the headless snapshot: it is append-heavy and rebuilding it
   // on another machine would be meaningless anyway.
   scheduledTasks: "scheduledTasks",
-  // The desktop pet. The profile is a singleton nothing can rebuild, and the
-  // three tables below it are what that pet has earned and been given.
-  // `petModels` carries the metadata around the Live2D files, which is where
-  // the user's own transform tuning lives. The files themselves, Sprite
+  // The desktop pet (ADR-0273). `petState` names which Agent is the pet and
+  // which conversation is its own; the per-Character skin bindings are the
+  // user's styling. `petModels` carries the metadata around the Live2D files,
+  // which is where the user's own transform tuning lives. The files themselves, Sprite
   // atlases and Media Packs (`petModelFiles`, `petSpritePacks`,
   // `petMediaPacks`) are Blobs, which JSON.stringify turns into `{}`, so they
   // are not payload tables: the stream backup carries them as the pet module's
   // `petAssets` descriptors and `petAssetChunks` bytes (ADR-0058), the way
   // it carries message media, and a v3 package leaves them behind.
-  petProfile: "petProfile",
-  petAchievements: "petAchievements",
-  petInventory: "petInventory",
+  petState: "petState",
   petCharacterBindings: "petCharacterBindings",
   petModels: "petModels",
   templateDefinitions: "templateDefinitions",
@@ -765,18 +759,6 @@ export const COMPANION_SYNC_TABLES = new Set<CoreTableName>([
   // filed rows into folders the Host did not have. Writes travel back as
   // `folder.*` HostState intents, never as sync writes.
   "sessionFolders",
-  // Remote pet care (ADR-0219). The pet lives on the desktop; a paired phone
-  // reads these as a read-only mirror and sends every action back as a
-  // `pet_*` RPC, so the controller awards it once. The profile crosses as a
-  // projection (no account fingerprint, no proactive counters, the host's
-  // bones instead). `petConversationV2` stays off the list (chat history is
-  // user content and the phone reads it live through `pet_chat_list`), and so
-  // do the model and sprite blobs, which are device-local assets.
-  "petProfile",
-  "petAchievements",
-  "petInventory",
-  "petCharacterBindings",
-  "petActivityLog",
   // Per-turn usage. An org member's turns run on the Host, which writes the
   // only record of their spend into the member's partition; the member's
   // welcome dashboard (streaks, heatmap, per-model breakdown) reads it from
@@ -855,11 +837,6 @@ export const COMPANION_SYNC_PROTOCOL_TABLE_NAMES = [
   "workflowDeployments",
   "executionRunBindings",
   "sessionFolders",
-  "petProfile",
-  "petAchievements",
-  "petInventory",
-  "petCharacterBindings",
-  "petActivityLog",
   "sessionUsage",
   "siteProjects",
   "siteVersions",
@@ -943,13 +920,6 @@ export const SYNC_TABLE_SOURCES: Readonly<Record<CompanionSyncProtocolTableName,
     workflowDeployments: "workflowDeployments",
     sessionFolders: "sessionFolders",
     executionRunBindings: "executionRunBindings",
-    // Remote pet care (ADR-0219). Identity names. `Table.clear()` fires none of
-    // these hooks, so a pet reset publishes its invalidation explicitly.
-    petProfile: "petProfile",
-    petAchievements: "petAchievements",
-    petInventory: "petInventory",
-    petCharacterBindings: "petCharacterBindings",
-    petActivityLog: "petActivityLog",
     sessionUsage: "sessionUsage",
     siteProjects: "siteProjects",
     siteVersions: "siteVersions",
@@ -1049,18 +1019,6 @@ export const COMPANION_SYNC_DELETE_STRATEGY: Readonly<
   workflowDeployments: "never-deleted",
   executionRunBindings: "tombstoned",
   sessionFolders: "tombstoned",
-  // The profile singleton is deleted only by a pet reset, which tombstones it
-  // along with every achievement, inventory row and binding it clears.
-  petProfile: "tombstoned",
-  petAchievements: "tombstoned",
-  // An item used up to zero deletes its row, so the empty slot has to reach
-  // the phone too.
-  petInventory: "tombstoned",
-  petCharacterBindings: "tombstoned",
-  // The ledger is capped at the newest 2000 rows on the host and the client
-  // prunes its mirror to the same cap; a reset is recognised on the client by
-  // the profile's new `createdAt` (`lib/pet/sync/pet-sync.ts`).
-  petActivityLog: "retention-pruned",
   // The 90-day prune runs on both sides, but deleting a conversation deletes
   // its usage rows at any age, so that path tombstones them.
   sessionUsage: "tombstoned",
@@ -1211,10 +1169,10 @@ const DEEP_CLEANUP_TABLES = new Set<CoreTableName>([
 // backup/retention semantics.
 const AUTHORITATIVE_ROLE_OVERRIDES = new Set<CoreTableName>([
   "agentTasks",
-  // The singleton pet row. Authoritative by intent rather than by fall-through:
-  // it is the only record of a pet's name, level, earned XP, coins and streak,
-  // and nothing anywhere can rebuild it.
-  "petProfile",
+  // The pet's one row (ADR-0273). Authoritative by intent rather than by
+  // fall-through: it names which Agent is the pet and which conversation is
+  // its own, and nothing can rebuild that.
+  "petState",
   "browserRecordings",
   "chatInputHistory",
   "conversationOverrides",
@@ -1241,11 +1199,6 @@ const AUDIT_TABLES = new Set<CoreTableName>([
   // Hourly rollups of plugin calls (v281): measurements, never edited by a
   // person, rebuilt by nothing. The name carries none of the suffixes above.
   "pluginTelemetry",
-  // The pet's append-only interaction ledger. The regex above keys on
-  // `Events$` / `History$` and friends, and this one ends in `Log`, so it
-  // needed naming explicitly rather than being left an "authoritative" table
-  // that nothing treats as authoritative.
-  "petActivityLog",
 ])
 
 const QUEUE_TABLES = new Set<CoreTableName>(
@@ -1297,15 +1250,12 @@ const SECRET_EXTERNALIZED_TABLES = new Set<CoreTableName>([
 
 const AUTO_INCREMENT_METADATA_TABLES = new Set<CoreTableName>([
   "chatInputHistory",
-  "petActivityLog",
   "providerLimits",
   "subscriptionBalance",
   "subscriptionUsage",
 ])
 
 const USER_CONTENT_TABLES = new Set<CoreTableName>([
-  // The user's own half of every talk turn with the pet.
-  "petConversationV2",
   // A scheduled task's payload is whatever the user (or an agent on their
   // behalf) wants run unattended: chat prompts, goal objectives, scripts. Its
   // notification block carries webhook URLs and IM conversation targets. The
@@ -1517,11 +1467,7 @@ const STORAGE_CATEGORY_OVERRIDES: Partial<Record<CoreTableName, StorageCategory>
   // binaries (a Live2D model runs to 50 MiB, a sprite atlas to 25 MiB) and
   // reporting them under "other" left the biggest thing a pet owner stores
   // invisible in the storage breakdown.
-  petProfile: "pet",
-  petActivityLog: "pet",
-  petConversationV2: "pet",
-  petAchievements: "pet",
-  petInventory: "pet",
+  petState: "pet",
   petCharacterBindings: "pet",
   petModels: "pet",
   petModelFiles: "pet",
@@ -1891,23 +1837,6 @@ const RETENTION_OVERRIDES: Partial<Record<CoreTableName, DataRetentionPolicy>> =
     enforcement: "explicit-delete",
     reason:
       "Local execution recovery is removed after terminal reconciliation or with its account; pending proof must survive restarts.",
-  },
-  // Both pet append tables were claiming permanent retention while the domain
-  // code trimmed them on every write. A policy that overstates what the code
-  // keeps is a policy that lies, in the other direction from the usual one.
-  petActivityLog: {
-    mode: "cap",
-    maxRows: 2000,
-    enforcement: "domain",
-    reason:
-      "`prunePetActivity` trims the ledger to PET_ACTIVITY_CAP on every append, so the newest 2000 interactions are all that ever survive.",
-  },
-  petConversationV2: {
-    mode: "cap",
-    maxRows: 200,
-    enforcement: "domain",
-    reason:
-      "`appendPetTurn` keeps a rolling window of the most recent turns; older chatter with the pet is dropped as it is written.",
   },
   // ADR-0115 gives the memory and retrieval control planes differentiated
   // windows: 30 days for a job that succeeded or produced nothing, 90 for one
@@ -2459,14 +2388,6 @@ const CONTENT_PROTECTION_OVERRIDES: Partial<Record<CoreTableName, DataContentPro
   // A step's memoized output is whatever the handler returned, stored verbatim
   // because a redacted replay would be corrupted data the handler cannot see.
   botRunSteps: "encrypted-content",
-  // What the user actually said to their pet, and what it said back. The name
-  // matches none of the content-ish spellings the heuristic looks for, and it
-  // sat in AUTO_INCREMENT_METADATA_TABLES besides, so it stored a private
-  // conversation in the clear. Encrypting it is why the table was re-keyed
-  // from `++id` to a minted `&id` in v220: the middleware requires a primary
-  // key before the row is written, and an auto-increment key does not exist
-  // until Dexie has written it.
-  petConversationV2: "encrypted-content",
   // An observation carries `Score.reasoning` — a judge's prose about what the
   // user asked and what the agent answered. The name matches none of the
   // content-ish spellings the heuristic looks for, so it would default to

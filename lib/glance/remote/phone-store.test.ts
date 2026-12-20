@@ -44,7 +44,6 @@ function snap(revision: number, epoch = 1): GlanceSnapshotV1 {
     agenda: null,
     activity: null,
     recents: null,
-    pet: null,
   }
 }
 
@@ -179,14 +178,14 @@ describe("GlancePhoneStore", () => {
       store.hold(DEMAND)
       store.setDemand(DEMAND)
       store.hold(DEMAND)
-      store.setDemand({ ...DEMAND, modules: ["pet"] })
+      store.setDemand({ ...DEMAND, modules: ["agenda"] })
       finish()
       await flush()
       expect(hydrate).toHaveBeenCalledTimes(1)
       expect(subscribe).toHaveBeenCalledTimes(1)
       // One announcement, carrying the newest demand.
       expect(visibleAnnouncements()).toHaveLength(1)
-      expect(visibleAnnouncements()[0][1]).toMatchObject({ demand: { modules: ["pet"] } })
+      expect(visibleAnnouncements()[0][1]).toMatchObject({ demand: { modules: ["agenda"] } })
     })
 
     it("does nothing when released before hydrate finishes", async () => {
@@ -407,7 +406,7 @@ describe("GlancePhoneStore", () => {
     it("re-announces from unsupported when the demand changes", async () => {
       call.mockResolvedValueOnce({ ok: false, code: "headless_host" })
       await holdLive()
-      store.setDemand({ ...DEMAND, modules: ["pet"] })
+      store.setDemand({ ...DEMAND, modules: ["agenda"] })
       await flush()
       expect(visibleAnnouncements()).toHaveLength(2)
     })

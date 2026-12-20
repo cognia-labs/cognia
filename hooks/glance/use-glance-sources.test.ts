@@ -16,9 +16,6 @@ jest.mock("@/lib/db/sessions", () => ({
   listWorkspaceSessionIds: jest.fn(),
   listWorkspaceSessions: jest.fn(),
 }))
-jest.mock("@/lib/glance/build-pet", () => ({
-  buildPetSlice: jest.fn(() => ({ marker: "pet-slice" })),
-}))
 jest.mock("@/lib/island/projection-store", () => ({
   getIslandProjection: jest.fn(() => null),
   getIslandProjectionServerSnapshot: jest.fn(() => null),
@@ -67,9 +64,6 @@ import { useUsageGlance } from "@/hooks/usage/use-usage-glance"
 import { filterExposedSessions } from "@/lib/chat/session-exposure"
 import { getDb } from "@/lib/db/schema"
 import { listWorkspaceSessionIds, listWorkspaceSessions } from "@/lib/db/sessions"
-import { buildPetSlice } from "@/lib/glance/build-pet"
-import { __resetTopicsForTesting, publishTopic } from "@/lib/runtime/topics"
-import type { PetStatusTopic } from "@/types/pet/events"
 import { getIslandProjection, subscribeIslandProjection } from "@/lib/island/projection-store"
 import { useTrayStateSnapshot } from "@/lib/tray/state-snapshot"
 import { useChatStore } from "@/stores/chat"
@@ -95,7 +89,6 @@ const exposedMock = filterExposedSessions as jest.Mock
 const getDbMock = getDb as unknown as jest.Mock
 const workspaceIdsMock = listWorkspaceSessionIds as jest.Mock
 const workspaceSessionsMock = listWorkspaceSessions as jest.Mock
-const petSliceMock = buildPetSlice as jest.Mock
 const islandMock = getIslandProjection as jest.Mock
 const trayMock = useTrayStateSnapshot as jest.Mock
 const activityMock = useGlanceActivity as jest.Mock
@@ -123,8 +116,7 @@ type LiveKind = "ids" | "workflows" | "recents"
 /**
  * Which of the hook's live queries a `useLiveQuery(fn, deps, fallback)` call
  * is, from its shape: recents fall back to an array, the running workflows to
- * the empty summary, the workspace's session ids to null. The pet is not a
- * live query here: it arrives on its `pet.status` topic.
+ * the empty summary, the workspace's session ids to null.
  */
 function liveKind(args: readonly unknown[]): LiveKind {
   const [, , fallback] = args
@@ -140,16 +132,7 @@ const AGENDA_SLICE = { marker: "agenda" }
 const ACTIVITY_SLICE = { marker: "activity" }
 const START_SLICE = { marker: "start" }
 
-const ALL_MODULES = [
-  "fleet",
-  "usage",
-  "quota",
-  "agenda",
-  "activity",
-  "recents",
-  "pet",
-  "start",
-] as const
+const ALL_MODULES = ["fleet", "usage", "quota", "agenda", "activity", "recents", "start"] as const
 
 /** A layout with exactly these modules visible (the rest are appended hidden). */
 function layoutWith(visible: readonly GlanceModuleId[], extra: Record<string, unknown> = {}) {
@@ -177,7 +160,6 @@ describe("useGlanceSources", () => {
     jest.clearAllMocks()
     liveSessionIds = null
     liveRecentRows = []
-    __resetTopicsForTesting()
     usageGlanceValue = null
     liveWorkflows = NO_RUNNING_WORKFLOWS
     // Answer each live query by what it is, not by call order.
@@ -204,7 +186,6 @@ describe("useGlanceSources", () => {
     }))
     islandMock.mockReturnValue(null)
     exposedMock.mockImplementation((rows: unknown[]) => rows)
-    petSliceMock.mockReturnValue({ marker: "pet-slice" })
     chatState.activeSessionId = null
     projectState.activeProjectId = null
     projectState.projects = []
@@ -254,7 +235,6 @@ describe("useGlanceSources", () => {
         agenda: null,
         activity: null,
         recents: null,
-        pet: null,
         start: null,
       })
       expect(enabledFlags()).toEqual({
@@ -264,17 +244,13 @@ describe("useGlanceSources", () => {
         activity: false,
         start: false,
       })
-      expect(petSliceMock).not.toHaveBeenCalled()
       expect(subscribeIslandProjection).not.toHaveBeenCalled()
     })
 
-    it("keeps body referentially stable across inactive chat and pet topic updates", () => {
+    it("keeps body referentially stable across inactive chat updates", () => {
       const { result, rerender } = render(false)
       const firstBody = result.current.body
       chatState.activeSessionId = "s-next"
-      act(() => {
-        publishTopic("pet.status", { enabled: true } as unknown as PetStatusTopic)
-      })
       rerender({ on: false })
       expect(result.current.body).toBe(firstBody)
     })
@@ -291,7 +267,6 @@ describe("useGlanceSources", () => {
     it("runs none of the live queries' reads", async () => {
       settingsState.settings = {
         trayPanelLayout: layoutWith(ALL_MODULES, { scope: "workspace" }),
-        petSettings: { enabled: true },
       }
       projectState.activeProjectId = "p1"
       projectState.projects = [{ id: "p1", name: "P" }]
@@ -328,7 +303,6 @@ describe("useGlanceSources", () => {
       })
       settingsState.settings = {
         trayPanelLayout: layoutWith(ALL_MODULES),
-        petSettings: { enabled: true },
       }
       const { result } = render(true)
       const { body } = result.current
@@ -342,7 +316,6 @@ describe("useGlanceSources", () => {
       expect(body.agenda).toBe(AGENDA_SLICE)
       expect(body.activity).toBe(ACTIVITY_SLICE)
       expect(body.recents).toMatchObject({ rows: [] })
-      expect(body.pet).toEqual({ marker: "pet-slice" })
       expect(body.start).toBe(START_SLICE)
       expect(enabledFlags()).toEqual({
         usage: true,
@@ -353,7 +326,7 @@ describe("useGlanceSources", () => {
       })
     })
 
-    it("with the default layout shows fleet, usage, quota, agenda, activity but not recents or pet", () => {
+    it("with the default layout shows fleet, usage, quota, agenda, activity but not recents", () => {
       settingsState.settings = {}
       const { result } = render(true)
       const { body } = result.current
@@ -363,7 +336,6 @@ describe("useGlanceSources", () => {
       expect(body.agenda).toBe(AGENDA_SLICE)
       expect(body.activity).toBe(ACTIVITY_SLICE)
       expect(body.recents).toBeNull()
-      expect(body.pet).toBeNull()
       // The tray offers Get started but does not show it by default.
       expect(body.start).toBeNull()
       expect(enabledFlags().start).toBe(false)
@@ -379,7 +351,6 @@ describe("useGlanceSources", () => {
     it.each(ALL_MODULES)("hiding everything but %s computes only that module", (only) => {
       settingsState.settings = {
         trayPanelLayout: layoutWith([only]),
-        petSettings: { enabled: true },
       }
       const { result } = render(true)
       const { body } = result.current
@@ -389,7 +360,6 @@ describe("useGlanceSources", () => {
       expect(body.agenda !== null).toBe(only === "agenda")
       expect(body.activity !== null).toBe(only === "activity")
       expect(body.recents !== null).toBe(only === "recents")
-      expect(body.pet !== null).toBe(only === "pet")
       expect(body.start !== null).toBe(only === "start")
       expect(enabledFlags()).toEqual({
         usage: only === "usage",
@@ -447,8 +417,25 @@ describe("useGlanceSources", () => {
         body.agenda,
         body.activity,
         body.recents,
-        body.pet,
-      ]).toEqual(Array(7).fill(null))
+      ]).toEqual(Array(6).fill(null))
+    })
+
+    it("builds nothing for a pet entry a stored layout kept from before ADR-0273", () => {
+      settingsState.settings = {
+        trayPanelLayout: {
+          version: 1,
+          preset: "custom",
+          entries: [
+            { id: "pet", size: "standard", hidden: false },
+            { id: "usage", size: "standard", hidden: false },
+          ],
+        },
+      }
+      const { result } = render(true)
+      const { body } = result.current
+      expect(body.config.entries.map((e) => e.id)).not.toContain("pet")
+      expect(body).not.toHaveProperty("pet")
+      expect(body.usage).not.toBeNull()
     })
   })
 
@@ -693,37 +680,6 @@ describe("useGlanceSources", () => {
     })
   })
 
-  describe("pet", () => {
-    const status: PetStatusTopic = { enabled: true, at: () => null }
-
-    it("builds the pet slice from the pet's pet.status topic and the clock", () => {
-      settingsState.settings = { trayPanelLayout: layoutWith(["pet"]) }
-      publishTopic("pet.status", status)
-      render(true)
-      expect(petSliceMock).toHaveBeenLastCalledWith(status, NOW)
-    })
-
-    it("builds it from no status while the pet publishes nothing here", () => {
-      settingsState.settings = { trayPanelLayout: layoutWith(["pet"]) }
-      render(true)
-      expect(petSliceMock).toHaveBeenLastCalledWith(undefined, NOW)
-    })
-
-    it("follows a new pet.status", () => {
-      settingsState.settings = { trayPanelLayout: layoutWith(["pet"]) }
-      render(true)
-      const next: PetStatusTopic = { enabled: false, at: () => null }
-      act(() => publishTopic("pet.status", next))
-      expect(petSliceMock).toHaveBeenLastCalledWith(next, NOW)
-    })
-
-    it("does not read the pet's table itself", () => {
-      settingsState.settings = { trayPanelLayout: layoutWith(["pet"]) }
-      render(true)
-      expect(getDbMock).not.toHaveBeenCalled()
-    })
-  })
-
   describe("clock", () => {
     it("re-reads the time on becoming active, then ticks every GLANCE_TICK_MS", () => {
       const { result, rerender } = render(false)
@@ -846,7 +802,7 @@ describe("useGlanceSources", () => {
     it("builds for the given layout instead of the stored tray layout", () => {
       settingsState.settings = { trayPanelLayout: layoutWith(["usage", "quota"]) }
       const config = normalizeGlancePanelSettings(
-        layoutWith(["activity", "pet"], {
+        layoutWith(["activity", "recents"], {
           scope: "all",
           options: { usage: { scope: "all-tools", showSpend: true }, activity: { range: "1m" } },
         })
@@ -857,7 +813,7 @@ describe("useGlanceSources", () => {
       expect(body.usage).toBeNull()
       expect(body.quota).toBeNull()
       expect(body.activity).toBe(ACTIVITY_SLICE)
-      expect(body.pet).not.toBeNull()
+      expect(body.recents).not.toBeNull()
       expect(activityMock.mock.calls.at(-1)![1]).toBe("1m")
       expect(activityMock.mock.calls.at(-1)![2]).toBe("all-tools")
     })

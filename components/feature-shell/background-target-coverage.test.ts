@@ -21,7 +21,6 @@ const EXEMPT: Record<string, string> = {
   island: "transparent island window — wallpaper is force-disabled there",
   onboarding: "owns a full-bleed narrative backdrop (ADR-0141)",
   "pet-overlay": "transparent pet window — wallpaper is force-disabled there",
-  "pet-popup": "transparent pet window — wallpaper is force-disabled there",
   portal: "standalone public surface, not the app shell",
   "recorder-controller": "transparent recorder window — wallpaper force-disabled",
   "selection-toolbar": "transparent measuring window — wallpaper force-disabled",

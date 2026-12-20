@@ -224,7 +224,6 @@ const ROUTE_SCOPES: ReadonlyArray<readonly [route: string, scope: RouteMessageSc
   ["/selection-toolbar/region-picker", "overlayRegionPicker"],
   ["/selection-toolbar", "overlaySelectionToolbar"],
   ["/pet-overlay", "overlayPet"],
-  ["/pet-popup", "overlayPet"],
   ["/island", "overlayIsland"],
   ["/tray-panel", "overlayTrayPanel"],
   ["/recorder-controller", "overlayRecorder"],

@@ -1212,7 +1212,7 @@ const FIXTURES = {
       },
     }),
 
-  // Collaboration, mobile, pet, and composite nodes.
+  // Collaboration, mobile, and composite nodes.
   "action-team-task-review": () =>
     single("E2E Team Task Review", {
       id: "n_team_review",
@@ -1343,17 +1343,6 @@ const FIXTURES = {
       type: "action.connector.waitReply",
       label: "Wait For Reply",
       params: { conversationKey: "platform:adapter_fixture:chat_fixture" },
-    }),
-  "trigger-pet-event": () =>
-    triggerOnly("E2E Pet Trigger", "trigger.pet.event", "Pet Event", {
-      kinds: ["levelUp"],
-    }),
-  "action-pet-interact": () =>
-    single("E2E Pet Interaction", {
-      id: "n_pet_interact",
-      type: "action.pet.interact",
-      label: "Interact With Pet",
-      params: { kind: "petted" },
     }),
   "trigger-workflow-completed": () =>
     triggerOnly(

@@ -85,7 +85,7 @@ lists is skipped. Trash acts on untrashed items, Restore and Purge on trashed on
 
 The four **keyed** writes would otherwise make a second copy, binding, folder or library file when a
 reply is lost and the person presses again. They carry a body `idempotencyKey`, and the host's ledger
-(`remote/idempotency.ts`, remote pet care's) folds a retry onto the first answer, per
+(`remote/idempotency.ts`, over the companion's shared `lib/companion/idempotency-ledger.ts`) folds a retry onto the first answer, per
 `<callerDeviceId>:<command>:<key>`.
 
 A refusal is `{ ok: false, code }`: a `files.errors.*` code the library's writers raised, passed

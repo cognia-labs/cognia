@@ -55,7 +55,7 @@ export function makeTestContext(over: Partial<GlobalSearchContext> = {}): Global
       reachableSettingsSections: new Set(),
       recorderAvailable: false,
       petHostAvailable: true,
-      petConsoleReachable: true,
+      petSettingsReachable: true,
       theme: "light",
       hasApiKey: false,
       pluginQuickActions: [],

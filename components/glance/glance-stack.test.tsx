@@ -28,7 +28,6 @@ function makeSnapshot(plugins?: GlanceSnapshotV1["plugins"]): GlanceSnapshotV1 {
     agenda: null,
     activity: null,
     recents: null,
-    pet: null,
     plugins,
   }
 }
@@ -64,7 +63,7 @@ function renderedModuleIds(container: HTMLElement): string[] {
 describe("GlanceStack", () => {
   it("has a default renderer for every module except quick", () => {
     expect(Object.keys(DEFAULT_GLANCE_RENDERERS).sort()).toEqual(
-      ["activity", "agenda", "fleet", "pet", "quota", "recents", "start", "usage"].sort()
+      ["activity", "agenda", "fleet", "quota", "recents", "start", "usage"].sort()
     )
     expect(DEFAULT_GLANCE_RENDERERS.quick).toBeUndefined()
   })
@@ -83,9 +82,9 @@ describe("GlanceStack", () => {
     const { container } = renderStack([
       { id: "fleet", size: "compact", hidden: false },
       { id: "usage", size: "compact", hidden: true },
-      { id: "pet", size: "compact", hidden: false },
+      { id: "recents", size: "compact", hidden: false },
     ])
-    expect(renderedModuleIds(container)).toEqual(["fleet", "pet"])
+    expect(renderedModuleIds(container)).toEqual(["fleet", "recents"])
   })
 
   it("skips a module that has no renderer (quick without a host renderer)", () => {
@@ -135,14 +134,14 @@ describe("GlanceStack", () => {
       }
     renderStack(
       [
-        { id: "pet", size: "expanded", hidden: false },
+        { id: "recents", size: "expanded", hidden: false },
         { id: "fleet", size: "expanded", hidden: false },
         { id: "agenda", size: "compact", hidden: false },
       ],
-      { pet: Spy("pet"), fleet: Spy("fleet"), agenda: Spy("agenda") }
+      { recents: Spy("recents"), fleet: Spy("fleet"), agenda: Spy("agenda") }
     )
-    // pet tops out at standard; fleet supports expanded; agenda keeps compact.
-    expect(seen).toEqual({ pet: "standard", fleet: "expanded", agenda: "compact" })
+    // recents tops out at standard; fleet supports expanded; agenda keeps compact.
+    expect(seen).toEqual({ recents: "standard", fleet: "expanded", agenda: "compact" })
   })
 
   describe("origins on a paired phone", () => {

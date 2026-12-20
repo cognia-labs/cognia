@@ -22,7 +22,6 @@ pub const TRIGGER_KINDS: &[&str] = &[
     "trigger.goal.completed",
     "trigger.desktop.event",
     "trigger.terminal.command",
-    "trigger.pet.event",
     "trigger.workflow.completed",
 ];
 
@@ -409,7 +408,6 @@ mod tests {
         assert!(TRIGGER_KINDS.contains(&"trigger.goal.completed"));
         assert!(TRIGGER_KINDS.contains(&"trigger.desktop.event"));
         assert!(TRIGGER_KINDS.contains(&"trigger.terminal.command"));
-        assert!(TRIGGER_KINDS.contains(&"trigger.pet.event"));
         assert!(TRIGGER_KINDS.contains(&"trigger.workflow.completed"));
     }
 }

@@ -1346,7 +1346,6 @@ mod tests {
         for channel in [
             "tray://open-logs",
             "pet://suspend",
-            "pet-popup://hidden",
             "app://close-requested",
             "fleet://island-geometry",
             "selection://candidate",

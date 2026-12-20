@@ -3,15 +3,9 @@ jest.mock("@/lib/plugin/commands/registry", () => ({
   registerCommand: (reg: unknown) => registerCommand(reg),
 }))
 
-const emitPetEvent = jest.fn()
-jest.mock("@/lib/pet/events/pet-event-bus", () => ({
-  emitPetEvent: (e: unknown) => emitPetEvent(e),
-}))
-
 const closePetWindow = jest.fn()
 const isPetWindowOpen = jest.fn()
 const openPetWindow = jest.fn()
-const openPetPopup = jest.fn()
 const getPetWindowPosition = jest.fn()
 const getPetWorkArea = jest.fn()
 const setPetClickThrough = jest.fn()
@@ -20,32 +14,19 @@ jest.mock("@/lib/tauri/pet-window", () => ({
   closePetWindow: () => closePetWindow(),
   isPetWindowOpen: () => isPetWindowOpen(),
   openPetWindow: (opts: unknown) => openPetWindow(opts),
-  openPetPopup: (opts: unknown) => openPetPopup(opts),
   getPetWindowPosition: () => getPetWindowPosition(),
   getPetWorkArea: () => getPetWorkArea(),
   setPetClickThrough: (ignore: boolean) => setPetClickThrough(ignore),
   setPetWindowPosition: (x: number, y: number) => setPetWindowPosition(x, y),
 }))
 
-jest.mock("@/lib/platform/detect", () => {
-  const isTauri = jest.fn(() => true)
-  return {
-    isTauri,
-    // The access gate resolves availability from the platform too.
-    detectPlatform: () => (isTauri() ? "tauri" : "web"),
-  }
-})
+jest.mock("@/lib/platform/detect", () => ({ isTauri: jest.fn(() => true) }))
 jest.mock("@/lib/platform/os", () => ({ isMacOs: () => true }))
 
 const save = jest.fn()
 let settingsValue: unknown = {}
 jest.mock("@/lib/pet/settings", () => ({
   petSettingsView: { get: () => settingsValue, update: (patch: unknown) => save(patch) },
-}))
-
-const broadcastPetReposition = jest.fn()
-jest.mock("@/lib/pet/events/cross-window-bridge", () => ({
-  broadcastPetReposition: (x: number, y: number) => broadcastPetReposition(x, y),
 }))
 
 const updateDesktopPetSettingsSpy = jest.fn()
@@ -80,54 +61,107 @@ jest.mock("@/lib/pet/settings-sync", () => ({
   },
 }))
 
-const togglePetFocus = jest.fn()
-jest.mock("@/lib/pet/focus/set-focus", () => ({
-  togglePetFocus: () => togglePetFocus(),
+const togglePetDnd = jest.fn()
+jest.mock("@/lib/pet/set-dnd", () => ({
+  togglePetDnd: () => togglePetDnd(),
 }))
 
 import { isTauri } from "@/lib/platform/detect"
 import {
   hideDesktopPetWindow,
   moveDesktopPetBy,
-  openDesktopPetPopup,
   openDesktopPetWindow,
-  PET_INTERACTION_COMMAND_IDS,
   PET_KEYBOARD_MOVE_STEP_CSS,
   PET_WINDOW_ACTION_COMMAND_IDS,
   PET_WINDOW_COMMAND_ID,
   registerPetCommands,
-  registerPetInteractionCommands,
   registerPetWindowActionCommands,
   registerPetWindowCommand,
   resetDesktopPetPosition,
   toggleDesktopPetClickThrough,
-  toggleDesktopPetFocus,
+  toggleDesktopPetDnd,
   toggleDesktopPetWindow,
 } from "./commands"
 
 beforeEach(() => {
   registerCommand.mockReset()
   registerCommand.mockImplementation(() => jest.fn())
-  emitPetEvent.mockClear()
-  broadcastPetReposition.mockClear()
   updateDesktopPetSettingsSpy.mockClear()
   closePetWindow.mockReset()
   isPetWindowOpen.mockReset()
   openPetWindow.mockReset().mockResolvedValue(true)
-  openPetPopup.mockReset().mockResolvedValue(true)
   getPetWindowPosition.mockReset().mockResolvedValue({ x: 100, y: 200 })
   getPetWorkArea
     .mockReset()
     .mockResolvedValue({ x: 0, y: 0, width: 1440, height: 900, scaleFactor: 1 })
   setPetClickThrough.mockReset().mockResolvedValue(true)
   setPetWindowPosition.mockReset().mockResolvedValue(true)
+  togglePetDnd.mockReset()
   jest.mocked(isTauri).mockReturnValue(true)
   save.mockReset().mockResolvedValue(undefined)
-  settingsValue = { petSettings: { enabled: true, anchor: "bottom-right", size: 96 } }
+  settingsValue = { petSettings: { enabled: true } }
+})
+
+describe("registerPetCommands", () => {
+  it("registers the window toggle and the seven window actions under the Pet category", () => {
+    registerPetCommands()
+    const ids = registerCommand.mock.calls.map(([reg]) => reg.id)
+    expect(ids).toEqual([
+      "pet.toggle-window",
+      "pet.toggle-click-through",
+      "pet.toggle-dnd",
+      "pet.reset-position",
+      "pet.move-up",
+      "pet.move-down",
+      "pet.move-left",
+      "pet.move-right",
+    ])
+    expect(ids).toEqual([PET_WINDOW_COMMAND_ID, ...PET_WINDOW_ACTION_COMMAND_IDS])
+    for (const [reg] of registerCommand.mock.calls) {
+      expect(reg.pluginId).toBeNull()
+      expect(reg.category).toBe("Pet")
+    }
+  })
+
+  it("pet.toggle-window handler delegates to toggleDesktopPetWindow", async () => {
+    isPetWindowOpen.mockResolvedValue(false)
+    registerPetCommands()
+    const toggleHandler = registerCommand.mock.calls.find(
+      ([reg]) => reg.id === "pet.toggle-window"
+    )![0].handler
+    await toggleHandler()
+    expect(openPetWindow).toHaveBeenCalledTimes(1)
+  })
+
+  it("forwards localized titles to both registrations", () => {
+    registerPetCommands({
+      windowTitle: "切换桌宠",
+      windowActionTitles: { "pet.toggle-dnd": "切换桌宠勿扰" },
+    })
+    const byId = Object.fromEntries(registerCommand.mock.calls.map(([reg]) => [reg.id, reg.title]))
+    expect(byId["pet.toggle-window"]).toBe("切换桌宠")
+    expect(byId["pet.toggle-dnd"]).toBe("切换桌宠勿扰")
+    // An action without a localized title keeps its English fallback.
+    expect(byId["pet.reset-position"]).toBe("Reset desktop pet position")
+  })
+
+  it("returns a dispose function that unregisters all eight commands", () => {
+    const disposeFns = Array.from({ length: 8 }, () => jest.fn())
+    let call = 0
+    registerCommand.mockImplementation(() => disposeFns[call++])
+    const disposeAll = registerPetCommands()
+    disposeAll()
+    for (const fn of disposeFns) expect(fn).toHaveBeenCalledTimes(1)
+  })
+
+  it("registerPetWindowCommand falls back to the English title", () => {
+    registerPetWindowCommand()
+    expect(registerCommand.mock.calls[0][0].title).toBe("Toggle desktop pet")
+  })
 })
 
 describe("hideDesktopPetWindow", () => {
-  it("persists via updateDesktopPetSettings before closing so popup callers succeed (F52)", async () => {
+  it("persists via updateDesktopPetSettings before closing so the figure window can call it (F52)", async () => {
     const order: string[] = []
     save.mockImplementation(async () => {
       order.push("save")
@@ -192,8 +226,6 @@ describe("toggleDesktopPetWindow", () => {
     settingsValue = {
       petSettings: {
         enabled: true,
-        anchor: "bottom-right",
-        size: 96,
         desktopPet: {
           enabled: false,
           clickThrough: true,
@@ -222,19 +254,20 @@ describe("toggleDesktopPetWindow", () => {
     settingsValue = {}
     isPetWindowOpen.mockResolvedValue(false)
     await toggleDesktopPetWindow()
-    expect(openPetWindow).toHaveBeenCalledWith(expect.objectContaining({ clickThrough: true }))
+    // Click-through is off by default (ADR-0273 §4): right-click must reach the figure.
+    expect(openPetWindow).toHaveBeenCalledWith(expect.objectContaining({ clickThrough: false }))
   })
 
-  it("keeps an explicitly saved click-through opt-out when opening", async () => {
+  it("keeps an explicitly saved click-through opt-in when opening", async () => {
     settingsValue = {
       petSettings: {
         enabled: true,
-        desktopPet: { enabled: false, clickThrough: false, size: 128, position: null },
+        desktopPet: { enabled: false, clickThrough: true, size: 128, position: null },
       },
     }
     isPetWindowOpen.mockResolvedValue(false)
     await toggleDesktopPetWindow()
-    expect(openPetWindow).toHaveBeenCalledWith(expect.objectContaining({ clickThrough: false }))
+    expect(openPetWindow).toHaveBeenCalledWith(expect.objectContaining({ clickThrough: true }))
   })
 
   it("closing hides the window but never switches the pet off", async () => {
@@ -329,14 +362,14 @@ describe("openDesktopPetWindow (summon ⇒ enable, ADR-0058 D9)", () => {
     // The native `pet://state-changed` echo lands between the two phases and
     // saves its own patch; phase 2 must build on it rather than clobber it.
     isPetWindowOpen.mockResolvedValue(false)
-    settingsValue = { petSettings: { enabled: true, mutedBubbles: false } }
+    settingsValue = { petSettings: { enabled: true, motion: "auto" } }
     openPetWindow.mockImplementation(async () => {
-      settingsValue = { petSettings: { enabled: true, mutedBubbles: true } }
+      settingsValue = { petSettings: { enabled: true, motion: "reduced" } }
       return true
     })
     await openDesktopPetWindow()
     expect(save.mock.calls.at(-1)![0].petSettings).toMatchObject({
-      mutedBubbles: true,
+      motion: "reduced",
       desktopPet: { enabled: true },
     })
   })
@@ -348,101 +381,7 @@ describe("openDesktopPetWindow (summon ⇒ enable, ADR-0058 D9)", () => {
   })
 })
 
-describe("registerPetCommands", () => {
-  it("registers all fifteen pet commands under the Pet category", () => {
-    registerPetCommands()
-    const ids = registerCommand.mock.calls.map(([reg]) => reg.id)
-    expect(ids).toEqual([
-      "pet.toggle-window",
-      "pet.open-popup",
-      "pet.toggle-click-through",
-      "pet.toggle-focus",
-      "pet.reset-position",
-      "pet.move-up",
-      "pet.move-down",
-      "pet.move-left",
-      "pet.move-right",
-      "pet.feed",
-      "pet.play",
-      "pet.pet",
-      "pet.sleep",
-      "pet.clean",
-      "pet.treat",
-    ])
-    for (const [reg] of registerCommand.mock.calls) {
-      expect(reg.pluginId).toBeNull()
-      expect(reg.category).toBe("Pet")
-    }
-  })
-
-  it("interaction command handlers emit the matching interaction event", () => {
-    registerPetCommands()
-    const byId = Object.fromEntries(
-      registerCommand.mock.calls.map(([reg]) => [reg.id, reg.handler])
-    ) as Record<string, () => void>
-
-    byId["pet.feed"]()
-    expect(emitPetEvent).toHaveBeenCalledWith({ source: "user", kind: "fed" })
-    byId["pet.play"]()
-    expect(emitPetEvent).toHaveBeenCalledWith({ source: "user", kind: "played" })
-    byId["pet.pet"]()
-    expect(emitPetEvent).toHaveBeenCalledWith({ source: "user", kind: "petted" })
-    byId["pet.sleep"]()
-    expect(emitPetEvent).toHaveBeenCalledWith({ source: "user", kind: "slept" })
-    byId["pet.clean"]()
-    expect(emitPetEvent).toHaveBeenCalledWith({ source: "user", kind: "cleaned" })
-    byId["pet.treat"]()
-    expect(emitPetEvent).toHaveBeenCalledWith({ source: "user", kind: "treated" })
-  })
-
-  it("refuses the interaction when the pet is switched off", async () => {
-    // The regression pin: a chord bound to pet.feed used to reach the bus with
-    // no checks at all, so a hotkey could nurture a pet the user had disabled.
-    settingsValue = { petSettings: { enabled: false } }
-    registerPetCommands()
-    const feed = registerCommand.mock.calls.find((c) => c[0].id === "pet.feed")![0]
-    await feed.handler()
-    expect(emitPetEvent).not.toHaveBeenCalled()
-  })
-
-  it("pet.toggle-window handler delegates to toggleDesktopPetWindow", async () => {
-    isPetWindowOpen.mockResolvedValue(false)
-    registerPetCommands()
-    const toggleHandler = registerCommand.mock.calls.find(
-      ([reg]) => reg.id === "pet.toggle-window"
-    )![0].handler
-    await toggleHandler()
-    expect(openPetWindow).toHaveBeenCalledTimes(1)
-  })
-
-  it("forwards localized titles to both registrations", () => {
-    registerPetCommands({ windowTitle: "切换桌宠", titles: { "pet.feed": "喂宠物" } })
-    const byId = Object.fromEntries(registerCommand.mock.calls.map(([reg]) => [reg.id, reg.title]))
-    expect(byId["pet.toggle-window"]).toBe("切换桌宠")
-    expect(byId["pet.feed"]).toBe("喂宠物")
-  })
-
-  it("returns a dispose function that unregisters all fifteen commands", () => {
-    const disposeFns = Array.from({ length: 15 }, () => jest.fn())
-    let call = 0
-    registerCommand.mockImplementation(() => disposeFns[call++])
-    const disposeAll = registerPetCommands()
-    disposeAll()
-    for (const fn of disposeFns) expect(fn).toHaveBeenCalledTimes(1)
-  })
-})
-
 describe("keyboard desktop pet window actions (F11)", () => {
-  it("openDesktopPetPopup opens the popup anchored to the live pet overlay", async () => {
-    isPetWindowOpen.mockResolvedValue(true)
-    expect(await openDesktopPetPopup()).toBe(true)
-    expect(openPetPopup).toHaveBeenCalledWith(
-      expect.objectContaining({
-        anchor: expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }),
-      })
-    )
-  })
-
   it("toggleDesktopPetClickThrough flips persisted click-through and updates open window", async () => {
     isPetWindowOpen.mockResolvedValue(true)
     settingsValue = {
@@ -460,7 +399,13 @@ describe("keyboard desktop pet window actions (F11)", () => {
     })
   })
 
-  it("resetDesktopPetPosition clears saved coordinates and moves an open overlay back to ground", async () => {
+  it("toggleDesktopPetClickThrough leaves a closed window alone", async () => {
+    isPetWindowOpen.mockResolvedValue(false)
+    expect(await toggleDesktopPetClickThrough()).toBe(true)
+    expect(setPetClickThrough).not.toHaveBeenCalled()
+  })
+
+  it("resetDesktopPetPosition clears saved coordinates and moves an open figure back to ground", async () => {
     isPetWindowOpen.mockResolvedValue(true)
     settingsValue = {
       petSettings: {
@@ -480,10 +425,9 @@ describe("keyboard desktop pet window actions (F11)", () => {
       }),
     })
     expect(setPetWindowPosition).toHaveBeenCalledWith(1440 - (128 + 96), 900 - (128 + 160))
-    expect(broadcastPetReposition).toHaveBeenCalledWith(1440 - (128 + 96), 900 - (128 + 160))
   })
 
-  it("moveDesktopPetBy nudges, clamps to work area, persists, and syncs overlay locomotion (F56)", async () => {
+  it("moveDesktopPetBy nudges, clamps to the work area and persists (F56)", async () => {
     isPetWindowOpen.mockResolvedValue(true)
     getPetWindowPosition.mockResolvedValue({ x: 100, y: 200 })
     getPetWorkArea.mockResolvedValue({ x: 0, y: 0, width: 1440, height: 900, scaleFactor: 1 })
@@ -491,10 +435,6 @@ describe("keyboard desktop pet window actions (F11)", () => {
       true
     )
     expect(setPetWindowPosition).toHaveBeenCalledWith(
-      100 + PET_KEYBOARD_MOVE_STEP_CSS,
-      200 - PET_KEYBOARD_MOVE_STEP_CSS
-    )
-    expect(broadcastPetReposition).toHaveBeenCalledWith(
       100 + PET_KEYBOARD_MOVE_STEP_CSS,
       200 - PET_KEYBOARD_MOVE_STEP_CSS
     )
@@ -520,7 +460,25 @@ describe("keyboard desktop pet window actions (F11)", () => {
     isPetWindowOpen.mockResolvedValue(false)
     expect(await moveDesktopPetBy(32, 0)).toBe(false)
     expect(setPetWindowPosition).not.toHaveBeenCalled()
-    expect(broadcastPetReposition).not.toHaveBeenCalled()
+  })
+
+  it("moveDesktopPetBy does not persist a move the window refused", async () => {
+    isPetWindowOpen.mockResolvedValue(true)
+    setPetWindowPosition.mockResolvedValue(false)
+    expect(await moveDesktopPetBy(32, 0)).toBe(false)
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it("the move commands nudge by one step in their direction", async () => {
+    isPetWindowOpen.mockResolvedValue(true)
+    registerPetWindowActionCommands()
+    const byId = Object.fromEntries(
+      registerCommand.mock.calls.map(([reg]) => [reg.id, reg.handler])
+    ) as Record<string, () => Promise<boolean>>
+    await byId["pet.move-right"]()
+    expect(setPetWindowPosition).toHaveBeenLastCalledWith(100 + PET_KEYBOARD_MOVE_STEP_CSS, 200)
+    await byId["pet.move-down"]()
+    expect(setPetWindowPosition).toHaveBeenLastCalledWith(100, 200 + PET_KEYBOARD_MOVE_STEP_CSS)
   })
 
   it("registerPetWindowActionCommands registers all action ids in canonical order", () => {
@@ -531,106 +489,21 @@ describe("keyboard desktop pet window actions (F11)", () => {
   })
 })
 
-describe("toggleDesktopPetFocus", () => {
-  beforeEach(() => togglePetFocus.mockReset())
-
-  it("reports whether the pet is focusing after the toggle (ADR-0058 D18)", async () => {
-    togglePetFocus.mockResolvedValueOnce({ ok: true, focusUntil: 123 })
-    expect(await toggleDesktopPetFocus()).toBe(true)
-    togglePetFocus.mockResolvedValueOnce({ ok: true, focusUntil: null })
-    expect(await toggleDesktopPetFocus()).toBe(false)
-    togglePetFocus.mockResolvedValueOnce({ ok: false, reason: "no-profile" })
-    expect(await toggleDesktopPetFocus()).toBe(false)
+describe("toggleDesktopPetDnd", () => {
+  it("reports whether do not disturb covers now after the toggle (ADR-0273 §9)", async () => {
+    togglePetDnd.mockResolvedValueOnce({ ok: true, dndUntil: 123 })
+    expect(await toggleDesktopPetDnd()).toBe(true)
+    togglePetDnd.mockResolvedValueOnce({ ok: true, dndUntil: null })
+    expect(await toggleDesktopPetDnd()).toBe(false)
+    togglePetDnd.mockResolvedValueOnce({ ok: false, reason: "invalid-duration" })
+    expect(await toggleDesktopPetDnd()).toBe(false)
   })
 
-  it("leaves a switched-off pet alone", async () => {
-    settingsValue = { petSettings: { enabled: false } }
-    expect(await toggleDesktopPetFocus()).toBe(false)
-    expect(togglePetFocus).not.toHaveBeenCalled()
-  })
-
-  it("is the pet.toggle-focus handler", async () => {
-    togglePetFocus.mockResolvedValue({ ok: true, focusUntil: 1 })
+  it("is the pet.toggle-dnd handler", async () => {
+    togglePetDnd.mockResolvedValue({ ok: true, dndUntil: 1 })
     registerPetWindowActionCommands()
-    const reg = registerCommand.mock.calls.find(([r]) => r.id === "pet.toggle-focus")?.[0]
-    expect(reg.title).toBe("Toggle pet focus")
+    const reg = registerCommand.mock.calls.find(([r]) => r.id === "pet.toggle-dnd")?.[0]
+    expect(reg.title).toBe("Toggle pet do not disturb")
     await expect(reg.handler()).resolves.toBe(true)
-  })
-})
-
-describe("registerPetWindowCommand", () => {
-  it("registers only pet.toggle-window and disposes it", () => {
-    const dispose = jest.fn()
-    registerCommand.mockImplementation(() => dispose)
-    const disposeWindow = registerPetWindowCommand()
-    const ids = registerCommand.mock.calls.map(([reg]) => reg.id)
-    expect(ids).toEqual(["pet.toggle-window"])
-    disposeWindow()
-    expect(dispose).toHaveBeenCalledTimes(1)
-  })
-
-  it("takes a localized title, falling back to English without one", () => {
-    registerPetWindowCommand({ title: "切换桌宠" })
-    registerPetWindowCommand()
-    expect(registerCommand.mock.calls.map(([reg]) => reg.title)).toEqual([
-      "切换桌宠",
-      "Toggle desktop pet",
-    ])
-    expect(registerCommand.mock.calls[0][0].id).toBe(PET_WINDOW_COMMAND_ID)
-  })
-
-  it("delegates to toggleDesktopPetWindow", async () => {
-    isPetWindowOpen.mockResolvedValue(false)
-    registerPetWindowCommand()
-    const handler = registerCommand.mock.calls[0][0].handler as () => Promise<unknown>
-    await handler()
-    expect(openPetWindow).toHaveBeenCalledTimes(1)
-  })
-})
-
-describe("registerPetInteractionCommands", () => {
-  it("registers all six interaction commands, without the window toggle", () => {
-    registerPetInteractionCommands()
-    const ids = registerCommand.mock.calls.map(([reg]) => reg.id)
-    expect(ids).toEqual(["pet.feed", "pet.play", "pet.pet", "pet.sleep", "pet.clean", "pet.treat"])
-    // The exported id list is what the shortcut sheet offers; it must be the
-    // exact set that is registered, in the same order.
-    expect(ids).toEqual([...PET_INTERACTION_COMMAND_IDS])
-  })
-
-  it("uses the localized titles it is given and English for the rest", () => {
-    registerPetInteractionCommands({ titles: { "pet.feed": "喂宠物" } })
-    const byId = Object.fromEntries(registerCommand.mock.calls.map(([reg]) => [reg.id, reg.title]))
-    expect(byId["pet.feed"]).toBe("喂宠物")
-    expect(byId["pet.play"]).toBe("Play with the pet")
-  })
-
-  it("reports a refusal, so a chord pressed while the pet is off gets an answer", async () => {
-    settingsValue = { petSettings: { enabled: false } }
-    const onRefused = jest.fn()
-    registerPetInteractionCommands({ onRefused })
-    const feed = registerCommand.mock.calls.find(([reg]) => reg.id === "pet.feed")![0]
-    const result = await feed.handler()
-    expect(result).toEqual({ ok: false, refusal: { code: "unavailable", reason: "disabled" } })
-    expect(onRefused).toHaveBeenCalledWith("fed", { code: "unavailable", reason: "disabled" })
-    expect(emitPetEvent).not.toHaveBeenCalled()
-  })
-
-  it("stays quiet on success", async () => {
-    const onRefused = jest.fn()
-    registerPetInteractionCommands({ onRefused })
-    const play = registerCommand.mock.calls.find(([reg]) => reg.id === "pet.play")![0]
-    const result = await play.handler()
-    expect(result).toMatchObject({ ok: true })
-    expect(onRefused).not.toHaveBeenCalled()
-    expect(emitPetEvent).toHaveBeenCalledWith({ source: "user", kind: "played" })
-  })
-
-  it("returns a dispose function that unregisters the six commands", () => {
-    const disposeFns = Array.from({ length: 6 }, () => jest.fn())
-    let call = 0
-    registerCommand.mockImplementation(() => disposeFns[call++])
-    registerPetInteractionCommands()()
-    for (const fn of disposeFns) expect(fn).toHaveBeenCalledTimes(1)
   })
 })

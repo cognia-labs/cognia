@@ -102,6 +102,16 @@ describe("normalizeEntries", () => {
     expect(out).toHaveLength(GLANCE_MODULE_IDS.length)
   })
 
+  it("drops a pet entry stored before ADR-0273 retired the pet glance", () => {
+    const out = normalizeEntries([
+      { id: "pet", size: "standard", hidden: false },
+      { id: "fleet", size: "standard", hidden: false },
+    ])
+    expect(out[0]).toEqual({ id: "fleet", size: "standard", hidden: false })
+    expect(out.map((e) => e.id)).not.toContain("pet")
+    expect(out).toHaveLength(GLANCE_MODULE_IDS.length)
+  })
+
   it("does not accept prototype keys as module ids", () => {
     const out = normalizeEntries([{ id: "__proto__" }, { id: "toString" }])
     expect(out.map((e) => e.id).sort()).toEqual([...GLANCE_MODULE_IDS].sort())
@@ -121,10 +131,10 @@ describe("normalizeEntries", () => {
   })
 
   it("appends missing ids hidden at their smallest size, in catalogue order", () => {
-    const out = normalizeEntries([{ id: "pet", size: "standard", hidden: false }])
-    expect(out[0].id).toBe("pet")
+    const out = normalizeEntries([{ id: "recents", size: "standard", hidden: false }])
+    expect(out[0].id).toBe("recents")
     const appended = out.slice(1)
-    expect(appended.map((e) => e.id)).toEqual(GLANCE_MODULE_IDS.filter((id) => id !== "pet"))
+    expect(appended.map((e) => e.id)).toEqual(GLANCE_MODULE_IDS.filter((id) => id !== "recents"))
     expect(allHidden(appended)).toBe(true)
     for (const e of appended) expect(e.size).toBe(GLANCE_MODULES[e.id as GlanceModuleId].sizes[0])
   })
@@ -253,9 +263,9 @@ describe("normalizeGlancePanelSettings", () => {
 
   it("repairs stored entries, and uses balanced when none are stored", () => {
     const out = normalizeGlancePanelSettings({
-      entries: [{ id: "pet", size: "standard", hidden: false }],
+      entries: [{ id: "recents", size: "standard", hidden: false }],
     })
-    expect(out.entries[0].id).toBe("pet")
+    expect(out.entries[0].id).toBe("recents")
     expect(out.entries).toHaveLength(GLANCE_MODULE_IDS.length)
     expect(normalizeGlancePanelSettings({ preset: "custom" }).entries).toEqual(
       layoutFromPreset("balanced")
@@ -359,9 +369,9 @@ describe("visibleModuleIds", () => {
     const entries: GlanceLayoutEntry[] = [
       { id: "usage", size: "standard", hidden: false },
       { id: "fleet", size: "standard", hidden: true },
-      { id: "pet", size: "compact", hidden: false },
+      { id: "recents", size: "compact", hidden: false },
     ]
-    expect(visibleModuleIds(entries)).toEqual(["usage", "pet"])
+    expect(visibleModuleIds(entries)).toEqual(["usage", "recents"])
   })
 
   it("matches the preset's visible list and handles empty input", () => {

@@ -1503,33 +1503,24 @@ describe("handlePluginToolExec — desktop pet built-ins", () => {
     useModuleTools("pet", petToolFamily)
     const execute = jest.fn()
     __setPluginToolResolverForTesting({ getTool: () => ({ pluginId: "x", execute }) })
+    const openFigure = jest.fn(async () => true)
     __setPetToolDepsForTesting(() => ({
-      getProfile: async () => ({ soul: { name: "Boba" }, level: 3 }) as never,
-      summarize: () => ({ hatched: true, name: "Boba", level: 3 }),
-      interact: async () => ({ ok: true, grantedXp: 1, grantedCoins: 1 }),
-      reward: async () => ({ ok: true, grantedXp: 1, grantedCoins: 1 }),
-      say: (text: string) => ({ ok: true, text, clearsAt: 0 }) as never,
-      openOverlay: async () => true,
-      openConsole: () => true,
-      listActivity: async () => [],
-      listAchievements: async () => [],
-      listInventory: async () => [],
-      bubblesMuted: () => false,
+      openFigure,
+      openSettings: () => true,
       availability: () => ({ available: true }),
-      cooldownMs: () => 0,
-      now: () => 0,
     }))
     const res = await handlePluginToolExec({
       id: "r1",
-      name: "pet_status",
-      args: {},
+      name: "pet_show",
+      args: { target: "figure" },
       sessionId: "s1",
     } as never)
     // A plugin that happened to register the same name must not win.
     expect(execute).not.toHaveBeenCalled()
-    expect((res as { result?: { ok?: boolean; name?: string } }).result).toMatchObject({
+    expect(openFigure).toHaveBeenCalled()
+    expect((res as { result?: { ok?: boolean; opened?: boolean } }).result).toMatchObject({
       ok: true,
-      name: "Boba",
+      opened: true,
     })
   })
 })

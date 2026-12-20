@@ -7,11 +7,11 @@
 //!
 //! ## Why a real OS window
 //!
-//! The same reason the pet uses one (`pet_window/popup.rs`): an OS window
-//! renders the panel at its natural size, is never clipped by a parent, and
-//! gets native blur-to-close for free — clicking anywhere else dismisses it
-//! exactly like a system menu. A menu built with `tauri::menu` could not host a
-//! text input at all, which is the whole point of the surface.
+//! An OS window renders the panel at its natural size, is never clipped by a
+//! parent, and gets native blur-to-close for free — clicking anywhere else
+//! dismisses it exactly like a system menu. A menu built with `tauri::menu`
+//! could not host a text input at all, which is the whole point of the
+//! surface.
 //!
 //! ## Anchoring
 //!
@@ -56,8 +56,7 @@ pub const TRAY_PANEL_LABEL: &str = "tray-panel";
 
 /// Rust → renderer: the panel was hidden by something the renderer did not
 /// initiate (blur, tray re-click, Escape from another surface). Without it the
-/// panel's own "open" state desyncs from the native window, exactly like the
-/// pet popup's `pet-popup://hidden`.
+/// panel's own "open" state desyncs from the native window.
 pub const TRAY_PANEL_HIDDEN_EVENT: &str = "tray-panel://hidden";
 
 /// Rust → renderer: the panel was just revealed. The panel view resets its
@@ -530,7 +529,7 @@ pub fn close_panel_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
 
 /// Open (or re-show + reposition) the panel anchored under the tray icon.
 ///
-/// Like the pet popup, the window is created `visible(false)` and revealed by
+/// Like the pet sprite, the window is created `visible(false)` and revealed by
 /// the renderer after its first painted frame — a `transparent(true)` window
 /// shown before the WebView commits paints an opaque rectangle on Windows.
 pub fn open_panel_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
@@ -631,7 +630,7 @@ fn open_panel_claimed<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Result
 
     // The app-wide menu bar attaches to every new window on Windows/Linux —
     // detach it before the first reveal so no File/Edit strip paints inside a
-    // frameless popover (same fix as `pet_window/popup.rs`).
+    // frameless popover (same fix as the pet sprite in `pet_window/mod.rs`).
     let _ = window.remove_menu();
 
     if let Err(error) = window.set_position(position) {

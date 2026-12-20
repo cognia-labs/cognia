@@ -17960,10 +17960,10 @@
       "openMenus": "打开菜单",
       "quickActions": {
         "capture": "内容采集",
-        "hidePet": "隐藏桌面宠物",
+        "hidePet": "隐藏桌宠",
         "ocr": "屏幕 OCR",
-        "petToggleFailed": "无法把宠物放到桌面上，请重试。",
-        "showPet": "显示桌面宠物"
+        "petToggleFailed": "无法把桌宠放到桌面上，请重试。",
+        "showPet": "显示桌宠"
       },
       "restore": "还原",
       "searchPlaceholder": "搜索或运行命令…",
@@ -24897,32 +24897,6 @@
         "workflowsShort": "{count, plural, other {# 个工作流}}",
         "working": "{count} 运行"
       },
-      "pet": {
-        "care": {
-          "feed": "喂食",
-          "play": "玩耍",
-          "sleep": "睡觉"
-        },
-        "careFailed": "操作失败，请重试。",
-        "disabled": "桌宠已关闭",
-        "label": "桌宠",
-        "loading": "正在读取桌宠…",
-        "mood": {
-          "content": "满足",
-          "grumpy": "不高兴",
-          "happy": "开心",
-          "lonely": "孤单",
-          "tired": "疲惫"
-        },
-        "needs": {
-          "bond": "亲密",
-          "energy": "精力",
-          "mood": "心情"
-        },
-        "needsShort": "心情 {mood}% · 精力 {energy}%",
-        "open": "打开桌宠",
-        "unwell": "身体不适"
-      },
       "quick": {
         "edit": "编辑",
         "editShortcuts": "编辑快捷入口",
@@ -25116,8 +25090,8 @@
       "openBrowserHint": "预览页面并对其批注",
       "openFolder": "打开文件夹为工作区…",
       "openFolderNeedsHost": "配对一台主机后才能浏览文件夹。本设备没有可打开的文件系统。",
-      "openPetConsole": "打开宠物面板",
-      "openPetConsoleHint": "喂养、装扮、查看你的宠物",
+      "openPetSettings": "桌宠设置",
+      "openPetSettingsHint": "外观、立绘窗口与勿扰",
       "openSettings": "打开设置",
       "pinHiddenPageHint": "当前已隐藏，固定后会重新显示",
       "pinPage": "将「{page}」固定到导航栏",
@@ -32959,11 +32933,6 @@
           "memories": "记忆",
           "messages": "消息",
           "outboundQueue": "出站投递状态",
-          "petAchievements": "宠物成就",
-          "petActivityLog": "宠物动态",
-          "petCharacterBindings": "宠物角色外观",
-          "petInventory": "宠物物品",
-          "petProfile": "宠物",
           "plans": "计划",
           "platformIdentities": "联系人",
           "pluginCogsetState": "Cogset 状态",
@@ -33865,7 +33834,7 @@
       "pairing": "配对状态",
       "pairingPaired": "已与桌面配对（{deviceId}）",
       "pairingUnpaired": "尚未与桌面配对",
-      "petRow": "宠物",
+      "petRow": "桌宠",
       "pinned": "已置顶到常用",
       "pluginsRow": "插件",
       "preferencesRow": "偏好与安全",
@@ -38320,914 +38289,75 @@
     "title": "组织的 Agent"
   },
   "pet": {
-    "achievements": {
-      "adult": {
-        "description": "达到 10 级。",
-        "title": "成年"
-      },
-      "automationBuff": {
-        "description": "一起围观了 50 次工作流运行。",
-        "title": "自动化爱好者"
-      },
-      "bestFriends": {
-        "description": "亲密度拉满。",
-        "title": "挚友"
-      },
-      "chaosGremlin": {
-        "description": "在密集的工作冲刺中把混沌值练满。",
-        "title": "混沌小妖"
-      },
-      "chatterbox": {
-        "description": "和宠物聊天 100 次。",
-        "title": "话痨"
-      },
-      "devotedCaretaker": {
-        "description": "长期把宠物的照护质量保持在高位。",
-        "title": "尽责饲主"
-      },
-      "dragonHoard": {
-        "description": "一次性持有 500 金币。",
-        "title": "巨龙宝库"
-      },
-      "elder": {
-        "description": "达到 20 级。",
-        "title": "长老"
-      },
-      "firstBirthday": {
-        "description": "庆祝了宠物的孵化纪念日。",
-        "title": "第一个生日"
-      },
-      "firstXp": {
-        "description": "获得了第一点经验。",
-        "title": "初次成长"
-      },
-      "goalGetter": {
-        "description": "完成 10 个目标。",
-        "title": "目标达人"
-      },
-      "hatched": {
-        "description": "你的宠物诞生了。",
-        "title": "破壳而出"
-      },
-      "juvenile": {
-        "description": "达到 5 级。",
-        "title": "幼年期"
-      },
-      "legendary": {
-        "description": "你拥有一只传说宠物。",
-        "title": "传说"
-      },
-      "masterDebugger": {
-        "description": "把调试值练到了顶峰。",
-        "title": "调试大师"
-      },
-      "nursedBack": {
-        "description": "在宠物不适之后把它照护回健康状态。",
-        "title": "妙手回春"
-      },
-      "playful": {
-        "description": "玩耍 50 次。",
-        "title": "爱玩耍"
-      },
-      "shinyOwner": {
-        "description": "你拥有一只闪光宠物。",
-        "title": "闪光！"
-      },
-      "spoiled": {
-        "description": "给了 30 次奖励。",
-        "title": "宠上天"
-      },
-      "squadLeader": {
-        "description": "围观小队运行 50 次。",
-        "title": "小队队长"
-      },
-      "squeakyClean": {
-        "description": "给宠物洗澡 30 次。",
-        "title": "干干净净"
-      },
-      "streakCentury": {
-        "description": "连续 100 天照顾你的宠物。",
-        "title": "百日守护"
-      },
-      "streakMonth": {
-        "description": "连续 30 天照顾你的宠物。",
-        "title": "三十日守护"
-      },
-      "streakWeek": {
-        "description": "连续 7 天照顾你的宠物。",
-        "title": "七日相伴"
-      },
-      "transcendent": {
-        "description": "达到 30 级。",
-        "title": "超凡入圣"
-      },
-      "wellFed": {
-        "description": "喂食 50 次。",
-        "title": "吃得好"
-      },
-      "wellRounded": {
-        "description": "把每项能力都练到 50 以上。",
-        "title": "全面发展"
-      },
-      "zenMaster": {
-        "description": "把耐心值练到了顶峰。",
-        "title": "禅心宗师"
-      }
-    },
-    "achievementsProgress": {
-      "summary": "已解锁 {unlocked} / {total}",
-      "title": "已解锁"
-    },
-    "actions": {
-      "clean": "洗澡",
-      "feed": "喂食",
-      "pet": "抚摸",
-      "play": "玩耍",
-      "sleep": "睡觉",
-      "talk": "聊天",
-      "treat": "奖励"
-    },
     "binding": {
       "clear": "清除",
       "clearConfirm": {
         "cancel": "取消",
         "confirm": "清除绑定",
-        "description": "该角色将恢复使用全局宠物，物种和皮肤的覆盖设置都会被移除。",
-        "title": "清除 {name} 的宠物绑定？"
+        "description": "该角色将恢复默认形象，物种和皮肤的覆盖设置都会被移除。",
+        "title": "清除 {name} 的桌宠形象？"
       },
-      "cleared": "{name} 已恢复使用全局宠物。",
+      "cleared": "{name} 已恢复默认形象。",
       "empty": "还没有角色。",
-      "inheritAppearance": "继承全局外观",
+      "inheritAppearance": "使用默认外观",
       "live2dOption": "Live2D · {name}",
+      "loading": "正在加载角色…",
       "mediaOption": "动画：{name}",
       "saveFailed": "角色绑定保存失败，请重试。",
       "skinFor": "{name} 的皮肤",
       "speciesFor": "{name} 的物种",
       "spriteOption": "精灵图 · {name}",
-      "useGlobal": "使用全局宠物",
+      "useGlobal": "默认物种",
       "useSvg": "内置矢量吉祥物"
     },
-    "bubbleAction": {
-      "openAttention": "立即查看",
-      "openConsole": "打开{tab}"
-    },
-    "bubbles": {
-      "achievementUnlocked": [
-        "我们拿到徽章啦！",
-        "成就达成！"
-      ],
-      "birthday": {
-        "0": "今天是我的孵化日！🎂",
-        "1": "祝我生日快乐！谢谢你陪我又一年！"
-      },
-      "cleaned": {
-        "0": "干干净净！",
-        "1": "好清爽！"
-      },
-      "error": [
-        "糟糕…",
-        "好痛。",
-        "再试一次吧。"
-      ],
-      "evolved": [
-        "我进化了！",
-        "全新的我！"
-      ],
-      "fed": [
-        "好吃！",
-        "美味！",
-        "吧唧吧唧。"
-      ],
-      "goalComplete": [
-        "目标达成！",
-        "我们做到了！",
-        "胜利！"
-      ],
-      "greeting": [
-        "嗨！",
-        "欢迎回来！",
-        "嘿！"
-      ],
-      "hatched": [
-        "你好，世界！",
-        "我来啦！"
-      ],
-      "idle": {
-        "content": [
-          "…",
-          "随便晃晃。",
-          "一切都好。"
-        ],
-        "grumpy": [
-          "哼。",
-          "现在不行。"
-        ],
-        "happy": [
-          "今天真棒！",
-          "好开心！",
-          "☀"
-        ],
-        "lonely": [
-          "想你了…",
-          "有人吗？"
-        ],
-        "tired": [
-          "好困…",
-          "哈欠…"
-        ]
-      },
-      "inboundMessage": [
-        "来消息了！",
-        "叮！"
-      ],
-      "levelUp": [
-        "升级啦！",
-        "变强了！"
-      ],
-      "petted": [
-        "呼噜…",
-        "真舒服。",
-        "♥"
-      ],
-      "played": [
-        "真好玩！",
-        "再来！",
-        "哇哦！"
-      ],
-      "pluginReward": [
-        "收到奖励啦！谢谢你！",
-        "哇，任务奖励到手！"
-      ],
-      "refused": {
-        "cooldown": [
-          "等我一下嘛！",
-          "上一份还没享受完呢。",
-          "先别急，让我缓一缓。"
-        ],
-        "notHatched": [
-          "我还没孵化呢！",
-          "我还是颗蛋，先把我孵出来嘛？"
-        ]
-      },
-      "review": [
-        "来看看？",
-        "可以检查啦。"
-      ],
-      "scheduledRunDue": [
-        "提醒！你的定时任务到点啦。",
-        "嘿，该执行你的定时任务了！"
-      ],
-      "scheduledRunStarting": [
-        "收到——正在跑你的任务…",
-        "任务时间到！开工啦…"
-      ],
-      "slept": {
-        "0": "呼呼…",
-        "1": "好舒服…"
-      },
-      "snarky": {
-        "error": [
-          "这代码谁写的？…哦。",
-          "反正不是我的锅。"
-        ],
-        "fed": [
-          "总算想起我了。",
-          "勉强能吃。"
-        ],
-        "petted": [
-          "就允许你摸这一下。",
-          "哼，还行。"
-        ],
-        "played": [
-          "我让着你的。",
-          "再来。显然你还没玩够。"
-        ],
-        "success": [
-          "大部分是我干的。",
-          "意料之中。"
-        ]
-      },
-      "streakDay": {
-        "0": "在一起第 {days} 天啦！金币滚滚来！",
-        "1": "连续 {days} 天——我们势头正旺！"
-      },
-      "success": [
-        "搞定！",
-        "完成啦。",
-        "耶！"
-      ],
-      "talked": [
-        "我在听呢！",
-        "再多说点？",
-        "嘿嘿，好哦！"
-      ],
-      "thinking": [
-        "唔，处理中…",
-        "让我想想…",
-        "计算中…"
-      ],
-      "treated": {
-        "0": "好吃！谢谢你！",
-        "1": "最棒的奖励！♥"
-      },
-      "twinBusy": [
-        "正在悄悄整理你的资料…",
-        "又了解了你一点…"
-      ],
-      "twinMilestone": [
-        "我刚学到了关于你的新东西！",
-        "解锁了新的洞察！"
-      ],
-      "waiting": [
-        "看你的了！",
-        "等你一下…"
-      ]
-    },
-    "care": {
-      "unwell": {
-        "body": "{name} 需要你照顾一下。喂食、玩耍或抚摸一下让它打起精神吧。",
-        "bodyNoName": "你的宠物需要照顾一下。喂食、玩耍或抚摸一下让它打起精神吧。",
-        "title": "你的宠物不太舒服"
-      }
-    },
-    "carePause": {
-      "active": "照料已暂停至 {until}。期间需求、生病计时和连续照料天数都保持不变。",
-      "desktopBadge": "桌面端",
-      "remote": "照料已暂停至 {until}。可以在桌面端结束暂停。",
-      "resume": "立即恢复照料",
-      "resumeFailed": "恢复照料失败，请重试。",
-      "resumed": "已恢复照料。"
-    },
-    "chat": {
-      "degrade": {
-        "disabled": "宠物聊天当前已关闭。",
-        "empty": "唔，这个我暂时没什么好说的。",
-        "error": "连接模型时出错了，要不再试一次？",
-        "noClient": "还没有配置聊天模型——去宠物设置里看看吧。",
-        "pii": "这看起来像是个人信息，我帮你保密没有发送。",
-        "rateLimited": "让我喘口气，稍等一下…"
-      },
-      "empty": "跟你的宠物打个招呼吧——它现在能回话啦。",
-      "emptyTitle": "开始与宠物对话",
-      "enableCta": {
-        "action": "开启聊天",
-        "body": "让宠物用你配置的模型真正回话。它依然俏皮，也绝不会发送个人信息。",
-        "failed": "未能开启宠物聊天，请重试。",
-        "title": "开启宠物聊天"
-      },
-      "handoffHeader": "来自宠物对话的上下文（{name}）：",
-      "openFullChat": "打开完整对话",
-      "petFallbackName": "宠物",
-      "scrollToBottom": "滚动到最新宠物消息",
-      "sending": "{name} 正在思考…",
-      "you": "你"
-    },
     "commands": {
-      "clean": "给宠物清洁",
-      "feed": "喂宠物",
       "moveDown": "向下移动桌宠",
       "moveLeft": "向左移动桌宠",
       "moveRight": "向右移动桌宠",
       "moveUp": "向上移动桌宠",
-      "openPopup": "打开宠物快捷菜单",
-      "pet": "抚摸宠物",
-      "play": "和宠物玩耍",
       "resetPosition": "重置桌宠位置",
-      "sleep": "哄宠物睡觉",
       "toggleClickThrough": "切换桌宠鼠标穿透",
-      "toggleFocus": "切换宠物专注模式",
-      "toggleWindow": "切换桌宠",
-      "treat": "给宠物吃零食",
-      "unavailable": {
-        "body": "在「设置 → 宠物」中开启宠物后即可使用宠物快捷键。",
-        "title": "宠物已关闭"
+      "toggleDnd": "切换桌宠勿扰",
+      "toggleWindow": "切换桌宠"
+    },
+    "figure": {
+      "label": "桌宠",
+      "labelResting": "桌宠（勿扰中）",
+      "menu": {
+        "dnd": "勿扰",
+        "dndEnd": "结束勿扰",
+        "dndPresets": {
+          "fourHours": "4 小时",
+          "halfHour": "30 分钟",
+          "hour": "1 小时",
+          "twoHours": "2 小时"
+        },
+        "hide": "隐藏桌宠",
+        "settings": "桌宠设置…"
       }
-    },
-    "condition": {
-      "recoveryHint": "想让它恢复，就把精力和心情都提升到 {threshold} 以上：让它睡一觉、陪它玩，或者喂点零食。商店里的急救包能让它恢复得更快。",
-      "unwell": "需要照顾"
-    },
-    "console": {
-      "appearance": {
-        "binding": "角色外观",
-        "bindingDescription": "为某个角色指定专属的物种或皮肤。与该角色对话时会显示它的外观，而不是全局外观。",
-        "index": "外观与设置分区"
-      },
-      "chat": {
-        "clear": "清空对话",
-        "clearConfirm": {
-          "cancel": "取消",
-          "confirm": "清空",
-          "description": "与宠物的所有消息都会被删除。宠物的等级、心情和照顾记录会保留。",
-          "title": "清空对话？"
-        },
-        "clearFailed": "无法清空对话，请重试。",
-        "cleared": "对话已清空。"
-      },
-      "desktopOnly": {
-        "badge": "桌面端",
-        "badgeAria": "仅在桌面端运行",
-        "remedy": {
-          "appearance": "请在桌面端打开 Cognia，进入 设置 → 宠物 → 外观与设置。",
-          "insights": "请在桌面端打开 Cognia，进入 设置 → 宠物 → 动态 → 洞察。",
-          "plugins": "请在桌面端打开 Cognia，进入 设置 → 宠物 → 扩展。"
-        },
-        "title": "「{tab}」在桌面端使用",
-        "what": {
-          "appearance": "修改宠物的物种、配色、皮肤、大小和行为。",
-          "insights": "选择要从你的活动中采集哪些内容。",
-          "plugins": "Cognia 的模块和桌面端插件为宠物控制台添加的面板，例如注意力雷达。"
-        },
-        "why": "它依赖保存在桌面端的皮肤、模型和插件，因此无法在此设备上运行。"
-      },
-      "desktopToggle": {
-        "failed": "切换桌面宠物失败，请重试。",
-        "openFailed": "桌面宠物未能打开。"
-      },
-      "hatch": "孵化",
-      "hatchFailed": "孵化失败，请重试。",
-      "hatchPrompt": "你的蛋可以孵化了。",
-      "hatching": "正在孵化…可能需要几秒钟。",
-      "home": {
-        "backpack": "背包",
-        "care": "照顾",
-        "content": "{name} 状态很好，现在不需要照顾。",
-        "contentNoName": "你的宠物状态很好，现在不需要照顾。",
-        "cooling": "{seconds} 秒后可{action}",
-        "mostNeeded": "现在最需要：",
-        "needValue": "{need} {value}%",
-        "next": "下一步",
-        "openChat": "完整对话",
-        "stats": "档案",
-        "status": "宠物现在的状态",
-        "talk": "说说话",
-        "talkInChat": "和宠物的对话会记录在「对话」中。"
-      },
-      "insights": {
-        "captureDescription": "你采集的网页和笔记会成为「扩展」页中注意力雷达分析的素材，可以在这里选择采集哪些内容。",
-        "captureTitle": "采集来源"
-      },
-      "live2dFallback": "Live2D 暂时不可用，正在显示内置形象。",
-      "loading": "正在唤醒你的宠物…",
-      "navigation": "宠物导航",
-      "rail": {
-        "descriptions": {
-          "activity": "日记与洞察",
-          "appearance": "外观、行为与桌面窗口",
-          "chat": "和宠物聊天",
-          "collection": "图鉴与成就",
-          "home": "状态与下一步需要",
-          "plugins": "模块与插件添加的面板",
-          "shop": "用金币买食物和玩具"
-        },
-        "groups": {
-          "pet": "你的宠物",
-          "setup": "设置"
-        },
-        "mobileTrigger": "位置"
-      },
-      "remote": {
-        "band": {
-          "connected": "正在照顾桌面端的宠物",
-          "connecting": "正在重新连接桌面端",
-          "connectionSettings": "连接设置",
-          "disabled": "宠物在桌面端已关闭",
-          "headless": "此主机没有宠物",
-          "hostStarting": "桌面端正在启动宠物",
-          "invalid": "桌面端返回了此应用无法识别的内容，请更新两端应用。",
-          "loading": "正在连接桌面端…",
-          "neverUpdated": "尚未更新",
-          "offline": "桌面端离线",
-          "retry": "重试",
-          "retrying": "正在重试…",
-          "showingMirror": "显示最近一次同步的状态",
-          "unavailable": "宠物在桌面端暂不可用",
-          "unreachable": "无法连接到桌面端",
-          "updated": "更新于 {time}"
-        },
-        "binding": {
-          "live2d": "Live2D 模型",
-          "media": "动画包",
-          "readOnly": "角色的宠物外观需在桌面端编辑。",
-          "sprite": "精灵包"
-        },
-        "careDone": "宠物感受到了。",
-        "careRewarded": "+{xp} 经验 · +{coins} 金币",
-        "chatLoadFailed": "无法从桌面端加载对话。",
-        "chatOff": {
-          "body": "请在 Cognia 桌面客户端的宠物设置中开启宠物聊天，之后即可在这里和宠物聊天。宠物蛋需要先孵化。",
-          "title": "宠物聊天已关闭"
-        },
-        "chatPending": "宠物还在思考，回复会显示在这里。",
-        "desktopHidden": "已隐藏",
-        "desktopVisible": "在桌面上",
-        "hatchPending": "正在桌面端孵化，宠物很快就会出现在这里。",
-        "noPet": {
-          "description": "先打开一次 Cognia 桌面客户端来创建宠物，然后再回到这里。",
-          "title": "桌面端还没有宠物"
-        },
-        "simplifiedLook": "此设备显示简化外观，桌面端会显示完整皮肤。"
-      },
-      "renameFailed": "改名失败，请重试。",
-      "stages": {
-        "adult": "成年",
-        "baby": "幼年",
-        "egg": "蛋",
-        "elder": "老年",
-        "juvenile": "少年"
-      },
-      "subtitle": "养育它、装扮它，一起成长。",
-      "tabLoading": "加载中…",
-      "tabs": {
-        "achievements": "成就",
-        "activity": "动态",
-        "appearance": "外观与设置",
-        "chat": "对话",
-        "collection": "收藏",
-        "dex": "图鉴",
-        "home": "首页",
-        "insights": "洞察",
-        "journal": "日记",
-        "plugins": "扩展",
-        "shop": "商店"
-      },
-      "title": "你的宠物",
-      "unavailable": {
-        "backToChat": "返回对话",
-        "hostOutdated": {
-          "description": "与此设备配对的桌面端暂时无法共享宠物。请更新 Cognia 桌面客户端（如已关闭请先打开），然后再回到这里。",
-          "title": "请更新桌面客户端"
-        },
-        "secondaryWindow": "宠物控制台在 Cognia 主窗口中打开。请切换到主窗口来照顾宠物。",
-        "title": "仅限桌面端",
-        "unpaired": {
-          "action": "配对桌面端",
-          "description": "宠物住在 Cognia 桌面客户端里。将此设备与桌面端配对后，即可在这里喂养、陪玩并和宠物聊天。",
-          "title": "与桌面端配对"
-        }
-      }
-    },
-    "customize": {
-      "appearance": {
-        "description": "停靠位置、动效、皮肤与尺寸。",
-        "title": "外观"
-      },
-      "care": {
-        "description": "低功耗模式与照护提醒。",
-        "title": "照护与性能"
-      },
-      "cosmetic": {
-        "bodyOptions": {
-          "round": "圆润",
-          "tall": "高挑",
-          "wide": "宽厚"
-        },
-        "bodyType": "体型",
-        "default": "默认",
-        "eyes": "眼睛",
-        "eyesOptions": {
-          "dot": "圆点",
-          "sleepy": "睡眼",
-          "spiral": "漩涡眼",
-          "star": "星星眼",
-          "wide": "大眼",
-          "wink": "眨眼"
-        },
-        "hat": "帽子",
-        "hatOptions": {
-          "beanie": "毛线帽",
-          "crown": "皇冠",
-          "halo": "光环",
-          "none": "无",
-          "propeller": "竹蜻蜓帽",
-          "tinyduck": "小鸭子",
-          "tophat": "礼帽",
-          "wizard": "巫师帽"
-        },
-        "hatchFirst": "先孵化宠物才能自定义外观。",
-        "lockedOption": "{name} — 🔒 商店",
-        "palette": "颜色",
-        "paletteOptions": {
-          "amber": "琥珀",
-          "lime": "青柠",
-          "magenta": "品红",
-          "rose": "玫红",
-          "sky": "天蓝",
-          "slate": "石板灰",
-          "teal": "蓝绿",
-          "violet": "紫罗兰"
-        },
-        "reset": "恢复原始外观"
-      },
-      "desktop": {
-        "description": "自由漫游的悬浮伙伴。",
-        "title": "桌面宠物"
-      },
-      "focus": {
-        "description": "工作时让宠物安静下来。",
-        "title": "专注"
-      },
-      "interaction": {
-        "description": "气泡、对话与主动闲聊。",
-        "title": "互动与说话"
-      },
-      "live2dLook": {
-        "activeModel": "当前模型",
-        "configure": "调整大小与动作",
-        "mascotNote": "颜色、帽子和眼睛只会改变内置形象——如需编辑，请在「外观」中把皮肤切回「矢量形象」。",
-        "noModel": "还没有 Live2D 模型。在下方「外观」中导入一个即可让它动起来。",
-        "unavailable": {
-          "coreMissing": "Live2D 运行时尚未就绪，暂时显示内置形象。"
-        }
-      },
-      "look": {
-        "description": "在不改变身份的前提下重新装扮宠物。",
-        "descriptionLive2d": "预览并微调当前使用的 Live2D 模型。",
-        "descriptionMedia": "外观与动作由所选角色包提供。",
-        "descriptionSprite": "预览当前 AI 生成的 v2 精灵图宠物。",
-        "mediaManagedBelow": "请在下方选择动画角色包。",
-        "spriteManagedBelow": "可在下方“外观”区域创建、导入和切换 v2 精灵图宠物。",
-        "title": "造型"
-      },
-      "openSettings": "打开完整宠物设置",
-      "preview": {
-        "unavailable": "孵化宠物后即可查看实时预览。"
-      },
-      "saveFailed": "外观保存失败，请重试。",
-      "sound": {
-        "description": "音效与免打扰时段。",
-        "title": "声音"
-      }
-    },
-    "dex": {
-      "live2dEmpty": "还没有 Live2D 模型。从「自定义 → 外观」导入后即可在此看到。",
-      "live2dTitle": "我的 Live2D 模型",
-      "speciesTitle": "内置物种",
-      "useMascot": "使用内置形象"
     },
     "hatchImport": {
       "detail": "文件位于 {dir}",
-      "import": "导入到宠物",
+      "import": "导入到桌宠",
       "importing": "正在导入…",
-      "installed": "「{name}」已设为宠物外观。",
-      "manual": "到「宠物外观」中导入",
-      "openAppearance": "打开宠物外观",
-      "title": "Agent 孵化好了一只宠物",
-      "unreadable": "无法在本机读取这些文件。如果 Agent 在别的机器上运行，请把文件复制到本机，再到「宠物外观」中导入。"
+      "installed": "「{name}」已设为桌宠外观。",
+      "manual": "到「桌宠外观」中导入",
+      "openAppearance": "打开桌宠外观",
+      "title": "Agent 孵化好了一只桌宠",
+      "unreadable": "无法在本机读取这些文件。如果 Agent 在别的机器上运行，请把文件复制到本机，再到「桌宠外观」中导入。"
     },
-    "insight": {
-      "fallback": [
-        "新的注意力雷达报告出炉啦！",
-        "有新洞察了，来看看？"
-      ]
-    },
-    "inventory": {
-      "title": "道具"
-    },
-    "journal": {
-      "attention": {
-        "open": "前往处理",
-        "sources": {
-          "chat": "对话",
-          "fleet": "Agent",
-          "run": "运行任务",
-          "team": "小队"
-        },
-        "title": "待你处理的事项（{count}）"
-      },
-      "dayTotals": "{count} 条 · +{xp} XP",
-      "empty": "日记还是空的——照顾你的宠物，它的每一天都会记录在这里。",
-      "kinds": {
-        "achievementUnlocked": "解锁了一项成就",
-        "birthday": "过了个生日",
-        "cleaned": "洗得干干净净",
-        "evolved": "进化了",
-        "fed": "吃了一顿饭",
-        "goalComplete": "庆祝目标完成",
-        "goalProgress": "为目标进展欢呼",
-        "greeting": "打了个招呼",
-        "hatched": "破壳而出",
-        "inboundMessage": "注意到新消息",
-        "levelUp": "升级了",
-        "other": "其他动态",
-        "petted": "被摸了摸头",
-        "played": "一起玩耍",
-        "pluginReward": "获得了插件奖励",
-        "radarReport": "读了一份新的雷达报告",
-        "review": "查看了一些结果",
-        "scheduledRun": "围观定时任务",
-        "scheduledRunStarting": "看到任务启动",
-        "slept": "睡了个午觉",
-        "streakDay": "照顾打卡又多了一天",
-        "success": "庆祝一次成功",
-        "talked": "聊了聊天",
-        "teamRun": "围观小队干活",
-        "treated": "收到小奖励",
-        "twinMilestone": "注意到一个里程碑",
-        "unwell": "开始不舒服了",
-        "workflowRun": "围观工作流运行"
-      },
-      "loadOlder": "加载更早的记录",
-      "loadOlderFailed": "更早的记录加载失败，请重试。",
-      "loading": "正在翻开日记…",
-      "xp": "+{xp} XP"
-    },
-    "live2d": {
-      "loadFailed": "无法加载 Live2D 模型，已改为显示 SVG 宠物。"
-    },
-    "mood": {
-      "content": "满足",
-      "grumpy": "暴躁",
-      "happy": "开心",
-      "lonely": "孤单",
-      "tired": "疲惫"
-    },
-    "needs": {
-      "bond": "亲密",
-      "energy": "精力",
-      "mood": "心情"
-    },
-    "notifications": {
-      "scheduledDue": {
-        "body": "「{taskName}」现在到点啦。",
-        "bodyGeneric": "你有一个定时任务现在到点啦。",
-        "mute": "不再提醒",
-        "open": "打开",
-        "title": "定时任务到点"
+    "live2dLook": {
+      "activeModel": "当前模型",
+      "configure": "调整大小与动作",
+      "mascotNote": "颜色、帽子和眼睛只会改变内置形象——如需编辑，请在「外观」中把皮肤切回「矢量形象」。",
+      "noModel": "还没有 Live2D 模型。在下方「外观」中导入一个即可让它动起来。",
+      "unavailable": {
+        "coreMissing": "Live2D 运行时尚未就绪，暂时显示内置形象。"
       }
-    },
-    "outcomes": {
-      "apply": {
-        "success": "已装扮上{item}。"
-      },
-      "failed": "出了点问题，请重试。",
-      "purchase": {
-        "insufficientCoins": "金币不够。",
-        "success": "已购买{item}。"
-      },
-      "refusal": {
-        "coolingDown": "宠物需要歇一会儿，{seconds} 秒后再试。",
-        "itemKindMismatch": "这件物品不适合这种照顾方式。",
-        "itemNotOwned": "你已经没有这件物品了。",
-        "kindNotAllowed": "宠物做不了这件事。",
-        "notHatched": "先让宠物孵化吧。",
-        "rateLimited": "操作太频繁了，稍等一下。",
-        "unavailable": "宠物现在在这里不可用。",
-        "uninitialized": "这台设备上还没有宠物。",
-        "unknownItem": "商店里已经没有这件物品了。"
-      },
-      "remote": {
-        "desktopOnly": "该功能仅在桌面客户端可用。",
-        "disabled": "宠物在桌面端已关闭。",
-        "headlessHost": "此主机没有宠物。请与 Cognia 桌面客户端配对来照顾宠物。",
-        "hostStarting": "桌面端仍在启动宠物，请稍后再试。",
-        "invalidName": "无法使用这个名字。",
-        "notDecor": "该物品需通过照顾动作使用，而不是装扮。",
-        "unavailable": "宠物在桌面端暂不可用。",
-        "uninitialized": "桌面端还没有创建宠物。",
-        "unreachable": "无法连接到桌面端，请检查连接后重试。"
-      },
-      "use": {
-        "success": "已使用{item}。"
-      }
-    },
-    "overlay": {
-      "petLabel": "桌面宠物",
-      "talkPlaceholder": "对宠物说点什么…",
-      "talkSend": "发送"
-    },
-    "panel": {
-      "level": "等级 {level}"
-    },
-    "quickMenu": {
-      "clickThrough": "鼠标穿透",
-      "clickThroughDescription": "点击会穿过宠物落到后面的窗口。可在托盘菜单或 设置 → 宠物 → 外观与设置 中关闭。",
-      "focus": {
-        "description": "让宠物安静一小时：不冒气泡、不说话、不放音效、不走动。等待你处理的审批仍会提示。",
-        "end": "专注至 {until} · 结束",
-        "start": "专注 1 小时"
-      },
-      "hideDesktopPet": "隐藏桌宠",
-      "openAppearance": "外观与设置",
-      "openConsole": "打开宠物设置",
-      "openHatch": "前往孵化",
-      "showDesktopPet": "显示桌宠",
-      "windowActions": "桌宠窗口"
-    },
-    "rarity": {
-      "common": "普通",
-      "epic": "史诗",
-      "legendary": "传说",
-      "rare": "稀有",
-      "uncommon": "罕见"
-    },
-    "rename": {
-      "cancel": "取消",
-      "edit": "重命名",
-      "label": "宠物名字",
-      "save": "保存名字"
     },
     "settingsSection": {
       "description": "你的桌面动画伙伴。",
-      "label": "宠物"
-    },
-    "shop": {
-      "apply": "装扮",
-      "balance": "{coins} 金币",
-      "buy": "购买",
-      "buyAria": "花 {price} 金币购买{item}",
-      "categories": {
-        "care": "护理",
-        "decor": "装饰",
-        "food": "食物",
-        "toy": "玩具"
-      },
-      "insufficient": "金币不足",
-      "items": {
-        "beanie": {
-          "description": "一顶柔软针织帽，适合慵懒的日子。",
-          "title": "针织帽"
-        },
-        "berry": {
-          "description": "小零嘴——恢复少量精力。",
-          "title": "浆果"
-        },
-        "bubbleBath": {
-          "description": "暖暖的泡泡浴，洗完闪闪发亮。",
-          "title": "泡泡浴"
-        },
-        "cookie": {
-          "description": "甜甜的小饼干，让心情变好。",
-          "title": "曲奇饼干"
-        },
-        "cozyBlanket": {
-          "description": "把宠物裹起来，睡个深沉的好觉。",
-          "title": "舒适毯子"
-        },
-        "energyDrink": {
-          "description": "精力大爆发——随后有点小低落。",
-          "title": "能量饮料"
-        },
-        "firstAidKit": {
-          "description": "全套护理装备——康复的最快捷径。",
-          "title": "急救箱"
-        },
-        "frisbee": {
-          "description": "运动量十足——羁绊拉满，玩完很累。",
-          "title": "飞盘"
-        },
-        "haloRing": {
-          "description": "轻轻发光的天使光环，圣洁气质。",
-          "title": "天使光环"
-        },
-        "herbalTea": {
-          "description": "安神的草本茶，抚平情绪。",
-          "title": "草本茶"
-        },
-        "plushie": {
-          "description": "柔软的玩偶伙伴，宠物的最爱。",
-          "title": "毛绒玩偶"
-        },
-        "propellerCap": {
-          "description": "带旋转螺旋桨的俏皮小帽。",
-          "title": "螺旋桨帽"
-        },
-        "puzzleCube": {
-          "description": "安静的益智玩具，加深羁绊。",
-          "title": "解谜方块"
-        },
-        "royalFeast": {
-          "description": "丰盛大餐——大幅恢复精力。",
-          "title": "皇家盛宴"
-        },
-        "squeakyDuck": {
-          "description": "吱吱——立刻开心起来。",
-          "title": "吱吱鸭"
-        },
-        "starCharm": {
-          "description": "一顶小小的王冠饰品，让宠物戴上。",
-          "title": "星星挂饰"
-        },
-        "sushiSet": {
-          "description": "营养均衡的一餐，用心摆盘。",
-          "title": "寿司拼盘"
-        },
-        "tophatBox": {
-          "description": "潇洒的礼帽，正式场合必备。",
-          "title": "绅士礼帽"
-        },
-        "wizardHat": {
-          "description": "戴上尖顶帽，引导神秘能量。",
-          "title": "巫师帽"
-        },
-        "yarnBall": {
-          "description": "弹跳毛线球，尽情玩耍。",
-          "title": "毛线球"
-        }
-      },
-      "owned": "×{qty}",
-      "streak": "连续照顾 {days} 天",
-      "use": "使用"
+      "label": "桌宠"
     },
     "species": {
       "axolotl": "六角恐龙",
@@ -39248,45 +38378,6 @@
       "robot": "机器人",
       "snail": "蜗牛",
       "turtle": "乌龟"
-    },
-    "stat": {
-      "chaos": "混乱",
-      "debugging": "调试",
-      "patience": "耐心",
-      "snark": "毒舌",
-      "wisdom": "智慧"
-    },
-    "statCard": {
-      "flavor": {
-        "plain": "朴素",
-        "radiant": "光辉"
-      },
-      "flavorHint": {
-        "plain": "在低照护质量下进化——下次好好照顾就会不一样。",
-        "radiant": "在精心照护下进化——这是用心的印记。"
-      },
-      "grew": "因和你一起工作而成长",
-      "shiny": "闪光",
-      "unhatched": "未孵化"
-    },
-    "talkInput": {
-      "placeholder": "对宠物说点什么…",
-      "send": "发送"
-    },
-    "tasks": {
-      "empty": "当前没有进行中的任务。",
-      "label": "任务",
-      "more": "还有 {count} 项",
-      "open": "打开 {title}（{state}）",
-      "state": {
-        "done": "已完成",
-        "failed": "失败",
-        "running": "运行中",
-        "waiting": "待你处理"
-      }
-    },
-    "wallet": {
-      "multiplier": "金币 ×{multiplier}"
     }
   },
   "plan": {
@@ -46956,6 +46047,10 @@
     }
   },
   "radar": {
+    "captureSources": {
+      "description": "你采集的网页和笔记是雷达分析的素材，可以在这里选择采集哪些内容。",
+      "title": "采集来源"
+    },
     "decisions": {
       "accept": "接受并执行",
       "acceptHelp": "接受后会创建带最终确认步骤的持续目标。需要审批的工具会暂停等待你处理。执行主机必须可用；重启后可补执行尚未开始的任务。",
@@ -47036,6 +46131,10 @@
       "scheduleModeLabel": "排期",
       "scheduleSaveAria": "保存雷达设置",
       "windowDays": "窗口（天）"
+    },
+    "settingsSection": {
+      "description": "定期分析你采集和阅读的内容：主题、盲区与建议行动。",
+      "label": "注意力雷达"
     },
     "toast": {
       "failed": "雷达运行失败：{message}",
@@ -58638,8 +57737,6 @@
       "summaryLsSkipped": "已跳过 ({count})",
       "summaryLsWritten": "已写入 ({count})",
       "summaryOverwritten": "覆盖",
-      "summaryPetConflict": "宠物未被替换",
-      "summaryPetConflictDetail": "这个备份里是另一只宠物 {incomingName}（{incomingLevel} 级）。已保留本机的 {localName}（{localLevel} 级）。",
       "summaryPetMissing": "{count, plural, other {缺少 # 个宠物外观资源}}",
       "summaryPetMissingKind": {
         "live2d": "Live2D 模型",
@@ -58653,7 +57750,6 @@
         "not-in-backup": "备份中没有"
       },
       "summaryPetMissingRecovery": "重新导入之前，宠物会显示内置外观。",
-      "summaryPetUnnamed": "一只未孵化的宠物",
       "summaryRetrievalKeys": "已恢复 {count} 个检索配置的密钥",
       "summarySkipped": "跳过",
       "summarySyncResults": "Agent 重投影",
@@ -62022,109 +61118,75 @@
       "title": "通知"
     },
     "pet": {
-      "careAlerts": {
-        "description": "当宠物因疏于照顾而变得不适时，发送一条温和的通知。",
-        "label": "照护提醒"
-      },
-      "carePause": {
-        "activeUntil": "已暂停至 {until}",
-        "change": "修改结束时间",
-        "description": "要离开一段时间？暂停照料后需求不会下降、宠物不会生病，连续照料天数也不会中断。暂停结束后自动恢复照料。",
-        "failed": "修改照料暂停失败，请重试。",
-        "invalid": "请选择 90 天内的结束时间。",
-        "label": "照料暂停",
-        "noPet": "宠物还没出现，请先孵化。",
-        "presets": {
-          "day": "1 天",
-          "threeDays": "3 天",
-          "twoWeeks": "2 周",
-          "week": "1 周"
+      "appearance": {
+        "binding": {
+          "description": "为某个角色指定专属的物种或皮肤。该角色作为桌宠时会使用这一外观。",
+          "title": "角色外观"
         },
-        "resume": "立即恢复",
-        "resumed": "已恢复照料。",
-        "start": "暂停",
-        "started": "照料已暂停至 {until}。",
-        "untilDate": "暂停到某一天（含当天）"
+        "live2dLook": {
+          "description": "预览并微调当前使用的 Live2D 模型。",
+          "title": "Live2D 模型"
+        },
+        "preview": {
+          "hint": "预览显示桌宠立绘当前的样子。",
+          "unavailable": "账户加载完成后即可看到预览。"
+        },
+        "skin": {
+          "description": "选择桌宠的外观与动作方式。",
+          "title": "皮肤与动作"
+        }
       },
-      "customBubbles": {
-        "add": "添加口头禅",
-        "description": "添加你自己的短语，宠物会在反应时偶尔说出来。",
-        "label": "口头禅",
-        "placeholder": "添加一句口头禅…",
-        "remove": "移除“{phrase}”"
-      },
-      "description": "你的桌面动画伙伴。",
+      "description": "你的桌宠：外观、窗口与勿扰。",
       "desktopPet": {
         "clickThrough": {
-          "description": "让鼠标点击穿过宠物，作用到其后方的内容。",
+          "description": "让鼠标点击穿过桌宠，作用到其后方的内容。",
           "label": "鼠标穿透"
         },
         "clickThroughHint": "开启鼠标穿透后，桌宠将忽略鼠标。只能通过此处或托盘菜单的“关闭鼠标穿透”恢复。",
-        "description": "在透明、置顶的独立窗口中将宠物悬浮到桌面上（仅桌面应用）。",
+        "description": "在透明、置顶的独立窗口中将桌宠悬浮到桌面上（仅桌面应用）。",
         "enabled": {
-          "description": "在应用窗口之外，将宠物悬浮显示在桌面上。开启时也会同时启用宠物。",
-          "label": "桌面宠物"
+          "description": "在应用窗口之外，将桌宠悬浮显示在桌面上。开启时也会同时启用桌宠。",
+          "label": "显示桌宠立绘"
         },
         "hotkeyLink": "配置显示/隐藏桌宠的全局快捷键",
+        "resetPosition": {
+          "action": "重置位置",
+          "description": "把桌宠立绘移回默认位置。",
+          "done": "桌宠已回到默认位置。",
+          "failed": "无法移动桌宠，请重试。",
+          "label": "重置位置"
+        },
         "size": {
-          "description": "独立桌面窗口中宠物的大小。",
+          "description": "独立桌面窗口中桌宠的大小。",
           "label": "桌宠大小（{size}px）"
         },
-        "title": "桌面宠物",
-        "wander": {
-          "climbWindows": {
-            "description": "让桌宠爬上并停在你打开的窗口顶部边缘。把它甩到窗口上就能让它坐在那里。实验性；仅 Windows 和 macOS。",
-            "label": "爬上窗口",
-            "unsupportedPlatform": "Linux 上不可用——没有稳定的方式读取其他应用的窗口位置。"
-          },
-          "description": "让桌宠沿屏幕底部自行散步。",
-          "enabled": {
-            "description": "桌宠会不时走到新位置。快速拖拽甩出始终可用。",
-            "label": "启用漫游"
-          },
-          "frequency": {
-            "label": "活跃程度",
-            "options": {
-              "calm": "安静",
-              "lively": "活泼",
-              "normal": "普通"
-            }
-          },
-          "onlyAfterInteraction": {
-            "description": "只有在你使用电脑（抚摸宠物、打字或移动鼠标）后的几分钟内才会开始散步。你离开时，宠物也会休息。",
-            "label": "仅在你活跃时移动"
-          },
-          "range": {
-            "label": "移动范围",
-            "options": {
-              "full": "整个屏幕",
-              "near": "就近活动"
-            }
-          },
-          "title": "自主漫游"
-        }
+        "title": "桌宠"
       },
-      "enabled": {
-        "description": "启用宠物并打开独立的桌面宠物窗口。",
-        "label": "启用宠物"
-      },
-      "focus": {
-        "activeUntil": "专注至 {until}",
-        "description": "让宠物安静一段时间：不冒气泡、不说话、不放音效、不四处走动，也不做待机动作。运行中等待你审批或输入的提示仍会显示，你主动和它说话时它也会回应。到点自动结束。",
+      "dnd": {
+        "activeUntil": "勿扰至 {until}",
+        "description": "让桌宠安静一会儿：立绘休息，桌宠不会主动发起任何事。你和它说话时它仍会回答。勿扰到时自动结束。",
         "end": "立即结束",
-        "ended": "已结束专注。",
+        "ended": "勿扰已结束。",
         "extend": "从现在起重新计时",
-        "failed": "修改专注模式失败，请重试。",
-        "label": "专注模式",
-        "noPet": "宠物还没出现，请先孵化。",
+        "failed": "无法更改勿扰，请重试。",
+        "label": "勿扰",
         "presets": {
           "fourHours": "4 小时",
           "halfHour": "30 分钟",
           "hour": "1 小时",
           "twoHours": "2 小时"
         },
-        "start": "专注时长",
-        "started": "专注至 {until}。"
+        "refused": "桌面端未接受此操作。请打开桌面应用后重试。",
+        "start": "勿扰时长",
+        "started": "勿扰至 {until}。"
+      },
+      "dndPane": {
+        "description": "勿扰期间，立绘休息，桌宠不会主动发起任何事。",
+        "title": "勿扰"
+      },
+      "enabled": {
+        "description": "开启桌宠并在桌面上打开它的立绘。",
+        "label": "启用桌宠"
       },
       "gaze": {
         "description": "仅使用本地指针位置；该数据永远不会被保存或发送。",
@@ -62144,7 +61206,7 @@
         "config": {
           "cancel": "取消",
           "columnKey": "状态",
-          "description": "调整模型的摆放方式，以及每个宠物状态播放的动作。修改会实时预览，保存后生效。",
+          "description": "调整模型的摆放方式，以及每个桌宠状态播放的动作。修改会实时预览，保存后生效。",
           "expression": "表情",
           "indexRandom": "随机",
           "motionGroup": "动作组",
@@ -62158,7 +61220,7 @@
           "parameters": {
             "auto": "自动检测",
             "custom": "自定义",
-            "description": "将标准宠物行为映射到该模型的参数 ID，或停用模型不支持的参数角色。",
+            "description": "将标准桌宠行为映射到该模型的参数 ID，或停用模型不支持的参数角色。",
             "disabled": "已停用",
             "parameterIdFor": "{role}的参数 ID",
             "parameterIdPlaceholder": "ParamAngleX",
@@ -62224,50 +61286,33 @@
         },
         "importFolder": "导入文件夹",
         "importHint": "选择模型文件夹，或包含 .model3.json 的 .zip 压缩包。",
-        "noModelHint": "在下方选择一个模型即可开始使用；在此之前宠物会保持矢量形象。",
+        "noModelHint": "在下方选择一个模型即可开始使用；在此之前桌宠会保持矢量形象。",
         "noModels": "暂无 Live2D 模型，请导入或下载示例。",
         "oneShotLabels": {
-          "evolving": "进化",
-          "fed": "进食",
           "happy": "欢呼",
-          "hatch": "破壳",
           "land": "落地",
-          "levelUp": "升级",
           "love": "爱心",
           "petted": "被抚摸",
-          "sad": "难过",
-          "sleepy": "困倦",
           "surprised": "惊讶",
           "wave": "挥手"
         },
         "setActive": "设为当前",
         "stateLabels": {
           "error": "出错",
-          "evolving": "进化中",
           "greeting": "打招呼",
           "happy": "开心",
           "idle": "待机",
           "interacting": "互动中",
           "review": "审阅中",
-          "sad": "难过",
           "sleeping": "睡觉",
           "thinking": "思考中",
-          "unwell": "不舒服",
           "waiting": "等待中"
         },
         "storageUsage": "{count} 个模型 · {size}",
         "title": "Live2D 模型"
       },
-      "llmSpeak": {
-        "description": "让宠物用一句简短的 AI 回复来回应你输入的话（需主动开启，有频率限制和隐私门控）。",
-        "label": "AI 对话",
-        "model": "模型",
-        "modelHint": "建议选择便宜、快速的模型——回复只有一句话。",
-        "provider": "服务商",
-        "useDefault": "使用聊天默认值"
-      },
       "lowPower": {
-        "description": "将 Live2D 帧率限制为 30 fps，并让漫游休息更久。",
+        "description": "将 Live2D 帧率限制为 30 fps，并关闭抗锯齿。",
         "label": "低功耗模式"
       },
       "mediaPack": {
@@ -62291,20 +61336,6 @@
         "importing": "正在导入并准备动画…",
         "installed": "动画角色包已安装并选用。"
       },
-      "memory": {
-        "clearAction": "清空宠物记忆",
-        "clearConfirm": {
-          "cancel": "取消",
-          "confirm": "清除记忆",
-          "description": "宠物会忘掉它记得的所有对话，此操作无法撤销。",
-          "title": "清除宠物记忆？"
-        },
-        "clearDescription": "清除宠物记住的所有对话内容。",
-        "clearFailed": "宠物记忆清除失败，请重试。",
-        "cleared": "已清除宠物记忆。",
-        "description": "记住最近的对话并融入回复。仅存本地，上限 200 条。",
-        "label": "对话记忆"
-      },
       "motion": {
         "label": "动效",
         "options": {
@@ -62313,60 +61344,65 @@
           "reduced": "减弱"
         }
       },
-      "mutedBubbles": {
-        "description": "让宠物保持安静（仍会动画）。",
-        "label": "静音气泡"
+      "nav": {
+        "groups": {
+          "pet": "桌宠"
+        },
+        "items": {
+          "appearance": {
+            "description": "皮肤、动作与各角色的外观",
+            "label": "外观"
+          },
+          "dnd": {
+            "description": "让桌宠安静一会儿",
+            "label": "勿扰"
+          },
+          "windows": {
+            "description": "桌面上的桌宠立绘",
+            "label": "窗口"
+          }
+        },
+        "mobileTrigger": "分区",
+        "title": "桌宠设置"
       },
       "nia": {
         "active": "Nia 已设为默认形象",
-        "conflict": "另一个宠物已使用 Nia 的标识，当前宠物未更改。",
+        "conflict": "另一个桌宠已使用 Nia 的标识，当前桌宠未更改。",
         "description": "Cognia 的小小领航员，会打字、看书，还会抱着星星睡觉。",
         "failed": "未能加载 Nia，请重试。",
-        "hint": "点点 Nia 试试不同动作。换上新形象后，宠物的名字和成长进度都会保留。",
+        "hint": "点点 Nia 试试不同动作。",
         "installing": "正在准备 Nia…",
         "label": "Cognia 官方桌宠",
         "preview": "预览 Nia",
         "use": "使用 Nia"
       },
-      "proactive": {
-        "description": "宠物会自己开口——庆祝里程碑、空闲时闲聊、按时间问候。始终遵守勿扰时段。",
-        "enabled": {
-          "description": "默认关闭。与「AI 对话」使用同一个模型，有每日上限和最小间隔。",
-          "label": "允许宠物主动开口"
+      "remote": {
+        "dnd": {
+          "description": "在这里让桌面上的桌宠安静下来。",
+          "title": "勿扰"
         },
-        "eventComments": {
-          "description": "升级、进化、目标完成、成就解锁和工作流运行。",
-          "label": "评论里程碑"
+        "figure": {
+          "description": "你桌面上桌宠的样子。皮肤文件保留在桌面端，因此这里显示内置外观。",
+          "hidden": "已在桌面上隐藏",
+          "none": "你的桌面还没有可显示的桌宠。",
+          "title": "桌宠立绘",
+          "visible": "正在桌面上显示"
         },
-        "idleChatter": {
-          "description": "你离开电脑一段时间后，宠物会说说话。",
-          "label": "空闲闲聊"
+        "invalid": "桌面端返回了无法识别的内容。请更新两端应用。",
+        "loading": "正在连接你的桌面…",
+        "retry": "重试",
+        "stale": {
+          "invalid": "无法读取桌面端的最新回复。以下是它上次显示的内容。",
+          "unreachable": "无法连接你的桌面。以下是它上次显示的内容。"
         },
-        "tier": {
-          "label": "话多程度",
-          "options": {
-            "chatty": "话多",
-            "normal": "适中",
-            "quiet": "安静"
-          }
+        "subheading": "已配对桌面上的桌宠。",
+        "unavailable": {
+          "disabled": "桌宠已在桌面端关闭。重新开启后勿扰仍然有效。",
+          "headless-host": "此主机是没有桌宠的服务器。",
+          "secondary-window": "桌面端的桌宠运行在主窗口中。",
+          "unsupported-host": "你的桌面无法在此显示桌宠。"
         },
-        "timeGreetings": {
-          "description": "早间问好和深夜提醒休息，每天各一次。",
-          "label": "时间问候"
-        },
-        "title": "主动说话"
-      },
-      "reset": {
-        "action": "重置",
-        "cancel": "取消",
-        "confirm": "重置宠物档案",
-        "confirmDescription": "这会永久删除宠物档案、成长进度、背包、日记和对话历史，但保留宠物配置。",
-        "confirmTitle": "重置这个宠物档案？",
-        "description": "删除所有宠物数据并重新开始。",
-        "done": "宠物档案已重置，一枚新蛋正在等你。",
-        "failed": "宠物档案重置失败，请重试。",
-        "label": "重置宠物",
-        "profileScope": "此操作只重置宠物进度与历史，不会重置本页配置。"
+        "unreachable": "无法连接你的桌面。请确认它已开机并完成配对。"
       },
       "skin": {
         "label": "皮肤",
@@ -62407,69 +61443,68 @@
         },
         "unknownResource": "未知资源"
       },
-      "sound": {
-        "description": "在你抚摸宠物或它作出反应时播放短促音效。默认关闭。",
-        "label": "音效",
-        "quietHours": {
-          "description": "在此时间段内静音宠物音效。",
-          "end": "到",
-          "label": "免打扰时段",
-          "start": "从"
-        },
-        "volume": {
-          "label": "音量（{value}%）"
-        }
-      },
       "spriteV2": {
         "activate": "使用",
         "active": "使用中",
         "agentPrompt": {
-          "concept": "宠物设定：{concept}",
-          "defaultConcept": "一只适合 Cognia 的友好自定义宠物",
+          "concept": "桌宠设定：{concept}",
+          "defaultConcept": "一只适合 Cognia 的友好自定义桌宠",
           "instruction": "使用 $hatch-pet 为 Cognia 创作一只原创全身动画桌宠。",
           "outputFiles": "交付含有 spriteVersionNumber 数值 2 的 pet.json，以及透明的 1536×2288 精灵图 spritesheet.webp 或 spritesheet.png。校验通过后，将同一目录下两个文件的绝对路径分行列出。",
           "qa": "设计有辨识度的轮廓，让四肢或配饰随动作变化。在 96 像素下预览全部 9 行动作和 16 个注视方向，检查脚底打滑、画面裁切和循环跳帧。",
-          "scope": "使用新的输出目录，保留 Cognia 源代码和已有宠物不变。"
+          "scope": "使用新的输出目录，保留 Cognia 源代码和已有桌宠不变。"
         },
-        "conceptLabel": "描述你的宠物",
+        "conceptLabel": "描述你的桌宠",
         "conceptPlaceholder": "一只戴青绿色围巾的迷你黏土狐狸……",
         "create": "前往对话继续",
         "createDescription": "描述桌宠的轮廓、标志性细节和动作。前往对话后可先编辑草稿，再发送给智能体。",
         "createTitle": "AI 外观孵化室",
         "delete": "删除 {name}",
-        "empty": "还没有安装精灵图宠物。",
+        "empty": "还没有安装精灵图桌宠。",
         "error": {
-          "alreadyInstalled": "该精灵图宠物已安装。",
-          "badDimensions": "精灵图与 pet.json 声明的版本不符。v1 宠物（未写 spriteVersionNumber 或为 1）需要 1536×1872 图集，v2 宠物（spriteVersionNumber 为 2）需要 1536×2288。",
+          "alreadyInstalled": "该精灵图桌宠已安装。",
+          "badDimensions": "精灵图与 pet.json 声明的版本不符。v1 桌宠（未写 spriteVersionNumber 或为 1）需要 1536×1872 图集，v2 桌宠（spriteVersionNumber 为 2）需要 1536×2288。",
           "badFormat": "精灵图必须是非空的 PNG 或 WebP，且与清单中的路径一致。",
           "badManifest": "pet.json 清单无效。请检查其 id、名称、描述、版本（1、2 或不写）与精灵图路径。",
-          "badSheetDimensions": "不带 pet.json 的单张精灵图必须正好是 1536×1872（v1 宠物）。1536×2288 的 v2 宠物请同时选择它的 pet.json。",
+          "badSheetDimensions": "不带 pet.json 的单张精灵图必须正好是 1536×1872（v1 桌宠）。1536×2288 的 v2 桌宠请同时选择它的 pet.json。",
           "incomplete": "请同时选择 pet.json 及其精灵图（.webp 或 .png），或只选一张精灵图。",
-          "invalid": "这不是有效的 Codex 兼容宠物包。请检查清单、图片格式与图集尺寸。",
+          "invalid": "这不是有效的 Codex 兼容桌宠包。请检查清单、图片格式与图集尺寸。",
           "tooLarge": "精灵图超过 25 MiB 限制，请压缩或重新导出。"
         },
         "hatchSkillMissing": "本地 hatch-pet 技能暂不可用。请在技能库中检查是否已启用，或选择支持 $hatch-pet 的智能体。",
         "hatchSkillReady": "本地已启用 hatch-pet。请选择能加载 Cognia 技能、绘图并保存文件的智能体。生成后可在本次对话中导入，也可以在下方同时选择两个文件。",
-        "import": "导入精灵图宠物",
-        "importHint": "同时选择 pet.json 与对应的 spritesheet.webp 或 spritesheet.png；也可以只选一张 1536×1872 的精灵图（例如从 ChatGPT 下载的宠物），按 Codex v1 宠物读取。Cognia 支持 v1 宠物（1536×1872，9 行动画）和 v2 宠物（1536×2288，另含注视方向），安装前会按清单校验图集。",
-        "installed": "精灵图宠物已安装并启用。",
+        "import": "导入精灵图桌宠",
+        "importHint": "同时选择 pet.json 与对应的 spritesheet.webp 或 spritesheet.png；也可以只选一张 1536×1872 的精灵图（例如从 ChatGPT 下载的桌宠），按 Codex v1 桌宠读取。Cognia 支持 v1 桌宠（1536×1872，9 行动画）和 v2 桌宠（1536×2288，另含注视方向），安装前会按清单校验图集。",
+        "installed": "精灵图桌宠已安装并启用。",
         "sheetDescription": "从单张精灵图导入。",
-        "sheetFallbackName": "导入的宠物",
+        "sheetFallbackName": "导入的桌宠",
         "storageUsage": "{count} 个包 · {size}"
       },
-      "title": "宠物",
-      "twinAwareness": {
-        "description": "让宠物的情绪反映数字分身（Twin）的后台活动——仅读取任务数量和时间戳，绝不读取 Twin 的实际内容。默认关闭。",
-        "enabled": {
-          "description": "被关注的 Twin 有排队任务时宠物会显得忙碌，学到新内容后会庆祝一下。",
-          "label": "感知 Twin 活动"
+      "title": "桌宠",
+      "unavailable": {
+        "host-pending": {
+          "description": "正在等待桌面端告知它共享的内容。",
+          "title": "正在连接桌面"
         },
-        "privacyNote": "只读取被关注 Twin 的任务状态和时间戳——绝不读取其来源、分块或已提炼的档案内容。",
-        "title": "Twin 感知",
-        "twinSelect": {
-          "empty": "你还没有任何 Twin。",
-          "label": "关注的 Twin",
-          "placeholder": "选择一个 Twin…"
+        "host-without-feature": {
+          "description": "你的桌面尚未共享桌宠。更新桌面应用后即可在此查看。",
+          "title": "更新桌面应用"
+        },
+        "secondary-window": {
+          "description": "桌宠设置位于应用主窗口中。",
+          "title": "打开主窗口"
+        },
+        "unpaired": {
+          "action": "配对桌面",
+          "description": "桌宠运行在桌面应用中。将此设备与桌面配对后，即可在这里查看桌宠并设置勿扰。",
+          "title": "与桌面配对"
+        }
+      },
+      "windows": {
+        "figure": {
+          "description": "桌宠在自己的透明窗口中悬浮在桌面上。",
+          "desktopOnly": "桌宠立绘仅在桌面应用中提供。",
+          "title": "桌宠立绘"
         }
       }
     },
@@ -64451,8 +63486,6 @@
           },
           "egressNetworkPolicy": "NetworkPolicy",
           "egressNone": "无",
-          "imageVolumeBundleDigest": "预装 Agent 包镜像摘要",
-          "imageVolumeBundleDigestHint": "可选。仅填写已验证的预装镜像摘要，安装后的文件须位于镜像根目录。所有候选节点均须支持从 Kubernetes 只读镜像卷执行程序。匹配的 Pod 将跳过初始化容器。",
           "maxConcurrentPrepares": "并发准备数",
           "maxConcurrentPreparesHint": "可填 3–8，留空默认为 4。每台主机上的沙箱启动和预热补充共用此上限。调高后可能增加 CPU 和内存占用，Pod 配额紧张时还可能拖慢启动。",
           "namespace": "命名空间",
@@ -64467,7 +63500,7 @@
           "runtimeClassesHint": "只有已映射且集群中存在时，才提供 gVisor 和 VM 档。",
           "serviceAccount": "服务账号",
           "singleInitBundleDigest": "支持单个初始化容器的 Agent 包摘要",
-          "singleInitBundleDigestHint": "请输入已验证支持 install --stage all 的包摘要。其他安装器镜像仍使用三个初始化容器。"
+          "singleInitBundleDigestHint": "请输入已验证支持 install --stage all 的 Agent 包摘要。仅在与固定的包摘要匹配时使用一个初始化容器，留空则保留三个。"
         },
         "label": "名称",
         "labelPlaceholder": "代替 ID 显示",
@@ -64476,7 +63509,6 @@
         "maxLifetime": "寿命（分钟）",
         "maxLifetimeHint": "每个沙箱到达此时长即被销毁，无论它在做什么。",
         "problem": {
-          "bundle_digest_conflict": "预装镜像和安装器镜像的摘要不能相同。",
           "bundle_digest_invalid": "请输入 sha256:，后接 64 个小写十六进制字符。",
           "credential_required": "请输入凭据。",
           "domain_invalid": "请输入域名，例如 e2b.app。",
@@ -65022,21 +64054,14 @@
         "unavailable": "无法打开听写，请再次按下快捷键。"
       },
       "notSet": "未设置",
-      "petClean": "宠物：清洁",
-      "petFeed": "宠物：喂食",
-      "petMoveDown": "宠物：向下移动",
-      "petMoveLeft": "宠物：向左移动",
-      "petMoveRight": "宠物：向右移动",
-      "petMoveUp": "宠物：向上移动",
-      "petOpenPopup": "宠物：打开快捷菜单",
-      "petPet": "宠物：抚摸",
-      "petPlay": "宠物：玩耍",
-      "petResetPosition": "宠物：重置位置",
-      "petSleep": "宠物：哄睡",
-      "petToggleClickThrough": "宠物：切换鼠标穿透",
-      "petToggleFocus": "宠物：切换专注模式",
+      "petMoveDown": "桌宠：向下移动",
+      "petMoveLeft": "桌宠：向左移动",
+      "petMoveRight": "桌宠：向右移动",
+      "petMoveUp": "桌宠：向上移动",
+      "petResetPosition": "桌宠：重置位置",
+      "petToggleClickThrough": "桌宠：切换鼠标穿透",
+      "petToggleDnd": "桌宠：切换勿扰",
       "petToggleWindow": "切换桌宠",
-      "petTreat": "宠物：零食",
       "pressKey": "按下任意键…",
       "record": "录制",
       "reservedWarning": "可能与系统的 {feature} 快捷键冲突",
@@ -72679,18 +71704,9 @@
     "islandToggle": "切换 Agent 灵动岛",
     "newChat": "新建对话",
     "openLogs": "打开日志面板",
-    "pet": {
-      "clean": "清洁",
-      "feed": "喂食",
-      "openSettings": "宠物设置…",
-      "pet": "抚摸",
-      "play": "玩耍",
-      "sleep": "哄睡",
-      "title": "宠物",
-      "treat": "零食"
-    },
     "petClickThroughOff": "关闭桌宠鼠标穿透",
-    "petToggle": "切换桌面宠物",
+    "petDnd": "桌宠勿扰",
+    "petToggle": "切换桌宠",
     "quickGoal": "/goal …",
     "quit": "退出",
     "restartSafeMode": "以安全模式重启",
@@ -72704,7 +71720,6 @@
       "goalPaused": "目标已暂停",
       "goalRunning": "目标运行中",
       "idle": "空闲",
-      "petNeedsAttention": "宠物需要照顾",
       "placeholder": "状态",
       "runningCount": "{count, plural, other {# 个对话进行中}}",
       "streaming": "回复中…"
@@ -76968,42 +75983,6 @@
         "required": "必填",
         "sectionTitle": "类型化输出"
       },
-      "petEventTrigger": {
-        "cooldownMs": {
-          "hint": "同一工作流两次触发之间的最短间隔，避免工作流自触发循环。",
-          "label": "冷却时间（毫秒）"
-        },
-        "intro": "当桌面宠物进入受支持的生命周期事件时触发。",
-        "kinds": {
-          "hint": "全部不选时会监听所有受支持的宠物生命周期事件。",
-          "label": "宠物事件",
-          "options": {
-            "achievementUnlocked": "解锁成就",
-            "evolved": "进化",
-            "levelUp": "升级",
-            "unwell": "不适"
-          }
-        }
-      },
-      "petInteract": {
-        "itemId": {
-          "hint": "可选的商店物品 ID，由宠物控制器消耗。",
-          "label": "物品 ID",
-          "placeholder": "pet_item_..."
-        },
-        "kind": {
-          "label": "互动",
-          "options": {
-            "cleaned": "清洁",
-            "fed": "喂食",
-            "petted": "抚摸",
-            "played": "玩耍",
-            "slept": "休息",
-            "talked": "聊天",
-            "treated": "治疗"
-          }
-        }
-      },
       "pickers": {
         "adapterInstance": "选择适配器实例",
         "addLiteral": "使用「{value}」",
@@ -79901,12 +78880,6 @@
             "label": "发送通知"
           }
         },
-        "pet": {
-          "interact": {
-            "description": "喂食 / 陪玩 / 清洁桌面宠物（可选按 id 消耗一件商店物品）。",
-            "label": "照顾宠物"
-          }
-        },
         "plan": {
           "approve": {
             "description": "将草稿或待定计划转入已批准状态。",
@@ -80831,12 +79804,6 @@
               }
             },
             "label": "写入长期记忆时"
-          }
-        },
-        "pet": {
-          "event": {
-            "description": "当桌面宠物升级、进化、解锁成就或生病时触发。",
-            "label": "宠物事件触发"
           }
         },
         "plan": {

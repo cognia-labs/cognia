@@ -98,32 +98,6 @@
       "workflowsRunning": "{count, plural, other {# 个工作流运行中}} · {name}",
       "openWorkflows": "打开「{name}」的运行记录"
     },
-    "pet": {
-      "care": {
-        "feed": "喂食",
-        "play": "玩耍",
-        "sleep": "睡觉"
-      },
-      "careFailed": "操作失败，请重试。",
-      "disabled": "桌宠已关闭",
-      "label": "桌宠",
-      "loading": "正在读取桌宠…",
-      "mood": {
-        "content": "满足",
-        "grumpy": "不高兴",
-        "happy": "开心",
-        "lonely": "孤单",
-        "tired": "疲惫"
-      },
-      "needs": {
-        "bond": "亲密",
-        "energy": "精力",
-        "mood": "心情"
-      },
-      "needsShort": "心情 {mood}% · 精力 {energy}%",
-      "open": "打开桌宠",
-      "unwell": "身体不适"
-    },
     "quick": {
       "label": "快捷动作",
       "edit": "编辑",

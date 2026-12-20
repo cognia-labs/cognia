@@ -27,9 +27,6 @@
     },
     "title": "本地持久化运行时"
   },
-  "summaryPetConflict": "宠物未被替换",
-  "summaryPetConflictDetail": "这个备份里是另一只宠物 {incomingName}（{incomingLevel} 级）。已保留本机的 {localName}（{localLevel} 级）。",
-  "summaryPetUnnamed": "一只未孵化的宠物",
   "summaryPetMissing": "{count, plural, other {缺少 # 个宠物外观资源}}",
   "summaryPetMissingKind": {
     "live2d": "Live2D 模型",

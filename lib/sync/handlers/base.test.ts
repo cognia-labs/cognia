@@ -453,7 +453,7 @@ describe("runSyncHandler", () => {
     const fake = makeFakeTable()
     const applyDeletes = jest.fn(async () => {})
     const out = await runSyncHandler<FakeRow>(
-      { table: "petActivityLog", getTable: () => fake.table, applyDeletes },
+      { table: "sessionUsage", getTable: () => fake.table, applyDeletes },
       makeTransport({ rows: [], deleted_ids: ["17", "18"], next_since: 18 }),
       { since: 0 }
     )

@@ -115,9 +115,6 @@ PYTHON_MIRRORS: dict[str, str] = {
     "theme-pack": "define_theme_pack",
     "font-contribution": "define_font_contribution",
     "wallpaper": "define_wallpaper",
-    # desktop-pet family
-    "pet-item": "define_pet_item",
-    "pet-achievement": "define_pet_achievement",
     # pi-package (ADR-0210)
     "pi-package": "define_pi_package",
 }

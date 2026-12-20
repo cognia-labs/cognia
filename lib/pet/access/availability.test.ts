@@ -33,7 +33,7 @@ describe("resolvePetAvailability", () => {
     })
   })
 
-  it.each(["overlay", "popup", "island", "selection-toolbar", "tray-panel", "usage-dock"] as const)(
+  it.each(["overlay", "island", "selection-toolbar", "tray-panel", "usage-dock"] as const)(
     "refuses in the secondary window %s, which must never award XP",
     (role) => {
       expect(resolvePetAvailability({ ...base, role })).toEqual({

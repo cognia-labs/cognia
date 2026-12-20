@@ -8,7 +8,6 @@ const T: Record<string, string> = {
   "tray.status.goalRunning": "Goal running",
   "tray.status.goalPaused": "Goal paused",
   "tray.status.streaming": "Responding",
-  "tray.status.petNeedsAttention": "Pet needs attention",
 }
 const t = (key: string) => T[key] ?? key
 
@@ -62,23 +61,12 @@ describe("deriveTrayTooltip", () => {
     )
   })
 
-  it("surfaces the pet needing attention as the lowest-priority status", () => {
+  it("says nothing about the pet: it is not an app state", () => {
     const out = deriveTrayTooltip(
-      snap({ pet: { enabled: true, energy: 5, mood: 5, bond: 50, band: "low" } }),
+      snap({ pet: { enabled: true, figureVisible: true, doNotDisturb: true } }),
       t
     )
-    expect(out).toBe("Cognia — Pet needs attention")
-  })
-
-  it("still lets streaming outrank a needy pet", () => {
-    const out = deriveTrayTooltip(
-      snap({
-        pet: { enabled: true, energy: 5, mood: 5, bond: 50, band: "low" },
-        chat: { streaming: true, hasActiveSession: true },
-      }),
-      t
-    )
-    expect(out).toBe("Cognia — Responding")
+    expect(out).toBe(deriveTrayTooltip(snap(), t))
   })
 
   it("appends the usage fragment when provided — idle and active alike", () => {

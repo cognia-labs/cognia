@@ -102,7 +102,6 @@ describe("workflow execution bridge", () => {
     "trigger.connector.system",
     "trigger.goal.completed",
     "trigger.terminal.command",
-    "trigger.pet.event",
     "trigger.issue.event",
     "trigger.plan.event",
     "trigger.scheduler.taskCompleted",

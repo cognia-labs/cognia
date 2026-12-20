@@ -1,0 +1,20 @@
+import { fireEvent, render, screen } from "@testing-library/react"
+import { PET_SETTINGS_PANES } from "@/lib/pet/settings-panes"
+import { PET_SETTINGS_NAV_GROUPS, PetSettingsNav } from "./pet-settings-nav"
+
+describe("PetSettingsNav", () => {
+  it("lists every pane once, in the panes' own order", () => {
+    expect(PET_SETTINGS_NAV_GROUPS.flatMap((group) => group.items.map((item) => item.id))).toEqual([
+      ...PET_SETTINGS_PANES,
+    ])
+  })
+
+  it("labels each pane and reports a pick", () => {
+    const onSelect = jest.fn()
+    render(<PetSettingsNav activeId="appearance" onSelect={onSelect} idPrefix="pet" />)
+    expect(screen.getByText("Appearance")).toBeInTheDocument()
+    expect(screen.getByText("The pet figure on your desktop")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("pet-nav-item-dnd"))
+    expect(onSelect).toHaveBeenCalledWith("dnd")
+  })
+})

@@ -7,7 +7,7 @@ import { Cat, Fox, Rabbit, Dragon, Capybara, Chonk } from "./woodland"
 import { Duck, Penguin, Owl, Turtle, Axolotl, Octopus } from "./coast"
 import { BlobPet, Cactus, Mushroom, Robot, Ghost, Snail } from "./fantasy"
 import { PetEyesGroup, PetMouth } from "./pet-face"
-import { ink, Joint, Shell, useArtMotion, type ArtMotion, type ArtProps } from "./pet-art"
+import { ink, Joint, useArtMotion, type ArtMotion, type ArtProps } from "./pet-art"
 
 const ART = {
   duck: Duck,
@@ -89,77 +89,6 @@ export function PetShadeDefs({ ids }: { ids: ShadeIds }) {
         <stop offset="1" stopColor="#000000" stopOpacity={0.16} />
       </linearGradient>
     </defs>
-  )
-}
-
-/** A porcelain cap, gold seam and enamel star set into the pet's own colors. */
-export function PetEgg({ palette }: Pick<PetBones, "palette">) {
-  const ids = usePetShadeIds()
-  const seam = "M18 49 Q24 58 32 49 Q40 61 50 51 Q60 61 68 49 Q76 58 82 49"
-  return (
-    <g data-pet-part="egg">
-      <PetShadeDefs ids={ids} />
-      {["left", "right"].map((side) => (
-        <g key={side} transform={side === "left" ? undefined : "translate(100 0) scale(-1 1)"}>
-          <path
-            d="M22 49C14 48 8 37 2 40C-1 42 2 53 7 55Q3 61 13 64Q12 71 24 70Z"
-            {...edge}
-            strokeWidth={2.6}
-            fill="#fff8ea"
-          />
-          <path d="M8 47 Q11 52 18 55L16 63L10 58L16 59Z" fill="#aadcf8" />
-          <path d="M7 55L11 57M13 64L16 64" {...edge} />
-        </g>
-      ))}
-      <Shell
-        ids={ids}
-        d="M18 49 C21 30 34 9 50 9 C66 9 79 30 82 49 C88 75 71 91 50 91 C29 91 12 75 18 49Z"
-        fill={palette.primary}
-      />
-      <path
-        d="M18 49 C21 30 34 9 50 9 C66 9 79 30 82 49 Q76 58 68 49 Q60 61 50 51 Q40 61 32 49 Q24 58 18 49Z"
-        fill={palette.secondary}
-        {...edge}
-        strokeWidth={2.6}
-      />
-      <path
-        d="M30 34 Q35 23 44 19"
-        stroke="white"
-        strokeWidth={5}
-        strokeLinecap="round"
-        fill="none"
-      />
-      <circle cx="27" cy="41" r="2.3" fill="white" />
-      <path
-        d="M63 24Q77 46 55 52Q61 55 68 49Q76 57 81 48Q77 33 63 24Z"
-        fill={palette.accent}
-        opacity=".22"
-      />
-      <path d="M54 22L57 29L63 32L57 35L54 42L51 35L45 32L51 29Z" fill={palette.accent} />
-      <path d="M54 27L55 31L59 32L55 33L54 37L53 33L49 32L53 31Z" fill="#fff" />
-      <path d="M30 75Q57 87 76 66Q63 98 30 75Z" fill={palette.accent} opacity=".5" />
-      <path
-        d="M25 61 Q26 67 31 70"
-        stroke="white"
-        strokeWidth={4}
-        fill="none"
-        strokeLinecap="round"
-      />
-      <circle cx="69" cy="64" r="3" fill={palette.secondary} />
-      <g fill="none" strokeLinecap="round" strokeLinejoin="round">
-        <path d={seam} stroke={ink} strokeWidth={6} />
-        <path d={seam} stroke="#ffcd65" strokeWidth={2.8} />
-      </g>
-      <path
-        d="M50 40L55 50L66 52L58 60L60 71L50 66L40 71L42 60L34 52L45 50Z"
-        fill="#ffb038"
-        {...edge}
-        strokeWidth={2.6}
-      />
-      <path d="M50 43L54 51L63 53L56 58L57 66L50 62L43 66L44 58L37 53L46 51Z" fill="#ffe78e" />
-      <circle cx="50" cy="56" r="5" fill="#71eafa" {...edge} />
-      <circle cx="48.5" cy="54.5" r="1.8" fill="white" />
-    </g>
   )
 }
 

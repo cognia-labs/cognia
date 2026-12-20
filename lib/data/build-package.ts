@@ -16,6 +16,7 @@ import {
 import { getDb } from "@/lib/db/schema"
 import { isPortableVideoJob } from "@/lib/db/media-generation-jobs"
 import { COGSET_STATE_ID } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
+import { PET_STATE_ID } from "@cognia/plugin-contract/types/pet/index"
 import { portableCogset, portableCogsetState } from "./apply-cogsets"
 import { getSettings } from "@/lib/db/settings"
 import { getDeviceMetadata } from "@/lib/device/device-identity"
@@ -139,9 +140,7 @@ export async function buildBackupPackage(
     promptOverrides,
     promptOverrideRevisions,
     scheduledTasks,
-    petProfile,
-    petAchievements,
-    petInventory,
+    petState,
     petCharacterBindings,
     petModels,
     templateDefinitions,
@@ -223,9 +222,7 @@ export async function buildBackupPackage(
     includeCoreData ? readTable(db.promptOverrides) : Promise.resolve([]),
     includeCoreData ? readTable(db.promptOverrideRevisions) : Promise.resolve([]),
     includeCoreData ? readTable(db.scheduledTasks) : Promise.resolve([]),
-    includeCoreData ? db.petProfile.get("global") : Promise.resolve(undefined),
-    includeCoreData ? readTable(db.petAchievements) : Promise.resolve([]),
-    includeCoreData ? readTable(db.petInventory) : Promise.resolve([]),
+    includeCoreData ? db.petState.get(PET_STATE_ID) : Promise.resolve(undefined),
     includeCoreData ? readTable(db.petCharacterBindings) : Promise.resolve([]),
     includeCoreData ? readTable(db.petModels) : Promise.resolve([]),
     includeCoreData ? readTable(db.templateDefinitions) : Promise.resolve([]),
@@ -370,17 +367,13 @@ export async function buildBackupPackage(
     promptOverrideRevisions,
     // Configuration only. Run history stays on the machine that ran it.
     scheduledTasks,
-    // The desktop pet. The profile is the singleton nothing can rebuild; the
-    // rest is what it has earned. Model FILES, Sprite atlases and Media Packs
-    // stay behind here (Blobs do not survive JSON.stringify; only the stream
-    // backup carries them, ADR-0058), so `petModels` travels as the
-    // metadata around them, carrying the user's transform and motion tuning.
-    // Always keyed, even with no pet on this machine. `JSON.stringify` drops
-    // an undefined value, so an account that never hatched one ships nothing
-    // extra, while the field stays part of the declared payload shape.
-    petProfile,
-    petAchievements,
-    petInventory,
+    // The desktop pet (ADR-0273). `petState` is the one singleton row; model
+    // FILES, Sprite atlases and Media Packs stay behind here (Blobs do not
+    // survive JSON.stringify; only the stream backup carries them, ADR-0058),
+    // so `petModels` travels as the metadata around them, carrying the user's
+    // transform and motion tuning. `JSON.stringify` drops an undefined value,
+    // so a machine with no pet set up ships nothing extra.
+    petState,
     petCharacterBindings,
     petModels,
     templateDefinitions,
@@ -518,9 +511,7 @@ export async function buildBackupPackage(
       "promptOverrides",
       "promptOverrideRevisions",
       "scheduledTasks",
-      "petProfile",
-      "petAchievements",
-      "petInventory",
+      "petState",
       "petCharacterBindings",
       "petModels",
       "templateDefinitions",

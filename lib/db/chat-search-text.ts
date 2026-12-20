@@ -18,8 +18,9 @@
  * resident corpus in `lib/chat/search/corpus.ts`.
  *
  * Writes are keyed by `messageId` and therefore idempotent: Tauri runs several
- * WebViews against one IndexedDB (main, pet, pet-overlay, pet-popup), and
- * re-projecting a message from two of them overwrites rather than duplicates. No
+ * WebViews against one IndexedDB (the main window and every secondary window
+ * that opens the account database), and re-projecting a message from two of
+ * them overwrites rather than duplicates. No
  * leader election, and so no "the leader window was closed" liveness hole.
  */
 

@@ -17,10 +17,7 @@ describe("generateBones", () => {
       expect(["common", "uncommon", "rare", "epic", "legendary"]).toContain(b.rarity)
       expect(b.stars).toBeGreaterThanOrEqual(1)
       expect(b.stars).toBeLessThanOrEqual(5)
-      for (const v of Object.values(b.stats)) {
-        expect(v).toBeGreaterThanOrEqual(0)
-        expect(v).toBeLessThanOrEqual(100)
-      }
+      expect(b).not.toHaveProperty("stats")
       expect(b.palette.primary).toMatch(/^oklch\(/)
     }
   })

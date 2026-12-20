@@ -1,156 +1,130 @@
-jest.mock("@/stores/settings", () => ({
-  useSettingsStore: { getState: () => ({ settings: null }) },
-}))
-jest.mock("@/lib/db/pet", () => ({ getPetProfile: jest.fn(async () => undefined) }))
+import type { AppSettings } from "@cognia/agent-config-types"
+import type { PetCharacterBinding } from "@cognia/plugin-contract/types/pet/index"
+import { generateBones } from "@/lib/pet/bones/generate"
+import { buildPetRemoteSnapshot, resolveHostPetAvailability } from "./host-snapshot"
 
-import { createDefaultProfile } from "@/lib/pet/defaults"
-import {
-  DEFAULT_PET_SETTINGS,
-  type PetProfile,
-  type PetSettings,
-} from "@cognia/plugin-contract/types/pet/index"
-import {
-  buildPetRemoteSnapshot,
-  projectPetPresentation,
-  projectRemotePetSummary,
-  readHostPetSettings,
-  resolveHostPetAvailability,
-} from "./host-snapshot"
+jest.mock("@/lib/db/pet", () => ({ getPetState: jest.fn(), getPetBinding: jest.fn() }))
+jest.mock("@/lib/pet/settings", () => ({ petSettingsView: { get: jest.fn(() => null) } }))
 
-const NOW = Date.UTC(2026, 9, 9, 12)
-
-function hatchedProfile(overrides: Partial<PetProfile> = {}): PetProfile {
+function settings(patch: Partial<AppSettings["petSettings"]> = {}): AppSettings {
   return {
-    ...createDefaultProfile("acct-1", NOW - 60_000),
-    soul: { name: "Mochi", personality: "curious", hatchDate: new Date(NOW).toISOString() },
-    ...overrides,
-  } as PetProfile
+    installUuid: "install-1",
+    petSettings: { enabled: true, motion: "auto", ...patch },
+  } as AppSettings
 }
 
-const enabled: PetSettings = { ...DEFAULT_PET_SETTINGS, enabled: true }
+const state = (dndUntil: number | null) => async () => ({
+  id: "pet" as const,
+  characterId: null,
+  conversationId: null,
+  dndUntil,
+  updatedAt: 1,
+})
 
 describe("resolveHostPetAvailability", () => {
-  it("answers headless-host on a headless brain, whatever the settings say", () => {
-    expect(
-      resolveHostPetAvailability({ platform: "headless", getPetSettings: () => enabled })
-    ).toEqual({ available: false, reason: "headless-host" })
-  })
-
-  it("reports the access predicate's reason when the pet may not act", () => {
-    expect(
-      resolveHostPetAvailability({
-        platform: "tauri",
-        role: "main",
-        getPetSettings: () => ({ ...enabled, enabled: false }),
-        isControllerPresent: () => true,
-      })
-    ).toEqual({ available: false, reason: "disabled" })
-  })
-
-  it("is host-starting until the controller subscribes", () => {
-    const deps = {
-      platform: "tauri" as const,
-      role: "main" as const,
-      getPetSettings: () => enabled,
-    }
-    expect(resolveHostPetAvailability({ ...deps, isControllerPresent: () => false })).toEqual({
+  it("answers headless before anything else", () => {
+    expect(resolveHostPetAvailability(settings(), { platform: "headless" })).toEqual({
       available: false,
-      reason: "host-starting",
+      reason: "headless-host",
     })
-    expect(resolveHostPetAvailability({ ...deps, isControllerPresent: () => true })).toEqual({
+  })
+
+  it("follows the desktop's own availability rule", () => {
+    expect(resolveHostPetAvailability(settings(), { platform: "tauri", role: "main" })).toEqual({
       available: true,
     })
-  })
-})
-
-describe("projectRemotePetSummary", () => {
-  it("adds the streak multiplier and per-action cooldowns on the host clock", () => {
-    const summary = projectRemotePetSummary(
-      hatchedProfile({
-        coins: 7,
-        streak: { days: 7, lastDay: "2026-10-09" },
-        interactionGate: { lastAtByKind: { fed: NOW - 500, slept: NOW - 10_000 } },
-      }),
-      NOW
-    )
-    expect(summary.name).toBe("Mochi")
-    expect(summary.coins).toBe(7)
-    expect(summary.streak).toEqual({ days: 7, lastDay: "2026-10-09", multiplier: 1.5 })
-    expect(summary.cooldowns.fed).toBe(1000)
-    expect(summary.cooldowns.slept).toBe(0)
-    expect(summary.cooldowns.talked).toBe(0)
-    // The PII-safe projection: no fingerprint, no bones, no personality.
-    expect(JSON.stringify(summary)).not.toContain("acct-1")
-    expect(JSON.stringify(summary)).not.toContain("curious")
-  })
-})
-
-describe("projectPetPresentation", () => {
-  it("offers chat only with LLM speak on and a hatched pet", () => {
-    const withSpeak: PetSettings = {
-      ...enabled,
-      skinId: "live2d",
-      desktopPet: { ...(enabled.desktopPet ?? {}), enabled: true } as PetSettings["desktopPet"],
-      llmSpeak: { enabled: true } as PetSettings["llmSpeak"],
-    }
-    expect(projectPetPresentation(withSpeak, true)).toEqual({
-      requestedSkinId: "live2d",
-      desktopVisible: true,
-      llmSpeakEnabled: true,
-      chatEnabled: true,
-    })
-    expect(projectPetPresentation(withSpeak, false).chatEnabled).toBe(false)
-    expect(projectPetPresentation(enabled, true)).toMatchObject({
-      requestedSkinId: "svg",
-      desktopVisible: true,
-      llmSpeakEnabled: false,
-      chatEnabled: false,
-    })
+    expect(
+      resolveHostPetAvailability(settings({ enabled: false }), { platform: "tauri", role: "main" })
+    ).toEqual({ available: false, reason: "disabled" })
   })
 })
 
 describe("buildPetRemoteSnapshot", () => {
-  it("answers a pet-less snapshot on a headless brain", async () => {
-    const getProfile = jest.fn()
+  it("draws the desktop's look and reports a running do not disturb", async () => {
     await expect(
-      buildPetRemoteSnapshot({ platform: "headless", now: () => NOW, getProfile })
+      buildPetRemoteSnapshot({
+        now: () => 100,
+        platform: "tauri",
+        role: "main",
+        getSettings: () =>
+          settings({ desktopPet: { enabled: true, clickThrough: false, size: 200 } }),
+        getState: state(500),
+      })
     ).resolves.toEqual({
+      availability: { available: true },
+      figure: { visible: true, bones: generateBones("install-1") },
+      dndUntil: 500,
+      hostTime: 100,
+    })
+  })
+
+  it("hides an ended do not disturb and a figure of a switched-off pet", async () => {
+    const snapshot = await buildPetRemoteSnapshot({
+      now: () => 600,
+      platform: "tauri",
+      role: "main",
+      getSettings: () =>
+        settings({ enabled: false, desktopPet: { enabled: true, clickThrough: false, size: 200 } }),
+      getState: state(500),
+    })
+    expect(snapshot.dndUntil).toBeNull()
+    expect(snapshot.figure?.visible).toBe(false)
+  })
+
+  it("draws the pet Agent's binding, as the figure window does", async () => {
+    const getBinding = jest.fn(async (characterId: string): Promise<PetCharacterBinding> => ({
+      characterId,
+      species: "owl",
+      hat: "crown",
+      updatedAt: "2026-12-20T00:00:00.000Z",
+    }))
+    const snapshot = await buildPetRemoteSnapshot({
+      now: () => 1,
+      platform: "tauri",
+      role: "main",
+      getSettings: () => settings(),
+      getState: async () => ({ ...(await state(null)()), characterId: "char-1" }),
+      getBinding,
+    })
+    expect(getBinding).toHaveBeenCalledWith("char-1")
+    expect(snapshot.figure?.bones).toEqual({
+      ...generateBones("install-1"),
+      species: "owl",
+      hat: "crown",
+    })
+  })
+
+  it("reads no binding while no Agent is the pet", async () => {
+    const getBinding = jest.fn(async () => undefined)
+    const snapshot = await buildPetRemoteSnapshot({
+      now: () => 1,
+      platform: "tauri",
+      role: "main",
+      getSettings: () => settings(),
+      getState: state(null),
+      getBinding,
+    })
+    expect(getBinding).not.toHaveBeenCalled()
+    expect(snapshot.figure?.bones).toEqual(generateBones("install-1"))
+  })
+
+  it("has no figure before the settings name an account", async () => {
+    const snapshot = await buildPetRemoteSnapshot({
+      now: () => 1,
+      platform: "tauri",
+      role: "main",
+      getSettings: () => ({}) as AppSettings,
+      getState: state(null),
+    })
+    expect(snapshot.figure).toBeNull()
+  })
+
+  it("has no pet on a headless host", async () => {
+    await expect(buildPetRemoteSnapshot({ now: () => 7, platform: "headless" })).resolves.toEqual({
       availability: { available: false, reason: "headless-host" },
-      summary: null,
-      presentation: null,
-      hostTime: NOW,
+      figure: null,
+      dndUntil: null,
+      hostTime: 7,
     })
-    expect(getProfile).not.toHaveBeenCalled()
-  })
-
-  it("reads the desktop pet", async () => {
-    const snapshot = await buildPetRemoteSnapshot({
-      platform: "tauri",
-      role: "main",
-      now: () => NOW,
-      getPetSettings: () => enabled,
-      isControllerPresent: () => true,
-      getProfile: async () => hatchedProfile(),
-    })
-    expect(snapshot.availability).toEqual({ available: true })
-    expect(snapshot.summary?.hatched).toBe(true)
-    expect(snapshot.presentation?.requestedSkinId).toBe("svg")
-    expect(snapshot.hostTime).toBe(NOW)
-  })
-
-  it("has no summary before the host has a profile", async () => {
-    const snapshot = await buildPetRemoteSnapshot({
-      platform: "tauri",
-      role: "main",
-      now: () => NOW,
-      getPetSettings: () => enabled,
-      isControllerPresent: () => true,
-      getProfile: async () => undefined,
-    })
-    expect(snapshot.summary).toBeNull()
-  })
-
-  it("falls back to the default pet settings when the store has none", () => {
-    expect(readHostPetSettings()).toBe(DEFAULT_PET_SETTINGS)
   })
 })

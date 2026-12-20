@@ -19,7 +19,7 @@ describe("shouldQuiesce", () => {
 
   it("never quiesces a non-idle state", () => {
     expect(shouldQuiesce("thinking", null, 999_999, { lowPower: false })).toBe(false)
-    expect(shouldQuiesce("unwell", null, 999_999, { lowPower: false })).toBe(false)
+    expect(shouldQuiesce("sleeping", null, 999_999, { lowPower: false })).toBe(false)
   })
 
   it("never quiesces while a one-shot is playing", () => {

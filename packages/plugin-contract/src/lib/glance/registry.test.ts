@@ -21,7 +21,6 @@ const OWNERS = [
   "notifications",
   "connectivity",
   "conversations",
-  "pet",
   "tray-actions",
 ]
 
@@ -108,7 +107,8 @@ describe("glanceModule", () => {
     expect(glanceModule("fleet")).toBe(GLANCE_MODULES.fleet)
   })
 
-  it.each(["nope", "", "FLEET", "toString", "__proto__", "constructor", "hasOwnProperty"])(
+  // `pet` was a module until ADR-0273 retired the pet glance.
+  it.each(["nope", "", "FLEET", "pet", "toString", "__proto__", "constructor", "hasOwnProperty"])(
     "returns null for %j",
     (id) => {
       expect(glanceModule(id)).toBeNull()
@@ -134,7 +134,7 @@ describe("effectiveSize", () => {
   })
 
   it("degrades expanded to standard on a standard-capped module, not to compact", () => {
-    for (const id of ["agenda", "quick", "recents", "pet"] as const) {
+    for (const id of ["agenda", "quick", "recents"] as const) {
       expect(effectiveSize(id, "expanded")).toBe("standard")
     }
   })
@@ -150,12 +150,12 @@ describe("effectiveSize", () => {
   it("falls to the smallest supported size when nothing at or below is supported", () => {
     // No built-in module omits compact, so exercise the fallback by temporarily
     // narrowing a definition to standard-only.
-    const def = GLANCE_MODULES.pet
+    const def = GLANCE_MODULES.recents
     const original = def.sizes
     ;(def as { sizes: readonly GlanceModuleSize[] }).sizes = ["standard"]
     try {
-      expect(effectiveSize("pet", "compact")).toBe("standard")
-      expect(effectiveSize("pet", "expanded")).toBe("standard")
+      expect(effectiveSize("recents", "compact")).toBe("standard")
+      expect(effectiveSize("recents", "expanded")).toBe("standard")
     } finally {
       ;(def as { sizes: readonly GlanceModuleSize[] }).sizes = original
     }

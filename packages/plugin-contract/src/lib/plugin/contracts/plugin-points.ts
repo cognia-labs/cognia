@@ -266,14 +266,6 @@ export const CANONICAL_EXTENSION_POINTS = [
   // description or comments.
   "issue.card.badges",
   "issue.detail.panel",
-  // Pet surfaces (main-window only — the transparent overlay window stays
-  // plugin-free by the three-window-role model). `pet.console.tab` fills the
-  // /pet console's host-owned "Plugins" tab (shown only when ≥1 contribution);
-  // `pet.panel.actions` is the action row in the interaction panel. Context
-  // bag: `level` / `stage` / `mood` / `condition` — safe aggregates only,
-  // never soul/bones data.
-  "pet.console.tab",
-  "pet.panel.actions",
   // Performance dashboard — plugins mount a tile/panel (e.g. a custom metric)
   // alongside the native Rust-sampled graphs.
   "perf.panel",
@@ -388,8 +380,6 @@ const IMPLEMENTED_EXTENSION_POINTS = new Set<CanonicalExtensionPoint>([
   "goal.detail.actions",
   "issue.card.badges",
   "issue.detail.panel",
-  "pet.console.tab",
-  "pet.panel.actions",
   "perf.panel",
   "terminal.toolbar",
   "agent.team.panel",
@@ -489,7 +479,6 @@ export const EXTENSION_POINT_FORM_FACTORS: Record<
   "goal.toolbar": "row",
   "goal.detail.actions": "row",
   "issue.card.badges": "row",
-  "pet.panel.actions": "row",
   "terminal.toolbar": "row",
   "agent.teammate.actions": "row",
   "agent.team.task.actions": "row",
@@ -526,7 +515,6 @@ export const EXTENSION_POINT_FORM_FACTORS: Record<
   "sidebar.right.top": "panel",
   "sidebar.right.bottom": "panel",
   "canvas.sidebar": "panel",
-  "pet.console.tab": "panel",
   "perf.panel": "panel",
   "agent.team.panel": "panel",
   "agent.team.report": "panel",
@@ -586,8 +574,6 @@ const IMPLEMENTED_EXTENSION_POINT_BINDINGS: Partial<Record<CanonicalExtensionPoi
   "issue.card.badges":
     "components/issues/board/issue-card.tsx + components/issues/list/issue-row.tsx",
   "issue.detail.panel": "components/issues/issue-detail-panel.tsx",
-  "pet.console.tab": "components/pet/console/pet-console.tsx",
-  "pet.panel.actions": "components/pet/console/home-tab.tsx",
   "perf.panel": "components/performance/performance-dashboard.tsx",
   "terminal.toolbar": "components/terminal/terminal-dock.tsx",
   "agent.team.panel": "components/settings/squads/squad-detail-panel.tsx",
@@ -714,15 +700,6 @@ export const CANONICAL_HOOK_POINTS = [
   "onGoalProgress",
   "onGoalComplete",
   "onGoalDelete",
-  // Desktop-pet lifecycle. Dispatched by lib/pet/runtime/pet-controller.ts —
-  // onPetInteract fires only for the 7 direct care kinds (radar/passive kinds
-  // are deliberately excluded: they fire continuously), the rest fire on
-  // controller-detected transitions. Payloads carry NO event meta (PII).
-  "onPetInteract",
-  "onPetLevelUp",
-  "onPetEvolved",
-  "onPetAchievementUnlocked",
-  "onPetUnwell",
   // Public share-link lifecycle (ADR-0037). Dispatched by lib/share/client.ts.
   // Owner-observable transitions only — no onShareLinkAccess (reads happen on
   // the worker/viewer, not the owner). URL payload is fragment-stripped.
@@ -1034,10 +1011,9 @@ export const HOOK_POINT_BINDING = "lib/plugin/messaging/hooks-system.ts"
 /**
  * Hooks whose payload is data a plugin API already guards with a permission.
  * The dispatcher delivers them only to plugins granted it, and the published
- * contract states it. The pet hooks carry what `ctx.pet.getView` / `onEvent`
- * return (level, stage, achievements, care condition); behind the `hooks`
- * capability alone, any plugin could follow the pet without ever asking for
- * `pet:read`.
+ * contract states it. Scheduled-task hooks carry what `ctx.db` reads guard;
+ * behind the `hooks` capability alone, any plugin could follow them without
+ * ever asking for the permission.
  */
 export const HOOK_POINT_PERMISSIONS: Readonly<
   Partial<Record<CanonicalHookPoint, PluginPermission>>
@@ -1048,11 +1024,6 @@ export const HOOK_POINT_PERMISSIONS: Readonly<
   onScheduledTaskPause: "database:read",
   onScheduledTaskResume: "database:read",
   onScheduledTaskBeforeRun: "agent:control",
-  onPetInteract: "pet:read",
-  onPetLevelUp: "pet:read",
-  onPetEvolved: "pet:read",
-  onPetAchievementUnlocked: "pet:read",
-  onPetUnwell: "pet:read",
   // External-agent hooks carry agent ids, names, prompts, tool calls and
   // responses — what `ctx.externalAgents` reads guard with
   // `agent:external:read` (ADR-0216). Behind the `hooks` capability alone,

@@ -94,14 +94,7 @@ pub(super) const COMMANDS: &[&str] = &[
     "bot_run_manual",
     "bot_delivery_replay",
     "pet_get",
-    "pet_act",
-    "pet_rename",
-    "pet_item_purchase",
-    "pet_item_apply",
-    "pet_soul_generate",
-    "pet_chat_send",
-    "pet_chat_list",
-    "pet_chat_clear",
+    "pet_dnd_set",
     "files_library_list",
     "files_library_folder_list",
     "files_library_collection_list",
@@ -977,21 +970,13 @@ pub(super) async fn dispatch(
         | "bot_console_read"
         | "bot_run_manual"
         | "bot_delivery_replay"
-        // Remote pet care (ADR-0219): a paired phone reads and drives the
-        // DESKTOP pet. The TS arms (`lib/pet/remote/host-dispatch.ts`) run in
-        // the renderer that owns the pet controller, so an award happens once,
-        // there; a headless Node backend answers every one of them `headless-host`.
-        // Each carries an explicit request schema, and the caller id is
-        // injected below because the arms key their idempotency on it.
+        // The remote pet page (ADR-0219, amended by ADR-0273 §12): a paired
+        // phone reads the DESKTOP pet and quiets it. The TS arms
+        // (`lib/pet/remote/host-dispatch.ts`) run in the renderer that holds
+        // the pet's state; a headless Node backend refuses the write with
+        // `headless-host`. Each carries an explicit request schema.
         | "pet_get"
-        | "pet_act"
-        | "pet_rename"
-        | "pet_item_purchase"
-        | "pet_item_apply"
-        | "pet_soul_generate"
-        | "pet_chat_send"
-        | "pet_chat_list"
-        | "pet_chat_clear"
+        | "pet_dnd_set"
         // A paired device's Files page (ADR-0223 §9): the host's library, read
         // and managed by its own writers in the renderer
         // (`lib/files-library/remote/host-dispatch.ts`); a headless Node backend
@@ -1562,8 +1547,7 @@ fn wire_offset(offset: u64) -> Result<u32, (StatusCode, Json<RpcError>)> {
 /// The bridged list arms that page, and the legacy member each answers its
 /// rows under. `browser_context_list` takes an offset (ADR-0228: the side
 /// panel's "load more" and search page through a device's ledger), so it
-/// issues a token whenever a page comes back full. `pet_chat_list`,
-/// `files_library_list` and
+/// issues a token whenever a page comes back full. `files_library_list` and
 /// `files_library_folder_list` are deliberately absent: their TS arms read
 /// `pageSize`/`pageToken` and issue their own tokens, so translating them here
 /// would page them twice.
@@ -1990,18 +1974,8 @@ mod tests {
 
         // A legacy spelling is refused before anything crosses the bridge.
         assert!(bridged_page_args("workflow_run_list", serde_json::json!({ "limit": 3 })).is_err());
-        // `pet_chat_list` pages natively in its TS arm; its token passes through.
-        let (args, paging) = bridged_page_args(
-            "pet_chat_list",
-            serde_json::json!({ "pageSize": 5, "pageToken": "opaque" }),
-        )
-        .unwrap();
-        assert!(paging.is_none());
-        assert_eq!(
-            args,
-            serde_json::json!({ "pageSize": 5, "pageToken": "opaque" })
-        );
-        // So do the Files library's two pages (ADR-0223 §9).
+        // The Files library's two pages (ADR-0223 §9) page natively in their
+        // TS arms; their tokens pass through.
         for command in ["files_library_list", "files_library_folder_list"] {
             let (args, paging) = bridged_page_args(
                 command,

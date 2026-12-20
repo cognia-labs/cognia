@@ -4,12 +4,7 @@
 // framer-motion keyframes. Keeping it pure means the whole expression system is
 // unit-tested without mounting anything.
 
-import type {
-  PetEyes,
-  PetMood,
-  PetOneShot,
-  PetVisualState,
-} from "@cognia/plugin-contract/types/pet/index"
+import type { PetEyes, PetOneShot, PetVisualState } from "@cognia/plugin-contract/types/pet/index"
 
 export type PetMouthShape = "neutral" | "smile" | "grin" | "open" | "frown" | "flat" | "o"
 
@@ -80,14 +75,6 @@ function baseSpec(state: PetVisualState, bonesEyes: PetEyes): PetMotionSpec {
         durationSec: 0.6,
         loop: true,
       }
-    case "sad":
-      return {
-        eyes: "sleepy",
-        mouth: "frown",
-        body: { scale: [1, 0.98, 1], y: [0, 1, 0], x: [0], rotate: [0] },
-        durationSec: 3.6,
-        loop: true,
-      }
     case "error":
       return {
         eyes: "spiral",
@@ -112,28 +99,12 @@ function baseSpec(state: PetVisualState, bonesEyes: PetEyes): PetMotionSpec {
         durationSec: 0.8,
         loop: true,
       }
-    case "evolving":
-      return {
-        eyes: "star",
-        mouth: "open",
-        body: { scale: [1, 1.15, 0.95, 1.1, 1], y: [0], x: [0], rotate: [0, 8, -8, 0] },
-        durationSec: 1.2,
-        loop: true,
-      }
     case "interacting":
       return {
         eyes: "wide",
         mouth: "smile",
         body: { scale: [1, 1.05, 1], y: [0, -3, 0], x: [0], rotate: [0] },
         durationSec: 0.7,
-        loop: true,
-      }
-    case "unwell":
-      return {
-        eyes: "sleepy",
-        mouth: "frown",
-        body: { scale: [1, 0.99, 1], y: [0, 2, 0], x: [0], rotate: [0] },
-        durationSec: 4.0,
         loop: true,
       }
   }
@@ -159,14 +130,6 @@ function oneShotSpec(shot: PetOneShot, base: PetMotionSpec): PetMotionSpec {
         durationSec: 0.9,
         loop: false,
       }
-    case "fed":
-      return {
-        ...base,
-        mouth: "open",
-        body: { scale: [1, 1.12, 0.96, 1], y: [0], x: [0], rotate: [0] },
-        durationSec: 0.6,
-        loop: false,
-      }
     case "petted":
       return {
         ...base,
@@ -174,33 +137,6 @@ function oneShotSpec(shot: PetOneShot, base: PetMotionSpec): PetMotionSpec {
         mouth: "smile",
         body: { scale: [1, 0.9, 1.04, 1], y: [0, 2, 0], x: [0], rotate: [0] },
         durationSec: 0.5,
-        loop: false,
-      }
-    case "evolving":
-      return {
-        ...base,
-        eyes: "star",
-        mouth: "open",
-        body: { scale: [1, 1.3, 0.8, 1.15, 1], y: [0], x: [0], rotate: [0, 360] },
-        durationSec: 1.4,
-        loop: false,
-      }
-    case "levelUp":
-      return {
-        ...base,
-        eyes: "star",
-        mouth: "grin",
-        body: { scale: [1, 1.2, 1], y: [0, -20, 0], x: [0], rotate: [0] },
-        durationSec: 1,
-        loop: false,
-      }
-    case "sad":
-      return {
-        ...base,
-        eyes: "sleepy",
-        mouth: "frown",
-        body: { scale: [1, 0.96, 0.98], y: [0, 4, 3], x: [0], rotate: [0] },
-        durationSec: 1.4,
         loop: false,
       }
     case "surprised":
@@ -221,15 +157,6 @@ function oneShotSpec(shot: PetOneShot, base: PetMotionSpec): PetMotionSpec {
         durationSec: 1,
         loop: false,
       }
-    case "sleepy":
-      return {
-        ...base,
-        eyes: "sleepy",
-        mouth: "neutral",
-        body: { scale: [1, 1.02, 1], y: [0, 2, 4], x: [0], rotate: [0] },
-        durationSec: 1.8,
-        loop: false,
-      }
     case "land":
       // Impact squash-and-recover after a throw/fall settles.
       return {
@@ -240,41 +167,6 @@ function oneShotSpec(shot: PetOneShot, base: PetMotionSpec): PetMotionSpec {
         durationSec: 0.45,
         loop: false,
       }
-    case "hatch":
-      // Shell-crack pop: a sharp wiggle then a joyful settle.
-      return {
-        ...base,
-        eyes: "star",
-        mouth: "open",
-        body: {
-          scale: [0.9, 1.12, 0.96, 1.05, 1],
-          y: [0, -6, 0, -3, 0],
-          x: [0],
-          rotate: [0, -8, 8, -4, 0],
-        },
-        durationSec: 0.9,
-        loop: false,
-      }
-  }
-}
-
-/**
- * Mood-flavored idle: the docstring contract of `PetMood` ("picks idle
- * flavour") — a lonely pet breathes slower with a flat mouth, a happy one
- * quicker with a grin. Only the plain idle loop is flavored; expressive
- * states keep their own meaning. Pure.
- */
-function applyMoodToIdle(spec: PetMotionSpec, mood: PetMood | undefined): PetMotionSpec {
-  if (!mood) return spec
-  switch (mood) {
-    case "lonely":
-      return { ...spec, mouth: "flat", durationSec: 4.2 }
-    case "happy":
-      return { ...spec, mouth: "grin", durationSec: 2.6 }
-    // content keeps the default; tired/grumpy never reach idle (the reducer
-    // maps them to sleeping/sad resting states).
-    default:
-      return spec
   }
 }
 
@@ -285,10 +177,26 @@ export interface ResolvePetMotionOptions {
    * interaction feedback must stay snappy.
    */
   lowPower?: boolean
-  /** Coarse mood — flavors the plain idle loop only. */
-  mood?: PetMood
   /** User is holding/dragging the pet — slow dangle pendulum + startled face. */
   held?: boolean
+}
+
+/**
+ * Mid-air flail while a throw is falling: wide eyes, "o" mouth and a quick
+ * rotation wobble. Replaces the emotion spec entirely — a pet calmly
+ * breathing with a smile while plummeting reads wrong. Reduced motion keeps
+ * the collapsed spec it was given.
+ */
+export function resolveFallMotion(base: PetMotionSpec, reducedMotion: boolean): PetMotionSpec {
+  if (reducedMotion) return base
+  return {
+    ...base,
+    eyes: "wide",
+    mouth: "o",
+    body: { scale: [1], y: [0], x: [0], rotate: [-10, 10, -10] },
+    durationSec: 0.25,
+    loop: true,
+  }
 }
 
 /** Dangle pose while the user holds the pet (overrides the resting spec). */
@@ -315,10 +223,7 @@ export function resolvePetMotion(
   bonesEyes: PetEyes,
   options: ResolvePetMotionOptions = {}
 ): PetMotionSpec {
-  const base =
-    state === "idle" && !oneShot
-      ? applyMoodToIdle(baseSpec(state, bonesEyes), options.mood)
-      : baseSpec(state, bonesEyes)
+  const base = baseSpec(state, bonesEyes)
   let spec = oneShot ? oneShotSpec(oneShot, base) : base
   // Held wins over the resting loop but never interrupts one-shot feedback.
   if (options.held && !oneShot) spec = heldSpec(spec)

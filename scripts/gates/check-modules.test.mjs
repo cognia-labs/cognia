@@ -1912,7 +1912,7 @@ test("validateHostManifest wants syncHandlers as { tables, load } with distinct 
   assert.ok(
     errors({
       load: { $lazy: "./sync/sync-handlers" },
-      tables: ["petProfile"],
+      tables: ["petState"],
       stage: "background",
     }).includes('syncHandlers: unknown field "stage"')
   )
@@ -1925,11 +1925,11 @@ test("validateHostManifest wants syncHandlers as { tables, load } with distinct 
   assert.ok(
     errors({
       load: { $lazy: "./sync/sync-handlers" },
-      tables: ["petProfile", "petProfile"],
+      tables: ["petState", "petState"],
     }).includes("syncHandlers.tables names a table twice")
   )
   assert.deepEqual(
-    errors({ load: { $lazy: "./sync/sync-handlers" }, tables: ["petProfile", "petActivityLog"] }),
+    errors({ load: { $lazy: "./sync/sync-handlers" }, tables: ["petState", "petModels"] }),
     []
   )
 })
@@ -1942,7 +1942,7 @@ test("the sync handler registry lists each owning module's tables and lazy file,
         file: "lib/pet/module.ts",
         value: {
           stage: "stable",
-          syncHandlers: { tables: ["petProfile"], load: { $lazy: "./sync/sync-handlers" } },
+          syncHandlers: { tables: ["petState"], load: { $lazy: "./sync/sync-handlers" } },
         },
       },
       { id: "crew", file: "lib/crew/module.ts", value: { stage: "beta" } },
@@ -1960,7 +1960,7 @@ test("the sync handler registry lists each owning module's tables and lazy file,
   const registry = files[GENERATED_SYNC_HANDLERS]
   assert.match(registry, /export const MODULE_SYNC_HANDLERS: readonly ModuleSyncHandlersEntry\[\]/)
   assert.ok(registry.indexOf('module: "memory"') < registry.indexOf('module: "pet"'))
-  assert.ok(registry.includes('tables: ["petProfile"],'))
+  assert.ok(registry.includes('tables: ["petState"],'))
   assert.ok(registry.includes('stage: "experimental"'))
   assert.ok(registry.includes('load: () => import("@/lib/pet/sync/sync-handlers")'))
   assert.ok(!registry.includes("crew"))

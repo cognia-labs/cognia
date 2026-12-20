@@ -1,15 +1,15 @@
 // The one writer for `AppSettings.petSettings`, and the follower that keeps
 // every pet window's copy of it fresh.
 //
-// The desktop pet runs in three webviews (the main window, the `pet` sprite
-// overlay and the `pet-popup` click popup). Each loads the settings store once
-// at boot and never refreshes it, and `saveSettings` merges at the TOP level,
-// so a `{ petSettings }` patch replaces the whole nested record. Every window
-// therefore wrote back the copy it booted with: the overlay persisting a
-// resting spot reverted whatever the user had changed in Settings since the
-// overlay opened, and the main window persisting a tray toggle threw away the
-// overlay's saved position. The overlay, in turn, never saw a size, wander,
-// gaze or click-through change made in the main window.
+// The desktop pet runs in two webviews (the main window and the `pet` figure
+// window). Each loads the settings store once at boot and never refreshes it,
+// and `saveSettings` merges at the TOP level, so a `{ petSettings }` patch
+// replaces the whole nested record. Every window therefore wrote back the copy
+// it booted with: the figure persisting a resting spot reverted whatever the
+// user had changed in Settings since the figure opened, and the main window
+// persisting a tray toggle threw away the figure's saved position. The figure,
+// in turn, never saw a size, gaze or click-through change made in the main
+// window.
 //
 // Two halves close that:
 //
@@ -19,7 +19,7 @@
 //    A captured database and active-scope guard fence account switches.
 //  - The owner broadcasts an allowlisted presentation snapshot. Secondary
 //    followers replace only their pet presentation fields without opening the
-//    legacy database or receiving account keys, speech settings or user text.
+//    account database or receiving account keys or user text.
 //    Owner epochs and revisions reject stale replies and replay after hydration.
 //
 // Writers elsewhere in the app (`saveSettings` callers that never touch
@@ -36,14 +36,11 @@ import { z } from "zod"
 import { getWindowRole } from "@/lib/platform/window-role"
 import { getDb } from "@/lib/db/schema"
 
-// Secondary windows have no account cipher. Project the display preferences;
-// speech configuration and user-authored text remain in the main window.
+// Secondary windows have no account cipher. Project the display preferences
+// only; everything else stays in the main window.
 const presentationSchema = z.object({
   enabled: z.boolean(),
-  anchor: z.enum(["bottom-right", "bottom-left", "top-right", "top-left"]),
   motion: z.enum(["auto", "full", "reduced"]),
-  mutedBubbles: z.boolean(),
-  size: z.number().min(16).max(512),
   skinId: z.enum(["svg", "live2d", "sprite-v2", "media"]).optional(),
   activeLive2dModelId: z.string().max(200).optional(),
   activeSpritePackId: z.string().max(200).optional(),
@@ -58,15 +55,6 @@ const presentationSchema = z.object({
       position: z
         .object({ x: z.number(), y: z.number(), space: z.literal("desktop").optional() })
         .nullable()
-        .optional(),
-      wander: z
-        .object({
-          enabled: z.boolean(),
-          frequency: z.enum(["calm", "normal", "lively"]),
-          onlyAfterInteraction: z.boolean(),
-          range: z.enum(["full", "near"]),
-          climbWindows: z.boolean().optional(),
-        })
         .optional(),
     })
     .optional(),
@@ -223,7 +211,7 @@ export async function updatePetSettings(
   deps?: Partial<PetSettingsSyncDeps>
 ): Promise<PetSettings> {
   const role = getWindowRole()
-  if (!deps && (role === "overlay" || role === "popup"))
+  if (!deps && role === "overlay")
     throw new Error("Pet preferences must be saved by the main window")
   const base = resolveDeps(deps)
   const d = !deps && role === "main" ? scopedOwnerDeps(base) : base
@@ -254,7 +242,7 @@ export async function updatePetSettings(
 
 /**
  * Patch the nested desktop-overlay record on the latest persisted settings.
- * The overlay's position, size, click-through and wander fields are written
+ * The figure's position, size and click-through fields are written
  * from different windows, so the merge must happen against the fresh record,
  * never against a component's props.
  */
@@ -267,7 +255,7 @@ export function updateDesktopPetSettings(
   deps?: Partial<PetSettingsSyncDeps>
 ): Promise<PetSettings> {
   const role = getWindowRole()
-  if (!deps && (role === "overlay" || role === "popup")) {
+  if (!deps && role === "overlay") {
     const current = secondaryPresentation
     if (!current) return Promise.reject(new Error("Pet presentation is not ready"))
     const parsed = desktopPatchSchema.safeParse(
@@ -357,7 +345,7 @@ export function startPetSettingsFollower(deps?: Partial<PetSettingsSyncDeps>): (
   if (!channel) return () => {}
   let disposed = false
   const role = getWindowRole()
-  const secondary = role === "overlay" || role === "popup"
+  const secondary = role === "overlay"
   let mainRealm: string | undefined,
     latestRevision = 0
   const retiredRealms = new Set<string>()

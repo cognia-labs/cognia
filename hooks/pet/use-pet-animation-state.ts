@@ -1,7 +1,8 @@
-// Drives the one-shot animation queue. The resting visual state comes straight
-// from the store (set by the event reducer); this hook plays at most one queued
-// one-shot at a time for its natural duration, then returns to rest. Under
-// reduced motion it silently drains the queue without playing anything.
+// Drives the one-shot animation queue. The caller passes the resting visual
+// state (the figure derives it from do not disturb and its conversation); this
+// hook plays at most one queued one-shot at a time for its natural duration,
+// then returns to rest. Under reduced motion it silently drains the queue
+// without playing anything.
 
 "use client"
 
@@ -30,10 +31,10 @@ function oneShotDurationMs(shot: PetOneShot, holdFloorMs = 0): number {
 }
 
 export function usePetAnimationState(
+  visualState: PetVisualState,
   reducedMotion = false,
   options: UsePetAnimationStateOptions = {}
 ): PetAnimationState {
-  const visualState = usePetStore((s) => s.visualState)
   const queueLength = usePetStore((s) => s.oneShotQueue.length)
   const dequeueOneShot = usePetStore((s) => s.dequeueOneShot)
   const [current, setCurrent] = useState<PetOneShot | null>(null)

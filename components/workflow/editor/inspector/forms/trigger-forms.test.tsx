@@ -12,7 +12,6 @@ import {
   WebhookTriggerConfig,
   TeamTriggerConfig,
   DesktopEventTriggerConfig,
-  PetEventTriggerConfig,
 } from "./trigger-forms"
 
 describe("trigger-forms export surface", () => {
@@ -30,7 +29,6 @@ describe("trigger-forms export surface", () => {
         WebhookTriggerConfig,
         TeamTriggerConfig,
         DesktopEventTriggerConfig,
-        PetEventTriggerConfig,
       ].every((form) => typeof form === "function")
     ).toBe(true)
   })

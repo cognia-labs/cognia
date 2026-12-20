@@ -258,14 +258,14 @@ it("does not remount the route when the connection claim toggles", () => {
   expect(mounts).toBe(1)
 })
 
-it("does not intercept internal popup routes", () => {
-  pathname = "/pet-popup"
+it("does not intercept internal window routes", () => {
+  pathname = "/pet-overlay"
   render(
     <SurfaceAvailabilityBoundary>
-      <div>popup harness</div>
+      <div>window harness</div>
     </SurfaceAvailabilityBoundary>
   )
-  expect(screen.getByText("popup harness")).toBeInTheDocument()
+  expect(screen.getByText("window harness")).toBeInTheDocument()
 })
 
 it.each(["left", "right"])(

@@ -6,12 +6,10 @@ describe("PetSkinRuntime", () => {
   it("grants one live lease using the documented priority order", () => {
     const runtime = new PetSkinRuntime()
     const card = runtime.acquireLease("card", "thumbnail")
-    const hero = runtime.acquireLease("hero", "console")
     const widget = runtime.acquireLease("widget", "interactive")
     const editor = runtime.acquireLease("editor", "configuration")
 
     expect(card.mode()).toBe("placeholder")
-    expect(hero.mode()).toBe("placeholder")
     expect(widget.mode()).toBe("placeholder")
     expect(editor.mode()).toBe("live")
     expect(runtime.diagnostics().activeLiveRenderers).toBe(1)

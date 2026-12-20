@@ -82,8 +82,11 @@ describe("GlanceRemoteHub", () => {
 
     it("merges the demands of several phones", () => {
       hub.announce({ consumer: "a", visible: true, demand: demand({ modules: ["usage"] }) }, T0)
-      hub.announce({ consumer: "b", visible: true, demand: demand({ modules: ["pet"] }) }, T0 + 1)
-      expect(hub.demand(T0 + 1)?.modules).toEqual(["usage", "pet"])
+      hub.announce(
+        { consumer: "b", visible: true, demand: demand({ modules: ["agenda"] }) },
+        T0 + 1
+      )
+      expect(hub.demand(T0 + 1)?.modules).toEqual(["usage", "agenda"])
     })
   })
 
@@ -123,11 +126,11 @@ describe("GlanceRemoteHub", () => {
     it("drops lapsed leases and reports a change", () => {
       hub.announce({ consumer: "a", visible: true, demand: demand({ modules: ["usage"] }) }, T0)
       hub.announce(
-        { consumer: "b", visible: true, demand: demand({ modules: ["pet"] }) },
+        { consumer: "b", visible: true, demand: demand({ modules: ["agenda"] }) },
         T0 + 30_000
       )
       expect(hub.prune(T0 + TTL)).toBe(true)
-      expect(hub.demand(T0 + TTL)?.modules).toEqual(["pet"])
+      expect(hub.demand(T0 + TTL)?.modules).toEqual(["agenda"])
       expect(hub.hasLive(T0 + TTL)).toBe(true)
     })
 
@@ -166,7 +169,10 @@ describe("GlanceRemoteHub", () => {
       hub.announce({ consumer: "a", visible: true, demand: demand() }, T0 + 1)
       hub.announce({ consumer: "b", visible: true, demand: demand() }, T0 + 2)
       expect(listener).toHaveBeenCalledTimes(1)
-      hub.announce({ consumer: "b", visible: true, demand: demand({ modules: ["pet"] }) }, T0 + 3)
+      hub.announce(
+        { consumer: "b", visible: true, demand: demand({ modules: ["agenda"] }) },
+        T0 + 3
+      )
       expect(listener).toHaveBeenCalledTimes(2)
       hub.prune(T0 + 3 + TTL)
       expect(listener).toHaveBeenCalledTimes(3)
@@ -224,7 +230,10 @@ describe("GlanceRemoteHub", () => {
       hub.announce({ consumer: "a", visible: true, demand: demand() }, T0)
       const snap = snapshot()
       hub.setLatest(snap)
-      hub.announce({ consumer: "a", visible: true, demand: demand({ modules: ["pet"] }) }, T0 + 1)
+      hub.announce(
+        { consumer: "a", visible: true, demand: demand({ modules: ["agenda"] }) },
+        T0 + 1
+      )
       expect(hub.getLatest(T0 + 1)).toBe(snap)
     })
 

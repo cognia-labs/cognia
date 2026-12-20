@@ -1,4 +1,4 @@
-import { fnv1a, mulberry32, seededRng, pick, randInt, shuffle } from "./prng"
+import { fnv1a, mulberry32, seededRng, pick } from "./prng"
 
 describe("fnv1a", () => {
   it("is deterministic and returns an unsigned 32-bit int", () => {
@@ -36,27 +36,9 @@ describe("seededRng", () => {
   })
 })
 
-describe("pick / randInt / shuffle", () => {
-  it("pick stays within the list", () => {
+describe("pick", () => {
+  it("stays within the list", () => {
     const rng = mulberry32(7)
     for (let i = 0; i < 20; i++) expect(["x", "y", "z"]).toContain(pick(rng, ["x", "y", "z"]))
-  })
-
-  it("randInt stays within the inclusive range", () => {
-    const rng = mulberry32(7)
-    for (let i = 0; i < 50; i++) {
-      const n = randInt(rng, 3, 6)
-      expect(n).toBeGreaterThanOrEqual(3)
-      expect(n).toBeLessThanOrEqual(6)
-    }
-  })
-
-  it("shuffle is a permutation and deterministic for a seed", () => {
-    const input = [1, 2, 3, 4, 5]
-    const a = shuffle(mulberry32(42), input)
-    const b = shuffle(mulberry32(42), input)
-    expect(a).toEqual(b)
-    expect([...a].sort()).toEqual(input)
-    expect(input).toEqual([1, 2, 3, 4, 5]) // not mutated
   })
 })

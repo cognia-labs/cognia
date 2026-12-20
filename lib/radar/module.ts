@@ -1,10 +1,8 @@
 import { defineHostModule } from "@/lib/modules/define"
 
 // Attention Radar (ADR-0060): the periodic info-diet report over what the user
-// captured and read. Its report panel fills the pet console's Extensions tab
-// from `components/radar/module.ui.ts` (ADR-0250 §14, M2), so the pet no
-// longer imports radar code; the pet's event sources only read the shared
-// radar types.
+// captured and read. Its report is a Settings section contributed from
+// `components/radar/module.ui.ts` (ADR-0250 §14).
 export default defineHostModule({
   id: "radar",
   kind: "module",
@@ -12,9 +10,13 @@ export default defineHostModule({
   acceptance: { realSmoke: "pending" },
   // The report runs as a scheduled task and links its runs' artifacts
   // (scheduler); the twin's model call writes it; external personal signals
-  // come from opted-in integrations.
-  dependsOn: ["integrations", "scheduler", "twin"],
+  // come from opted-in integrations; its section holds the capture sources it
+  // reads (capture).
+  dependsOn: ["capture", "integrations", "scheduler", "twin"],
   tables: ["radarReports"],
+  // The report store: only the radar reads and writes it (ADR-0250 M2). The
+  // pet's console read it too until ADR-0273 deleted that console.
+  owns: ["lib/db/radar-reports.ts"],
   api: ["lib/radar/suggestions.ts"],
   // The report's system prompt, for the Prompt Center.
   prompts: () => import("./prompts"),

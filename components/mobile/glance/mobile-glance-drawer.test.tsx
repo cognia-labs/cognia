@@ -69,14 +69,13 @@ function makeSnapshot(): GlanceSnapshotV1 {
     agenda: null,
     activity: null,
     recents: null,
-    pet: null,
   }
 }
 
 const ENTRIES: GlanceMobileEntry[] = [
   { id: "recents", size: "compact", hidden: false, home: true },
   { id: "usage", size: "compact", hidden: false, home: false },
-  { id: "pet", size: "standard", hidden: true, home: false },
+  { id: "activity", size: "standard", hidden: true, home: false },
   { id: "quick", size: "standard", hidden: false, home: true },
   { id: "agenda", size: "compact", hidden: false, home: false },
 ]

@@ -7,8 +7,8 @@
  * moves for the same reasons. Writes land in the trail with a workflow actor,
  * which is what the activity panel and the sync engine's field clock read.
  *
- * `trigger.issue.event` is a pass-through like `trigger.pet.event`: real
- * firing lives in `lib/workflow/runtime/issue-event-trigger.ts`. This handler
+ * `trigger.issue.event` is a pass-through trigger: real firing lives in
+ * `lib/workflow/runtime/issue-event-trigger.ts`. This handler
  * round-trips the trigger payload when a workflow runs manually.
  */
 

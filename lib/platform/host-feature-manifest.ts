@@ -202,11 +202,11 @@ export const HOST_FEATURE_IDS = [
   // the host's `companion` switch. The mobile composer offers Cascade and
   // Panel only while `execution_run_create` is healthy.
   "router-fusion.companion",
-  // Remote care of the desktop pet (ADR-0219). Its presence says this host
-  // runs the pet controller and answers the `pet_*` arms; a phone without it
-  // shows the pet console's pairing remedy instead of offering actions that
-  // would come back `headless-host` or `unknown command`.
-  "pet.remote-care",
+  // The remote pet page (ADR-0219 as amended by ADR-0273 §12). Its presence
+  // says this host runs the desktop pet and answers `pet_get` and
+  // `pet_dnd_set`; a phone without it shows the pairing remedy instead of
+  // offering a page that would come back `headless-host` or `unknown command`.
+  "pet.remote",
   // A paired device's Files page (ADR-0223 §9). Its presence says this host
   // answers the `files_library_*` arms over its own library; without it the
   // `files` surface stays closed on a paired client rather than opening onto
@@ -523,26 +523,11 @@ export const ENVIRONMENT_CATALOG_HOST_OPERATIONS = Object.freeze([
 ] as const)
 
 /**
- * Remote pet care (ADR-0219): the snapshot read, the care, shop, rename, hatch
- * and chat arms, and the five pet tables a paired device mirrors read-only.
- * The `sync:` markers name tables, like `INBOX_RELAY_HOST_OPERATIONS` does.
+ * The remote pet page (ADR-0273 §12): the live snapshot read and do not
+ * disturb. A paired device mirrors no pet table; everything it shows comes
+ * from `pet_get`.
  */
-export const PET_REMOTE_CARE_HOST_OPERATIONS = Object.freeze([
-  "pet_get",
-  "pet_act",
-  "pet_rename",
-  "pet_item_purchase",
-  "pet_item_apply",
-  "pet_soul_generate",
-  "pet_chat_send",
-  "pet_chat_list",
-  "pet_chat_clear",
-  "sync:petProfile",
-  "sync:petAchievements",
-  "sync:petInventory",
-  "sync:petCharacterBindings",
-  "sync:petActivityLog",
-] as const)
+export const PET_REMOTE_HOST_OPERATIONS = Object.freeze(["pet_get", "pet_dnd_set"] as const)
 
 /**
  * A paired device's Files page (ADR-0223 §9): the reads, every management
@@ -645,9 +630,9 @@ export function buildLocalHostFeatureManifest({
     // desktop-write source but has no pet: it answers every arm
     // `headless-host`, so advertising the feature there would send a phone
     // into a refusal it could have known about from the manifest.
-    features["pet.remote-care"] = {
+    features["pet.remote"] = {
       version: 1,
-      operations: [...PET_REMOTE_CARE_HOST_OPERATIONS],
+      operations: [...PET_REMOTE_HOST_OPERATIONS],
     }
     // Desktop only, for the same reason: the headless brain installs the arms
     // but holds no artifact store, canvas or Files library, and answers every

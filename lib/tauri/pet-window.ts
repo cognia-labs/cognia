@@ -167,32 +167,6 @@ export async function getPetWorkArea(): Promise<PetWorkArea | null> {
 }
 
 /**
- * One perchable window-top surface (desktop units). Mirrors the Rust `PetSurface`
- * DTO. `y` is the window's top edge; `x`/`width` its horizontal span.
- */
-export interface PetSurface {
-  x: number
-  y: number
-  width: number
-}
-
-/**
- * Enumerate perchable window-top surfaces on the pet's monitor (Windows only;
- * empty elsewhere). Returns `[]` off Tauri or on any failure — the overlay then
- * keeps its normal floor-wander behavior.
- */
-export async function getPetSurfaces(): Promise<PetSurface[]> {
-  if (!isTauri()) return []
-  try {
-    const res = await invoke<{ surfaces: PetSurface[] } | null>("pet_window_get_surfaces")
-    return res?.surfaces ?? []
-  } catch (err) {
-    tauriLog.warn("getPetSurfaces failed", { error: err })
-    return []
-  }
-}
-
-/**
  * Whether the overlay window is open: it exists and its latest lifecycle is
  * an open. A freshly built window that has not painted yet already counts.
  */
@@ -206,74 +180,9 @@ export async function isPetWindowOpen(): Promise<boolean> {
   }
 }
 
-/**
- * The pet's own box on screen, in desktop units. Mirrors the Rust
- * `PetPopupAnchor` DTO; see `popupAnchorForPetBox` in
- * `lib/pet/overlay-geometry.ts`.
- */
-export interface PetPopupAnchor {
-  x: number
-  y: number
-  width: number
-  height: number
-}
-
-/**
- * Options for opening the desktop-pet click popup window (label "pet-popup").
- * `width`/`height` are the LOGICAL size estimate; Rust resolves the placement
- * from `anchor` (above the pet, flipped below when there is no room, clamped
- * to the work area) and re-resolves it whenever the popup re-fits itself.
- * Mirrors the Rust `PetPopupOpts` DTO.
- */
-export interface PetPopupOpts {
-  width: number
-  height: number
-  anchor: PetPopupAnchor
-}
-
-/** Open (or show + re-place + focus) the desktop-pet click popup window. */
-export async function openPetPopup(opts: PetPopupOpts): Promise<boolean> {
-  if (!isTauri()) return false
-  try {
-    await invoke("open_pet_popup", { opts })
-    return true
-  } catch (err) {
-    tauriLog.warn("openPetPopup failed", { error: err })
-    return false
-  }
-}
-
-/** Hide the click popup window (Esc / explicit close). */
-export async function closePetPopup(): Promise<boolean> {
-  if (!isTauri()) return false
-  try {
-    await invoke("close_pet_popup")
-    return true
-  } catch (err) {
-    tauriLog.warn("closePetPopup failed", { error: err })
-    return false
-  }
-}
-
-/**
- * Fit the click popup window to its card (logical px). Rust re-places it
- * against the anchor it was opened for, so it never leaves the screen or
- * drifts away from the pet when the card grows or shrinks.
- */
-export async function resizePetPopup(width: number, height: number): Promise<boolean> {
-  if (!isTauri()) return false
-  try {
-    await invoke("pet_popup_resize", { width, height })
-    return true
-  } catch (err) {
-    tauriLog.warn("resizePetPopup failed", { error: err })
-    return false
-  }
-}
-
 // ── Native pet-window events ─────────────────────────────────────────────────
 // The Rust side broadcasts window-state changes it initiates itself (tray
-// toggle, click-through recovery, blur-hide, suspend/resume, monitor change)
+// toggle, click-through recovery, suspend/resume, monitor change)
 // so renderer state never silently desyncs from native mutations. Each
 // subscription returns a disposer; all are no-ops off Tauri.
 
@@ -324,21 +233,10 @@ export function onPetResume(handler: () => void): Disposer {
   return subscribe("pet://resume", () => handler())
 }
 
-/** Monitor topology / DPI changed — re-read the work area immediately. */
+/**
+ * Monitor topology, DPI or the work area changed: the figure re-clamps its
+ * window onto the visible desktop.
+ */
 export function onPetWorkAreaChanged(handler: () => void): Disposer {
   return subscribe("pet://work-area-changed", () => handler())
-}
-
-/** The popup was natively hidden (blur-to-close) — sync popup UI state. */
-export function onPetPopupHidden(handler: () => void): Disposer {
-  return subscribe("pet-popup://hidden", () => handler())
-}
-
-/**
- * The existing popup window was shown again. Rust reset it to the size
- * estimate, so the popup must fit itself to its card again even when the card
- * did not change size.
- */
-export function onPetPopupShown(handler: () => void): Disposer {
-  return subscribe("pet-popup://shown", () => handler())
 }

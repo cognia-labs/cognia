@@ -30,7 +30,6 @@ function makeSnapshot(fleet: GlanceFleetSlice | null = null): GlanceSnapshotV1 {
     agenda: null,
     activity: null,
     recents: null,
-    pet: null,
   }
 }
 
@@ -155,7 +154,7 @@ describe("speaksOnHome", () => {
     })
   })
 
-  it.each<GlanceModuleId>(["quota", "agenda", "pet"])("always lets %s speak", (id) => {
+  it.each<GlanceModuleId>(["quota", "agenda"])("always lets %s speak", (id) => {
     expect(speaksOnHome(entry(id), snapshot(null), [], null)).toBe(true)
     expect(
       speaksOnHome(entry(id), snapshot(null), [], { kind: "unavailable", reason: "host-offline" })

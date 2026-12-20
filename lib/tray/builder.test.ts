@@ -281,6 +281,35 @@ describe("buildTrayPayload", () => {
     expect(off[0]).toMatchObject({ id: "tray.autostart", checked: false })
   })
 
+  it("ticks the pet's do-not-disturb toggle from the live snapshot and hides it while the pet is off", () => {
+    const items: TrayMenuItem[] = [
+      {
+        kind: "action",
+        id: "tray.pet-dnd",
+        label: "tray.petDnd",
+        checked: true, // stale stored value — must be overridden by the snapshot
+        when: "pet.enabled",
+        payload: { kind: "command", commandId: "pet.toggle-dnd" },
+      },
+    ]
+    const quiet = buildTrayPayload({
+      items,
+      t,
+      snapshot: { ...snapshot, pet: { enabled: true, figureVisible: true, doNotDisturb: true } },
+    })
+    expect(quiet[0]).toMatchObject({ id: "tray.pet-dnd", label: "TRAY.PETDND", checked: true })
+
+    const awake = buildTrayPayload({
+      items,
+      t,
+      snapshot: { ...snapshot, pet: { enabled: true, figureVisible: false, doNotDisturb: false } },
+    })
+    expect(awake[0]).toMatchObject({ id: "tray.pet-dnd", checked: false })
+
+    expect(buildTrayPayload({ items, t, snapshot: { ...snapshot, pet: null } })).toEqual([])
+    expect(buildTrayPayload({ items, t, snapshot })).toEqual([])
+  })
+
   it("passes an explicit `checked` through for non-autostart toggles", () => {
     const items: TrayMenuItem[] = [
       {

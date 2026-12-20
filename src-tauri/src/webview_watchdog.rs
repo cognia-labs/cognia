@@ -91,7 +91,7 @@ const NATIVE_SERVICE_WORKER_RECOVERY: &str = include_str!("native-service-worker
 /// from mounting. Include the exact configured dev origin, never all localhost
 /// services, and keep embedded browser webviews out of the recovery path.
 pub fn should_recover_native_service_worker(webview_label: &str, load_finished: bool) -> bool {
-    load_finished && matches!(webview_label, "main" | "pet" | "pet-popup")
+    load_finished && matches!(webview_label, "main" | "pet")
 }
 
 pub fn native_service_worker_recovery_script(dev_url: Option<&tauri::Url>) -> String {
@@ -823,7 +823,7 @@ mod tests {
 
     #[test]
     fn native_worker_recovery_includes_pet_windows_without_arming_the_main_reveal() {
-        for label in ["main", "pet", "pet-popup"] {
+        for label in ["main", "pet"] {
             assert!(should_recover_native_service_worker(label, true));
             assert!(!should_recover_native_service_worker(label, false));
         }

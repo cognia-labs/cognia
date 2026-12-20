@@ -105,20 +105,13 @@
     "unavailable": "Couldn’t open dictation. Try your shortcut again."
   },
   "notSet": "Not set",
-  "petClean": "Pet: clean",
-  "petFeed": "Pet: feed",
   "petMoveDown": "Pet: move down",
   "petMoveLeft": "Pet: move left",
   "petMoveRight": "Pet: move right",
   "petMoveUp": "Pet: move up",
-  "petOpenPopup": "Pet: open quick menu",
-  "petPet": "Pet: pet",
-  "petPlay": "Pet: play",
   "petResetPosition": "Pet: reset position",
-  "petSleep": "Pet: sleep",
   "petToggleClickThrough": "Pet: toggle click-through",
   "petToggleWindow": "Toggle desktop pet",
-  "petTreat": "Pet: treat",
   "pressKey": "Press any key…",
   "record": "Record",
   "reservedWarning": "May conflict with the system {feature} shortcut",
@@ -146,5 +139,5 @@
     "searchPlaceholder": "Search shortcuts…",
     "title": "Keyboard shortcuts"
   },
-  "petToggleFocus": "Pet: toggle focus"
+  "petToggleDnd": "Pet: toggle do not disturb"
 }

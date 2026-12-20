@@ -373,7 +373,7 @@ test("web dev defers only optional implementations, keeping shared boot targets 
 test("the catalog gets only top-level table claims in host order, without any imports", () => {
   const files = renderRegistries({
     host: [
-      { id: "pet", file: "lib/pet/module.ts", value: { tables: ["petProfile"] } },
+      { id: "pet", file: "lib/pet/module.ts", value: { tables: ["petState"] } },
       {
         id: "crew",
         file: "lib/crew/module.ts",
@@ -390,5 +390,5 @@ test("the catalog gets only top-level table claims in host order, without any im
   const owners = files[GENERATED_TABLE_OWNERS]
   assert.ok(owners)
   assert.doesNotMatch(owners, /\bimport\b|syncOnly/)
-  assert.ok(owners.includes('[["members","crew"],["rooms","crew"],["petProfile","pet"]]'))
+  assert.ok(owners.includes('[["members","crew"],["rooms","crew"],["petState","pet"]]'))
 })

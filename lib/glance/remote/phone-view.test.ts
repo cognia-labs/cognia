@@ -35,7 +35,6 @@ function snapshot(tag: string, patch: Partial<GlanceSnapshotV1> = {}): GlanceSna
     agenda: { tag: `${tag}-agenda` } as unknown as GlanceSnapshotV1["agenda"],
     activity: { tag: `${tag}-activity` } as unknown as GlanceSnapshotV1["activity"],
     recents: { tag: `${tag}-recents` } as unknown as GlanceSnapshotV1["recents"],
-    pet: { tag: `${tag}-pet` } as unknown as GlanceSnapshotV1["pet"],
     ...patch,
   }
 }
@@ -103,8 +102,8 @@ describe("phoneOriginOf", () => {
 
   it("does not claim the host for a module whose slice is null in the snapshot", () => {
     const origin = phoneOriginOf(
-      "pet",
-      link({ remote: remote({ snapshot: snapshot("r", { pet: null }), receivedAt: 1 }) })
+      "agenda",
+      link({ remote: remote({ snapshot: snapshot("r", { agenda: null }), receivedAt: 1 }) })
     )
     expect(origin).toBeNull()
   })
@@ -178,7 +177,7 @@ describe("neededEntries", () => {
   const entries: GlanceMobileEntry[] = [
     { id: "fleet", size: "compact", hidden: false, home: true },
     { id: "usage", size: "standard", hidden: false, home: false },
-    { id: "pet", size: "standard", hidden: true, home: true },
+    { id: "quota", size: "standard", hidden: true, home: true },
     { id: "recents", size: "standard", hidden: false, home: true },
   ]
 

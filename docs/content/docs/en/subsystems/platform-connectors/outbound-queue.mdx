@@ -228,7 +228,7 @@ Four supporting modules keep the queue healthy and observable:
 - **`dlq-export.ts`** — `buildDlqDownload(rows, format)` (`lib/connectors/dlq-export.ts:105`) renders dead-letter rows as CSV or JSON for the Settings panel to hand to the browser download flow. The CSV column set (`CSV_FIELDS`, `:13`) round-trips id / adapter / conversation / status / attempts / timestamps / `lastError` / `idempotencyKey` with RFC-4180 escaping.
 - **`derive-job-badge.ts`** — `deriveJobBadge(inputs)` (`lib/connectors/derive-job-badge.ts:76`) is a pure UI helper computing one of `normal | paused-muted | paused-quiet-hours | circuit-blocked` for a queue row. It **uses the same `isInQuietRange` / `msUntilQuietRangeEnd` as the runner** (`derive-job-badge.ts:25`) so the badge the operator sees and the deferral the runtime applies always agree — the same `etaMs` ("resumes in 42 min") comes from the same function that scheduled the defer.
 
-Those two helpers are the range form of the one quiet-hours evaluator, `lib/notifications/policy/quiet-hours.ts`, which notification routing, goal pacing and the pet share too: `isInQuietRange(nowMs, from, to, tz)` supports cross-midnight windows, and `msUntilQuietRangeEnd(nowMs, to, tz)` is the ms until the range's `to` time next occurs on the wall clock of `tz`, across daylight-saving changes.
+Those two helpers are the range form of the one quiet-hours evaluator, `lib/notifications/policy/quiet-hours.ts`, which notification routing and goal pacing share too: `isInQuietRange(nowMs, from, to, tz)` supports cross-midnight windows, and `msUntilQuietRangeEnd(nowMs, to, tz)` is the ms until the range's `to` time next occurs on the wall clock of `tz`, across daylight-saving changes.
 
 ## Related
 

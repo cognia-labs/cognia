@@ -46,7 +46,7 @@ describe("finalizeDelta", () => {
   })
 
   it("reads the watermark through a custom cursor", async () => {
-    const delta = await finalizeDelta("petActivityLog", [{ id: "7" }], 3, false, (row) =>
+    const delta = await finalizeDelta("sessionUsage", [{ id: "7" }], 3, false, (row) =>
       Number(row.id)
     )
     expect(delta.next_since).toBe(7)

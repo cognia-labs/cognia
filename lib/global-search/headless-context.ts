@@ -127,7 +127,7 @@ export async function buildHeadlessSearchContext(
       reachableSettingsSections: new Set<string>(),
       recorderAvailable: false,
       petHostAvailable: false,
-      petConsoleReachable: false,
+      petSettingsReachable: false,
       theme: undefined,
       hasApiKey: false,
       pluginQuickActions: [],

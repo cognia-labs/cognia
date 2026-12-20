@@ -14,7 +14,6 @@ import { isLightweightRoute, LightweightRouteShell } from "./lightweight-route-s
 describe("isLightweightRoute", () => {
   it("matches the secondary window routes", () => {
     expect(isLightweightRoute("/pet-overlay")).toBe(true)
-    expect(isLightweightRoute("/pet-popup")).toBe(true)
     expect(isLightweightRoute("/island")).toBe(true)
     expect(isLightweightRoute("/selection-toolbar")).toBe(true)
     expect(isLightweightRoute("/selection-toolbar/region-picker.html")).toBe(true)

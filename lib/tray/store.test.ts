@@ -2,9 +2,18 @@ jest.mock("@/lib/tauri/store", () => ({
   getPref: jest.fn(),
   setPref: jest.fn(() => Promise.resolve()),
 }))
-jest.mock("@cognia/logging", () => ({
-  loggers: { tray: { warn: jest.fn(), info: jest.fn(), error: jest.fn(), debug: jest.fn() } },
-}))
+// Silence the tray logger only: the store's import graph reaches modules that
+// build their own scoped loggers at load time.
+jest.mock("@cognia/logging", () => {
+  const actual = jest.requireActual<typeof import("@cognia/logging")>("@cognia/logging")
+  return {
+    ...actual,
+    loggers: {
+      ...actual.loggers,
+      tray: { warn: jest.fn(), info: jest.fn(), error: jest.fn(), debug: jest.fn() },
+    },
+  }
+})
 
 import { getPref, setPref } from "@/lib/tauri/store"
 
@@ -16,6 +25,7 @@ import {
 } from "./defaults"
 import {
   ensureSyntheticEntries,
+  dropUnknownBuiltinItems,
   migrateRetiredNativePayloads,
   useTrayStore,
   __resetTrayStoreForTesting,
@@ -112,6 +122,77 @@ describe("migrateRetiredNativePayloads", () => {
       payload: { kind: "command", commandId: "pet.toggle-window" },
     })
     expect(items.some((it) => "id" in it && it.id === "tray.usage")).toBe(true)
+  })
+})
+
+describe("dropUnknownBuiltinItems", () => {
+  const show = DEFAULT_TRAY_ITEMS.find((it) => it.id === "tray.show")!
+  const allCommands = DEFAULT_TRAY_ITEMS.find((it) => it.id === "tray.all-commands")!
+  const command = (id: string, commandId: string): TrayMenuItem => ({
+    kind: "action",
+    id,
+    label: id,
+    payload: { kind: "command", commandId },
+  })
+  // A built-in submenu the current catalogue does not ship, as a layout saved
+  // when it did would hold it.
+  const unshipped: TrayMenuItem = {
+    kind: "submenu",
+    id: "tray.pet",
+    label: "tray.pet.title",
+    items: [command("tray.pet.feed", "pet.feed"), { kind: "separator", id: "tray.pet.sep-0" }],
+  }
+  const ids = (items: TrayMenuItem[]) => items.map((it) => it.id)
+
+  it("drops built-in ids the catalogue does not ship, rewriting nothing", () => {
+    const out = dropUnknownBuiltinItems([
+      show,
+      unshipped,
+      { kind: "separator", id: "tray.sep-9" },
+      show,
+    ])
+    expect(ids(out)).toEqual(["tray.show", "tray.show"])
+    expect(out[0]).toBe(show)
+  })
+
+  it("keeps the items the user added, whatever they name", () => {
+    const mine = command("user:slash:feed:abc", "pet.feed")
+    const plugin = command("user:tray-item:com.x.ping:def", "com.x.ping")
+    expect(dropUnknownBuiltinItems([mine, plugin])).toEqual([mine, plugin])
+  })
+
+  it("reaches into kept submenus", () => {
+    const stored: TrayMenuItem = {
+      ...(allCommands as Extract<TrayMenuItem, { kind: "submenu" }>),
+      items: [command("tray.gone", "gone"), command("user:kept:1", "kept")],
+    }
+    const [sub] = dropUnknownBuiltinItems([stored]) as Extract<TrayMenuItem, { kind: "submenu" }>[]
+    expect(sub!.id).toBe("tray.all-commands")
+    expect(ids(sub!.items)).toEqual(["user:kept:1"])
+  })
+
+  it("returns the same reference when every item is known", () => {
+    expect(dropUnknownBuiltinItems(DEFAULT_TRAY_ITEMS)).toBe(DEFAULT_TRAY_ITEMS)
+  })
+
+  it("is applied at hydrate", async () => {
+    getPrefMock.mockImplementation((key: string) =>
+      Promise.resolve(key === TRAY_LAYOUT_PREF ? [show, unshipped] : undefined)
+    )
+    await useTrayStore.getState().hydrate()
+    const items = useTrayStore.getState().items
+    expect(items.some((it) => it.id === "tray.pet")).toBe(false)
+    // Nothing takes its place: a saved layout only gains synthetic entries.
+    expect(items.some((it) => it.id === "tray.pet-dnd")).toBe(false)
+    expect(ids(items)).toEqual(["tray.show", "tray.usage"])
+  })
+
+  it("hydrates the defaults when nothing in the stored layout survives", async () => {
+    getPrefMock.mockImplementation((key: string) =>
+      Promise.resolve(key === TRAY_LAYOUT_PREF ? [unshipped] : undefined)
+    )
+    await useTrayStore.getState().hydrate()
+    expect(useTrayStore.getState().items).toBe(DEFAULT_TRAY_ITEMS)
   })
 })
 

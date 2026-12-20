@@ -63,7 +63,7 @@ test("recovers a desktop page already controlled by the stale PWA worker", async
   expect(result.reload).toHaveBeenCalledTimes(1)
 })
 
-test.each(["/pet-overlay", "/pet-popup"])(
+test.each(["/pet-overlay", "/island"])(
   "recovers a cached foreign document on the configured development origin %s",
   async (route) => {
     const result = await run({

@@ -45,10 +45,6 @@ jest.mock("@/lib/island/focus-request", () => ({ requestIslandFocus: jest.fn() }
 jest.mock("@/lib/island/projection-store", () => ({ getIslandProjection: jest.fn() }))
 jest.mock("@/lib/notifications/center-request", () => ({ requestNotificationCenter: jest.fn() }))
 jest.mock("@/lib/platform/window-role", () => ({ isMainAppWindow: jest.fn() }))
-jest.mock("@/lib/plugin/commands/registry", () => ({
-  executeCommand: jest.fn(),
-  getCommand: jest.fn(),
-}))
 jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn() }))
 jest.mock("@/lib/glance/plugin-actions", () => ({ runGlancePluginAction: jest.fn() }))
 jest.mock("@/lib/tauri/fleet", () => ({
@@ -93,7 +89,6 @@ import { requestIslandFocus } from "@/lib/island/focus-request"
 import { getIslandProjection } from "@/lib/island/projection-store"
 import { requestNotificationCenter } from "@/lib/notifications/center-request"
 import { isMainAppWindow } from "@/lib/platform/window-role"
-import { executeCommand, getCommand } from "@/lib/plugin/commands/registry"
 import { runGlancePluginAction } from "@/lib/glance/plugin-actions"
 import { isTauri } from "@/lib/tauri"
 import { isIslandWindowOpen, openIslandWindow } from "@/lib/tauri/fleet"
@@ -125,8 +120,6 @@ const requestFocusMock = requestIslandFocus as jest.Mock
 const projectionMock = getIslandProjection as jest.Mock
 const centerMock = requestNotificationCenter as jest.Mock
 const mainWindowMock = isMainAppWindow as jest.Mock
-const executeCommandMock = executeCommand as jest.Mock
-const getCommandMock = getCommand as jest.Mock
 const runPluginActionMock = runGlancePluginAction as jest.Mock
 const isTauriMock = isTauri as jest.Mock
 const islandOpenMock = isIslandWindowOpen as jest.Mock
@@ -233,8 +226,6 @@ describe("executeGlanceRequest", () => {
     projectionMock.mockReturnValue(null)
     requestFocusMock.mockResolvedValue(true)
     centerMock.mockReturnValue(true)
-    getCommandMock.mockReturnValue({ id: "pet.feed" })
-    executeCommandMock.mockResolvedValue(undefined)
     settingsState.settings = {}
     settingsState.save.mockReset()
     settingsState.save.mockResolvedValue(undefined)
@@ -353,7 +344,6 @@ describe("executeGlanceRequest", () => {
       ["scheduler", "app:t 1", "/scheduler?item=app%3At%201"],
       ["connectivity", undefined, "/settings?section=connectivity"],
       ["conversations", undefined, "/conversations"],
-      ["pet", undefined, "/settings?section=pet"],
       ["tray-actions", undefined, "/settings?section=desktop"],
       ["fleet", undefined, "/agent-runs"],
     ] as const)(
@@ -382,15 +372,15 @@ describe("executeGlanceRequest", () => {
 
     it("still navigates when focusing the window throws", async () => {
       windowShow.mockRejectedValue(new Error("no window"))
-      await expect(run(request({ kind: "open-owner", owner: "pet" }))).resolves.toBeNull()
-      expect(navigate).toHaveBeenCalledWith("/settings?section=pet")
+      await expect(run(request({ kind: "open-owner", owner: "conversations" }))).resolves.toBeNull()
+      expect(navigate).toHaveBeenCalledWith("/conversations")
     })
 
     it("does not touch the window outside Tauri", async () => {
       isTauriMock.mockReturnValue(false)
-      await run(request({ kind: "open-owner", owner: "pet" }))
+      await run(request({ kind: "open-owner", owner: "conversations" }))
       expect(getCurrentWindowMock).not.toHaveBeenCalled()
-      expect(navigate).toHaveBeenCalledWith("/settings?section=pet")
+      expect(navigate).toHaveBeenCalledWith("/conversations")
     })
   })
 
@@ -514,7 +504,7 @@ describe("executeGlanceRequest", () => {
         const entries = [
           { id: "usage", size: "expanded", hidden: false },
           { id: "fleet", size: "compact", hidden: false },
-          { id: "pet", size: "standard", hidden: true },
+          { id: "quota", size: "compact", hidden: true },
         ]
         await expect(run(request({ kind: "set-layout", entries }))).resolves.toBeNull()
         expect(settingsState.save).toHaveBeenCalledTimes(1)
@@ -649,32 +639,6 @@ describe("executeGlanceRequest", () => {
     })
   })
 
-  describe("pet-care", () => {
-    it.each(["pet.feed", "pet.play", "pet.pet", "pet.sleep", "pet.clean"] as const)(
-      "%s runs the registered command",
-      async (command) => {
-        await expect(run(request({ kind: "pet-care", command }))).resolves.toBeNull()
-        expect(getCommandMock).toHaveBeenCalledWith(command)
-        expect(executeCommandMock).toHaveBeenCalledWith(command)
-      }
-    )
-
-    it("resolves errors.commandUnavailable and runs nothing when the command is unknown", async () => {
-      getCommandMock.mockReturnValue(undefined)
-      await expect(run(request({ kind: "pet-care", command: "pet.feed" }))).resolves.toBe(
-        "errors.commandUnavailable"
-      )
-      expect(executeCommandMock).not.toHaveBeenCalled()
-    })
-
-    it("propagates a failing command", async () => {
-      executeCommandMock.mockRejectedValue(new Error("pet asleep"))
-      await expect(run(request({ kind: "pet-care", command: "pet.feed" }))).rejects.toThrow(
-        "pet asleep"
-      )
-    })
-  })
-
   describe("plugin-action", () => {
     it("runs the action through the plugin action runner and answers its result", async () => {
       runPluginActionMock.mockResolvedValue(null)
@@ -709,7 +673,6 @@ describe("remoteGlanceSnapshot", () => {
     agenda: null,
     activity: null,
     recents: null,
-    pet: null,
   } as unknown as Parameters<typeof remoteGlanceSnapshot>[0]
   const tray = normalizeGlancePanelSettings({ preset: "minimal", width: "wide" })
 
@@ -1208,12 +1171,16 @@ describe("GlancePublisherInitializer", () => {
         { kind: "set-max-height", maxHeight: 99999, requestId: "r", consumer: "tray-panel" },
       ],
       [
-        "an unknown pet command",
-        { kind: "pet-care", command: "pet.explode", requestId: "r", consumer: "tray-panel" },
+        "the retired pet-care request (ADR-0273)",
+        { kind: "pet-care", command: "pet.feed", requestId: "r", consumer: "tray-panel" },
       ],
       [
         "a bad owner",
         { kind: "open-owner", owner: "elsewhere", requestId: "r", consumer: "tray-panel" },
+      ],
+      [
+        "the retired pet owner (ADR-0273)",
+        { kind: "open-owner", owner: "pet", requestId: "r", consumer: "tray-panel" },
       ],
     ])("ignores %s without executing or answering", async (_name, payload) => {
       const sources = makeSources()
@@ -1224,7 +1191,6 @@ describe("GlancePublisherInitializer", () => {
       await flush()
       expect(sources.quota.refreshAll).not.toHaveBeenCalled()
       expect(settingsState.save).not.toHaveBeenCalled()
-      expect(executeCommandMock).not.toHaveBeenCalled()
       expect(sendResultMock).not.toHaveBeenCalled()
     })
 

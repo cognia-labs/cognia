@@ -148,6 +148,16 @@ describe("normalizeMobileEntries", () => {
     expect([...ids(out)].sort()).toEqual([...GLANCE_MODULE_IDS].sort())
   })
 
+  it("drops a pet entry stored before ADR-0273 retired the pet glance", () => {
+    const out = normalizeMobileEntries([
+      { id: "pet", size: "standard", hidden: false, home: true },
+      { id: "fleet", size: "compact", hidden: false, home: true },
+    ])
+    expect(out[0]).toEqual({ id: "fleet", size: "compact", hidden: false, home: true })
+    expect(ids(out)).not.toContain("pet")
+    expect([...ids(out)].sort()).toEqual([...GLANCE_MODULE_IDS].sort())
+  })
+
   it("degrades an unsupported size and defaults a missing or unknown one", () => {
     const out = normalizeMobileEntries([
       { id: "agenda", size: "expanded", hidden: false },
@@ -276,9 +286,9 @@ describe("normalizeGlanceMobileSettings", () => {
       mobileLayoutFromPreset("balanced")
     )
     const out = normalizeGlanceMobileSettings({
-      entries: [{ id: "pet", size: "standard", hidden: false, home: true }],
+      entries: [{ id: "agenda", size: "standard", hidden: false, home: true }],
     })
-    expect(out.entries[0]).toEqual({ id: "pet", size: "standard", hidden: false, home: true })
+    expect(out.entries[0]).toEqual({ id: "agenda", size: "standard", hidden: false, home: true })
     expect(out.entries).toHaveLength(GLANCE_MODULE_IDS.length)
   })
 
@@ -314,7 +324,7 @@ describe("homeEntries", () => {
     const entries: GlanceMobileEntry[] = [
       entry("usage", true),
       entry("fleet", false),
-      { ...entry("pet", true), hidden: true },
+      { ...entry("agenda", true), hidden: true },
       entry("recents", true),
     ]
     expect(ids(homeEntries(entries))).toEqual(["usage", "recents"])
@@ -343,9 +353,12 @@ describe("mobileEntriesFromDesktop", () => {
 
   it("starts a newly shown module unpinned", () => {
     const current = mobileLayoutFromPreset("minimal")
-    // pet is hidden on the phone and visible on the desktop copy.
-    const out = mobileEntriesFromDesktop([{ id: "pet", size: "standard", hidden: false }], current)
-    expect(out[0]).toEqual({ id: "pet", size: "standard", hidden: false, home: false })
+    // agenda is hidden on the phone and visible on the desktop copy.
+    const out = mobileEntriesFromDesktop(
+      [{ id: "agenda", size: "standard", hidden: false }],
+      current
+    )
+    expect(out[0]).toEqual({ id: "agenda", size: "standard", hidden: false, home: false })
   })
 
   it("never pins a module the desktop hides", () => {

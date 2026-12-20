@@ -9244,27 +9244,23 @@ describe("agent self-invocation tools (Skill / SlashCommand / spawn_task / sessi
     expect(opts.permissionRuleset?.template_list).toBeUndefined()
   })
 
-  it("appends the pet tools only when opted in, with their consent tier", async () => {
+  it("appends the pet tool only when opted in, with its consent tier", async () => {
     // The pet module offers its tools on the desktop host only.
     const platform = detectPlatform as jest.Mock
     platform.mockReturnValue("tauri")
     try {
       const off = await resolveSendOptions({ character: makeChar({ id: "c1" }) })
-      expect(toolNames(off)).not.toContain("pet_status")
+      expect(toolNames(off)).not.toContain("pet_show")
       // The tier must not be surfaced apart from the tools it governs: a rule for
       // a tool the turn never offers is inert payload, and it would break the
       // "no rules configured, no ruleset at all" invariant that keeps
       // SendOptions byte-identical for the provider prompt cache.
-      expect(off.permissionRuleset?.pet_status).toBeUndefined()
+      expect(off.permissionRuleset?.pet_show).toBeUndefined()
 
       const on = await resolveSendOptions({
         character: makeChar({ id: "c1" }),
         appSettings: { selfInvokeTools: { pet: true } } as AppSettings,
       })
-      for (const name of ["pet_status", "pet_care", "pet_say", "pet_reward"]) {
-        expect(toolNames(on)).toContain(name)
-        expect(on.permissionRuleset?.[name]).toBe("allow")
-      }
       // The one that raises an always-on-top window over the user's screen.
       expect(toolNames(on)).toContain("pet_show")
       expect(on.permissionRuleset?.pet_show).toBe("ask")
@@ -9339,7 +9335,7 @@ describe("agent self-invocation tools (Skill / SlashCommand / spawn_task / sessi
     "withholds BOTH the tools and their tier off the desktop shell: %s (ADR-0058 D9)",
     async (_label, nativeMobile) => {
       // The pet runs only in the desktop app, so surfacing the tier anywhere else
-      // would leave ten permission rules governing tools that can only refuse:
+      // would leave a permission rule governing a tool that can only refuse:
       // the inert payload this file warns about twice. The detected platform
       // stays the suite default ("web") for both hosts.
       const mobile = isNativeMobile as jest.Mock
@@ -9349,8 +9345,7 @@ describe("agent self-invocation tools (Skill / SlashCommand / spawn_task / sessi
           character: makeChar({ id: "c1" }),
           appSettings: { selfInvokeTools: { pet: true } } as AppSettings,
         })
-        expect(toolNames(opts)).not.toContain("pet_status")
-        expect(opts.permissionRuleset?.pet_status).toBeUndefined()
+        expect(toolNames(opts)).not.toContain("pet_show")
         expect(opts.permissionRuleset?.pet_show).toBeUndefined()
       } finally {
         mobile.mockReturnValue(false)

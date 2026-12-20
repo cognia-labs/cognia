@@ -224,18 +224,6 @@ export interface GlanceRecentsSlice {
 
 export const GLANCE_RECENTS_MAX_ROWS = 5
 
-/* ── Pet ─────────────────────────────────────────────────────────────── */
-
-export interface GlancePetSlice {
-  updatedAt: number
-  enabled: boolean
-  mood: "content" | "happy" | "tired" | "lonely" | "grumpy" | null
-  condition: "well" | "unwell" | null
-  energy: number
-  moodLevel: number
-  bond: number
-}
-
 /* ── Get started (ADR-0270 amendment A3) ─────────────────────────────── */
 
 /** The first steps, in the order they are listed. */
@@ -342,7 +330,6 @@ export interface GlanceSnapshotV1 {
   agenda: GlanceAgendaSlice | null
   activity: GlanceActivitySlice | null
   recents: GlanceRecentsSlice | null
-  pet: GlancePetSlice | null
   /**
    * Get started. Always built on the device that shows it, never taken from a
    * paired desktop: the steps are this device's. Absent on a snapshot built

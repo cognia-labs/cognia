@@ -86,8 +86,6 @@ import {
   ConnectorWaitReplyConfig,
   CronConfig,
   DesktopEventTriggerConfig,
-  PetEventTriggerConfig,
-  PetInteractConfig,
   GenericJsonConfig,
   GoalAnalyticsConfig,
   GoalCompletedTriggerConfig,
@@ -223,7 +221,6 @@ const REGISTRY: Partial<Record<WorkflowNodeKind, NodeConfigComponent>> = {
   "trigger.integration.event": IntegrationEventTriggerConfig,
   "trigger.team": TeamTriggerConfig,
   "trigger.desktop.event": DesktopEventTriggerConfig,
-  "trigger.pet.event": PetEventTriggerConfig,
   "trigger.issue.event": IssueEventTriggerConfig,
   // Actions: characters
   "action.character.send": CharacterSendConfig,
@@ -231,7 +228,6 @@ const REGISTRY: Partial<Record<WorkflowNodeKind, NodeConfigComponent>> = {
   "action.character.update": CharacterUpdateConfig,
   // Actions: agent
   "action.agent.turn": AgentTurnConfig,
-  "action.pet.interact": PetInteractConfig,
   // Actions: human-in-the-loop (ADR 0061 P2)
   "action.approval.request": ApprovalRequestConfig,
   "action.humanInput.request": HumanInputRequestConfig,

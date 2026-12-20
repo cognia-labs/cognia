@@ -21,7 +21,6 @@ import { useLiveQuery } from "dexie-react-hooks"
 import { useLocale, useTranslations } from "next-intl"
 
 import { useCostBudgetStatus } from "@/hooks/usage/use-cost-budget-status"
-import { useTopic } from "@/hooks/use-topic"
 import { useUsageGlance } from "@/hooks/usage/use-usage-glance"
 import { filterExposedSessions } from "@/lib/chat/session-exposure"
 import { getDb } from "@/lib/db/schema"
@@ -31,7 +30,6 @@ import {
   NO_RUNNING_WORKFLOWS,
   summarizeRunningWorkflows,
 } from "@/lib/glance/build-fleet"
-import { buildPetSlice } from "@/lib/glance/build-pet"
 import { buildPluginsSlice } from "@/lib/glance/build-plugins"
 import { glancePluginModules } from "@/lib/glance/plugin-registry"
 import { buildRecentsSlice, type RecentSessionInput } from "@/lib/glance/build-recents"
@@ -228,11 +226,6 @@ export function useGlanceSources(
     []
   )
 
-  // Pet: read from its `pet.status` topic (ADR-0250 §14), which the pet's
-  // publisher keeps current from the stored profile while it is switched on.
-  const petOn = on("pet")
-  const petStatus = useTopic("pet.status", petOn)
-
   // Get started: this device's first steps, never a paired desktop's.
   const start = useGlanceStart(on("start"), now)
 
@@ -299,10 +292,6 @@ export function useGlanceSources(
     () => (recentsOn ? buildRecentsSlice(recentRows, activeSessionId, now) : null),
     [recentsOn, recentRows, activeSessionId, now]
   )
-  const petSlice = useMemo(
-    () => (petOn ? buildPetSlice(petStatus, now) : null),
-    [petOn, petStatus, now]
-  )
 
   const body = useMemo<GlanceSnapshotBody>(
     () => ({
@@ -317,7 +306,6 @@ export function useGlanceSources(
       agenda,
       activity,
       recents: recentsSlice,
-      pet: petSlice,
       start,
       plugins,
     }),
@@ -333,7 +321,6 @@ export function useGlanceSources(
       agenda,
       activity,
       recentsSlice,
-      petSlice,
       start,
       plugins,
     ]

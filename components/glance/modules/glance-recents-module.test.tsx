@@ -44,7 +44,6 @@ function makeSnapshot(recents: GlanceRecentsSlice | null): GlanceSnapshotV1 {
     agenda: null,
     activity: null,
     recents,
-    pet: null,
   }
 }
 

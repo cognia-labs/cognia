@@ -5,7 +5,6 @@ import {
   listPetMediaPacks,
 } from "./pet-media-packs"
 import { createRecreatedDbTestFixture } from "./test-fixture"
-import { recordTombstones } from "./tombstones"
 import { getDb, activateAccountDatabase, clearAccountDatabaseSelection } from "./schema"
 import type { MediaPackAsset } from "@/lib/pet/media-packs/manifest"
 const fixture = createRecreatedDbTestFixture()
@@ -73,8 +72,6 @@ it("deletes the pack and clears its active setting and character binding atomica
       enabled: true,
       anchor: "bottom-right",
       motion: "auto",
-      mutedBubbles: false,
-      size: 96,
       skinId: "media",
       activeMediaPackId: "mp_test",
     },
@@ -88,20 +85,4 @@ it("deletes the pack and clears its active setting and character binding atomica
   expect(await getPetMediaPack("mp_test")).toBeUndefined()
   expect((await db.settings.get("singleton"))?.petSettings).toMatchObject({ skinId: "svg" })
   expect((await db.petCharacterBindings.get("test"))?.skin).toBeUndefined()
-})
-
-it("stamps a cleared binding past every binding watermark after a host clock rollback (F43)", async () => {
-  await addPetMediaPack(pack())
-  const db = getDb()
-  const watermark = Date.now() + 60 * 60 * 1000
-  await recordTombstones("petCharacterBindings", ["removed-character"], watermark)
-  await db.petCharacterBindings.put({
-    characterId: "test",
-    skin: { skinId: "media", packId: "mp_test" },
-    updatedAt: new Date(watermark - 1_000).toISOString(),
-  })
-  await deletePetMediaPack("mp_test")
-  const binding = await db.petCharacterBindings.get("test")
-  expect(binding?.skin).toBeUndefined()
-  expect(Date.parse(binding!.updatedAt)).toBeGreaterThan(watermark)
 })

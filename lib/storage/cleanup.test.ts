@@ -557,10 +557,16 @@ describe("cleanupCategories", () => {
   })
 
   it("does not delete protected categories even when supplied directly", async () => {
-    await getDb().petProfile.put({ id: "global" } as never)
+    await getDb().petState.put({
+      id: "pet",
+      characterId: null,
+      conversationId: null,
+      dndUntil: null,
+      updatedAt: 1,
+    })
     const result = await cleanupCategories({ categories: ["pet", "settings"] })
     expect(result.deletedItems).toBe(0)
-    expect(await getDb().petProfile.get("global")).toBeDefined()
+    expect(await getDb().petState.get("pet")).toBeDefined()
   })
   it("deletes rows in the requested category and returns a per-category detail", async () => {
     await seedHistory(2)

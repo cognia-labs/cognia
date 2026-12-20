@@ -68,6 +68,9 @@ it("keeps dropped tables as null keys and out of the database", () => {
   // `workflowTriggers` joined them in v260, the Code Wiki + retrieval
   // migration tables in v263, `trustedWorkspaces` in v265, the workspace
   // directory in v270 and three retired projections in v273–v275.
+  // v282 (ADR-0273) dropped the whole nurture game: the profile, its care-log
+  // ledger, unlocked achievements, owned items, and the private transcript's
+  // v2 store — `petState` is now the pet's one surviving row.
   expect(dropped).toEqual([
     "trustedWorkspaces",
     "pluginScheduledJobs",
@@ -76,7 +79,12 @@ it("keeps dropped tables as null keys and out of the database", () => {
     "wikiManifest",
     "workflowTriggers",
     "syncCursors",
+    "petProfile",
+    "petActivityLog",
+    "petAchievements",
     "petConversation",
+    "petConversationV2",
+    "petInventory",
     "wikiLintResults",
     "opticalArchives",
     "agentCanonicalSessions",

@@ -79,7 +79,6 @@ export function mergePhoneSnapshot(
     quota: take("quota"),
     agenda: take("agenda"),
     activity: take("activity"),
-    pet: take("pet"),
     // The desktop's plugins, never the phone's own: one source per module.
     plugins: remote?.plugins ?? null,
   }

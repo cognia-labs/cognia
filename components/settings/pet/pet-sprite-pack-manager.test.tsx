@@ -5,7 +5,7 @@ const addPetSpritePack = jest.fn()
 const deletePetSpritePack = jest.fn()
 const listSkills = jest.fn()
 const validateSpriteV2Import = jest.fn()
-const seedMainChat = jest.fn()
+const seedHatchChatMock = jest.fn()
 const rememberHatchSession = jest.fn()
 const push = jest.fn()
 
@@ -22,8 +22,8 @@ jest.mock("@/lib/pet/sprite-v2/import", () => ({
   ...jest.requireActual("@/lib/pet/sprite-v2/import"),
   validateSpriteV2Import: (...args: unknown[]) => validateSpriteV2Import(...args),
 }))
-jest.mock("@/lib/pet/chat/seed-main-chat", () => ({
-  seedMainChat: (...args: unknown[]) => seedMainChat(...args),
+jest.mock("@/lib/pet/hatch/seed-hatch-chat", () => ({
+  seedHatchChat: (...args: unknown[]) => seedHatchChatMock(...args),
 }))
 jest.mock("@/lib/pet/hatch/hatch-sessions", () => ({
   rememberHatchSession: (...args: unknown[]) => rememberHatchSession(...args),
@@ -51,7 +51,7 @@ describe("PetSpritePackManager", () => {
     deletePetSpritePack.mockReset()
     listSkills.mockReset().mockResolvedValue([])
     validateSpriteV2Import.mockReset()
-    seedMainChat.mockReset().mockResolvedValue("session-1")
+    seedHatchChatMock.mockReset().mockResolvedValue("session-1")
     rememberHatchSession.mockReset()
     push.mockReset()
     mockIsTauri.mockReset().mockReturnValue(true)
@@ -99,9 +99,9 @@ describe("PetSpritePackManager", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "create" }))
 
-    await waitFor(() => expect(seedMainChat).toHaveBeenCalledTimes(1))
-    expect(seedMainChat.mock.calls[0][0]).toContain("$hatch-pet")
-    expect(seedMainChat.mock.calls[0][0]).toContain("a paperclip dragon")
+    await waitFor(() => expect(seedHatchChatMock).toHaveBeenCalledTimes(1))
+    expect(seedHatchChatMock.mock.calls[0][0]).toContain("$hatch-pet")
+    expect(seedHatchChatMock.mock.calls[0][0]).toContain("a paperclip dragon")
     // The chat it opens offers to import what the agent hatches (ADR-0058 D21).
     expect(rememberHatchSession).toHaveBeenCalledWith("session-1")
     expect(push).toHaveBeenCalledWith("/")

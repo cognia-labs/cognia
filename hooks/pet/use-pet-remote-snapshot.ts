@@ -1,31 +1,27 @@
-// The paired desktop's live pet snapshot (`pet_get`, ADR-0219), for the
-// remote console.
+// The paired desktop's live pet snapshot (`pet_get`, ADR-0219 as amended by
+// ADR-0273 §12), for the remote pet pane of a phone or browser shell.
 //
-// The mirror tables paint the pet, but three things a care UI needs are not in
-// any table: whether the desktop would accept an action at all, how long each
-// action is still cooling down on the DESKTOP clock, and the presentation flags
-// that live in its settings. This hook keeps that answer fresh:
+// Nothing about the pet is mirrored to this device any more, so the snapshot is
+// the whole picture: the figure, whether it is open on the desktop, and do not
+// disturb. The hook keeps it fresh:
 //
-//   - on mount, and whenever the window regains focus or becomes visible
-//     (a phone coming back from the lock screen);
-//   - when the host invalidates a pet table (`sync://invalidate`), which is
-//     how a feed made on the desktop reaches the phone without a pull;
-//   - after every remote action (the actions hook calls `refresh`).
+//   - on mount and when the host changes;
+//   - every `PET_REMOTE_SNAPSHOT_POLL_MS` while the window is visible, with one
+//     catch-up fetch when it becomes visible again (a phone coming back from
+//     the lock screen);
+//   - when the window regains focus;
+//   - after a remote write (the pane calls `refresh`).
 //
-// A failed refresh keeps the last good snapshot and reports why, so the
-// console can say "couldn't reach your desktop" over the state it last saw
-// rather than blanking the page.
+// A failed refresh keeps the last good snapshot and reports why, so the pane
+// can say "couldn't reach your desktop" over the state it last saw rather than
+// blanking the page.
 
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { useDocumentHidden } from "@/hooks/use-document-hidden"
 import { PetRemoteSnapshotError, type PetRemoteClient } from "@/lib/pet/remote/client"
-import {
-  livePetRemoteClient,
-  subscribeLivePetTransport,
-  type PetTransportSubscribe,
-} from "@/lib/pet/remote/live-transport"
-import { isPetMirrorTable } from "@/lib/pet/remote/mirror"
+import { livePetRemoteClient } from "@/lib/pet/remote/live-transport"
 import type { PetRemoteSnapshot } from "@/lib/pet/remote/types"
 
 export type PetRemoteSnapshotFailure =
@@ -37,7 +33,7 @@ export type PetRemoteSnapshotFailure =
 export interface PetRemoteSnapshotState {
   /** Undefined until the desktop first answers. */
   snapshot: PetRemoteSnapshot | undefined
-  /** This device's clock when `snapshot` arrived; cooldowns age from it. */
+  /** This device's clock when `snapshot` arrived; host times age from it. */
   fetchedAt: number | null
   /** Why the latest refresh failed, or null after a success. */
   error: PetRemoteSnapshotFailure | null
@@ -47,14 +43,18 @@ export interface PetRemoteSnapshotState {
 
 export interface UsePetRemoteSnapshotDeps {
   getClient?: () => PetRemoteClient
-  subscribe?: PetTransportSubscribe
   now?: () => number
   /** Active remote host identity; changing it drops stale snapshot state and re-fetches. */
   hostId?: string | null
+  /** Poll period while visible. Defaults to `PET_REMOTE_SNAPSHOT_POLL_MS`. */
+  pollMs?: number
 }
 
-/** Invalidations arrive per table, five tables per reset; one fetch answers them all. */
-export const PET_SNAPSHOT_INVALIDATE_COALESCE_MS = 200
+/**
+ * How often a visible pane asks again. Do not disturb and the figure's
+ * visibility change on the scale of minutes, and a write refreshes at once.
+ */
+export const PET_REMOTE_SNAPSHOT_POLL_MS = 30_000
 
 const systemNow = () => Date.now()
 
@@ -68,21 +68,19 @@ interface SnapshotData {
   error: PetRemoteSnapshotFailure | null
 }
 
+const EMPTY: SnapshotData = { snapshot: undefined, fetchedAt: null, error: null }
+
 export function usePetRemoteSnapshot(
   enabled: boolean,
   deps: UsePetRemoteSnapshotDeps = {}
 ): PetRemoteSnapshotState {
   const getClient = deps.getClient ?? livePetRemoteClient
-  const subscribe = deps.subscribe ?? subscribeLivePetTransport
   const now = deps.now ?? systemNow
   const hostId = deps.hostId
-  const [data, setData] = useState<SnapshotData>({
-    snapshot: undefined,
-    fetchedAt: null,
-    error: null,
-  })
+  const pollMs = deps.pollMs ?? PET_REMOTE_SNAPSHOT_POLL_MS
+  const [data, setData] = useState<SnapshotData>(EMPTY)
   // Only the newest request may write: a slow answer to an older refresh must
-  // not overwrite a newer one.
+  // not overwrite a newer one, and nothing from a previous host survives.
   const sequence = useRef(0)
   const mounted = useRef(true)
   const prevHostId = useRef<string | null | undefined>(hostId)
@@ -91,11 +89,11 @@ export function usePetRemoteSnapshot(
     if (prevHostId.current === hostId) return
     prevHostId.current = hostId
     sequence.current += 1
-    setData({ snapshot: undefined, fetchedAt: null, error: null })
+    setData(EMPTY)
   }, [hostId])
 
-  // Fetching and applying are split so the effect below only ever sets state
-  // from a promise callback, never synchronously in its own body.
+  // Fetching and applying are split so the effects below only ever set state
+  // from a promise callback, never synchronously in their own body.
   const load = useCallback(async (): Promise<LoadResult> => {
     const ticket = ++sequence.current
     try {
@@ -140,81 +138,45 @@ export function usePetRemoteSnapshot(
       void load().then(apply)
     }
     run()
+    window.addEventListener("focus", run)
+    return () => window.removeEventListener("focus", run)
+  }, [enabled, hostId, load, apply])
 
-    const onFocus = run
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") run()
-    }
-    window.addEventListener("focus", onFocus)
-    document.addEventListener("visibilitychange", onVisibility)
+  // Poll only while the window is visible: a hidden pane has no one to show
+  // the answer to, and a phone in a pocket should not keep the desktop busy.
+  const hidden = useDocumentHidden()
+  useEffect(() => {
+    if (!enabled || hidden) return
+    const timer = setInterval(() => {
+      void load().then(apply)
+    }, pollMs)
+    return () => clearInterval(timer)
+  }, [enabled, hidden, pollMs, load, apply])
 
-    let pending: ReturnType<typeof setTimeout> | null = null
-    const stopInvalidations = subscribe<{ table?: unknown } | undefined>(
-      "sync://invalidate",
-      (payload) => {
-        // An untabled frame is "pull everything", which includes the pet.
-        const table = payload?.table
-        if (table !== undefined && !isPetMirrorTable(table)) return
-        if (pending !== null) return
-        pending = setTimeout(() => {
-          pending = null
-          run()
-        }, PET_SNAPSHOT_INVALIDATE_COALESCE_MS)
-      }
-    )
-
-    return () => {
-      window.removeEventListener("focus", onFocus)
-      document.removeEventListener("visibilitychange", onVisibility)
-      if (pending !== null) clearTimeout(pending)
-      stopInvalidations()
-    }
-  }, [enabled, hostId, load, apply, subscribe])
+  // One catch-up fetch when the window becomes visible again (a phone back
+  // from the lock screen), so the pane does not show a stale do not disturb
+  // until the next tick.
+  const wasHidden = useRef(hidden)
+  useEffect(() => {
+    const cameBack = wasHidden.current && !hidden
+    wasHidden.current = hidden
+    if (enabled && cameBack) void load().then(apply)
+  }, [enabled, hidden, load, apply])
 
   return { ...data, refresh }
 }
 
-export interface RemoteActionCooldown {
-  /** Ms until `kind` is accepted again by the desktop; 0 = ready. */
-  remaining: (kind: string) => number
-}
-
 /**
- * The care buttons' cooldowns, aged on this device's clock from the moment the
- * snapshot arrived. Reading the mirrored `interactionGate` instead would
- * compare desktop timestamps against the phone's clock, and two clocks a few
- * seconds apart greyed a ready button (or offered one the desktop refused).
+ * When the host's do not disturb ends on THIS device's clock, or null when it
+ * is off. Aged from the host's own timestamps: comparing the host's `dndUntil`
+ * with this device's clock directly would be off by however far the two
+ * clocks disagree. A stretch that has already run out reads as an end in the
+ * past, which `usePetDnd` treats as off.
  */
-export function useRemoteActionCooldown(
+export function petRemoteDndEnd(
   snapshot: PetRemoteSnapshot | undefined,
-  fetchedAt: number | null,
-  deps: { now?: () => number; tickMs?: number } = {}
-): RemoteActionCooldown {
-  const clock = deps.now ?? systemNow
-  const tickMs = deps.tickMs ?? 250
-  const cooldowns = useMemo(() => snapshot?.summary?.cooldowns ?? {}, [snapshot])
-  const [now, setNow] = useState(() => clock())
-
-  useEffect(() => {
-    if (fetchedAt === null) return
-    const deadline = Math.max(0, ...Object.values(cooldowns)) + fetchedAt
-    if (deadline <= clock()) return
-    const id = setInterval(() => {
-      const current = clock()
-      setNow(current)
-      if (current >= deadline) clearInterval(id)
-    }, tickMs)
-    return () => clearInterval(id)
-  }, [cooldowns, fetchedAt, clock, tickMs])
-
-  return {
-    remaining: (kind) => {
-      const total = cooldowns[kind] ?? 0
-      if (total <= 0 || fetchedAt === null) return 0
-      // Clamped to the snapshot's own figure: until the ticker first runs,
-      // `now` may predate `fetchedAt`, which would read as longer than the
-      // desktop said.
-      return Math.min(total, Math.max(0, fetchedAt + total - now))
-    },
-  }
+  fetchedAt: number | null
+): number | null {
+  if (!snapshot || snapshot.dndUntil === null || fetchedAt === null) return null
+  return fetchedAt + Math.max(0, snapshot.dndUntil - snapshot.hostTime)
 }

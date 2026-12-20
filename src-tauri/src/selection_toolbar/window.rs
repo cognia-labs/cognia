@@ -198,7 +198,7 @@ pub(super) fn set_windows_interactive(
 
 /// Every display, in desktop units, primary first (the last-resort anchor in
 /// `desktop_space::resolve_anchor` is the first display's work area). Shared
-/// with the other desktop overlays (chat copilot, pet popup).
+/// with the other desktop overlays (chat copilot, pet).
 pub(crate) fn desktop_monitors<R: Runtime>(app: &AppHandle<R>) -> Vec<DesktopMonitor> {
     let primary = app
         .primary_monitor()

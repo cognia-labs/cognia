@@ -1,5 +1,5 @@
-// Drives a loaded Live2D model's mouth while the pet is "speaking" (a bubble is
-// visible). The engine runs its own per-frame update loop and emits lifecycle
+// Drives a loaded Live2D model's mouth while the pet is "speaking" (the
+// renderer's `speaking`: a reply is arriving). The engine runs its own per-frame update loop and emits lifecycle
 // events on the internal model; we hook `beforeModelUpdate` — which fires AFTER
 // motions/expressions have set their parameters but BEFORE the core model commits
 // them to the renderer — and overwrite the mouth-open parameter with the synthetic

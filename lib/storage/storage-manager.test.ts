@@ -503,7 +503,7 @@ describe("row size estimation", () => {
   })
 
   it("still falls back to serialization for a row with no declared size", async () => {
-    await getDb().petAchievements.put({ id: "first-xp", unlockedAt: 1 } as never)
+    await getDb().petCharacterBindings.put({ characterId: "c1", updatedAt: 1 } as never)
     const stats = await StorageManager.getStats()
     const pet = stats.byCategory.find((row) => row.category === "pet")
     expect(pet!.totalSize).toBeGreaterThan(0)

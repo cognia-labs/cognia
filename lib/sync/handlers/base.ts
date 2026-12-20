@@ -36,9 +36,10 @@ export interface SyncHandlerOptions<TRow extends { id: string }> {
   /**
    * Optional override for how tombstoned ids are removed. Defaults to
    * `getTable().bulkDelete(ids)`, which is right whenever the wire id IS the
-   * local primary key. A table whose key is not a string (`petActivityLog`'s
-   * auto-increment number) maps the ids back here, or `bulkDelete` would look
-   * for string keys that do not exist and silently delete nothing.
+   * local primary key and nothing else hangs off the row. A table whose rows
+   * feed derived state (`sessionUsage` retracts them from its rollups), or
+   * whose local key is not the wire id, removes them here, or `bulkDelete`
+   * would leave the derived state counting them or delete nothing at all.
    *
    * Called once per slice, like {@link applyRows}.
    */

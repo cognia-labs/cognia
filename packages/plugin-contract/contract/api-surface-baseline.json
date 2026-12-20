@@ -743,14 +743,7 @@
       "authorPath": "ctx.pet",
       "runtimes": ["frontend", "hybrid"],
       "platforms": ["desktop", "web", "mobile"],
-      "methods": [
-        "pet.emitEvent",
-        "pet.getRemainingBudget",
-        "pet.getSummary",
-        "pet.getView",
-        "pet.interact",
-        "pet.onEvent"
-      ]
+      "methods": ["pet.getAvailability", "pet.getView", "pet.onEvent"]
     },
     {
       "id": "project",

@@ -326,24 +326,6 @@
       "formFactor": "block"
     },
     {
-      "id": "pet.console.tab",
-      "kind": "ui-slot",
-      "stability": "stable",
-      "status": "implemented",
-      "introducedIn": "0.1.0",
-      "permission": "extension:ui",
-      "formFactor": "panel"
-    },
-    {
-      "id": "pet.panel.actions",
-      "kind": "ui-slot",
-      "stability": "stable",
-      "status": "implemented",
-      "introducedIn": "0.1.0",
-      "permission": "extension:ui",
-      "formFactor": "row"
-    },
-    {
       "id": "perf.panel",
       "kind": "ui-slot",
       "stability": "stable",
@@ -893,46 +875,6 @@
       "stability": "stable",
       "status": "implemented",
       "introducedIn": "0.1.0"
-    },
-    {
-      "id": "onPetInteract",
-      "kind": "hook",
-      "stability": "stable",
-      "status": "implemented",
-      "introducedIn": "0.1.0",
-      "permission": "pet:read"
-    },
-    {
-      "id": "onPetLevelUp",
-      "kind": "hook",
-      "stability": "stable",
-      "status": "implemented",
-      "introducedIn": "0.1.0",
-      "permission": "pet:read"
-    },
-    {
-      "id": "onPetEvolved",
-      "kind": "hook",
-      "stability": "stable",
-      "status": "implemented",
-      "introducedIn": "0.1.0",
-      "permission": "pet:read"
-    },
-    {
-      "id": "onPetAchievementUnlocked",
-      "kind": "hook",
-      "stability": "stable",
-      "status": "implemented",
-      "introducedIn": "0.1.0",
-      "permission": "pet:read"
-    },
-    {
-      "id": "onPetUnwell",
-      "kind": "hook",
-      "stability": "stable",
-      "status": "implemented",
-      "introducedIn": "0.1.0",
-      "permission": "pet:read"
     },
     {
       "id": "onShareLinkCreate",

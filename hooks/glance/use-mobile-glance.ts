@@ -48,7 +48,7 @@ import {
   phoneOriginOf,
   type GlanceModuleOrigin,
 } from "@/lib/glance/remote/phone-view"
-import type { GlanceRequestBody, GlancePetCommand } from "@/lib/glance/requests"
+import type { GlanceRequestBody } from "@/lib/glance/requests"
 import type { GlanceStartStepId } from "@/lib/glance/snapshot"
 import { runGlanceStartStep } from "@/lib/glance/start-steps"
 import {
@@ -56,7 +56,6 @@ import {
   type GlancePluginCatalogEntry,
   type GlanceSnapshotV1,
 } from "@/lib/glance/snapshot"
-import type { PetInteractionKind } from "@cognia/plugin-contract/lib/pet/access/limits"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"
 import type {
@@ -65,18 +64,6 @@ import type {
 } from "@cognia/plugin-contract/types/glance/layout"
 
 import { useGlanceSources } from "./use-glance-sources"
-
-/** What a pet care button does through the desktop's remote pet care (ADR-0219). */
-const PET_CARE_KIND: Record<GlancePetCommand, PetInteractionKind> = {
-  "pet.feed": "fed",
-  "pet.play": "played",
-  "pet.pet": "petted",
-  "pet.sleep": "slept",
-  "pet.clean": "cleaned",
-}
-
-/** The operation a desktop advertises when it cares for its pet remotely. */
-const PET_REMOTE_OPERATION = "pet_act"
 
 export interface UseMobileGlanceOptions {
   drawerOpen: boolean
@@ -142,10 +129,6 @@ export function useMobileGlance({
       ? runtime.host.compatible &&
         runtime.host.operations.includes(GLANCE_REMOTE_COMMANDS.subscribe)
       : null
-  const petRemote =
-    paired &&
-    runtime.host?.compatible === true &&
-    runtime.host.operations.includes(PET_REMOTE_OPERATION)
 
   // The phone's own build.
   const workspaceId = useProjectStore((s) => s.activeProjectId)
@@ -344,19 +327,6 @@ export function useMobileGlance({
           )
         case "start-step":
           return takeStartStep(body.step)
-        case "pet-care": {
-          if (!petRemote) return "errors.commandUnavailable"
-          try {
-            const [{ createPetRemoteClient }, { transport }] = await Promise.all([
-              import("@/lib/pet/remote/client"),
-              import("@/lib/tauri"),
-            ])
-            const result = await createPetRemoteClient(transport).act(PET_CARE_KIND[body.command])
-            return result.ok ? null : "errors.commandUnavailable"
-          } catch {
-            return "errors.hostUnreachable"
-          }
-        }
         case "plugin-action":
           // The desktop's plugin modules are read-only here; the phone's own
           // run on the phone.
@@ -369,7 +339,7 @@ export function useMobileGlance({
           return "errors.requestFailed"
       }
     },
-    [fromDesktop, local.quota, paired, petRemote, route, save, takeStartStep]
+    [fromDesktop, local.quota, paired, route, save, takeStartStep]
   )
 
   const glance = useMemo<GlanceContextValue>(

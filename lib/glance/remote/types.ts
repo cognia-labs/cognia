@@ -11,10 +11,9 @@
  *
  * Only subjects a phone cannot answer itself are asked for: Fleet (the
  * island's projection lives in desktop memory), usage and activity
- * (`sessionUsage`), quota (`providerLimits` and the unlocked vault), the
- * agenda (scheduled tasks, notifications) and the pet (its profile syncs, but
- * whether the pet is on is a desktop-only setting). Recents and the quick
- * module are built on the phone from synced rows and its own settings.
+ * (`sessionUsage`), quota (`providerLimits` and the unlocked vault) and the
+ * agenda (scheduled tasks, notifications). Recents and the quick module are
+ * built on the phone from synced rows and its own settings.
  *
  * Plugin modules (ADR-0225 §6) are the desktop's too: a paired phone renders
  * the desktop's plugins, read-only. The demand names their entries, and asks
@@ -33,7 +32,15 @@ import {
 } from "@cognia/plugin-contract/types/glance/layout"
 
 /** The modules whose slices a phone takes from the desktop. */
-export const GLANCE_HOST_MODULES = ["fleet", "usage", "quota", "agenda", "activity", "pet"] as const
+export const GLANCE_HOST_MODULES = ["fleet", "usage", "quota", "agenda", "activity"] as const
+
+/**
+ * Modules a phone that has not updated yet may still ask for, which this
+ * desktop no longer builds: `pet`, retired with the pet glance (ADR-0273). Its
+ * demand drops them instead of failing as a whole, so the rest of that
+ * phone's glance keeps working.
+ */
+const RETIRED_GLANCE_HOST_MODULES: readonly string[] = ["pet"]
 
 export type GlanceHostModuleId = (typeof GLANCE_HOST_MODULES)[number]
 
@@ -126,7 +133,10 @@ function isId(value: unknown, max = ID_MAX): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= max
 }
 
-/** Read a demand strictly. Unknown modules fail the whole demand rather than being dropped silently. */
+/**
+ * Read a demand strictly. Unknown modules fail the whole demand rather than
+ * being dropped silently; only a retired module is dropped.
+ */
 export function parseGlanceDemand(raw: unknown): GlanceRemoteDemand | null {
   if (
     !isRecord(raw) ||
@@ -137,6 +147,7 @@ export function parseGlanceDemand(raw: unknown): GlanceRemoteDemand | null {
   const modules: GlanceHostEntryId[] = []
   let plugins = 0
   for (const id of raw.modules) {
+    if (typeof id === "string" && RETIRED_GLANCE_HOST_MODULES.includes(id)) continue
     if (typeof id !== "string" || !isGlanceHostEntry(id)) return null
     if (modules.includes(id)) continue
     if (isPluginEntryId(id) && ++plugins > GLANCE_MAX_PLUGIN_ENTRIES) return null

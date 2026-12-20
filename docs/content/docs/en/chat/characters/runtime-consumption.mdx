@@ -7,11 +7,11 @@ description: Every place a selected Character changes behavior — build-options
 
 A Character is a passive record until the runtime resolves it.
 This page lists every runtime interface that reads a selected Character and changes behavior.
-It covers the `resolveSendOptions` precedence chains, chat header, TTS voice overlay, pet species binding, and team bridge into the shared pipeline.
+It covers the `resolveSendOptions` precedence chains, chat header, TTS voice overlay, pet look binding, and team bridge into the shared pipeline.
 Field definitions are in [Data Model](./data-model). This page explains how the runtime uses those fields.
 
 <TLDR>
-The convergence point is `lib/claude/build-options.ts:resolveSendOptions`. Character resolution at <Term>369–376</Term>; base system precedence at <Term>589–594</Term>; twin identity in `lib/twin/context.ts` (a context section); persona section <Term>744–753</Term>; plugin skills <Term>709–737</Term>; tool whitelist union <Term>827–836</Term>; MCP subset <Term>987–1005</Term>; computer-use gate <Term>1052–1053</Term>; plugin-tools filter <Term>1088–1089</Term>. Chat header reads it at `components/chat/chat-header.tsx:387–433`. TTS overlay at `lib/tts/speak-chat-message.ts:19–54`. Pet binding at `components/pet/console/binding-tab.tsx:14–70`. Teammates synthesize an ephemeral Character at `lib/squads/teammate/teammate-character.ts:56`.
+The convergence point is `lib/claude/build-options.ts:resolveSendOptions`. Character resolution at <Term>369–376</Term>; base system precedence at <Term>589–594</Term>; twin identity in `lib/twin/context.ts` (a context section); persona section <Term>744–753</Term>; plugin skills <Term>709–737</Term>; tool whitelist union <Term>827–836</Term>; MCP subset <Term>987–1005</Term>; computer-use gate <Term>1052–1053</Term>; plugin-tools filter <Term>1088–1089</Term>. Chat header reads it at `components/chat/chat-header.tsx:387–433`. TTS overlay at `lib/tts/speak-chat-message.ts:19–54`. Pet binding at `components/pet/settings/pet-binding-editor.tsx`. Teammates synthesize an ephemeral Character at `lib/squads/teammate/teammate-character.ts:56`.
 </TLDR>
 
 ## The build-options resolution pipeline
@@ -170,14 +170,15 @@ The `voiceProfile` fields are `provider`, `voiceId`, `rate`, `pitch`, and `volum
 
 ## Pet binding
 
-The pet console maps each character to a pet species. The binding tab lists characters via `useLiveQuery(getDb().characters.toArray())` alongside `listPetBindings()`; selecting a species per character calls `upsertPetBinding({ characterId, species })`, and clearing it calls `deletePetBinding(characterId)`, which falls back to the global pet. CRUD lives in `lib/db/pet.ts`.
+Settings → Pet → Appearance gives each character its own pet look. The binding editor (`components/pet/settings/pet-binding-editor.tsx`) lists characters and bindings in one read, `listPetBindingsWithCharacters()`, which goes through `listResolvedCharacters` so pack characters and variants appear under their effective names. Setting a species or skin override calls `upsertPetBinding`; a binding left with no override, or cleared after confirmation, is removed with `deletePetBinding(characterId)`, which falls back to the global look. CRUD lives in `lib/db/pet.ts`.
 
 ```tsx
-// components/pet/console/binding-tab.tsx:14-70 (shape)
-const characters = useLiveQuery(() => getDb().characters.toArray())
-const bindings = useLiveQuery(() => listPetBindings())
-// per character: upsertPetBinding({ characterId, species }) | deletePetBinding(characterId)
+// components/pet/settings/pet-binding-editor.tsx (shape)
+const data = useLiveQuery(() => listPetBindingsWithCharacters()) // { characters, bindings }
+// per character: upsertPetBinding({ characterId, species?, skin?, ... }) | deletePetBinding(characterId)
 ```
+
+The figure wears the binding of the Character that is the pet (`petState.characterId`, ADR-0273). Nothing sets that field until picking the pet Agent ships, so today the figure shows the global look.
 
 ## Team bridge
 

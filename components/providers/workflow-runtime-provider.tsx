@@ -22,7 +22,6 @@ import {
   initDesktopEventTrigger,
   disposeDesktopEventTrigger,
 } from "@/lib/workflow/runtime/desktop-event-trigger"
-import { initPetEventTrigger, disposePetEventTrigger } from "@/lib/pet/workflow-trigger"
 import {
   disposeIssueEventTrigger,
   initIssueEventTrigger,
@@ -143,18 +142,6 @@ export function WorkflowRuntimeProvider({ children }: { children?: React.ReactNo
             error: err instanceof Error ? err.message : String(err),
           })
         }
-      }
-
-      // Pet lifecycle events (trigger.pet.event) ride the in-renderer pet
-      // event bus — NOT Tauri-gated, the pet runs on web too.
-      try {
-        initPetEventTrigger()
-        disposers.push(() => disposePetEventTrigger())
-        log.info?.("workflow runtime: pet-event trigger initialised")
-      } catch (err) {
-        log.warn?.("workflow runtime: initPetEventTrigger failed", {
-          error: err instanceof Error ? err.message : String(err),
-        })
       }
 
       // Issue trail events (trigger.issue.event) ride the in-renderer issue

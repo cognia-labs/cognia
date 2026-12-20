@@ -5,7 +5,7 @@ const hostDefaults: ReturnType<typeof makeTestContext>["host"] = {
   reachableSettingsSections: new Set(),
   recorderAvailable: false,
   petHostAvailable: false,
-  petConsoleReachable: false,
+  petSettingsReachable: false,
   theme: "light",
   hasApiKey: false,
   pluginQuickActions: [],
@@ -69,28 +69,28 @@ describe("actions provider", () => {
     )
   })
 
-  it("offers the pet actions only where the desktop pet can run (ADR-0058 D9)", () => {
+  it("offers the pet actions only where the desktop pet can run (ADR-0273)", () => {
     const off = actionCandidates(host())
     expect(off.some((c) => c.id === "toggle-desktop-pet")).toBe(false)
-    expect(off.some((c) => c.id === "open-pet-console")).toBe(false)
+    expect(off.some((c) => c.id === "open-pet-settings")).toBe(false)
 
-    const on = actionCandidates(host({ petHostAvailable: true, petConsoleReachable: true }))
+    const on = actionCandidates(host({ petHostAvailable: true, petSettingsReachable: true }))
     expect(on.find((c) => c.id === "toggle-desktop-pet")).toMatchObject({
       title: "globalSearch.actions.toggleDesktopPet",
     })
-    expect(on.find((c) => c.id === "open-pet-console")).toMatchObject({
-      title: "globalSearch.actions.openPetConsole",
-      subtitle: "globalSearch.actions.openPetConsoleHint",
+    expect(on.find((c) => c.id === "open-pet-settings")).toMatchObject({
+      title: "globalSearch.actions.openPetSettings",
+      subtitle: "globalSearch.actions.openPetSettingsHint",
     })
     // Hidden rather than disabled where they cannot run, so no greyed row.
     expect(on.find((c) => c.id === "toggle-desktop-pet")!.extra).toBeUndefined()
   })
 
-  // ADR-0219: a paired phone or browser opens the console to care for the
+  // ADR-0273 §12: a paired phone or browser opens Settings → Pet onto the
   // desktop's pet, but summoning the pet onto a desktop stays the desktop's.
-  it("opens the console on a client paired for remote pet care, without the desktop toggle", () => {
-    const remote = actionCandidates(host({ petHostAvailable: false, petConsoleReachable: true }))
-    expect(remote.some((c) => c.id === "open-pet-console")).toBe(true)
+  it("opens Settings → Pet on a paired client, without the desktop toggle", () => {
+    const remote = actionCandidates(host({ petHostAvailable: false, petSettingsReachable: true }))
+    expect(remote.some((c) => c.id === "open-pet-settings")).toBe(true)
     expect(remote.some((c) => c.id === "toggle-desktop-pet")).toBe(false)
   })
 
@@ -207,10 +207,19 @@ describe("actions provider", () => {
 
   it("finds the pet actions by their Chinese and English names", async () => {
     const ctx = makeTestContext()
+    // "桌宠" is an exact keyword of both the summon and Settings → Pet.
     const zh = await actionsProvider.search(makeProviderInput("桌宠", { ctx }))
-    expect(zh.items[0]!.action).toEqual({ type: "command", id: "toggle-desktop-pet" })
-    const en = await actionsProvider.search(makeProviderInput("nurture", { ctx }))
-    expect(en.items.map((i) => i.id)).toContain("action:open-pet-console")
+    expect(zh.items.map((i) => i.action)).toEqual(
+      expect.arrayContaining([
+        { type: "command", id: "toggle-desktop-pet" },
+        { type: "command", id: "open-pet-settings" },
+      ])
+    )
+    const en = await actionsProvider.search(makeProviderInput("do not disturb", { ctx }))
+    expect(en.items.map((i) => i.id)).toContain("action:open-pet-settings")
+    // The retired nurture vocabulary no longer reaches a pet row.
+    const nurture = await actionsProvider.search(makeProviderInput("nurture", { ctx }))
+    expect(nurture.items.map((i) => i.id)).not.toContain("action:open-pet-settings")
   })
 
   it("matches by keyword (bilingual) and produces command actions", async () => {

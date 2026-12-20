@@ -2,58 +2,40 @@
 // command registry (`lib/plugin/commands/registry.ts`) — the single dispatch
 // surface a global hotkey (`lib/shortcuts/`), the tray (`lib/tray/defaults.ts`
 // quick actions), and any future command palette entry can all invoke without
-// duplicating the toggle/feed/play/pet logic per call site.
+// duplicating the window, click-through and do-not-disturb logic per call site.
 
 import { registerCommand } from "@/lib/plugin/commands/registry"
 import {
-  PET_INTERACTION_COMMAND_IDS,
   PET_WINDOW_ACTION_COMMAND_IDS,
   PET_WINDOW_COMMAND_ID,
-  type PetInteractionCommandId,
   type PetWindowActionCommandId,
 } from "@/lib/pet/command-ids"
-import {
-  requestPetInteraction,
-  type PetAccessResult,
-  type PetInteractionKind,
-  type PetRefusal,
-} from "@/lib/pet/access/gate"
 import {
   closePetWindow,
   getPetWindowPosition,
   getPetWorkArea,
   isPetWindowOpen,
-  openPetPopup,
   openPetWindow,
   setPetClickThrough,
   setPetWindowPosition,
 } from "@/lib/tauri/pet-window"
 import {
   overlayWindowSize,
-  petBoxScreenRect,
   resolveCssToDesktopScale,
   resolveGroundTop,
-  walkBoundsX,
+  onScreenBoundsX,
 } from "@/lib/pet/overlay-geometry"
-import { POPUP_INITIAL_HEIGHT, POPUP_INITIAL_WIDTH } from "@/lib/pet/popup-geometry"
 import { isTauri } from "@/lib/platform/detect"
 import { isMacOs } from "@/lib/platform/os"
 import { petSettingsView } from "@/lib/pet/settings"
 import { updateDesktopPetSettings, updatePetSettings } from "@/lib/pet/settings-sync"
-import { broadcastPetReposition } from "@/lib/pet/events/cross-window-bridge"
-import { togglePetFocus } from "@/lib/pet/focus/set-focus"
+import { togglePetDnd } from "@/lib/pet/set-dnd"
 import {
   DEFAULT_PET_DESKTOP_OVERLAY,
   DEFAULT_PET_SETTINGS,
 } from "@cognia/plugin-contract/types/pet/index"
 
-export {
-  PET_INTERACTION_COMMAND_IDS,
-  PET_WINDOW_ACTION_COMMAND_IDS,
-  PET_WINDOW_COMMAND_ID,
-  type PetInteractionCommandId,
-  type PetWindowActionCommandId,
-}
+export { PET_WINDOW_ACTION_COMMAND_IDS, PET_WINDOW_COMMAND_ID, type PetWindowActionCommandId }
 
 /**
  * Open/close the desktop-pet overlay window, persisting the flip into
@@ -81,20 +63,19 @@ export async function toggleDesktopPetWindow(): Promise<boolean> {
  * Put the desktop pet away: close the overlay window and persist
  * `PetSettings.desktopPet.enabled = false`, so it stays away after a restart.
  *
- * The one meaning every "put away" control shares (the console header, the
- * title bar, the popup, the hotkey and the tray all reach it, directly or via
- * {@link toggleDesktopPetWindow}). The popup's button used to close the window
- * without persisting, so the pet came back on the next launch while every
- * other control kept it away. Never switches the pet itself off: that stays
- * the master switch's job. Safe from any pet window; off Tauri it is a no-op.
+ * The one meaning every "put away" control shares (Settings, the title bar,
+ * the figure's own menu, the hotkey and the tray all reach it, directly or via
+ * {@link toggleDesktopPetWindow}). Never switches the pet itself off: that
+ * stays the master switch's job. Safe from any pet window; off Tauri it is a
+ * no-op.
  */
 export async function hideDesktopPetWindow(): Promise<void> {
   if (!isTauri()) return
-  // Route through `updateDesktopPetSettings` (not `updatePetSettings`) so
-  // secondary windows (`pet-popup` / `pet`) delegate the patch to the main
-  // window instead of throwing "Pet preferences must be saved by the main
-  // window". Persist before closing so popup hide/teardown cannot
-  // interrupt the request; still close if the settings channel is unavailable.
+  // Route through `updateDesktopPetSettings` (not `updatePetSettings`) so the
+  // figure's own window delegates the patch to the main window instead of
+  // throwing "Pet preferences must be saved by the main window". Persist
+  // before closing so the figure's teardown cannot interrupt the request;
+  // still close if the settings channel is unavailable.
   try {
     await updateDesktopPetSettings(() => ({ enabled: false }), DEFAULT_PET_DESKTOP_OVERLAY)
   } catch {
@@ -115,16 +96,15 @@ export async function hideDesktopPetWindow(): Promise<void> {
  * leave it visible. Off Tauri, or when the window fails to open, it is a safe
  * no-op that returns `false`.
  *
- * A summon switches the pet on (ADR-0058). The overlay owns no controller:
- * with `PetSettings.enabled` off, `PetMount` never starts the event bus, the
- * main-window bridge or the profile, so the summoned window ignored every
- * click, and on a never-hatched install it rendered nothing at all, an
- * invisible always-on-top window. The writes are ordered on purpose:
+ * A summon switches the pet on (ADR-0273). With `PetSettings.enabled` off,
+ * `PetMount` never starts the figure bridge, so a summoned window would show
+ * nothing at all: an invisible always-on-top window. The writes are ordered
+ * on purpose:
  *
  * 1. Probe the native window, then switch the pet on. Hold the window intent
- *    false while creating a new window so the default-on overlay reconcile
+ *    false while creating a new window so the default-on figure reconcile
  *    cannot compete with this summon. Keep an existing window's intent true
- *    so enabling its controller never hides it.
+ *    so switching the pet on never hides it.
  * 2. Open the window.
  * 3. Persist both flags against the persisted record. `saveSettings`
  *    replaces `petSettings` whole, and the native `pet://state-changed` echo
@@ -176,9 +156,9 @@ export async function openDesktopPetWindow(): Promise<boolean> {
 }
 
 /**
- * Registers the desktop-pet window toggle. Kept separate from the interaction
- * commands because its handler is self-contained (reads settings, flips the OS
- * window) and does NOT depend on the in-app widget being mounted. It must stay
+ * Registers the desktop-pet window toggle. Kept separate from the window
+ * actions because its handler is self-contained (reads settings, flips the OS
+ * window) and does NOT depend on the pet runtime being mounted. It must stay
  * registered whenever the main desktop window is up — even when the pet
  * subsystem is currently disabled — so a global hotkey or the tray toggle the
  * user reaches for actually summons the pet (switching it on) instead of being
@@ -194,104 +174,6 @@ export function registerPetWindowCommand(opts: { title?: string } = {}): () => v
     category: "Pet",
     pluginId: null,
     handler: () => toggleDesktopPetWindow(),
-  })
-}
-
-interface InteractionCommand {
-  id: PetInteractionCommandId
-  title: string
-  kind: PetInteractionKind
-}
-
-/**
- * The nurture commands, one row per interaction the gate accepts.
- *
- * `talked` is deliberately absent: it is owned by the speak pipeline, which
- * runs a model call and owns every `talked` bubble, so a command that emitted
- * it would fire a second one.
- */
-const INTERACTION_COMMANDS: readonly InteractionCommand[] = [
-  { id: "pet.feed", title: "Feed the pet", kind: "fed" },
-  { id: "pet.play", title: "Play with the pet", kind: "played" },
-  { id: "pet.pet", title: "Pet the pet", kind: "petted" },
-  { id: "pet.sleep", title: "Put the pet to sleep", kind: "slept" },
-  { id: "pet.clean", title: "Clean the pet", kind: "cleaned" },
-  { id: "pet.treat", title: "Give the pet a treat", kind: "treated" },
-] as const satisfies readonly InteractionCommand[]
-
-export interface RegisterPetInteractionCommandsOptions {
-  /** Localized titles by command id; each falls back to its English literal. */
-  titles?: Partial<Record<PetInteractionCommandId, string>>
-  /**
-   * Called when the access gate refuses an interaction. The commands are
-   * registered on the main desktop window even while the pet is off, so a
-   * bound global chord still answers; this is where the caller makes that
-   * answer visible.
-   */
-  onRefused?: (kind: PetInteractionKind, refusal: PetRefusal) => void
-}
-
-/**
- * Registers the nurture commands. These drive the pet through the access gate,
- * so they only act while the pet is available (see
- * `lib/pet/access/availability.ts`); otherwise the refusal goes to
- * `onRefused` instead of vanishing.
- */
-export function registerPetInteractionCommands(
-  opts: RegisterPetInteractionCommandsOptions = {}
-): () => void {
-  const disposers = INTERACTION_COMMANDS.map(({ id, title, kind }) =>
-    registerCommand({
-      id,
-      title: opts.titles?.[id] ?? title,
-      category: "Pet",
-      pluginId: null,
-      // Through the access gate rather than straight onto the bus. This is the
-      // path a global hotkey and the tray reach, and before the gate it was
-      // the one with no checks at all: availability, the kind whitelist and
-      // the burst bucket all start here now, and the controller's per-kind
-      // cooldown finishes the job downstream.
-      handler: async (): Promise<PetAccessResult> => {
-        const result = await requestPetInteraction({ kind: "user" }, kind)
-        if (!result.ok) opts.onRefused?.(kind, result.refusal)
-        return result
-      },
-    })
-  )
-  return () => {
-    for (const dispose of disposers) dispose()
-  }
-}
-
-/**
- * Keyboard equivalent for right-clicking the pet: opens the desktop pet popup
- * anchored to the overlay's current screen rect. Summons the overlay if
- * it is currently hidden so the popup always has an anchor.
- */
-export async function openDesktopPetPopup(): Promise<boolean> {
-  if (!isTauri()) return false
-  if (!(await isPetWindowOpen())) {
-    const opened = await openDesktopPetWindow()
-    if (!opened) return false
-  }
-  const desktop = petSettingsView.get()?.petSettings?.desktopPet ?? DEFAULT_PET_DESKTOP_OVERLAY
-  const [pos, workArea] = await Promise.all([getPetWindowPosition(), getPetWorkArea()])
-  const scale = resolveCssToDesktopScale(
-    workArea?.scaleFactor,
-    typeof window !== "undefined" ? window.devicePixelRatio : 1,
-    isMacOs()
-  )
-  const fallbackPos = workArea
-    ? {
-        x: walkBoundsX(workArea, overlayWindowSize(desktop.size).width * scale).maxX,
-        y: resolveGroundTop(workArea, overlayWindowSize(desktop.size).height * scale),
-      }
-    : { x: 0, y: 0 }
-  const anchor = petBoxScreenRect(pos ?? fallbackPos, desktop.size, scale)
-  return openPetPopup({
-    width: POPUP_INITIAL_WIDTH,
-    height: POPUP_INITIAL_HEIGHT,
-    anchor,
   })
 }
 
@@ -337,24 +219,22 @@ export async function resetDesktopPetPosition(): Promise<boolean> {
         isMacOs()
       )
       const size = overlayWindowSize(desktop.size)
-      const x = walkBoundsX(workArea, size.width * scale).maxX
+      const x = onScreenBoundsX(workArea, size.width * scale).maxX
       const y = resolveGroundTop(workArea, size.height * scale)
       await setPetWindowPosition(x, y)
-      broadcastPetReposition(x, y)
     }
   }
   return true
 }
 
 /**
- * Start a default-length focus session, or end the running one (ADR-0058).
- * Returns whether the pet is focusing afterwards; a switched-off pet is
- * already quiet, so this does nothing then.
+ * Start a default-length do not disturb, or end the running one (ADR-0273 §9).
+ * Returns whether it covers now afterwards. A switched-off pet takes it too,
+ * so switching the pet back on does not interrupt the person.
  */
-export async function toggleDesktopPetFocus(): Promise<boolean> {
-  if (petSettingsView.get()?.petSettings?.enabled === false) return false
-  const result = await togglePetFocus()
-  return result.ok && result.focusUntil !== null
+export async function toggleDesktopPetDnd(): Promise<boolean> {
+  const result = await togglePetDnd()
+  return result.ok && result.dndUntil !== null
 }
 
 /** Default CSS-pixel nudge step for global keyboard move commands. */
@@ -363,9 +243,8 @@ export const PET_KEYBOARD_MOVE_STEP_CSS = 32
 /**
  * Keyboard-accessible directional nudge for the non-activating desktop pet
  * overlay. Works via global shortcuts or command palette even when the
- * overlay intentionally refuses OS focus (ADR-0058), clamps inside the
- * current work area, persists the resting position, and syncs the overlay's
- * locomotion engine so its next wander tick starts from the moved spot.
+ * figure intentionally refuses OS focus (ADR-0273), clamps inside the
+ * current work area and persists the resting position.
  */
 export async function moveDesktopPetBy(dxCss: number, dyCss: number): Promise<boolean> {
   if (!isTauri()) return false
@@ -382,7 +261,7 @@ export async function moveDesktopPetBy(dxCss: number, dyCss: number): Promise<bo
   let nextY = Math.round(pos.y + dyCss * scale)
   if (workArea) {
     const size = overlayWindowSize(desktop.size)
-    const { minX, maxX } = walkBoundsX(workArea, size.width * scale)
+    const { minX, maxX } = onScreenBoundsX(workArea, size.width * scale)
     const minY = workArea.y
     const maxY = Math.max(minY, resolveGroundTop(workArea, size.height * scale))
     nextX = Math.min(maxX, Math.max(minX, nextX))
@@ -390,7 +269,6 @@ export async function moveDesktopPetBy(dxCss: number, dyCss: number): Promise<bo
   }
   const moved = await setPetWindowPosition(nextX, nextY)
   if (!moved) return false
-  broadcastPetReposition(nextX, nextY)
   await updateDesktopPetSettings(
     () => ({ position: { x: nextX, y: nextY, space: "desktop" } }),
     DEFAULT_PET_DESKTOP_OVERLAY
@@ -407,13 +285,12 @@ const WINDOW_ACTION_COMMANDS: ReadonlyArray<{
   title: string
   handler: () => Promise<boolean>
 }> = [
-  { id: "pet.open-popup", title: "Open pet quick menu", handler: openDesktopPetPopup },
   {
     id: "pet.toggle-click-through",
     title: "Toggle pet click-through",
     handler: toggleDesktopPetClickThrough,
   },
-  { id: "pet.toggle-focus", title: "Toggle pet focus", handler: toggleDesktopPetFocus },
+  { id: "pet.toggle-dnd", title: "Toggle pet do not disturb", handler: toggleDesktopPetDnd },
   {
     id: "pet.reset-position",
     title: "Reset desktop pet position",
@@ -459,22 +336,21 @@ export function registerPetWindowActionCommands(
 }
 
 /**
- * Convenience: register all pet commands (window toggle + window actions +
- * interactions) at once. Returns a single bulk-unregister handle.
+ * Convenience: register all pet commands (window toggle + window actions) at
+ * once. Returns a single bulk-unregister handle.
  */
 export function registerPetCommands(
   opts: {
     windowTitle?: string
     windowActionTitles?: Partial<Record<PetWindowActionCommandId, string>>
-  } & RegisterPetInteractionCommandsOptions = {}
+  } = {}
 ): () => void {
-  const { windowTitle, windowActionTitles, ...interactionOpts } = opts
-  const disposeWindow = registerPetWindowCommand({ title: windowTitle })
-  const disposeWindowActions = registerPetWindowActionCommands({ titles: windowActionTitles })
-  const disposeInteractions = registerPetInteractionCommands(interactionOpts)
+  const disposeWindow = registerPetWindowCommand({ title: opts.windowTitle })
+  const disposeWindowActions = registerPetWindowActionCommands({
+    titles: opts.windowActionTitles,
+  })
   return () => {
     disposeWindow()
     disposeWindowActions()
-    disposeInteractions()
   }
 }

@@ -228,7 +228,7 @@ runner 把 `onStateChange` 接线为发出 `breaker.open` / `breaker.close` 遥�
 - **`dlq-export.ts`** —— `buildDlqDownload(rows, format)`（`lib/connectors/dlq-export.ts:105`）把死信行渲染为 CSV 或 JSON，供设置面板交给浏览器下载流程。CSV 列集（`CSV_FIELDS`，`:13`）以 RFC-4180 转义往返 id / adapter / conversation / status / attempts / 时间戳 / `lastError` / `idempotencyKey`。
 - **`derive-job-badge.ts`** —— `deriveJobBadge(inputs)`（`lib/connectors/derive-job-badge.ts:76`）是一个纯 UI 辅助函数，为一个队列行计算 `normal | paused-muted | paused-quiet-hours | circuit-blocked` 之一。它**与 runner 使用同一对 `isInQuietRange` / `msUntilQuietRangeEnd`**（`derive-job-badge.ts:25`），因此操作者看到的徽标与运行时应用的延后始终一致——同一个 `etaMs`（"42 分钟后恢复"）来自同一个安排了延后的函数。
 
-这两个函数是唯一的静默时段求值器 `lib/notifications/policy/quiet-hours.ts` 的区间形式，通知路由、目标节奏和宠物也共用它：`isInQuietRange(nowMs, from, to, tz)` 支持跨午夜窗口，`msUntilQuietRangeEnd(nowMs, to, tz)` 计算 `tz` 墙上时钟下次到达区间 `to` 时间前的毫秒数，跨夏令时切换也成立。
+这两个函数是唯一的静默时段求值器 `lib/notifications/policy/quiet-hours.ts` 的区间形式，通知路由和目标节奏也共用它：`isInQuietRange(nowMs, from, to, tz)` 支持跨午夜窗口，`msUntilQuietRangeEnd(nowMs, to, tz)` 计算 `tz` 墙上时钟下次到达区间 `to` 时间前的毫秒数，跨夏令时切换也成立。
 
 ## 相关
 

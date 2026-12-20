@@ -38,7 +38,6 @@ import {
   CONNECTOR_CHANNEL_KINDS,
   CONNECTOR_SYSTEM_EVENT_KINDS,
   DESKTOP_EVENT_KINDS,
-  PET_EVENT_KINDS,
   WebhookUrlBanner,
   clampNumberInput,
 } from "./form-support"
@@ -762,57 +761,6 @@ export function DesktopEventTriggerConfig({ params, onChange }: ConfigProps) {
           data-testid="desktop-event-cooldown"
           onChange={(e) =>
             onChange(patchParam(params, "cooldownMs", Math.max(0, Number(e.target.value) || 0)))
-          }
-        />
-      </Field>
-    </FieldGroup>
-  )
-}
-
-export function PetEventTriggerConfig({ params, onChange }: ConfigProps) {
-  const t = useTranslations("workflows.forms.petEventTrigger")
-  const selected = Array.isArray(params.kinds) ? (params.kinds as string[]) : []
-  const cooldownMs = readNumber(params, "cooldownMs", 2000)
-  const toggle = (kind: string) => {
-    const next = selected.includes(kind) ? selected.filter((k) => k !== kind) : [...selected, kind]
-    onChange(patchParam(params, "kinds", next))
-  }
-  return (
-    <FieldGroup>
-      <p className="text-xs text-muted-foreground">{t("intro")}</p>
-      <Field label={t("kinds.label")} hint={t("kinds.hint")} name="kinds">
-        <div className="space-y-1.5">
-          {PET_EVENT_KINDS.map((kind) => (
-            <label
-              key={kind}
-              className="flex items-center gap-2 rounded-md border border-transparent bg-muted/50 px-2 py-1.5 text-sm hover:bg-muted/40"
-            >
-              <Checkbox
-                checked={selected.includes(kind)}
-                onCheckedChange={() => toggle(kind)}
-                data-testid={`pet-event-${kind}`}
-              />
-              <span>{t(`kinds.options.${kind}` as never)}</span>
-            </label>
-          ))}
-        </div>
-      </Field>
-      <Field
-        label={t("cooldownMs.label")}
-        htmlFor="pet-event-cooldown"
-        hint={t("cooldownMs.hint")}
-        name="cooldownMs"
-      >
-        <Input
-          id="pet-event-cooldown"
-          type="number"
-          min={0}
-          max={300000}
-          value={cooldownMs}
-          onChange={(e) =>
-            onChange(
-              patchParam(params, "cooldownMs", clampNumberInput(e.target.value, 0, 300000, 2000))
-            )
           }
         />
       </Field>

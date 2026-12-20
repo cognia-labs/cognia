@@ -11,7 +11,6 @@ const meta = {
   parameters: { layout: "centered" },
   args: {
     bones: makePetBones(),
-    stage: "adult",
     state: "idle",
     size: 160,
   },
@@ -28,10 +27,6 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 export const Idle: Story = {}
-
-export const Egg: Story = {
-  args: { stage: "egg" },
-}
 
 export const Happy: Story = {
   args: { state: "happy", oneShot: "petted" },

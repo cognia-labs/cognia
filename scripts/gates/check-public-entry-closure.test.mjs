@@ -65,7 +65,6 @@ test("each secondary WebView has its own route outside the main application layo
     "chat-copilot",
     "island",
     "pet-overlay",
-    "pet-popup",
     "recorder-controller",
     "selection-toolbar",
     "selection-toolbar/region-picker",

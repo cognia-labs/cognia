@@ -7,7 +7,6 @@ import {
 } from "./pet-sprite-packs"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
-import { recordTombstones } from "./tombstones"
 
 const dbFixture = createDbTestFixture()
 
@@ -107,8 +106,6 @@ describe("pet sprite pack CRUD", () => {
         enabled: true,
         anchor: "bottom-right",
         motion: "auto",
-        mutedBubbles: false,
-        size: 96,
         skinId: "sprite-v2",
         activeSpritePackId: "momo",
       },
@@ -126,25 +123,7 @@ describe("pet sprite pack CRUD", () => {
       (await getDb().settings.get("singleton"))?.petSettings?.activeSpritePackId
     ).toBeUndefined()
     expect((await getDb().petCharacterBindings.get("sprite-character"))?.skin).toBeUndefined()
-  })
-
-  it("stamps a cleared binding past every binding watermark after a host clock rollback (F43)", async () => {
-    await addPetSpritePack(pack("momo"), 100)
-    // A binding tombstone written before the host clock went back: a paired
-    // phone's cursor already sits at it.
-    const watermark = Date.now() + 60 * 60 * 1000
-    await recordTombstones("petCharacterBindings", ["removed-character"], watermark)
-    await getDb().petCharacterBindings.put({
-      characterId: "sprite-character",
-      skin: { skinId: "sprite-v2", packId: "momo" },
-      updatedAt: new Date(watermark - 1_000).toISOString(),
-    })
-
-    await deletePetSpritePack("momo")
-
-    const binding = await getDb().petCharacterBindings.get("sprite-character")
-    expect(binding?.skin).toBeUndefined()
-    expect(Date.parse(binding!.updatedAt)).toBeGreaterThan(watermark)
+    expect((await getDb().petCharacterBindings.get("sprite-character"))?.updatedAt).not.toBe("old")
   })
 
   it("preserves an active non-sprite skin when deleting a remembered sprite pack (F31)", async () => {
@@ -155,8 +134,6 @@ describe("pet sprite pack CRUD", () => {
         enabled: true,
         anchor: "bottom-right",
         motion: "auto",
-        mutedBubbles: false,
-        size: 96,
         skinId: "media",
         activeMediaPackId: "media-pack-1",
         activeSpritePackId: "momo",

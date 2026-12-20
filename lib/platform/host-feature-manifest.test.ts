@@ -10,7 +10,7 @@ import {
   GLANCE_REMOTE_HOST_OPERATIONS,
   HOST_FEATURE_MANIFEST_SCHEMA_VERSION,
   INBOX_RELAY_HOST_OPERATIONS,
-  PET_REMOTE_CARE_HOST_OPERATIONS,
+  PET_REMOTE_HOST_OPERATIONS,
   ROUTER_FUSION_COMPANION_HOST_OPERATIONS,
   SOURCE_CONTROL_HOST_OPERATIONS,
   TASK_WORKSPACE_HOST_OPERATIONS,
@@ -42,20 +42,31 @@ describe("host feature manifest", () => {
     }
   })
 
-  it("advertises remote pet care on the desktop only (ADR-0219)", () => {
+  it("advertises the remote pet page on the desktop only (ADR-0273 §12)", () => {
     const desktop = buildLocalHostFeatureManifest({ platform: "tauri" })
-    expect(desktop.features["pet.remote-care"]).toEqual({
+    expect(desktop.features["pet.remote"]).toEqual({
       version: 1,
-      operations: [...PET_REMOTE_CARE_HOST_OPERATIONS],
+      operations: ["pet_get", "pet_dnd_set"],
     })
-    expect(supportsHostFeatureOperation(desktop, "pet.remote-care", "pet_act")).toBe(true)
-    expect(supportsHostFeatureOperation(desktop, "pet.remote-care", "sync:petProfile")).toBe(true)
+    expect(PET_REMOTE_HOST_OPERATIONS).toEqual(["pet_get", "pet_dnd_set"])
+    expect(Object.isFrozen(PET_REMOTE_HOST_OPERATIONS)).toBe(true)
+    // Exactly the `pet` resource descriptors of the companion contract.
+    const protocolPetOps = getCommandManifest()
+      .commands.filter(
+        (command) => command.resource === "pet" || command.resource.startsWith("pet.")
+      )
+      .map((command) => command.name)
+      .sort()
+    expect([...PET_REMOTE_HOST_OPERATIONS].sort()).toEqual(protocolPetOps)
+    expect(supportsHostFeatureOperation(desktop, "pet.remote", "pet_dnd_set")).toBe(true)
+    // The nurture arms and the mirrored pet tables are gone with the game.
+    for (const gone of ["pet_act", "pet_chat_send", "sync:petProfile"]) {
+      expect(supportsHostFeatureOperation(desktop, "pet.remote", gone)).toBe(false)
+    }
     // The headless brain answers every pet arm `headless-host`; it must not
     // send a phone into that refusal by advertising the feature.
     for (const platform of ["headless", "web", "mobile"] as const) {
-      expect(
-        buildLocalHostFeatureManifest({ platform }).features["pet.remote-care"]
-      ).toBeUndefined()
+      expect(buildLocalHostFeatureManifest({ platform }).features["pet.remote"]).toBeUndefined()
     }
   })
 

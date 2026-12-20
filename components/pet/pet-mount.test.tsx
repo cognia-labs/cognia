@@ -1,22 +1,13 @@
 import { act, render, waitFor } from "@testing-library/react"
-import { notifyPetResetCompleted } from "@/lib/pet/console-request"
 
-const usePetEventBus = jest.fn()
 const ensurePetAccountId = jest.fn().mockResolvedValue("acct-1")
-const ensurePetProfile = jest.fn().mockResolvedValue(undefined)
-const useActiveCharacterId = jest.fn<string | undefined, []>()
-const getWindowRole = jest.fn<"main" | "overlay" | "popup" | "web", []>()
+const getWindowRole = jest.fn<"main" | "overlay" | "web", []>()
 const usePlatform = jest.fn<"tauri" | "mobile" | "web", []>()
-const startMainPetBridge = jest.fn<() => void, [unknown?]>()
-const mainBridgeDispose = jest.fn()
 type PetCommandOpts = {
   windowTitle?: string
   windowActionTitles?: Record<string, string>
-  titles?: Record<string, string>
-  onRefused?: (kind: string, refusal: { code: string; reason?: string }) => void
 }
 const registerPetCommands = jest.fn<() => void, [PetCommandOpts?]>()
-const notifyPetInteractionUnavailable = jest.fn().mockResolvedValue(true)
 const petCommandsDispose = jest.fn()
 const openPetWindow = jest.fn().mockResolvedValue(true)
 const isPetWindowOpen = jest.fn().mockResolvedValue(false)
@@ -29,40 +20,16 @@ const followerDispose = jest.fn()
 const updatePetSettings = jest.fn()
 const petMainRuntimeProps = jest.fn()
 
-jest.mock("@/hooks/pet/use-pet-event-bus", () => ({
-  usePetEventBus: (e: boolean, twinAwareness: unknown) => usePetEventBus(e, twinAwareness),
-}))
 jest.mock("@/lib/pet/commands", () => ({
   registerPetCommands: (opts?: PetCommandOpts) => registerPetCommands(opts),
-}))
-const startPetFocus = jest.fn().mockResolvedValue({ ok: true, focusUntil: 1 })
-const endPetFocus = jest.fn().mockResolvedValue({ ok: true, focusUntil: null })
-jest.mock("@/lib/pet/focus/set-focus", () => ({
-  startPetFocus: (ms: number) => startPetFocus(ms),
-  endPetFocus: () => endPetFocus(),
-}))
-const focusSessionInItsWorkspace = jest.fn().mockResolvedValue(undefined)
-jest.mock("@/lib/chat/focus-session", () => ({
-  CHAT_ROUTE: "/chat",
-  focusSessionInItsWorkspace: (id: string) => focusSessionInItsWorkspace(id),
-}))
-jest.mock("@/lib/pet/access/notify-unavailable", () => ({
-  notifyPetInteractionUnavailable: (strings: unknown) => notifyPetInteractionUnavailable(strings),
-}))
-jest.mock("@/hooks/pet/use-active-character-id", () => ({
-  useActiveCharacterId: () => useActiveCharacterId(),
 }))
 jest.mock("@/lib/pet/bones/account-id", () => ({
   ensurePetAccountId: (...args: unknown[]) => ensurePetAccountId(...args),
 }))
 jest.mock("@/stores/settings/view", () => ({ saveInstallUuid: jest.fn() }))
-jest.mock("@/lib/pet/runtime/init-pet", () => ({
-  ensurePetProfile: (accountId: string) => ensurePetProfile(accountId),
-}))
 jest.mock("@/lib/platform/window-role", () => ({
   getWindowRole: () => getWindowRole(),
-  isSecondaryOverlayRole: (role: string) =>
-    role === "overlay" || role === "popup" || role === "island",
+  isSecondaryOverlayRole: (role: string) => role === "overlay" || role === "island",
 }))
 jest.mock("@/lib/platform/detect", () => ({
   ...jest.requireActual("@/lib/platform/detect"),
@@ -91,9 +58,6 @@ jest.mock("./pet-main-runtime", () => ({
     return null
   },
 }))
-jest.mock("@/lib/pet/events/cross-window-bridge", () => ({
-  startMainPetBridge: (deps: unknown) => startMainPetBridge(deps),
-}))
 const routerPush = jest.fn()
 jest.mock("next/navigation", () => ({ useRouter: () => ({ push: routerPush }) }))
 
@@ -107,28 +71,21 @@ import DefaultPetMount, { __resetPetMountAccountCutoverForTesting, PetMount } fr
 import { isTauri as isTauriDetect } from "@/lib/platform/detect"
 import { saveInstallUuid } from "@/stores/settings/view"
 import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
+import { requestPetSettings } from "@/lib/pet/settings-panes"
 
 const isTauri = isTauriDetect as jest.Mock<boolean, []>
 
 beforeEach(() => {
   __resetPetMountAccountCutoverForTesting()
   clearAccountDatabaseSelection()
-  usePetEventBus.mockClear()
   ensurePetAccountId.mockClear()
-  ensurePetProfile.mockClear()
-  useActiveCharacterId.mockReset()
-  useActiveCharacterId.mockReturnValue(undefined)
   getWindowRole.mockReset()
   getWindowRole.mockReturnValue("main")
   isTauri.mockReset()
   isTauri.mockReturnValue(false)
   usePlatform.mockReset()
   usePlatform.mockReturnValue("tauri")
-  startMainPetBridge.mockReset()
-  mainBridgeDispose.mockReset()
-  startMainPetBridge.mockReturnValue(mainBridgeDispose)
   registerPetCommands.mockReset()
-  notifyPetInteractionUnavailable.mockClear()
   petCommandsDispose.mockReset()
   openPetWindow.mockClear()
   setPetClickThrough.mockClear()
@@ -144,6 +101,7 @@ beforeEach(() => {
   updatePetSettings.mockReset()
   updatePetSettings.mockResolvedValue(undefined)
   petMainRuntimeProps.mockClear()
+  routerPush.mockClear()
 })
 
 function desktopSettings(desktopPet: Record<string, unknown>, extra: Record<string, unknown> = {}) {
@@ -156,28 +114,21 @@ function desktopSettings(desktopPet: Record<string, unknown>, extra: Record<stri
   }
 }
 
-const ENABLED_SETTINGS = {
-  petSettings: {
-    enabled: true,
-    anchor: "bottom-right",
-    motion: "auto",
-    mutedBubbles: false,
-    size: 96,
-  },
-}
+const ENABLED_SETTINGS = { petSettings: { enabled: true, motion: "auto" } }
+const DISABLED_SETTINGS = { petSettings: { enabled: false, motion: "auto" } }
 
 describe("PetMount", () => {
-  it("waits for settings and seeds a fresh profile through the installation identity writer", async () => {
+  it("waits for settings, then persists the account seed the figure's bones grow from", () => {
     settingsValue = null
     const { rerender } = render(<PetMount />)
     expect(ensurePetAccountId).not.toHaveBeenCalled()
+    expect(petMainRuntimeProps).not.toHaveBeenCalled()
     settingsValue = ENABLED_SETTINGS
     rerender(<PetMount />)
     expect(ensurePetAccountId).toHaveBeenCalledWith(ENABLED_SETTINGS, saveInstallUuid)
-    await waitFor(() => expect(ensurePetProfile).toHaveBeenCalledWith("acct-1"))
   })
 
-  it("reports a failed seed write without initializing a transient profile", async () => {
+  it("reports a failed seed write", async () => {
     const error = new Error("write failed")
     const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
     try {
@@ -185,9 +136,8 @@ describe("PetMount", () => {
       settingsValue = ENABLED_SETTINGS
       render(<PetMount />)
       await waitFor(() =>
-        expect(warn).toHaveBeenCalledWith("Pet profile initialization failed", error)
+        expect(warn).toHaveBeenCalledWith("Pet account seed could not be saved", error)
       )
-      expect(ensurePetProfile).not.toHaveBeenCalled()
     } finally {
       warn.mockRestore()
     }
@@ -198,100 +148,54 @@ describe("PetMount", () => {
     expect(DefaultPetMount).toBe(PetMount)
   })
 
-  it("renders nothing and stays disabled when pet is off", () => {
-    settingsValue = {
-      petSettings: {
-        enabled: false,
-        anchor: "bottom-right",
-        motion: "auto",
-        mutedBubbles: false,
-        size: 96,
-      },
-    }
+  it("renders nothing and mounts no runtime when the pet is off", () => {
+    settingsValue = DISABLED_SETTINGS
     const { container } = render(<PetMount />)
     expect(container.firstChild).toBeNull()
-    expect(usePetEventBus).toHaveBeenCalledWith(false, undefined)
+    expect(petMainRuntimeProps).not.toHaveBeenCalled()
+    expect(ensurePetAccountId).not.toHaveBeenCalled()
   })
 
-  it("initializes the pet without rendering a widget in the main window", () => {
-    settingsValue = {
-      petSettings: {
-        enabled: true,
-        anchor: "bottom-right",
-        motion: "auto",
-        mutedBubbles: false,
-        size: 96,
-      },
-    }
+  it("hands the main-window runtime the settings, rendering nothing itself", () => {
+    settingsValue = ENABLED_SETTINGS
     const { container } = render(<PetMount />)
     expect(container).toBeEmptyDOMElement()
-    expect(petMainRuntimeProps).toHaveBeenCalled()
-    expect(usePetEventBus).toHaveBeenCalledWith(true, undefined)
+    expect(petMainRuntimeProps).toHaveBeenCalledWith({ settings: ENABLED_SETTINGS })
   })
 
-  it("threads the active character id into the headless main-window runtime", () => {
-    settingsValue = {
-      petSettings: {
-        enabled: true,
-        anchor: "bottom-right",
-        motion: "auto",
-        mutedBubbles: false,
-        size: 96,
-      },
-    }
-    useActiveCharacterId.mockReturnValue("char-7")
-    render(<PetMount />)
-    expect(petMainRuntimeProps).toHaveBeenCalledWith(
-      expect.objectContaining({ activeCharacterId: "char-7" })
-    )
-  })
-
-  it("defaults settings when petSettings is absent", () => {
+  it("treats absent pet settings as the default, which is on", () => {
     settingsValue = {}
     render(<PetMount />)
-    expect(usePetEventBus).toHaveBeenCalledWith(true, undefined) // DEFAULT_PET_SETTINGS.enabled
+    expect(petMainRuntimeProps).toHaveBeenCalled()
   })
 
-  it("renders nothing and disables the controller in the overlay window role", () => {
+  it("mounts no runtime in the figure's own window", () => {
     settingsValue = ENABLED_SETTINGS
     getWindowRole.mockReturnValue("overlay")
-    const { container } = render(<PetMount />)
-    expect(container.firstChild).toBeNull()
-    // Controller (event bus) stays off so XP is never double-awarded.
-    expect(usePetEventBus).toHaveBeenCalledWith(false, undefined)
-    expect(ensurePetAccountId).not.toHaveBeenCalled()
-    expect(startMainPetBridge).not.toHaveBeenCalled()
-  })
-
-  it("renders nothing and disables the controller in the popup window role", () => {
-    settingsValue = ENABLED_SETTINGS
-    getWindowRole.mockReturnValue("popup")
     isTauri.mockReturnValue(true)
     const { container } = render(<PetMount />)
     expect(container.firstChild).toBeNull()
-    // The click popup is a secondary window: no controller, no second bridge,
-    // so XP is never double-awarded.
-    expect(usePetEventBus).toHaveBeenCalledWith(false, undefined)
+    expect(petMainRuntimeProps).not.toHaveBeenCalled()
     expect(ensurePetAccountId).not.toHaveBeenCalled()
-    expect(startMainPetBridge).not.toHaveBeenCalled()
   })
 
-  it("does not start the main bridge off Tauri", () => {
-    settingsValue = ENABLED_SETTINGS
-    getWindowRole.mockReturnValue("main")
-    isTauri.mockReturnValue(false)
+  it("opens Settings → Pet on request from callers that cannot hold the router", () => {
+    settingsValue = DISABLED_SETTINGS
     render(<PetMount />)
-    expect(startMainPetBridge).not.toHaveBeenCalled()
+    act(() => {
+      requestPetSettings({ pane: "dnd" })
+    })
+    expect(routerPush).toHaveBeenCalledWith("/settings?section=pet&petPane=dnd")
   })
 
-  it("starts the main bridge in the main window under Tauri and disposes on unmount", () => {
+  it("leaves settings requests to the main window", () => {
     settingsValue = ENABLED_SETTINGS
-    getWindowRole.mockReturnValue("main")
-    isTauri.mockReturnValue(true)
-    const { unmount } = render(<PetMount />)
-    expect(startMainPetBridge).toHaveBeenCalledTimes(1)
-    unmount()
-    expect(mainBridgeDispose).toHaveBeenCalledTimes(1)
+    getWindowRole.mockReturnValue("overlay")
+    render(<PetMount />)
+    act(() => {
+      requestPetSettings()
+    })
+    expect(routerPush).not.toHaveBeenCalled()
   })
 
   it("restores a persisted desktop-pet window when the Tauri main window starts", async () => {
@@ -411,90 +315,7 @@ describe("PetMount", () => {
     expect(openPetWindow).not.toHaveBeenCalled()
   })
 
-  it("routes the popup's open-console request to the console's canonical href", () => {
-    settingsValue = ENABLED_SETTINGS
-    getWindowRole.mockReturnValue("main")
-    isTauri.mockReturnValue(true)
-    render(<PetMount />)
-    const deps = startMainPetBridge.mock.calls[0][0] as {
-      onOpenConsole?: (tab: string) => void
-    }
-    expect(deps.onOpenConsole).toBeDefined()
-    deps.onOpenConsole?.("shop")
-    expect(routerPush).toHaveBeenCalledWith("/settings?section=pet&petTab=shop")
-    // The earlier layout's ids still land, on the place they now mean.
-    deps.onOpenConsole?.("customize")
-    expect(routerPush).toHaveBeenLastCalledWith("/settings?section=pet&petView=appearance")
-  })
-
-  it("opens a task row's own place, even while other items are pending (F35)", async () => {
-    settingsValue = ENABLED_SETTINGS
-    getWindowRole.mockReturnValue("main")
-    isTauri.mockReturnValue(true)
-    render(<PetMount />)
-    const deps = startMainPetBridge.mock.calls[0][0] as {
-      onOpenTask?: (target: Record<string, string>) => void
-    }
-    deps.onOpenTask?.({ source: "run", runId: "run 1" })
-    expect(routerPush).toHaveBeenLastCalledWith("/agent-runs?run=run%201")
-    deps.onOpenTask?.({ source: "team", teamId: "t1" })
-    expect(routerPush).toHaveBeenLastCalledWith("/squads?id=t1")
-    deps.onOpenTask?.({ source: "team" })
-    expect(routerPush).toHaveBeenLastCalledWith("/squads")
-    deps.onOpenTask?.({ source: "fleet", sessionId: "f1" })
-    expect(routerPush).toHaveBeenLastCalledWith("/agent-runs?fleet=f1")
-    deps.onOpenTask?.({ source: "chat", sessionId: "s_done" })
-    await waitFor(() => expect(focusSessionInItsWorkspace).toHaveBeenCalledWith("s_done"))
-    await waitFor(() => expect(routerPush).toHaveBeenLastCalledWith("/chat"))
-  })
-
-  it("writes the popup's focus request in this window (ADR-0058 D18)", async () => {
-    settingsValue = ENABLED_SETTINGS
-    getWindowRole.mockReturnValue("main")
-    isTauri.mockReturnValue(true)
-    render(<PetMount />)
-    const deps = startMainPetBridge.mock.calls[0][0] as {
-      onFocus?: (request: { action: "start"; durationMs: number } | { action: "end" }) => void
-    }
-    deps.onFocus?.({ action: "start", durationMs: 1_800_000 })
-    await waitFor(() => expect(startPetFocus).toHaveBeenCalledWith(1_800_000))
-    deps.onFocus?.({ action: "end" })
-    await waitFor(() => expect(endPetFocus).toHaveBeenCalledTimes(1))
-  })
-
-  it("routes overlay open-attention bubble actions straight to the target run, team, or fleet session (F6, F34)", async () => {
-    settingsValue = ENABLED_SETTINGS
-    getWindowRole.mockReturnValue("main")
-    isTauri.mockReturnValue(true)
-    render(<PetMount />)
-    const deps = startMainPetBridge.mock.calls[0][0] as {
-      onOpenAttention?: (target: {
-        kind: "open-attention"
-        source: "chat" | "team" | "run" | "fleet"
-        attentionId?: string
-        sessionId?: string
-        teamId?: string
-        runId?: string
-      }) => void
-    }
-    deps.onOpenAttention?.({ kind: "open-attention", source: "run", runId: "run_7" })
-    await waitFor(() => expect(routerPush).toHaveBeenLastCalledWith("/agent-runs?run=run_7"))
-    deps.onOpenAttention?.({ kind: "open-attention", source: "team", teamId: "team_3" })
-    await waitFor(() => expect(routerPush).toHaveBeenLastCalledWith("/squads?id=team_3"))
-    deps.onOpenAttention?.({ kind: "open-attention", source: "fleet", sessionId: "fleet_42" })
-    await waitFor(() => expect(routerPush).toHaveBeenLastCalledWith("/agent-runs?fleet=fleet_42"))
-    deps.onOpenAttention?.({
-      kind: "open-attention",
-      source: "chat",
-      attentionId: "chat:resolved-1",
-      sessionId: "stale-session",
-    })
-    await waitFor(() =>
-      expect(routerPush).toHaveBeenLastCalledWith("/settings?section=pet&petTab=journal")
-    )
-  })
-
-  it("registers the window + interaction commands while enabled on the main desktop window, disposing on unmount", () => {
+  it("registers the pet's commands on the main desktop window, disposing on unmount", () => {
     settingsValue = ENABLED_SETTINGS
     getWindowRole.mockReturnValue("main")
     isTauri.mockReturnValue(true)
@@ -504,22 +325,11 @@ describe("PetMount", () => {
     expect(petCommandsDispose).toHaveBeenCalledTimes(1)
   })
 
-  it("keeps the toggle-window command registered while disabled so its hotkey stays live", () => {
-    settingsValue = {
-      petSettings: {
-        enabled: false,
-        anchor: "bottom-right",
-        motion: "auto",
-        mutedBubbles: false,
-        size: 96,
-      },
-    }
+  it("keeps the commands registered while the pet is off so a bound hotkey stays live", () => {
+    settingsValue = DISABLED_SETTINGS
     getWindowRole.mockReturnValue("main")
     isTauri.mockReturnValue(true)
     render(<PetMount />)
-    // Every pet command stays registered while the pet is off, so a bound
-    // chord is never reserved at the OS level yet dispatching to nothing. The
-    // interaction handlers go through the access gate, which refuses.
     expect(registerPetCommands).toHaveBeenCalledTimes(1)
   })
 
@@ -528,37 +338,21 @@ describe("PetMount", () => {
     getWindowRole.mockReturnValue("main")
     isTauri.mockReturnValue(true)
     render(<PetMount />)
-    expect(registerPetCommands.mock.calls[0][0]?.windowTitle).toBe("Toggle desktop pet")
-    expect(registerPetCommands.mock.calls[0][0]?.windowActionTitles?.["pet.toggle-focus"]).toBe(
-      "Toggle pet focus"
-    )
-    expect(registerPetCommands.mock.calls[0][0]?.titles).toEqual({
-      "pet.feed": "Feed the pet",
-      "pet.play": "Play with the pet",
-      "pet.pet": "Pet the pet",
-      "pet.sleep": "Put the pet to sleep",
-      "pet.clean": "Clean the pet",
-      "pet.treat": "Give the pet a treat",
-    })
+    const opts = registerPetCommands.mock.calls[0][0]
+    expect(opts?.windowTitle).toBe("Toggle desktop pet")
+    expect(Object.keys(opts?.windowActionTitles ?? {})).toEqual([
+      "pet.toggle-click-through",
+      "pet.toggle-dnd",
+      "pet.reset-position",
+      "pet.move-up",
+      "pet.move-down",
+      "pet.move-left",
+      "pet.move-right",
+    ])
+    expect(opts?.windowActionTitles?.["pet.toggle-dnd"]).toBe("Toggle pet do not disturb")
   })
 
-  it("answers a shortcut pressed while the pet is off with a notification, and only that refusal", () => {
-    settingsValue = ENABLED_SETTINGS
-    getWindowRole.mockReturnValue("main")
-    isTauri.mockReturnValue(true)
-    render(<PetMount />)
-    const onRefused = registerPetCommands.mock.calls[0][0]!.onRefused!
-    onRefused("fed", { code: "rate-limited" })
-    onRefused("fed", { code: "unavailable", reason: "unsupported-host" })
-    expect(notifyPetInteractionUnavailable).not.toHaveBeenCalled()
-    onRefused("fed", { code: "unavailable", reason: "disabled" })
-    expect(notifyPetInteractionUnavailable).toHaveBeenCalledWith({
-      title: "Your pet is switched off",
-      body: "Turn it on in Settings → Pet to use pet shortcuts.",
-    })
-  })
-
-  it("registers no pet commands on a secondary window or mobile", () => {
+  it("registers no pet commands on a secondary window", () => {
     settingsValue = ENABLED_SETTINGS
     getWindowRole.mockReturnValue("overlay")
     isTauri.mockReturnValue(true)
@@ -566,48 +360,14 @@ describe("PetMount", () => {
     expect(registerPetCommands).not.toHaveBeenCalled()
   })
 
-  it("renders nothing and disables the controller on the Capacitor mobile shell", () => {
+  it("mounts nothing on the Capacitor mobile shell", () => {
     settingsValue = ENABLED_SETTINGS
     getWindowRole.mockReturnValue("main")
     usePlatform.mockReturnValue("mobile")
     const { container } = render(<PetMount />)
-    // The floating widget would cover bottom-right action buttons on mobile, so
-    // the whole subsystem is excluded there (mirrors the Perf HUD).
     expect(container.firstChild).toBeNull()
-    expect(usePetEventBus).toHaveBeenCalledWith(false, undefined)
+    expect(petMainRuntimeProps).not.toHaveBeenCalled()
     expect(ensurePetAccountId).not.toHaveBeenCalled()
-    expect(startMainPetBridge).not.toHaveBeenCalled()
-  })
-
-  it("passes petSettings.twinAwareness through to the event bus", () => {
-    settingsValue = {
-      petSettings: {
-        enabled: true,
-        anchor: "bottom-right",
-        motion: "auto",
-        mutedBubbles: false,
-        size: 96,
-        twinAwareness: { enabled: true, twinId: "tw_1" },
-      },
-    }
-    render(<PetMount />)
-    expect(usePetEventBus).toHaveBeenCalledWith(true, { enabled: true, twinId: "tw_1" })
-  })
-
-  it("does not start the bridge when pet is disabled", () => {
-    settingsValue = {
-      petSettings: {
-        enabled: false,
-        anchor: "bottom-right",
-        motion: "auto",
-        mutedBubbles: false,
-        size: 96,
-      },
-    }
-    getWindowRole.mockReturnValue("main")
-    isTauri.mockReturnValue(true)
-    render(<PetMount />)
-    expect(startMainPetBridge).not.toHaveBeenCalled()
   })
 })
 
@@ -617,11 +377,9 @@ it("does not mount or initialize any pet runtime on web with saved enabled setti
   getWindowRole.mockReturnValue("web")
   const { container } = render(<PetMount />)
   expect(container).toBeEmptyDOMElement()
-  expect(usePetEventBus).toHaveBeenCalledWith(false, undefined)
+  expect(petMainRuntimeProps).not.toHaveBeenCalled()
   expect(ensurePetAccountId).not.toHaveBeenCalled()
-  expect(ensurePetProfile).not.toHaveBeenCalled()
   expect(registerPetCommands).not.toHaveBeenCalled()
-  expect(startMainPetBridge).not.toHaveBeenCalled()
   expect(openPetWindow).not.toHaveBeenCalled()
 })
 
@@ -631,23 +389,21 @@ describe("PetMount — desktop surfaces and window lifecycle", () => {
     isTauri.mockReturnValue(true)
   })
 
-  it("keeps the main-window runtime mounted without a widget", () => {
+  it("keeps the main-window runtime mounted without rendering anything", () => {
     settingsValue = ENABLED_SETTINGS
-    useActiveCharacterId.mockReturnValue("char-3")
-    render(<PetMount />)
-    expect(petMainRuntimeProps).toHaveBeenCalledWith(
-      expect.objectContaining({ activeCharacterId: "char-3" })
-    )
+    const { container } = render(<PetMount />)
+    expect(container).toBeEmptyDOMElement()
+    expect(petMainRuntimeProps).toHaveBeenCalledWith({ settings: ENABLED_SETTINGS })
   })
 
   it("keeps the runtime while the pet is out on the desktop", () => {
     settingsValue = desktopSettings({ enabled: true })
     render(<PetMount />)
-    // The runtime still speaks for the overlay over the bridge.
+    // The runtime still feeds the figure over its bridge.
     expect(petMainRuntimeProps).toHaveBeenCalled()
   })
 
-  it("keeps a hidden desktop pet hidden without an in-app fallback", () => {
+  it("keeps a hidden figure hidden", () => {
     settingsValue = desktopSettings({ enabled: false })
     const { container } = render(<PetMount />)
     expect(container).toBeEmptyDOMElement()
@@ -662,7 +418,7 @@ describe("PetMount — desktop surfaces and window lifecycle", () => {
     expect(container).toBeEmptyDOMElement()
   })
 
-  it("does not fall back to an in-app pet when the native window cannot open", async () => {
+  it("renders nothing in the app when the native window cannot open", async () => {
     settingsValue = desktopSettings({ enabled: true })
     openPetWindow.mockResolvedValueOnce(false)
     const { container } = render(<PetMount />)
@@ -839,16 +595,5 @@ describe("PetMount — desktop surfaces and window lifecycle", () => {
     render(<PetMount />)
     await waitFor(() => expect(closePetWindow).toHaveBeenCalledTimes(1))
     clearAccountDatabaseSelection()
-  })
-
-  it("re-seeds a fresh egg after resetPet completes while settings stay stable (F21)", async () => {
-    settingsValue = desktopSettings({ enabled: true, clickThrough: false })
-    render(<PetMount />)
-    await waitFor(() => expect(ensurePetProfile).toHaveBeenCalledTimes(1))
-
-    act(() => {
-      notifyPetResetCompleted("cognia-claude")
-    })
-    await waitFor(() => expect(ensurePetProfile).toHaveBeenCalledTimes(2))
   })
 })

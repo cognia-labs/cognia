@@ -1,7 +1,7 @@
 # 桌宠对话伴侣实施计划（ADR-0273）
 
 日期：2026-12-20
-状态：已评审（2026-12-20，Q1–Q7 与第 13 节新增默认值全部采纳建议）；ADR-0273 已接受；代码未动
+状态：已评审（2026-12-20，Q1–Q7 与第 13 节新增默认值全部采纳建议）；ADR-0273 已接受；P1 进行中（WP1、WP2 与 WP7 远程部分已实现）
 关联：[ADR-0273](../content/docs/en/adr/0273-the-desktop-pet-is-an-agent-you-talk-to-in-one-conversation.md)（取代 ADR-0058，修订 ADR-0219）；术语见 `CONTEXT.md`「Desktop pet」一节。
 深度：重（UI、Dexie、AI 运行时、Tauri 窗口与 capability、插件契约、配对协议、工作流节点、`cognia-plugins` 仓库）
 证据基线：`dev` 的 `6548df4602`。下文「已确认」指在该版本代码里读到；「推断」指由已确认事实推出；「待定」指需评审或真机才能决定。
@@ -155,7 +155,7 @@ flowchart LR
 | `petState`（新）                                                                        | `"&id"`，单例                                  |
 | `runAcknowledgements`（新，P3，island 拥有）                                            | `"&key, acknowledgedAt"`，`key = origin:runId` |
 
-`CORE_TABLE_NAMES`、备份与同步清单同步增删，然后 `pnpm db:governance:write`。同步处理器只保留 `petCharacterBindings`。`runAcknowledgements` 不同步（只服务桌面）。两张新表在同一次升版本里声明，P3 前不写入 `runAcknowledgements`。
+`CORE_TABLE_NAMES`、备份与同步清单同步增删，然后 `pnpm db:governance:write`。不再同步任何桌宠表：手机端的立绘取自 `pet_get` 返回的外观，`petCharacterBindings` 只是本机的皮肤表。`runAcknowledgements` 不同步（只服务桌面）。`petState` 在 WP2 的这次升版本（282）里声明；`runAcknowledgements` 等 P3 开始写入时再升一次版本声明，不预先声明一张空表。
 
 **`petState`**（类型放 `types/pet/`，无版本后缀）
 
@@ -175,11 +175,11 @@ flowchart LR
 
 - **卡片窗口** `pet-card`，路由 `app/(window)/pet-card/`：透明、无边框、可缩放（最小 320×420）、不进任务栏，初始不可见。macOS 上转为新的 `PetCardPanel`（非激活，可成为 key 以便输入），集合行为在钉住时加 `CanJoinAllSpaces`；效果用 `WindowEffectsConfig { effects: [LiquidGlassRegular, HudWindow], state: Active, radius }`。卡片**不进** `reclaim.rs` 的回收（失焦不销毁），用量坞的回收不变。
 - **位置**：卡片锚定立绘，规则与旧快捷窗口的翻转逻辑相同但用新代码（`popup.rs` 删除）：优先右侧，空间不足翻左，再不足翻上；立绘关闭时用 `card.lastPosition`。
-- **右键菜单**：Rust 用 Tauri 原生菜单在立绘右键处弹出，菜单项回调发 `pet://menu` 给主窗口。
+- **右键菜单**：立绘窗口用 Tauri 的 JS 菜单 API（`@tauri-apps/api/menu`，`lib/pet/figure/context-menu.ts`）在光标处弹出原生菜单，菜单项经立绘桥（BroadcastChannel `cognia-pet-figure`）把请求交给主窗口。
 - **全屏**：macOS 由 `figure.showOverFullscreen` 决定集合行为是否含 `FullScreenAuxiliary`；Windows 用 `SHQueryUserNotificationState` 轮询（2 秒）在全屏时隐藏立绘；Linux 不检测，设置项在 Linux 上标注不可用（类型注释、界面标注、测试三处一致）。
 - **降低透明度**：macOS 读 `accessibilityDisplayShouldReduceTransparency`，Windows 读系统透明效果设置，结果经 `pet://appearance` 告诉卡片画不透明样式。
 - **capability**：`pet.json` 只留 `pet` 窗口并删掉快捷窗口相关命令；新建 `pet-card.json`，窗口 `pet-card`：事件监听/取消监听/`emitTo`、`opener` 只允许 http(s) 与 mailto、`dialog:allow-open`（P2）、卡片用到的窗口命令。
-- **命令**：删除 `open_pet_popup`、`close_pet_popup`、`pet_popup_resize`；新增 `open_pet_card`、`hide_pet_card`、`set_pet_card_pinned`、`pet_card_reposition`；`pet_window_get_surfaces` 保留给遮挡判断（Q5）。
+- **命令**：删除 `open_pet_popup`、`close_pet_popup`、`pet_popup_resize`；新增 `open_pet_card`、`hide_pet_card`、`set_pet_card_pinned`、`pet_card_reposition`；`pet_window_get_surfaces` 删除（立绘不再攀爬窗口，遮挡判断没有接线）；`surfaces.rs` 的窗口枚举保留给灵动岛判断全屏 Space。
 
 ### 4.5 插件、工具、工作流、协议
 
@@ -394,14 +394,17 @@ stateDiagram-v2
 
 ## 进度
 
-| 阶段                                                                | 状态   | 提交       |
-| ------------------------------------------------------------------- | ------ | ---------- |
-| ADR-0273、ADR-0058/0219 状态、`CONTEXT.md`、`SUBSYSTEMS.md`、本计划 | 已提交 | 见 git log |
-| P0 真机前置                                                         | 未开始 | —          |
-| P1 对话伴侣骨架                                                     | 未开始 | —          |
-| P2 输入能力                                                         | 未开始 | —          |
-| P3 推送、投递、活动托盘                                             | 未开始 | —          |
-| P4 实时语音                                                         | 未开始 | —          |
+| 阶段                                                                | 状态             | 提交       |
+| ------------------------------------------------------------------- | ---------------- | ---------- |
+| ADR-0273、ADR-0058/0219 状态、`CONTEXT.md`、`SUBSYSTEMS.md`、本计划 | 已提交           | 见 git log |
+| P0 真机前置                                                         | 未开始           | —          |
+| P1 对话伴侣骨架                                                     | 进行中           | —          |
+| P1 WP1 删除养成                                                     | 已实现，提交待定 | —          |
+| P1 WP2 数据                                                         | 已实现，提交待定 | —          |
+| P1 WP7 远程页与配对协议部分（`pet_get` 缩减、`pet_dnd_set`）        | 已实现，提交待定 | —          |
+| P2 输入能力                                                         | 未开始           | —          |
+| P3 推送、投递、活动托盘                                             | 未开始           | —          |
+| P4 实时语音                                                         | 未开始           | —          |
 
 ## 来源
 

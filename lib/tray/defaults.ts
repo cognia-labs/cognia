@@ -10,6 +10,9 @@
 import { DEFAULT_TRAY_TITLE_FIELDS } from "./title-format"
 import type { TrayDisplayPrefs, TrayMenuItem } from "./types"
 
+/** The pet's do-not-disturb toggle; `lib/tray/builder.ts` resolves its tick. */
+export const PET_DND_ITEM_ID = "tray.pet-dnd"
+
 export const DEFAULT_TRAY_ITEMS: TrayMenuItem[] = [
   {
     // Synthetic placeholder — `lib/tray/builder.ts` swaps this for the live
@@ -61,6 +64,21 @@ export const DEFAULT_TRAY_ITEMS: TrayMenuItem[] = [
     payload: { kind: "native", action: "pet-disable-click-through" },
   },
   {
+    // Do not disturb for the pet (ADR-0273 §9): the same `pet.toggle-dnd`
+    // command the figure's menu and the shortcut sheet run, which starts the
+    // default stretch or ends a running one. Checkable: `lib/tray/builder.ts`
+    // ticks it from `snapshot.pet.doNotDisturb`, never from the layout.
+    // Hidden while the pet is switched off (`evaluateWhen` reads
+    // `snapshot.pet.enabled`).
+    kind: "action",
+    id: PET_DND_ITEM_ID,
+    label: "tray.petDnd",
+    iconHint: "pet",
+    checked: false,
+    when: "pet.enabled",
+    payload: { kind: "command", commandId: "pet.toggle-dnd" },
+  },
+  {
     // Toggle the fleet agent-monitor island overlay from the tray, mirroring
     // the pet toggle. The Rust `island-toggle` native action opens at
     // defaults / hides if visible.
@@ -69,69 +87,6 @@ export const DEFAULT_TRAY_ITEMS: TrayMenuItem[] = [
     label: "tray.islandToggle",
     iconHint: "window",
     payload: { kind: "native", action: "island-toggle" },
-  },
-  {
-    // Quick interactions without opening the widget panel — dispatch through
-    // the same `pet.feed`/`pet.play`/`pet.pet` commands the global hotkey
-    // and the widget itself use (`lib/pet/commands.ts`), so there's exactly
-    // one place that owns the underlying logic. Hidden while the pet
-    // subsystem is off (`evaluateWhen` reads `snapshot.pet.enabled`).
-    kind: "submenu",
-    id: "tray.pet",
-    label: "tray.pet.title",
-    when: "pet.enabled",
-    items: [
-      {
-        kind: "action",
-        id: "tray.pet.feed",
-        label: "tray.pet.feed",
-        iconHint: "pet",
-        payload: { kind: "command", commandId: "pet.feed" },
-      },
-      {
-        kind: "action",
-        id: "tray.pet.play",
-        label: "tray.pet.play",
-        iconHint: "pet",
-        payload: { kind: "command", commandId: "pet.play" },
-      },
-      {
-        kind: "action",
-        id: "tray.pet.pet",
-        label: "tray.pet.pet",
-        iconHint: "pet",
-        payload: { kind: "command", commandId: "pet.pet" },
-      },
-      {
-        kind: "action",
-        id: "tray.pet.sleep",
-        label: "tray.pet.sleep",
-        iconHint: "pet",
-        payload: { kind: "command", commandId: "pet.sleep" },
-      },
-      {
-        kind: "action",
-        id: "tray.pet.clean",
-        label: "tray.pet.clean",
-        iconHint: "pet",
-        payload: { kind: "command", commandId: "pet.clean" },
-      },
-      {
-        kind: "action",
-        id: "tray.pet.treat",
-        label: "tray.pet.treat",
-        iconHint: "pet",
-        payload: { kind: "command", commandId: "pet.treat" },
-      },
-      { kind: "separator", id: "tray.pet.sep-0" },
-      {
-        kind: "action",
-        id: "tray.pet.settings",
-        label: "tray.pet.openSettings",
-        iconHint: "settings",
-        payload: { kind: "native", action: "settings" },
-      },
-    ],
   },
   {
     kind: "action",

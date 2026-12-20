@@ -144,10 +144,7 @@ impl CommandDescriptor {
             "sandbox.managed_desktop.result" | "connector.lark.auth"
         ) || matches!(
             self.arm.as_str(),
-            "connectors_matrix_crypto_backup"
-                | "connectors_matrix_crypto_verification"
-                | "pet_chat_send"
-                | "pet_soul_generate"
+            "connectors_matrix_crypto_backup" | "connectors_matrix_crypto_verification"
         )) && self.idempotency == CommandIdempotency::Required
         {
             CommandReceiptPolicy::HostSemantic
@@ -395,16 +392,10 @@ mod tests {
     }
 
     #[test]
-    fn pet_chat_and_soul_generation_use_host_semantic_receipt_policy() {
-        for arm in ["pet_chat_send", "pet_soul_generate"] {
-            let command = descriptor(arm).unwrap();
-            assert_eq!(command.receipt_policy(), CommandReceiptPolicy::HostSemantic);
-            assert_eq!(command.idempotency, CommandIdempotency::Required);
-        }
-        assert_eq!(
-            descriptor("pet_act").unwrap().receipt_policy(),
-            CommandReceiptPolicy::Replay
-        );
+    fn pet_do_not_disturb_replays_its_receipt() {
+        let command = descriptor("pet_dnd_set").unwrap();
+        assert_eq!(command.idempotency, CommandIdempotency::Required);
+        assert_eq!(command.receipt_policy(), CommandReceiptPolicy::Replay);
     }
 
     #[test]

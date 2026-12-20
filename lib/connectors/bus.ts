@@ -20,7 +20,6 @@ import type { AdapterSendOptions } from "@cognia/plugin-contract/types/connector
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { connectorRequester, recordAbsorbedRequester } from "@/lib/execution/acting-authority"
 import { bootReplayAllowed, heldAsLeftOver, whenBootReplayAllowed } from "@/lib/runtime/boot-replay"
-import { publishTopic } from "@/lib/runtime/topics"
 import { conversationAutomationState, waitForConversationAutomation } from "./automation-control"
 import {
   captureSystemDeliveryContext,
@@ -304,13 +303,6 @@ const RESPOND_VIA_ECHO_DEPS: RespondViaEchoDeps = {
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 }
 
-/**
- * The `connectors.inbound` topic's sequence. Per window, not per bus: a bus
- * rebuilt after an account switch keeps counting, so a reader never sees a
- * sequence number it already handled.
- */
-let inboundSeq = 0
-
 export interface InboundAcceptanceHooks {
   /** Fired right after durable persistence (or terminal non-job handling) commits. */
   onAccepted?: () => void
@@ -489,10 +481,6 @@ export class ConnectorBus {
   }
 
   private notifyInboundObservers(event: NormalizedInboundEvent): void {
-    // Readers that must not import the connectors (the pet's activity nudge)
-    // hear inbound traffic through the `connectors.inbound` topic.
-    inboundSeq += 1
-    publishTopic("connectors.inbound", { seq: inboundSeq, at: Date.now() })
     for (const observer of this.inboundObservers) {
       try {
         observer(structuredClone(event))

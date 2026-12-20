@@ -19,7 +19,7 @@ import {
   hostAdvertisesOperation,
   type RuntimeSnapshot,
 } from "@/lib/runtime/operation-availability"
-import { petConsoleHref } from "@/lib/pet/console-tabs"
+import { petSettingsHref } from "@/lib/pet/settings-panes"
 import {
   ActivityIcon,
   AppWindowIcon,
@@ -451,19 +451,19 @@ export const ME_ENTRIES: MeEntry[] = [
     section: "connection",
     keywords: ["git", "source control", "repository", "版本控制", "代码仓库"],
   },
-  // Remote care of the desktop pet (ADR-0219). The pet lives on the desktop;
-  // a paired phone feeds, plays with and chats to it through the desktop's
-  // controller, so the row appears exactly when Settings → Pet (the console,
-  // ADR-0058 D16) and ⌘K offer it: while the paired host advertises `pet_get`.
+  // The desktop pet's remote page (ADR-0273 §12). The pet lives on the
+  // desktop; a paired phone sees it and sets its do not disturb through the
+  // desktop, so the row appears exactly when Settings → Pet and ⌘K offer it:
+  // while the paired host advertises `pet_get`.
   {
     id: "pet",
     spotIcon: "pet",
     hostOperation: "pet_get",
     icon: PawPrintIcon,
     labelKey: "petRow",
-    href: petConsoleHref(undefined, { phone: true }),
+    href: petSettingsHref(undefined, { phone: true }),
     section: "connection",
-    keywords: ["pet", "mascot", "companion", "feed", "宠物", "桌宠", "喂养"],
+    keywords: ["pet", "desktop pet", "mascot", "do not disturb", "宠物", "桌宠", "勿扰"],
   },
   {
     id: "terminal",

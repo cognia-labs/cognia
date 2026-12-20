@@ -96,7 +96,7 @@ describe("GlobalLoading", () => {
     expect(screen.queryByText("Unlocking your account")).not.toBeInTheDocument()
   })
 
-  it.each(["/pet-overlay", "/pet-popup", "/pet-overlay.html", "/pet-popup/"])(
+  it.each(["/pet-overlay", "/pet-overlay.html", "/pet-overlay/"])(
     "keeps the route fallback empty in %s",
     async (pathname) => {
       mockPathname = pathname

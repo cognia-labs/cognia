@@ -8,8 +8,6 @@ import type { GlanceMobileSettings } from "@cognia/plugin-contract/types/glance/
 jest.mock("./use-glance-sources", () => ({ useGlanceSources: jest.fn() }))
 jest.mock("@/hooks/use-runtime-snapshot", () => ({ useRuntimeSnapshot: jest.fn() }))
 jest.mock("@/hooks/use-document-hidden", () => ({ useDocumentHidden: jest.fn() }))
-jest.mock("@/lib/pet/remote/client", () => ({ createPetRemoteClient: jest.fn() }))
-jest.mock("@/lib/tauri", () => ({ transport: { marker: "transport" } }))
 jest.mock("@/lib/glance/plugin-actions", () => ({ runGlancePluginAction: jest.fn() }))
 jest.mock("@/lib/glance/start-steps", () => ({ runGlanceStartStep: jest.fn() }))
 jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
@@ -67,7 +65,6 @@ import { DEFAULT_GLANCE_PANEL_SETTINGS, layoutFromPreset } from "@/lib/glance/pr
 import * as phoneStoreModule from "@/lib/glance/remote/phone-store"
 import { glanceDemandOf } from "@/lib/glance/remote/demand"
 import { neededEntries, phoneLocalConfig } from "@/lib/glance/remote/phone-view"
-import { createPetRemoteClient } from "@/lib/pet/remote/client"
 import { runGlancePluginAction } from "@/lib/glance/plugin-actions"
 import { runGlanceStartStep } from "@/lib/glance/start-steps"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -80,7 +77,6 @@ import { pinnedLayout, useMobileGlance, type UseMobileGlanceOptions } from "./us
 const sourcesMock = useGlanceSources as jest.Mock
 const runtimeMock = useRuntimeSnapshot as jest.Mock
 const hiddenMock = useDocumentHidden as jest.Mock
-const petClientMock = createPetRemoteClient as jest.Mock
 const startStepMock = runGlanceStartStep as jest.Mock
 const phoneStore = phoneStoreModule.glancePhoneStore as unknown as {
   hold: jest.Mock
@@ -104,10 +100,7 @@ const projectState = (
 const NOW = 1_900_000_000_000
 
 const STANDALONE = { target: { kind: "local" }, host: null }
-const pairedRuntime = (
-  operations: string[] = ["glance_subscribe", "pet_act"],
-  compatible = true
-) => ({
+const pairedRuntime = (operations: string[] = ["glance_subscribe"], compatible = true) => ({
   target: { kind: "companion" },
   host: { compatible, operations },
 })
@@ -127,7 +120,6 @@ function localBody() {
     agenda: slice("local-agenda"),
     activity: slice("local-activity"),
     recents: slice("local-recents"),
-    pet: slice("local-pet"),
   }
 }
 
@@ -144,7 +136,6 @@ function remoteSnapshot(): GlanceSnapshotV1 {
     agenda: slice("host-agenda"),
     activity: slice("host-activity"),
     recents: slice("host-recents"),
-    pet: slice("host-pet"),
     hostLayout: { preset: "minimal", entries: layoutFromPreset("minimal") },
   } as unknown as GlanceSnapshotV1
 }
@@ -316,7 +307,7 @@ describe("useMobileGlance", () => {
     })
 
     it.each([
-      ["lacks the operation", pairedRuntime(["pet_act"])],
+      ["lacks the operation", pairedRuntime(["pet_get"])],
       ["is incompatible", pairedRuntime(["glance_subscribe"], false)],
     ])("is unsupported when the host %s, and holds nothing", (_name, runtime) => {
       runtimeMock.mockReturnValue(runtime)
@@ -476,7 +467,7 @@ describe("useMobileGlance", () => {
         })
       )
       const snap = result.current.glance.snapshot
-      for (const id of ["fleet", "usage", "quota", "agenda", "activity", "pet"] as const) {
+      for (const id of ["fleet", "usage", "quota", "agenda", "activity"] as const) {
         expect(snap[id]).toEqual({ tag: `host-${id}` })
       }
       expect(snap.recents).toEqual({ tag: "local-recents" })
@@ -587,8 +578,8 @@ describe("useMobileGlance", () => {
             editShortcuts,
           })
         )
-        act(() => result.current.glance.route({ kind: "open-owner", owner: "pet" }))
-        expect(navigate).toHaveBeenCalledWith("/me/pet")
+        act(() => result.current.glance.route({ kind: "open-owner", owner: "conversations" }))
+        expect(navigate).toHaveBeenCalledWith("/conversations")
       })
     })
 
@@ -642,7 +633,7 @@ describe("useMobileGlance", () => {
       })
 
       it("stays local when the desktop does not serve glance", async () => {
-        runtimeMock.mockReturnValue(pairedRuntime(["pet_act"]))
+        runtimeMock.mockReturnValue(pairedRuntime(["pet_get"]))
         await send({ kind: "refresh" })
         expect(quota.refreshAll).toHaveBeenCalledTimes(1)
         expect(phoneStore.request).not.toHaveBeenCalled()
@@ -792,54 +783,6 @@ describe("useMobileGlance", () => {
         expect(settingsState.save).not.toHaveBeenCalled()
       })
     })
-
-    describe("pet care", () => {
-      it("is unavailable on a standalone phone", async () => {
-        expect((await send({ kind: "pet-care", command: "pet.feed" })).out).toBe(
-          "errors.commandUnavailable"
-        )
-        expect(petClientMock).not.toHaveBeenCalled()
-      })
-
-      it("is unavailable when the host lacks pet_act", async () => {
-        runtimeMock.mockReturnValue(pairedRuntime(["glance_subscribe"]))
-        expect((await send({ kind: "pet-care", command: "pet.feed" })).out).toBe(
-          "errors.commandUnavailable"
-        )
-        expect(petClientMock).not.toHaveBeenCalled()
-      })
-
-      it.each([
-        ["pet.feed", "fed"],
-        ["pet.play", "played"],
-        ["pet.pet", "petted"],
-        ["pet.sleep", "slept"],
-        ["pet.clean", "cleaned"],
-      ] as const)("%s acts %s through the pet remote client", async (command, kind) => {
-        runtimeMock.mockReturnValue(pairedRuntime())
-        const actMock = jest.fn().mockResolvedValue({ ok: true })
-        petClientMock.mockReturnValue({ act: actMock })
-        expect((await send({ kind: "pet-care", command })).out).toBeNull()
-        expect(petClientMock).toHaveBeenCalledWith({ marker: "transport" })
-        expect(actMock).toHaveBeenCalledWith(kind)
-      })
-
-      it("maps a refused act to errors.commandUnavailable", async () => {
-        runtimeMock.mockReturnValue(pairedRuntime())
-        petClientMock.mockReturnValue({ act: jest.fn().mockResolvedValue({ ok: false }) })
-        expect((await send({ kind: "pet-care", command: "pet.feed" })).out).toBe(
-          "errors.commandUnavailable"
-        )
-      })
-
-      it("maps a failed act to errors.hostUnreachable", async () => {
-        runtimeMock.mockReturnValue(pairedRuntime())
-        petClientMock.mockReturnValue({ act: jest.fn().mockRejectedValue(new Error("offline")) })
-        expect((await send({ kind: "pet-care", command: "pet.feed" })).out).toBe(
-          "errors.hostUnreachable"
-        )
-      })
-    })
   })
 
   describe("save", () => {
@@ -985,9 +928,15 @@ describe("useMobileGlance", () => {
 
 describe("pinnedLayout", () => {
   it("pins a hidden module, showing it, and makes the layout custom", () => {
-    const out = pinnedLayout(DEFAULT_GLANCE_MOBILE_SETTINGS, "pet", true)
+    const minimal: GlanceMobileSettings = {
+      ...DEFAULT_GLANCE_MOBILE_SETTINGS,
+      preset: "minimal",
+      entries: mobileLayoutFromPreset("minimal"),
+    }
+    expect(minimal.entries.find((e) => e.id === "agenda")).toMatchObject({ hidden: true })
+    const out = pinnedLayout(minimal, "agenda", true)
     expect(out.preset).toBe("custom")
-    expect(out.entries.find((e) => e.id === "pet")).toMatchObject({ hidden: false, home: true })
+    expect(out.entries.find((e) => e.id === "agenda")).toMatchObject({ hidden: false, home: true })
   })
 
   it("unpins a module, keeping it visible in the drawer", () => {

@@ -61,10 +61,10 @@ describe("me-entries registry", () => {
     })
   })
 
-  // ADR-0219: the phone cares for the DESKTOP's pet, so the row follows
-  // Settings → Pet (the console, ADR-0058 D16) and ⌘K: offered off the desktop
-  // only while the paired host advertises `pet_get`.
-  it("offers remote care of the desktop pet only through a host that serves it", () => {
+  // ADR-0273 §12: the phone shows the DESKTOP's pet, so the row follows
+  // Settings → Pet and ⌘K: offered off the desktop only while the paired host
+  // advertises `pet_get`.
+  it("offers the desktop pet's remote page only through a host that serves it", () => {
     const pet = ME_ENTRIES.find((entry) => entry.id === "pet")
     expect(pet).toMatchObject({
       href: "/me/pet",
@@ -73,6 +73,7 @@ describe("me-entries registry", () => {
       hostOperation: "pet_get",
     })
     expect(matchMeEntry(pet!, "宠物", echo)).toBe(true)
+    expect(matchMeEntry(pet!, "勿扰", echo)).toBe(true)
   })
 
   it("never marks a row desktop-only when its surface contract runs standalone", () => {

@@ -3,9 +3,9 @@
 // tail → surprised, body → petted). Zones are simple normalized bands derived
 // from the 100×100 SVG body geometry (`components/pet/skins/svg/pet-body.tsx`:
 // body centered at CX=50, BODY_CY≈58, tail anchored lower-right). The art faces
-// right by default and mirrors horizontally when walking left, so the resolver
-// flips X for a left facing. XP accounting is unaffected — callers still send the
-// existing "petted" interaction; only the local flourish differs.
+// right by default and mirrors horizontally when facing left, so the resolver
+// flips X for a left facing. The reaction is local to the figure: it records
+// nothing and tells no one.
 
 import type { PetFacing, PetOneShot } from "@cognia/plugin-contract/types/pet/index"
 

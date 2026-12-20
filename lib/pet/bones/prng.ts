@@ -36,18 +36,3 @@ export function seededRng(salt: string, key: string): () => number {
 export function pick<T>(rng: () => number, list: readonly T[]): T {
   return list[Math.floor(rng() * list.length)]
 }
-
-/** Inclusive integer in [min, max]. */
-export function randInt(rng: () => number, min: number, max: number): number {
-  return min + Math.floor(rng() * (max - min + 1))
-}
-
-/** Fisher–Yates shuffle (returns a new array; does not mutate the input). */
-export function shuffle<T>(rng: () => number, list: readonly T[]): T[] {
-  const out = [...list]
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1))
-    ;[out[i], out[j]] = [out[j], out[i]]
-  }
-  return out
-}

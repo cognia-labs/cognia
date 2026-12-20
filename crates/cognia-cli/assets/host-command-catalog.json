@@ -43460,7 +43460,7 @@
             "properties": {
               "modules": {
                 "type": "array",
-                "maxItems": 60,
+                "maxItems": 58,
                 "items": {
                   "oneOf": [
                     {
@@ -43470,8 +43470,7 @@
                         "usage",
                         "quota",
                         "agenda",
-                        "activity",
-                        "pet"
+                        "activity"
                       ]
                     },
                     {
@@ -43610,7 +43609,7 @@
                       }
                     },
                     "additionalProperties": true,
-                    "x-cognia-opaque-reason": "The module slices (fleet, usage, quota, agenda, activity, pet, recents), the plugin modules slice (plugins: the desktop's mobile catalogue and the data of the demanded plugin entries) and hostLayout are versioned with GlanceSnapshotV1 in lib/glance/snapshot.ts; the envelope is pinned here, slice typing stays with the glance domain.",
+                    "x-cognia-opaque-reason": "The module slices (fleet, usage, quota, agenda, activity, recents), the plugin modules slice (plugins: the desktop's mobile catalogue and the data of the demanded plugin entries) and hostLayout are versioned with GlanceSnapshotV1 in lib/glance/snapshot.ts; the envelope is pinned here, slice typing stays with the glance domain.",
                     "x-cognia-wire-source": "lib/glance/snapshot.ts"
                   },
                   {
@@ -64437,152 +64436,7 @@
       "outputTyped": true
     },
     {
-      "name": "pet_act",
-      "category": "sessions",
-      "resource": "pet",
-      "target": "execution",
-      "operation": "side-effect",
-      "capability": "client.write",
-      "risk": "low",
-      "approval": "none",
-      "idempotency": "required",
-      "summary": "pet_act (client.write)",
-      "description": "Loopback service-token command. Target: execution; risk: low.",
-      "inputSchemaSource": "contract",
-      "inputSchema": {
-        "type": "object",
-        "description": "Care for the host pet once. Runs in the host's pet controller, so XP and coins are awarded exactly once there; `idempotencyKey` folds a retried press onto the first answer.",
-        "required": [
-          "action",
-          "idempotencyKey"
-        ],
-        "properties": {
-          "action": {
-            "type": "string",
-            "enum": [
-              "fed",
-              "played",
-              "petted",
-              "talked",
-              "slept",
-              "cleaned",
-              "treated"
-            ]
-          },
-          "itemId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 80,
-            "description": "An owned consumable to use for this action. Spent only when the controller accepts the action."
-          },
-          "idempotencyKey": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "One per user intent. A retry of the same intent reuses it, so the host answers it once."
-          }
-        },
-        "additionalProperties": false
-      },
-      "outputSchemaSource": "contract",
-      "outputSchema": {
-        "oneOf": [
-          {
-            "type": "object",
-            "required": [
-              "ok",
-              "grantedXp",
-              "grantedCoins"
-            ],
-            "properties": {
-              "ok": {
-                "const": true
-              },
-              "grantedXp": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "grantedCoins": {
-                "type": "integer",
-                "minimum": 0
-              }
-            },
-            "additionalProperties": false,
-            "x-cognia-wire-source": "lib/pet/remote/host-dispatch.ts"
-          },
-          {
-            "type": "object",
-            "required": [
-              "ok",
-              "refusal"
-            ],
-            "properties": {
-              "ok": {
-                "const": false
-              },
-              "refusal": {
-                "type": "object",
-                "required": [
-                  "code"
-                ],
-                "properties": {
-                  "code": {
-                    "type": "string",
-                    "enum": [
-                      "unavailable",
-                      "rate-limited",
-                      "kind-not-allowed",
-                      "unknown-item",
-                      "item-not-owned",
-                      "item-kind-mismatch",
-                      "uninitialized",
-                      "not-hatched",
-                      "cooling-down",
-                      "headless-host",
-                      "host-starting",
-                      "insufficient-coins",
-                      "not-decor",
-                      "invalid-name",
-                      "hatch-failed"
-                    ]
-                  },
-                  "reason": {
-                    "type": "string",
-                    "enum": [
-                      "unsupported-host",
-                      "secondary-window",
-                      "disabled",
-                      "headless-host",
-                      "host-starting"
-                    ]
-                  },
-                  "kind": {
-                    "type": "string"
-                  },
-                  "itemId": {
-                    "type": "string"
-                  },
-                  "itemKind": {
-                    "type": "string"
-                  },
-                  "retryAfterMs": {
-                    "type": "integer",
-                    "minimum": 0
-                  }
-                },
-                "additionalProperties": false,
-                "description": "Why the host pet did not do what was asked. `headless-host`: the host is a headless brain, which has no pet; `host-starting`: the desktop pet controller has not mounted yet, retry shortly. The rest mirror `PetRefusal` (`lib/pet/access/gate.ts`) without the limiter's internal `cause`.",
-                "x-cognia-wire-source": "lib/pet/remote/types.ts"
-              }
-            },
-            "additionalProperties": false
-          }
-        ]
-      },
-      "outputTyped": true
-    },
-    {
-      "name": "pet_chat_clear",
+      "name": "pet_dnd_set",
       "category": "sessions",
       "resource": "pet",
       "target": "execution",
@@ -64591,215 +64445,28 @@
       "risk": "low",
       "approval": "none",
       "idempotency": "required",
-      "summary": "pet_chat_clear (client.write)",
+      "summary": "pet_dnd_set (client.write)",
       "description": "Loopback service-token command. Target: execution; risk: low.",
       "inputSchemaSource": "contract",
       "inputSchema": {
         "type": "object",
-        "description": "Forget the host pet's chat history.",
-        "properties": {},
-        "additionalProperties": false
-      },
-      "outputSchemaSource": "contract",
-      "outputSchema": {
-        "oneOf": [
-          {
-            "type": "object",
-            "required": [
-              "ok"
-            ],
-            "properties": {
-              "ok": {
-                "const": true
-              }
-            },
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "required": [
-              "ok",
-              "refusal"
-            ],
-            "properties": {
-              "ok": {
-                "const": false
-              },
-              "refusal": {
-                "type": "object",
-                "required": [
-                  "code"
-                ],
-                "properties": {
-                  "code": {
-                    "type": "string",
-                    "enum": [
-                      "unavailable",
-                      "rate-limited",
-                      "kind-not-allowed",
-                      "unknown-item",
-                      "item-not-owned",
-                      "item-kind-mismatch",
-                      "uninitialized",
-                      "not-hatched",
-                      "cooling-down",
-                      "headless-host",
-                      "host-starting",
-                      "insufficient-coins",
-                      "not-decor",
-                      "invalid-name",
-                      "hatch-failed"
-                    ]
-                  },
-                  "reason": {
-                    "type": "string",
-                    "enum": [
-                      "unsupported-host",
-                      "secondary-window",
-                      "disabled",
-                      "headless-host",
-                      "host-starting"
-                    ]
-                  },
-                  "kind": {
-                    "type": "string"
-                  },
-                  "itemId": {
-                    "type": "string"
-                  },
-                  "itemKind": {
-                    "type": "string"
-                  },
-                  "retryAfterMs": {
-                    "type": "integer",
-                    "minimum": 0
-                  }
-                },
-                "additionalProperties": false,
-                "description": "Why the host pet did not do what was asked. `headless-host`: the host is a headless brain, which has no pet; `host-starting`: the desktop pet controller has not mounted yet, retry shortly. The rest mirror `PetRefusal` (`lib/pet/access/gate.ts`) without the limiter's internal `cause`.",
-                "x-cognia-wire-source": "lib/pet/remote/types.ts"
-              }
-            },
-            "additionalProperties": false
-          }
-        ]
-      },
-      "outputTyped": true
-    },
-    {
-      "name": "pet_chat_list",
-      "category": "sessions",
-      "resource": "pet",
-      "target": "execution",
-      "operation": "read",
-      "capability": "client.read",
-      "risk": "low",
-      "approval": "none",
-      "idempotency": "structural",
-      "summary": "pet_chat_list (client.read)",
-      "description": "Loopback service-token command. Target: execution; risk: low.",
-      "inputSchemaSource": "contract",
-      "inputSchema": {
-        "type": "object",
-        "description": "The host pet's chat history, newest page first; each page's items are in chronological order.",
-        "properties": {
-          "pageSize": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 200,
-            "description": "How many items to answer. Absent means the command's default."
-          },
-          "pageToken": {
-            "type": "string",
-            "minLength": 1,
-            "description": "The nextPageToken of the previous page, handed back unchanged."
-          }
-        },
-        "additionalProperties": false
-      },
-      "outputSchemaSource": "contract",
-      "outputSchema": {
-        "type": "object",
+        "description": "Start the host pet's do not disturb for a length, or end it. A switched-off pet still takes it; only a host with no pet refuses.",
         "required": [
-          "items"
+          "action"
         ],
         "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "required": [
-                "id",
-                "at",
-                "userText",
-                "reply"
-              ],
-              "properties": {
-                "id": {
-                  "type": "string"
-                },
-                "at": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "userText": {
-                  "type": "string"
-                },
-                "reply": {
-                  "type": "string"
-                }
-              },
-              "additionalProperties": false
-            }
-          },
-          "nextPageToken": {
-            "type": "string",
-            "description": "Opaque. Hand back unchanged as `pageToken` to read the next (older) page; absent on the last page."
-          }
-        },
-        "additionalProperties": false
-      },
-      "outputTyped": true
-    },
-    {
-      "name": "pet_chat_send",
-      "category": "sessions",
-      "resource": "pet",
-      "target": "execution",
-      "operation": "side-effect",
-      "capability": "client.write",
-      "risk": "low",
-      "approval": "none",
-      "idempotency": "required",
-      "summary": "pet_chat_send (client.write)",
-      "description": "Loopback service-token command. Target: execution; risk: low.",
-      "inputSchemaSource": "contract",
-      "inputSchema": {
-        "type": "object",
-        "description": "One chat turn with the host pet, answered by the host's model settings behind its PII gate and rate limit.",
-        "required": [
-          "text",
-          "locale",
-          "idempotencyKey"
-        ],
-        "properties": {
-          "text": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 500
-          },
-          "locale": {
+          "action": {
             "type": "string",
             "enum": [
-              "en",
-              "zh-CN"
+              "start",
+              "end"
             ]
           },
-          "idempotencyKey": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "One per user intent. A retry of the same intent reuses it, so the host answers it once."
+          "durationMs": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 43200000,
+            "description": "Required with `start`: how long to stay quiet, at most 12 hours."
           }
         },
         "additionalProperties": false
@@ -64811,79 +64478,21 @@
             "type": "object",
             "required": [
               "ok",
-              "status",
-              "reply"
+              "dndUntil"
             ],
             "properties": {
               "ok": {
                 "const": true
               },
-              "status": {
-                "const": "replied"
-              },
-              "reply": {
-                "type": "string"
-              },
-              "emotion": {
-                "type": "string",
-                "enum": [
-                  "happy",
-                  "levelUp",
-                  "sad",
-                  "surprised",
-                  "love",
-                  "sleepy",
-                  "wave"
+              "dndUntil": {
+                "type": [
+                  "integer",
+                  "null"
                 ],
-                "description": "The one-shot the reply's emotion tag plays on the desktop pet (`excited` plays `levelUp`)."
+                "minimum": 0
               }
             },
             "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "required": [
-              "ok",
-              "status",
-              "reason"
-            ],
-            "properties": {
-              "ok": {
-                "const": true
-              },
-              "status": {
-                "const": "degraded"
-              },
-              "reason": {
-                "type": "string",
-                "enum": [
-                  "disabled",
-                  "pii",
-                  "rateLimited",
-                  "noClient",
-                  "empty",
-                  "error"
-                ]
-              }
-            },
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "required": [
-              "ok",
-              "status"
-            ],
-            "properties": {
-              "ok": {
-                "const": true
-              },
-              "status": {
-                "const": "pending"
-              }
-            },
-            "additionalProperties": false,
-            "description": "The reply outlived the bridge window; it lands in `pet_chat_list` when it arrives."
           },
           {
             "type": "object",
@@ -64904,55 +64513,19 @@
                   "code": {
                     "type": "string",
                     "enum": [
-                      "unavailable",
-                      "rate-limited",
-                      "kind-not-allowed",
-                      "unknown-item",
-                      "item-not-owned",
-                      "item-kind-mismatch",
-                      "uninitialized",
-                      "not-hatched",
-                      "cooling-down",
-                      "headless-host",
-                      "host-starting",
-                      "insufficient-coins",
-                      "not-decor",
-                      "invalid-name",
-                      "hatch-failed"
-                    ]
-                  },
-                  "reason": {
-                    "type": "string",
-                    "enum": [
                       "unsupported-host",
                       "secondary-window",
-                      "disabled",
-                      "headless-host",
-                      "host-starting"
+                      "headless-host"
                     ]
-                  },
-                  "kind": {
-                    "type": "string"
-                  },
-                  "itemId": {
-                    "type": "string"
-                  },
-                  "itemKind": {
-                    "type": "string"
-                  },
-                  "retryAfterMs": {
-                    "type": "integer",
-                    "minimum": 0
                   }
                 },
-                "additionalProperties": false,
-                "description": "Why the host pet did not do what was asked. `headless-host`: the host is a headless brain, which has no pet; `host-starting`: the desktop pet controller has not mounted yet, retry shortly. The rest mirror `PetRefusal` (`lib/pet/access/gate.ts`) without the limiter's internal `cause`.",
-                "x-cognia-wire-source": "lib/pet/remote/types.ts"
+                "additionalProperties": false
               }
             },
             "additionalProperties": false
           }
-        ]
+        ],
+        "x-cognia-wire-source": "lib/pet/remote/types.ts"
       },
       "outputTyped": true
     },
@@ -64971,7 +64544,7 @@
       "inputSchemaSource": "contract",
       "inputSchema": {
         "type": "object",
-        "description": "Read the host pet's live snapshot: availability, the PII-safe summary with per-action cooldowns, presentation flags and the host clock.",
+        "description": "Read the host pet's live snapshot: availability, the figure as a paired device draws it, do not disturb and the host clock.",
         "properties": {},
         "additionalProperties": false
       },
@@ -64980,8 +64553,8 @@
         "type": "object",
         "required": [
           "availability",
-          "summary",
-          "presentation",
+          "figure",
+          "dndUntil",
           "hostTime"
         ],
         "properties": {
@@ -65000,14 +64573,13 @@
                   "unsupported-host",
                   "secondary-window",
                   "disabled",
-                  "headless-host",
-                  "host-starting"
+                  "headless-host"
                 ]
               }
             },
             "additionalProperties": false
           },
-          "summary": {
+          "figure": {
             "oneOf": [
               {
                 "type": "null"
@@ -65015,143 +64587,83 @@
               {
                 "type": "object",
                 "required": [
-                  "hatched",
-                  "name",
-                  "level",
-                  "stage",
-                  "xp",
-                  "mood",
-                  "needs",
-                  "condition",
-                  "coins",
-                  "streak",
-                  "cooldowns"
+                  "visible",
+                  "bones"
                 ],
                 "properties": {
-                  "hatched": {
+                  "visible": {
                     "type": "boolean"
                   },
-                  "name": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
-                  "level": {
-                    "type": "integer",
-                    "minimum": 1
-                  },
-                  "stage": {
-                    "type": "string",
-                    "enum": [
-                      "egg",
-                      "baby",
-                      "juvenile",
-                      "adult",
-                      "elder"
-                    ]
-                  },
-                  "xp": {
-                    "type": "integer",
-                    "minimum": 0
-                  },
-                  "mood": {
-                    "type": "string"
-                  },
-                  "needs": {
+                  "bones": {
                     "type": "object",
                     "required": [
-                      "energy",
-                      "mood",
-                      "bond"
+                      "species",
+                      "rarity",
+                      "stars",
+                      "eyes",
+                      "hat",
+                      "shiny",
+                      "bodyType",
+                      "palette"
                     ],
                     "properties": {
-                      "energy": {
-                        "type": "number"
+                      "species": {
+                        "type": "string"
                       },
-                      "mood": {
-                        "type": "number"
+                      "rarity": {
+                        "type": "string"
                       },
-                      "bond": {
-                        "type": "number"
-                      }
-                    },
-                    "additionalProperties": false
-                  },
-                  "condition": {
-                    "type": "string"
-                  },
-                  "coins": {
-                    "type": "integer",
-                    "minimum": 0
-                  },
-                  "streak": {
-                    "type": "object",
-                    "required": [
-                      "days",
-                      "lastDay",
-                      "multiplier"
-                    ],
-                    "properties": {
-                      "days": {
+                      "stars": {
                         "type": "integer",
-                        "minimum": 0
+                        "minimum": 1,
+                        "maximum": 5
                       },
-                      "lastDay": {
-                        "type": [
-                          "string",
-                          "null"
-                        ]
+                      "eyes": {
+                        "type": "string"
                       },
-                      "multiplier": {
-                        "type": "number"
+                      "hat": {
+                        "type": "string"
+                      },
+                      "shiny": {
+                        "type": "boolean"
+                      },
+                      "bodyType": {
+                        "type": "string"
+                      },
+                      "palette": {
+                        "type": "object",
+                        "required": [
+                          "primary",
+                          "secondary",
+                          "accent"
+                        ],
+                        "properties": {
+                          "primary": {
+                            "type": "string"
+                          },
+                          "secondary": {
+                            "type": "string"
+                          },
+                          "accent": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": false
                       }
                     },
                     "additionalProperties": false
-                  },
-                  "cooldowns": {
-                    "type": "object",
-                    "description": "Milliseconds until each care action is accepted again, measured on the host clock; 0 means ready.",
-                    "additionalProperties": {
-                      "type": "integer",
-                      "minimum": 0
-                    }
                   }
                 },
                 "additionalProperties": false
               }
             ]
           },
-          "presentation": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "type": "object",
-                "required": [
-                  "requestedSkinId",
-                  "desktopVisible",
-                  "llmSpeakEnabled",
-                  "chatEnabled"
-                ],
-                "properties": {
-                  "requestedSkinId": {
-                    "type": "string"
-                  },
-                  "desktopVisible": {
-                    "type": "boolean"
-                  },
-                  "llmSpeakEnabled": {
-                    "type": "boolean"
-                  },
-                  "chatEnabled": {
-                    "type": "boolean"
-                  }
-                },
-                "additionalProperties": false
-              }
-            ]
+          "dndUntil": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
           },
           "hostTime": {
             "type": "integer",
@@ -65159,487 +64671,8 @@
           }
         },
         "additionalProperties": false,
-        "description": "The host pet as a paired device may see it. `summary` is null until the host has a pet profile; `presentation` is null on a headless brain.",
+        "description": "The host pet as the remote pet page draws it (ADR-0273 §12). `figure` is null on a headless host or before the desktop has an account to seed the look from; `dndUntil` is on the host clock.",
         "x-cognia-wire-source": "lib/pet/remote/host-snapshot.ts"
-      },
-      "outputTyped": true
-    },
-    {
-      "name": "pet_item_apply",
-      "category": "sessions",
-      "resource": "pet",
-      "target": "execution",
-      "operation": "write",
-      "capability": "client.write",
-      "risk": "low",
-      "approval": "none",
-      "idempotency": "required",
-      "summary": "pet_item_apply (client.write)",
-      "description": "Loopback service-token command. Target: execution; risk: low.",
-      "inputSchemaSource": "contract",
-      "inputSchema": {
-        "type": "object",
-        "description": "Apply an owned decor item's cosmetic. Consumables are used through `pet_act` with `itemId`.",
-        "required": [
-          "itemId"
-        ],
-        "properties": {
-          "itemId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 80
-          }
-        },
-        "additionalProperties": false
-      },
-      "outputSchemaSource": "contract",
-      "outputSchema": {
-        "oneOf": [
-          {
-            "type": "object",
-            "required": [
-              "ok"
-            ],
-            "properties": {
-              "ok": {
-                "const": true
-              }
-            },
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "required": [
-              "ok",
-              "refusal"
-            ],
-            "properties": {
-              "ok": {
-                "const": false
-              },
-              "refusal": {
-                "type": "object",
-                "required": [
-                  "code"
-                ],
-                "properties": {
-                  "code": {
-                    "type": "string",
-                    "enum": [
-                      "unavailable",
-                      "rate-limited",
-                      "kind-not-allowed",
-                      "unknown-item",
-                      "item-not-owned",
-                      "item-kind-mismatch",
-                      "uninitialized",
-                      "not-hatched",
-                      "cooling-down",
-                      "headless-host",
-                      "host-starting",
-                      "insufficient-coins",
-                      "not-decor",
-                      "invalid-name",
-                      "hatch-failed"
-                    ]
-                  },
-                  "reason": {
-                    "type": "string",
-                    "enum": [
-                      "unsupported-host",
-                      "secondary-window",
-                      "disabled",
-                      "headless-host",
-                      "host-starting"
-                    ]
-                  },
-                  "kind": {
-                    "type": "string"
-                  },
-                  "itemId": {
-                    "type": "string"
-                  },
-                  "itemKind": {
-                    "type": "string"
-                  },
-                  "retryAfterMs": {
-                    "type": "integer",
-                    "minimum": 0
-                  }
-                },
-                "additionalProperties": false,
-                "description": "Why the host pet did not do what was asked. `headless-host`: the host is a headless brain, which has no pet; `host-starting`: the desktop pet controller has not mounted yet, retry shortly. The rest mirror `PetRefusal` (`lib/pet/access/gate.ts`) without the limiter's internal `cause`.",
-                "x-cognia-wire-source": "lib/pet/remote/types.ts"
-              }
-            },
-            "additionalProperties": false
-          }
-        ]
-      },
-      "outputTyped": true
-    },
-    {
-      "name": "pet_item_purchase",
-      "category": "sessions",
-      "resource": "pet",
-      "target": "execution",
-      "operation": "write",
-      "capability": "client.write",
-      "risk": "low",
-      "approval": "none",
-      "idempotency": "required",
-      "summary": "pet_item_purchase (client.write)",
-      "description": "Loopback service-token command. Target: execution; risk: low.",
-      "inputSchemaSource": "contract",
-      "inputSchema": {
-        "type": "object",
-        "required": [
-          "itemId",
-          "qty",
-          "idempotencyKey"
-        ],
-        "properties": {
-          "itemId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 80
-          },
-          "qty": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 99
-          },
-          "idempotencyKey": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "One per user intent. A retry of the same intent reuses it, so the host answers it once."
-          }
-        },
-        "additionalProperties": false
-      },
-      "outputSchemaSource": "contract",
-      "outputSchema": {
-        "oneOf": [
-          {
-            "type": "object",
-            "required": [
-              "ok",
-              "coins"
-            ],
-            "properties": {
-              "ok": {
-                "const": true
-              },
-              "coins": {
-                "type": "integer",
-                "minimum": 0
-              }
-            },
-            "additionalProperties": false,
-            "description": "`coins` is the balance after the purchase."
-          },
-          {
-            "type": "object",
-            "required": [
-              "ok",
-              "refusal"
-            ],
-            "properties": {
-              "ok": {
-                "const": false
-              },
-              "refusal": {
-                "type": "object",
-                "required": [
-                  "code"
-                ],
-                "properties": {
-                  "code": {
-                    "type": "string",
-                    "enum": [
-                      "unavailable",
-                      "rate-limited",
-                      "kind-not-allowed",
-                      "unknown-item",
-                      "item-not-owned",
-                      "item-kind-mismatch",
-                      "uninitialized",
-                      "not-hatched",
-                      "cooling-down",
-                      "headless-host",
-                      "host-starting",
-                      "insufficient-coins",
-                      "not-decor",
-                      "invalid-name",
-                      "hatch-failed"
-                    ]
-                  },
-                  "reason": {
-                    "type": "string",
-                    "enum": [
-                      "unsupported-host",
-                      "secondary-window",
-                      "disabled",
-                      "headless-host",
-                      "host-starting"
-                    ]
-                  },
-                  "kind": {
-                    "type": "string"
-                  },
-                  "itemId": {
-                    "type": "string"
-                  },
-                  "itemKind": {
-                    "type": "string"
-                  },
-                  "retryAfterMs": {
-                    "type": "integer",
-                    "minimum": 0
-                  }
-                },
-                "additionalProperties": false,
-                "description": "Why the host pet did not do what was asked. `headless-host`: the host is a headless brain, which has no pet; `host-starting`: the desktop pet controller has not mounted yet, retry shortly. The rest mirror `PetRefusal` (`lib/pet/access/gate.ts`) without the limiter's internal `cause`.",
-                "x-cognia-wire-source": "lib/pet/remote/types.ts"
-              }
-            },
-            "additionalProperties": false
-          }
-        ]
-      },
-      "outputTyped": true
-    },
-    {
-      "name": "pet_rename",
-      "category": "sessions",
-      "resource": "pet",
-      "target": "execution",
-      "operation": "write",
-      "capability": "client.write",
-      "risk": "low",
-      "approval": "none",
-      "idempotency": "required",
-      "summary": "pet_rename (client.write)",
-      "description": "Loopback service-token command. Target: execution; risk: low.",
-      "inputSchemaSource": "contract",
-      "inputSchema": {
-        "type": "object",
-        "required": [
-          "name"
-        ],
-        "properties": {
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64,
-            "description": "Whitespace is collapsed and the result clamped to the pet name limit on the host."
-          }
-        },
-        "additionalProperties": false
-      },
-      "outputSchemaSource": "contract",
-      "outputSchema": {
-        "oneOf": [
-          {
-            "type": "object",
-            "required": [
-              "ok",
-              "name"
-            ],
-            "properties": {
-              "ok": {
-                "const": true
-              },
-              "name": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "required": [
-              "ok",
-              "refusal"
-            ],
-            "properties": {
-              "ok": {
-                "const": false
-              },
-              "refusal": {
-                "type": "object",
-                "required": [
-                  "code"
-                ],
-                "properties": {
-                  "code": {
-                    "type": "string",
-                    "enum": [
-                      "unavailable",
-                      "rate-limited",
-                      "kind-not-allowed",
-                      "unknown-item",
-                      "item-not-owned",
-                      "item-kind-mismatch",
-                      "uninitialized",
-                      "not-hatched",
-                      "cooling-down",
-                      "headless-host",
-                      "host-starting",
-                      "insufficient-coins",
-                      "not-decor",
-                      "invalid-name",
-                      "hatch-failed"
-                    ]
-                  },
-                  "reason": {
-                    "type": "string",
-                    "enum": [
-                      "unsupported-host",
-                      "secondary-window",
-                      "disabled",
-                      "headless-host",
-                      "host-starting"
-                    ]
-                  },
-                  "kind": {
-                    "type": "string"
-                  },
-                  "itemId": {
-                    "type": "string"
-                  },
-                  "itemKind": {
-                    "type": "string"
-                  },
-                  "retryAfterMs": {
-                    "type": "integer",
-                    "minimum": 0
-                  }
-                },
-                "additionalProperties": false,
-                "description": "Why the host pet did not do what was asked. `headless-host`: the host is a headless brain, which has no pet; `host-starting`: the desktop pet controller has not mounted yet, retry shortly. The rest mirror `PetRefusal` (`lib/pet/access/gate.ts`) without the limiter's internal `cause`.",
-                "x-cognia-wire-source": "lib/pet/remote/types.ts"
-              }
-            },
-            "additionalProperties": false
-          }
-        ]
-      },
-      "outputTyped": true
-    },
-    {
-      "name": "pet_soul_generate",
-      "category": "sessions",
-      "resource": "pet",
-      "target": "execution",
-      "operation": "side-effect",
-      "capability": "client.write",
-      "risk": "low",
-      "approval": "none",
-      "idempotency": "required",
-      "summary": "pet_soul_generate (client.write)",
-      "description": "Loopback service-token command. Target: execution; risk: low.",
-      "inputSchemaSource": "contract",
-      "inputSchema": {
-        "type": "object",
-        "description": "Hatch the host pet's egg. Single-flight on the host; answers `pending` when generation outlives the bridge window, and the hatch lands on its own.",
-        "properties": {},
-        "additionalProperties": false
-      },
-      "outputSchemaSource": "contract",
-      "outputSchema": {
-        "oneOf": [
-          {
-            "type": "object",
-            "required": [
-              "ok",
-              "state"
-            ],
-            "properties": {
-              "ok": {
-                "const": true
-              },
-              "state": {
-                "type": "string",
-                "enum": [
-                  "hatched",
-                  "pending",
-                  "already-hatched"
-                ]
-              }
-            },
-            "additionalProperties": false,
-            "description": "`pending`: generation is still running on the host and will land on its own; read `pet_get` again."
-          },
-          {
-            "type": "object",
-            "required": [
-              "ok",
-              "refusal"
-            ],
-            "properties": {
-              "ok": {
-                "const": false
-              },
-              "refusal": {
-                "type": "object",
-                "required": [
-                  "code"
-                ],
-                "properties": {
-                  "code": {
-                    "type": "string",
-                    "enum": [
-                      "unavailable",
-                      "rate-limited",
-                      "kind-not-allowed",
-                      "unknown-item",
-                      "item-not-owned",
-                      "item-kind-mismatch",
-                      "uninitialized",
-                      "not-hatched",
-                      "cooling-down",
-                      "headless-host",
-                      "host-starting",
-                      "insufficient-coins",
-                      "not-decor",
-                      "invalid-name",
-                      "hatch-failed"
-                    ]
-                  },
-                  "reason": {
-                    "type": "string",
-                    "enum": [
-                      "unsupported-host",
-                      "secondary-window",
-                      "disabled",
-                      "headless-host",
-                      "host-starting"
-                    ]
-                  },
-                  "kind": {
-                    "type": "string"
-                  },
-                  "itemId": {
-                    "type": "string"
-                  },
-                  "itemKind": {
-                    "type": "string"
-                  },
-                  "retryAfterMs": {
-                    "type": "integer",
-                    "minimum": 0
-                  }
-                },
-                "additionalProperties": false,
-                "description": "Why the host pet did not do what was asked. `headless-host`: the host is a headless brain, which has no pet; `host-starting`: the desktop pet controller has not mounted yet, retry shortly. The rest mirror `PetRefusal` (`lib/pet/access/gate.ts`) without the limiter's internal `cause`.",
-                "x-cognia-wire-source": "lib/pet/remote/types.ts"
-              }
-            },
-            "additionalProperties": false
-          }
-        ]
       },
       "outputTyped": true
     },
@@ -88503,11 +87536,6 @@
               "botInstallations",
               "botEventDeliveries",
               "sessionFolders",
-              "petProfile",
-              "petAchievements",
-              "petInventory",
-              "petCharacterBindings",
-              "petActivityLog",
               "sessionUsage",
               "siteProjects",
               "siteVersions",
@@ -88523,7 +87551,7 @@
             "type": "integer",
             "format": "int64",
             "default": 0,
-            "description": "Last cursor the phone received: ms epoch for every table except `petActivityLog`, which is cursored on its numeric row id. Pass `0` for a full pull."
+            "description": "Last cursor the phone received: ms epoch for every table. Pass `0` for a full pull."
           },
           "content_protocol_version": {
             "type": "integer",
@@ -120133,5 +119161,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "300cae9450b5807e9b52a4c4ddb1d223386455c22e06318dbcfbafb5ecd23183"
+  "catalogHash": "1083e1c6f3dbbc432f1eddfdc40567d642753bb812cc2a1cb2eae644b3e18c18"
 }

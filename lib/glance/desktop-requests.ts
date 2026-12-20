@@ -3,8 +3,8 @@
  * every desktop surface: the tray panel (through the publisher) and the rich
  * welcome's overview (ADR-0270 amendment A3).
  *
- * Routes, quota actions, pet care, plugin actions and Get started steps mean
- * the same thing on each surface. Layout requests do not: each surface edits its own stored
+ * Routes, quota actions, plugin actions and Get started steps mean the same
+ * thing on each surface. Layout requests do not: each surface edits its own stored
  * layout, so it passes `applyLayout`, and a surface without some setting (the
  * welcome has no width, height or delegate bar) answers with an error key.
  *
@@ -16,7 +16,6 @@ import { sendIslandFocusRow } from "@/lib/island/client"
 import { requestIslandFocus } from "@/lib/island/focus-request"
 import { getIslandProjection } from "@/lib/island/projection-store"
 import { requestNotificationCenter } from "@/lib/notifications/center-request"
-import { executeCommand, getCommand } from "@/lib/plugin/commands/registry"
 import { isTauri } from "@/lib/tauri"
 import { isIslandWindowOpen, openIslandWindow } from "@/lib/tauri/fleet"
 import { useChatStore } from "@/stores/chat"
@@ -139,10 +138,6 @@ export async function executeDesktopGlanceRequest(
     case "set-delegate-visible":
     case "hide-module":
       return deps.applyLayout(request)
-    case "pet-care":
-      if (!getCommand(request.command)) return "errors.commandUnavailable"
-      await executeCommand(request.command)
-      return null
     case "plugin-action":
       return runGlancePluginAction(request.entryId, request.actionId)
     case "start-step": {

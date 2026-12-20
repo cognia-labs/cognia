@@ -49,7 +49,7 @@ interface TeamMemberRow {
   role?: string
 }
 import { TypedOutputFields } from "./output-schema-field"
-import { PET_INTERACTION_KINDS, PiiGateField, clampNumberInput } from "./form-support"
+import { PiiGateField, clampNumberInput } from "./form-support"
 import type { ConfigProps } from "./form-support"
 
 /**
@@ -1216,43 +1216,6 @@ export function TeamTaskDispatchConfig({ params, onChange }: ConfigProps) {
           value={fileOwnership}
           onChange={(e) => patchList("fileOwnership", e.target.value)}
           placeholder={t("fileOwnership.placeholder")}
-        />
-      </Field>
-    </FieldGroup>
-  )
-}
-
-export function PetInteractConfig({ params, onChange }: ConfigProps) {
-  const t = useTranslations("workflows.forms.petInteract")
-  const kind = readString(params, "kind", "fed")
-  const itemId = readString(params, "itemId")
-  return (
-    <FieldGroup>
-      <Field label={t("kind.label")} htmlFor="pet-interact-kind" name="kind" required>
-        <Select value={kind} onValueChange={(v) => onChange(patchParam(params, "kind", v))}>
-          <SelectTrigger id="pet-interact-kind">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {PET_INTERACTION_KINDS.map((option) => (
-              <SelectItem key={option} value={option}>
-                {t(`kind.options.${option}` as never)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </Field>
-      <Field
-        label={t("itemId.label")}
-        htmlFor="pet-interact-item"
-        hint={t("itemId.hint")}
-        name="itemId"
-      >
-        <Input
-          id="pet-interact-item"
-          value={itemId}
-          onChange={(e) => onChange(patchParam(params, "itemId", e.target.value))}
-          placeholder={t("itemId.placeholder")}
         />
       </Field>
     </FieldGroup>

@@ -89,7 +89,6 @@ describe("browser-builtin-registry", () => {
       "github-delivery",
       "github-devin-bot",
       "pagerduty",
-      "pet-daily-quests",
       "ripgrep-tools",
       "sre-agent",
       "strix-security",

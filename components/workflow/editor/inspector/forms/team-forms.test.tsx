@@ -16,7 +16,6 @@ import {
   TeamCreateConfig,
   TeamUpdateConfig,
   TeamTaskDispatchConfig,
-  PetInteractConfig,
 } from "./team-forms"
 
 // ExpressionField mounts a CodeMirror editor; stub it to a plain input.
@@ -52,7 +51,6 @@ describe("team-forms export surface", () => {
         TeamCreateConfig,
         TeamUpdateConfig,
         TeamTaskDispatchConfig,
-        PetInteractConfig,
       ].every((form) => typeof form === "function")
     ).toBe(true)
   })

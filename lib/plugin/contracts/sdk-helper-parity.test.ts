@@ -114,8 +114,6 @@ describe("reverse SDK parity (W6.8)", () => {
     "define-mode.ts",
     "define-native-anthropic-tool.ts",
     "define-ocr-provider.ts",
-    "define-pet-achievement.ts",
-    "define-pet-item.ts",
     "define-quick-action.ts",
     "define-scheduled-task.ts",
     "define-skill.ts",

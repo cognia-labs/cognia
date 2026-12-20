@@ -200,9 +200,7 @@ export async function* buildBackupSections(
     yield* tableSections("documentTemplates", db.documentTemplates, iterate)
     yield* tableSections("promptOverrides", db.promptOverrides, iterate)
     yield* tableSections("promptOverrideRevisions", db.promptOverrideRevisions, iterate)
-    yield* tableSections("petProfile", db.petProfile, iterate)
-    yield* tableSections("petAchievements", db.petAchievements, iterate)
-    yield* tableSections("petInventory", db.petInventory, iterate)
+    yield* tableSections("petState", db.petState, iterate)
     yield* tableSections("petCharacterBindings", db.petCharacterBindings, iterate)
     yield* tableSections("petModels", db.petModels, iterate)
     // The pet's appearance files ride their own binary section (ADR-0058),

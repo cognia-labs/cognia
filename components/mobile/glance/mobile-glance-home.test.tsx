@@ -55,7 +55,6 @@ function makeSnapshot(fleet: GlanceFleetSlice | null = null): GlanceSnapshotV1 {
     agenda: null,
     activity: null,
     recents: null,
-    pet: null,
   }
 }
 

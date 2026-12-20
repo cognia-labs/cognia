@@ -384,17 +384,18 @@ export interface GlobalSearchHostContext {
    * This webview can host the desktop pet: the Tauri main window. Asked the
    * way `PetMount` asks it for its own global-hotkey commands, with the user's
    * `PetSettings.enabled` held on, because summoning the pet switches it on
-   * (ADR-0058). Gates the palette's pet actions; off desktop they are not
-   * offered at all, since the pet never runs there.
+   * (ADR-0273). Gates the palette's pet toggle; off desktop it is not offered
+   * at all, since the pet never runs there.
    */
   petHostAvailable: boolean
   /**
-   * The /pet console can be opened from here: this window hosts the pet, or
-   * this client is paired to a host that advertises remote pet care
-   * (ADR-0219). Gates "Open pet console"; summoning the pet onto the desktop
-   * stays on `petHostAvailable`, since only the desktop runs the pet.
+   * Settings → Pet is worth opening from here: this window hosts the pet, or
+   * this client is paired to a host that advertises `pet_get`, whose remote
+   * pet page the section shows (ADR-0273 §12). Gates "Desktop pet settings";
+   * summoning the pet onto the desktop stays on `petHostAvailable`, since only
+   * the desktop runs the pet.
    */
-  petConsoleReachable: boolean
+  petSettingsReachable: boolean
   theme: "light" | "dark" | "system" | string | undefined
   hasApiKey: boolean
   /** Plugin quick actions already filtered for the palette surface + `when`. */

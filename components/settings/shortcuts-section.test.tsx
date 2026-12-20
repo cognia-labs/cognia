@@ -110,11 +110,11 @@ describe("ShortcutsSection", () => {
     it("renders 'Not set' with no Clear button until the user records one", () => {
       render(<ShortcutsSection />)
       expect(screen.getByText("Toggle desktop pet")).toBeInTheDocument()
-      // The window toggle, 8 desktop pet controls, 6 nurture commands, the chat copilot and dictation.
-      expect(screen.getAllByText("Not set")).toHaveLength(17)
-      expect(screen.getByText("Pet: open quick menu")).toBeInTheDocument()
+      // The window toggle, 7 desktop pet controls (do not disturb among them),
+      // the chat copilot and dictation.
+      expect(screen.getAllByText("Not set")).toHaveLength(10)
       expect(screen.getByText("Pet: toggle click-through")).toBeInTheDocument()
-      expect(screen.getByText("Pet: toggle focus")).toBeInTheDocument()
+      expect(screen.getByText("Pet: toggle do not disturb")).toBeInTheDocument()
       expect(screen.getByText("Pet: reset position")).toBeInTheDocument()
       expect(screen.getByText("Pet: move up")).toBeInTheDocument()
       expect(screen.getByText("Pet: move down")).toBeInTheDocument()
@@ -123,30 +123,23 @@ describe("ShortcutsSection", () => {
       expect(screen.queryByLabelText("Clear")).toBeNull()
     })
 
-    it("offers every pet nurture command as a bindable row", () => {
+    it("offers no row for the retired nurture commands or the quick menu", () => {
       render(<ShortcutsSection />)
-      for (const label of [
-        "Pet: feed",
-        "Pet: play",
-        "Pet: pet",
-        "Pet: sleep",
-        "Pet: clean",
-        "Pet: treat",
-      ]) {
-        expect(screen.getByText(label)).toBeInTheDocument()
+      for (const label of ["Pet: feed", "Pet: play", "Pet: open quick menu", "Pet: toggle focus"]) {
+        expect(screen.queryByText(label)).toBeNull()
       }
     })
 
-    it("binds and clears a nurture command like any other optional row", async () => {
+    it("binds and clears do not disturb like any other optional row", async () => {
       invoke.mockResolvedValue(undefined)
-      useShortcutStore.setState({ bindings: { "pet.feed": "ctrl+alt+f" }, hydrated: true })
+      useShortcutStore.setState({ bindings: { "pet.toggle-dnd": "ctrl+alt+d" }, hydrated: true })
       render(<ShortcutsSection />)
-      expect(screen.getAllByText("Not set")).toHaveLength(16)
+      expect(screen.getAllByText("Not set")).toHaveLength(9)
       fireEvent.click(screen.getByLabelText("Clear"))
       await act(async () => {
         await Promise.resolve()
       })
-      expect(invoke).toHaveBeenCalledWith("shortcut_unbind", { id: "pet.feed" })
+      expect(invoke).toHaveBeenCalledWith("shortcut_unbind", { id: "pet.toggle-dnd" })
     })
 
     it("offers the desktop chat copilot's capture as a bindable row", async () => {
@@ -280,8 +273,8 @@ describe("ShortcutsSection", () => {
         hydrated: true,
       })
       render(<ShortcutsSection />)
-      // Only the 8 desktop pet controls, 6 nurture rows, the chat copilot and dictation still say so.
-      expect(screen.getAllByText("Not set")).toHaveLength(16)
+      // Only the 7 desktop pet controls, the chat copilot and dictation still say so.
+      expect(screen.getAllByText("Not set")).toHaveLength(9)
       const clearButton = screen.getByLabelText("Clear")
       fireEvent.click(clearButton)
       await act(async () => {

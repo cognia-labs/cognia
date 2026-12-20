@@ -33,7 +33,7 @@ async function removed(label, timeout = 3000) {
   console.log(label, "removed after", Date.now() - start, "ms")
 }
 
-for (const label of ["island", "usage-dock", "chat-copilot", "pet-popup", "tray-panel"]) {
+for (const label of ["island", "usage-dock", "chat-copilot", "tray-panel"]) {
   assert.equal(await listed(label), undefined, "requires a fresh sandbox")
 }
 assert.ok((await listed("pet"))?.visible, "requires the default desktop pet")
@@ -89,25 +89,20 @@ try {
 }
 await removed("island", 6000)
 
-const popup = {
-  opts: { anchor: { x: 380, y: 280, width: 156, height: 192 }, width: 280, height: 320 },
-}
-await invoke("open_pet_popup", popup)
-const popupId = (await (await visible("pet-popup")).snapshot()).documentId
-await invoke("close_pet_popup")
-// Reopen and dismiss again to create overlapping timers. Blur can hide
-// a visible popup at any time, so assert the document outlives the first
-// timer while hidden and disappears only after the second one expires.
-await sleep(5000)
-await invoke("open_pet_popup", popup)
-assert.equal((await (await visible("pet-popup")).snapshot()).documentId, popupId)
-await invoke("close_pet_popup")
-await sleep(11500)
-assert.equal((await listed("pet-popup"))?.visible, false, "first hide retired the newer popup")
-assert.equal((await main.window("pet-popup").snapshot()).documentId, popupId)
+// The tray panel releases its hidden window after a 30 s grace. Reopen and
+// dismiss it again to create overlapping timers. Blur can hide a visible
+// panel at any time, so assert the document outlives the first timer while
+// hidden and disappears only after the second one expires.
 await invoke("open_tray_panel")
-await visible("tray-panel")
+const trayPanelId = (await (await visible("tray-panel")).snapshot()).documentId
 await invoke("close_tray_panel")
-await Promise.all([removed("pet-popup", 20000), removed("tray-panel", 35000)])
+await sleep(10000)
+await invoke("open_tray_panel")
+assert.equal((await (await visible("tray-panel")).snapshot()).documentId, trayPanelId)
+await invoke("close_tray_panel")
+await sleep(21500)
+assert.equal((await listed("tray-panel"))?.visible, false, "first hide retired the newer panel")
+assert.equal((await main.window("tray-panel").snapshot()).documentId, trayPanelId)
+await removed("tray-panel", 35000)
 assert.equal((await main.snapshot()).documentId, initial, "main reloaded during the check")
 console.log("Overlay lifecycle checks passed")

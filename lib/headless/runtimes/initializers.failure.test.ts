@@ -27,10 +27,6 @@ jest.mock("@/lib/workflow/runtime/trigger-subscriptions", () => ({
   initTriggerSubscriptions: jest.fn(),
   disposeTriggerSubscriptions: jest.fn(),
 }))
-jest.mock("@/lib/pet/workflow-trigger", () => ({
-  initPetEventTrigger: jest.fn(),
-  disposePetEventTrigger: jest.fn(),
-}))
 jest.mock("@/lib/workflow/runtime/issue-event-trigger", () => ({
   initIssueEventTrigger: jest.fn(),
   disposeIssueEventTrigger: jest.fn(),

@@ -235,7 +235,6 @@ export function PetModelConfigDialog({ model, open, onOpenChange }: PetModelConf
                 <Live2dCanvas
                   modelId={model.id}
                   bones={PREVIEW_BONES}
-                  stage="adult"
                   state={previewState}
                   oneShot={previewShot}
                   reducedMotion={false}

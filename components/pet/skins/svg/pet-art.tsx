@@ -106,7 +106,7 @@ export function useArtMotion(species: PetSpecies, hat: PetHat, motion?: ArtMotio
     previous.current = new Map()
     if (!root || !pose || !durationSec || typeof root.animate !== "function") return
     const tracks = jointTracks(species, pose)
-    const duration = durationSec * 1000 * (pose === "walking" || pose === "climbing" ? 2 : 1)
+    const duration = durationSec * 1000
     const elements = root.querySelectorAll<SVGGElement>("[data-joint]")
     const active: Animation[] = []
     for (const el of elements) {
@@ -124,7 +124,7 @@ export function useArtMotion(species: PetSpecies, hat: PetHat, motion?: ArtMotio
         )
       }
       // Add the residual offset once, outside the loop. Otherwise the pose
-      // we interrupted would flash back at the start of each new stride.
+      // we interrupted would flash back at the start of each new loop.
       const offset = from.get(el)
       if (offset)
         active.push(

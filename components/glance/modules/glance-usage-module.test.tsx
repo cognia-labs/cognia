@@ -62,7 +62,6 @@ function makeSnapshot(usage: GlanceUsageSlice | null): GlanceSnapshotV1 {
     agenda: null,
     activity: null,
     recents: null,
-    pet: null,
   }
 }
 

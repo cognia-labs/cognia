@@ -4,7 +4,7 @@ import { defineUiModule } from "@/lib/modules/define"
 export default defineUiModule({
   id: "pet",
   // Under a conversation "Create with an agent" opened, the offer to import
-  // the pet the agent hatched (ADR-0058); `chat.footer` passes the
+  // the pet the agent hatched (`$hatch-pet`); `chat.footer` passes the
   // conversation as `context.sessionId`.
   slots: {
     "chat.footer": () => import("./hatch-import-offer"),
@@ -17,48 +17,39 @@ export default defineUiModule({
       label: "pet.settingsSection.label",
       description: "pet.settingsSection.description",
       after: "discover",
-      // The section is the pet's whole console (ADR-0058): there is no
-      // `/pet` page. It owns its scroll, a header band over a scrolling pane.
+      // A list-and-detail section (ADR-0273 §13): it owns its scroll, a
+      // header band over the rail and the pane.
       layout: "fill",
-      // The pet runs only in the desktop shell (ADR-0058). A paired phone
-      // or browser cares for the desktop's pet from this same section
-      // (ADR-0219), so off the desktop it is offered only while the paired
-      // host advertises `pet_get`; the desktop-only parts (appearance,
-      // insights, extensions) say so inside the console
-      // (`lib/pet/console/action-capabilities.ts`).
+      // The pet runs only in the desktop shell. A paired phone or browser
+      // shows the desktop's pet from this same section (ADR-0273 §12), so off
+      // the desktop it is offered only while the paired host advertises
+      // `pet_get`.
       hostOperation: "pet_get",
       keywords: [
         "pet",
+        "desktop pet",
         "mascot",
-        "companion",
-        "buddy",
-        "feed",
-        "nurture",
-        "shop",
-        "dex",
-        "achievements",
-        "journal",
-        "宠物",
+        "skin",
+        "live2d",
+        "sprite",
+        "do not disturb",
+        "click-through",
         "桌宠",
-        "伙伴",
-        "喂养",
-        "商店",
-        "图鉴",
-        "成就",
-        "日记",
+        "立绘",
+        "皮肤",
+        "勿扰",
+        "鼠标穿透",
       ],
       load: () => import("@/components/settings/pet/pet-section"),
     },
   ],
-  // The pet's controller: settings gate, event bus, profile, and the desktop
-  // window's lifecycle. Mounted in every window by `ModuleEffectsHost`; it
-  // runs only in the main one (`getWindowRole`). It replaced the app
-  // runtime's hand-mounted `<PetMount />`.
   effects: [
+    // The pet's main-window runtime: the settings follower, its commands, the
+    // figure window's lifecycle and the bridge that feeds the figure. Mounted
+    // in every window by `ModuleEffectsHost`; it acts only in the main one.
     { name: "pet-mount", load: () => import("./pet-mount") },
-    // Publishes `pet.status` for the tray and the glance, which read the pet
-    // through the topic instead of importing it (ADR-0250 §14). Every window
-    // and every host: the readers are spread across them.
+    // Publishes `pet.status` for the tray menu and plugins (`ctx.pet`), which
+    // read the pet through the topic instead of importing it (ADR-0250 §14).
     { name: "pet-status", load: () => import("./pet-status-publisher") },
   ],
 })

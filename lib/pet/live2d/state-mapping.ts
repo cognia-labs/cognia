@@ -44,71 +44,32 @@ interface Intent {
   expressions?: string[]
 }
 
-/** Resting-state intent table (12 states). */
+/** Resting-state intent table (one row per visual state). */
 const STATE_INTENT: Record<PetVisualState, Intent> = {
   idle: { groups: ["Idle"] },
   greeting: { groups: ["Tap", "TapBody", "Tap@Body", "Idle"] },
   happy: { groups: ["TapBody", "Tap@Body", "Tap", "Idle"], expressions: ["happy", "smile", "f01"] },
-  sad: { groups: ["Idle"], expressions: ["sad", "f03"] },
   error: { groups: ["Flick", "Flick@Body", "Shake", "Idle"], expressions: ["angry", "f02"] },
   thinking: { groups: ["Idle"] },
   waiting: { groups: ["Idle"] },
   review: { groups: ["Idle"] },
   sleeping: { groups: ["Idle"], expressions: ["sleepy", "blank"] },
-  evolving: { groups: ["Special", "TapHead", "Idle"] },
   interacting: { groups: ["Tap", "TapBody", "Idle"] },
-  unwell: { groups: ["Idle"], expressions: ["sad", "sleepy", "f03"] },
 }
 
-/** One-shot intent table (10 shots). One-shot present always wins at force. */
+/** One-shot intent table (one row per one-shot). One-shot present always wins at force. */
 const ONE_SHOT_INTENT: Record<PetOneShot, Intent> = {
   wave: { groups: ["Tap", "TapBody", "Greeting"] },
   happy: { groups: ["TapBody", "Tap@Body", "TapHead", "Tap"] },
-  fed: { groups: ["TapBody", "Tap@Body", "TapHead", "Tap"] },
   petted: { groups: ["TapBody", "Tap@Body", "TapHead", "Tap"] },
-  evolving: { groups: ["Special", "TapHead", "TapBody"] },
-  levelUp: { groups: ["Special", "TapHead", "TapBody"] },
-  // emotion flourishes from LLM reply tags
-  sad: { groups: ["Flick", "Flick@Body", "Idle"], expressions: ["sad", "f03"] },
   surprised: { groups: ["Flick", "FlickUp", "Tap"], expressions: ["surprised", "f02"] },
   love: { groups: ["TapHead", "TapBody", "Tap"], expressions: ["love", "heart", "happy", "f01"] },
-  sleepy: { groups: ["Idle"], expressions: ["sleepy", "blank"] },
   // Impact squash after a throw/fall settles — flick-ish reaction reads best.
   land: { groups: ["Flick", "Flick@Body", "Shake", "TapBody"], expressions: ["surprised", "f02"] },
-  // Shell-crack celebration on hatch.
-  hatch: { groups: ["Special", "Tap", "TapBody"], expressions: ["happy", "smile", "f01"] },
 }
 
 /** Resting states that should play at idle priority rather than normal. */
-const IDLE_PRIORITY_STATES: ReadonlySet<PetVisualState> = new Set(["idle", "sleeping", "sad"])
-
-/** Candidate motion groups for desktop-overlay locomotion (walking). */
-const WALK_GROUPS = ["Walk", "Walking", "Move", "Run", "Idle"]
-
-/**
- * Plan for the wandering walk. Prefers a real walk-ish motion group when the
- * model ships one, else falls back to Idle / engine breathing — the window
- * movement itself carries the locomotion. Idle priority so any emotion or
- * one-shot motion preempts it.
- */
-export function resolveLive2dWalkPlan(
-  caps: Live2dCapabilities,
-  reducedMotion: boolean
-): MotionPlan {
-  if (reducedMotion) {
-    return { priority: "idle", parameterFallback: false }
-  }
-  const motionGroup = firstMatch(WALK_GROUPS, caps.motionGroups)
-  const plan: MotionPlan = {
-    priority: "idle",
-    parameterFallback: motionGroup === undefined,
-  }
-  if (motionGroup !== undefined) {
-    plan.motionGroup = motionGroup
-    plan.motionIndex = 0
-  }
-  return plan
-}
+const IDLE_PRIORITY_STATES: ReadonlySet<PetVisualState> = new Set(["idle", "sleeping"])
 
 /**
  * Build a plan from a user-authored override entry, or null when the entry is

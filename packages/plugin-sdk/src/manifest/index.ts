@@ -136,11 +136,6 @@ export type { PluginNativeAnthropicToolDef } from "@cognia/plugin-contract/types
 export type { PluginOcrProviderDef } from "@cognia/plugin-contract/types/plugin/plugin-ocr"
 export type { PluginDecisionProviderDef } from "@cognia/plugin-contract/types/plugin/plugin-decisions"
 export type {
-  PluginPetAchievementCondition,
-  PluginPetAchievementDef,
-  PluginPetItemDef,
-} from "@cognia/plugin-contract/types/plugin/plugin-pet"
-export type {
   PluginPiPackageDef,
   PluginPiPackageEnvBinding,
   PluginPiPackageEnvSource,

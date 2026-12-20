@@ -1,14 +1,14 @@
 ---
 title: 运行时消费
-description: 所选角色影响运行时行为的位置，包括 build-options 优先级链、聊天界面、TTS 语音、宠物绑定和团队桥接。
+description: 所选角色影响运行时行为的位置，包括 build-options 优先级链、聊天界面、TTS 语音、桌宠绑定和团队桥接。
 ---
 
 # 运行时消费
 
-角色记录经过解析后才会影响运行时行为。本页说明所有读取所选角色并据此改变行为的运行时扩展点：`resolveSendOptions` 的优先级链、聊天头部界面、TTS 语音覆盖层、宠物物种绑定，以及让队友使用同一流水线的团队桥接。字段定义见[数据模型](./data-model)；本页说明角色的使用方式。
+角色记录经过解析后才会影响运行时行为。本页说明所有读取所选角色并据此改变行为的运行时扩展点：`resolveSendOptions` 的优先级链、聊天头部界面、TTS 语音覆盖层、桌宠外观绑定，以及让队友使用同一流水线的团队桥接。字段定义见[数据模型](./data-model)；本页说明角色的使用方式。
 
 <TLDR>
-收敛点是 `lib/claude/build-options.ts:resolveSendOptions`。角色解析在 <Term>369–376</Term>；基础系统优先级在 <Term>589–594</Term>；分身身份段在 `lib/twin/context.ts`（上下文段）；persona 段落 <Term>744–753</Term>；插件技能 <Term>709–737</Term>；工具白名单联合 <Term>827–836</Term>；MCP 子集 <Term>987–1005</Term>；计算机使用开关 <Term>1052–1053</Term>；插件工具过滤 <Term>1088–1089</Term>。聊天头部在 `components/chat/chat-header.tsx:387–433` 读取它。TTS 覆盖层在 `lib/tts/speak-chat-message.ts:19–54`。宠物绑定在 `components/pet/console/binding-tab.tsx:14–70`。队友在 `lib/squads/teammate/teammate-character.ts:56` 合成临时角色。
+收敛点是 `lib/claude/build-options.ts:resolveSendOptions`。角色解析在 <Term>369–376</Term>；基础系统优先级在 <Term>589–594</Term>；分身身份段在 `lib/twin/context.ts`（上下文段）；persona 段落 <Term>744–753</Term>；插件技能 <Term>709–737</Term>；工具白名单联合 <Term>827–836</Term>；MCP 子集 <Term>987–1005</Term>；计算机使用开关 <Term>1052–1053</Term>；插件工具过滤 <Term>1088–1089</Term>。聊天头部在 `components/chat/chat-header.tsx:387–433` 读取它。TTS 覆盖层在 `lib/tts/speak-chat-message.ts:19–54`。桌宠绑定在 `components/pet/settings/pet-binding-editor.tsx`。队友在 `lib/squads/teammate/teammate-character.ts:56` 合成临时角色。
 </TLDR>
 
 ## build-options 解析流水线
@@ -165,16 +165,17 @@ const speechSettings = overlay ? { ...base, ...overlay } : base
 
 `voiceProfile` 字段为 `provider`、`voiceId`、`rate`、`pitch` 和 `volume`。每供应商的字段映射（每个 TTS 供应商如何消费这些字段）位于 `character-voice.ts`——见[包、本地与更新](./packs-local-and-updates)。
 
-## 宠物绑定
+## 桌宠绑定
 
-宠物控制台把每个角色映射到一个宠物物种。绑定标签页通过 `useLiveQuery(getDb().characters.toArray())` 与 `listPetBindings()` 一起列出角色；为某个角色选择物种会调用 `upsertPetBinding({ characterId, species })`，清除它则调用 `deletePetBinding(characterId)`，后者回退到全局宠物。CRUD 位于 `lib/db/pet.ts`。
+「设置 → 桌宠 → 外观」让每个角色拥有自己的桌宠外观。绑定编辑器（`components/pet/settings/pet-binding-editor.tsx`）用一次读取 `listPetBindingsWithCharacters()` 同时列出角色和绑定，它经由 `listResolvedCharacters`，因此包内角色和变体以其生效名称出现。设置物种或皮肤覆盖会调用 `upsertPetBinding`；没有任何覆盖、或经确认后清除的绑定会用 `deletePetBinding(characterId)` 删除，回退到全局外观。CRUD 位于 `lib/db/pet.ts`。
 
 ```tsx
-// components/pet/console/binding-tab.tsx:14-70 (shape)
-const characters = useLiveQuery(() => getDb().characters.toArray())
-const bindings = useLiveQuery(() => listPetBindings())
-// per character: upsertPetBinding({ characterId, species }) | deletePetBinding(characterId)
+// components/pet/settings/pet-binding-editor.tsx (shape)
+const data = useLiveQuery(() => listPetBindingsWithCharacters()) // { characters, bindings }
+// per character: upsertPetBinding({ characterId, species?, skin?, ... }) | deletePetBinding(characterId)
 ```
+
+立绘使用的是作为桌宠的那个 Character 的绑定（`petState.characterId`，ADR-0273）。在「选择桌宠 Agent」上线之前没有任何地方写入这个字段，因此立绘目前显示全局外观。
 
 ## 团队桥接
 

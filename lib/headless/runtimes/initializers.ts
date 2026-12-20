@@ -13,9 +13,8 @@
  *   mount fine here and never fire, so its absence is a statement rather than
  *   an omission.
  *
- * `initPetEventTrigger` and `initIssueEventTrigger` were absent for neither
- * reason: the pet and the tracker both run on the brain, so both were dormant
- * there. They are mounted below.
+ * `initIssueEventTrigger` was absent for neither reason: the tracker runs on
+ * the brain too, so it was dormant there. It is mounted below.
  * - `subscription-initializer` — keyed to the interactive account unlock and
  *   uses toast i18n; the brain's provider creds arrive via the `claude_set_*`
  *   arms instead (R7).
@@ -77,7 +76,6 @@ registerHeadlessRuntime({
     const uninstallPlanRunRecovery = installPlanRunRecovery()
     const [
       { initTriggerSubscriptions, disposeTriggerSubscriptions },
-      { initPetEventTrigger, disposePetEventTrigger },
       { initIssueEventTrigger, disposeIssueEventTrigger },
       { initPlanEventTrigger, disposePlanEventTrigger },
       { initMemoryWrittenTrigger, disposeMemoryWrittenTrigger },
@@ -90,7 +88,6 @@ registerHeadlessRuntime({
       { registerThreadHandoffDelivery },
     ] = await Promise.all([
       import("@/lib/workflow/runtime/trigger-subscriptions"),
-      import("@/lib/pet/workflow-trigger"),
       import("@/lib/workflow/runtime/issue-event-trigger"),
       import("@/lib/workflow/runtime/plan-event-trigger"),
       import("@/lib/workflow/runtime/memory-written-trigger"),
@@ -126,8 +123,6 @@ registerHeadlessRuntime({
       cleanups.push(() => hostDispatchRuntime.stop())
       cleanups.push(disposeTriggerSubscriptions)
       initTriggerSubscriptions()
-      cleanups.push(disposePetEventTrigger)
-      initPetEventTrigger()
       cleanups.push(disposeIssueEventTrigger)
       initIssueEventTrigger()
       cleanups.push(disposePlanEventTrigger)

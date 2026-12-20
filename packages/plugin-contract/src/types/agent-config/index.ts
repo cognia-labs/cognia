@@ -4418,16 +4418,13 @@ export interface AppSettings {
      */
     templates?: boolean
     /**
-     * Expose the desktop pet to the agent (`pet_status`, `pet_care`,
-     * `pet_say`, `pet_reward`, `pet_show`). Reads and nurture are allowed
-     * outright; the pet's own access gate applies the per-kind cooldown and a
-     * daily XP/coin budget, and `pet_show` asks first because it raises an
-     * always-on-top window (and, summoning, switches a disabled pet on).
-     * Desktop app only (ADR-0058 D9): on the web, mobile, the CLI and a
-     * headless brain the flag is intentionally inert. Neither the tools nor
-     * their consent tier are surfaced there (`lib/claude/build-options.ts`),
-     * and Settings → Tools shows the switch disabled with a desktop-only
-     * note. Default false.
+     * Expose the desktop pet to the agent (`pet_show`, ADR-0273). It asks
+     * first because it raises an always-on-top window (and, summoning,
+     * switches a disabled pet on). Desktop app only (ADR-0058 D9): on the web,
+     * mobile, the CLI and a headless brain the flag is intentionally inert.
+     * Neither the tool nor its consent tier are surfaced there
+     * (`lib/claude/build-options.ts`), and Settings → Tools shows the switch
+     * disabled with a desktop-only note. Default false.
      */
     pet?: boolean
   }

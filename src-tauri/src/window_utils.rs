@@ -55,9 +55,9 @@ pub fn no_activate_ex_style(current: i32) -> i32 {
 /// The extended style a focusable overlay window must end up with.
 ///
 /// `WS_EX_TOOLWINDOW` alone: out of the taskbar and Alt-Tab like the
-/// non-activating overlays, but still allowed to take focus. The desktop-pet
-/// popup needs that — its talk composer must accept typing, and its native
-/// blur-to-close only fires once the window has held focus.
+/// non-activating overlays, but still allowed to take focus. The region
+/// picker's overlay needs that — it must hold the keyboard so `Esc` and the
+/// arrow-key nudges reach it from the first frame.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn tool_window_ex_style(current: i32) -> i32 {
     const WS_EX_TOOLWINDOW_BITS: i32 = 0x0000_0080;
@@ -140,8 +140,8 @@ mod tests {
 
     #[test]
     fn tool_window_sets_only_the_tool_window_bit() {
-        // Never WS_EX_NOACTIVATE (0x0800_0000): the pet popup must still take
-        // focus for its composer and its blur-to-close.
+        // Never WS_EX_NOACTIVATE (0x0800_0000): the region picker must still
+        // take focus for its keyboard controls.
         assert_eq!(tool_window_ex_style(0), 0x0000_0080);
         assert_eq!(tool_window_ex_style(0) & 0x0800_0000, 0);
         let layered = 0x0008_0000;

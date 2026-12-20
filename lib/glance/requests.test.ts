@@ -6,7 +6,7 @@ import {
   GLANCE_PRESET_IDS,
 } from "@cognia/plugin-contract/types/glance/layout"
 
-import { GLANCE_PET_COMMANDS, parseGlanceRequest } from "./requests"
+import { parseGlanceRequest } from "./requests"
 
 const base = { requestId: "req-1", consumer: "tray-panel" }
 
@@ -161,13 +161,6 @@ const valid: Array<[string, Record<string, unknown>, Record<string, unknown>]> =
     { kind: "set-delegate-visible", visible: false },
     { kind: "set-delegate-visible", visible: false },
   ],
-  ...GLANCE_PET_COMMANDS.map(
-    (command): [string, Record<string, unknown>, Record<string, unknown>] => [
-      `pet-care ${command}`,
-      { kind: "pet-care", command },
-      { kind: "pet-care", command },
-    ]
-  ),
   [
     "set-layout with a plugin module",
     {
@@ -227,7 +220,6 @@ describe("parseGlanceRequest", () => {
       "notifications",
       "connectivity",
       "conversations",
-      "pet",
       "tray-actions",
     ]) {
       expect(parseGlanceRequest({ ...base, kind: "open-owner", owner })).toMatchObject({ owner })
@@ -320,11 +312,10 @@ describe("parseGlanceRequest", () => {
       reject({ kind: "set-max-height" })
     })
 
-    it("rejects a pet-care command outside GLANCE_PET_COMMANDS", () => {
-      reject({ kind: "pet-care", command: "pet.kill" })
-      reject({ kind: "pet-care", command: "feed" })
+    it("rejects the pet care requests and owner ADR-0273 retired with the pet glance", () => {
+      reject({ kind: "pet-care", command: "pet.feed" })
       reject({ kind: "pet-care" })
-      reject({ kind: "pet-care", command: "toString" })
+      reject({ kind: "open-owner", owner: "pet" })
     })
   })
 

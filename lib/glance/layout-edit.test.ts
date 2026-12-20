@@ -49,7 +49,7 @@ function expectWellFormed(entries: readonly GlanceLayoutEntry[]) {
   if (firstHidden >= 0) expect(entries.slice(firstHidden).every((e) => e.hidden)).toBe(true)
 }
 
-// balanced: fleet usage quota agenda activity quick | recents pet (hidden)
+// balanced: fleet usage quota agenda activity quick | recents start (hidden)
 const balanced = () => layoutFromPreset("balanced")
 const ALL: readonly GlanceModuleId[] = GLANCE_MODULE_IDS
 
@@ -64,22 +64,22 @@ describe("reorderVisible", () => {
       "activity",
     ])
     expect(visibleIds(out)).toEqual(["quick", "fleet", "usage", "quota", "agenda", "activity"])
-    expect(hiddenIds(out)).toEqual(["recents", "pet", "start"])
-    expect(ids(out).slice(-3)).toEqual(["recents", "pet", "start"])
+    expect(hiddenIds(out)).toEqual(["recents", "start"])
+    expect(ids(out).slice(-2)).toEqual(["recents", "start"])
     expectWellFormed(out)
   })
 
   it("ignores unknown and hidden ids", () => {
     const out = reorderVisible(balanced(), [
-      "pet",
+      "start",
       "usage",
       "nope" as GlanceModuleId,
       "recents",
       "fleet",
     ])
-    // pet and recents are hidden and stay hidden; usage and fleet lead.
+    // start and recents are hidden and stay hidden; usage and fleet lead.
     expect(visibleIds(out).slice(0, 2)).toEqual(["usage", "fleet"])
-    expect(hiddenIds(out)).toEqual(["recents", "pet", "start"])
+    expect(hiddenIds(out)).toEqual(["recents", "start"])
     expectWellFormed(out)
   })
 
@@ -147,15 +147,15 @@ describe("moveVisible", () => {
 
   it("returns a visible-first copy for an unknown or hidden id", () => {
     const shuffled: GlanceLayoutEntry[] = [
-      { id: "pet", size: "compact", hidden: true },
+      { id: "start", size: "compact", hidden: true },
       { id: "fleet", size: "standard", hidden: false },
       { id: "usage", size: "standard", hidden: false },
     ]
     const unknown = moveVisible(shuffled, "nope" as GlanceModuleId, 1)
-    expect(ids(unknown)).toEqual(["fleet", "usage", "pet"])
+    expect(ids(unknown)).toEqual(["fleet", "usage", "start"])
     // A hidden entry is not part of the movable stack.
-    expect(ids(moveVisible(shuffled, "pet", -1))).toEqual(["fleet", "usage", "pet"])
-    expect(shuffled[0].id).toBe("pet")
+    expect(ids(moveVisible(shuffled, "start", -1))).toEqual(["fleet", "usage", "start"])
+    expect(shuffled[0].id).toBe("start")
   })
 })
 
@@ -175,8 +175,12 @@ describe("resizeEntry", () => {
   })
 
   it("keeps a hidden entry hidden", () => {
-    const out = resizeEntry(balanced(), "pet", "standard")
-    expect(out.find((e) => e.id === "pet")).toEqual({ id: "pet", size: "standard", hidden: true })
+    const out = resizeEntry(balanced(), "recents", "standard")
+    expect(out.find((e) => e.id === "recents")).toEqual({
+      id: "recents",
+      size: "standard",
+      hidden: true,
+    })
     expectWellFormed(out)
   })
 
@@ -189,7 +193,7 @@ describe("hideEntry", () => {
   it("moves the entry to the head of the hidden group", () => {
     const out = hideEntry(balanced(), "usage")
     expect(visibleIds(out)).toEqual(["fleet", "quota", "agenda", "activity", "quick"])
-    expect(hiddenIds(out)).toEqual(["usage", "recents", "pet", "start"])
+    expect(hiddenIds(out)).toEqual(["usage", "recents", "start"])
     expect(out.find((e) => e.id === "usage")?.hidden).toBe(true)
     expectWellFormed(out)
   })
@@ -201,7 +205,7 @@ describe("hideEntry", () => {
 
   it("is a no-op for an already hidden entry", () => {
     const entries = balanced()
-    expect(hideEntry(entries, "pet")).toEqual(entries)
+    expect(hideEntry(entries, "start")).toEqual(entries)
   })
 
   it("is a no-op for an unknown id", () => {
@@ -218,7 +222,7 @@ describe("hideEntry", () => {
 
 describe("showEntry", () => {
   it("appends the entry at the end of the visible stack", () => {
-    const out = showEntry(balanced(), "pet", ALL)
+    const out = showEntry(balanced(), "recents", ALL)
     expect(visibleIds(out)).toEqual([
       "fleet",
       "usage",
@@ -226,21 +230,21 @@ describe("showEntry", () => {
       "agenda",
       "activity",
       "quick",
-      "pet",
+      "recents",
     ])
-    expect(hiddenIds(out)).toEqual(["recents", "start"])
+    expect(hiddenIds(out)).toEqual(["start"])
     expectWellFormed(out)
   })
 
   it("keeps the remaining hidden entries in order", () => {
-    const out = showEntry(balanced(), "recents", ALL)
-    expect(hiddenIds(out)).toEqual(["pet", "start"])
+    const out = showEntry(hideEntry(balanced(), "usage"), "recents", ALL)
+    expect(hiddenIds(out)).toEqual(["usage", "start"])
   })
 
   it("refuses an id the platform does not offer", () => {
     const entries = balanced()
-    const mobile = ALL.filter((id) => id !== "pet")
-    expect(showEntry(entries, "pet", mobile)).toEqual(entries)
+    const mobile = ALL.filter((id) => id !== "start")
+    expect(showEntry(entries, "start", mobile)).toEqual(entries)
   })
 
   it("refuses an already visible entry", () => {
@@ -347,9 +351,11 @@ describe("withPreset", () => {
 
 /* ── Mobile entries (ADR-0225 §9, §10) ───────────────────────────────── */
 
-// balanced (mobile): fleet quick usage activity recents quota agenda | pet (hidden)
-// home pins:         fleet quick usage activity recents
+// balanced (mobile): start fleet quick usage activity recents quota agenda (none hidden)
+// home pins:         start fleet quick usage activity recents
 const mobile = () => mobileLayoutFromPreset("balanced")
+// The same with agenda hidden (unpinned), for edits that need a hidden entry.
+const mobileAgendaHidden = () => hideEntry(mobile(), "agenda")
 const pins = (entries: readonly GlanceMobileEntry[]) =>
   Object.fromEntries(entries.map((e) => [e.id, e.home]))
 
@@ -387,9 +393,9 @@ describe("generic edits keep the home pin", () => {
   })
 
   it("showEntry keeps the pin of the shown entry", () => {
-    const out = showEntry(mobile(), "pet", ALL)
-    expect(out.find((e) => e.id === "pet")).toEqual({
-      id: "pet",
+    const out = showEntry(mobileAgendaHidden(), "agenda", ALL)
+    expect(out.find((e) => e.id === "agenda")).toEqual({
+      id: "agenda",
       size: "compact",
       hidden: false,
       home: false,
@@ -406,9 +412,9 @@ describe("pinEntryHome", () => {
   })
 
   it("pinning a hidden entry shows it at the end of the visible stack", () => {
-    const out = pinEntryHome(mobile(), "pet", true, ALL)
-    expect(out.find((e) => e.id === "pet")).toMatchObject({ hidden: false, home: true })
-    expect(visibleIds(out).at(-1)).toBe("pet")
+    const out = pinEntryHome(mobileAgendaHidden(), "agenda", true, ALL)
+    expect(out.find((e) => e.id === "agenda")).toMatchObject({ hidden: false, home: true })
+    expect(visibleIds(out).at(-1)).toBe("agenda")
     expectWellFormed(out)
   })
 
@@ -423,9 +429,9 @@ describe("pinEntryHome", () => {
   })
 
   it("does not pin a module the platform lacks", () => {
-    const before = mobile()
-    const available = ALL.filter((id) => id !== "pet")
-    const out = pinEntryHome(before, "pet", true, available)
+    const before = mobileAgendaHidden()
+    const available = ALL.filter((id) => id !== "agenda")
+    const out = pinEntryHome(before, "agenda", true, available)
     expect(out).toEqual(before)
   })
 
@@ -443,16 +449,16 @@ describe("pinEntryHome", () => {
 
   it("re-sorts a list with a hidden entry ahead of visible ones", () => {
     const messy: GlanceMobileEntry[] = [
-      { id: "pet", size: "compact", hidden: true, home: false },
+      { id: "agenda", size: "compact", hidden: true, home: false },
       { id: "fleet", size: "compact", hidden: false, home: false },
     ]
-    expect(ids(pinEntryHome(messy, "fleet", true, ALL))).toEqual(["fleet", "pet"])
+    expect(ids(pinEntryHome(messy, "fleet", true, ALL))).toEqual(["fleet", "agenda"])
   })
 
   it("does not mutate the input", () => {
     const before = mobile()
     const copy = JSON.parse(JSON.stringify(before))
-    pinEntryHome(before, "pet", true, ALL)
+    pinEntryHome(before, "agenda", true, ALL)
     expect(before).toEqual(copy)
   })
 })

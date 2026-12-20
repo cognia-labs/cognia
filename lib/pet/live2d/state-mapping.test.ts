@@ -1,5 +1,5 @@
 import type { PetOneShot, PetVisualState } from "@cognia/plugin-contract/types/pet/index"
-import { resolveLive2dPlan, resolveLive2dWalkPlan } from "./state-mapping"
+import { resolveLive2dPlan } from "./state-mapping"
 import type { Live2dCapabilities } from "./types"
 
 const ALL_STATES: PetVisualState[] = [
@@ -8,26 +8,13 @@ const ALL_STATES: PetVisualState[] = [
   "waiting",
   "review",
   "happy",
-  "sad",
   "error",
   "sleeping",
   "greeting",
-  "evolving",
   "interacting",
 ]
 
-const ALL_SHOTS: PetOneShot[] = [
-  "wave",
-  "happy",
-  "fed",
-  "petted",
-  "evolving",
-  "levelUp",
-  "sad",
-  "surprised",
-  "love",
-  "sleepy",
-]
+const ALL_SHOTS: PetOneShot[] = ["wave", "happy", "petted", "surprised", "love", "land"]
 
 const RICH: Live2dCapabilities = {
   motionGroups: ["Idle", "Tap", "TapBody", "Tap@Body", "Flick", "TapHead", "Special", "Greeting"],
@@ -43,7 +30,7 @@ describe("resolveLive2dPlan — resting states", () => {
     expect(plan.parameterFallback).toBe(false)
   })
 
-  it.each(["idle", "sleeping", "sad"] as PetVisualState[])("%s uses idle priority", (state) => {
+  it.each(["idle", "sleeping"] as PetVisualState[])("%s uses idle priority", (state) => {
     expect(resolveLive2dPlan(state, null, RICH, false).priority).toBe("idle")
   })
 
@@ -54,22 +41,20 @@ describe("resolveLive2dPlan — resting states", () => {
     "happy",
     "error",
     "greeting",
-    "evolving",
     "interacting",
   ] as PetVisualState[])("%s uses normal priority", (state) => {
     expect(resolveLive2dPlan(state, null, RICH, false).priority).toBe("normal")
   })
 
-  it("resolves expressions for happy / sad / error / sleeping", () => {
+  it("resolves expressions for happy / error / sleeping", () => {
     expect(resolveLive2dPlan("happy", null, RICH, false).expressionId).toBe("happy")
-    expect(resolveLive2dPlan("sad", null, RICH, false).expressionId).toBe("sad")
     expect(resolveLive2dPlan("error", null, RICH, false).expressionId).toBe("angry")
     expect(resolveLive2dPlan("sleeping", null, RICH, false).expressionId).toBe("sleepy")
   })
 
   it("falls back to f-series expression when named one is missing", () => {
-    const caps: Live2dCapabilities = { motionGroups: ["Idle"], expressionIds: ["f03"] }
-    expect(resolveLive2dPlan("sad", null, caps, false).expressionId).toBe("f03")
+    const caps: Live2dCapabilities = { motionGroups: ["Idle"], expressionIds: ["f02"] }
+    expect(resolveLive2dPlan("error", null, caps, false).expressionId).toBe("f02")
   })
 
   it("omits expression when none of the candidates match", () => {
@@ -79,10 +64,6 @@ describe("resolveLive2dPlan — resting states", () => {
 
   it("routes error to Flick when present", () => {
     expect(resolveLive2dPlan("error", null, RICH, false).motionGroup).toBe("Flick")
-  })
-
-  it("routes evolving to Special when present", () => {
-    expect(resolveLive2dPlan("evolving", null, RICH, false).motionGroup).toBe("Special")
   })
 
   it("returns parameter fallback when no motion group matches", () => {
@@ -107,20 +88,20 @@ describe("resolveLive2dPlan — one-shots", () => {
     expect(resolveLive2dPlan("idle", "wave", RICH, false).motionGroup).toBe("Tap")
   })
 
-  it("routes fed / petted / happy one-shots to TapBody", () => {
-    expect(resolveLive2dPlan("idle", "fed", RICH, false).motionGroup).toBe("TapBody")
+  it("routes petted / happy one-shots to TapBody", () => {
     expect(resolveLive2dPlan("idle", "petted", RICH, false).motionGroup).toBe("TapBody")
     expect(resolveLive2dPlan("happy", "happy", RICH, false).motionGroup).toBe("TapBody")
   })
 
-  it("routes evolving / levelUp one-shots to Special", () => {
-    expect(resolveLive2dPlan("idle", "evolving", RICH, false).motionGroup).toBe("Special")
-    expect(resolveLive2dPlan("idle", "levelUp", RICH, false).motionGroup).toBe("Special")
+  it("routes the landing impact to Flick with a surprised face", () => {
+    const plan = resolveLive2dPlan("idle", "land", RICH, false)
+    expect(plan.motionGroup).toBe("Flick")
+    expect(plan.expressionId).toBe("f02")
   })
 
   it("one-shot overrides the resting state intent", () => {
-    // state=sad would be idle priority, but the wave one-shot forces it.
-    const plan = resolveLive2dPlan("sad", "wave", RICH, false)
+    // state=sleeping would be idle priority, but the wave one-shot forces it.
+    const plan = resolveLive2dPlan("sleeping", "wave", RICH, false)
     expect(plan.priority).toBe("force")
     expect(plan.motionGroup).toBe("Tap")
   })
@@ -148,7 +129,7 @@ describe("resolveLive2dPlan — tolerant matching", () => {
 
 describe("resolveLive2dPlan — reduced motion", () => {
   it("collapses to a still idle plan with no group or expression", () => {
-    const plan = resolveLive2dPlan("happy", "levelUp", RICH, true)
+    const plan = resolveLive2dPlan("happy", "love", RICH, true)
     expect(plan).toEqual({ priority: "idle", parameterFallback: false })
   })
 
@@ -237,41 +218,5 @@ describe("resolveLive2dPlan — per-model overrides", () => {
     expect(resolveLive2dPlan(s, null, RICH, false, undefined)).toEqual(
       resolveLive2dPlan(s, null, RICH, false)
     )
-  })
-})
-
-describe("resolveLive2dWalkPlan", () => {
-  it("prefers a real walk-ish group at idle priority", () => {
-    const caps: Live2dCapabilities = { motionGroups: ["Idle", "Walk"], expressionIds: [] }
-    expect(resolveLive2dWalkPlan(caps, false)).toEqual({
-      priority: "idle",
-      parameterFallback: false,
-      motionGroup: "Walk",
-      motionIndex: 0,
-    })
-  })
-
-  it("matches walk-ish names canonically (walking / move / run)", () => {
-    const caps: Live2dCapabilities = { motionGroups: ["walking"], expressionIds: [] }
-    expect(resolveLive2dWalkPlan(caps, false).motionGroup).toBe("walking")
-    const move: Live2dCapabilities = { motionGroups: ["Move"], expressionIds: [] }
-    expect(resolveLive2dWalkPlan(move, false).motionGroup).toBe("Move")
-  })
-
-  it("falls back to Idle when no walk group exists", () => {
-    expect(resolveLive2dWalkPlan(RICH, false).motionGroup).toBe("Idle")
-  })
-
-  it("parameter-falls-back when the model exposes nothing usable", () => {
-    const plan = resolveLive2dWalkPlan(EMPTY, false)
-    expect(plan.motionGroup).toBeUndefined()
-    expect(plan.parameterFallback).toBe(true)
-  })
-
-  it("collapses under reduced motion", () => {
-    expect(resolveLive2dWalkPlan(RICH, true)).toEqual({
-      priority: "idle",
-      parameterFallback: false,
-    })
   })
 })

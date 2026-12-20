@@ -67,7 +67,6 @@ function makeSnapshot(quota: GlanceQuotaSlice | null, scope: GlanceScope): Glanc
     agenda: null,
     activity: null,
     recents: null,
-    pet: null,
   }
 }
 

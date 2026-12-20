@@ -23,7 +23,7 @@ export interface BallisticParams {
   restitution: number
   /** Ground horizontal-velocity decay rate, 1/s. */
   groundFriction: number
-  /** Horizontal window-position bounds (see `walkBoundsX`). */
+  /** Horizontal window-position bounds (see `onScreenBoundsX`). */
   minX: number
   maxX: number
 }

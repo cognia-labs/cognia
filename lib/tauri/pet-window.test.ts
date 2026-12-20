@@ -27,17 +27,11 @@ import {
   getPetWindowPosition,
   getPetCursorPosition,
   getPetWorkArea,
-  getPetSurfaces,
   isPetWindowOpen,
-  openPetPopup,
-  closePetPopup,
-  resizePetPopup,
   onPetNativeStateChanged,
   onPetSuspend,
   onPetResume,
   onPetWorkAreaChanged,
-  onPetPopupHidden,
-  onPetPopupShown,
 } from "./pet-window"
 
 let warnSpy: jest.SpyInstance
@@ -104,18 +98,6 @@ describe("lib/tauri/pet-window — happy path command mapping", () => {
     expect(mockInvoke).toHaveBeenCalledWith("pet_window_get_work_area", { topInset: 160 })
   })
 
-  it("getPetSurfaces unwraps the surfaces array", async () => {
-    const surfaces = [{ x: 100, y: 300, width: 400 }]
-    mockInvoke.mockResolvedValue({ surfaces })
-    await expect(getPetSurfaces()).resolves.toEqual(surfaces)
-    expect(mockInvoke).toHaveBeenCalledWith("pet_window_get_surfaces")
-  })
-
-  it("getPetSurfaces returns [] when the result is null", async () => {
-    mockInvoke.mockResolvedValue(null)
-    await expect(getPetSurfaces()).resolves.toEqual([])
-  })
-
   it("getPetWorkArea passes through a null (headless) result", async () => {
     mockInvoke.mockResolvedValue(null)
     await expect(getPetWorkArea()).resolves.toBeNull()
@@ -127,17 +109,6 @@ describe("lib/tauri/pet-window — happy path command mapping", () => {
     expect(mockInvoke).toHaveBeenCalledWith("is_pet_window_open")
   })
 
-  it("openPetPopup forwards the popup opts", async () => {
-    mockInvoke.mockResolvedValue(undefined)
-    const opts = {
-      width: 330,
-      height: 460,
-      anchor: { x: 200, y: 80, width: 256, height: 256 },
-    }
-    await expect(openPetPopup(opts)).resolves.toBe(true)
-    expect(mockInvoke).toHaveBeenCalledWith("open_pet_popup", { opts })
-  })
-
   it("setPetWindowSize passes the logical width/height", async () => {
     mockInvoke.mockResolvedValue(undefined)
     await expect(setPetWindowSize(224, 288)).resolves.toBe(true)
@@ -146,18 +117,6 @@ describe("lib/tauri/pet-window — happy path command mapping", () => {
       height: 288,
       topInset: 160,
     })
-  })
-
-  it("closePetPopup invokes close_pet_popup", async () => {
-    mockInvoke.mockResolvedValue(undefined)
-    await expect(closePetPopup()).resolves.toBe(true)
-    expect(mockInvoke).toHaveBeenCalledWith("close_pet_popup")
-  })
-
-  it("resizePetPopup passes width/height", async () => {
-    mockInvoke.mockResolvedValue(undefined)
-    await expect(resizePetPopup(316, 416)).resolves.toBe(true)
-    expect(mockInvoke).toHaveBeenCalledWith("pet_popup_resize", { width: 316, height: 416 })
   })
 })
 
@@ -176,13 +135,7 @@ describe("lib/tauri/pet-window — off Tauri", () => {
     await expect(getPetWindowPosition()).resolves.toBeNull()
     await expect(getPetCursorPosition()).resolves.toBeNull()
     await expect(getPetWorkArea()).resolves.toBeNull()
-    await expect(getPetSurfaces()).resolves.toEqual([])
     await expect(isPetWindowOpen()).resolves.toBe(false)
-    await expect(
-      openPetPopup({ width: 1, height: 1, anchor: { x: 0, y: 0, width: 1, height: 1 } })
-    ).resolves.toBe(false)
-    await expect(closePetPopup()).resolves.toBe(false)
-    await expect(resizePetPopup(1, 1)).resolves.toBe(false)
     expect(mockInvoke).not.toHaveBeenCalled()
   })
 })
@@ -195,8 +148,6 @@ describe("lib/tauri/pet-window — native event subscriptions", () => {
     ["onPetSuspend", onPetSuspend, "pet://suspend"],
     ["onPetResume", onPetResume, "pet://resume"],
     ["onPetWorkAreaChanged", onPetWorkAreaChanged, "pet://work-area-changed"],
-    ["onPetPopupHidden", onPetPopupHidden, "pet-popup://hidden"],
-    ["onPetPopupShown", onPetPopupShown, "pet-popup://shown"],
   ])("%s listens on %s and invokes the handler", async (_name, subscribeFn, event) => {
     mockListen.mockResolvedValue(jest.fn())
     const handler = jest.fn()
@@ -329,13 +280,7 @@ describe("lib/tauri/pet-window — command rejection is swallowed", () => {
     await expect(setPetWindowSize(1, 1)).resolves.toBe(false)
     await expect(getPetWindowPosition()).resolves.toBeNull()
     await expect(getPetWorkArea()).resolves.toBeNull()
-    await expect(getPetSurfaces()).resolves.toEqual([])
     await expect(isPetWindowOpen()).resolves.toBe(false)
-    await expect(
-      openPetPopup({ width: 1, height: 1, anchor: { x: 0, y: 0, width: 1, height: 1 } })
-    ).resolves.toBe(false)
-    await expect(closePetPopup()).resolves.toBe(false)
-    await expect(resizePetPopup(1, 1)).resolves.toBe(false)
-    expect(warnSpy).toHaveBeenCalledTimes(13)
+    expect(warnSpy).toHaveBeenCalledTimes(9)
   })
 })

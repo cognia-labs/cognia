@@ -14,6 +14,7 @@
 
 import { buildAboutSection } from "./about-section"
 import { buildAllCommandsSubmenu } from "./all-commands"
+import { PET_DND_ITEM_ID } from "./defaults"
 import { buildStatusSection } from "./status-section"
 import { buildUsageSection } from "./usage-section"
 import { evaluateWhen } from "./when"
@@ -127,10 +128,16 @@ function transform(
       }
     }
     case "action": {
-      // The autostart toggle's tick is state-driven, not stored in the
-      // layout — resolve it from the live snapshot so it always mirrors the
-      // real OS launch-at-login entry.
-      const checked = item.id === AUTOSTART_ITEM_ID ? snapshot.app.autostart : item.checked
+      // The stateful toggles' ticks are state-driven, not stored in the
+      // layout — resolve them from the live snapshot so the autostart tick
+      // mirrors the real OS launch-at-login entry and the pet's tick its
+      // running do-not-disturb stretch.
+      const checked =
+        item.id === AUTOSTART_ITEM_ID
+          ? snapshot.app.autostart
+          : item.id === PET_DND_ITEM_ID
+            ? snapshot.pet?.doNotDisturb === true
+            : item.checked
       return {
         kind: "action",
         id: item.id,

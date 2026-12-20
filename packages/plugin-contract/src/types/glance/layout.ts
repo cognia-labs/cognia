@@ -14,7 +14,7 @@
  * `start` is the first steps on a new device (ADR-0270 amendment A3).
  */
 export type GlanceModuleId =
-  "fleet" | "usage" | "quota" | "agenda" | "activity" | "quick" | "recents" | "pet" | "start"
+  "fleet" | "usage" | "quota" | "agenda" | "activity" | "quick" | "recents" | "start"
 
 /**
  * Catalogue order. A stored layout that predates a module gets it appended
@@ -28,7 +28,6 @@ export const GLANCE_MODULE_IDS: readonly GlanceModuleId[] = [
   "activity",
   "quick",
   "recents",
-  "pet",
   "start",
 ]
 

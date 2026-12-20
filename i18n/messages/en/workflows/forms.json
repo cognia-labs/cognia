@@ -1964,42 +1964,6 @@
     "required": "Required",
     "sectionTitle": "Typed output"
   },
-  "petEventTrigger": {
-    "cooldownMs": {
-      "hint": "Minimum time between fires for the same workflow. Prevents workflows from retriggering themselves.",
-      "label": "Cooldown (ms)"
-    },
-    "intro": "Fires when the desktop pet reaches a supported lifecycle event.",
-    "kinds": {
-      "hint": "Leave all off to fire on every supported pet lifecycle event.",
-      "label": "Pet events",
-      "options": {
-        "achievementUnlocked": "Achievement unlocked",
-        "evolved": "Evolved",
-        "levelUp": "Level up",
-        "unwell": "Unwell"
-      }
-    }
-  },
-  "petInteract": {
-    "itemId": {
-      "hint": "Optional shop item id consumed by the pet controller.",
-      "label": "Item id",
-      "placeholder": "pet_item_..."
-    },
-    "kind": {
-      "label": "Interaction",
-      "options": {
-        "cleaned": "Clean",
-        "fed": "Feed",
-        "petted": "Pet",
-        "played": "Play",
-        "slept": "Sleep",
-        "talked": "Talk",
-        "treated": "Treat"
-      }
-    }
-  },
   "pickers": {
     "adapterInstance": "Select an adapter instance",
     "addLiteral": "Use “{value}”",

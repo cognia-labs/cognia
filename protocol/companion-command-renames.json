@@ -572,9 +572,6 @@
     "close_island_window": {
       "to": "desktop.island.window.close"
     },
-    "close_pet_popup": {
-      "to": "desktop.pet.popup.close"
-    },
     "close_pet_window": {
       "to": "desktop.pet.window.close"
     },
@@ -2324,9 +2321,6 @@
     "open_island_window": {
       "to": "desktop.island.window.open"
     },
-    "open_pet_popup": {
-      "to": "desktop.pet.popup.open"
-    },
     "open_pet_window": {
       "to": "desktop.pet.window.open"
     },
@@ -2405,17 +2399,11 @@
     "perf_trace_read_chunk": {
       "to": "perf.trace.read_chunk"
     },
-    "pet_popup_resize": {
-      "to": "desktop.pet.popup.resize"
-    },
     "pet_window_get_cursor_position": {
       "to": "desktop.pet.window.cursor_position.get"
     },
     "pet_window_get_position": {
       "to": "desktop.pet.window.position.get"
-    },
-    "pet_window_get_surfaces": {
-      "to": "desktop.pet.window.surface.get"
     },
     "pet_window_get_work_area": {
       "to": "desktop.pet.window.work_area.get"

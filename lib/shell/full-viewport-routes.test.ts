@@ -124,15 +124,13 @@ describe("needsFullViewport", () => {
     expect(needsFullViewport("/inboxes")).toBe(false)
   })
 
-  // `PetConsole` is an `h-full` column with its own scrolling tab pane. A
-  // paired phone reaches it at `/me/pet` (ADR-0058 D16, ADR-0219), which the
-  // `/me/` prefix covers. `/pet-overlay` and `/pet-popup` are desktop windows,
-  // not routes the compact shell ever wraps.
-  it("gives the phone's pet console a definite height without catching its sibling windows", () => {
+  // A paired phone reaches the pet's remote page at `/me/pet` (ADR-0273 §12),
+  // which the `/me/` prefix covers. `/pet-overlay` is a desktop window, not a
+  // route the compact shell ever wraps.
+  it("gives the phone's pet page a definite height without catching the figure window", () => {
     expect(needsFullViewport("/me/pet")).toBe(true)
     expect(needsFullViewport("/pet")).toBe(false)
     expect(needsFullViewport("/pet-overlay")).toBe(false)
-    expect(needsFullViewport("/pet-popup")).toBe(false)
   })
 
   it("gives the remote desktop viewer a definite height without catching the console", () => {

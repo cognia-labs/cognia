@@ -1,51 +1,42 @@
-// The transparent desktop-pet overlay window's root view. Rendered by
-// `app/(window)/pet-overlay/page.tsx` inside the frameless always-on-top "pet" Tauri
-// window (window role "overlay"). It owns NO controller: a read-only pet
-// profile projection and the ephemeral visual state / one-shots / bubble
-// arrive over the cross-window bridge. User
-// interactions are posted back to the main window, which awards XP exactly once.
+// The pet figure window's root view (ADR-0273). Rendered by
+// `app/(window)/pet-overlay/page.tsx` inside the frameless always-on-top "pet"
+// Tauri window (window role "overlay"). It holds no data of its own: what to
+// draw (the look and do not disturb) arrives from the main window over the
+// figure bridge, and what the figure's menu asks for goes back the same way.
 //
 // Responsibilities:
 //  - Make the window paint through to the desktop (`data-pet-overlay` on <html>).
-//  - Render the pet (effective skin) + its speech bubble, centered.
+//  - Render the figure, bottom-anchored, resting while do not disturb runs.
 //  - Drag the OS window with a small movement threshold (rAF-throttled),
 //    converting the pointer's CSS-pixel deltas to the desktop units every
-//    window coordinate uses (points on macOS, physical pixels elsewhere), and
-//    persist the resting position into PetSettings on pointer-up.
-//  - Follow pet-settings writes made in the other windows (size, wander,
-//    gaze, click-through), so this long-lived webview never runs on the copy
-//    it booted with.
-//  - Treat a non-drag click as a "pet" interaction (mirrors the widget delight).
-//
-// The right-click quick menu wraps the stable `data-testid="pet-overlay-root"`
-// container; opening it grows the window for menu space and restores it on close.
+//    window coordinate uses (points on macOS, physical pixels elsewhere);
+//    a flick throws it, and the resting spot persists into PetSettings.
+//  - Follow pet-settings writes made in the main window (size, gaze,
+//    click-through), so this long-lived webview never runs on the copy it
+//    booted with.
+//  - Right-click opens the native menu; a tap plays a local flourish.
 
 "use client"
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { useReducedMotion } from "motion/react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
+import { useReducedMotion } from "motion/react"
 import { usePetSettingsView } from "@/lib/pet/settings"
 import {
   DEFAULT_PET_DESKTOP_OVERLAY,
   DEFAULT_PET_SETTINGS,
-  DEFAULT_PET_WANDER,
   type PetSettings,
 } from "@cognia/plugin-contract/types/pet/index"
-import { usePet } from "@/hooks/pet/use-pet"
 import { usePetAnimationState } from "@/hooks/pet/use-pet-animation-state"
-import { useActiveLive2dModel } from "@/hooks/pet/use-active-live2d-model"
-import { useActiveSpritePack } from "@/hooks/pet/use-active-sprite-pack"
+import { usePetDnd } from "@/hooks/pet/use-pet-dnd"
 import { useDocumentHidden } from "@/hooks/use-document-hidden"
 import { usePetLookTarget } from "@/hooks/pet/use-pet-look-target"
 import { usePetLocomotion } from "@/hooks/pet/use-pet-locomotion"
 import { usePetDragGesture } from "@/hooks/pet/use-pet-drag-gesture"
-import { usePetFocus } from "@/hooks/pet/use-pet-focus"
 import { usePetStore } from "@/stores/pet/pet-store"
-import {
-  startOverlayPetBridge,
-  type PetOpenAttentionTarget,
-} from "@/lib/pet/events/cross-window-bridge"
+import { startFigureBridge, type FigureBridge } from "@/lib/pet/figure/bridge"
+import { showPetFigureMenu } from "@/lib/pet/figure/context-menu"
+import { hideDesktopPetWindow, moveDesktopPetBy } from "@/lib/pet/commands"
 import { startPetSettingsFollower, updateDesktopPetSettings } from "@/lib/pet/settings-sync"
 import { scheduleOverlayWindowReveal } from "@/lib/tauri/overlay-reveal"
 import {
@@ -53,105 +44,46 @@ import {
   getPetWorkArea,
   onPetResume,
   onPetSuspend,
-  openPetPopup,
+  onPetWorkAreaChanged,
   setPetWindowPosition,
 } from "@/lib/tauri/pet-window"
-import { showMainWindow } from "@/lib/tauri/overlay-windows"
-import type { PetConsoleTab } from "@/lib/pet/console-tabs"
-import {
-  MIN_THROW_SPEED,
-  overlayWindowSize,
-  petBoxScreenRect,
-  resolveCssToDesktopScale,
-  resolveGroundTop,
-  walkBoundsX,
-} from "@/lib/pet/overlay-geometry"
+import { MIN_THROW_SPEED, resolveCssToDesktopScale } from "@/lib/pet/overlay-geometry"
 import { isMacOs } from "@/lib/platform/os"
 import { LIVE2D_ONE_SHOT_HOLD_MS } from "@/lib/pet/live2d/constants"
-import { POPUP_INITIAL_HEIGHT, POPUP_INITIAL_WIDTH } from "@/lib/pet/popup-geometry"
 import { reactionForZone, resolveHitZone } from "@/lib/pet/interaction/hit-zones"
-import { withCareCondition } from "@/lib/pet/state/reducer"
-import { resolveCharacterSkinSelection } from "@/lib/pet/binding/resolve-skin"
-import { resolveEffectiveSkin, selectionFromEffectiveSkin } from "./skins/resolve-effective-skin"
 import { PetRenderer } from "./pet-renderer"
-import { PetBubbleView } from "./pet-bubble"
+
+/** Keyboard nudge, in CSS pixels; Shift moves farther. */
+const KEY_STEP = 16
+const KEY_STEP_LARGE = 48
 
 export function PetOverlayView() {
-  const t = useTranslations("pet.overlay")
+  const t = useTranslations("pet.figure")
   const settings = usePetSettingsView((s) => s)
   const pet: PetSettings = settings?.petSettings ?? DEFAULT_PET_SETTINGS
   const desktopPet = pet.desktopPet ?? DEFAULT_PET_DESKTOP_OVERLAY
   const size = desktopPet.size ?? DEFAULT_PET_DESKTOP_OVERLAY.size
 
-  // Unified skin resolution — identical to the in-app widget: live2d renders
-  // only when picked, the Cubism runtime is ready, and an active model exists;
-  // otherwise the SVG mascot.
-  const bridgedSelection = usePetStore((s) => s.appearanceSelection)
-  const bridgedLookTarget = usePetStore((s) => s.lookTarget)
-  const preferredSelection = bridgedSelection ?? resolveCharacterSkinSelection(pet, undefined)
-  const { modelId, row: activeModel, coreReady } = useActiveLive2dModel(pet, preferredSelection)
-  const { row: activeSpritePack } = useActiveSpritePack(pet, preferredSelection)
-  const skinId = resolveEffectiveSkin(preferredSelection.skinId, {
-    coreReady,
-    hasActiveModel: Boolean(modelId),
-    modelReady: activeModel?.compatibility?.status !== "invalid",
-    hasActiveSpritePack: Boolean(activeSpritePack),
-    mediaPackId: preferredSelection.skinId === "media" ? preferredSelection.packId : undefined,
-  })
-  const selection = selectionFromEffectiveSkin(skinId, {
-    modelId,
-    packId: activeSpritePack?.id,
-    mediaPackId: preferredSelection.skinId === "media" ? preferredSelection.packId : undefined,
-  })
+  const figure = usePetStore((s) => s.figure)
+  const selection = figure?.look.selection ?? { skinId: "svg" as const }
+  const dnd = usePetDnd(figure?.dndUntil)
 
   const osReduced = useReducedMotion()
   const reduced = pet.motion === "reduced" || (pet.motion === "auto" && Boolean(osReduced))
 
-  const { profile, view } = usePet(undefined)
-  // Focus (ADR-0058): no wandering, gaze, idle motion or sound. What the
-  // person does to the pet (a drag, a tap's flourish) still shows.
-  const { focusing } = usePetFocus(profile)
+  // Do not disturb rests the figure: no idle motion, no gaze. What the person
+  // does to it (a drag, a tap's flourish) still shows.
   const { state, oneShot } = usePetAnimationState(
+    dnd.active ? "sleeping" : "idle",
     reduced,
     // Cubism motions run longer than the SVG specs — hold shots so they finish.
-    skinId === "live2d" ? { holdFloorMs: LIVE2D_ONE_SHOT_HOLD_MS } : {}
+    selection.skinId === "live2d" ? { holdFloorMs: LIVE2D_ONE_SHOT_HOLD_MS } : {}
   )
-  const bubble = usePetStore((s) => s.bubble)
-  const petBoxRef = useRef<HTMLDivElement>(null)
-  const bubbleAnchorRef = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    const box = petBoxRef.current
-    const anchor = bubbleAnchorRef.current
-    const root = box?.parentElement
-    if (!bubble || !box || !anchor || !root) return
-
-    // The SVG's stage scaling leaves transparent space above the egg/body.
-    // Anchor to its visible silhouette, keeping the render/drag box in place.
-    const positionBubble = () => {
-      const art = box.querySelector('[data-pet-part="egg"], [data-pet-part="body"]') ?? box
-      const top = art.getBoundingClientRect().top
-      anchor.style.bottom = `${Math.round(root.getBoundingClientRect().bottom - top + 8)}px`
-    }
-    positionBubble()
-    // Motion applies its initial transforms on the next frame. Async skin
-    // loads can replace the fallback SVG later; neither needs a polling loop.
-    let frame = requestAnimationFrame(positionBubble)
-    const observer = new MutationObserver(() => {
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(positionBubble)
-    })
-    observer.observe(box, { childList: true, subtree: true })
-    return () => {
-      cancelAnimationFrame(frame)
-      observer.disconnect()
-    }
-  }, [bubble, size, skinId, profile?.stage, view?.effectiveBones])
   const hidden = useDocumentHidden()
-  const [pointerDown, setPointerDown] = useState(false)
   const [dragging, setDragging] = useState(false)
   // Native hide/show signal from Rust (`pet://suspend` / `pet://resume`): a
   // hidden Tauri window does NOT reliably flip `document.hidden`, so without
-  // this the ticker/rAF loops kept burning CPU behind a hidden overlay.
+  // this the ticker/rAF loops kept burning CPU behind a hidden figure.
   const [nativeSuspended, setNativeSuspended] = useState(false)
   const mountedRef = useRef(true)
   const nativeSuspendedRef = useRef(false)
@@ -188,7 +120,6 @@ export function PetOverlayView() {
         originRef.current.cancelled = true
         originRef.current = null
       }
-      setPointerDown(false)
       setDragging(false)
       setNativeSuspended(true)
     })
@@ -201,18 +132,24 @@ export function PetOverlayView() {
         resumeRevealCancelRef.current = scheduleOverlayWindowReveal()
       }
     })
+    // A monitor or work-area change can leave the figure off screen: clamp
+    // it back in (a zero nudge clamps and persists).
+    const offWorkArea = onPetWorkAreaChanged(() => {
+      if (!nativeSuspendedRef.current) void moveDesktopPetBy(0, 0)
+    })
     return () => {
       offSuspend()
       offResume()
+      offWorkArea()
     }
   }, [])
-  // The native cursor is in desktop units, so the pet's box must be too: the
-  // window's CSS-pixel screen origin converted to desktop units (unchanged on
-  // macOS, where both are points; times this webview's pixel ratio
-  // elsewhere), plus the box's inset (it is centered horizontally and
-  // bottom-anchored inside the window's bubble headroom).
-  const nativeLookTarget = usePetLookTarget({
-    enabled: pet.gazeFollowing !== false && !reduced && !focusing,
+  // The native cursor is in desktop units, so the figure's box must be too:
+  // the window's CSS-pixel screen origin converted to desktop units
+  // (unchanged on macOS, where both are points; times this webview's pixel
+  // ratio elsewhere), plus the box's inset (it is centered horizontally and
+  // bottom-anchored inside the window).
+  const lookTarget = usePetLookTarget({
+    enabled: pet.gazeFollowing !== false && !reduced && !dnd.active,
     native: true,
     suspended: hidden || nativeSuspended || desktopPet.clickThrough,
     getBounds: () => {
@@ -225,12 +162,6 @@ export function PetOverlayView() {
       }
     },
   })
-  const lookTarget = nativeLookTarget ?? bridgedLookTarget
-
-  // Last user-interaction timestamp (perf clock — same one the locomotion io
-  // uses) feeding the "only move after interaction" wander gate. Stamped by
-  // the bridge `sendInteraction` wrapper below.
-  const lastInteractionRef = useRef<number | null>(null)
 
   // Paint through to the desktop while this window is mounted.
   useEffect(() => {
@@ -241,190 +172,101 @@ export function PetOverlayView() {
     }
   }, [])
 
-  // This webview lives as long as the overlay does (hide/show reuses it), so
-  // it follows the other windows' pet-settings writes instead of rendering
-  // the size / wander / gaze it booted with.
+  // This webview lives as long as the figure does (hide/show reuses it), so
+  // it follows the main window's pet-settings writes instead of rendering the
+  // size / gaze / click-through it booted with.
   useEffect(() => startPetSettingsFollower(), [])
 
-  // Reveal the sprite window only AFTER the first painted frame. Rust creates
-  // it `visible(false)` and no longer shows it on open — see
-  // `lib/tauri/overlay-reveal.ts` for the full Windows transparency rationale (shared
-  // with the click popup). No focus: the sprite must never steal it.
+  // Reveal the window only AFTER the first painted frame. Rust creates it
+  // `visible(false)` and does not show it on open — see
+  // `lib/tauri/overlay-reveal.ts` for the Windows transparency rationale.
+  // No focus: the figure must never steal it.
   useEffect(() => scheduleOverlayWindowReveal(), [])
 
-  // Single cross-window bridge: subscribes the per-window store to inbound
-  // messages (requesting the current snapshot on connect) and exposes
-  // `sendInteraction` to the click handler + quick menu via a stable ref so the
-  // pointer callbacks don't re-bind every render.
-  const sendInteractionRef = useRef<
-    (kind: "fed" | "played" | "petted" | "talked", text?: string) => void
-  >(() => {})
-  // A bubble action (e.g. "Open Insights" or "Review now") routes to the main
-  // window, which owns the router, exactly the way the popup's "open console" does.
-  const sendOpenConsoleRef = useRef<(tab: PetConsoleTab) => void>(() => {})
-  const sendOpenAttentionRef = useRef<(target: PetOpenAttentionTarget) => void>(() => {})
-  const settleAtRef = useRef<(x: number, y: number) => void>(() => {})
+  // What to draw comes from the main window; the store forgets it when this
+  // window goes away so a reopened figure never flashes a stale look.
+  const bridgeRef = useRef<FigureBridge | null>(null)
   useEffect(() => {
-    const bridge = startOverlayPetBridge({
-      // Smart-Moving: main-window activity counts as "interaction" for the
-      // wander gate. Stamp OUR clock — the gate runs on performance.now(),
-      // not the epoch ms carried on the wire.
-      onActivity: () => {
-        lastInteractionRef.current = performance.now()
-      },
-      // Main-window keyboard move / reset updates the locomotion anchor so
-      // autonomous wandering continues from the new resting position.
-      onReposition: (x, y) => {
-        settleAtRef.current(x, y)
-      },
+    const bridge = startFigureBridge({
+      onSnapshot: (snapshot) => usePetStore.getState().setFigure(snapshot),
     })
-    sendInteractionRef.current = (kind, text) => {
-      lastInteractionRef.current = performance.now()
-      if (text === undefined) bridge.sendInteraction(kind)
-      else bridge.sendInteraction(kind, text)
-    }
-    sendOpenConsoleRef.current = (tab) => bridge.sendOpenConsole(tab)
-    sendOpenAttentionRef.current = (target) => bridge.sendOpenAttention?.(target)
+    bridgeRef.current = bridge
     return () => {
-      sendInteractionRef.current = () => {}
-      sendOpenConsoleRef.current = () => {}
-      sendOpenAttentionRef.current = () => {}
+      bridgeRef.current = null
       bridge.dispose()
+      usePetStore.getState().reset()
     }
   }, [])
 
-  const openAnchoredPopup = () => {
+  const openMenu = () => {
     if (!mountedRef.current || nativeSuspendedRef.current) return
-    const epoch = suspendEpochRef.current
-    void (async () => {
-      const [pos, workArea] = await Promise.all([getPetWindowPosition(), getPetWorkArea()])
-      // Guard against hiding, suspending, or unmounting the overlay while the
-      // async geometry IPC was in flight so a stale right-click cannot pop an
-      // orphaned menu after the pet was put away.
-      if (
-        !pos ||
-        !mountedRef.current ||
-        nativeSuspendedRef.current ||
-        suspendEpochRef.current !== epoch
-      ) {
-        return
+    void showPetFigureMenu(
+      dnd.active,
+      {
+        dnd: t("menu.dnd"),
+        dndEnd: t("menu.dndEnd"),
+        dndPresets: {
+          halfHour: t("menu.dndPresets.halfHour"),
+          hour: t("menu.dndPresets.hour"),
+          twoHours: t("menu.dndPresets.twoHours"),
+          fourHours: t("menu.dndPresets.fourHours"),
+        },
+        hide: t("menu.hide"),
+        settings: t("menu.settings"),
+      },
+      {
+        startDnd: (durationMs) => bridgeRef.current?.requestDnd({ action: "start", durationMs }),
+        endDnd: () => bridgeRef.current?.requestDnd({ action: "end" }),
+        hide: () => void hideDesktopPetWindow(),
+        openSettings: () => bridgeRef.current?.openSettings(),
       }
-      const scale = resolveCssToDesktopScale(
-        workArea?.scaleFactor,
-        window.devicePixelRatio,
-        isMacOs()
-      )
-      await openPetPopup({
-        width: POPUP_INITIAL_WIDTH,
-        height: POPUP_INITIAL_HEIGHT,
-        anchor: petBoxScreenRect(pos, size, scale),
-      })
-    })()
+    )
   }
 
-  // Right-click opens the click popup in its own "pet-popup" window (the menu +
-  // interaction panel + talk composer live there). The sprite window never
-  // resizes or shifts for a menu. The popup is anchored to the pet's own box
-  // (desktop units, its insets scaled by the monitor this window is on); the native
-  // side places it above the pet (below when there is no room), clamps it to
-  // that monitor's work area, and re-places it whenever it fits itself to its
-  // card. Left-click (pet/drag) and the bubble are untouched.
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault()
-    openAnchoredPopup()
+    openMenu()
   }
 
-  // Keyboard fallback when focus reaches the overlay: Enter/Space
-  // opens the quick menu; Arrow keys nudge the pet position, clamp to the work
-  // area, settle locomotion, and persist the new spot.
+  // Keyboard fallback when focus reaches the figure: Enter/Space opens the
+  // menu; Arrow keys nudge the window, clamped to the work area and persisted.
   const handlePetKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault()
-      openAnchoredPopup()
+      openMenu()
       return
     }
-    const step = e.shiftKey ? 48 : 16
+    const step = e.shiftKey ? KEY_STEP_LARGE : KEY_STEP
     const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0
     const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0
     if (dx === 0 && dy === 0) return
     e.preventDefault()
     if (!mountedRef.current || nativeSuspendedRef.current) return
-    const epoch = suspendEpochRef.current
-    void (async () => {
-      const [pos, workArea] = await Promise.all([getPetWindowPosition(), getPetWorkArea()])
-      if (
-        !pos ||
-        !mountedRef.current ||
-        nativeSuspendedRef.current ||
-        suspendEpochRef.current !== epoch
-      ) {
-        return
-      }
-      const scale = resolveCssToDesktopScale(
-        workArea?.scaleFactor,
-        window.devicePixelRatio,
-        isMacOs()
-      )
-      let nextX = Math.round(pos.x + dx * scale)
-      let nextY = Math.round(pos.y + dy * scale)
-      if (workArea) {
-        const winSize = overlayWindowSize(size)
-        const { minX, maxX } = walkBoundsX(workArea, winSize.width * scale)
-        const minY = workArea.y
-        const maxY = Math.max(minY, resolveGroundTop(workArea, winSize.height * scale))
-        nextX = Math.min(maxX, Math.max(minX, nextX))
-        nextY = Math.min(maxY, Math.max(minY, nextY))
-      }
-      await setPetWindowPosition(nextX, nextY)
-      settleAtRef.current(nextX, nextY)
-      await persistRef.current(nextX, nextY)
-    })()
+    void moveDesktopPetBy(dx, dy)
   }
 
   // Persist the resting position back into PetSettings, merged into the
-  // freshly persisted record under the cross-window lock. A component
-  // snapshot here reverted every pet setting the main window had changed
-  // since this overlay opened (wander settles long after the closure that
-  // scheduled them was rendered, and `save` replaces `petSettings` whole).
-  const persistOverlayPosition = async (x: number, y: number) => {
+  // freshly persisted record by the main window: `save` replaces
+  // `petSettings` whole, so a snapshot here would revert its changes.
+  const persistRef = useRef(async (x: number, y: number) => {
     await updateDesktopPetSettings(
       () => ({ position: { x, y, space: "desktop" } }),
       DEFAULT_PET_DESKTOP_OVERLAY
     )
-  }
-  const persistRef = useRef(persistOverlayPosition)
-  useEffect(() => {
-    persistRef.current = persistOverlayPosition
   })
+  const persist = (x: number, y: number) => {
+    void persistRef
+      .current(x, y)
+      .catch((error) => console.warn("pet figure position could not be saved", error))
+  }
 
-  // Autonomous wandering + drag-throw physics. Pauses while the user drags,
-  // the quick menu is open, a bubble is showing, the window is hidden,
-  // click-through is on (a wandering pet you cannot grab is disorienting), or
-  // the pet is focusing.
-  const wander = desktopPet.wander ?? DEFAULT_PET_WANDER
-  const locomotionPaused =
-    pointerDown ||
-    dragging ||
-    Boolean(bubble) ||
-    hidden ||
-    nativeSuspended ||
-    desktopPet.clickThrough ||
-    focusing
-  const { locomotion, beginThrow, settleAt } = usePetLocomotion({
+  const { locomotion, beginThrow, cancelThrow } = usePetLocomotion({
     enabled: !reduced,
-    paused: locomotionPaused,
-    wander,
-    lowPower: pet.lowPower ?? false,
-    statsChaos: view?.effectiveStats.chaos ?? 0,
     petSize: size,
-    lastInteractionAtMs: () => lastInteractionRef.current,
-    onSettle: (x, y) => void persistRef.current(x, y),
-    // A fall/throw settling plays the impact squash + dust locally.
+    onSettle: persist,
+    // A throw landing plays the impact squash + dust locally.
     onLand: () => usePetStore.getState().enqueueOneShot("land"),
   })
-  useEffect(() => {
-    settleAtRef.current = settleAt
-  }, [settleAt])
 
   const finishDragRef = useRef<
     (x: number, y: number, vx: number, vy: number, scale: number) => void
@@ -432,36 +274,30 @@ export function PetOverlayView() {
   useEffect(() => {
     finishDragRef.current = (x, y, vx, vy, scale) => {
       // The throw threshold is a feel, measured in CSS px/s so it does not
-      // change with the display; the physics runs in physical px.
+      // change with the display; the physics runs in desktop units.
       if (!reduced && Math.hypot(vx, vy) >= MIN_THROW_SPEED) {
-        // A flick → ballistic fall; the landing persists the position.
         beginThrow(x, y, vx * scale, vy * scale)
       } else {
         // A placement: apply the final drop coordinates to the OS window too
-        // (pointer-up cancels any un-flushed rAF move), then adopt and persist
-        // the resting spot.
+        // (pointer-up cancels any un-flushed rAF move), then persist it.
         void setPetWindowPosition(x, y)
-        settleAt(x, y)
-        void persistRef.current(x, y)
+        persist(x, y)
       }
     }
-  }, [beginThrow, reduced, settleAt])
+  })
 
   // Drag the OS window: the click-vs-drag threshold and release-velocity
-  // sampling live in the shared gesture hook (also used by the in-app
-  // widget); this view only owns what "moving" means here — the window's own
-  // screen origin, fetched async on pointerdown since drag deltas must apply
-  // relative to it once it lands.
+  // sampling live in the shared gesture hook; this view only owns what
+  // "moving" means here — the window's own screen origin, fetched async on
+  // pointerdown since drag deltas must apply relative to it once it lands.
   //
   // Units: the gesture reports CSS-pixel deltas (pointer `screenX`/`screenY`)
   // while the window origin and every position command are desktop units
   // (points on macOS, physical pixels elsewhere). The scale is captured with
   // the origin (the work area's factor, else 1 on macOS / this webview's pixel
-  // ratio elsewhere); without it the pet slid out from under the cursor at
-  // half speed on a 2x Windows display. On macOS it stays 1 on every display,
-  // so a drag across a Retina and a 1x screen tracks the cursor throughout.
+  // ratio elsewhere).
   const dragGesture = usePetDragGesture({
-    onDragStart: () => setDragging(true), // pause wandering while the user holds the pet
+    onDragStart: () => setDragging(true),
     onDragMove: (dx, dy) => {
       const o = originRef.current
       if (!o || o.cancelled) return
@@ -474,7 +310,6 @@ export function PetOverlayView() {
       void setPetWindowPosition(o.winX + dx * o.scale, o.winY + dy * o.scale)
     },
     onRelease: ({ wasDrag, dx, dy, vx, vy, event }) => {
-      setPointerDown(false)
       const o = originRef.current
       originRef.current = null
       if (wasDrag) {
@@ -484,35 +319,25 @@ export function PetOverlayView() {
             finishDragRef.current(o.winX + dx * o.scale, o.winY + dy * o.scale, vx, vy, o.scale)
           } else {
             // Fast drag finished before the initial geometry promise resolved:
-            // stash the release so the async continuation replays it once the
-            // starting window origin arrives.
+            // stash the release so the async continuation replays it.
             o.pendingRelease = { dx, dy, vx, vy }
           }
         }
         return
       }
       if (o) o.cancelled = true
-      // A non-drag tap resolves the touched body zone → a zone-specific local
-      // flourish (head=love, belly=happy, tail=surprised, body=petted) while
-      // still sending the existing "petted" interaction over the bridge (XP
-      // unchanged). The touch SFX rides this genuine user gesture (autoplay-safe).
+      // A tap resolves the touched body zone → a zone-specific flourish
+      // (head=love, belly=happy, tail=surprised, body=petted).
       const rect = (event.currentTarget as Element).getBoundingClientRect()
-      const localX = event.clientX - rect.left
-      const localY = event.clientY - rect.top
-      const zone = resolveHitZone(localX, localY, rect.width || size, locomotion.facing)
-      usePetStore.getState().enqueueOneShot(reactionForZone(zone))
-      sendInteractionRef.current("petted")
-      void import("@/lib/pet/audio/sfx").then((m) =>
-        m.playPetSfx("touch", pet.sound, {
-          reducedMotion: reduced,
-          nowHour: new Date().getHours(),
-          isUserGesture: true,
-          focusing,
-        })
+      const zone = resolveHitZone(
+        event.clientX - rect.left,
+        event.clientY - rect.top,
+        rect.width || size,
+        locomotion.facing
       )
+      usePetStore.getState().enqueueOneShot(reactionForZone(zone))
     },
     onCancel: ({ wasDrag }) => {
-      setPointerDown(false)
       if (wasDrag) setDragging(false)
       if (originRef.current) originRef.current.cancelled = true
       originRef.current = null
@@ -521,10 +346,8 @@ export function PetOverlayView() {
 
   const handlePointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0) return // left button only; right-click stays free for the menu
-    // Capture the screen origin synchronously (inside the gesture hook) so
-    // click-vs-drag disambiguation never races this async window-position
-    // fetch; fill the window origin when it lands.
-    setPointerDown(true)
+    // Grabbing the figure mid-flight catches it.
+    cancelThrow()
     const seq = ++dragSeqRef.current
     const epoch = suspendEpochRef.current
     const origin = {
@@ -589,64 +412,22 @@ export function PetOverlayView() {
 
   const containerStyle = useMemo(() => ({ width: size, height: size }), [size])
 
-  // Celebratory SFX on level-up / evolve. Post-interaction (no user gesture):
-  // plays only if the AudioContext was already unlocked by an earlier tap,
-  // otherwise a silent no-op.
-  const lastCelebrateRef = useRef<string | null>(null)
-  useEffect(() => {
-    if ((oneShot === "levelUp" || oneShot === "evolving") && oneShot !== lastCelebrateRef.current) {
-      void import("@/lib/pet/audio/sfx").then((m) =>
-        m.playPetSfx("levelUp", pet.sound, {
-          reducedMotion: reduced,
-          nowHour: new Date().getHours(),
-          isUserGesture: false,
-          focusing,
-        })
-      )
-    }
-    lastCelebrateRef.current = oneShot
-  }, [oneShot, pet.sound, reduced, focusing])
-
   return (
     <div
       data-testid="pet-overlay-root"
       data-pet-overlay-root
       onContextMenu={handleContextMenu}
-      // Bottom-anchored so the pet's feet sit on the window bottom — the
-      // wander ground math rests the window bottom on the work-area bottom.
+      // Bottom-anchored so the figure's feet sit on the window bottom — the
+      // ground math rests the window bottom on the work-area bottom.
       className="relative flex h-screen w-screen select-none flex-col items-center justify-end overflow-hidden bg-transparent"
     >
-      {bubble && (
+      {figure ? (
         <div
-          ref={bubbleAnchorRef}
-          className="pointer-events-none absolute inset-x-2 z-10 flex justify-center"
-          style={{ bottom: size + 8 }}
-        >
-          <PetBubbleView
-            bubble={bubble}
-            className="after:left-1/2 after:-translate-x-1/2"
-            // Clickable only while the overlay takes the pointer: with
-            // click-through on, the whole window ignores the cursor, and the
-            // widget or the pet console remain the way in.
-            onAction={(action) => {
-              void showMainWindow()
-              if (action.kind === "open-attention") {
-                sendOpenAttentionRef.current(action)
-              } else {
-                sendOpenConsoleRef.current(action.tab)
-              }
-              usePetStore.getState().setBubble(null)
-            }}
-          />
-        </div>
-      )}
-      {profile && view ? (
-        <div
-          ref={petBoxRef}
           data-testid="pet-overlay-pet"
+          data-dnd={dnd.active ? "on" : undefined}
           role="img"
           tabIndex={0}
-          aria-label={t("petLabel")}
+          aria-label={dnd.active ? t("labelResting") : t("label")}
           className="shrink-0 cursor-grab touch-none rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
           style={containerStyle}
           onKeyDown={handlePetKeyDown}
@@ -657,31 +438,27 @@ export function PetOverlayView() {
           onLostPointerCapture={handleLostPointerCapture}
         >
           <PetRenderer
-            bones={view.effectiveBones}
-            stage={profile.stage}
-            state={withCareCondition(state, view.condition)}
+            bones={figure.look.bones}
+            state={state}
             oneShot={oneShot}
-            flavor={profile.evolutionFlavor}
             reducedMotion={reduced}
             size={size}
-            skinId={skinId}
             selection={selection}
             renderPriority="interactive"
             lookTarget={lookTarget}
             lowPower={pet.lowPower}
             locomotion={locomotion}
-            mood={view.mood}
-            speaking={Boolean(bubble)}
             held={dragging}
-            // Pause idle micro-motion while hidden (document OR native window),
-            // or click-through (a pet the user can't interact with doesn't
-            // need to keep breathing). Focus holds it still too, except while
-            // the person holds it or a flourish they caused is playing.
+            // Pause idle micro-motion while hidden (document OR native
+            // window), or click-through (a figure the user can't touch
+            // doesn't need to keep breathing). Do not disturb holds it still
+            // too, except while the person holds it or a flourish they caused
+            // is playing.
             paused={
               hidden ||
               nativeSuspended ||
               desktopPet.clickThrough ||
-              (focusing && !dragging && oneShot === null)
+              (dnd.active && !dragging && oneShot === null)
             }
           />
         </div>

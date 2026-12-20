@@ -96,7 +96,7 @@ function decodeEntries(value: unknown): Live2dSkinAsset["entries"] | undefined {
 
 export function isLive2dAssetMirror(): boolean {
   const role = getWindowRole()
-  return role === "overlay" || role === "popup"
+  return role === "overlay"
 }
 
 interface ResponderDeps {

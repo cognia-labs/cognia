@@ -27,10 +27,10 @@ describe("glanceDemandOf", () => {
   it("keeps only host-sourced modules, in order", () => {
     const demand = glanceDemandOf(
       SETTINGS,
-      [shown("recents"), shown("usage"), shown("quick"), shown("fleet"), shown("pet")],
+      [shown("recents"), shown("usage"), shown("quick"), shown("fleet"), shown("agenda")],
       null
     )
-    expect(demand.modules).toEqual(["usage", "fleet", "pet"])
+    expect(demand.modules).toEqual(["usage", "fleet", "agenda"])
   })
 
   it("dedupes repeated entries and ignores hidden ones", () => {
@@ -86,7 +86,7 @@ describe("glanceDemandOf", () => {
 
 describe("glanceConfigForDemand", () => {
   const demand: GlanceRemoteDemand = {
-    modules: ["usage", "pet"],
+    modules: ["usage", "agenda"],
     catalog: false,
     scope: "workspace",
     workspaceId: "p1",
@@ -98,7 +98,7 @@ describe("glanceConfigForDemand", () => {
     const config = glanceConfigForDemand(demand)
     expect(config.entries.map((e) => e.id)).toEqual([...GLANCE_MODULE_IDS])
     for (const e of config.entries) {
-      expect(e.hidden).toBe(!["usage", "pet"].includes(e.id))
+      expect(e.hidden).toBe(!["usage", "agenda"].includes(e.id))
       expect(e.size).toBe(GLANCE_MODULES[e.id as GlanceModuleId].sizes[0])
     }
   })

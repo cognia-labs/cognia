@@ -85,20 +85,20 @@ lib/radar/
   generate.ts  prompts.ts
   radar-cron-bridge.ts   # what the scheduler calls
 lib/db/radar-reports.ts · packages/plugin-contract/src/types/radar/
-components/pet/console/radar-panel.tsx · hooks/pet/use-pet-insight.ts
-lib/pet/events/sources/radar-source.ts
+components/radar/radar-settings-section.tsx · components/radar/radar-panel.tsx
+lib/scheduler/executors/radar-report-executor.ts
 ```
 
-The report surfaces in the pet console, which is why its delivery lives on the pet side rather than in
-`lib/radar`. `radar-source.ts` turns each newly saved report into a `radarReport` pet event (id only, no
-content), and `use-pet-insight.ts` answers that event with the report's PII-gated verdict in a bubble that
-offers "Open Insights" (ADR-0058 D10).
+The report has its own Settings section, Settings → Attention Radar, which the radar module's UI manifest
+(`components/radar/module.ui.ts`) contributes. `radar-panel.tsx` shows the latest report, a "Run now" trigger and the
+capture and schedule settings. It used to fill the pet console's Extensions tab, and a new report used to raise a pet
+bubble; ADR-0273 deleted both. A scheduled run whose report has actions now raises one content-free notification that
+opens the inbox (`radar-report-executor.ts`); the report's prose never goes into it.
 
 ## Related
 
 <Cards>
   <Card title="ADR-0060" href="../adr/0060-personal-knowledge-capture-and-insights" description="The decision record covering all three modules" />
   <Card title="OCR" href="./ocr" description="The other enrichment path" />
-  <Card title="Desktop Pet" href="./desktop-pet" description="Where the radar report is surfaced" />
   <Card title="Scheduler" href="./scheduler" description="What drives the radar cron bridge" />
 </Cards>

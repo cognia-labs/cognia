@@ -4,7 +4,7 @@ import { fn } from "storybook/test"
 import { PetAppearanceControls } from "./pet-appearance-controls"
 import { DEFAULT_PET_SETTINGS } from "@cognia/plugin-contract/types/pet/index"
 
-// Appearance controls (dock anchor, motion, skin, widget size) over the shared
+// Appearance controls (skin, motion, low power, gaze) over the shared
 // `{ pet, patch }` interface. SVG skin keeps the Live2D model manager hidden.
 const meta = {
   title: "Pet/Settings/AppearanceControls",
@@ -25,8 +25,8 @@ type Story = StoryObj<typeof meta>
 
 export const Default: Story = {}
 
-export const TopLeftReducedMotion: Story = {
+export const ReducedMotionLowPower: Story = {
   args: {
-    pet: { ...DEFAULT_PET_SETTINGS, anchor: "top-left", motion: "reduced", size: 128 },
+    pet: { ...DEFAULT_PET_SETTINGS, motion: "reduced", lowPower: true },
   },
 }

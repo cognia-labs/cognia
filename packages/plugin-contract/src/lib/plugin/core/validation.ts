@@ -81,10 +81,6 @@ import { validateTemplatePackageManifest } from "../../templates/package-manifes
 import { isValidLinkMatcherPattern } from "../api/link-matchers"
 import { GLANCE_PLUGIN_LIMITS, isGlancePluginLocalId } from "../../glance/plugin-data"
 import {
-  validatePetAchievementDef,
-  validatePetItemDef,
-} from "../registries/pet-contribution-validation"
-import {
   AUTHOR_CAPABILITY_CONTRACTS,
   CANONICAL_PLUGIN_PERMISSIONS,
   CANONICAL_PLUGIN_TYPES,
@@ -1600,35 +1596,6 @@ function validateExternalServices(
   }
 }
 
-/**
- * `petItems[]` / `petAchievements[]` shapes, through the same validator the
- * overlay registration and the SDK define-helpers use. Icons are checked with
- * every other icon below.
- */
-function validatePetContributions(
-  manifest: PluginManifest,
-  pushError: (field: string, code: string, message: string, hint?: string) => void
-): void {
-  const fields = [
-    ["petItems", validatePetItemDef, "manifest.pet_items.invalid"],
-    ["petAchievements", validatePetAchievementDef, "manifest.pet_achievements.invalid"],
-  ] as const
-  for (const [field, validate, code] of fields) {
-    const entries = (manifest as unknown as Record<string, unknown>)[field]
-    if (entries === undefined) continue
-    if (!Array.isArray(entries)) {
-      pushError(field, code, `"${field}" must be an array`)
-      continue
-    }
-    entries.forEach((entry, index) => {
-      for (const issue of validate(entry)) {
-        const path = issue.path ? `${field}[${index}].${issue.path}` : `${field}[${index}]`
-        pushError(path, code, `"${path}" ${issue.message}`)
-      }
-    })
-  }
-}
-
 const NATIVE_LUCIDE_ICON_PATHS = [
   "commands[].icon",
   "modes[].icon",
@@ -1638,8 +1605,6 @@ const NATIVE_LUCIDE_ICON_PATHS = [
   "viewsContainers[].icon",
   "a2uiComponents[].icon",
   "a2uiTemplates[].icon",
-  "petAchievements[].icon",
-  "petItems[].icon",
   "workflowTemplates[].icon",
   "agentTeamTemplates[].icon",
   "sharedMemoryAdapters[].icon",
@@ -3433,7 +3398,6 @@ export function validatePluginManifest(
   validateIntegrations(m as unknown as PluginManifest, pushError)
   validateAuthProviders(m.authProviders, pushError)
   validateExternalServices(m as unknown as PluginManifest, pushError)
-  validatePetContributions(m as unknown as PluginManifest, pushError)
   validateNativeLucideIcons(m as unknown as PluginManifest, pushError, pushWarning)
   validateLazyFactoryArray(
     m.workspaceBackends,

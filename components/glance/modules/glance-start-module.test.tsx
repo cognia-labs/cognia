@@ -53,7 +53,6 @@ function snapshotWith(start: GlanceStartSlice | null | undefined): GlanceSnapsho
     agenda: null,
     activity: null,
     recents: null,
-    pet: null,
     ...(start === undefined ? {} : { start }),
   }
 }

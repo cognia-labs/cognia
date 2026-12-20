@@ -1,4 +1,4 @@
-// Secondary pet windows (overlay / popup) have no unlocked account database.
+// The pet figure window has no unlocked account database.
 // Project only the currently selected v2 sprite pack over a local, in-memory
 // BroadcastChannel; never share account keys or writable database handles.
 
@@ -90,7 +90,7 @@ function decodeRow(value: unknown): PetSpritePackRow | undefined {
 
 export function isSpriteAssetMirror(): boolean {
   const role = getWindowRole()
-  return role === "overlay" || role === "popup"
+  return role === "overlay"
 }
 
 export interface MainSpriteAssetsDeps {

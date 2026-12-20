@@ -148,7 +148,6 @@
     "native:filesystem",
     "native:process",
     "pet:read",
-    "pet:interact",
     "hooks:chat-intercept"
   ],
   "capabilities": [
@@ -695,20 +694,6 @@
       "id": "pet",
       "support": "supported",
       "manifestFields": [],
-      "introducedIn": "0.1.0",
-      "minimumHostVersion": "0.1.0"
-    },
-    {
-      "id": "pet-achievement",
-      "support": "supported",
-      "manifestFields": ["petAchievements"],
-      "introducedIn": "0.1.0",
-      "minimumHostVersion": "0.1.0"
-    },
-    {
-      "id": "pet-item",
-      "support": "supported",
-      "manifestFields": ["petItems"],
       "introducedIn": "0.1.0",
       "minimumHostVersion": "0.1.0"
     },
@@ -1523,16 +1508,6 @@
     {
       "field": "authProviders",
       "capabilities": ["auth-provider"],
-      "execution": "host"
-    },
-    {
-      "field": "petAchievements",
-      "capabilities": ["pet-achievement"],
-      "execution": "host"
-    },
-    {
-      "field": "petItems",
-      "capabilities": ["pet-item"],
       "execution": "host"
     },
     {
@@ -10341,44 +10316,8 @@
       "lifecycle": "plugin",
       "methods": [
         {
-          "id": "pet.emitEvent",
-          "name": "emitEvent",
-          "requiredPermissions": ["pet:interact"],
-          "consentTier": "policy",
-          "risk": "medium",
-          "idempotent": false,
-          "cancellable": false,
-          "resourceEffect": {
-            "kind": "none"
-          }
-        },
-        {
           "id": "pet.getAvailability",
           "name": "getAvailability",
-          "requiredPermissions": ["pet:read"],
-          "consentTier": "policy",
-          "risk": "medium",
-          "idempotent": true,
-          "cancellable": false,
-          "resourceEffect": {
-            "kind": "none"
-          }
-        },
-        {
-          "id": "pet.getRemainingBudget",
-          "name": "getRemainingBudget",
-          "requiredPermissions": ["pet:read"],
-          "consentTier": "policy",
-          "risk": "medium",
-          "idempotent": true,
-          "cancellable": false,
-          "resourceEffect": {
-            "kind": "none"
-          }
-        },
-        {
-          "id": "pet.getSummary",
-          "name": "getSummary",
           "requiredPermissions": ["pet:read"],
           "consentTier": "policy",
           "risk": "medium",
@@ -10395,18 +10334,6 @@
           "consentTier": "policy",
           "risk": "medium",
           "idempotent": true,
-          "cancellable": false,
-          "resourceEffect": {
-            "kind": "none"
-          }
-        },
-        {
-          "id": "pet.interact",
-          "name": "interact",
-          "requiredPermissions": ["pet:interact"],
-          "consentTier": "policy",
-          "risk": "medium",
-          "idempotent": false,
           "cancellable": false,
           "resourceEffect": {
             "kind": "none"

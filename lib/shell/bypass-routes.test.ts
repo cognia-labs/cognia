@@ -12,11 +12,10 @@ describe("isShellBypassRoute", () => {
     expect(isShellBypassRoute("/pair")).toBe(true)
     expect(isShellBypassRoute("/oauth")).toBe(true)
     expect(isShellBypassRoute("/canvas/join")).toBe(true)
-    // The transparent desktop-pet overlay + click popup routes must render
+    // The transparent desktop-pet figure route must render
     // full-bleed with no desktop chrome so the frameless windows stay transparent.
     expect(isShellBypassRoute("/pet-overlay")).toBe(true)
     expect(isShellBypassRoute("/island")).toBe(true)
-    expect(isShellBypassRoute("/pet-popup")).toBe(true)
     expect(isShellBypassRoute("/selection-toolbar")).toBe(true)
     expect(isShellBypassRoute("/selection-toolbar.html")).toBe(true)
     expect(isShellBypassRoute("/tray-panel")).toBe(true)

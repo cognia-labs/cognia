@@ -1,4 +1,4 @@
-import { resolvePetMotion } from "./motion-spec"
+import { resolveFallMotion, resolvePetMotion } from "./motion-spec"
 import type { PetOneShot, PetVisualState } from "@cognia/plugin-contract/types/pet/index"
 
 const STATES: PetVisualState[] = [
@@ -7,25 +7,12 @@ const STATES: PetVisualState[] = [
   "waiting",
   "review",
   "happy",
-  "sad",
   "error",
   "sleeping",
   "greeting",
-  "evolving",
   "interacting",
 ]
-const SHOTS: PetOneShot[] = [
-  "wave",
-  "happy",
-  "fed",
-  "petted",
-  "evolving",
-  "levelUp",
-  "sad",
-  "surprised",
-  "love",
-  "sleepy",
-]
+const SHOTS: PetOneShot[] = ["wave", "happy", "petted", "surprised", "love", "land"]
 
 describe("resolvePetMotion", () => {
   it("returns a well-formed spec for every visual state", () => {
@@ -50,14 +37,10 @@ describe("resolvePetMotion", () => {
       expect(spec.loop).toBe(false)
       expect(spec.durationSec).toBeGreaterThan(0)
     }
-    expect(resolvePetMotion("idle", "evolving", false, "dot").body.rotate).toContain(360)
+    expect(resolvePetMotion("idle", "wave", false, "dot").body.rotate).toContain(-12)
   })
 
   it("gives each emotion one-shot a distinct silhouette", () => {
-    const sad = resolvePetMotion("idle", "sad", false, "dot")
-    expect(sad.mouth).toBe("frown")
-    expect(Math.max(...sad.body.y)).toBeGreaterThan(0) // droops down
-
     const surprised = resolvePetMotion("idle", "surprised", false, "dot")
     expect(surprised.eyes).toBe("wide")
     expect(Math.max(...surprised.body.scale)).toBeGreaterThan(1) // pops
@@ -66,9 +49,8 @@ describe("resolvePetMotion", () => {
     expect(love.eyes).toBe("star")
     expect(love.body.rotate.some((r) => r !== 0)).toBe(true) // sways
 
-    const sleepy = resolvePetMotion("idle", "sleepy", false, "dot")
-    expect(sleepy.eyes).toBe("sleepy")
-    expect(sleepy.durationSec).toBeGreaterThan(1) // slow sink
+    const land = resolvePetMotion("idle", "land", false, "dot")
+    expect(Math.min(...land.body.scale)).toBeLessThan(1) // squashes on impact
   })
 
   it("collapses all motion to resting values when reducedMotion is set", () => {
@@ -83,7 +65,7 @@ describe("resolvePetMotion", () => {
   })
 
   it("reduced motion still disables a one-shot's looping and movement", () => {
-    const spec = resolvePetMotion("idle", "levelUp", true, "wide")
+    const spec = resolvePetMotion("idle", "happy", true, "wide")
     expect(spec.loop).toBe(false)
     expect(spec.body.y).toEqual([0])
   })
@@ -101,5 +83,19 @@ describe("resolvePetMotion", () => {
     // Reduced motion already stills everything; low power adds nothing there.
     const still = resolvePetMotion("idle", null, true, "dot", { lowPower: true })
     expect(still.loop).toBe(false)
+  })
+})
+
+describe("resolveFallMotion", () => {
+  it("replaces the resting spec with a fast mid-air wobble", () => {
+    const base = resolvePetMotion("happy", null, false, "dot")
+    const fall = resolveFallMotion(base, false)
+    expect(fall).toMatchObject({ eyes: "wide", mouth: "o", durationSec: 0.25, loop: true })
+    expect(fall.body.rotate).toEqual([-10, 10, -10])
+  })
+
+  it("keeps the collapsed spec under reduced motion", () => {
+    const base = resolvePetMotion("happy", null, true, "dot")
+    expect(resolveFallMotion(base, true)).toBe(base)
   })
 })

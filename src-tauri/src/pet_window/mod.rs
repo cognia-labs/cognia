@@ -16,7 +16,7 @@
 //! never fights the saved overlay coordinates.
 //!
 //! Every coordinate crossing the IPC boundary — window position, work area,
-//! cursor, perch surfaces, the saved spot — is in desktop units
+//! cursor, the saved spot — is in desktop units
 //! (`desktop_space`: points on macOS, physical pixels elsewhere), and windows
 //! are moved with the selection toolbar's `place_window`. tao's "physical"
 //! numbers are not one space on macOS (each display's points times its OWN
@@ -42,18 +42,15 @@ use crate::automation::types::Rect as DesktopRect;
 use crate::selection_toolbar::{desktop_monitors, place_window};
 
 mod macos_panel;
-mod popup;
 mod reclaim;
 
 pub(crate) use reclaim::{
     destroy_overlay_panel, open_or_queue, reclaim_hidden_panel, schedule_panel_reclaim,
 };
 mod surfaces;
-pub use popup::*;
-pub use surfaces::*;
-// Explicit (not glob) so the crate-internal window enumeration the fleet island
-// borrows for full-screen detection can't be dropped by a future refactor of
-// the glob above without a compile error. See `fleet/island_space.rs`.
+// The crate-internal window enumeration the fleet island borrows for its
+// macOS-only full-screen detection. See `fleet/island_space.rs`.
+#[cfg(target_os = "macos")]
 pub(crate) use surfaces::enumerate_scaled_candidates;
 
 // Shared overlay seam: the fleet island window reuses the exact NSPanel
@@ -157,12 +154,13 @@ fn rounded(point: (f64, f64)) -> (i32, i32) {
 
 /// Resize a non-resizable overlay to a logical size.
 ///
-/// Both pet windows are built `resizable(false)`, which on Windows and Linux
+/// The sprite window is built `resizable(false)`, which on Windows and Linux
 /// pins min == max and clamps a programmatic resize; resizing is re-enabled
-/// across the write there (`lib/pet/reveal.ts` does the same for its nudge).
-/// macOS honors `setContentSize` regardless, and toggling the style mask
-/// there would rewrite the non-activating NSPanel's mask, so it is skipped.
-pub(crate) fn set_fixed_logical_size<R: Runtime>(
+/// across the write there (`lib/tauri/overlay-reveal.ts` does the same for its
+/// nudge). macOS honors `setContentSize` regardless, and toggling the style
+/// mask there would rewrite the non-activating NSPanel's mask, so it is
+/// skipped.
+fn set_fixed_logical_size<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
     width: f64,
     height: f64,
@@ -602,9 +600,9 @@ fn open_pet_window_claimed<R: Runtime>(
     //  - A native close (Alt+F4 on Windows, a window manager's close on
     //    Linux) becomes the same hide the renderer's toggle performs. Letting
     //    it through destroyed the webview behind every owner's back: no
-    //    `pet://state-changed`, a stranded popup, and a saved "open" intent
-    //    that the next launch re-opened. Destroy raises its flag before it
-    //    closes, so its own close still goes through.
+    //    `pet://state-changed` and a saved "open" intent that the next launch
+    //    re-opened. Destroy raises its flag before it closes, so its own close
+    //    still goes through.
     {
         let app_handle = app.clone();
         let last_monitor: Arc<Mutex<Option<MonitorKey>>> = Arc::new(Mutex::new(
@@ -680,10 +678,11 @@ fn should_arm_pet_reveal(label: &str, document_finished: bool) -> bool {
 // Match the main window: start the paint grace only after document load finishes.
 fn arm_pet_reveal_fallback<R: Runtime>(app: &AppHandle<R>, generation: u64) {
     // Safety net (mirrors the main window's net in `lib.rs`). The frontend
-    // reveal (`lib/pet/reveal.ts`) is best-effort and error-swallowing — if it
-    // throws (JS crash, hung hydrate), the pet would stay invisible forever with
-    // no way back except a manual re-toggle. Force it visible after a grace
-    // period so a reveal failure can never strand an alive-but-invisible pet.
+    // reveal (`lib/tauri/overlay-reveal.ts`) is best-effort and
+    // error-swallowing — if it throws (JS crash, hung hydrate), the pet would
+    // stay invisible forever with no way back except a manual re-toggle. Force
+    // it visible after a grace period so a reveal failure can never strand an
+    // alive-but-invisible pet.
     // Guarded twice: the generation token cancels the net when a close (or a
     // newer open) intervened during the grace period — `!is_visible` alone
     // can't distinguish "reveal never ran" from "user just hid it" — and the
@@ -753,8 +752,6 @@ fn close_pet_window_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> 
         apply_click_through(&window, false)?;
         window.hide().map_err(|e| e.to_string())?;
     }
-    // Never strand the click popup over the desktop once the sprite is hidden.
-    let _ = popup::close_pet_popup_inner(app);
     // A hidden webview keeps burning CPU on its animation timers (Live2D
     // ticker / rAF walk loop) — tell the renderer to pause them.
     let _ = app.emit("pet://suspend", serde_json::Value::Null);
@@ -769,7 +766,7 @@ fn close_pet_window_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> 
 /// its renderer paints, and answering "closed" during that window made every
 /// second caller (the boot reconcile, a double-pressed hotkey, or a cold-start
 /// close/disable) miss the opening window (F53).
-pub(crate) fn is_pet_window_open_inner<R: Runtime>(app: &AppHandle<R>) -> bool {
+fn is_pet_window_open_inner<R: Runtime>(app: &AppHandle<R>) -> bool {
     pet_window_is_open(
         app.get_webview_window("pet").is_some(),
         macos_panel::panel_has_in_flight_builds(macos_panel::PetPanelRole::Sprite),
@@ -793,42 +790,29 @@ pub async fn open_pet_window(app: AppHandle, opts: PetWindowOpts) -> Result<(), 
     open_pet_window_inner(&app, opts).await
 }
 
-/// Resolve a caller-supplied target label to one of the two pet-panel roles.
-/// Keeping this allowlist native prevents a renderer from raising arbitrary
-/// application windows through the reveal command.
-fn pet_panel_role_for_label(label: &str) -> Result<macos_panel::PetPanelRole, String> {
-    match label {
-        "pet" => Ok(macos_panel::PetPanelRole::Sprite),
-        popup::PET_POPUP_LABEL => Ok(macos_panel::PetPanelRole::Popup),
-        label => Err(format!("window '{label}' is not a pet overlay")),
-    }
-}
-
+/// Reveal the sprite window once its renderer has painted its first frame.
+/// Always targets the `"pet"` window, so a renderer can never raise another
+/// application window through this command.
 #[tauri::command]
 pub async fn reveal_pet_window(
     app: AppHandle,
     _caller: Webview,
-    target_label: String,
     focus: bool,
 ) -> Result<(), String> {
-    let role = pet_panel_role_for_label(&target_label)?;
+    let role = macos_panel::PetPanelRole::Sprite;
     let window = app
-        .get_webview_window(&target_label)
-        .ok_or_else(|| format!("pet overlay window '{target_label}' no longer exists"))?;
+        .get_webview_window("pet")
+        .ok_or_else(|| "pet overlay window no longer exists".to_string())?;
     let generation = macos_panel::current_panel_generation(role);
-    if role == macos_panel::PetPanelRole::Sprite {
-        // Record that the sprite renderer reached its mount-time reveal even if
-        // an earlier hide cancelled this generation, so a later reopen reveals
-        // directly instead of waiting forever (F53).
-        SPRITE_REVEAL_REQUESTED.store(true, Ordering::SeqCst);
-    }
+    // Record that the sprite renderer reached its mount-time reveal even if an
+    // earlier hide cancelled this generation, so a later reopen reveals
+    // directly instead of waiting forever (F53).
+    SPRITE_REVEAL_REQUESTED.store(true, Ordering::SeqCst);
     // Every platform reveals through here (the generation check is what lets
     // a close that landed between the open and the renderer's first frame win
     // over the reveal), so this is also where the first paint is recorded.
     macos_panel::reveal_pet_panel(&window, role, focus, generation)?;
-    if role == macos_panel::PetPanelRole::Sprite
-        && macos_panel::panel_generation_is_current(role, generation)
-    {
+    if macos_panel::panel_generation_is_current(role, generation) {
         SPRITE_FIRST_PAINT_DONE.store(true, Ordering::SeqCst);
     }
     Ok(())
@@ -860,16 +844,12 @@ async fn wait_for_window_removed<R: Runtime>(
     ))
 }
 
-/// Fully destroy both native pet surfaces and wait until Tauri has removed
-/// their labels. `WebviewWindow::close()` only queues a close event; returning
-/// before removal lets an immediate reopen retrieve a window that is already
-/// doomed to close.
+/// Fully destroy the sprite window and wait until Tauri has removed its label.
+/// `WebviewWindow::close()` only queues a close event; returning before
+/// removal lets an immediate reopen retrieve a window that is already doomed
+/// to close.
 async fn destroy_pet_window_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     macos_panel::begin_panel_destroy(macos_panel::PetPanelRole::Sprite);
-    // A popup idle timer may already own the label. Join the same teardown
-    // path while the sprite gate prevents a new popup from opening.
-    let popup_result =
-        destroy_overlay_panel(app, popup::PET_POPUP_LABEL, OverlayPanelRole::Popup).await;
 
     let sprite_result = (|| -> Result<(), String> {
         if let Some(window) = app.get_webview_window("pet") {
@@ -896,7 +876,7 @@ async fn destroy_pet_window_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), 
     SPRITE_FIRST_PAINT_DONE.store(false, Ordering::SeqCst);
     SPRITE_REVEAL_REQUESTED.store(false, Ordering::SeqCst);
     emit_pet_state(app, false, false);
-    popup_result.and(sprite_result)
+    sprite_result
 }
 
 /// Fully destroy the pet window — used by the settings "disable" path so the
@@ -1669,21 +1649,6 @@ mod tests {
     }
 
     #[test]
-    fn reveal_command_accepts_only_the_two_pet_window_labels() {
-        assert_eq!(
-            pet_panel_role_for_label("pet").unwrap(),
-            macos_panel::PetPanelRole::Sprite
-        );
-        assert_eq!(
-            pet_panel_role_for_label(popup::PET_POPUP_LABEL).unwrap(),
-            macos_panel::PetPanelRole::Popup
-        );
-        assert!(pet_panel_role_for_label("main")
-            .unwrap_err()
-            .contains("not a pet overlay"));
-    }
-
-    #[test]
     fn pet_overlay_capability_uses_the_dedicated_reveal_permission() {
         let capability = include_str!("../../capabilities/pet.json");
         let permission = include_str!("../../permissions/pet-app-commands.toml");
@@ -1696,5 +1661,17 @@ mod tests {
         assert!(!capability.contains("\"notification:allow-notify\""));
         assert!(permission.contains("\"reveal_pet_window\""));
         assert!(!permission.contains("\"destroy_pet_window\""));
+        // ADR-0273 retired the click popup window and the perch surfaces: the
+        // capability covers the sprite window alone and grants neither.
+        let capability: serde_json::Value = serde_json::from_str(capability).unwrap();
+        assert_eq!(capability["windows"], serde_json::json!(["pet"]));
+        for retired in [
+            "open_pet_popup",
+            "close_pet_popup",
+            "pet_popup_resize",
+            "pet_window_get_surfaces",
+        ] {
+            assert!(!permission.contains(retired), "{retired} is still granted");
+        }
     }
 }

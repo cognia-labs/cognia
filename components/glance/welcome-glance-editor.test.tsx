@@ -105,12 +105,12 @@ describe("WelcomeGlanceEditor", () => {
     render(<WelcomeGlanceEditor glance={glance} />)
     expect(screen.queryByTestId("glance-editor-row-quick")).not.toBeInTheDocument()
     expect(screen.queryByTestId("glance-editor-hidden-quick")).not.toBeInTheDocument()
-    // Activity and pet are offered, hidden by default.
-    const pet = screen.getByTestId("glance-editor-hidden-pet")
-    await user.click(within(pet).getByRole("button", { name: "Add Pet" }))
+    // Activity is offered, hidden by default.
+    const activity = screen.getByTestId("glance-editor-hidden-activity")
+    await user.click(within(activity).getByRole("button", { name: "Add Activity" }))
     const saved = lastSaved(glance)
     expect(saved.preset).toBe("custom")
-    expect(saved.entries.find((e) => e.id === "pet")?.hidden).toBe(false)
+    expect(saved.entries.find((e) => e.id === "activity")?.hidden).toBe(false)
   })
 
   it("says when a change could not be saved, and does not claim a copy", async () => {
@@ -129,19 +129,19 @@ describe("WelcomeGlanceEditor", () => {
     render(<WelcomeGlanceEditor glance={glance} />)
     await user.click(screen.getByRole("button", { name: "Preset: Balanced" }))
     await user.click(await screen.findByRole("menuitem", { name: "Agent ops" }))
-    const pet = screen.getByTestId("glance-editor-hidden-pet")
-    await user.click(within(pet).getByRole("button", { name: "Add Pet" }))
+    const activity = screen.getByTestId("glance-editor-hidden-activity")
+    await user.click(within(activity).getByRole("button", { name: "Add Activity" }))
     expect(glance.save).toHaveBeenCalledTimes(2)
     expect(glance.save.mock.calls[0][0].preset).toBe("agent-ops")
     const second: GlanceHomeSettings = glance.save.mock.calls[1][0]
     expect(second.preset).toBe("custom")
-    // Preserves Agent ops' entries (fleet expanded, start hidden) alongside the newly added Pet.
+    // Preserves Agent ops' entries (fleet expanded, start hidden) alongside the newly added Activity.
     expect(second.entries.find((e) => e.id === "fleet")).toMatchObject({
       size: "expanded",
       hidden: false,
     })
     expect(second.entries.find((e) => e.id === "start")?.hidden).toBe(true)
-    expect(second.entries.find((e) => e.id === "pet")?.hidden).toBe(false)
+    expect(second.entries.find((e) => e.id === "activity")?.hidden).toBe(false)
   })
 
   it("does not roll back a newer edit when an earlier save fails out of order", async () => {

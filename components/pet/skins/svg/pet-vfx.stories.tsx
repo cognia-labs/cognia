@@ -39,8 +39,8 @@ export const PettedHearts: Story = {
   args: { oneShot: "petted" },
 }
 
-export const LevelUpSparkles: Story = {
-  args: { oneShot: "levelUp" },
+export const LandingDust: Story = {
+  args: { oneShot: "land" },
 }
 
 export const ErrorSweat: Story = {
@@ -48,5 +48,5 @@ export const ErrorSweat: Story = {
 }
 
 export const ReducedMotion: Story = {
-  args: { reducedMotion: true, oneShot: "levelUp", shiny: true },
+  args: { reducedMotion: true, oneShot: "land", shiny: true },
 }

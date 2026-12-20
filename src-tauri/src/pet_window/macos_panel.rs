@@ -1,20 +1,23 @@
-//! macOS NSPanel behavior for the desktop-pet windows.
+//! macOS NSPanel behavior for the desktop overlay windows.
 //!
-//! The sprite (`"pet"`) and popup (`"pet-popup"`) windows are plain
-//! `always_on_top` `WebviewWindow`s. On macOS that has two problems a real
-//! desktop pet must not have: (1) showing/focusing the window ACTIVATES the app
-//! and steals focus from the foreground app; (2) a normal window is bound to
-//! one Space and hidden by full-screen apps. Reclassing each to a NON-ACTIVATING
-//! `NSPanel` (`tauri-nspanel`) with an all-Spaces collection behavior fixes both:
-//! the pet floats over every Space + full-screen apps and never steals focus.
-//! The popup keeps `can_become_key_window: true` so its talk composer can still
-//! be typed into (a borderless window otherwise rejects keystrokes).
+//! The pet sprite (`"pet"`) and the other desktop overlays (one
+//! `PetPanelRole` each) are plain `always_on_top` `WebviewWindow`s. On macOS
+//! that has two problems a desktop overlay must not have: (1) showing/focusing
+//! the window ACTIVATES the app and steals focus from the foreground app; (2) a
+//! normal window is bound to one Space and hidden by full-screen apps.
+//! Reclassing each to a NON-ACTIVATING `NSPanel` (`tauri-nspanel`) with an
+//! all-Spaces collection behavior fixes both: the overlay floats over every
+//! Space + full-screen apps and never steals focus. Overlays with a text input
+//! use a panel class with `can_become_key_window: true` so they can still be
+//! typed into (a borderless window otherwise rejects keystrokes); the sprite
+//! never becomes key.
 //!
 //! Live AppKit ops can't run under `tauri::test::mock_app()` (same constraint as
 //! `pet_window/mod.rs`), so only the pure constants + the role policy are
 //! unit-tested here; the runtime panel behavior is smoke-tested on a packaged
-//! `.app` (`tauri-smoke`). This module is the single seam `mod.rs`/`popup.rs`
-//! call, with a no-op shim off macOS so the call sites stay `cfg`-free.
+//! `.app` (`tauri-smoke`). This module is the single seam `mod.rs` and the
+//! other overlays (through the `*_overlay_*` aliases `mod.rs` exports) call,
+//! with a no-op shim off macOS so the call sites stay `cfg`-free.
 #![allow(dead_code)]
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -36,21 +39,19 @@ use tauri::{Runtime, WebviewWindow};
 pub(crate) enum PetPanelRole {
     /// The transparent sprite: never becomes key (fully non-activating).
     Sprite,
-    /// The click popup: may become key so its text input accepts typing.
-    Popup,
-    /// The fleet island strip: key-capable like the popup (inline reply
-    /// input), but floats ABOVE the menu bar — the strip hugs the true top
-    /// edge of the screen, and at the pet's floating level (3) the menu bar
-    /// (level 24) would draw over it on every non-fullscreen Space.
+    /// The fleet island strip: key-capable (inline reply input), but floats
+    /// ABOVE the menu bar — the strip hugs the true top edge of the screen,
+    /// and at the pet's floating level (3) the menu bar (level 24) would draw
+    /// over it on every non-fullscreen Space.
     Island,
     /// The system-wide selection toolbar (ADR-0093). Key-capable, because the
     /// inline language list implements roving tabindex and genuinely takes the
     /// keyboard while it is open.
     ///
-    /// It needs its own role rather than borrowing `Popup` because the
-    /// generation / open-intent / lifecycle statics below are keyed BY ROLE:
-    /// sharing `Popup` would make closing the pet popup cancel an in-flight
-    /// selection-toolbar reveal, and vice versa.
+    /// It needs its own role rather than borrowing another key-capable one
+    /// because the generation / open-intent / lifecycle statics below are
+    /// keyed BY ROLE: sharing a role would make dismissing that other overlay
+    /// cancel an in-flight selection-toolbar reveal, and vice versa.
     SelectionToolbar,
     /// The skill recorder's floating controller strip (ADR-0106). Key-capable —
     /// it carries operable buttons and a keyboard-reachable step counter — and
@@ -69,8 +70,8 @@ pub(crate) enum PetPanelRole {
     ///
     /// Its own role for the same reason as the two above: the lifecycle
     /// statics are keyed BY ROLE, and the tray panel is dismissed on every
-    /// blur — sharing `Popup` would make each tray dismissal cancel an
-    /// in-flight pet-popup reveal.
+    /// blur — sharing another overlay's role would make each tray dismissal
+    /// cancel an in-flight reveal of that overlay.
     TrayPanel,
     /// The Capacity Dock edge rail (ADR-0165). NEVER key: it is a read-only
     /// gauge strip with no text input, and taking the keyboard from whatever
@@ -102,7 +103,6 @@ pub(crate) enum PetPanelRole {
 }
 
 static SPRITE_PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
-static POPUP_PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 static ISLAND_PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 static SELECTION_TOOLBAR_PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 static RECORDER_CONTROLLER_PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -111,7 +111,6 @@ static USAGE_DOCK_PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 static CHAT_COPILOT_PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 static REGION_PICKER_PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 static SPRITE_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
-static POPUP_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 static ISLAND_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 static SELECTION_TOOLBAR_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 static RECORDER_CONTROLLER_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
@@ -127,10 +126,6 @@ struct PanelLifecycle {
 }
 
 static SPRITE_PANEL_LIFECYCLE: Mutex<PanelLifecycle> = Mutex::new(PanelLifecycle {
-    destroying: false,
-    in_flight_builds: 0,
-});
-static POPUP_PANEL_LIFECYCLE: Mutex<PanelLifecycle> = Mutex::new(PanelLifecycle {
     destroying: false,
     in_flight_builds: 0,
 });
@@ -185,7 +180,6 @@ pub(crate) fn lock_panel_state_for_test() -> std::sync::MutexGuard<'static, ()> 
 fn panel_generation(role: PetPanelRole) -> &'static AtomicU64 {
     match role {
         PetPanelRole::Sprite => &SPRITE_PANEL_GENERATION,
-        PetPanelRole::Popup => &POPUP_PANEL_GENERATION,
         PetPanelRole::Island => &ISLAND_PANEL_GENERATION,
         PetPanelRole::SelectionToolbar => &SELECTION_TOOLBAR_PANEL_GENERATION,
         PetPanelRole::RecorderController => &RECORDER_CONTROLLER_PANEL_GENERATION,
@@ -199,7 +193,6 @@ fn panel_generation(role: PetPanelRole) -> &'static AtomicU64 {
 fn panel_open_intent(role: PetPanelRole) -> &'static AtomicBool {
     match role {
         PetPanelRole::Sprite => &SPRITE_PANEL_OPEN,
-        PetPanelRole::Popup => &POPUP_PANEL_OPEN,
         PetPanelRole::Island => &ISLAND_PANEL_OPEN,
         PetPanelRole::SelectionToolbar => &SELECTION_TOOLBAR_PANEL_OPEN,
         PetPanelRole::RecorderController => &RECORDER_CONTROLLER_PANEL_OPEN,
@@ -213,7 +206,6 @@ fn panel_open_intent(role: PetPanelRole) -> &'static AtomicBool {
 fn panel_lifecycle(role: PetPanelRole) -> &'static Mutex<PanelLifecycle> {
     match role {
         PetPanelRole::Sprite => &SPRITE_PANEL_LIFECYCLE,
-        PetPanelRole::Popup => &POPUP_PANEL_LIFECYCLE,
         PetPanelRole::Island => &ISLAND_PANEL_LIFECYCLE,
         PetPanelRole::SelectionToolbar => &SELECTION_TOOLBAR_PANEL_LIFECYCLE,
         PetPanelRole::RecorderController => &RECORDER_CONTROLLER_PANEL_LIFECYCLE,
@@ -381,14 +373,13 @@ pub(super) fn claim_panel_reclaim(role: PetPanelRole, hidden: Option<u64>) -> Re
 }
 
 impl PetPanelRole {
-    /// Whether this panel may become the key window. The sprite never does (it
-    /// only displays); the popup and island must, or their text inputs can't
-    /// be typed into.
+    /// Whether this panel may become the key window. The sprite and the
+    /// read-only dock never do (they only display); the overlays with inputs
+    /// must, or their text inputs and keyboard controls can't be used.
     pub(crate) fn can_become_key(self) -> bool {
         matches!(
             self,
-            PetPanelRole::Popup
-                | PetPanelRole::Island
+            PetPanelRole::Island
                 | PetPanelRole::SelectionToolbar
                 | PetPanelRole::RecorderController
                 | PetPanelRole::TrayPanel
@@ -408,7 +399,6 @@ impl PetPanelRole {
             // The dock sits at the floating level with the sprite: it hugs a
             // screen edge and has no business covering the menu bar.
             PetPanelRole::Sprite
-            | PetPanelRole::Popup
             | PetPanelRole::SelectionToolbar
             | PetPanelRole::UsageDock
             | PetPanelRole::ChatCopilot => 3,
@@ -477,9 +467,10 @@ tauri_panel! {
             works_when_modal: true
         }
     })
-    // Popup: may become key so the talk composer accepts typing, but the
-    // non-activating style mask keeps it from activating the app.
-    panel!(PetPopupPanel {
+    // Every key-capable overlay: may become key so its text input accepts
+    // typing, but the non-activating style mask keeps it from activating the
+    // app.
+    panel!(PetKeyCapablePanel {
         config: {
             can_become_key_window: true,
             can_become_main_window: false,
@@ -491,8 +482,8 @@ tauri_panel! {
 }
 
 /// AppKit must not constrain the sprite's transparent headroom to the screen.
-/// Install the override on our sprite class only; popup/rail classes keep the
-/// standard NSPanel behavior. Use the inherited method's ABI encoding.
+/// Install the override on our sprite class only; the key-capable and rail
+/// classes keep the standard NSPanel behavior. Use the inherited method's ABI encoding.
 #[cfg(target_os = "macos")]
 fn install_sprite_frame_constraint() -> Result<(), String> {
     use objc2::runtime::Imp;
@@ -617,10 +608,9 @@ pub(crate) fn apply_pet_panel_behavior<R: Runtime>(
         PetPanelRole::UsageDock => window
             .to_panel::<PetReadOnlyPanel<R>>()
             .map_err(|e| format!("read-only overlay to_panel failed: {e:?}"))?,
-        // The island and the selection toolbar share the popup's panel class
-        // (key-capable, non-activating); only their window level differs.
-        PetPanelRole::Popup
-        | PetPanelRole::Island
+        // Every key-capable overlay shares one panel class (key-capable,
+        // non-activating); only their window level differs.
+        PetPanelRole::Island
         | PetPanelRole::SelectionToolbar
         | PetPanelRole::RecorderController
         | PetPanelRole::TrayPanel
@@ -628,7 +618,7 @@ pub(crate) fn apply_pet_panel_behavior<R: Runtime>(
         | PetPanelRole::RegionPicker => {
             debug_assert!(role.can_become_key());
             let panel = window
-                .to_panel::<PetPopupPanel<R>>()
+                .to_panel::<PetKeyCapablePanel<R>>()
                 .map_err(|e| format!("overlay panel to_panel failed: {e:?}"))?;
             // Buttons don't pull key; only the <input> does — non-activating
             // throughout. The region picker has no input, yet must hold the
@@ -867,12 +857,12 @@ mod tests {
         let rail = super::RawPetReadOnlyPanel::class()
             .instance_method(selector)
             .unwrap();
-        let popup = super::RawPetPopupPanel::class()
+        let key_capable = super::RawPetKeyCapablePanel::class()
             .instance_method(selector)
             .unwrap();
         assert!(!std::ptr::eq(sprite, native));
         assert!(std::ptr::eq(rail, native));
-        assert!(std::ptr::eq(popup, native));
+        assert!(std::ptr::eq(key_capable, native));
     }
 
     use super::*;
@@ -881,7 +871,6 @@ mod tests {
     fn floating_level_is_ns_floating_window_level() {
         assert_eq!(pet_panel_floating_level(), 3);
         assert_eq!(PetPanelRole::Sprite.window_level(), 3);
-        assert_eq!(PetPanelRole::Popup.window_level(), 3);
     }
 
     #[test]
@@ -910,7 +899,7 @@ mod tests {
     #[test]
     fn only_text_input_roles_become_key() {
         assert!(!PetPanelRole::Sprite.can_become_key());
-        assert!(PetPanelRole::Popup.can_become_key());
+        assert!(!PetPanelRole::UsageDock.can_become_key());
         assert!(PetPanelRole::Island.can_become_key());
         // The selection toolbar's inline language list implements roving
         // tabindex and genuinely takes the keyboard while it is open.
@@ -928,7 +917,6 @@ mod tests {
     fn overlay_roles_stay_visible_and_operable_when_the_app_deactivates() {
         for role in [
             PetPanelRole::Sprite,
-            PetPanelRole::Popup,
             PetPanelRole::Island,
             PetPanelRole::SelectionToolbar,
             PetPanelRole::RecorderController,
@@ -1041,19 +1029,23 @@ mod tests {
     }
 
     /// This test IS the reason `SelectionToolbar` is its own role rather than
-    /// borrowing `Popup`. The generation / open-intent / lifecycle statics are
-    /// keyed by role, so a shared role would make closing the pet popup cancel
-    /// an in-flight selection-toolbar reveal — and the toolbar would silently
-    /// stop appearing whenever the pet was in use.
+    /// borrowing another key-capable overlay's (they share one panel class).
+    /// The generation / open-intent / lifecycle statics are keyed by role, so
+    /// a shared role would make dismissing the chat copilot cancel an
+    /// in-flight selection-toolbar reveal — and the toolbar would silently
+    /// stop appearing whenever the copilot was in use.
     #[test]
     fn selection_toolbar_has_its_own_reveal_generation() {
         let _serial = lock_panel_state_for_test();
         let toolbar = begin_panel_open(PetPanelRole::SelectionToolbar);
-        let popup = begin_panel_open(PetPanelRole::Popup);
+        let copilot = begin_panel_open(PetPanelRole::ChatCopilot);
 
-        cancel_panel_reveal(PetPanelRole::Popup);
+        cancel_panel_reveal(PetPanelRole::ChatCopilot);
 
-        assert!(!panel_generation_is_current(PetPanelRole::Popup, popup));
+        assert!(!panel_generation_is_current(
+            PetPanelRole::ChatCopilot,
+            copilot
+        ));
         assert!(panel_generation_is_current(
             PetPanelRole::SelectionToolbar,
             toolbar
@@ -1099,7 +1091,6 @@ mod tests {
     fn idle_reclaim_is_exclusive_and_never_discards_a_queued_reopen() {
         let _serial = lock_panel_state_for_test();
         for role in [
-            PetPanelRole::Popup,
             PetPanelRole::TrayPanel,
             PetPanelRole::Island,
             PetPanelRole::ChatCopilot,
@@ -1144,7 +1135,7 @@ mod tests {
     #[test]
     fn explicit_teardown_waits_for_builders_even_if_they_recancel() {
         let _serial = lock_panel_state_for_test();
-        let role = PetPanelRole::Popup;
+        let role = PetPanelRole::ChatCopilot;
         let build = try_begin_panel_build(role).unwrap();
         cancel_panel_reveal(role);
         assert_eq!(claim_panel_reclaim(role, None), ReclaimClaim::Busy);
@@ -1157,31 +1148,31 @@ mod tests {
     #[test]
     fn destroying_a_panel_blocks_new_reveal_work_until_removal_finishes() {
         let _serial = lock_panel_state_for_test();
-        let build = try_begin_panel_build(PetPanelRole::Popup).unwrap();
-        assert!(try_begin_panel_build(PetPanelRole::Popup).is_none());
-        let generation = begin_panel_open(PetPanelRole::Popup);
-        begin_panel_destroy(PetPanelRole::Popup);
-        assert!(panel_is_destroying(PetPanelRole::Popup));
-        assert!(panel_has_in_flight_builds(PetPanelRole::Popup));
+        let build = try_begin_panel_build(PetPanelRole::ChatCopilot).unwrap();
+        assert!(try_begin_panel_build(PetPanelRole::ChatCopilot).is_none());
+        let generation = begin_panel_open(PetPanelRole::ChatCopilot);
+        begin_panel_destroy(PetPanelRole::ChatCopilot);
+        assert!(panel_is_destroying(PetPanelRole::ChatCopilot));
+        assert!(panel_has_in_flight_builds(PetPanelRole::ChatCopilot));
         assert!(!panel_generation_is_current(
-            PetPanelRole::Popup,
+            PetPanelRole::ChatCopilot,
             generation
         ));
 
         // Destroy owns the lifecycle atomically: no new builder may start, and
         // the gate cannot clear while the pre-existing builder is still live.
-        assert!(try_begin_panel_build(PetPanelRole::Popup).is_none());
-        assert!(!finish_panel_destroy(PetPanelRole::Popup));
+        assert!(try_begin_panel_build(PetPanelRole::ChatCopilot).is_none());
+        assert!(!finish_panel_destroy(PetPanelRole::ChatCopilot));
 
         drop(build);
-        assert!(!panel_has_in_flight_builds(PetPanelRole::Popup));
-        assert!(finish_panel_destroy(PetPanelRole::Popup));
-        let reopened_generation = begin_panel_open(PetPanelRole::Popup);
+        assert!(!panel_has_in_flight_builds(PetPanelRole::ChatCopilot));
+        assert!(finish_panel_destroy(PetPanelRole::ChatCopilot));
+        let reopened_generation = begin_panel_open(PetPanelRole::ChatCopilot);
         assert!(panel_generation_is_current(
-            PetPanelRole::Popup,
+            PetPanelRole::ChatCopilot,
             reopened_generation
         ));
-        cancel_panel_reveal(PetPanelRole::Popup);
+        cancel_panel_reveal(PetPanelRole::ChatCopilot);
     }
 
     #[test]

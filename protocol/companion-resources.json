@@ -467,7 +467,6 @@
         "pattern": {},
         "pet": {
           "children": {
-            "popup": {},
             "window": {
               "children": {
                 "cursor_position": {},
@@ -905,9 +904,7 @@
     },
     "pet": {
       "children": {
-        "chat": {},
-        "item": {},
-        "soul": {}
+        "dnd": {}
       }
     },
     "pi": {

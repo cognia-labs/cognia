@@ -89,10 +89,8 @@ const SHAPES: Record<
   retrievalTombstones: "rows",
   sessionState: "rows",
   scheduledTasks: "rows",
-  petProfile: "singleton",
+  petState: "singleton",
   petCharacterBindings: "rows",
-  petAchievements: "rows",
-  petInventory: "rows",
   petModels: "rows",
   petAssets: "rows",
   petAssetChunks: "binary",
@@ -557,9 +555,7 @@ const BUNDLED_RELATIONAL_SECTIONS = new Set<string>([
   "artifactPublications",
   "artifactAppData",
   "artifactAppDataSnapshots",
-  "petProfile",
-  "petAchievements",
-  "petInventory",
+  "petState",
   "petCharacterBindings",
   "petModels",
   "plugins",
@@ -1306,7 +1302,7 @@ export async function applyBackupStreamPackage(
               }
             }
           }
-          if (section === "petProfile") {
+          if (section === "petState") {
             deferredBundles[section] = rows[0]
           } else {
             const bucket = (deferredBundles[section] ??= []) as unknown[]

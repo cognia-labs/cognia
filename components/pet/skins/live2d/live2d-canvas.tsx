@@ -49,7 +49,7 @@ export interface Live2dCanvasProps extends PetSkinRenderProps {
   motionOverrides?: Live2dMotionOverrides
   /** Draft per-model parameter mappings used by the configuration preview. */
   parameterMappingOverrides?: Live2dParameterMapping
-  /** True while a speech bubble is showing — drives the lip-sync mouth flap. */
+  /** True while a reply is arriving — drives the lip-sync mouth flap. */
   speaking?: boolean
   /** Reports a typed failure so the boundary can degrade to the SVG skin. */
   onError?: (code: string) => void
@@ -446,7 +446,6 @@ export default function Live2dCanvas({
     oneShot,
     caps,
     reducedMotion,
-    locomotion?.mode === "walking",
     motionOverrides ?? assetMotionOverrides
   )
 
@@ -460,7 +459,7 @@ export default function Live2dCanvas({
     parameterMapping
   )
 
-  // Mouth flap while a bubble is up. Skip when paused (ticker stopped → no frames)
+  // Mouth flap while a reply arrives. Skip when paused (ticker stopped → no frames)
   // so we don't register a handler that can never fire.
   useLive2dLipSync(
     model as unknown as Live2dLipSyncModel | null,

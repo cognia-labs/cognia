@@ -37,6 +37,7 @@ jest.mock("@/lib/db/pet-models", () => ({
 }))
 
 import type { PetModelRow } from "@/lib/db/pet-models"
+import { ALL_MAPPING_ROWS } from "@/lib/pet/live2d/state-keys"
 import { PetModelConfigDialog } from "./pet-model-config-dialog"
 
 const MODEL: PetModelRow = {
@@ -211,6 +212,7 @@ describe("PetModelConfigDialog", () => {
     const user = userEvent.setup()
     await renderDialog()
     await user.click(screen.getByRole("tab", { name: "tabMotion" }))
-    expect(screen.getAllByTestId(/pet-mapping-row-/)).toHaveLength(24)
+    // One row per visual state and one-shot.
+    expect(screen.getAllByTestId(/pet-mapping-row-/)).toHaveLength(ALL_MAPPING_ROWS.length)
   })
 })

@@ -1,5 +1,5 @@
 import { render } from "@testing-library/react"
-import { PetBody, PetEgg, bodyDims, headTop } from "./pet-body"
+import { PetBody, bodyDims, headTop } from "./pet-body"
 import { ALL_PET_SPECIES, getSpeciesTraits } from "@/lib/pet/skins/species-traits"
 import type { PetBones, PetBodyType, PetHat } from "@cognia/plugin-contract/types/pet/index"
 
@@ -13,17 +13,15 @@ function makeBones(overrides: Partial<PetBones> = {}): PetBones {
     shiny: false,
     bodyType: "round",
     palette: { primary: "#aabbcc", secondary: "#ddeeff", accent: "#112233" },
-    stats: { debugging: 1, patience: 1, chaos: 1, wisdom: 1, snark: 1 },
     ...overrides,
   }
 }
 
-it("keeps each egg's shell lighting local when the adult preview shares a page", () => {
+it("keeps each body's shell lighting local when two previews share a page", () => {
   const bones = makeBones()
   const { container } = render(
     <svg>
-      <PetEgg palette={bones.palette} />
-      <PetEgg palette={bones.palette} />
+      <PetBody bones={bones} />
       <PetBody bones={bones} />
     </svg>
   )
@@ -35,7 +33,7 @@ it("keeps each egg's shell lighting local when the adult preview shares a page",
       ids.add(gradient.id)
     }
   }
-  expect(ids.size).toBe(6)
+  expect(ids.size).toBe(4)
 })
 
 describe("PetBody", () => {

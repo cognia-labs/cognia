@@ -1,43 +1,18 @@
-// Pure geometry for the desktop-pet overlay window. Single source of truth for
-// the window-chrome margins that every open/resize path must agree on — the
-// boot initializer, the settings toggle, the widget quick-menu toggle, and the
-// overlay's own menu grow/restore (previously four hand-copied constants).
+// Pure geometry for the pet figure window. Single source of truth for the
+// window-chrome margins that every open and resize path must agree on: the
+// main-window runtime, the settings size slider and the native window code
+// (which takes the headroom as `topInset`, so the figure itself, not the
+// window, is what reaches the screen edge).
 
-/** Extra width around the pet box so the quick menu / bubble have room. */
+/** Extra width around the figure's box: room for a fall's tilt and splay. */
 export const OVERLAY_CHROME_W = 96
 
-/** Extra height around the pet box so the quick menu / bubble have room. */
+/** Extra height over the figure's box: room above its head (the sleep Zzz). */
 export const OVERLAY_CHROME_H = 160
 
 /** Logical overlay window size for a given pet render-box size. */
 export function overlayWindowSize(petSize: number): { width: number; height: number } {
   return { width: petSize + OVERLAY_CHROME_W, height: petSize + OVERLAY_CHROME_H }
-}
-
-/**
- * Screen rectangle of the pet's own box inside the overlay window. The pet is
- * bottom-anchored and horizontally centered (see `PetOverlayView`), so the box
- * sits `OVERLAY_CHROME_W / 2` in from each side and `OVERLAY_CHROME_H` below
- * the window top. This, not the whole window, is what the click popup anchors
- * to: the window's transparent headroom exists for the speech bubble, and
- * anchoring to it parked the popup ~160px above the pet's head.
- *
- * `windowPos` is the window's top-left in desktop units
- * (`pet_window_get_position`); `scale` is desktop units per CSS px
- * (`resolveCssToDesktopScale`).
- */
-export function petBoxScreenRect(
-  windowPos: { x: number; y: number },
-  petSize: number,
-  scale: number
-): { x: number; y: number; width: number; height: number } {
-  const window = overlayWindowSize(petSize)
-  return {
-    x: windowPos.x + ((window.width - petSize) / 2) * scale,
-    y: windowPos.y + (window.height - petSize) * scale,
-    width: petSize * scale,
-    height: petSize * scale,
-  }
 }
 
 /**
@@ -91,128 +66,13 @@ export function resolveGroundTop(workArea: WorkAreaRect, windowHeight: number): 
   return workArea.y + workArea.height - windowHeight
 }
 
-/**
- * A perchable "platform" — the top edge of a real desktop window the pet can
- * climb onto and walk along (Shimeji-style). Desktop units; `y` is the
- * window's top edge, `x`/`width` its horizontal span. Reported by the Rust
- * `pet_window_get_surfaces` command.
- */
-export interface Platform {
-  x: number
-  y: number
-  width: number
-}
-
-/** Window-top Y that rests the pet's feet on a platform's top edge. */
-export function resolvePlatformTop(platform: Platform, windowHeight: number): number {
-  return platform.y - windowHeight
-}
-
-/** Horizontal window-position bounds while perched on a platform. */
-export function platformBoundsX(
-  platform: Platform,
-  windowWidth: number
-): { minX: number; maxX: number } {
-  const minX = platform.x
-  return { minX, maxX: Math.max(minX, platform.x + platform.width - windowWidth) }
-}
-
-/** True when the window's horizontal center sits over the platform span. */
-export function isOnPlatform(
-  windowX: number,
-  windowWidth: number,
-  platform: Platform,
-  tolPx = 2
-): boolean {
-  const center = windowX + windowWidth / 2
-  return center >= platform.x - tolPx && center <= platform.x + platform.width + tolPx
-}
-
-/** Two platforms are "the same" within a jitter tolerance (detect move/vanish). */
-export function samePlatform(a: Platform | null, b: Platform | null, tolPx = 4): boolean {
-  if (!a || !b) return a === b
-  return (
-    Math.abs(a.x - b.x) <= tolPx &&
-    Math.abs(a.y - b.y) <= tolPx &&
-    Math.abs(a.width - b.width) <= tolPx
-  )
-}
-
-/**
- * The surface the pet lands on while falling from `windowY`: the highest surface
- * (smallest window-top) at or below `windowY` whose span contains the window
- * center, or the floor. Returns the resting window-top + the platform (null =
- * floor).
- */
-export function nearestSupportBelow(
-  windowY: number,
-  windowX: number,
-  windowWidth: number,
-  windowHeight: number,
-  platforms: Platform[],
-  floorTop: number
-): { top: number; platform: Platform | null } {
-  const center = windowX + windowWidth / 2
-  let bestTop = floorTop
-  let bestPlatform: Platform | null = null
-  for (const p of platforms) {
-    const top = resolvePlatformTop(p, windowHeight)
-    if (top < windowY) continue // above the pet → not a landing surface
-    if (center < p.x || center > p.x + p.width) continue
-    if (top < bestTop) {
-      bestTop = top
-      bestPlatform = p
-    }
-  }
-  return { top: bestTop, platform: bestPlatform }
-}
-
-/**
- * A platform the resting pet can hop UP onto: its top is above the current rest
- * (`currentTop`) by no more than `hopRisePx`, and its span contains the window
- * center. Picks the closest one above. Null when none is reachable.
- */
-export function reachablePlatformAbove(
-  currentTop: number,
-  windowX: number,
-  windowWidth: number,
-  windowHeight: number,
-  platforms: Platform[],
-  hopRisePx: number
-): Platform | null {
-  const center = windowX + windowWidth / 2
-  let best: Platform | null = null
-  let bestTop = -Infinity
-  for (const p of platforms) {
-    const top = resolvePlatformTop(p, windowHeight)
-    const rise = currentTop - top
-    if (rise <= 0 || rise > hopRisePx) continue
-    if (center < p.x || center > p.x + p.width) continue
-    if (top > bestTop) {
-      bestTop = top
-      best = p
-    }
-  }
-  return best
-}
-
 /** Horizontal window-position bounds that keep the window fully on-monitor. */
-export function walkBoundsX(
+export function onScreenBoundsX(
   workArea: WorkAreaRect,
   windowWidth: number
 ): { minX: number; maxX: number } {
   const minX = workArea.x
   return { minX, maxX: Math.max(minX, workArea.x + workArea.width - windowWidth) }
-}
-
-/** Clamp a wander target X into the on-monitor window-position bounds. */
-export function clampWalkTargetX(
-  targetX: number,
-  workArea: WorkAreaRect,
-  windowWidth: number
-): number {
-  const { minX, maxX } = walkBoundsX(workArea, windowWidth)
-  return Math.min(maxX, Math.max(minX, targetX))
 }
 
 /** One pointer-position sample captured while dragging (desktop units). */

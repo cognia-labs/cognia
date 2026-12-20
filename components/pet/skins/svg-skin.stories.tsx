@@ -17,7 +17,6 @@ const meta = {
   parameters: { layout: "centered" },
   args: {
     bones: makePetBones(),
-    stage: "adult",
     state: "idle",
     oneShot: null,
     reducedMotion: false,
@@ -37,12 +36,10 @@ type Story = StoryObj<typeof meta>
 
 export const Idle: Story = {}
 
-export const Egg: Story = { args: { stage: "egg" } }
-
 export const Thinking: Story = { args: { state: "thinking" } }
 
-export const WalkingLeft: Story = {
-  args: { locomotion: { mode: "walking", facing: "left" } },
+export const FallingLeft: Story = {
+  args: { locomotion: { mode: "falling", facing: "left" } },
 }
 
 export const Paused: Story = { args: { paused: true, state: "happy" } }

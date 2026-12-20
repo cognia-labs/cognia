@@ -123,7 +123,7 @@ jest.mock("@/lib/files-library/remote/host-dispatch", () => ({
   dispatchFilesHostCommand: jest.fn(async () => ({ folders: [] })),
 }))
 jest.mock("@/lib/pet/remote/host-dispatch", () => ({
-  dispatchPetHostCommand: jest.fn(async () => ({ ok: true, grantedXp: 3, grantedCoins: 1 })),
+  dispatchPetHostCommand: jest.fn(async () => ({ ok: true, dndUntil: 1_700_000_000_000 })),
 }))
 
 jest.mock("@/lib/ai/local-engine/host-rpc", () => ({
@@ -646,30 +646,31 @@ describe("dispatchCommand: files_library_*", () => {
 })
 
 describe("dispatchCommand: pet_*", () => {
-  it("delegates the remote pet care family wholesale, payload untouched", async () => {
+  it("delegates the remote pet page's family wholesale, payload untouched", async () => {
     const pet = jest.requireMock("@/lib/pet/remote/host-dispatch") as Record<string, jest.Mock>
-    const payload = { action: "fed", idempotencyKey: "k", callerDeviceId: "phone" }
-    await expect(dispatchCommand("pet_act", payload)).resolves.toEqual({
-      ok: true,
-      grantedXp: 3,
-      grantedCoins: 1,
-    })
-    expect(pet.dispatchPetHostCommand).toHaveBeenCalledWith("pet_act", payload)
-    for (const command of [
-      "pet_get",
-      "pet_rename",
-      "pet_item_purchase",
-      "pet_item_apply",
-      "pet_soul_generate",
-      "pet_chat_send",
-      "pet_chat_list",
-      "pet_chat_clear",
-    ]) {
-      await dispatchCommand(command, { callerDeviceId: "phone" })
-      expect(pet.dispatchPetHostCommand).toHaveBeenLastCalledWith(command, {
-        callerDeviceId: "phone",
-      })
+    const payload = {
+      action: "start",
+      durationMs: 3_600_000,
+      idempotencyKey: "k",
+      callerDeviceId: "phone",
     }
+    await expect(dispatchCommand("pet_dnd_set", payload)).resolves.toEqual({
+      ok: true,
+      dndUntil: 1_700_000_000_000,
+    })
+    expect(pet.dispatchPetHostCommand).toHaveBeenCalledWith("pet_dnd_set", payload)
+    await dispatchCommand("pet_get", { callerDeviceId: "phone" })
+    expect(pet.dispatchPetHostCommand).toHaveBeenLastCalledWith("pet_get", {
+      callerDeviceId: "phone",
+    })
+  })
+
+  it("no longer routes the retired nurture commands to the pet", async () => {
+    const pet = jest.requireMock("@/lib/pet/remote/host-dispatch") as Record<string, jest.Mock>
+    for (const command of ["pet_act", "pet_chat_send", "pet_item_purchase"]) {
+      await expect(dispatchCommand(command, { callerDeviceId: "phone" })).rejects.toThrow()
+    }
+    expect(pet.dispatchPetHostCommand).not.toHaveBeenCalled()
   })
 
   it("leaves the overlay window's pet_window_* commands to their own arms", async () => {

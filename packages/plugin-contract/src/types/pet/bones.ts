@@ -1,8 +1,7 @@
-// Deterministic appearance ("Bones") for the pet. Bones are recomputed from a
-// stable account identifier on every load and NEVER persisted — the merge order
-// `{ ...soul, ...bones }` lets bones override any stored field, so the rarity you
-// have is the rarity mined from your account, not one you could edit in. See
-// `lib/pet/bones/generate.ts` and ADR/spec `2026-06-02-pet-system-design.md`.
+// Deterministic appearance ("Bones") of the built-in SVG pet. Bones are
+// recomputed from a stable account identifier on every load and never
+// persisted, so the look is the one mined from your account; a Character's
+// binding may restyle it (`PetCosmeticOverride`). See `lib/pet/bones/generate.ts`.
 
 /** The 18 fixed species. A closed set keeps rarity probabilities balanced. */
 export type PetSpecies =
@@ -45,15 +44,6 @@ export interface PetPalette {
   accent: string
 }
 
-/** Five flavour stats (0–100). Shown on the stat card; do not affect mechanics. */
-export interface PetStats {
-  debugging: number
-  patience: number
-  chaos: number
-  wisdom: number
-  snark: number
-}
-
 /** The full deterministic appearance bundle. */
 export interface PetBones {
   species: PetSpecies
@@ -66,12 +56,11 @@ export interface PetBones {
   shiny: boolean
   bodyType: PetBodyType
   palette: PetPalette
-  stats: PetStats
 }
 
 /**
- * User-chosen cosmetic overrides applied over the genetic bones at render time.
- * Restyling only — restricted to the non-identity visuals so species, rarity,
- * stars, shiny, and stats (which drive the dex + achievements) stay immutable.
+ * User-chosen cosmetic overrides applied over the generated bones at render
+ * time. Restyling only: species, rarity, stars and shiny come from the account
+ * seed and stay as generated.
  */
 export type PetCosmeticOverride = Partial<Pick<PetBones, "palette" | "hat" | "eyes" | "bodyType">>

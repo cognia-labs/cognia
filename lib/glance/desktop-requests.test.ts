@@ -2,10 +2,6 @@ jest.mock("@/lib/island/client", () => ({ sendIslandFocusRow: jest.fn() }))
 jest.mock("@/lib/island/focus-request", () => ({ requestIslandFocus: jest.fn() }))
 jest.mock("@/lib/island/projection-store", () => ({ getIslandProjection: jest.fn() }))
 jest.mock("@/lib/notifications/center-request", () => ({ requestNotificationCenter: jest.fn() }))
-jest.mock("@/lib/plugin/commands/registry", () => ({
-  executeCommand: jest.fn(),
-  getCommand: jest.fn(),
-}))
 jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn() }))
 jest.mock("@/lib/tauri/fleet", () => ({
   isIslandWindowOpen: jest.fn(),
@@ -28,7 +24,6 @@ import { getCurrentWindow } from "@tauri-apps/api/window"
 import { requestIslandFocus } from "@/lib/island/focus-request"
 import { getIslandProjection } from "@/lib/island/projection-store"
 import { requestNotificationCenter } from "@/lib/notifications/center-request"
-import { executeCommand, getCommand } from "@/lib/plugin/commands/registry"
 import { isTauri } from "@/lib/tauri"
 import { useChatStore } from "@/stores/chat"
 import { useUIStore } from "@/stores/ui"
@@ -39,14 +34,11 @@ import {
   type GlanceLayoutRequest,
 } from "./desktop-requests"
 import { runGlancePluginAction } from "./plugin-actions"
-import type { GlanceRequestBody } from "./requests"
 import { runGlanceStartStep } from "./start-steps"
 
 const requestFocusMock = requestIslandFocus as jest.Mock
 const projectionMock = getIslandProjection as jest.Mock
 const centerMock = requestNotificationCenter as jest.Mock
-const getCommandMock = getCommand as jest.Mock
-const executeCommandMock = executeCommand as jest.Mock
 const isTauriMock = isTauri as jest.Mock
 const getCurrentWindowMock = getCurrentWindow as jest.Mock
 const pluginActionMock = runGlancePluginAction as jest.Mock
@@ -139,7 +131,7 @@ describe("executeDesktopGlanceRequest", () => {
 
     it("does not touch the window outside Tauri", async () => {
       isTauriMock.mockReturnValue(false)
-      await executeDesktopGlanceRequest({ kind: "open-owner", owner: "pet" }, makeDeps())
+      await executeDesktopGlanceRequest({ kind: "open-owner", owner: "scheduler" }, makeDeps())
       expect(getCurrentWindowMock).not.toHaveBeenCalled()
     })
   })
@@ -206,21 +198,6 @@ describe("executeDesktopGlanceRequest", () => {
   })
 
   describe("actions", () => {
-    it("runs a pet care command that exists", async () => {
-      getCommandMock.mockReturnValue({ id: "pet.feed" })
-      const body: GlanceRequestBody = { kind: "pet-care", command: "pet.feed" }
-      await expect(executeDesktopGlanceRequest(body, makeDeps())).resolves.toBeNull()
-      expect(executeCommandMock).toHaveBeenCalledWith("pet.feed")
-    })
-
-    it("refuses a pet care command nobody registered", async () => {
-      getCommandMock.mockReturnValue(undefined)
-      await expect(
-        executeDesktopGlanceRequest({ kind: "pet-care", command: "pet.play" }, makeDeps())
-      ).resolves.toBe("errors.commandUnavailable")
-      expect(executeCommandMock).not.toHaveBeenCalled()
-    })
-
     it("runs a plugin module's action and passes its result back", async () => {
       pluginActionMock.mockResolvedValue("errors.commandUnavailable")
       await expect(

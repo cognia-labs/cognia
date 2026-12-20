@@ -68,7 +68,7 @@ export type BuiltinCommandId =
   | "open-recorder"
   | "open-browser"
   | "toggle-desktop-pet"
-  | "open-pet-console"
+  | "open-pet-settings"
   | "check-updates"
   | "open-settings"
   | "manage-api-key"
@@ -201,7 +201,7 @@ export function actionCandidates(ctx: GlobalSearchContext): ActionCandidate[] {
       icon: { lucide: GlobeIcon },
       extra: ctx.isTauri ? undefined : { disabledReason: t("globalSearch.actions.desktopOnly") },
     },
-    // The desktop pet (ADR-0058). Hidden, not disabled, where it cannot run:
+    // The desktop pet (ADR-0273). Hidden, not disabled, where it cannot run:
     // only the desktop main window hosts the pet, so a greyed "show desktop
     // pet" row anywhere else would advertise something the client cannot
     // have. Summoning switches a disabled pet on, so the pet's own
@@ -228,15 +228,29 @@ export function actionCandidates(ctx: GlobalSearchContext): ActionCandidate[] {
           },
         ]
       : []),
-    // The console also opens on a client paired to a host that advertises
-    // remote pet care (ADR-0219): it cares for that desktop's pet from here.
-    ...(ctx.host.petConsoleReachable
+    // Settings → Pet also opens on a client paired to a host that advertises
+    // `pet_get` (ADR-0273 §12): it shows that desktop's pet and its do not
+    // disturb from here.
+    ...(ctx.host.petSettingsReachable
       ? [
           {
-            id: "open-pet-console" as const,
-            title: t("globalSearch.actions.openPetConsole"),
-            subtitle: t("globalSearch.actions.openPetConsoleHint"),
-            keywords: ["pet", "console", "panel", "nurture", "feed", "宠物", "面板", "喂养"],
+            id: "open-pet-settings" as const,
+            title: t("globalSearch.actions.openPetSettings"),
+            subtitle: t("globalSearch.actions.openPetSettingsHint"),
+            keywords: [
+              "pet",
+              "desktop pet",
+              "settings",
+              "appearance",
+              "skin",
+              "do not disturb",
+              "dnd",
+              "宠物",
+              "桌宠",
+              "设置",
+              "外观",
+              "勿扰",
+            ],
             icon: { lucide: PawPrintIcon },
           },
         ]

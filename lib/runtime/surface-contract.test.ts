@@ -12,7 +12,7 @@ import {
   getSurfaceContract,
   getSurfaceContractForRoute,
   isInternalRouteExempt,
-  petConsoleRequiresPairedHost,
+  petSettingsRequiresPairedHost,
   petRuntimeRequiresDesktopShell,
   resolveSurfaceAvailability,
   shouldShowSurface,
@@ -144,14 +144,14 @@ describe("/sites on a paired client (ADR-0084)", () => {
   })
 })
 
-describe("the pet (runtime on desktop, console remote, ADR-0058 D9 / D16, ADR-0219)", () => {
+describe("the pet (runtime on desktop, Settings → Pet remote, ADR-0273 §12)", () => {
   it("documents why the runtime stays on the desktop and the console needs a paired host", () => {
     expect(petRuntimeRequiresDesktopShell).toEqual({
       surfaceId: "pet",
       reason: "desktop-shell-only",
       remedy: "desktop-app",
     })
-    expect(petConsoleRequiresPairedHost).toEqual({
+    expect(petSettingsRequiresPairedHost).toEqual({
       surfaceId: "pet",
       reason: "no-paired-pet-host",
       remedy: "/pair",

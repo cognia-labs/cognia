@@ -39,14 +39,12 @@ interface Args {
   oneShot: PetOneShot | null
   caps: Live2dCapabilities
   reducedMotion: boolean
-  walking?: boolean
   overrides?: import("@cognia/plugin-contract/types/pet/index").Live2dMotionOverrides
 }
 
 function setup(initial: Args) {
   return renderHook(
-    (p: Args) =>
-      useLive2dMotion(p.model, p.state, p.oneShot, p.caps, p.reducedMotion, p.walking, p.overrides),
+    (p: Args) => useLive2dMotion(p.model, p.state, p.oneShot, p.caps, p.reducedMotion, p.overrides),
     {
       initialProps: initial,
     }
@@ -145,11 +143,11 @@ describe("useLive2dMotion", () => {
     const { model } = makeModel()
     const view = setup({ model, state: "idle", oneShot: null, caps, reducedMotion: false })
     ;(model.motion as jest.Mock).mockClear()
-    view.rerender({ model, state: "idle", oneShot: "fed", caps, reducedMotion: false })
+    view.rerender({ model, state: "idle", oneShot: "petted", caps, reducedMotion: false })
     expect(model.motion).toHaveBeenCalledWith("TapBody", 0, 3)
     ;(model.motion as jest.Mock).mockClear()
     // Same shot still active on the next render → must NOT replay.
-    view.rerender({ model, state: "idle", oneShot: "fed", caps, reducedMotion: false })
+    view.rerender({ model, state: "idle", oneShot: "petted", caps, reducedMotion: false })
     expect(model.motion).not.toHaveBeenCalled()
   })
 
@@ -161,8 +159,8 @@ describe("useLive2dMotion", () => {
 
   it("does not call expression when the state maps to no available expression", () => {
     const { model } = makeModel()
-    // sad maps to ["sad","f03"] expressions; caps only has "happy" → no match.
-    setup({ model, state: "sad", oneShot: null, caps, reducedMotion: false })
+    // error maps to ["angry","f02"] expressions; caps only has "happy" → no match.
+    setup({ model, state: "error", oneShot: null, caps, reducedMotion: false })
     expect(model.expression).not.toHaveBeenCalled()
   })
 
@@ -213,136 +211,6 @@ describe("useLive2dMotion", () => {
     expect(() =>
       view.rerender({ model, state: "idle", oneShot: null, caps, reducedMotion: true })
     ).not.toThrow()
-  })
-
-  describe("walking (overlay wandering)", () => {
-    const walkCaps: Live2dCapabilities = {
-      motionGroups: ["Idle", "Walk", "Tap"],
-      expressionIds: [],
-    }
-
-    it("plays the model's walk group at idle priority on the walking edge", () => {
-      const { model } = makeModel()
-      const view = setup({
-        model,
-        state: "idle",
-        oneShot: null,
-        caps: walkCaps,
-        reducedMotion: false,
-      })
-      ;(model.motion as jest.Mock).mockClear()
-      view.rerender({
-        model,
-        state: "idle",
-        oneShot: null,
-        caps: walkCaps,
-        reducedMotion: false,
-        walking: true,
-      })
-      expect(model.motion).toHaveBeenCalledWith("Walk", 0, 1)
-    })
-
-    it("falls back to Idle when the model has no walk-ish group", () => {
-      const { model } = makeModel()
-      const view = setup({ model, state: "happy", oneShot: null, caps, reducedMotion: false })
-      ;(model.motion as jest.Mock).mockClear()
-      view.rerender({
-        model,
-        state: "happy",
-        oneShot: null,
-        caps,
-        reducedMotion: false,
-        walking: true,
-      })
-      expect(model.motion).toHaveBeenCalledWith("Idle", 0, 1)
-    })
-
-    it("does not replay the walk plan on re-renders while walking persists", () => {
-      const { model } = makeModel()
-      const view = setup({
-        model,
-        state: "idle",
-        oneShot: null,
-        caps: walkCaps,
-        reducedMotion: false,
-        walking: true,
-      })
-      ;(model.motion as jest.Mock).mockClear()
-      view.rerender({
-        model,
-        state: "idle",
-        oneShot: null,
-        caps: walkCaps,
-        reducedMotion: false,
-        walking: true,
-      })
-      expect(model.motion).not.toHaveBeenCalled()
-    })
-
-    it("re-applies the resting plan when walking stops", () => {
-      const { model } = makeModel()
-      const view = setup({
-        model,
-        state: "idle",
-        oneShot: null,
-        caps: walkCaps,
-        reducedMotion: false,
-        walking: true,
-      })
-      ;(model.motion as jest.Mock).mockClear()
-      view.rerender({
-        model,
-        state: "idle",
-        oneShot: null,
-        caps: walkCaps,
-        reducedMotion: false,
-        walking: false,
-      })
-      expect(model.motion).toHaveBeenCalledWith("Idle", 0, 1)
-    })
-
-    it("one-shots preempt the walk plan at force priority", () => {
-      const { model } = makeModel()
-      const view = setup({
-        model,
-        state: "idle",
-        oneShot: null,
-        caps: walkCaps,
-        reducedMotion: false,
-        walking: true,
-      })
-      ;(model.motion as jest.Mock).mockClear()
-      view.rerender({
-        model,
-        state: "idle",
-        oneShot: "wave",
-        caps: walkCaps,
-        reducedMotion: false,
-        walking: true,
-      })
-      expect(model.motion).toHaveBeenCalledWith("Tap", 0, 3)
-    })
-
-    it("reduced motion suppresses the walk plan", () => {
-      const { model } = makeModel()
-      const view = setup({
-        model,
-        state: "idle",
-        oneShot: null,
-        caps: walkCaps,
-        reducedMotion: true,
-      })
-      ;(model.motion as jest.Mock).mockClear()
-      view.rerender({
-        model,
-        state: "idle",
-        oneShot: null,
-        caps: walkCaps,
-        reducedMotion: true,
-        walking: true,
-      })
-      expect(model.motion).not.toHaveBeenCalled()
-    })
   })
 
   describe("per-model overrides", () => {

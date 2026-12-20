@@ -98,32 +98,6 @@
       "workflowsRunning": "{count, plural, one {# workflow running} other {# workflows running}} · {name}",
       "openWorkflows": "Open the runs of {name}"
     },
-    "pet": {
-      "care": {
-        "feed": "Feed",
-        "play": "Play",
-        "sleep": "Sleep"
-      },
-      "careFailed": "That didn't work. Try again.",
-      "disabled": "The pet is turned off",
-      "label": "Pet",
-      "loading": "Reading the pet…",
-      "mood": {
-        "content": "Content",
-        "grumpy": "Grumpy",
-        "happy": "Happy",
-        "lonely": "Lonely",
-        "tired": "Tired"
-      },
-      "needs": {
-        "bond": "Bond",
-        "energy": "Energy",
-        "mood": "Mood"
-      },
-      "needsShort": "Mood {mood}% · energy {energy}%",
-      "open": "Open pet",
-      "unwell": "Not feeling well"
-    },
     "quick": {
       "label": "Quick actions",
       "edit": "Edit",

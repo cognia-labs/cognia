@@ -1,6 +1,6 @@
 import { render, waitFor, act } from "@testing-library/react"
 import { useLiveQuery } from "dexie-react-hooks"
-import type { PetBones, PetStage } from "@cognia/plugin-contract/types/pet/index"
+import type { PetBones } from "@cognia/plugin-contract/types/pet/index"
 
 jest.mock("dexie-react-hooks", () => ({ useLiveQuery: jest.fn() }))
 jest.mock("@/lib/db/pet-models", () => ({ getPetModel: jest.fn() }))
@@ -62,7 +62,6 @@ jest.mock("@/lib/pet/live2d/register-plugin", () => ({
 import Live2dCanvas from "./live2d-canvas"
 
 const bones = {} as PetBones
-const stage: PetStage = "baby"
 
 function makeLoadedModel() {
   return {
@@ -112,7 +111,6 @@ function renderCanvas(props: Partial<React.ComponentProps<typeof Live2dCanvas>> 
     <Live2dCanvas
       modelId="m1"
       bones={bones}
-      stage={stage}
       state="idle"
       oneShot={null}
       reducedMotion={false}
@@ -225,7 +223,6 @@ describe("Live2dCanvas", () => {
       <Live2dCanvas
         modelId="m1"
         bones={bones}
-        stage={stage}
         state="idle"
         oneShot={null}
         reducedMotion={false}
@@ -253,7 +250,7 @@ describe("Live2dCanvas", () => {
   it("mirrors the model horizontally when facing left", async () => {
     const loaded = makeLoadedModel()
     load.mockResolvedValue({ ok: true, model: loaded, dispose: jest.fn() })
-    renderCanvas({ locomotion: { mode: "walking", facing: "left" } })
+    renderCanvas({ locomotion: { mode: "falling", facing: "left" } })
     await waitFor(() => expect(loaded.scale.set).toHaveBeenCalledWith(-(96 / 400), 96 / 400))
   })
 
@@ -278,7 +275,6 @@ describe("Live2dCanvas", () => {
       <Live2dCanvas
         modelId="m1"
         bones={bones}
-        stage={stage}
         state="idle"
         oneShot={null}
         reducedMotion={false}
@@ -486,7 +482,6 @@ describe("Live2dCanvas", () => {
       <Live2dCanvas
         modelId="m1"
         bones={bones}
-        stage={stage}
         state="idle"
         oneShot={null}
         reducedMotion={false}

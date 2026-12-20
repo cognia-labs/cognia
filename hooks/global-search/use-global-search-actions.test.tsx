@@ -54,7 +54,8 @@ jest.mock("next/navigation", () => ({
   usePathname: () => mockPathname,
 }))
 // The desktop catalog: every rail destination, whatever the snapshot says.
-jest.mock("@/lib/platform/detect", () => ({ detectPlatform: () => "tauri" }))
+let mockDetectedPlatform = "tauri"
+jest.mock("@/lib/platform/detect", () => ({ detectPlatform: () => mockDetectedPlatform }))
 jest.mock("@/lib/runtime/runtime-snapshot-store", () => ({
   getRuntimeSnapshot: () => ({
     target: null,
@@ -601,10 +602,21 @@ describe("useGlobalSearchActions", () => {
     expect(toast.error).toHaveBeenCalledWith('toasts.petToggleFailed:{"message":"no window"}')
   })
 
-  it("opens the pet console by route, so it works while the pet is switched off", async () => {
+  it("opens Settings → Pet by route, so it works while the pet is switched off", async () => {
     const { result } = setup()
-    await act(() => result.current.runCommand("open-pet-console"))
+    await act(() => result.current.runCommand("open-pet-settings"))
     expect(push).toHaveBeenCalledWith("/settings?section=pet")
+  })
+
+  it("opens the phone's Me sub-page for Settings → Pet on a phone", async () => {
+    mockDetectedPlatform = "mobile"
+    try {
+      const { result } = setup()
+      await act(() => result.current.runCommand("open-pet-settings"))
+      expect(push).toHaveBeenCalledWith("/me/pet")
+    } finally {
+      mockDetectedPlatform = "tauri"
+    }
   })
 
   it("delegates new-chat to the host when it owns it", async () => {

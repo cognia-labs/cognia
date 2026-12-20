@@ -23,18 +23,18 @@ afterEach(() => {
 describe("ModuleBoundary", () => {
   it("renders its children while they work", () => {
     render(
-      <ModuleBoundary module="radar" part="slot:pet.console.tab">
-        <span>radar tab</span>
+      <ModuleBoundary module="pet" part="slot:chat.footer">
+        <span>hatch offer</span>
       </ModuleBoundary>
     )
-    expect(screen.getByText("radar tab")).toBeInTheDocument()
+    expect(screen.getByText("hatch offer")).toBeInTheDocument()
     expect(mockError).not.toHaveBeenCalled()
   })
 
   it("renders nothing in place of a failed contribution and keeps its siblings", () => {
     render(
       <div>
-        <ModuleBoundary module="radar" part="slot:pet.console.tab">
+        <ModuleBoundary module="pet" part="slot:chat.footer">
           <Boom />
         </ModuleBoundary>
         <span>sibling</span>
@@ -42,7 +42,7 @@ describe("ModuleBoundary", () => {
     )
     expect(screen.getByText("sibling")).toBeInTheDocument()
     expect(mockError).toHaveBeenCalledWith(
-      "module radar slot:pet.console.tab failed",
+      "module pet slot:chat.footer failed",
       expect.objectContaining({ message: "boom" }),
       expect.objectContaining({ componentStack: expect.any(String) })
     )

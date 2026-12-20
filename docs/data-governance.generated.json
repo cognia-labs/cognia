@@ -1,8 +1,8 @@
 {
-  "latestVersion": 281,
+  "latestVersion": 282,
   "schemaSha256": "716c2726432dda5b8bad5bdaf82dfa0b594206dd04c6a37b0e13cb16fbd5fe3e",
-  "staticTableCount": 401,
-  "companionSyncTableCount": 64,
+  "staticTableCount": 397,
+  "companionSyncTableCount": 59,
   "companionSyncTables": [
     "adapterInstances",
     "agentTaskAttempts",
@@ -34,11 +34,6 @@
     "memories",
     "messages",
     "outboundQueue",
-    "petAchievements",
-    "petActivityLog",
-    "petCharacterBindings",
-    "petInventory",
-    "petProfile",
     "plans",
     "platformIdentities",
     "pluginCogsetState",

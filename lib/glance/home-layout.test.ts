@@ -28,7 +28,6 @@ describe("GLANCE_HOME_MODULES", () => {
       "agenda",
       "activity",
       "recents",
-      "pet",
       "start",
     ])
   })
@@ -72,7 +71,6 @@ describe("DEFAULT_GLANCE_HOME_SETTINGS", () => {
     expect(shown(entries)).toEqual(["start", "fleet", "recents", "agenda", "quota", "usage"])
     expect(entries[0]).toEqual({ id: "start", size: "expanded", hidden: false })
     expect(entries.find((e) => e.id === "activity")?.hidden).toBe(true)
-    expect(entries.find((e) => e.id === "pet")?.hidden).toBe(true)
     expect(entries.some((e) => e.id === "quick")).toBe(false)
   })
 
@@ -120,6 +118,15 @@ describe("normalizeHomeEntries", () => {
     expect(entries[0]).toEqual({ id: "agenda", size: "standard", hidden: false })
     expect(entries.some((e) => (e.id as string) === "nope")).toBe(false)
   })
+
+  it("drops a pet entry stored before ADR-0273 retired the pet glance", () => {
+    const entries = normalizeHomeEntries([
+      { id: "pet", size: "standard", hidden: false },
+      { id: "fleet", size: "standard", hidden: false },
+    ])
+    expect(entries.some((e) => (e.id as string) === "pet")).toBe(false)
+    expect(shown(entries)).toEqual(["fleet"])
+  })
 })
 
 describe("normalizeGlanceHomeSettings", () => {
@@ -133,7 +140,7 @@ describe("normalizeGlanceHomeSettings", () => {
     const stored: GlanceHomeSettings = {
       version: 1,
       preset: "custom",
-      entries: normalizeHomeEntries([{ id: "pet", size: "standard", hidden: false }]),
+      entries: normalizeHomeEntries([{ id: "activity", size: "standard", hidden: false }]),
       scope: "workspace",
       options: { usage: { scope: "all-tools", showSpend: true }, activity: { range: "1y" } },
     }

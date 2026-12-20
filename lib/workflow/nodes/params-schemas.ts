@@ -162,21 +162,6 @@ const WorkflowCompletedTriggerParams = z.object({
   status: z.union([z.enum(["succeeded", "failed"]), z.literal("")]).optional(),
 })
 
-/** Lifecycle kinds `trigger.pet.event` may subscribe to. */
-export const PET_TRIGGER_KINDS = ["levelUp", "evolved", "achievementUnlocked", "unwell"] as const
-
-const PetEventTriggerParams = z.object({
-  // Unscoped = any of the four lifecycle kinds.
-  kinds: z.array(z.enum(PET_TRIGGER_KINDS)).optional(),
-  cooldownMs: z.number().int().nonnegative().optional(),
-})
-
-const PetInteractActionParams = z.object({
-  kind: z.enum(["fed", "played", "petted", "talked", "slept", "cleaned", "treated"]),
-  // Optional shop-item id — the controller applies the item's restore.
-  itemId: optionalString,
-})
-
 const WebhookTriggerParams = z.object({
   path: requiredString("required").regex(/^[a-z0-9][a-z0-9-_/]*$/i, "webhookPath"),
   method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "*"]).optional(),
@@ -1968,9 +1953,7 @@ export const PARAMS_SCHEMAS = {
   "trigger.chat.message": ChatMessageTriggerParams,
   "trigger.goal.completed": GoalCompletedTriggerParams,
   "trigger.workflow.completed": WorkflowCompletedTriggerParams,
-  "trigger.pet.event": PetEventTriggerParams,
   "trigger.issue.event": IssueEventTriggerParams,
-  "action.pet.interact": PetInteractActionParams,
   "trigger.webhook": WebhookTriggerParams,
   "trigger.integration.event": IntegrationEventTriggerParams,
   "trigger.team": TeamTriggerParams,
@@ -2366,9 +2349,8 @@ export const PARAMS_SCHEMAS = {
     format: z.enum(["markdown", "json"]).optional(),
   }),
   // One kind per family with a `kinds[]` filter, matching the shape
-  // `trigger.issue.event` (seven kinds) and `trigger.pet.event` (four) already
-  // use. Splitting each into a family would triple every registration for the
-  // same data.
+  // `trigger.issue.event` (seven kinds) already uses. Splitting each into a
+  // family would triple every registration for the same data.
   "trigger.plan.event": z.object({
     kinds: z.array(z.enum(PLAN_TRIGGER_KINDS)).optional(),
     planId: optionalString,

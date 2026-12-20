@@ -193,15 +193,7 @@ describe("placeholderSnapshot", () => {
     expect(snap.config).toEqual(DEFAULT_GLANCE_PANEL_SETTINGS)
     expect(snap.epoch).toBe(0)
     expect(snap.revision).toBe(0)
-    for (const slice of [
-      "fleet",
-      "usage",
-      "quota",
-      "agenda",
-      "activity",
-      "recents",
-      "pet",
-    ] as const) {
+    for (const slice of ["fleet", "usage", "quota", "agenda", "activity", "recents"] as const) {
       expect(snap[slice]).toBeNull()
     }
   })

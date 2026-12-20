@@ -17,7 +17,7 @@
  * The command surface is not a fixed list. `dispatchCommand` owns the arms
  * enumerated in its own switch and delegates eight families wholesale:
  * `perf_*` (`lib/perf/host-dispatch.ts`), `pet_*` (`lib/pet/remote/host-dispatch.ts`,
- * remote care of the desktop pet, ADR-0219), `files_library_*`
+ * the desktop pet's remote page, ADR-0273 §12), `files_library_*`
  * (`lib/files-library/remote/host-dispatch.ts`, a paired device managing this
  * desktop's Files library, ADR-0223 §9), `glance_*`
  * (`lib/glance/remote/host-dispatch.ts`, a paired phone's glance, ADR-0225 §9),
@@ -360,10 +360,10 @@ export async function dispatchCommand(
   if (isPerformanceHostCommand(command)) {
     return dispatchPerformanceHostCommand(command, payload)
   }
-  // Remote pet care (ADR-0219). The arms run where the pet controller runs,
-  // so a phone's care action is awarded once, here; on the headless Node backend
-  // they answer `headless-host`. The name check is the leaf `commands` module;
-  // the arms (and the chat and hatch stacks behind them) load on a `pet_*` call.
+  // The desktop pet's remote page (ADR-0273 §12): `pet_get` and `pet_dnd_set`.
+  // The arms run here, where the pet and its `petState` row live; on the
+  // headless Node backend they answer `headless-host`. The name check is the
+  // leaf `commands` module; the arms load on a `pet_*` call.
   if (isPetRemoteCommand(command)) {
     const { dispatchPetHostCommand } = await import("@/lib/pet/remote/host-dispatch")
     return dispatchPetHostCommand(command, payload)

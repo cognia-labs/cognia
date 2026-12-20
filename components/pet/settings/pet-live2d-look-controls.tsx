@@ -25,7 +25,7 @@ export interface PetLive2dLookControlsProps {
 }
 
 export function PetLive2dLookControls({ pet }: PetLive2dLookControlsProps) {
-  const t = useTranslations("pet.customize.live2dLook")
+  const t = useTranslations("pet.live2dLook")
   const { modelId, row, coreReady } = useActiveLive2dModel(pet)
   const [configOpen, setConfigOpen] = useState(false)
   // A model is picked but the Cubism runtime is definitively unavailable — the

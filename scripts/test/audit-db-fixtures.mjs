@@ -9,9 +9,7 @@ import { z } from "zod"
 
 const AUTO_INCREMENT_TABLES = [
   "subscriptionUsage",
-  "petActivityLog",
   "subscriptionBalance",
-  "petConversationV2",
   "chatInputHistory",
   "providerLimits",
 ]

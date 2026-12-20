@@ -14,7 +14,6 @@ import { getPetSkinRuntime, resetPetSkinRuntimeForTests } from "@/lib/pet/skin-r
 
 const props: PetSkinRenderProps = {
   bones: {} as never,
-  stage: "adult",
   state: "idle",
   oneShot: null,
   reducedMotion: false,
@@ -70,10 +69,7 @@ describe("spriteV2Skin", () => {
       ["review", 8],
       ["thinking", 7],
       ["interacting", 7],
-      ["evolving", 7],
       ["error", 5],
-      ["sad", 5],
-      ["unwell", 5],
       ["greeting", 3],
       ["happy", 4],
     ] as const) {
@@ -81,25 +77,17 @@ describe("spriteV2Skin", () => {
     }
     for (const [oneShot, row] of [
       ["wave", 3],
-      ["sad", 5],
       ["happy", 4],
-      ["levelUp", 4],
-      ["evolving", 4],
+      ["petted", 4],
+      ["love", 4],
       ["surprised", 4],
       ["land", 4],
-      ["hatch", 4],
     ] as const) {
       expect(resolveSpriteAnimation({ ...props, oneShot }).row).toBe(row)
     }
     expect(
-      resolveSpriteAnimation({ ...props, locomotion: { mode: "walking", facing: "left" } }).row
-    ).toBe(2)
-    expect(
-      resolveSpriteAnimation({ ...props, locomotion: { mode: "walking", facing: "right" } }).row
-    ).toBe(1)
-    expect(
-      resolveSpriteAnimation({ ...props, locomotion: { mode: "climbing", facing: "right" } }).row
-    ).toBe(1)
+      resolveSpriteAnimation({ ...props, locomotion: { mode: "resting", facing: "left" } }).row
+    ).toBe(0)
     expect(
       resolveSpriteAnimation({ ...props, locomotion: { mode: "falling", facing: "left" } }).row
     ).toBe(4)
@@ -124,7 +112,7 @@ describe("spriteV2Skin", () => {
     expect(screen.getByTestId("pet-sprite-v2").style.backgroundPosition).toBe("0px 0px")
   })
 
-  it("prioritizes the wave and walk over a live pointer target", async () => {
+  it("prioritizes the wave and a fall over a live pointer target", async () => {
     const lookTarget = { x: 1, y: 0, updatedAt: Date.now(), source: "window" as const }
     const { rerender } = render(
       <>{spriteV2Skin.render({ ...props, lookTarget, oneShot: "wave" })}</>
@@ -137,11 +125,11 @@ describe("spriteV2Skin", () => {
         {spriteV2Skin.render({
           ...props,
           lookTarget,
-          locomotion: { mode: "walking", facing: "left" },
+          locomotion: { mode: "falling", facing: "left" },
         })}
       </>
     )
-    expect(position()).toBe("0px -208px")
+    expect(position()).toBe("0px -416px")
     rerender(<>{spriteV2Skin.render({ ...props, lookTarget })}</>)
     expect(position()).toBe("-384px -936px")
   })
@@ -166,24 +154,13 @@ describe("spriteV2Skin", () => {
     expect(sprite.style.backgroundPosition).toBe("0px 0px")
   })
 
-  it("uses shared visible fallbacks for held, speaking, mood, and flavor", async () => {
-    render(
-      <>
-        {spriteV2Skin.render({
-          ...props,
-          held: true,
-          speaking: true,
-          mood: "lonely",
-          flavor: "radiant",
-        })}
-      </>
-    )
+  it("uses shared visible fallbacks for held and speaking", async () => {
+    render(<>{spriteV2Skin.render({ ...props, held: true, speaking: true })}</>)
     await act(async () => Promise.resolve())
     const sprite = screen.getByTestId("pet-sprite-v2")
     expect(sprite).toHaveStyle({ transform: "rotate(7deg) translateY(3%)" })
     expect(sprite.style.filter).toContain("brightness(1.08)")
     expect(sprite.parentElement).toHaveAttribute("data-pet-speaking", "true")
-    expect(sprite.parentElement).toHaveAttribute("data-pet-mood", "lonely")
   })
 
   it("uses the SVG fallback when the configured pack is missing", async () => {

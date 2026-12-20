@@ -5,11 +5,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { KeyboardIcon, RotateCcwIcon } from "lucide-react"
 import { isTauri } from "@/lib/tauri"
-import {
-  PET_INTERACTION_COMMAND_IDS,
-  PET_WINDOW_ACTION_COMMAND_IDS,
-  PET_WINDOW_COMMAND_ID,
-} from "@/lib/pet/command-ids"
+import { PET_WINDOW_ACTION_COMMAND_IDS, PET_WINDOW_COMMAND_ID } from "@/lib/pet/command-ids"
 import { CHAT_COPILOT_COMMAND_ID } from "@/lib/reply-copilot/screen/overlay-client"
 import { CAPTURE_DESKTOP_REGION_COMMAND_ID } from "@/lib/chat/desktop-region-delivery"
 import { useRegionPickerCapabilities } from "@/hooks/chat/use-region-picker-capabilities"
@@ -103,13 +99,11 @@ const SELECTION_SHORTCUT_DEFAULTS = [
  * `lib/plugin/commands/registry.ts` so the bound chord actually dispatches
  * somewhere. The pet's ids come from the same list `lib/pet/commands.ts`
  * registers from, and `PetMount` registers all of them on the main desktop
- * window even while the pet is off, so a bound chord always answers (a
- * summon for the toggle, a "pet is off" notification for the rest).
+ * window: the window toggle, the figure's controls and do not disturb.
  */
 const OPTIONAL_SHORTCUT_IDS = [
   PET_WINDOW_COMMAND_ID,
   ...PET_WINDOW_ACTION_COMMAND_IDS,
-  ...PET_INTERACTION_COMMAND_IDS,
   // Native only. A plugin command must never be able to start the microphone.
   DICTATION_SHORTCUT_ID,
   // Registered by `ChatCopilotInitializer` in the main desktop window.
@@ -230,22 +224,15 @@ export function ShortcutsSection() {
 
   const optionalLabels: Record<(typeof OPTIONAL_SHORTCUT_IDS)[number], string> = {
     "pet.toggle-window": t("petToggleWindow", { fallback: "Toggle desktop pet" }),
-    "pet.open-popup": t("petOpenPopup", { fallback: "Pet: open quick menu" }),
     "pet.toggle-click-through": t("petToggleClickThrough", {
       fallback: "Pet: toggle click-through",
     }),
-    "pet.toggle-focus": t("petToggleFocus", { fallback: "Pet: toggle focus" }),
+    "pet.toggle-dnd": t("petToggleDnd", { fallback: "Pet: toggle do not disturb" }),
     "pet.reset-position": t("petResetPosition", { fallback: "Pet: reset position" }),
     "pet.move-up": t("petMoveUp", { fallback: "Pet: move up" }),
     "pet.move-down": t("petMoveDown", { fallback: "Pet: move down" }),
     "pet.move-left": t("petMoveLeft", { fallback: "Pet: move left" }),
     "pet.move-right": t("petMoveRight", { fallback: "Pet: move right" }),
-    "pet.feed": t("petFeed", { fallback: "Pet: feed" }),
-    "pet.play": t("petPlay", { fallback: "Pet: play" }),
-    "pet.pet": t("petPet", { fallback: "Pet: pet" }),
-    "pet.sleep": t("petSleep", { fallback: "Pet: sleep" }),
-    "pet.clean": t("petClean", { fallback: "Pet: clean" }),
-    "pet.treat": t("petTreat", { fallback: "Pet: treat" }),
     [DICTATION_SHORTCUT_ID]: t("dictation.toggle"),
     "chat-copilot.capture": t("chatCopilotCapture"),
     "chat.captureDesktopRegion": t("chatCaptureDesktopRegion"),

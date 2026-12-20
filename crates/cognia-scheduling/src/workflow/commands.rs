@@ -123,7 +123,6 @@ pub fn workflow_register_trigger_for_state(
         | "trigger.goal.completed"
         | "trigger.terminal.command"
         | "trigger.desktop.event"
-        | "trigger.pet.event"
         | "trigger.integration.event"
         | "trigger.team"
         | "trigger.workflow.completed"

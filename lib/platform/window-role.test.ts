@@ -7,7 +7,6 @@ import {
   ISLAND_WINDOW_LABEL,
   isMainAppWindow,
   isSecondaryOverlayRole,
-  PET_POPUP_WINDOW_LABEL,
   SELECTION_TOOLBAR_WINDOW_LABEL,
   PET_WINDOW_LABEL,
   REGION_PICKER_WINDOW_LABEL,
@@ -39,9 +38,10 @@ describe("getWindowRole", () => {
     expect(getWindowRole(() => PET_WINDOW_LABEL)).toBe("overlay")
   })
 
-  it("returns 'popup' when the Tauri label is 'pet-popup'", () => {
+  it("treats the retired 'pet-popup' label as an ordinary window", () => {
+    // ADR-0273 replaced the pet's popup with a native menu: no window has the label.
     setTauri(true)
-    expect(getWindowRole(() => PET_POPUP_WINDOW_LABEL)).toBe("popup")
+    expect(getWindowRole(() => "pet-popup")).toBe("main")
   })
 
   it("returns 'main' for any other Tauri label", () => {
@@ -93,7 +93,6 @@ describe("getWindowRole", () => {
 
   it("exposes the canonical pet window labels", () => {
     expect(PET_WINDOW_LABEL).toBe("pet")
-    expect(PET_POPUP_WINDOW_LABEL).toBe("pet-popup")
     expect(ISLAND_WINDOW_LABEL).toBe("island")
     expect(SELECTION_TOOLBAR_WINDOW_LABEL).toBe("selection-toolbar")
   })
@@ -102,7 +101,6 @@ describe("getWindowRole", () => {
 describe("isSecondaryOverlayRole", () => {
   it("covers every secondary overlay window and nothing else", () => {
     expect(isSecondaryOverlayRole("overlay")).toBe(true)
-    expect(isSecondaryOverlayRole("popup")).toBe(true)
     expect(isSecondaryOverlayRole("island")).toBe(true)
     expect(isSecondaryOverlayRole("selection-toolbar")).toBe(true)
     expect(isSecondaryOverlayRole("region-picker")).toBe(true)
@@ -128,11 +126,6 @@ describe("isMainAppWindow", () => {
   it("is false for the least-privilege pet overlay window", () => {
     setTauri(true)
     expect(isMainAppWindow(() => PET_WINDOW_LABEL)).toBe(false)
-  })
-
-  it("is false for the pet click popup window", () => {
-    setTauri(true)
-    expect(isMainAppWindow(() => PET_POPUP_WINDOW_LABEL)).toBe(false)
   })
 
   it("is false for the fleet island window", () => {

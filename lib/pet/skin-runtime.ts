@@ -1,11 +1,10 @@
 import type { PetAssetDiagnostic, PetRenderMode } from "@cognia/plugin-contract/types/pet/index"
 
-export type PetRenderPriority = "thumbnail" | "console" | "interactive" | "configuration"
+export type PetRenderPriority = "thumbnail" | "interactive" | "configuration"
 export type PetRuntimeResource = "webglContexts" | "tickers" | "timers"
 
 const PRIORITY: Record<PetRenderPriority, number> = {
   thumbnail: 100,
-  console: 200,
   interactive: 300,
   configuration: 400,
 }

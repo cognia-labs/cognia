@@ -85,5 +85,13 @@
     "generated": "已生成雷达报告。",
     "noModel": "未配置 LLM API 密钥。请在 设置 → 提供商 中添加。",
     "skipped": "近期活动不足，暂无可报告内容。"
+  },
+  "settingsSection": {
+    "label": "注意力雷达",
+    "description": "定期分析你采集和阅读的内容：主题、盲区与建议行动。"
+  },
+  "captureSources": {
+    "title": "采集来源",
+    "description": "你采集的网页和笔记是雷达分析的素材，可以在这里选择采集哪些内容。"
   }
 }

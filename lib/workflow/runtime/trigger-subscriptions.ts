@@ -47,7 +47,6 @@ const INDEXED_KINDS: readonly WorkflowNodeKind[] = [
   "trigger.terminal.command",
   "trigger.team",
   "trigger.desktop.event",
-  "trigger.pet.event",
   "trigger.issue.event",
   "trigger.workflow.completed",
   "trigger.integration.event",
@@ -211,12 +210,6 @@ export interface TriggerMatchContext {
    */
   desktopEventKind?: string
   /**
-   * Pet lifecycle event kind (trigger.pet.event) — matched against the
-   * node's `kinds` array param (levelUp / evolved / achievementUnlocked /
-   * unwell). A node without a `kinds` filter matches every lifecycle kind.
-   */
-  petEventKind?: string
-  /**
    * Issue trail event kind (trigger.issue.event): created / status_changed /
    * assigned / commented / run_succeeded / ... matched against the node's
    * `kinds` array param. A node without a `kinds` filter matches every kind.
@@ -355,11 +348,10 @@ function matches(entry: SubscribedTrigger, ctx: TriggerMatchContext): boolean {
     if (ctx.teamId !== p.teamId) return false
   }
   if (Array.isArray(p.kinds) && p.kinds.length > 0) {
-    // Shared `kinds` filter shape — desktop and pet triggers each pass their
-    // own ctx field, and entries are already partitioned per trigger kind.
+    // Shared `kinds` filter shape — each trigger kind passes its own ctx
+    // field, and entries are already partitioned per trigger kind.
     const eventKind =
       ctx.desktopEventKind ??
-      ctx.petEventKind ??
       ctx.connectorSystemKind ??
       ctx.issueEventKind ??
       ctx.planEventKind ??

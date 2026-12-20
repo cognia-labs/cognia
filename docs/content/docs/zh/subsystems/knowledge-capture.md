@@ -70,17 +70,16 @@ lib/radar/
   generate.ts  prompts.ts
   radar-cron-bridge.ts   # 调度器调用的入口
 lib/db/radar-reports.ts · packages/plugin-contract/src/types/radar/
-components/pet/console/radar-panel.tsx · hooks/pet/use-pet-insight.ts
-lib/pet/events/sources/radar-source.ts
+components/radar/radar-settings-section.tsx · components/radar/radar-panel.tsx
+lib/scheduler/executors/radar-report-executor.ts
 ```
 
-报告呈现在宠物控制台上，这也是其投递逻辑位于宠物侧而非 `lib/radar` 的原因。`radar-source.ts` 把每份新保存的报告转为 `radarReport` 宠物事件（只含 id，不含内容），`use-pet-insight.ts` 响应该事件，把经过 PII 门禁的 verdict 放进带「打开 Insights」按钮的气泡（ADR-0058 D10）。
+报告有自己的设置区「设置 → 注意力雷达」，由雷达模块的 UI 清单（`components/radar/module.ui.ts`）贡献。`radar-panel.tsx` 展示最新报告、「立即运行」按钮以及采集与调度设置。它原先放在桌宠控制台的「扩展」标签页里，新报告还会弹出一个桌宠气泡；ADR-0273 把两者都删除了。现在，定时运行产出的报告如果带有可执行建议，会发出一条不含内容、点开进入收件箱的通知（`radar-report-executor.ts`）；报告正文从不进入通知。
 
 ## 相关文档
 
 <Cards>
   <Card title="ADR-0060" href="../adr/0060-personal-knowledge-capture-and-insights" description="覆盖三个模块的决策记录" />
   <Card title="OCR" href="./ocr" description="另一条富化路径" />
-  <Card title="桌面宠物" href="./desktop-pet" description="雷达报告的呈现处" />
   <Card title="调度器" href="./scheduler" description="驱动雷达 cron 桥的地方" />
 </Cards>

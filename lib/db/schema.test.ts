@@ -111,6 +111,68 @@ it("indexes sync deletions by stable page key and runs by revision", () => {
   expect(CURRENT_SCHEMA.executionRuns).toContain("[syncRevision+id]")
 })
 
+it("v282 drops the pet's nurture tables, keeps its skins and adds the state row", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(282)
+  for (const table of [
+    "petProfile",
+    "petActivityLog",
+    "petAchievements",
+    "petInventory",
+    "petConversationV2",
+  ] as const) {
+    expect(CURRENT_SCHEMA[table]).toBeNull()
+  }
+  expect(CURRENT_SCHEMA.petState).toBe("&id")
+  const name = "pet-nurture-removal-v282"
+  const previous = new Dexie(name)
+  previous.version(281).stores({
+    ...CURRENT_SCHEMA,
+    petState: null,
+    petProfile: "&id",
+    petActivityLog: "++id, kind, ts, [kind+ts]",
+    petAchievements: "&id, unlockedAt",
+    petInventory: "&id",
+    petConversationV2: "&id, at",
+  })
+  await previous.open()
+  await previous.table("petProfile").put({ id: "global", xp: 10 })
+  await previous.table("petInventory").put({ id: "berry", qty: 1 })
+  await previous
+    .table("petCharacterBindings")
+    .put({ characterId: "c1", updatedAt: "1970-01-01T00:00:00.001Z", species: "cat" })
+  await previous.table("petModels").put({ id: "m1", name: "Model", createdAt: 1, source: "import" })
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(current.verno).toBe(CURRENT_SCHEMA_VERSION)
+    const stores = current.tables.map((table) => table.name)
+    for (const dropped of [
+      "petProfile",
+      "petActivityLog",
+      "petAchievements",
+      "petInventory",
+      "petConversationV2",
+    ]) {
+      expect(stores).not.toContain(dropped)
+    }
+    expect(await current.petCharacterBindings.get("c1")).toMatchObject({ species: "cat" })
+    expect(await current.petModels.get("m1")).toMatchObject({ name: "Model" })
+    const state = {
+      id: "pet" as const,
+      characterId: null,
+      conversationId: null,
+      dndUntil: null,
+      updatedAt: 1,
+    }
+    await current.petState.put(state)
+    expect(await current.petState.get("pet")).toEqual(state)
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})
+
 it("v281 adds plugin telemetry rollups and the persisted plugin audit log", async () => {
   expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(281)
   expect(CURRENT_SCHEMA.pluginTelemetry).toBe("&id, pluginId, hourStart, [pluginId+hourStart]")
@@ -5607,22 +5669,6 @@ describe("v90 sessionFolders (conversation folders)", () => {
       .toArray()
     // Ordered by `order`, scoped to the workspace.
     expect(scoped.map((f) => f.id)).toEqual(["f2", "f1"])
-  })
-})
-
-describe("v94 petInventory (pet economy)", () => {
-  it("round-trips inventory rows keyed by catalog item id", async () => {
-    const db = getDb()
-    await whenSeeded()
-    expect(db.verno).toBeGreaterThanOrEqual(94)
-    await db.petInventory.put({ id: "berry", qty: 3, acquiredAt: 100, updatedAt: 200 })
-    await db.petInventory.put({ id: "yarn-ball", qty: 1, acquiredAt: 150, updatedAt: 150 })
-    expect(await db.petInventory.count()).toBe(2)
-    expect((await db.petInventory.get("berry"))?.qty).toBe(3)
-    // PK upsert semantics — same id replaces, never duplicates.
-    await db.petInventory.put({ id: "berry", qty: 4, acquiredAt: 100, updatedAt: 300 })
-    expect(await db.petInventory.count()).toBe(2)
-    expect((await db.petInventory.get("berry"))?.qty).toBe(4)
   })
 })
 

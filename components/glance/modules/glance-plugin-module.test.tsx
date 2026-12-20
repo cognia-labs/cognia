@@ -69,7 +69,6 @@ function snapshot(
     agenda: null,
     activity: null,
     recents: null,
-    pet: null,
     plugins: {
       updatedAt: NOW,
       catalog,

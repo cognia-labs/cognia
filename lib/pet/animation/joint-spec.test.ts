@@ -7,8 +7,6 @@ it("gives each species its own resting gesture and closes every loop", () => {
     gestures.add(JSON.stringify(jointTracks(species, "idle")))
     for (const action of [
       "idle",
-      "walking",
-      "climbing",
       "falling",
       "sleeping",
       "held",
@@ -17,20 +15,13 @@ it("gives each species its own resting gesture and closes every loop", () => {
       "thinking",
       "waiting",
       "review",
-      "sad",
       "error",
-      "evolving",
       "interacting",
-      "unwell",
       "wave",
-      "fed",
       "petted",
-      "levelUp",
       "surprised",
       "love",
-      "sleepy",
       "land",
-      "hatch",
     ] as const) {
       const tracks = jointTracks(species, action)
       for (const points of Object.values(tracks)) {
@@ -41,11 +32,10 @@ it("gives each species its own resting gesture and closes every loop", () => {
   }
   expect(gestures.size).toBe(ALL_PET_SPECIES.length)
 })
-it("alternates foot contact and counter-swings the forelegs", () => {
-  const { footL, footR, armL, armR } = jointTracks("fox", "walking")
-  expect(footL![1].y).toBeLessThan(footR![1].y)
-  expect(footL![3].y).toBeGreaterThan(footR![3].y)
-  expect(armL![1].angle).toBe(-armR![1].angle)
+it("splays the limbs further while falling than while held", () => {
+  const held = jointTracks("fox", "held").armL!
+  const falling = jointTracks("fox", "falling").armL!
+  expect(falling[1].angle).toBeGreaterThan(held[1].angle)
 })
 it("raises a paw for a wave, and uses antennae, fronds or a cap on limbless species", () => {
   expect(jointTracks("cat", "wave").armR!.some((f) => f.angle < -60)).toBe(true)

@@ -25,7 +25,6 @@ function Gallery({ hats = false }: { hats?: boolean }) {
           style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4 }}
         >
           {svgSkin.render({
-            stage: "adult",
             state: "idle",
             oneShot: null,
             size: 120,

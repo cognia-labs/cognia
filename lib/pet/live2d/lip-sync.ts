@@ -1,10 +1,11 @@
-// Pure lip-sync envelope for the Live2D pet. The pet "talks" by showing a speech
-// bubble, but the Cubism mouth never moved — the canvas only drove motions and
-// expressions, so a talking pet sat mouth-shut. This module produces a natural
-// mouth-open value over time; the hook (`use-live2d-lip-sync.ts`) writes it onto
-// the standard Cubism mouth parameter each frame while a bubble is visible.
+// Pure lip-sync envelope for the Live2D pet. The canvas drives motions and
+// expressions, which leave the Cubism mouth shut, so a pet whose reply is
+// arriving would talk mouth-shut. This module produces a natural mouth-open
+// value over time; the hook (`use-live2d-lip-sync.ts`) writes it onto the
+// standard Cubism mouth parameter each frame while the renderer's `speaking`
+// is set.
 //
-// We have no audio to lip-sync against (bubbles are text), so the envelope is a
+// There is no audio to lip-sync against (replies are text), so the envelope is a
 // synthetic talking mouth: two detuned sines summed and rectified give an
 // irregular open/close that reads as speech rather than a metronome. Kept pure
 // (deterministic in its single time argument) so it is fully unit-testable.

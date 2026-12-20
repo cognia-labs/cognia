@@ -1,9 +1,14 @@
+// The pet figure's window (ADR-0273 §4): whether it is open, click-through,
+// its size and a way back to the default spot. Desktop only; the Windows pane
+// gates it on the desktop profile.
+
 "use client"
 
 import { useState } from "react"
 import Link from "next/link"
 import { useTranslations } from "next-intl"
-import { ArrowRightIcon } from "lucide-react"
+import { ArrowRightIcon, LocateFixedIcon } from "lucide-react"
+import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -12,35 +17,24 @@ import {
   FieldDescription,
   FieldGroup,
   FieldLabel,
-  FieldSeparator,
   FieldTitle,
 } from "@/components/ui/field"
 import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import { isLinuxPlatform } from "@/lib/tauri/os"
-import { openDesktopPetWindow } from "@/lib/pet/commands"
+import { openDesktopPetWindow, resetDesktopPetPosition } from "@/lib/pet/commands"
 import { destroyPetWindow, setPetClickThrough } from "@/lib/tauri/pet-window"
 import { updateDesktopPetSettings } from "@/lib/pet/settings-sync"
 import {
   DEFAULT_PET_DESKTOP_OVERLAY,
-  DEFAULT_PET_WANDER,
   type PetDesktopOverlaySettings,
-  type PetWanderFrequency,
-  type PetWanderRange,
-  type PetWanderSettings,
 } from "@cognia/plugin-contract/types/pet/index"
 
 import type { PetControlsProps } from "./pet-appearance-controls"
 
-const WANDER_FREQUENCIES: PetWanderFrequency[] = ["calm", "normal", "lively"]
-const WANDER_RANGES: PetWanderRange[] = ["full", "near"]
-
 export function PetDesktopControls({ pet }: PetControlsProps) {
   const t = useTranslations("settings.pet")
   const desktopPet: PetDesktopOverlaySettings = pet.desktopPet ?? DEFAULT_PET_DESKTOP_OVERLAY
-  const wander: PetWanderSettings = desktopPet.wander ?? DEFAULT_PET_WANDER
-  const climbWindowsSupported = !isLinuxPlatform()
+  const [resetting, setResetting] = useState(false)
   // The size slider shows a local draft while it is dragged and persists once,
   // on release: every persisted size resizes the live desktop window natively,
   // and a drag across the range is a dozen steps.
@@ -53,17 +47,11 @@ export function PetDesktopControls({ pet }: PetControlsProps) {
   // reverted it.
   const patchDesktop = (next: Partial<PetDesktopOverlaySettings>) =>
     void updateDesktopPetSettings(() => next, DEFAULT_PET_DESKTOP_OVERLAY)
-  const patchWander = (next: Partial<PetWanderSettings>) =>
-    void updateDesktopPetSettings(
-      (latest) => ({ wander: { ...(latest.wander ?? DEFAULT_PET_WANDER), ...next } }),
-      DEFAULT_PET_DESKTOP_OVERLAY
-    )
 
   const handleDesktopEnabled = (enabled: boolean) => {
     if (enabled) {
-      // The one summon path (ADR-0058): it opens at the saved geometry,
-      // switches the pet itself on (an overlay without a running controller
-      // ignores every click), and persists both flags in a race-safe order.
+      // The one summon path: it opens at the saved geometry, switches the pet
+      // itself on, and persists both flags in a race-safe order.
       void openDesktopPetWindow()
     } else {
       patchDesktop({ enabled })
@@ -74,6 +62,18 @@ export function PetDesktopControls({ pet }: PetControlsProps) {
   const handleClickThrough = (clickThrough: boolean) => {
     patchDesktop({ clickThrough })
     void setPetClickThrough(clickThrough)
+  }
+
+  const resetPosition = async () => {
+    setResetting(true)
+    try {
+      await resetDesktopPetPosition()
+      toast.success(t("desktopPet.resetPosition.done"))
+    } catch {
+      toast.error(t("desktopPet.resetPosition.failed"))
+    } finally {
+      setResetting(false)
+    }
   }
 
   return (
@@ -137,108 +137,26 @@ export function PetDesktopControls({ pet }: PetControlsProps) {
         />
       </Field>
 
-      {desktopPet.enabled ? (
-        <div data-testid="pet-wander-block" className="contents">
-          <FieldSeparator>{t("desktopPet.wander.title")}</FieldSeparator>
-          <Field>
-            <FieldTitle>{t("desktopPet.wander.title")}</FieldTitle>
-            <FieldDescription>{t("desktopPet.wander.description")}</FieldDescription>
-          </Field>
-
-          <Field orientation="responsive">
-            <FieldContent>
-              <FieldLabel htmlFor="pet-wander-enabled">
-                {t("desktopPet.wander.enabled.label")}
-              </FieldLabel>
-              <FieldDescription>{t("desktopPet.wander.enabled.description")}</FieldDescription>
-            </FieldContent>
-            <Switch
-              id="pet-wander-enabled"
-              checked={wander.enabled}
-              onCheckedChange={(enabled) => patchWander({ enabled })}
-            />
-          </Field>
-
-          <Field orientation="responsive">
-            <FieldTitle id="pet-wander-frequency-label">
-              {t("desktopPet.wander.frequency.label")}
-            </FieldTitle>
-            <ToggleGroup
-              id="pet-wander-frequency"
-              type="single"
-              value={wander.frequency}
-              variant="outline"
-              size="sm"
-              aria-labelledby="pet-wander-frequency-label"
-              onValueChange={(frequency) =>
-                frequency && patchWander({ frequency: frequency as PetWanderFrequency })
-              }
-            >
-              {WANDER_FREQUENCIES.map((frequency) => (
-                <ToggleGroupItem key={frequency} value={frequency}>
-                  {t(`desktopPet.wander.frequency.options.${frequency}`)}
-                </ToggleGroupItem>
-              ))}
-            </ToggleGroup>
-          </Field>
-
-          <Field orientation="responsive">
-            <FieldTitle id="pet-wander-range-label">
-              {t("desktopPet.wander.range.label")}
-            </FieldTitle>
-            <ToggleGroup
-              id="pet-wander-range"
-              type="single"
-              value={wander.range}
-              variant="outline"
-              size="sm"
-              aria-labelledby="pet-wander-range-label"
-              onValueChange={(range) => range && patchWander({ range: range as PetWanderRange })}
-            >
-              {WANDER_RANGES.map((range) => (
-                <ToggleGroupItem key={range} value={range}>
-                  {t(`desktopPet.wander.range.options.${range}`)}
-                </ToggleGroupItem>
-              ))}
-            </ToggleGroup>
-          </Field>
-
-          <Field orientation="responsive">
-            <FieldContent>
-              <FieldLabel htmlFor="pet-wander-after-interaction">
-                {t("desktopPet.wander.onlyAfterInteraction.label")}
-              </FieldLabel>
-              <FieldDescription>
-                {t("desktopPet.wander.onlyAfterInteraction.description")}
-              </FieldDescription>
-            </FieldContent>
-            <Switch
-              id="pet-wander-after-interaction"
-              checked={wander.onlyAfterInteraction}
-              onCheckedChange={(onlyAfterInteraction) => patchWander({ onlyAfterInteraction })}
-            />
-          </Field>
-
-          <Field orientation="responsive" data-disabled={!climbWindowsSupported}>
-            <FieldContent>
-              <FieldLabel htmlFor="pet-wander-climb">
-                {t("desktopPet.wander.climbWindows.label")}
-              </FieldLabel>
-              <FieldDescription>
-                {climbWindowsSupported
-                  ? t("desktopPet.wander.climbWindows.description")
-                  : t("desktopPet.wander.climbWindows.unsupportedPlatform")}
-              </FieldDescription>
-            </FieldContent>
-            <Switch
-              id="pet-wander-climb"
-              checked={climbWindowsSupported && Boolean(wander.climbWindows)}
-              disabled={!climbWindowsSupported}
-              onCheckedChange={(climbWindows) => patchWander({ climbWindows })}
-            />
-          </Field>
-        </div>
-      ) : null}
+      <Field orientation="responsive">
+        <FieldContent>
+          <FieldLabel htmlFor="pet-desktop-reset-position">
+            {t("desktopPet.resetPosition.label")}
+          </FieldLabel>
+          <FieldDescription>{t("desktopPet.resetPosition.description")}</FieldDescription>
+        </FieldContent>
+        <Button
+          id="pet-desktop-reset-position"
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={resetting}
+          aria-busy={resetting || undefined}
+          onClick={() => void resetPosition()}
+        >
+          <LocateFixedIcon aria-hidden />
+          {t("desktopPet.resetPosition.action")}
+        </Button>
+      </Field>
     </FieldGroup>
   )
 }

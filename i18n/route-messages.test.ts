@@ -47,7 +47,7 @@ describe("routeMessageScope", () => {
     expect(routeMessageScope("/selection-toolbar/region-picker.html")).toBe("overlayRegionPicker")
     expect(routeMessageScope("/selection-toolbar")).toBe("overlaySelectionToolbar")
     expect(routeMessageScope("/pet-overlay")).toBe("overlayPet")
-    expect(routeMessageScope("/pet-popup")).toBe("overlayPet")
+    expect(routeMessageScope("/pet-popup")).toBeNull()
     expect(routeMessageScope("/island")).toBe("overlayIsland")
     expect(routeMessageScope("/tray-panel")).toBe("overlayTrayPanel")
     expect(routeMessageScope("/recorder-controller")).toBe("overlayRecorder")

@@ -47,15 +47,9 @@ export function resolveSpriteAnimation(
     switch (props.oneShot) {
       case "wave":
         return ROWS[3]
-      case "sad":
-      case "sleepy":
-        return ROWS[5]
       default:
         return ROWS[4]
     }
-  }
-  if (props.locomotion?.mode === "walking" || props.locomotion?.mode === "climbing") {
-    return ROWS[props.locomotion.facing === "left" ? 2 : 1]
   }
   if (props.locomotion?.mode === "falling") return ROWS[4]
 
@@ -84,11 +78,8 @@ export function resolveSpriteAnimation(
       return ROWS[8]
     case "thinking":
     case "interacting":
-    case "evolving":
       return ROWS[7]
     case "error":
-    case "sad":
-    case "unwell":
       return ROWS[5]
     case "greeting":
       return ROWS[3]
@@ -133,17 +124,7 @@ function AnimatedAtlas({
   const visibleFrame = props.reducedMotion ? (animation.fixedFrame ?? 0) : frame
   const height = props.size
   const width = (height * 192) / 208
-  const filter = [
-    props.mood === "lonely" ? "saturate(.72)" : undefined,
-    props.flavor === "radiant"
-      ? "saturate(1.25)"
-      : props.flavor === "plain"
-        ? "saturate(.78)"
-        : undefined,
-    props.speaking ? "brightness(1.08)" : undefined,
-  ]
-    .filter(Boolean)
-    .join(" ")
+  const filter = props.speaking ? "brightness(1.08)" : undefined
   const style: CSSProperties = {
     width,
     height,
@@ -151,7 +132,7 @@ function AnimatedAtlas({
     backgroundRepeat: "no-repeat",
     backgroundSize: `${width * 8}px ${height * atlasRows}px`,
     backgroundPosition: `${-visibleFrame * width}px ${-animation.row * height}px`,
-    filter: filter || undefined,
+    filter,
     transform: props.held ? "rotate(7deg) translateY(3%)" : undefined,
   }
 
@@ -160,8 +141,6 @@ function AnimatedAtlas({
       data-pet-skin="sprite-v2"
       data-pet-held={props.held || undefined}
       data-pet-speaking={props.speaking || undefined}
-      data-pet-mood={props.mood}
-      data-pet-flavor={props.flavor}
       className="flex items-center justify-center"
       style={{ width: props.size, height: props.size }}
     >

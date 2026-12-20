@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from "@testing-library/react"
+import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 
 const openPetWindow = jest.fn().mockResolvedValue(true)
 const destroyPetWindow = jest.fn().mockResolvedValue(true)
@@ -13,12 +13,17 @@ jest.mock("@/lib/tauri/pet-window", () => ({
 // suite (`lib/pet/commands.test.ts`) pins those. Here it only has to be THE
 // path the switch takes.
 const openDesktopPetWindow = jest.fn().mockResolvedValue(true)
+const resetDesktopPetPosition = jest.fn().mockResolvedValue(true)
 jest.mock("@/lib/pet/commands", () => ({
   openDesktopPetWindow: () => openDesktopPetWindow(),
+  resetDesktopPetPosition: () => resetDesktopPetPosition(),
 }))
 
-let mockIsLinux = false
-jest.mock("@/lib/tauri/os", () => ({ isLinuxPlatform: () => mockIsLinux }))
+const toastSuccess = jest.fn()
+const toastError = jest.fn()
+jest.mock("sonner", () => ({
+  toast: { success: (m: string) => toastSuccess(m), error: (m: string) => toastError(m) },
+}))
 
 // The cross-window writer, reduced to its contract: each nested patch is
 // computed against the latest persisted desktop record (`persistedDesktop`
@@ -47,7 +52,9 @@ beforeEach(() => {
   openDesktopPetWindow.mockClear()
   destroyPetWindow.mockClear()
   setPetClickThrough.mockClear()
-  mockIsLinux = false
+  resetDesktopPetPosition.mockReset().mockResolvedValue(true)
+  toastSuccess.mockClear()
+  toastError.mockClear()
   persistedDesktop = {}
   desktopWrites.length = 0
 })
@@ -56,14 +63,6 @@ beforeEach(() => {
 const withDesktop = (desktopPet: PetSettings["desktopPet"]): PetSettings => {
   persistedDesktop = { ...(desktopPet as unknown as Record<string, unknown>) }
   return { ...DEFAULT_PET_SETTINGS, desktopPet }
-}
-
-const WANDER = {
-  enabled: true,
-  frequency: "normal" as const,
-  range: "full" as const,
-  onlyAfterInteraction: false,
-  climbWindows: false,
 }
 
 describe("PetDesktopControls", () => {
@@ -123,7 +122,7 @@ describe("PetDesktopControls", () => {
     expect(desktopWrites.at(-1)).toEqual(expect.objectContaining({ enabled: false }))
   })
 
-  it("click-through toggles the OS flag; wander block shows when enabled", () => {
+  it("click-through toggles the OS flag and records it", () => {
     render(
       <PetDesktopControls
         pet={withDesktop({ enabled: true, clickThrough: false, size: 128, position: null })}
@@ -133,10 +132,6 @@ describe("PetDesktopControls", () => {
     fireEvent.click(document.getElementById("pet-desktop-clickthrough") as HTMLButtonElement)
     expect(setPetClickThrough).toHaveBeenCalledWith(true)
     expect(desktopWrites.at(-1)).toEqual(expect.objectContaining({ clickThrough: true }))
-    fireEvent.click(document.getElementById("pet-wander-enabled") as HTMLButtonElement)
-    expect(desktopWrites.at(-1)).toEqual(
-      expect.objectContaining({ wander: expect.objectContaining({ enabled: true }) })
-    )
   })
 
   it("never reverts a position the overlay saved after this panel rendered", () => {
@@ -154,37 +149,16 @@ describe("PetDesktopControls", () => {
     )
   })
 
-  it("edits the overlay size and every wander control, each on the fresh record", () => {
+  it("edits the overlay size on the fresh record", () => {
     render(
       <PetDesktopControls
-        pet={withDesktop({
-          enabled: true,
-          clickThrough: false,
-          size: 128,
-          position: null,
-          wander: WANDER,
-        })}
+        pet={withDesktop({ enabled: true, clickThrough: false, size: 128, position: null })}
         patch={jest.fn()}
       />
     )
     // A keyboard step commits at once (Radix fires change + commit).
     fireEvent.keyDown(screen.getAllByRole("slider")[0], { key: "ArrowRight" })
     expect(desktopWrites.at(-1)).toEqual(expect.objectContaining({ size: 144 }))
-    fireEvent.click(screen.getByRole("radio", { name: /lively/i }))
-    fireEvent.click(screen.getByRole("radio", { name: /nearby|near/i }))
-    fireEvent.click(document.getElementById("pet-wander-after-interaction") as HTMLButtonElement)
-    fireEvent.click(document.getElementById("pet-wander-climb") as HTMLButtonElement)
-    expect(desktopWrites.at(-1)).toEqual(
-      expect.objectContaining({
-        size: 144,
-        wander: expect.objectContaining({
-          frequency: "lively",
-          range: "near",
-          onlyAfterInteraction: true,
-          climbWindows: true,
-        }),
-      })
-    )
   })
 
   it("shows the size while dragging but persists only on release", () => {
@@ -203,44 +177,18 @@ describe("PetDesktopControls", () => {
     expect(desktopWrites[0]).toEqual(expect.objectContaining({ size: 512 }))
   })
 
-  it("disables the climb-windows toggle on Linux with an explanatory hint", () => {
-    mockIsLinux = true
-    render(
-      <PetDesktopControls
-        pet={withDesktop({
-          enabled: true,
-          clickThrough: false,
-          size: 128,
-          position: null,
-          wander: { ...WANDER, climbWindows: true },
-        })}
-        patch={jest.fn()}
-      />
-    )
-    const toggle = document.getElementById("pet-wander-climb") as HTMLButtonElement
-    expect(toggle).toBeDisabled()
-    // Forced off in the UI regardless of the persisted value, since it can't
-    // actually run on this platform.
-    expect(toggle).toHaveAttribute("data-state", "unchecked")
-    expect(screen.getByText(/not available on linux/i)).toBeInTheDocument()
+  it("sends the figure back to its default spot and says so", async () => {
+    render(<PetDesktopControls pet={DEFAULT_PET_SETTINGS} patch={jest.fn()} />)
+    fireEvent.click(screen.getByRole("button", { name: /reset position/i }))
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledTimes(1))
+    expect(resetDesktopPetPosition).toHaveBeenCalledTimes(1)
   })
 
-  it("enables the climb-windows toggle on Windows/macOS", () => {
-    mockIsLinux = false
-    render(
-      <PetDesktopControls
-        pet={withDesktop({
-          enabled: true,
-          clickThrough: false,
-          size: 128,
-          position: null,
-          wander: WANDER,
-        })}
-        patch={jest.fn()}
-      />
-    )
-    const toggle = document.getElementById("pet-wander-climb") as HTMLButtonElement
-    expect(toggle).not.toBeDisabled()
-    expect(screen.queryByText(/not available on linux/i)).toBeNull()
+  it("reports a failed position reset", async () => {
+    resetDesktopPetPosition.mockRejectedValueOnce(new Error("no window"))
+    render(<PetDesktopControls pet={DEFAULT_PET_SETTINGS} patch={jest.fn()} />)
+    fireEvent.click(screen.getByRole("button", { name: /reset position/i }))
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
+    expect(screen.getByRole("button", { name: /reset position/i })).toBeEnabled()
   })
 })

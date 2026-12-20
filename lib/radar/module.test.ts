@@ -6,12 +6,13 @@ describe("radar module manifest", () => {
     expect(radarModule.acceptance).toEqual({ realSmoke: "pending" })
   })
 
-  it("claims its report table and builds on integrations, the scheduler, and the twin", () => {
+  it("claims its report table and builds on capture, integrations, the scheduler, and the twin", () => {
     expect(radarModule.tables).toEqual(["radarReports"])
-    expect(radarModule.dependsOn).toEqual(["integrations", "scheduler", "twin"])
+    expect(radarModule.owns).toEqual(["lib/db/radar-reports.ts"])
+    expect(radarModule.dependsOn).toEqual(["capture", "integrations", "scheduler", "twin"])
   })
 
-  it("contributes no destination of its own: its panel lives in the pet console", () => {
+  it("contributes no nav destination: its report is a Settings section", () => {
     expect("nav" in radarModule).toBe(false)
     expect(radarModule.messages).toBe("radar")
   })

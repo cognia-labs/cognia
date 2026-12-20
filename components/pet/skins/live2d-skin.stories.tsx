@@ -18,7 +18,6 @@ const meta = {
   parameters: { layout: "centered" },
   args: {
     bones: makePetBones(),
-    stage: "adult",
     state: "idle",
     oneShot: null,
     reducedMotion: false,

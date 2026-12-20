@@ -79,7 +79,7 @@ flowchart LR
 移到回收站只处理不在回收站中的条目，恢复和彻底删除只处理回收站中的条目。
 
 四个**带键**的写入在回复丢失、用户再次点击时，否则会多出一份副本、绑定、文件夹或库文件。它们在请求体里带
-`idempotencyKey`，主机的账本（`remote/idempotency.ts`，即远程照顾宠物所用的那一个）按
+`idempotencyKey`，主机的账本（`remote/idempotency.ts`，基于伴随设备共用的 `lib/companion/idempotency-ledger.ts`）按
 `<callerDeviceId>:<command>:<key>` 把重试合并到第一次的回答上。
 
 拒绝的形式是 `{ ok: false, code }`：要么是文件库写入代码抛出的 `files.errors.*` 代码，原样透传；要么是远程

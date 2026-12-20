@@ -1,36 +1,5 @@
 {
-  "careAlerts": {
-    "description": "Send a gentle notification when your pet becomes unwell from neglect.",
-    "label": "Care alerts"
-  },
-  "carePause": {
-    "activeUntil": "Paused until {until}",
-    "change": "Change end",
-    "description": "Going away? Pause care so needs don't drop, your pet doesn't fall unwell and the daily streak survives. Care resumes on its own when the pause ends.",
-    "failed": "Couldn't change the care pause. Try again.",
-    "invalid": "Pick an end within the next 90 days.",
-    "label": "Care pause",
-    "noPet": "Your pet isn't here yet. Hatch it first.",
-    "presets": {
-      "day": "1 day",
-      "threeDays": "3 days",
-      "twoWeeks": "2 weeks",
-      "week": "1 week"
-    },
-    "resume": "Resume now",
-    "resumed": "Care resumed.",
-    "start": "Pause",
-    "started": "Care paused until {until}.",
-    "untilDate": "Pause through a date"
-  },
-  "customBubbles": {
-    "add": "Add catchphrase",
-    "description": "Add your own phrases; the pet sprinkles them into its reactions.",
-    "label": "Catchphrases",
-    "placeholder": "Add a catchphrase…",
-    "remove": "Remove “{phrase}”"
-  },
-  "description": "Your animated desktop companion.",
+  "description": "Your pet on the desktop: how it looks, its window and do not disturb.",
   "desktopPet": {
     "clickThrough": {
       "description": "Let clicks pass through the pet to whatever is behind it.",
@@ -40,7 +9,7 @@
     "description": "Float the pet on your desktop in a transparent always-on-top window (desktop app only).",
     "enabled": {
       "description": "Show the pet floating on your desktop, outside the app window. Turning this on also switches the pet on.",
-      "label": "Desktop pet"
+      "label": "Show the pet figure"
     },
     "hotkeyLink": "Configure a global hotkey to show/hide the desktop pet",
     "size": {
@@ -48,42 +17,17 @@
       "description": "Size of the pet in its independent desktop window."
     },
     "title": "Desktop pet",
-    "wander": {
-      "climbWindows": {
-        "description": "Let the pet climb onto and perch on the top edges of your open windows. Throw it onto a window to sit it there. Experimental; Windows and macOS only.",
-        "label": "Climb onto windows",
-        "unsupportedPlatform": "Not available on Linux — there's no stable way to read other apps' window positions."
-      },
-      "description": "Let the desktop pet stroll along the bottom of your screen on its own.",
-      "enabled": {
-        "description": "The pet occasionally walks to a new spot. Throwing it with a quick drag always works.",
-        "label": "Enable wandering"
-      },
-      "frequency": {
-        "label": "Activity level",
-        "options": {
-          "calm": "Calm",
-          "lively": "Lively",
-          "normal": "Normal"
-        }
-      },
-      "onlyAfterInteraction": {
-        "description": "Walks start only within a few minutes of any computer activity — petting the pet, typing, or moving the mouse. When you step away, the pet rests too.",
-        "label": "Only move while you're active"
-      },
-      "range": {
-        "label": "Movement range",
-        "options": {
-          "full": "Whole screen",
-          "near": "Stay nearby"
-        }
-      },
-      "title": "Wandering"
+    "resetPosition": {
+      "label": "Reset position",
+      "description": "Move the pet figure back to its default spot.",
+      "action": "Reset position",
+      "done": "The pet is back in its default spot.",
+      "failed": "Couldn't move the pet. Try again."
     }
   },
   "enabled": {
-    "description": "Enable the pet and open its independent desktop window.",
-    "label": "Enable pet"
+    "label": "Enable pet",
+    "description": "Switch the pet on and open its figure on your desktop."
   },
   "gaze": {
     "description": "Use only the local pointer position; it is never saved or sent anywhere.",
@@ -186,62 +130,31 @@
     "noModelHint": "Pick a model below to start using it — until then the pet stays on the vector mascot.",
     "noModels": "No Live2D models yet. Import one or download a sample.",
     "oneShotLabels": {
-      "evolving": "Evolution",
-      "fed": "Fed",
       "happy": "Cheer",
-      "hatch": "Hatch",
       "land": "Landing",
-      "levelUp": "Level up",
       "love": "Love",
       "petted": "Petted",
-      "sad": "Sad",
-      "sleepy": "Sleepy",
       "surprised": "Surprised",
       "wave": "Wave"
     },
     "setActive": "Set active",
     "stateLabels": {
       "error": "Error",
-      "evolving": "Evolving",
       "greeting": "Greeting",
       "happy": "Happy",
       "idle": "Idle",
       "interacting": "Interacting",
       "review": "Reviewing",
-      "sad": "Sad",
       "sleeping": "Sleeping",
       "thinking": "Thinking",
-      "unwell": "Unwell",
       "waiting": "Waiting"
     },
     "storageUsage": "{count} models · {size}",
     "title": "Live2D models"
   },
-  "llmSpeak": {
-    "description": "Let the pet answer typed talk messages with a tiny AI reply (opt-in, rate-limited, PII-gated).",
-    "label": "Talk with AI",
-    "model": "Model",
-    "modelHint": "Pick a cheap, fast model — replies are one short sentence.",
-    "provider": "Provider",
-    "useDefault": "Use chat default"
-  },
   "lowPower": {
-    "description": "Cap the Live2D frame rate at 30 fps and make wandering rest longer.",
-    "label": "Low-power mode"
-  },
-  "memory": {
-    "clearAction": "Clear pet memory",
-    "clearDescription": "Forget everything the pet remembers from your talks.",
-    "description": "Remember recent talk exchanges and weave them into replies. Stored locally, capped at 200 turns.",
-    "label": "Conversation memory",
-    "clearConfirm": {
-      "cancel": "Cancel",
-      "confirm": "Clear memory",
-      "description": "Your pet forgets every conversation it remembers. This can't be undone.",
-      "title": "Clear pet memory?"
-    },
-    "clearFailed": "Couldn't clear pet memory. Try again.",
-    "cleared": "Pet memory cleared."
+    "label": "Low-power mode",
+    "description": "Cap the Live2D frame rate at 30 fps and turn off its antialiasing."
   },
   "motion": {
     "label": "Motion",
@@ -251,60 +164,16 @@
       "reduced": "Reduced"
     }
   },
-  "mutedBubbles": {
-    "description": "Keep the pet quiet (it still animates).",
-    "label": "Mute bubbles"
-  },
   "nia": {
     "active": "Nia is the default",
     "conflict": "Another pet already uses Nia’s ID. Your current pet is unchanged.",
     "description": "Cognia’s star navigator. She types, reads and naps with a little star.",
     "failed": "Couldn’t load Nia. Try again.",
-    "hint": "Tap Nia to try a pose. Changing her look keeps your pet’s name and progress.",
+    "hint": "Tap Nia to try a pose.",
     "installing": "Preparing Nia…",
     "label": "Official Cognia pet",
     "preview": "Preview Nia",
     "use": "Use Nia"
-  },
-  "proactive": {
-    "description": "The pet speaks up on its own — celebrating milestones, chatting when idle, greeting by time of day. Quiet hours are always respected.",
-    "enabled": {
-      "description": "Off by default. Uses the same model as Talk with AI, with a daily cap and minimum gap.",
-      "label": "Let the pet speak up"
-    },
-    "eventComments": {
-      "description": "Level-ups, evolutions, completed goals, achievements, and workflow runs.",
-      "label": "Comment on milestones"
-    },
-    "idleChatter": {
-      "description": "Speak up after you've been away from the computer for a while.",
-      "label": "Idle chatter"
-    },
-    "tier": {
-      "label": "How chatty",
-      "options": {
-        "chatty": "Chatty",
-        "normal": "Normal",
-        "quiet": "Quiet"
-      }
-    },
-    "timeGreetings": {
-      "description": "A morning hello and a late-night reminder to rest, once per day each.",
-      "label": "Time greetings"
-    },
-    "title": "Proactive speech"
-  },
-  "reset": {
-    "action": "Reset",
-    "cancel": "Cancel",
-    "confirm": "Reset pet profile",
-    "confirmDescription": "This permanently deletes the pet profile, progress, inventory, journal, and conversation history. Pet configuration is kept.",
-    "confirmTitle": "Reset this pet profile?",
-    "description": "Delete all pet data and start over.",
-    "label": "Reset pet",
-    "profileScope": "This resets pet progress and history, not the settings on this page.",
-    "done": "Pet profile reset. A fresh egg is waiting.",
-    "failed": "Couldn't reset the pet profile. Try again."
   },
   "skin": {
     "label": "Skin",
@@ -345,19 +214,6 @@
     },
     "unknownResource": "unknown resource"
   },
-  "sound": {
-    "description": "Play short sounds when you touch the pet or it reacts. Off by default.",
-    "label": "Sound effects",
-    "quietHours": {
-      "description": "Silence pet sounds during this window.",
-      "end": "To",
-      "label": "Quiet hours",
-      "start": "From"
-    },
-    "volume": {
-      "label": "Volume ({value}%)"
-    }
-  },
   "spriteV2": {
     "activate": "Use",
     "active": "Active",
@@ -396,20 +252,6 @@
     "storageUsage": "{count} packs · {size}"
   },
   "title": "Pet",
-  "twinAwareness": {
-    "description": "Let the pet's mood react to a Twin's background activity — job counts and timestamps only, never the Twin's actual content. Off by default.",
-    "enabled": {
-      "description": "The pet looks busy while the watched Twin has work queued, and celebrates when it finishes learning something new.",
-      "label": "React to Twin activity"
-    },
-    "privacyNote": "Only reads job status and timestamps from the watched Twin — never its sources, chunks, or distilled profile.",
-    "title": "Twin awareness",
-    "twinSelect": {
-      "empty": "You don't have any Twins yet.",
-      "label": "Watched Twin",
-      "placeholder": "Choose a Twin…"
-    }
-  },
   "mediaPack": {
     "importZip": "Import animation ZIP",
     "importFolder": "Import animation folder",
@@ -431,22 +273,119 @@
       "decoderMissing": "Video conversion needs FFmpeg with VP8/VP9 support. Install FFmpeg or import a WebP/PNG frame pack."
     }
   },
-  "focus": {
-    "activeUntil": "Focusing until {until}",
-    "description": "Quiet the pet for a while: no bubbles, voice, sound effects, wandering or idle motion. Approvals and input a run is waiting on still show, and the pet still answers when you talk to it. Focus ends on its own.",
+  "nav": {
+    "title": "Pet settings",
+    "mobileTrigger": "Sections",
+    "groups": {
+      "pet": "Pet"
+    },
+    "items": {
+      "appearance": {
+        "label": "Appearance",
+        "description": "Skins, motion and each character's look"
+      },
+      "windows": {
+        "label": "Windows",
+        "description": "The pet figure on your desktop"
+      },
+      "dnd": {
+        "label": "Do not disturb",
+        "description": "Quiet the pet for a while"
+      }
+    }
+  },
+  "appearance": {
+    "skin": {
+      "title": "Skin and motion",
+      "description": "Choose what the pet wears and how it moves."
+    },
+    "live2dLook": {
+      "title": "Live2D model",
+      "description": "Preview and fine-tune the active Live2D model."
+    },
+    "binding": {
+      "title": "Character looks",
+      "description": "Give a character its own species or skin. When that character is your pet, it wears this look."
+    },
+    "preview": {
+      "unavailable": "The preview appears once your account has loaded.",
+      "hint": "The preview shows what the pet figure wears right now."
+    }
+  },
+  "windows": {
+    "figure": {
+      "title": "Pet figure",
+      "description": "The pet floats on your desktop in its own transparent window.",
+      "desktopOnly": "The pet figure lives in the desktop app."
+    }
+  },
+  "dndPane": {
+    "title": "Do not disturb",
+    "description": "While it runs, the figure rests and the pet starts nothing on its own."
+  },
+  "dnd": {
+    "label": "Do not disturb",
+    "description": "Quiet the pet for a while: the figure rests and the pet starts nothing on its own. It still answers when you talk to it. Do not disturb ends on its own.",
+    "activeUntil": "Do not disturb until {until}",
     "end": "End now",
-    "ended": "Focus ended.",
-    "extend": "Focus for a new length from now",
-    "failed": "Couldn't change focus. Try again.",
-    "label": "Focus mode",
-    "noPet": "Your pet isn't here yet. Hatch it first.",
+    "ended": "Do not disturb ended.",
+    "extend": "Quiet for a new length from now",
+    "failed": "Couldn't change do not disturb. Try again.",
+    "refused": "Your desktop didn't accept that. Open the desktop app and try again.",
+    "start": "Quiet for",
+    "started": "Do not disturb until {until}.",
     "presets": {
-      "fourHours": "4 hours",
       "halfHour": "30 min",
       "hour": "1 hour",
-      "twoHours": "2 hours"
+      "twoHours": "2 hours",
+      "fourHours": "4 hours"
+    }
+  },
+  "remote": {
+    "subheading": "The pet on your paired desktop.",
+    "loading": "Reaching your desktop…",
+    "unreachable": "Couldn't reach your desktop. Check that it is on and paired.",
+    "invalid": "Your desktop answered something this app can't read. Update both apps.",
+    "retry": "Try again",
+    "stale": {
+      "unreachable": "Couldn't reach your desktop. This is what it last showed.",
+      "invalid": "Your desktop's latest answer couldn't be read. This is what it last showed."
     },
-    "start": "Focus for",
-    "started": "Focusing until {until}."
+    "unavailable": {
+      "unsupported-host": "Your desktop can't show a pet here.",
+      "secondary-window": "Your desktop's pet runs in its main window.",
+      "disabled": "The pet is switched off on your desktop. Do not disturb still applies when it comes back.",
+      "headless-host": "This host is a server without a desktop pet."
+    },
+    "figure": {
+      "title": "Pet figure",
+      "description": "What your desktop's pet looks like. Skins stay on the desktop, so this shows the built-in look.",
+      "visible": "Showing on your desktop",
+      "hidden": "Hidden on your desktop",
+      "none": "Your desktop has no pet to show yet."
+    },
+    "dnd": {
+      "title": "Do not disturb",
+      "description": "Quiet your desktop's pet from here."
+    }
+  },
+  "unavailable": {
+    "unpaired": {
+      "title": "Pair with your desktop",
+      "description": "The pet lives in the desktop app. Pair this device with it to see the pet and quiet it from here.",
+      "action": "Pair a desktop"
+    },
+    "host-without-feature": {
+      "title": "Update your desktop",
+      "description": "Your desktop doesn't share its pet yet. Update the desktop app to see it here."
+    },
+    "host-pending": {
+      "title": "Connecting to your desktop",
+      "description": "Waiting for your desktop to say what it shares."
+    },
+    "secondary-window": {
+      "title": "Open the main window",
+      "description": "Pet settings live in the app's main window."
+    }
   }
 }

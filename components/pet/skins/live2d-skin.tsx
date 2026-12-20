@@ -7,7 +7,16 @@
 
 "use client"
 
-import { Component, lazy, Suspense, useState, useSyncExternalStore, type ReactNode } from "react"
+import {
+  Component,
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react"
 import type { PetSkin, PetSkinRenderProps } from "@cognia/plugin-contract/types/pet/index"
 import { PET_SKIN_CAPABILITIES } from "@/lib/pet/skin-governance"
 import { getPetSkinRuntime } from "@/lib/pet/skin-runtime"
@@ -67,6 +76,15 @@ function Live2dSkinBoundary(props: PetSkinRenderProps) {
   // a typed code through the canvas's `onError`; without this flag the canvas
   // would keep rendering an empty transparent surface instead of degrading.
   const [loadFailed, setLoadFailed] = useState(false)
+  const retryTimerRef = useRef<number | null>(null)
+  useEffect(() => {
+    return () => {
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current)
+        retryTimerRef.current = null
+      }
+    }
+  }, [])
   // Reset the failure flag the render the active model changes (a new model
   // deserves a fresh attempt) — React's documented "adjust state during render"
   // pattern, which avoids a setState-in-effect cascade.
@@ -88,20 +106,10 @@ function Live2dSkinBoundary(props: PetSkinRenderProps) {
       data-pet-skin="live2d"
       data-pet-held={props.held || undefined}
       data-pet-speaking={props.speaking || undefined}
-      data-pet-mood={props.mood}
-      data-pet-flavor={props.flavor}
       style={{
         width: props.size,
         height: props.size,
         transform: props.held ? "rotate(7deg) translateY(3%)" : undefined,
-        filter:
-          props.mood === "lonely"
-            ? "saturate(.72)"
-            : props.flavor === "radiant"
-              ? "saturate(1.25)"
-              : props.flavor === "plain"
-                ? "saturate(.78)"
-                : undefined,
       }}
     >
       <Live2dErrorBoundary
@@ -119,7 +127,13 @@ function Live2dSkinBoundary(props: PetSkinRenderProps) {
               if (code === "contextLost") {
                 const recovery = runtime.recordContextLoss(assetKey)
                 if (recovery.action === "retry") {
-                  window.setTimeout(() => setLoadFailed(false), recovery.delayMs)
+                  if (retryTimerRef.current !== null) {
+                    window.clearTimeout(retryTimerRef.current)
+                  }
+                  retryTimerRef.current = window.setTimeout(() => {
+                    retryTimerRef.current = null
+                    setLoadFailed(false)
+                  }, recovery.delayMs)
                   setLoadFailed(true)
                   return
                 }

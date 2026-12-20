@@ -15,7 +15,7 @@ module provides at run time:
 3. **Publish** with ``await cognia.ctx.glance.update(module_id, data)``, where
    ``data`` is a plain dict in the camelCase shape (``None`` clears it).
 
-This module is for **authoring and tests**, like ``cognia.pet``: the host runs
+This module is for **authoring and tests**: the host runs
 a plugin against its own small ``cognia`` module, which does not carry the
 SDK's helpers. ``define_glance_module`` / ``glance_modules_manifest`` build the
 manifest entries; ``validate_glance_data`` checks, in a plugin's unit tests,

@@ -3,7 +3,6 @@ import {
   type SpriteV2InstallPayload,
   type SpriteVersionNumber,
 } from "@/lib/pet/sprite-v2/import"
-import { nextPetBindingWriteMs } from "./pet"
 import { getDb } from "./schema"
 
 /** One installed Codex/ChatGPT-compatible sprite atlas and its manifest metadata. */
@@ -70,7 +69,7 @@ export async function deletePetSpritePack(id: string): Promise<void> {
   const db = getDb()
   await db.transaction(
     "rw",
-    [db.petSpritePacks, db.settings, db.petCharacterBindings, db.syncTombstones],
+    [db.petSpritePacks, db.settings, db.petCharacterBindings],
     async () => {
       const settings = await db.settings.get("singleton")
       if (settings?.petSettings?.activeSpritePackId === id) {
@@ -86,12 +85,10 @@ export async function deletePetSpritePack(id: string): Promise<void> {
         })
       }
       const bindings = await db.petCharacterBindings.toArray()
-      // One monotonic stamp for every rewritten binding, so a paired phone
-      // learns of the cleared skin even after a host clock rollback.
-      let updatedAt: string | undefined
+      // One stamp for every binding this delete rewrites.
+      const updatedAt = new Date().toISOString()
       for (const binding of bindings) {
         if (binding.skin?.skinId !== "sprite-v2" || binding.skin.packId !== id) continue
-        updatedAt ??= new Date(await nextPetBindingWriteMs(db, Date.now())).toISOString()
         await db.petCharacterBindings.put({ ...binding, skin: undefined, updatedAt })
       }
       await db.petSpritePacks.delete(id)

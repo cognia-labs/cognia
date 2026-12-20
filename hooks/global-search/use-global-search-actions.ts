@@ -58,7 +58,7 @@ import { requestJoinInvite } from "@/lib/chat/join-invite-request"
 import { useUIStore } from "@/stores/ui"
 import { requestComposerReference } from "@/lib/chat/composer-reference-request"
 import { DEFAULT_SIDEBAR_SIDE, type SidebarSide } from "@cognia/plugin-contract/types/shell/sidebar"
-import { petConsoleHref } from "@/lib/pet/console-tabs"
+import { petSettingsHref } from "@/lib/pet/settings-panes"
 
 const log = loggers.ui
 
@@ -336,7 +336,7 @@ export function useGlobalSearchActions({
           return
         case "toggle-desktop-pet": {
           // The one summon path the hotkey and the tray also run: saved
-          // overlay geometry, and a summon switches the pet on (ADR-0058).
+          // overlay geometry, and a summon switches the pet on (ADR-0273).
           // Dynamic import keeps the pet/Tauri graph out of this hook's eager
           // imports.
           try {
@@ -352,12 +352,12 @@ export function useGlobalSearchActions({
           }
           return
         }
-        case "open-pet-console":
-          // A route push rather than the pet's console request: that listener
-          // only runs while the pet is on, and the console is worth opening
-          // (to switch it on, or to read its record) either way. The console is
-          // Settings → Pet (ADR-0058), on a phone its Me sub-page.
-          router.push(petConsoleHref(undefined, { phone: detectPlatform() === "mobile" }))
+        case "open-pet-settings":
+          // A route push rather than the pet's settings request: that listener
+          // lives in the main window's shell, and Settings → Pet is worth
+          // opening from anywhere (to switch the pet on, or to reach a paired
+          // desktop's pet). On a phone it is the Me sub-page (ADR-0273 §13).
+          router.push(petSettingsHref(undefined, { phone: detectPlatform() === "mobile" }))
           return
         case "check-updates": {
           if (!isTauri()) {

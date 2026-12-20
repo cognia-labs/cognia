@@ -85,5 +85,13 @@
     "generated": "Radar report generated.",
     "noModel": "No LLM API key configured. Add one in Settings → Providers.",
     "skipped": "Not enough recent activity yet — nothing to report."
+  },
+  "settingsSection": {
+    "label": "Attention Radar",
+    "description": "A periodic report on what you captured and read: topics, blind spots and suggested actions."
+  },
+  "captureSources": {
+    "title": "Capture sources",
+    "description": "Pages and notes you capture are part of what the radar reads. Choose what gets captured here."
   }
 }

@@ -48,8 +48,8 @@ describe("dispatchGlanceHostCommand", () => {
   })
 
   it("throws for a command outside the glance family", async () => {
-    await expect(dispatchGlanceHostCommand("pet_act", {}, deps())).rejects.toThrow(
-      "unsupported glance command: pet_act"
+    await expect(dispatchGlanceHostCommand("pet_get", {}, deps())).rejects.toThrow(
+      "unsupported glance command: pet_get"
     )
   })
 
@@ -108,10 +108,10 @@ describe("dispatchGlanceHostCommand", () => {
       )
       await dispatchGlanceHostCommand(
         "glance_subscribe",
-        subscribePayload({ callerDeviceId: "dev-B", demand: { ...DEMAND, modules: ["pet"] } }),
+        subscribePayload({ callerDeviceId: "dev-B", demand: { ...DEMAND, modules: ["agenda"] } }),
         deps()
       )
-      expect(hub.demand(T0)?.modules).toEqual(["usage", "pet"])
+      expect(hub.demand(T0)?.modules).toEqual(["usage", "agenda"])
     })
 
     it("does not let one device end another's lease with the same consumer id", async () => {

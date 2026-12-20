@@ -53,7 +53,7 @@ import { broadcastAutostartChanged } from "./autostart-control"
 import { useTrayUsage } from "./usage"
 import { useTrayStore, __resetTrayStoreForTesting } from "./store"
 import { __resetTopicsForTesting, publishTopic } from "@/lib/runtime/topics"
-import type { PetStatusTopic, PetStatusView } from "@/types/pet/events"
+import type { PetStatusTopic } from "@/types/pet/topics"
 
 const useTrayUsageMock = useTrayUsage as jest.Mock
 
@@ -207,15 +207,11 @@ describe("useTrayStateSnapshot", () => {
     }
   })
 
-  const view: PetStatusView = {
-    mood: "content",
-    condition: "well",
-    needs: { energy: 70, mood: 65, bond: 40 },
-    band: "high",
-  }
-  const status = (enabled: boolean, at: PetStatusTopic["at"] = () => view): PetStatusTopic => ({
-    enabled,
-    at,
+  const status = (patch: Partial<PetStatusTopic> = {}): PetStatusTopic => ({
+    enabled: true,
+    figureVisible: true,
+    dndUntil: null,
+    ...patch,
   })
 
   it("reports pet=null while nothing publishes pet.status in this window", () => {
@@ -223,48 +219,45 @@ describe("useTrayStateSnapshot", () => {
     expect(result.current.pet).toBeNull()
   })
 
-  it("reports pet=null when the pet subsystem is disabled", () => {
-    const at = jest.fn(() => view)
-    publishTopic("pet.status", status(false, at))
-    const { result } = renderHook(() => useTrayStateSnapshot())
-    expect(result.current.pet).toBeNull()
-    expect(at).not.toHaveBeenCalled()
-  })
-
-  it("reports pet=null when enabled but the profile hasn't hatched yet", () => {
-    publishTopic(
-      "pet.status",
-      status(true, () => null)
-    )
+  it("reports pet=null when the pet is switched off", () => {
+    publishTopic("pet.status", status({ enabled: false, dndUntil: Date.now() + 60_000 }))
     const { result } = renderHook(() => useTrayStateSnapshot())
     expect(result.current.pet).toBeNull()
   })
 
-  it("reports the pet's needs and band, decayed to the current wall clock", () => {
-    const fixedNow = Date.parse("2026-01-01T00:00:00.000Z")
-    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(fixedNow)
+  it("reports whether the figure is out and whether do not disturb is on", () => {
+    publishTopic("pet.status", status({ figureVisible: false, dndUntil: 1_700_000_060_000 }))
+    const { result } = renderHook(() => useTrayStateSnapshot())
+    expect(result.current.pet).toEqual({
+      enabled: true,
+      figureVisible: false,
+      doNotDisturb: true,
+    })
+  })
+
+  it("reads do not disturb from the topic alone, never from its own clock", () => {
+    // The publisher carries only a running stretch, so an end in the past
+    // still reads as on until the pet publishes the end: the tray never
+    // second-guesses the pet with a clock of its own.
+    const nowSpy = jest.spyOn(Date, "now")
     try {
-      const at = jest.fn(() => view)
-      publishTopic("pet.status", status(true, at))
+      publishTopic("pet.status", status({ dndUntil: 1 }))
       const { result } = renderHook(() => useTrayStateSnapshot())
-      expect(at).toHaveBeenCalledWith(fixedNow)
-      expect(result.current.pet).toEqual({
-        enabled: true,
-        energy: 70,
-        mood: 65,
-        bond: 40,
-        band: "high",
-      })
+      expect(result.current.pet?.doNotDisturb).toBe(true)
+      expect(nowSpy).not.toHaveBeenCalled()
     } finally {
       nowSpy.mockRestore()
     }
   })
 
-  it("follows each new pet.status the pet publishes", () => {
+  it("follows each new pet.status the pet publishes, including the end of do not disturb", () => {
     const { result } = renderHook(() => useTrayStateSnapshot())
     expect(result.current.pet).toBeNull()
-    act(() => publishTopic("pet.status", status(true)))
-    expect(result.current.pet?.band).toBe("high")
+    act(() => publishTopic("pet.status", status({ dndUntil: Date.now() + 60_000 })))
+    expect(result.current.pet?.doNotDisturb).toBe(true)
+    // The pet republishes the moment a stretch ends.
+    act(() => publishTopic("pet.status", status({ dndUntil: null })))
+    expect(result.current.pet?.doNotDisturb).toBe(false)
   })
 
   it("keeps the same snapshot identity across a re-render with unchanged inputs", async () => {

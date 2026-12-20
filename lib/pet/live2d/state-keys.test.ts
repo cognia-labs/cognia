@@ -19,20 +19,14 @@ describe("state-keys", () => {
     }
   })
 
-  it("covers all 12 states and 12 one-shots", () => {
-    expect(STATE_KEYS).toHaveLength(12)
-    expect(ONE_SHOT_KEYS).toHaveLength(12)
-    expect(ALL_MAPPING_ROWS).toHaveLength(24)
+  it("covers all 9 states and 6 one-shots", () => {
+    expect(STATE_KEYS).toHaveLength(9)
+    expect(ONE_SHOT_KEYS).toHaveLength(6)
+    expect(ALL_MAPPING_ROWS).toHaveLength(15)
     expect(ONE_SHOT_KEYS).toContain("land")
-    expect(ONE_SHOT_KEYS).toContain("hatch")
   })
 
-  it("includes the unwell care state so its motion is authorable", () => {
-    expect(STATE_KEYS).toContain("unwell")
-    expect(ALL_MAPPING_ROWS.some((r) => r.key === "unwell" && r.kind === "state")).toBe(true)
-  })
-
-  it("namespaces one-shots so 'happy'/'evolving' never collide with the states", () => {
+  it("namespaces one-shots so 'happy' never collides with the state", () => {
     const keys = ALL_MAPPING_ROWS.map((r) => r.key)
     expect(new Set(keys).size).toBe(keys.length)
     expect(mappingKeyForState("happy")).toBe("happy")
@@ -46,7 +40,7 @@ describe("state-keys", () => {
   })
 
   it("rows carry the raw id for label lookup", () => {
-    const shot = ALL_MAPPING_ROWS.find((r) => r.key === "shot:levelUp")
-    expect(shot).toEqual({ key: "shot:levelUp", kind: "oneShot", id: "levelUp" })
+    const shot = ALL_MAPPING_ROWS.find((r) => r.key === "shot:land")
+    expect(shot).toEqual({ key: "shot:land", kind: "oneShot", id: "land" })
   })
 })

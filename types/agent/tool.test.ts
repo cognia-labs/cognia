@@ -67,15 +67,9 @@ describe("declared project-history tool names", () => {
   })
 })
 
-// The pet arm, restated the same way. `pet_status` and friends went in with an
+// The pet arm, restated the same way. `pet_show` went in with an
 // implementation, and this keeps it that way.
-const DECLARED_PET_TOOLS = [
-  "pet_status",
-  "pet_care",
-  "pet_say",
-  "pet_reward",
-  "pet_show",
-] as const satisfies readonly BuiltInToolName[]
+const DECLARED_PET_TOOLS = ["pet_show"] as const satisfies readonly BuiltInToolName[]
 
 describe("declared pet tool names", () => {
   it("match the tools actually shipped in the manifest", () => {

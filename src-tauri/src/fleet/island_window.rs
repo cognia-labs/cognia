@@ -1077,10 +1077,10 @@ fn open_island_window_claimed<R: Runtime>(
     }
 
     // Non-activating NSPanel: float over all Spaces + full-screen apps, never
-    // steal focus. `Island` role — key-capable like the popup (the inline
-    // reply input must accept typing; `becomes_key_only_if_needed` keeps
-    // plain clicks non-key) but at a window level ABOVE the menu bar, since
-    // the strip hugs the true top edge of the screen.
+    // steal focus. `Island` role — key-capable (the inline reply input must
+    // accept typing; `becomes_key_only_if_needed` keeps plain clicks non-key)
+    // but at a window level ABOVE the menu bar, since the strip hugs the true
+    // top edge of the screen.
     //
     // `configure_overlay_panel` schedules the raw AppKit conversion on the
     // main thread and waits for it. The open command therefore cannot report

@@ -27,9 +27,6 @@
     },
     "title": "Local persistence runtime"
   },
-  "summaryPetConflict": "Pet not replaced",
-  "summaryPetConflictDetail": "This backup holds a different pet, {incomingName} (level {incomingLevel}). {localName} (level {localLevel}) was kept.",
-  "summaryPetUnnamed": "an unhatched pet",
   "summaryPetMissing": "{count, plural, one {# pet appearance asset is missing} other {# pet appearance assets are missing}}",
   "summaryPetMissingKind": {
     "live2d": "Live2D model",

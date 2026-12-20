@@ -265,15 +265,13 @@ describe("pet overlay routes", () => {
   })
 
   it.each([runBootScript, () => eval(BOOT_SCRIPT)])(
-    "marks the sprite and popup routes transparent before any React runs, with no mirror (%#)",
+    "marks the pet figure route transparent before any React runs, with no mirror (%#)",
     (run) => {
       for (const path of [
         "/pet-overlay",
         "/pet-overlay/",
         "/pet-overlay.html",
-        "/pet-popup",
-        "/pet-popup.html",
-        "/pet-popup/index.html",
+        "/pet-overlay/index.html",
       ]) {
         document.documentElement.removeAttribute("data-pet-overlay")
         navigate(path)
@@ -284,9 +282,9 @@ describe("pet overlay routes", () => {
   )
 
   it.each([runBootScript, () => eval(BOOT_SCRIPT)])(
-    "leaves every other route alone, including the /pet console (%#)",
+    "leaves every other route alone, including Settings → Pet (%#)",
     (run) => {
-      for (const path of ["/", "/pet", "/pet?tab=shop", "/pet-overlayed", "/settings"]) {
+      for (const path of ["/", "/pet", "/pet-popup", "/pet-overlayed", "/settings?section=pet"]) {
         navigate(path)
         run()
         expect(document.documentElement.hasAttribute("data-pet-overlay")).toBe(false)

@@ -35,10 +35,7 @@ import type {
   GlobalSearchShellNav,
 } from "@/lib/global-search/types"
 import { isPetAvailable } from "@/lib/pet/access/availability"
-import {
-  PET_REMOTE_CARE_OPERATION,
-  hostAdvertisesPetRemoteCare,
-} from "@/lib/pet/console/console-mode"
+import { hostAdvertisesOperation } from "@/lib/runtime/operation-availability"
 import { useActiveHostSupportsFeature } from "@/stores/remote-host/remote-host-store"
 import { getWindowRole } from "@/lib/platform/window-role"
 import { navItemForPath } from "@/lib/shell/sidebar-nav"
@@ -47,6 +44,9 @@ import { useChatStore } from "@/stores/chat"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"
 import { useUIStore } from "@/stores/ui"
+
+/** The read a paired host answers for the remote pet page (ADR-0273 §12). */
+const PET_REMOTE_READ_OPERATION = "pet_get"
 
 export interface UseGlobalSearchContextOptions {
   sessions: readonly ChatSession[]
@@ -89,14 +89,14 @@ export function useGlobalSearchContext({
     () => isPetAvailable({ enabled: true, role: getWindowRole(), platform }),
     [platform]
   )
-  // The console also opens where it can care for a paired desktop's pet
-  // (ADR-0219): the companion's host, or the remote host this desktop drives.
-  const remoteHostHasPet = useActiveHostSupportsFeature(
-    "pet.remote-care",
-    PET_REMOTE_CARE_OPERATION
-  )
-  const petConsoleReachable =
-    petHostAvailable || remoteHostHasPet || hostAdvertisesPetRemoteCare(runtimeSnapshot)
+  // Settings → Pet also opens where it shows a paired desktop's pet
+  // (ADR-0273 §12): the companion's host, or the remote host this desktop
+  // drives, once either advertises `pet_get`.
+  const remoteHostHasPet = useActiveHostSupportsFeature("pet.remote", PET_REMOTE_READ_OPERATION)
+  const petSettingsReachable =
+    petHostAvailable ||
+    remoteHostHasPet ||
+    hostAdvertisesOperation(runtimeSnapshot, PET_REMOTE_READ_OPERATION)
   const workspaceDirGate = useWorkspaceCommandGate()
   const pluginQuickActions = usePluginQuickActions("palette")
   const activeProjectId = useProjectStore((s) => s.activeProjectId)
@@ -167,7 +167,7 @@ export function useGlobalSearchContext({
         reachableSettingsSections: sections as ReadonlySet<string>,
         recorderAvailable,
         petHostAvailable,
-        petConsoleReachable,
+        petSettingsReachable,
         theme,
         hasApiKey,
         pluginQuickActions,
@@ -192,7 +192,7 @@ export function useGlobalSearchContext({
       sections,
       recorderAvailable,
       petHostAvailable,
-      petConsoleReachable,
+      petSettingsReachable,
       workspaceDirGate,
       theme,
       hasApiKey,

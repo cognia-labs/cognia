@@ -137,7 +137,6 @@ export const HOST_LOCAL_CHANNELS = [
   "menu://",
   "ollama-pull-progress",
   "pet://",
-  "pet-popup://",
   "plugin-fs-watch:",
   "plugin-hot-reload",
   "record:",

@@ -741,18 +741,12 @@ const KNOWN_COMMANDS: &[&str] = &[
     "bot_console_read",
     "bot_run_manual",
     "bot_delivery_replay",
-    // Remote pet care (ADR-0219). Bridged to the desktop renderer's pet
-    // controller; deliberately NOT in `CONTROL_COMMANDS`: caring for a pet is
-    // the device's own client surface, not remote control of the host.
+    // The remote pet page (ADR-0219, amended by ADR-0273 §12). Bridged to the
+    // desktop renderer, which holds the pet's state; deliberately NOT in
+    // `CONTROL_COMMANDS`: quieting the pet is the device's own client surface,
+    // not remote control of the host.
     "pet_get",
-    "pet_act",
-    "pet_rename",
-    "pet_item_purchase",
-    "pet_item_apply",
-    "pet_soul_generate",
-    "pet_chat_send",
-    "pet_chat_list",
-    "pet_chat_clear",
+    "pet_dnd_set",
     // A paired device's Files page (ADR-0223 §9). Bridged to the desktop
     // renderer, which owns the library; like the pet, deliberately NOT in
     // `CONTROL_COMMANDS`: managing the library is the device's own client
@@ -1598,9 +1592,8 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "execution_run_get",
     "execution_run_events",
     "bot_console_read",
-    // Remote pet care reads: the live snapshot and the chat history page.
+    // The remote pet page's read: the live snapshot.
     "pet_get",
-    "pet_chat_list",
     // The Files library's reads (ADR-0223 §9): list, folder and collection pages, search,
     // one entry's detail and a slice of a workspace file's bytes.
     "files_library_list",
@@ -2631,21 +2624,6 @@ const CALLER_DEVICE_ID_COMMANDS: &[&str] = &[
     // id is one the client must not be able to choose.
     "bot_run_manual",
     "bot_delivery_replay",
-    // Remote pet care. The three writes that carry a body `idempotencyKey`
-    // (`pet_act`, `pet_item_purchase`, `pet_chat_send`) are also deduped by the
-    // renderer's ledger on `<callerDeviceId>:<idempotencyKey>`, so a
-    // caller-chosen id would let one device replay (or pre-empt) another
-    // device's care action. Every pet write is additionally deduped here by
-    // the required `Idempotency-Key` header.
-    "pet_get",
-    "pet_act",
-    "pet_rename",
-    "pet_item_purchase",
-    "pet_item_apply",
-    "pet_soul_generate",
-    "pet_chat_send",
-    "pet_chat_list",
-    "pet_chat_clear",
     // A paired phone's glance lease (ADR-0225 §9). The renderer keys each
     // lease on `<callerDeviceId>:<consumer>`, so one device can neither renew
     // nor end another device's lease by guessing its consumer id.

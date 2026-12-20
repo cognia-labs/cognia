@@ -1,6 +1,6 @@
 import { render } from "@testing-library/react"
 import { ALL_PET_SPECIES } from "@/lib/pet/skins/species-traits"
-import { svgSkin } from "./svg-skin"
+import { blinkSeed, svgSkin } from "./svg-skin"
 import type { PetBones, PetSkinRenderProps } from "@cognia/plugin-contract/types/pet/index"
 
 function makeBones(overrides: Partial<PetBones> = {}): PetBones {
@@ -13,7 +13,6 @@ function makeBones(overrides: Partial<PetBones> = {}): PetBones {
     shiny: true,
     bodyType: "tall",
     palette: { primary: "#aabbcc", secondary: "#ddeeff", accent: "#112233" },
-    stats: { debugging: 1, patience: 1, chaos: 1, wisdom: 1, snark: 1 },
     ...overrides,
   }
 }
@@ -21,7 +20,6 @@ function makeBones(overrides: Partial<PetBones> = {}): PetBones {
 function props(overrides: Partial<PetSkinRenderProps> = {}): PetSkinRenderProps {
   return {
     bones: makeBones(),
-    stage: "adult",
     state: "idle",
     oneShot: null,
     reducedMotion: false,
@@ -45,15 +43,15 @@ describe("svgSkin", () => {
     }
   )
 
-  it("interrupts walking for a gesture, then stops all tracks while paused or reduced", () => {
-    const walk = { mode: "walking", facing: "right" } as const
+  it("interrupts a fall for a gesture, then stops all tracks while paused or reduced", () => {
+    const fall = { mode: "falling", facing: "right" } as const
     const show = (settings: Partial<PetSkinRenderProps>) => (
-      <>{svgSkin.render(props({ locomotion: walk, ...settings }))}</>
+      <>{svgSkin.render(props({ locomotion: fall, ...settings }))}</>
     )
     const { container, rerender } = render(show({}))
     const pose = () =>
       container.querySelector('[data-pet-part="body"]')?.getAttribute("data-pet-pose")
-    expect(pose()).toBe("walking")
+    expect(pose()).toBe("falling")
     rerender(show({ oneShot: "wave" }))
     expect(pose()).toBe("wave")
     rerender(show({ held: true }))
@@ -63,7 +61,7 @@ describe("svgSkin", () => {
     rerender(show({ reducedMotion: true }))
     expect(pose()).toBeNull()
     rerender(show({}))
-    expect(pose()).toBe("walking")
+    expect(pose()).toBe("falling")
   })
 
   it("halves the looping cadence under explicit low power", () => {
@@ -92,43 +90,16 @@ describe("svgSkin", () => {
     expect(shadow).toHaveAttribute("opacity", "1")
   })
 
-  it("renders an egg (no body) for the egg stage", () => {
-    const { container } = render(<>{svgSkin.render(props({ stage: "egg" }))}</>)
-    expect(container.querySelector('[data-pet-part="egg"]')).not.toBeNull()
-    expect(container.querySelector('[data-pet-part="body"]')).toBeNull()
-  })
-
-  it("retains the shell and clasp colors when paused, then replaces the egg at hatch", () => {
-    const bones = makeBones()
-    const show = (extra: Partial<PetSkinRenderProps>) => (
-      <>{svgSkin.render(props({ stage: "egg", bones, ...extra }))}</>
-    )
-    const { container, rerender } = render(show({}))
-    for (const options of [{}, { paused: true }, { reducedMotion: true }]) {
-      rerender(show(options))
-      const egg = container.querySelector('[data-pet-part="egg"]')!
-      for (const color of Object.values(bones.palette)) {
-        expect(egg.querySelector(`[fill="${color}"]`)).toBeInTheDocument()
-      }
-      expect(container.querySelector('[data-pet-part="gaze"]')).toBeNull()
-    }
-    rerender(show({ stage: "baby" }))
-    expect(container.querySelector('[data-pet-part="egg"]')).toBeNull()
-    expect(container.querySelector('[data-pet-part="body"]')).toBeInTheDocument()
-  })
-
-  it("shades the egg with its own gradients, like the hatched body", () => {
-    const { container } = render(<>{svgSkin.render(props({ stage: "egg" }))}</>)
-    const egg = container.querySelector('[data-pet-part="egg"]') as Element
-    const ids = Array.from(egg.querySelectorAll("radialGradient, linearGradient")).map((g) => g.id)
-    expect(ids).toHaveLength(2)
-    for (const id of ids) expect(egg.querySelector(`[fill="url(#${id})"]`)).not.toBeNull()
-  })
-
-  it("renders the body (not an egg) for a hatched stage", () => {
-    const { container } = render(<>{svgSkin.render(props({ stage: "adult" }))}</>)
+  it("always renders the body, never a nurture egg", () => {
+    const { container } = render(<>{svgSkin.render(props())}</>)
     expect(container.querySelector('[data-pet-part="body"]')).not.toBeNull()
     expect(container.querySelector('[data-pet-part="egg"]')).toBeNull()
+  })
+
+  it("derives a stable blink seed from the look, so two looks blink apart", () => {
+    const fox = makeBones()
+    expect(blinkSeed(fox)).toBe(blinkSeed(makeBones()))
+    expect(blinkSeed(fox)).not.toBe(blinkSeed(makeBones({ species: "cat" })))
   })
 
   it("still renders statically under reduced motion (identity kept, motion dropped)", () => {
@@ -156,25 +127,29 @@ describe("svgSkin", () => {
     expect(root.getAttribute("data-pet-locomotion")).toBe("resting")
   })
 
-  it("tags the walk and animates the facing group while walking left", () => {
+  it("tags the fall and animates the facing group while facing left", () => {
     const { container } = render(
-      <>{svgSkin.render(props({ locomotion: { mode: "walking", facing: "left" } }))}</>
+      <>{svgSkin.render(props({ locomotion: { mode: "falling", facing: "left" } }))}</>
     )
     const root = container.querySelector('[data-pet-skin-root="svg"]') as SVGElement
     expect(root.getAttribute("data-pet-facing")).toBe("left")
-    expect(root.getAttribute("data-pet-locomotion")).toBe("walking")
+    expect(root.getAttribute("data-pet-locomotion")).toBe("falling")
     // The mirror is a ~150ms motion tween on a dedicated group (a cartoon
     // turn), not an instant style flip on the root.
     expect(container.querySelector("[data-pet-facing-group]")).not.toBeNull()
     expect(root.style.transform).toBe("")
   })
 
-  it.each(["falling", "climbing"] as const)("renders the %s locomotion overlay", (mode) => {
+  it("renders the falling locomotion overlay with the mid-air wobble cadence", () => {
     const { container } = render(
-      <>{svgSkin.render(props({ locomotion: { mode, facing: "right" } }))}</>
+      <>{svgSkin.render(props({ locomotion: { mode: "falling", facing: "right" } }))}</>
     )
     const root = container.querySelector('[data-pet-skin-root="svg"]')
-    expect(root).toHaveAttribute("data-pet-locomotion", mode)
+    expect(root).toHaveAttribute("data-pet-locomotion", "falling")
+    expect(container.querySelector('[data-pet-skin="svg"]')).toHaveAttribute(
+      "data-pet-loop-sec",
+      "0.25"
+    )
   })
 
   it("animates the mouth while speaking outside a one-shot", () => {
@@ -190,51 +165,14 @@ describe("svgSkin", () => {
     expect(container.querySelector('[data-pet-vfx="shiny"]')).toBeNull()
   })
 
-  it("one-shots take precedence over the walking overlay", () => {
+  it("one-shots take precedence over the falling overlay", () => {
     const { container } = render(
       <>
         {svgSkin.render(
-          props({ oneShot: "wave", locomotion: { mode: "walking", facing: "right" } })
+          props({ oneShot: "wave", locomotion: { mode: "falling", facing: "right" } })
         )}
       </>
     )
     expect(container.querySelector('[data-pet-oneshot="wave"]')).not.toBeNull()
-  })
-
-  describe("evolution flavor", () => {
-    it("radiant renders the warm flavor aura at full saturation", () => {
-      const { container } = render(<>{svgSkin.render(props({ flavor: "radiant" }))}</>)
-      expect(container.querySelector('[data-pet-vfx="flavor-aura"]')).not.toBeNull()
-      const body = container.querySelector('[data-pet-flavor="radiant"]') as HTMLElement
-      expect(body).not.toBeNull()
-      expect(body.style.filter).toBe("")
-    })
-
-    it("plain desaturates the body without an aura", () => {
-      const { container } = render(<>{svgSkin.render(props({ flavor: "plain" }))}</>)
-      expect(container.querySelector('[data-pet-vfx="flavor-aura"]')).toBeNull()
-      const body = container.querySelector('[data-pet-flavor="plain"]') as HTMLElement
-      expect(body.style.filter).toContain("saturate(0.88)")
-    })
-
-    it("normal / absent flavor renders no flavor layer (determinism guard)", () => {
-      const plainProps = props()
-      const { container } = render(<>{svgSkin.render(plainProps)}</>)
-      expect(container.querySelector('[data-pet-vfx="flavor-aura"]')).toBeNull()
-      expect(container.querySelector('[data-pet-flavor="normal"]')).not.toBeNull()
-      const withNormal = render(<>{svgSkin.render(props({ flavor: "normal" }))}</>)
-      expect(withNormal.container.querySelector('[data-pet-vfx="flavor-aura"]')).toBeNull()
-    })
-
-    it("keeps the plain saturation but drops the radiant aura under reduced motion", () => {
-      const { container } = render(
-        <>{svgSkin.render(props({ flavor: "radiant", reducedMotion: true }))}</>
-      )
-      // Reduced motion removes the whole VFX layer (incl. the flavor aura).
-      expect(container.querySelector('[data-pet-vfx="flavor-aura"]')).toBeNull()
-      const plain = render(<>{svgSkin.render(props({ flavor: "plain", reducedMotion: true }))}</>)
-      const body = plain.container.querySelector('[data-pet-flavor="plain"]') as HTMLElement
-      expect(body.style.filter).toContain("saturate(0.88)")
-    })
   })
 })

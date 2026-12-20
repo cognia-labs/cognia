@@ -3,7 +3,7 @@ import { usePetAnimationState } from "./use-pet-animation-state"
 import { usePetStore } from "@/stores/pet/pet-store"
 
 function resetStore() {
-  usePetStore.setState({ visualState: "idle", oneShotQueue: [], bubble: null })
+  usePetStore.getState().reset()
 }
 
 beforeEach(() => {
@@ -17,15 +17,14 @@ afterEach(() => {
 })
 
 describe("usePetAnimationState", () => {
-  it("returns the resting visual state from the store", () => {
-    act(() => usePetStore.setState({ visualState: "thinking" }))
-    const { result } = renderHook(() => usePetAnimationState(false))
-    expect(result.current.state).toBe("thinking")
+  it("returns the resting visual state it was given", () => {
+    const { result } = renderHook(() => usePetAnimationState("sleeping", false))
+    expect(result.current.state).toBe("sleeping")
     expect(result.current.oneShot).toBeNull()
   })
 
   it("plays a queued one-shot then returns to rest", () => {
-    const { result } = renderHook(() => usePetAnimationState(false))
+    const { result } = renderHook(() => usePetAnimationState("idle", false))
     act(() => usePetStore.getState().enqueueOneShot("wave"))
     expect(result.current.oneShot).toBe("wave")
     // wave lasts 0.9s
@@ -34,7 +33,7 @@ describe("usePetAnimationState", () => {
   })
 
   it("plays queued one-shots one at a time", () => {
-    const { result } = renderHook(() => usePetAnimationState(false))
+    const { result } = renderHook(() => usePetAnimationState("idle", false))
     act(() => {
       usePetStore.getState().enqueueOneShot("wave")
       usePetStore.getState().enqueueOneShot("happy")
@@ -47,7 +46,7 @@ describe("usePetAnimationState", () => {
   })
 
   it("drains the queue without playing under reduced motion", () => {
-    const { result } = renderHook(() => usePetAnimationState(true))
+    const { result } = renderHook(() => usePetAnimationState("idle", true))
     act(() => {
       usePetStore.getState().enqueueOneShot("wave")
       usePetStore.getState().enqueueOneShot("happy")

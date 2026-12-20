@@ -29,7 +29,6 @@ const NAVIGATION_ARTWORK: Partial<Record<string, MobileSpotIconName>> = {
   "glance:recents": "command-history",
   "glance:quota": "subscription",
   "glance:agenda": "scheduler",
-  "glance:pet": "pet",
   "glance:start": "goals",
   "cognia-config-governance:config-governance": "security",
   team_builtin_brainstorm: "skills",

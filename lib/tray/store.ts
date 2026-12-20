@@ -96,6 +96,54 @@ export function migrateRetiredNativePayloads(stored: TrayMenuItem[]): TrayMenuIt
   return changed ? out : stored
 }
 
+/** The id namespace of the items the app ships in `DEFAULT_TRAY_ITEMS`. */
+const BUILT_IN_ID_PREFIX = "tray."
+
+function collectItemIds(items: readonly TrayMenuItem[], into: Set<string>): Set<string> {
+  for (const item of items) {
+    into.add(item.id)
+    if (item.kind === "submenu") collectItemIds(item.items, into)
+  }
+  return into
+}
+
+/**
+ * Drop stored items in the built-in `tray.` namespace that the current
+ * catalogue (`DEFAULT_TRAY_ITEMS`) does not ship, recursing into submenus.
+ *
+ * The layout persists whole items, so a built-in the app stopped shipping
+ * would otherwise keep its row, under a label key that no longer resolves
+ * and with a payload nothing handles. Items the user added in the tray editor
+ * (`user:` ids) are theirs and are kept whatever they name. Returns the same
+ * array reference when nothing was dropped and writes nothing back, like
+ * {@link ensureSyntheticEntries}: the next `setItems` persists the pruned
+ * layout.
+ */
+export function dropUnknownBuiltinItems(stored: TrayMenuItem[]): TrayMenuItem[] {
+  const catalogue = collectItemIds(DEFAULT_TRAY_ITEMS, new Set())
+  const prune = (items: TrayMenuItem[]): TrayMenuItem[] => {
+    let changed = false
+    const out: TrayMenuItem[] = []
+    for (const item of items) {
+      if (item.id.startsWith(BUILT_IN_ID_PREFIX) && !catalogue.has(item.id)) {
+        changed = true
+        continue
+      }
+      if (item.kind === "submenu") {
+        const children = prune(item.items)
+        if (children !== item.items) {
+          changed = true
+          out.push({ ...item, items: children })
+          continue
+        }
+      }
+      out.push(item)
+    }
+    return changed ? out : items
+  }
+  return prune(stored)
+}
+
 /**
  * Merge a stored (possibly partial / stale-shaped) prefs blob over defaults.
  *
@@ -128,10 +176,12 @@ export const useTrayStore = create<TrayState>((set, get) => ({
         getPref<string>(TRAY_TOOLTIP_PREF),
         getPref<Partial<TrayDisplayPrefs>>(TRAY_DISPLAY_PREF),
       ])
+      const kept = storedItems?.length
+        ? dropUnknownBuiltinItems(migrateRetiredNativePayloads(storedItems))
+        : []
       set({
-        items: storedItems?.length
-          ? ensureSyntheticEntries(migrateRetiredNativePayloads(storedItems))
-          : DEFAULT_TRAY_ITEMS,
+        // A layout with nothing left after the prune reads like an empty one.
+        items: kept.length ? ensureSyntheticEntries(kept) : DEFAULT_TRAY_ITEMS,
         tooltip: storedTooltip ?? "Cognia",
         display: mergeDisplay(storedDisplay),
         hydrated: true,

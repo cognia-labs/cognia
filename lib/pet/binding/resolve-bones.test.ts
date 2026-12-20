@@ -11,7 +11,6 @@ function bones(): PetBones {
     shiny: true,
     bodyType: "round",
     palette: { primary: "#a", secondary: "#b", accent: "#c" },
-    stats: { debugging: 1, patience: 1, chaos: 1, wisdom: 1, snark: 1 },
   }
 }
 
@@ -67,6 +66,5 @@ describe("applyCosmeticOverlay", () => {
     expect(out.rarity).toBe("legendary")
     expect(out.stars).toBe(5)
     expect(out.shiny).toBe(true)
-    expect(out.stats).toEqual(bones().stats)
   })
 })

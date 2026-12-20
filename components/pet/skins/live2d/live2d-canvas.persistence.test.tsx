@@ -80,7 +80,6 @@ it("updates the mounted canvas after a real Dexie save without a rerender or mod
     <Live2dCanvas
       modelId={row.id}
       bones={generateBones("persistence-regression")}
-      stage="adult"
       state="idle"
       oneShot={null}
       reducedMotion={false}
