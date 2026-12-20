@@ -44,7 +44,11 @@ pub struct SandboxCommand {
     pub env: BTreeMap<String, String>,
 
     /// Optional stdin payload (e.g. for `bash -c "..."` plus piped input).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_stdin"
+    )]
     pub stdin: Option<Vec<u8>>,
 
     /// Wall-clock timeout. When it fires the backend kills the whole sandbox
@@ -55,6 +59,32 @@ pub struct SandboxCommand {
     /// the renderer must opt into that explicitly.
     #[serde(with = "duration_secs")]
     pub timeout: Duration,
+}
+
+/// Accept UTF-8 directly while preserving the legacy binary byte array. A
+/// visitor avoids staging large arrays in an untagged intermediate value.
+fn deserialize_stdin<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+    struct Input;
+    impl<'de> serde::de::Visitor<'de> for Input {
+        type Value = Option<Vec<u8>>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("UTF-8 text, a byte array or null")
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_str<E>(self, text: &str) -> Result<Self::Value, E> {
+            Ok(Some(text.as_bytes().to_vec()))
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            Vec::<u8>::deserialize(serde::de::value::SeqAccessDeserializer::new(seq)).map(Some)
+        }
+    }
+    d.deserialize_any(Input)
 }
 
 /// Network egress shape. Each variant is honoured differently per backend:
@@ -176,7 +206,7 @@ pub struct SandboxResult {
     /// UTF-8 stderr. Non-UTF-8 bytes are lossy-replaced.
     pub stderr: String,
     /// Wall-clock duration the child ran for.
-    #[serde(with = "duration_secs")]
+    #[serde(with = "elapsed_secs")]
     pub duration: Duration,
     /// True if the command was killed by the timeout watchdog.
     pub timed_out: bool,
@@ -287,6 +317,20 @@ pub struct ProbeReport {
     pub detail: String,
 }
 
+/// Result timing is fractional seconds. Deadlines keep their integer protocol.
+mod elapsed_secs {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::time::Duration;
+
+    pub fn serialize<S: Serializer>(d: &Duration, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_f64(d.as_secs_f64())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+        Duration::try_from_secs_f64(f64::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Helper module for `serde(with = …)` on `Duration` — emits a plain
 /// integer-seconds count rather than the default `{secs, nanos}` blob that
 /// would otherwise pollute IPC payloads.
@@ -313,6 +357,21 @@ mod duration_secs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subsecond_duration_and_text_input_survive_ipc() {
+        let result: SandboxResult = serde_json::from_value(serde_json::json!({
+            "exit_code": 0, "stdout": "", "stderr": "", "duration": 0.02125, "timed_out": false
+        }))
+        .unwrap();
+        assert_eq!(result.duration, Duration::from_micros(21_250));
+        assert_eq!(serde_json::to_value(result).unwrap()["duration"], 0.02125);
+        let command: SandboxCommand = serde_json::from_value(serde_json::json!({
+            "argv": ["cat"], "cwd": "/tmp", "stdin": "文💡\0", "timeout": 3
+        }))
+        .unwrap();
+        assert_eq!(command.stdin.unwrap(), "文💡\0".as_bytes());
+    }
 
     #[test]
     fn legacy_envelopes_have_unknown_network_evidence() {

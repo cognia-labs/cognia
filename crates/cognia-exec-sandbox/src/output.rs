@@ -1,8 +1,24 @@
 //! Bounded per-stream output capture shared by native sandbox backends.
 
+use std::sync::Mutex;
 #[cfg(any(target_os = "linux", test))]
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
+
+/// Only the serialized CLI calls this. The desktop never installs a hook.
+/// Replacing it even on silent requests prevents cross-command notifications.
+static FIRST_OUTPUT: Mutex<Option<fn()>> = Mutex::new(None);
+
+pub fn set_one_shot_output_hook(callback: Option<fn()>) {
+    *FIRST_OUTPUT.lock().unwrap() = callback;
+}
+
+fn report_first_output() {
+    let callback = FIRST_OUTPUT.lock().unwrap().take();
+    if let Some(callback) = callback {
+        callback();
+    }
+}
 
 pub const MAX_OUTPUT_BYTES: usize = 1_000_000;
 const TRUNCATION_MARKER: &str = "\n... (truncated)";
@@ -13,6 +29,7 @@ pub(crate) struct CappedOutput<R> {
     kept: Vec<u8>,
     truncated: bool,
     finished: bool,
+    report_output: bool,
 }
 
 impl<R> CappedOutput<R>
@@ -25,6 +42,7 @@ where
             kept: Vec::with_capacity(8192),
             truncated: false,
             finished: false,
+            report_output: true,
         }
     }
 
@@ -34,6 +52,10 @@ where
             match self.reader.read(&mut buffer).await {
                 Ok(0) => self.finished = true,
                 Ok(read) => {
+                    if self.report_output {
+                        self.report_output = false;
+                        report_first_output();
+                    }
                     let remaining = MAX_OUTPUT_BYTES.saturating_sub(self.kept.len());
                     let take = remaining.min(read);
                     self.kept.extend_from_slice(&buffer[..take]);
@@ -50,9 +72,19 @@ where
     }
 
     pub(crate) fn finish(self) -> (String, bool) {
-        let text = String::from_utf8_lossy(&self.kept).into_owned();
+        let text = String::from_utf8(self.kept)
+            .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned());
         truncate_utf8(text, MAX_OUTPUT_BYTES, self.truncated || !self.finished)
     }
+}
+
+/// Linux preflight reads helper versions before the target has even started.
+#[cfg(target_os = "linux")]
+pub(crate) async fn read_probe_capped<R: AsyncRead + Unpin>(reader: R) -> (String, bool) {
+    let mut output = CappedOutput::new(reader);
+    output.report_output = false;
+    output.drain().await;
+    output.finish()
 }
 
 pub async fn read_capped<R>(reader: R) -> (String, bool)

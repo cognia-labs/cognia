@@ -405,8 +405,18 @@ async fn maybe_start_proxy(
 /// (3) dangerous-env scrubbing; (4) backend-owned network enforcement. Only then does it
 /// hand off to the per-platform backend.
 pub async fn run_confined(
+    command: crate::types::SandboxCommand,
+    policy: crate::types::SandboxPolicy,
+) -> Result<crate::types::SandboxResult, crate::types::SandboxError> {
+    run_confined_cancellable(command, policy, None).await
+}
+
+/// Preserve every confinement gate and let the backend reap the process tree
+/// on Stop. Dropping a running backend future cannot confirm that cleanup.
+pub async fn run_confined_cancellable(
     mut command: crate::types::SandboxCommand,
     policy: crate::types::SandboxPolicy,
+    cancel: Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> Result<crate::types::SandboxResult, crate::types::SandboxError> {
     use crate::types::SandboxError;
 
@@ -447,7 +457,7 @@ pub async fn run_confined(
 
     // macOS owns a TCP proxy here; Linux creates its Unix bridge in run().
     let mut proxy = maybe_start_proxy(&mut command, &policy).await?;
-    let result = backend.run(command, policy).await;
+    let result = backend.run_cancellable(command, policy, cancel).await;
     if let Some(proxy) = proxy.as_mut() {
         proxy
             .shutdown()
@@ -459,9 +469,237 @@ pub async fn run_confined(
     result
 }
 
+/// Run an already configured command. Unix callers must configure a private
+/// process group. This helper only owns I/O and process lifecycle, never policy.
+pub async fn capture_process_group(
+    command: &mut tokio::process::Command,
+    input: Option<&[u8]>,
+    timeout: std::time::Duration,
+    mut cancel: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> Result<crate::types::SandboxResult, crate::types::SandboxError> {
+    use crate::types::{SandboxError, SandboxResult};
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    use tokio::sync::oneshot::error::TryRecvError;
+
+    let started = Instant::now();
+    if cancel
+        .as_mut()
+        .is_some_and(|receiver| receiver.try_recv() != Err(TryRecvError::Empty))
+    {
+        return Ok(interrupted(false));
+    }
+    let mut child = command
+        .kill_on_drop(true)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| SandboxError::BackendFailed {
+            reason: format!("failed to spawn {:?}: {e}", command.as_std().get_program()),
+        })?;
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let capture = async { tokio::join!(output::read_capped(stdout), output::read_capped(stderr)) };
+    let wait = wait_for_group(&mut child, input, timeout, cancel);
+    tokio::pin!(capture, wait);
+    // Keep readers owned by this future. Even an escaped pipe writer cannot
+    // leave an orphan capture task or extend a completed Stop indefinitely.
+    let ((exit_code, timed_out), ((stdout, stdout_truncated), (stderr, stderr_truncated))) = tokio::select! {
+        result = &mut wait => {
+            let status = result?;
+            let streams = tokio::time::timeout(Duration::from_secs(2), capture)
+                .await.map_err(|_| SandboxError::BackendFailed {
+                    reason: "process output pipes remained open after teardown".into(),
+                })?;
+            (status, streams)
+        }
+        streams = &mut capture => (wait.await?, streams),
+    };
+    Ok(SandboxResult {
+        network: Default::default(),
+        exit_code,
+        stdout,
+        stderr,
+        duration: started.elapsed(),
+        timed_out,
+        stdout_truncated,
+        stderr_truncated,
+    })
+}
+
+fn interrupted(timed_out: bool) -> crate::types::SandboxResult {
+    crate::types::SandboxResult {
+        exit_code: if timed_out { -1 } else { 130 },
+        stdout: String::new(),
+        stderr: String::new(),
+        duration: std::time::Duration::ZERO,
+        timed_out,
+        stdout_truncated: false,
+        stderr_truncated: false,
+        network: Default::default(),
+    }
+}
+
+/// Drive stdin and exit under one deadline.
+async fn wait_for_group(
+    child: &mut tokio::process::Child,
+    input: Option<&[u8]>,
+    timeout: std::time::Duration,
+    cancel: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> Result<(i32, bool), crate::types::SandboxError> {
+    use crate::types::SandboxError;
+    use std::time::Duration;
+    use tokio::io::AsyncWriteExt;
+
+    // Keep an abort/error fallback even if the caller drops this future.
+    struct GroupCleanup(Option<u32>);
+    impl Drop for GroupCleanup {
+        fn drop(&mut self) {
+            let Some(pid) = self.0 else { return };
+            // taskkill can block up to a second. Keep the async executor free
+            // even when a caller drops the future during cancellation.
+            #[cfg(windows)]
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || proc_group::kill_process_group(Some(pid)));
+                return;
+            }
+            proc_group::kill_process_group(Some(pid));
+        }
+    }
+    let pid = child.id();
+    let mut cleanup = GroupCleanup(pid);
+    let operation = async {
+        if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
+            stdin.write_all(bytes).await?;
+        }
+        child.wait().await
+    };
+    let outcome = tokio::select! {
+        biased;
+        _ = traits::wait_for_cancel(cancel) => Ok((130, false)),
+        _ = tokio::time::sleep(timeout), if !timeout.is_zero() => Ok((-1, true)),
+        result = operation => result.map(|status| (status.code().unwrap_or(-1), false)),
+    };
+    if child.id().is_some() {
+        // Stop and timeout can both race a blocked write, before wait starts.
+        #[cfg(windows)]
+        let _ = tokio::task::spawn_blocking(move || proc_group::kill_process_group(pid)).await;
+        #[cfg(unix)]
+        proc_group::kill_process_group(pid);
+        let _ = child.start_kill();
+        tokio::time::timeout(Duration::from_secs(2), child.wait())
+            .await
+            .map_err(|_| SandboxError::BackendFailed {
+                reason: "process reap timed out".into(),
+            })?
+            .map_err(|e| SandboxError::BackendFailed {
+                reason: format!("reap failed: {e}"),
+            })?;
+    }
+    // Successful exits can also leave descendants holding pipe writers.
+    #[cfg(unix)]
+    proc_group::kill_process_group_and_wait(pid, Duration::from_secs(2))
+        .await
+        .map_err(|reason| SandboxError::BackendFailed { reason })?;
+    cleanup.0 = None;
+    outcome.map_err(|e| SandboxError::BackendFailed {
+        reason: format!("process I/O failed: {e}"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancellation_during_setup_skips_spawn() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tx.send(()).unwrap();
+        let mut command = tokio::process::Command::new("missing-cancelled-program");
+        let result = capture_process_group(&mut command, None, std::time::Duration::ZERO, Some(rx))
+            .await
+            .unwrap();
+        assert_eq!(result.exit_code, 130);
+        assert!(!result.timed_out);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancel_and_deadline_both_interrupt_blocked_stdin_and_reap() {
+        for stop in [true, false] {
+            let mut command = tokio::process::Command::new("/bin/sleep");
+            command
+                .arg("5")
+                .stdin(std::process::Stdio::piped())
+                .kill_on_drop(true);
+            proc_group::apply_process_group(&mut command);
+            let mut child = command.spawn().unwrap();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let bytes = vec![0; 2_000_000];
+            let deadline = if stop {
+                Duration::from_secs(3)
+            } else {
+                Duration::from_millis(50)
+            };
+            let (outcome, _) = tokio::join!(
+                wait_for_group(&mut child, Some(&bytes), deadline, stop.then_some(rx)),
+                async {
+                    if stop {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        tx.send(()).unwrap();
+                    }
+                }
+            );
+            assert_eq!(
+                outcome.unwrap(),
+                if stop { (130, false) } else { (-1, true) }
+            );
+            assert!(child.id().is_none());
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn confined_stop_keeps_partial_output_and_stops_background_writers() {
+        if !current_backend().is_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let run = tokio::spawn(run_confined_cancellable(
+            SandboxCommand {
+                argv: vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "printf partial; (echo ready > ready; /bin/sleep 0.4; echo late > late) & wait"
+                        .into(),
+                ],
+                cwd: root.clone(),
+                env: Default::default(),
+                stdin: None,
+                timeout: Duration::from_secs(5),
+            },
+            bash_policy(NetworkPolicy::Off, vec![root.clone()]),
+            Some(rx),
+        ));
+        while !root.join("ready").exists() {
+            assert!(!run.is_finished(), "background writer did not start");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tx.send(()).unwrap();
+        let result = run.await.unwrap().unwrap();
+        assert_eq!(result.exit_code, 130);
+        assert!(!result.timed_out);
+        assert_eq!(result.stdout, "partial");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!root.join("late").exists());
+    }
 
     #[tokio::test]
     async fn current_backend_uses_per_platform_dispatch() {

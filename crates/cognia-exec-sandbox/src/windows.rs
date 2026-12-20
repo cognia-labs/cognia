@@ -339,60 +339,22 @@ impl WindowsSandboxBackend {
         command: &SandboxCommand,
         policy: &SandboxPolicy,
         filesystem: &FilesystemPlan,
+        cancel: Option<tokio::sync::oneshot::Receiver<()>>,
     ) -> Result<SandboxResult, SandboxError> {
         let args = build_wsl_bwrap_args(command, policy, filesystem)?;
-        let started = Instant::now();
         let host_timeout = if command.timeout.is_zero() {
-            300
+            Duration::from_secs(300)
         } else {
-            command
-                .timeout
-                .as_secs()
-                .saturating_add(u64::from(command.timeout.subsec_nanos() != 0))
+            command.timeout
         };
-        let mut child = Command::new("wsl.exe")
-            .args(&args)
-            .kill_on_drop(true)
-            .stdin(if command.stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| SandboxError::BackendFailed {
-                reason: format!("spawn wsl.exe bwrap: {e}"),
-            })?;
-        let stdin_payload = command.stdin.clone();
-        let operation = async {
-            if let Some(payload) = stdin_payload {
-                if let Some(mut stdin) = child.stdin.take() {
-                    stdin.write_all(&payload).await?;
-                    stdin.shutdown().await?;
-                }
-            }
-            child.wait_with_output().await
-        };
-        let output = timeout(Duration::from_secs(host_timeout), operation)
-            .await
-            .map_err(|_| SandboxError::Timeout {
-                seconds: host_timeout,
-            })?
-            .map_err(|e| SandboxError::BackendFailed {
-                reason: format!("wsl2 bwrap wait failed: {e}"),
-            })?;
-        let (stdout, stdout_truncated) = crate::output::truncate_utf8(
-            String::from_utf8_lossy(&output.stdout).into_owned(),
-            crate::output::MAX_OUTPUT_BYTES,
-            false,
-        );
-        let (stderr, stderr_truncated) = crate::output::truncate_utf8(
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-            crate::output::MAX_OUTPUT_BYTES,
-            false,
-        );
-        let network = match policy {
+        let mut result = crate::capture_process_group(
+            Command::new("wsl.exe").args(&args),
+            command.stdin.as_deref(),
+            host_timeout,
+            cancel,
+        )
+        .await?;
+        result.network = match policy {
             SandboxPolicy::Bash {
                 network: NetworkPolicy::Off,
                 ..
@@ -403,16 +365,7 @@ impl WindowsSandboxBackend {
             },
             _ => network_report(policy),
         };
-        Ok(SandboxResult {
-            network,
-            exit_code: output.status.code().unwrap_or(-1),
-            stdout,
-            stderr,
-            duration: started.elapsed(),
-            timed_out: false,
-            stdout_truncated,
-            stderr_truncated,
-        })
+        Ok(result)
     }
 }
 
@@ -716,8 +669,17 @@ struct RunnerConfinement {
 impl SandboxedExec for WindowsSandboxBackend {
     async fn run(
         &self,
+        command: SandboxCommand,
+        policy: SandboxPolicy,
+    ) -> Result<SandboxResult, SandboxError> {
+        self.run_cancellable(command, policy, None).await
+    }
+
+    async fn run_cancellable(
+        &self,
         mut command: SandboxCommand,
         policy: SandboxPolicy,
+        cancel: Option<tokio::sync::oneshot::Receiver<()>>,
     ) -> Result<SandboxResult, SandboxError> {
         crate::env::filter_env(&mut command.env);
         // Reserve a private per-run scratch path; it is never interpreted as
@@ -742,13 +704,17 @@ impl SandboxedExec for WindowsSandboxBackend {
         let needs_wsl_confinement =
             filesystem.has_roots() || matches!(network_request(&policy), "off" | "allowlist");
         if needs_wsl_confinement && self.wsl_bwrap_available() {
-            return self.run_via_wsl_bwrap(&command, &policy, &filesystem).await;
+            return self
+                .run_via_wsl_bwrap(&command, &policy, &filesystem, cancel)
+                .await;
         }
         let runner = match self.runner_path() {
             Ok(path) => path,
             Err(err) => {
                 if self.wsl_bwrap_available() {
-                    return self.run_via_wsl_bwrap(&command, &policy, &filesystem).await;
+                    return self
+                        .run_via_wsl_bwrap(&command, &policy, &filesystem, cancel)
+                        .await;
                 }
                 return Err(err);
             }
@@ -758,6 +724,11 @@ impl SandboxedExec for WindowsSandboxBackend {
         if command.stdin.is_some() {
             return Err(unavailable(
                 "windows_runner_stdin_unsupported: v2 stdin carries the request",
+            ));
+        }
+        if cancel.is_some() {
+            return Err(unavailable(
+                "native Windows runner does not support cancellation",
             ));
         }
         #[cfg(windows)]
@@ -1122,17 +1093,23 @@ mod tests {
             .unwrap()
             .set_modified(modified)
             .unwrap();
-        assert_eq!(std::fs::metadata(&runner).unwrap().modified().unwrap(), modified);
+        assert_eq!(
+            std::fs::metadata(&runner).unwrap().modified().unwrap(),
+            modified
+        );
         assert!(cached_capabilities(&runner, |_| Err("new runner refused".into())).is_err());
         std::fs::write(&runner, "replacement").unwrap();
         assert!(cached_capabilities(&runner, |_| Err("new runner refused".into())).is_err());
         std::fs::write(&runner, "v2").unwrap();
         let changed = runner.clone();
-        assert!(cached_capabilities(&runner, move |_| {
-            std::fs::write(&changed, "swapped").unwrap();
-            Ok(capabilities())
-        })
-        .is_err(), "a runner replaced during the probe is not trusted");
+        assert!(
+            cached_capabilities(&runner, move |_| {
+                std::fs::write(&changed, "swapped").unwrap();
+                Ok(capabilities())
+            })
+            .is_err(),
+            "a runner replaced during the probe is not trusted"
+        );
         let other = dir.path().join("other.exe");
         std::fs::write(&other, "v2").unwrap();
         assert!(cached_capabilities(&other, |_| Err("different path".into())).is_err());
@@ -1190,6 +1167,12 @@ printf '%s' '{{"exit_code":0,"stdout":"ok","stderr":"","duration_ms":1,"timed_ou
         let health = backend.health();
         assert!(health.available);
         assert!(!health.windows_capabilities.unwrap().filesystem_enforcement);
+        let (_stop, cancel) = tokio::sync::oneshot::channel();
+        let unsupported = backend
+            .run_cancellable(command.clone(), policy(NetworkPolicy::On), Some(cancel))
+            .await;
+        assert!(matches!(unsupported, Err(SandboxError::Unavailable { .. })));
+        assert!(!install.path().join("request.json").exists());
         let mut rooted = policy(NetworkPolicy::On);
         if let SandboxPolicy::Bash { writable, .. } = &mut rooted {
             writable.push(install.path().to_path_buf());

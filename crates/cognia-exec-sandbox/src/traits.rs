@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use tokio::sync::oneshot;
 
 use crate::types::{
     NetworkPolicy, ProbeReport, SandboxCommand, SandboxError, SandboxHealth, SandboxPolicy,
@@ -27,6 +28,16 @@ use crate::types::{
 /// Monotonic per-process counter so concurrent probes never collide on their
 /// temp paths (no `rand`/`Instant`-based naming needed).
 static PROBE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// A dropped sender also requests cleanup. Anonymous runs have no sender.
+pub(crate) async fn wait_for_cancel(cancel: Option<oneshot::Receiver<()>>) {
+    match cancel {
+        Some(receiver) => {
+            let _ = receiver.await;
+        }
+        None => std::future::pending().await,
+    }
+}
 
 /// Build a `SandboxCommand` that runs `script` through the platform shell with
 /// `cwd` as the working directory and a short timeout. Used only by the
@@ -56,6 +67,22 @@ pub trait SandboxedExec: Send + Sync {
         command: SandboxCommand,
         policy: SandboxPolicy,
     ) -> Result<SandboxResult, SandboxError>;
+
+    /// An addressable run must finish teardown before returning exit 130.
+    /// Refuse the request if a backend cannot provide this lifecycle.
+    async fn run_cancellable(
+        &self,
+        command: SandboxCommand,
+        policy: SandboxPolicy,
+        cancel: Option<oneshot::Receiver<()>>,
+    ) -> Result<SandboxResult, SandboxError> {
+        if cancel.is_some() {
+            return Err(SandboxError::Unavailable {
+                reason: "backend does not support cancellation".into(),
+            });
+        }
+        self.run(command, policy).await
+    }
 
     /// Cheap availability check. False when first-time setup is needed
     /// (Windows synthetic-user creation, bwrap binary missing, etc.).
@@ -214,6 +241,18 @@ pub trait SandboxedExec: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancellation_is_opt_in_and_sender_drop_requests_cleanup() {
+        let (sender, receiver) = oneshot::channel();
+        drop(sender);
+        tokio::select! {
+            biased;
+            _ = wait_for_cancel(None) => panic!("anonymous run cancelled"),
+            _ = wait_for_cancel(Some(receiver)) => {}
+            _ = std::future::ready(()) => panic!("lost cancellation"),
+        }
+    }
 
     /// A backend that runs nothing and answers each probe from a script, so
     /// every branch of the default `probe_confinement` can be driven without

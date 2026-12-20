@@ -23,13 +23,9 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
-use tokio::time::timeout;
 
 use crate::sbpl;
 use crate::sbpl::push_loopback_proxy_network_rule;
@@ -37,16 +33,6 @@ use crate::traits::SandboxedExec;
 use crate::types::{
     NetworkPolicy, SandboxCommand, SandboxError, SandboxHealth, SandboxPolicy, SandboxResult,
 };
-
-/// Cancellation and early errors must signal the group too. A successful
-/// return additionally waits for positive stop and disarms this fallback.
-struct GroupCleanup(Option<u32>);
-
-impl Drop for GroupCleanup {
-    fn drop(&mut self) {
-        crate::proc_group::kill_process_group(self.0);
-    }
-}
 
 /// Absolute path to the system `sandbox-exec`. Apple ships it as part of
 /// the base install; we verify presence in `is_available()`.
@@ -65,8 +51,17 @@ impl MacOsSandboxBackend {
 impl SandboxedExec for MacOsSandboxBackend {
     async fn run(
         &self,
+        command: SandboxCommand,
+        policy: SandboxPolicy,
+    ) -> Result<SandboxResult, SandboxError> {
+        self.run_cancellable(command, policy, None).await
+    }
+
+    async fn run_cancellable(
+        &self,
         mut command: SandboxCommand,
         policy: SandboxPolicy,
+        cancel: Option<tokio::sync::oneshot::Receiver<()>>,
     ) -> Result<SandboxResult, SandboxError> {
         if command.argv.is_empty() {
             return Err(SandboxError::InvalidPolicy {
@@ -113,17 +108,7 @@ impl SandboxedExec for MacOsSandboxBackend {
         for arg in &command.argv {
             cmd.arg(arg);
         }
-        cmd.current_dir(&command.cwd)
-            .env_clear()
-            .envs(&command.env)
-            .kill_on_drop(true)
-            .stdin(if command.stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        cmd.current_dir(&command.cwd).env_clear().envs(&command.env);
 
         // Opt-in resource limits (RLIMIT_CPU; RLIMIT_AS is Linux-only).
         // Applied to `sandbox-exec` via pre_exec and inherited by the
@@ -150,126 +135,8 @@ impl SandboxedExec for MacOsSandboxBackend {
             });
         }
 
-        let started = Instant::now();
-        let mut child = cmd.spawn().map_err(|e| SandboxError::BackendFailed {
-            reason: format!("failed to spawn sandbox-exec: {e}"),
-        })?;
-        let mut group_cleanup = GroupCleanup(child.id());
-
-        if let Some(payload) = command.stdin {
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin
-                    .write_all(&payload)
-                    .await
-                    .map_err(|e| SandboxError::BackendFailed {
-                        reason: format!("failed to write stdin: {e}"),
-                    })?;
-                drop(stdin);
-            }
-        }
-
-        let timeout_budget = command.timeout;
-        // Capture the pid BEFORE `wait_with_output` consumes the child, so the
-        // timeout branch can signal the process group.
-        let child_pid = child.id();
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| SandboxError::BackendFailed {
-                reason: "sandbox-exec stdout pipe was unavailable".into(),
-            })?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| SandboxError::BackendFailed {
-                reason: "sandbox-exec stderr pipe was unavailable".into(),
-            })?;
-        let stdout_task = tokio::spawn(crate::output::read_capped(stdout));
-        let stderr_task = tokio::spawn(crate::output::read_capped(stderr));
-        let wait_future = child.wait();
-        let timed_out;
-        let status = if timeout_budget.is_zero() {
-            timed_out = false;
-            match wait_future.await {
-                Ok(out) => out,
-                Err(e) => {
-                    stdout_task.abort();
-                    stderr_task.abort();
-                    let _ = stdout_task.await;
-                    let _ = stderr_task.await;
-                    return Err(SandboxError::BackendFailed {
-                        reason: format!("wait failed: {e}"),
-                    });
-                }
-            }
-        } else {
-            match timeout(timeout_budget, wait_future).await {
-                Ok(Ok(out)) => {
-                    timed_out = false;
-                    out
-                }
-                Ok(Err(e)) => {
-                    stdout_task.abort();
-                    stderr_task.abort();
-                    let _ = stdout_task.await;
-                    let _ = stderr_task.await;
-                    return Err(SandboxError::BackendFailed {
-                        reason: format!("wait failed: {e}"),
-                    });
-                }
-                Err(_) => {
-                    // Kill the whole process group (negated pid) so daemonized
-                    // grandchildren die too — `kill_on_drop` would only reap
-                    // `sandbox-exec` itself.
-                    crate::proc_group::kill_process_group(child_pid);
-                    timed_out = true;
-                    match child.wait().await {
-                        Ok(out) => out,
-                        Err(e) => {
-                            stdout_task.abort();
-                            stderr_task.abort();
-                            let _ = stdout_task.await;
-                            let _ = stderr_task.await;
-                            return Err(SandboxError::BackendFailed {
-                                reason: format!("wait after timeout failed: {e}"),
-                            });
-                        }
-                    }
-                }
-            }
-        };
-        // A successful checker can leave a writer behind with redirected
-        // stdio. Reap it before draining pipes, reporting success or releasing
-        // the scratch directory / mounted verification checkout.
-        if let Err(reason) =
-            crate::proc_group::kill_process_group_and_wait(child_pid, Duration::from_secs(2)).await
-        {
-            stdout_task.abort();
-            stderr_task.abort();
-            let _ = stdout_task.await;
-            let _ = stderr_task.await;
-            return Err(SandboxError::BackendFailed { reason });
-        }
-        group_cleanup.0 = None;
-        let (stdout, stdout_truncated) =
-            stdout_task.await.map_err(|e| SandboxError::BackendFailed {
-                reason: format!("stdout capture task failed: {e}"),
-            })?;
-        let (stderr, stderr_truncated) =
-            stderr_task.await.map_err(|e| SandboxError::BackendFailed {
-                reason: format!("stderr capture task failed: {e}"),
-            })?;
-
-        Ok(SandboxResult {
-            network: Default::default(),
-            exit_code: status.code().unwrap_or(-1),
-            stdout,
-            stderr,
-            duration: started.elapsed(),
-            timed_out,
-            stdout_truncated,
-            stderr_truncated,
-        })
+        crate::capture_process_group(&mut cmd, command.stdin.as_deref(), command.timeout, cancel)
+            .await
     }
 
     fn is_available(&self) -> bool {
@@ -600,6 +467,7 @@ fn escape_sbpl(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::time::Duration;
 
     use super::*;
 
@@ -689,7 +557,10 @@ mod tests {
             max_memory_mb: 0,
             max_processes: 0,
         };
-        let result = MacOsSandboxBackend::new().run(command, policy).await.unwrap();
+        let result = MacOsSandboxBackend::new()
+            .run(command, policy)
+            .await
+            .unwrap();
         assert_eq!(result.exit_code, 0, "{}", result.stderr);
         assert_eq!(result.stdout, "allowed");
     }

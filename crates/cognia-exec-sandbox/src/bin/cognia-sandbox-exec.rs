@@ -1,4 +1,4 @@
-//! ADR-0028, host-neutral one-shot sandboxed executor.
+//! ADR-0028, host-neutral sandboxed executor.
 //!
 //! The desktop reaches the T1 OS sandbox through the `sandbox_exec` Tauri
 //! command. Every other host, the standalone `cognia-agent` CLI, the supervised
@@ -16,13 +16,19 @@
 //! filtering proxy, then the per-platform backend (bwrap / sandbox-exec /
 //! Windows runner) with seccomp, rlimits and capped output.
 //!
-//! Protocol (JSON, one document in, one document out):
+//! The optional --worker mode acknowledges cognia-worker-v1 before accepting
+//! bounded, serialized offline Bash requests. Each one calls run_confined anew.
+//! Default protocol (JSON, one document in, one document out):
 //!
 //! ```text
 //!   stdin  {"tool":"bash","command":{...SandboxCommand},"request":{...PolicyRequest}}
 //!   stdout {"ok":true,"result":{...SandboxResult}}
 //!        | {"ok":false,"error":{"kind":"invalid_policy","reason":"..."}}
 //! ```
+//!
+//! With reportFirstOutput=true stdout may start with a single JSON line
+//! {"event":"first_output"} before the authoritative envelope. There is
+//! no payload in the event and silent commands emit no activity.
 //!
 //! The request arrives on **stdin, never argv**: a sandboxed command carries the
 //! caller's environment, which routinely holds tokens, and argv is world-readable
@@ -41,7 +47,7 @@
 //!   --probe   {"ok":true,"probe":{...ProbeReport}}        (spawns real commands)
 //! ```
 
-use std::io::Read;
+use std::io::{BufRead, Read, Write};
 
 use cognia_exec_sandbox::policy::{policy_for, PolicyRequest};
 use cognia_exec_sandbox::types::{SandboxCommand, SandboxError};
@@ -60,6 +66,8 @@ use serde::{Deserialize, Serialize};
 struct ExecRequest {
     tool: String,
     command: SandboxCommand,
+    #[serde(default, rename = "reportFirstOutput")]
+    report_first_output: bool,
     #[serde(default)]
     request: PolicyRequest,
     #[serde(default)]
@@ -84,6 +92,8 @@ enum Envelope {
     Health {
         ok: bool,
         health: cognia_exec_sandbox::types::SandboxHealth,
+        #[serde(rename = "textStdin")]
+        text_stdin: bool,
     },
     Probe {
         ok: bool,
@@ -94,6 +104,7 @@ enum Envelope {
 #[derive(Debug, PartialEq, Eq)]
 enum Mode {
     Exec,
+    Worker,
     Health,
     Probe,
 }
@@ -104,6 +115,7 @@ fn parse_mode(raw: impl IntoIterator<Item = String>) -> Result<Mode, String> {
     for arg in raw {
         let next = match arg.as_str() {
             "--exec" => Mode::Exec,
+            "--worker" => Mode::Worker,
             "--health" => Mode::Health,
             "--probe" => Mode::Probe,
             other => return Err(format!("unknown argument: {other}")),
@@ -111,7 +123,7 @@ fn parse_mode(raw: impl IntoIterator<Item = String>) -> Result<Mode, String> {
         // Two modes in one invocation is a caller bug, and silently keeping the
         // last one would run a spawn the caller may not have wanted.
         if seen && next != mode {
-            return Err("only one of --exec / --health / --probe may be given".into());
+            return Err("only one of --exec / --worker / --health / --probe may be given".into());
         }
         mode = next;
         seen = true;
@@ -155,6 +167,14 @@ async fn run_exec(req: ExecRequest) -> Envelope {
             }
         }
     };
+    fn notify() {
+        let mut stdout = std::io::stdout().lock();
+        let _ = stdout.write_all(b"{\"event\":\"first_output\"}\n");
+        let _ = stdout.flush();
+    }
+    cognia_exec_sandbox::output::set_one_shot_output_hook(
+        req.report_first_output.then_some(notify),
+    );
     match cognia_exec_sandbox::run_confined(req.command, policy).await {
         Ok(result) => Envelope::Exec {
             ok: true,
@@ -169,8 +189,69 @@ async fn run_exec(req: ExecRequest) -> Envelope {
     }
 }
 
+const MAX_FRAME: u64 = 128 * 1024;
+
+#[derive(Deserialize)]
+struct Work {
+    id: u64,
+    request: ExecRequest,
+}
+
+#[derive(Serialize)]
+struct Response {
+    id: u64,
+    reply: Envelope,
+}
+
+fn read_work(reader: &mut impl BufRead) -> Result<Option<Work>, String> {
+    let mut line = Vec::new();
+    let n = reader
+        .take(MAX_FRAME)
+        .read_until(b'\n', &mut line)
+        .map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if line.last() != Some(&b'\n') {
+        return Err("unterminated or oversized worker frame".into());
+    }
+    let work: Work = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
+    let req = &work.request;
+    if !matches!(req.tool.as_str(), "sandbox_bash" | "bash")
+        || req.request.network.as_deref() != Some("off")
+        || req.command.stdin.is_some()
+        || req.command.timeout.is_zero()
+    {
+        return Err("worker requires a bounded offline shell command without stdin".into());
+    }
+    Ok(Some(work))
+}
+
+// Read outside block_on. No background stdin reader or queued commands survive EOF.
+fn serve(runtime: &tokio::runtime::Runtime) -> Result<(), String> {
+    let mut input = std::io::stdin().lock();
+    let mut output = std::io::stdout();
+    writeln!(output, "cognia-worker-v1")
+        .and_then(|_| output.flush())
+        .map_err(|e| e.to_string())?;
+    let mut expected = 1;
+    while let Some(Work { id, request }) = read_work(&mut input)? {
+        if id != expected {
+            return Err("out-of-order worker request".into());
+        }
+        expected += 1;
+        let reply = runtime.block_on(run_exec(request));
+        serde_json::to_writer(&mut output, &Response { id, reply }).map_err(|e| e.to_string())?;
+        writeln!(output)
+            .and_then(|_| output.flush())
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 async fn run(mode: Mode) -> Result<Envelope, String> {
     match mode {
+        Mode::Worker => unreachable!("worker owns its input loop"),
         Mode::Exec => {
             let raw = read_stdin()?;
             Ok(run_exec(parse_request(&raw)?).await)
@@ -178,6 +259,7 @@ async fn run(mode: Mode) -> Result<Envelope, String> {
         Mode::Health => Ok(Envelope::Health {
             ok: true,
             health: cognia_exec_sandbox::current_backend().health(),
+            text_stdin: true,
         }),
         Mode::Probe => Ok(Envelope::Probe {
             ok: true,
@@ -202,10 +284,11 @@ fn main() {
             std::process::exit(2);
         }
     };
-    if let Err(error) = cognia_exec_sandbox::net_proxy::install_upstream_policy(
-        upstream.as_deref(),
-        |name| std::env::var(name).ok(),
-    ) {
+    if let Err(error) =
+        cognia_exec_sandbox::net_proxy::install_upstream_policy(upstream.as_deref(), |name| {
+            std::env::var(name).ok()
+        })
+    {
         if upstream.is_some() {
             eprintln!("cognia-sandbox-exec: upstream proxy policy: {error}");
             std::process::exit(2);
@@ -220,7 +303,9 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
+    // One request at a time. The async pipe drains and egress proxy share
+    // the event loop, without creating a worker pool for every short command.
+    let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
@@ -230,6 +315,13 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if mode == Mode::Worker {
+        if let Err(error) = serve(&runtime) {
+            eprintln!("cognia-sandbox-exec: {error}");
+            std::process::exit(2);
+        }
+        return;
+    }
     match runtime.block_on(run(mode)) {
         Ok(envelope) => match serde_json::to_string(&envelope) {
             Ok(json) => println!("{json}"),
@@ -259,6 +351,21 @@ mod tests {
         assert_eq!(parse_mode(args(&["--exec"])).unwrap(), Mode::Exec);
         assert_eq!(parse_mode(args(&["--health"])).unwrap(), Mode::Health);
         assert_eq!(parse_mode(args(&["--probe"])).unwrap(), Mode::Probe);
+        assert!(parse_mode(args(&["--worker"])).is_ok());
+        assert!(parse_mode(args(&["--worker", "--exec"])).is_err());
+    }
+
+    #[test]
+    fn worker_frames_are_bounded_and_offline() {
+        let frame = r#"{"id":1,"request":{"tool":"bash","command":{"argv":["true"],"cwd":"/tmp","env":{},"timeout":5},"request":{"network":"off"}}}"#;
+        assert!(read_work(&mut frame.as_bytes()).is_err());
+        let line = format!("{frame}\n");
+        assert_eq!(read_work(&mut line.as_bytes()).unwrap().unwrap().id, 1);
+        assert!(read_work(&mut line.replace("off", "on").as_bytes()).is_err());
+        assert!(read_work(&mut line.replace(":5", ":0").as_bytes()).is_err());
+        let too_long = format!("{}{line}", " ".repeat(MAX_FRAME as usize));
+        assert!(read_work(&mut too_long.as_bytes()).is_err());
+        assert!(read_work(&mut "".as_bytes()).unwrap().is_none());
     }
 
     #[test]
@@ -392,8 +499,13 @@ mod tests {
     #[tokio::test]
     async fn health_mode_reports_a_backend_without_spawning() {
         match run(Mode::Health).await.unwrap() {
-            Envelope::Health { ok, health } => {
+            Envelope::Health {
+                ok,
+                health,
+                text_stdin,
+            } => {
                 assert!(ok);
+                assert!(text_stdin);
                 assert!(!health.backend.is_empty());
             }
             other => panic!("expected a health envelope, got {other:?}"),

@@ -30,6 +30,39 @@ pub fn apply_process_group(cmd: &mut Command) {
     }
 }
 
+/// Ensure the spawned child closes every inherited file descriptor >= 3 across
+/// `exec` (ADR-0272 F05). Uses `FD_CLOEXEC` rather than closing descriptors
+/// directly inside `pre_exec` so Rust's own internal exec-error pipe survives
+/// until `execve` completes while every parent socket/DB/file handle is closed.
+pub fn apply_close_inherited_fds(cmd: &mut Command) {
+    #[cfg(unix)]
+    {
+        // SAFETY: only async-signal-safe POSIX calls (`sysconf`, `fcntl`) are
+        // invoked between `fork` and `exec`.
+        unsafe {
+            cmd.pre_exec(|| {
+                let raw_max = libc::sysconf(libc::_SC_OPEN_MAX);
+                let limit = if raw_max <= 3 {
+                    1024
+                } else {
+                    raw_max.min(65_536) as libc::c_int
+                };
+                for fd in 3..limit {
+                    let flags = libc::fcntl(fd, libc::F_GETFD);
+                    if flags != -1 && (flags & libc::FD_CLOEXEC) == 0 {
+                        let _ = libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = cmd;
+    }
+}
+
 /// Terminate the process tree led by `pid`.
 ///
 /// - On Unix: sends `SIGKILL` to the process group led by `pid`. Best-effort:
@@ -621,5 +654,32 @@ mod tests {
             !alive,
             "grandchild {grandchild} should have been killed with the group"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn apply_close_inherited_fds_closes_non_cloexec_parent_descriptors_in_child() {
+        use std::os::unix::io::AsRawFd;
+        use std::process::Stdio;
+
+        let temp = tempfile::NamedTempFile::new().expect("temp file");
+        let fd = temp.as_file().as_raw_fd();
+        // Explicitly clear FD_CLOEXEC to simulate an inheritable parent descriptor.
+        let orig = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        assert_ne!(orig, -1);
+        assert_eq!(
+            unsafe { libc::fcntl(fd, libc::F_SETFD, orig & !libc::FD_CLOEXEC) },
+            0
+        );
+
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg(format!("if exec <&{fd} 2>/dev/null; then echo OPEN; else echo CLOSED; fi"))
+            .stdout(Stdio::piped());
+        apply_close_inherited_fds(&mut cmd);
+        let output = cmd.output().await.expect("run child");
+        // Restore FD_CLOEXEC on parent fd before drop.
+        let _ = unsafe { libc::fcntl(fd, libc::F_SETFD, orig | libc::FD_CLOEXEC) };
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "CLOSED");
     }
 }

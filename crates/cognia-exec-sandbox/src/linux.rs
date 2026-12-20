@@ -94,8 +94,17 @@ fn is_executable(p: &Path) -> bool {
 impl SandboxedExec for LinuxSandboxBackend {
     async fn run(
         &self,
+        command: SandboxCommand,
+        policy: SandboxPolicy,
+    ) -> Result<SandboxResult, SandboxError> {
+        self.run_cancellable(command, policy, None).await
+    }
+
+    async fn run_cancellable(
+        &self,
         mut command: SandboxCommand,
         policy: SandboxPolicy,
+        cancel: Option<tokio::sync::oneshot::Receiver<()>>,
     ) -> Result<SandboxResult, SandboxError> {
         if command.argv.is_empty() {
             return Err(SandboxError::InvalidPolicy {
@@ -123,12 +132,12 @@ impl SandboxedExec for LinuxSandboxBackend {
             })?;
         // The worker owns cleanup even if the caller drops this future. Closing
         // the channel cancels setup, input, output, or wait through one path.
-        let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
-        let worker = tokio::spawn(run_owned(bwrap, command, policy, cancelled));
+        let (caller, cancelled) = tokio::sync::oneshot::channel::<()>();
+        let worker = tokio::spawn(run_owned(bwrap, command, policy, cancelled, cancel));
         let result = worker.await.map_err(|e| SandboxError::BackendFailed {
             reason: format!("sandbox lifecycle worker failed: {e}"),
         })?;
-        drop(cancel);
+        drop(caller);
         result
     }
 
@@ -443,6 +452,7 @@ async fn run_owned(
     command: SandboxCommand,
     policy: SandboxPolicy,
     mut cancelled: tokio::sync::oneshot::Receiver<()>,
+    cancel: Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> Result<SandboxResult, SandboxError> {
     let started = Instant::now();
     let duration = command.timeout;
@@ -461,11 +471,8 @@ async fn run_owned(
         tokio::select! {
             biased;
             _ = &mut cancelled => Err(SandboxError::BackendFailed { reason: "sandbox caller cancelled".into() }),
-            _ = deadline => Ok(SandboxResult {
-                exit_code: -1, stdout: String::new(), stderr: String::new(),
-                duration: started.elapsed(), timed_out: true, stdout_truncated: false,
-                stderr_truncated: false, network: Default::default(),
-            }),
+            _ = crate::traits::wait_for_cancel(cancel) => Ok(crate::interrupted(false)),
+            _ = deadline => Ok(crate::interrupted(true)),
             result = &mut operation => result,
         }
     };
@@ -575,7 +582,7 @@ async fn probe_program(
     let child = resources.child.as_mut().expect("probe child");
     let stdout = child.stdout.take().expect("piped stdout");
     let (status, (output, truncated)) = timeout(Duration::from_secs(3), async {
-        tokio::join!(child.wait(), crate::output::read_capped(stdout))
+        tokio::join!(child.wait(), crate::output::read_probe_capped(stdout))
     })
     .await
     .map_err(|_| setup_error("bridge capability probe timed out"))?;
