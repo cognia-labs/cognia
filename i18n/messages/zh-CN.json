@@ -413,6 +413,7 @@
     "uncategorized": "未分类",
     "undo": "撤销",
     "unfavorite": "取消收藏",
+    "unknownComponent": "未知组件：",
     "unpublish": "取消发布",
     "unpublishFailed": "取消发布失败，请稍后重试。",
     "unpublishSuccess": "已取消发布",
@@ -66754,6 +66755,23 @@
       "title": "效率洞察"
     },
     "workflow": {
+      "defaults": {
+        "attempts": "尝试次数",
+        "backoff": "退避方式",
+        "baseDelay": "基础延迟",
+        "concurrentRuns": "并发运行数",
+        "errorPolicy": "出错策略",
+        "maxDelay": "最大延迟",
+        "milliseconds": "{count} 毫秒",
+        "retryDescription": "逐步生效，节点自己的设置优先。",
+        "retryTitle": "重试默认值",
+        "runPolicyDescription": "每个新建的工作流在创建时继承这些设置。",
+        "runPolicyTitle": "运行策略",
+        "runTimeout": "运行超时",
+        "seconds": "{count} 秒",
+        "secretsDescription": "工作流只按 id 引用密钥，工作流 JSON 里不会嵌入任何敏感内容。在「设置 → 提供商」配置提供商密钥，在「设置 → 订阅」配置 Anthropic OAuth。Tauri 版本使用系统钥匙串；Web 模式退回到浏览器内的存储。",
+        "secretsTitle": "密钥与凭据"
+      },
       "fanout": {
         "adapterLabel": "适配器",
         "adapterPlaceholder": "选择已连接的适配器",
@@ -66769,6 +66787,15 @@
         "removeAria": "移除订阅",
         "removeSuccess": "已移除订阅。",
         "title": "运行进度同步"
+      },
+      "runs": {
+        "emptyDescription": "工作流一开始运行（手动、按计划或响应平台事件），运行记录就会出现在这里。",
+        "emptyTitle": "还没有运行记录",
+        "open": "打开",
+        "started": "开始时间",
+        "status": "状态",
+        "trigger": "触发方式",
+        "workflow": "工作流"
       }
     },
     "workspaceTrust": {

@@ -5,7 +5,7 @@
 import React from "react"
 import { render, screen } from "@testing-library/react"
 import { A2UIFallback } from "./a2ui-fallback"
-import type { A2UIBaseComponent } from "@/types/a2ui/schema"
+import type { A2UIBaseComponent } from "@cognia/plugin-contract/types/a2ui/schema"
 
 const createMockComponent = (overrides: Partial<A2UIBaseComponent> = {}): A2UIBaseComponent => ({
   id: "test-fallback",
@@ -77,12 +77,18 @@ describe("A2UIFallback", () => {
       expect(container.firstChild).toHaveStyle({ padding: "20px" })
     })
 
-    it("should have warning border styling", () => {
+    it("should use the amber warning tone on a borderless alert", () => {
       const { container } = render(
         <A2UIFallback {...defaultProps} component={createMockComponent()} onAction={jest.fn()} />
       )
 
-      expect(container.firstChild).toHaveClass("border-dashed", "border-amber-300")
+      // The design system's Alert is borderless (it appends `border-transparent`
+      // after any caller class), so the warning reads through tone alone.
+      expect(container.firstChild).toHaveClass(
+        "bg-amber-50",
+        "text-amber-700",
+        "border-transparent"
+      )
     })
   })
 

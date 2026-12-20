@@ -413,6 +413,7 @@
     "uncategorized": "Uncategorized",
     "undo": "Undo",
     "unfavorite": "Unfavorite",
+    "unknownComponent": "Unknown component:",
     "unpublish": "Unpublish",
     "unpublishFailed": "Failed to unpublish app. Please try again.",
     "unpublishSuccess": "App unpublished",
@@ -66754,6 +66755,23 @@
       "title": "Efficiency findings"
     },
     "workflow": {
+      "defaults": {
+        "attempts": "Attempts",
+        "backoff": "Backoff",
+        "baseDelay": "Base delay",
+        "concurrentRuns": "Concurrent runs",
+        "errorPolicy": "Error policy",
+        "maxDelay": "Max delay",
+        "milliseconds": "{count} ms",
+        "retryDescription": "Applies per-step unless the node overrides it.",
+        "retryTitle": "Retry defaults",
+        "runPolicyDescription": "Inherited by every new workflow at creation time.",
+        "runPolicyTitle": "Run policy",
+        "runTimeout": "Run timeout",
+        "seconds": "{count, plural, one {# second} other {# seconds}}",
+        "secretsDescription": "Workflows reference secrets by id only — nothing sensitive is ever embedded in the workflow JSON. Configure provider keys in Settings → Providers and Anthropic OAuth in Settings → Subscription. Tauri builds use the OS keyring; web-mode falls back to a per-browser store.",
+        "secretsTitle": "Secrets & credentials"
+      },
       "fanout": {
         "adapterLabel": "Adapter",
         "adapterPlaceholder": "Pick a connected adapter",
@@ -66769,6 +66787,15 @@
         "removeAria": "Remove subscription",
         "removeSuccess": "Subscription removed.",
         "title": "Run progress fan-out"
+      },
+      "runs": {
+        "emptyDescription": "Runs will appear here as soon as workflows start firing — manually, on a schedule, or in response to platform events.",
+        "emptyTitle": "No runs yet",
+        "open": "Open",
+        "started": "Started",
+        "status": "Status",
+        "trigger": "Trigger",
+        "workflow": "Workflow"
       }
     },
     "workspaceTrust": {

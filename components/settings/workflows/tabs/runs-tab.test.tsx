@@ -49,3 +49,24 @@ describe("RunsTab", () => {
     expect(screen.getByText("Nightly sync")).toBeInTheDocument()
   })
 })
+
+describe("RunsTab labels", () => {
+  it("labels the columns and the open link from the message catalog", () => {
+    liveRef.value = [row()]
+    render(<RunsTab />)
+    for (const header of ["Workflow", "Status", "Trigger", "Started"])
+      expect(screen.getByRole("columnheader", { name: header })).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Open" })).toHaveAttribute(
+      "href",
+      "/workflows/run?id=wf1&runId=r1"
+    )
+  })
+
+  it("explains the empty state from the message catalog", () => {
+    liveRef.value = []
+    render(<RunsTab />)
+    expect(
+      screen.getByText(/Runs will appear here as soon as workflows start firing/)
+    ).toBeInTheDocument()
+  })
+})

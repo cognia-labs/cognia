@@ -16,7 +16,7 @@ import { Switch } from "@/components/ui/switch"
 import {
   DEFAULT_DIFFICULTY_ROUTING,
   type DifficultyRoutingSettings,
-} from "@/types/routing/tool-route"
+} from "@cognia/plugin-contract/types/routing/tool-route"
 import { ProviderModelCombobox } from "./provider-model-combobox"
 
 function ModelPairField({
@@ -63,6 +63,7 @@ function ModelPairField({
             onChange={(e) => update("providerId", e.target.value)}
             className="h-8 text-xs"
             disabled={disabled}
+            // i18n-exempt: a provider id example, typed verbatim in every language
             placeholder="openai"
           />
         </div>

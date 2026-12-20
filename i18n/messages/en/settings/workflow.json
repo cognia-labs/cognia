@@ -1,4 +1,21 @@
 {
+  "defaults": {
+    "runPolicyTitle": "Run policy",
+    "runPolicyDescription": "Inherited by every new workflow at creation time.",
+    "errorPolicy": "Error policy",
+    "runTimeout": "Run timeout",
+    "seconds": "{count, plural, one {# second} other {# seconds}}",
+    "concurrentRuns": "Concurrent runs",
+    "retryTitle": "Retry defaults",
+    "retryDescription": "Applies per-step unless the node overrides it.",
+    "attempts": "Attempts",
+    "backoff": "Backoff",
+    "baseDelay": "Base delay",
+    "maxDelay": "Max delay",
+    "milliseconds": "{count} ms",
+    "secretsTitle": "Secrets & credentials",
+    "secretsDescription": "Workflows reference secrets by id only — nothing sensitive is ever embedded in the workflow JSON. Configure provider keys in Settings → Providers and Anthropic OAuth in Settings → Subscription. Tauri builds use the OS keyring; web-mode falls back to a per-browser store."
+  },
   "fanout": {
     "adapterLabel": "Adapter",
     "adapterPlaceholder": "Pick a connected adapter",
@@ -14,5 +31,14 @@
     "removeAria": "Remove subscription",
     "removeSuccess": "Subscription removed.",
     "title": "Run progress fan-out"
+  },
+  "runs": {
+    "emptyTitle": "No runs yet",
+    "emptyDescription": "Runs will appear here as soon as workflows start firing — manually, on a schedule, or in response to platform events.",
+    "workflow": "Workflow",
+    "status": "Status",
+    "trigger": "Trigger",
+    "started": "Started",
+    "open": "Open"
   }
 }

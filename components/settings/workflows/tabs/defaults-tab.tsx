@@ -1,7 +1,11 @@
 "use client"
 
+import { useTranslations } from "next-intl"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { DEFAULT_WORKFLOW_SETTINGS, DEFAULT_RETRY_POLICY } from "@/types/workflow/visual"
+import {
+  DEFAULT_WORKFLOW_SETTINGS,
+  DEFAULT_RETRY_POLICY,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { Badge } from "@/components/ui/badge"
 
 /**
@@ -10,54 +14,54 @@ import { Badge } from "@/components/ui/badge"
  * surfaces the baseline so users understand what they're starting from.
  */
 export function DefaultsTab() {
+  const t = useTranslations("settings.workflow.defaults")
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Run policy</CardTitle>
-          <CardDescription>Inherited by every new workflow at creation time.</CardDescription>
+          <CardTitle className="text-base">{t("runPolicyTitle")}</CardTitle>
+          <CardDescription>{t("runPolicyDescription")}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
-          <Field label="Error policy">
+          <Field label={t("errorPolicy")}>
             <Badge variant="outline" className="font-normal">
               {DEFAULT_WORKFLOW_SETTINGS.errorPolicy}
             </Badge>
           </Field>
-          <Field label="Run timeout">
-            {(DEFAULT_WORKFLOW_SETTINGS.timeoutMs / 1000).toFixed(0)} seconds
+          <Field label={t("runTimeout")}>
+            {t("seconds", { count: Math.round(DEFAULT_WORKFLOW_SETTINGS.timeoutMs / 1000) })}
           </Field>
-          <Field label="Concurrent runs">{DEFAULT_WORKFLOW_SETTINGS.concurrency}</Field>
+          <Field label={t("concurrentRuns")}>{DEFAULT_WORKFLOW_SETTINGS.concurrency}</Field>
         </CardContent>
       </Card>
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Retry defaults</CardTitle>
-          <CardDescription>Applies per-step unless the node overrides it.</CardDescription>
+          <CardTitle className="text-base">{t("retryTitle")}</CardTitle>
+          <CardDescription>{t("retryDescription")}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
-          <Field label="Attempts">{DEFAULT_RETRY_POLICY.attempts}</Field>
-          <Field label="Backoff">
+          <Field label={t("attempts")}>{DEFAULT_RETRY_POLICY.attempts}</Field>
+          <Field label={t("backoff")}>
             <Badge variant="outline" className="font-normal">
               {DEFAULT_RETRY_POLICY.backoff}
             </Badge>
           </Field>
-          <Field label="Base delay">{DEFAULT_RETRY_POLICY.baseMs} ms</Field>
+          <Field label={t("baseDelay")}>
+            {t("milliseconds", { count: DEFAULT_RETRY_POLICY.baseMs })}
+          </Field>
           {DEFAULT_RETRY_POLICY.maxMs ? (
-            <Field label="Max delay">{DEFAULT_RETRY_POLICY.maxMs} ms</Field>
+            <Field label={t("maxDelay")}>
+              {t("milliseconds", { count: DEFAULT_RETRY_POLICY.maxMs })}
+            </Field>
           ) : null}
         </CardContent>
       </Card>
 
       <Card className="md:col-span-2">
         <CardHeader>
-          <CardTitle className="text-base">Secrets &amp; credentials</CardTitle>
-          <CardDescription>
-            Workflows reference secrets by id only — nothing sensitive is ever embedded in the
-            workflow JSON. Configure provider keys in Settings → Providers and Anthropic OAuth in
-            Settings → Subscription. Tauri builds use the OS keyring; web-mode falls back to a
-            per-browser store.
-          </CardDescription>
+          <CardTitle className="text-base">{t("secretsTitle")}</CardTitle>
+          <CardDescription>{t("secretsDescription")}</CardDescription>
         </CardHeader>
       </Card>
     </div>

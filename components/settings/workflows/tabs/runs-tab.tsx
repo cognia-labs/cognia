@@ -1,6 +1,7 @@
 "use client"
 
 import { useLiveQuery } from "dexie-react-hooks"
+import { useFormatter, useTranslations } from "next-intl"
 import Link from "next/link"
 import { PlayCircleIcon, ChevronRightIcon } from "lucide-react"
 import { getDb } from "@/lib/db/schema"
@@ -16,7 +17,7 @@ import {
 } from "@/components/ui/table"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Skeleton } from "@/components/ui/skeleton"
-import type { RunStatus, WorkflowRunRow } from "@/types/workflow/visual"
+import type { RunStatus, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { cn } from "@/lib/utils"
 
 const STATUS_STYLE: Record<RunStatus, string> = {
@@ -30,6 +31,7 @@ const STATUS_STYLE: Record<RunStatus, string> = {
 }
 
 export function RunsTab() {
+  const t = useTranslations("settings.workflow.runs")
   const runs = useLiveQuery(
     async () => getDb().workflowRuns.orderBy("startedAt").reverse().limit(50).toArray(),
     []
@@ -53,11 +55,8 @@ export function RunsTab() {
             <PlayCircleIcon className="size-8" aria-hidden="true" />
           </EmptyMedia>
         </EmptyHeader>
-        <EmptyTitle>No runs yet</EmptyTitle>
-        <EmptyDescription>
-          Runs will appear here as soon as workflows start firing — manually, on a schedule, or in
-          response to platform events.
-        </EmptyDescription>
+        <EmptyTitle>{t("emptyTitle")}</EmptyTitle>
+        <EmptyDescription>{t("emptyDescription")}</EmptyDescription>
       </Empty>
     )
   }
@@ -67,11 +66,11 @@ export function RunsTab() {
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>Workflow</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead>Trigger</TableHead>
-            <TableHead>Started</TableHead>
-            <TableHead className="w-12" aria-label="Open" />
+            <TableHead>{t("workflow")}</TableHead>
+            <TableHead>{t("status")}</TableHead>
+            <TableHead>{t("trigger")}</TableHead>
+            <TableHead>{t("started")}</TableHead>
+            <TableHead className="w-12" aria-label={t("open")} />
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -85,6 +84,8 @@ export function RunsTab() {
 }
 
 function RunRow({ run }: { run: WorkflowRunRow }) {
+  const t = useTranslations("settings.workflow.runs")
+  const format = useFormatter()
   return (
     <TableRow>
       <TableCell className="font-medium">{run.title ?? run.workflowSnapshot.name}</TableCell>
@@ -95,11 +96,12 @@ function RunRow({ run }: { run: WorkflowRunRow }) {
       </TableCell>
       <TableCell className="text-muted-foreground text-xs">{run.triggerKind}</TableCell>
       <TableCell className="text-muted-foreground text-xs">
-        {new Date(run.startedAt).toLocaleString()}
+        {format.dateTime(new Date(run.startedAt), { dateStyle: "medium", timeStyle: "short" })}
       </TableCell>
       <TableCell>
         <Button variant="ghost" size="icon" className="size-8" asChild>
           <Link
+            aria-label={t("open")}
             href={`/workflows/run?id=${encodeURIComponent(run.workflowId)}&runId=${encodeURIComponent(run.id)}`}
           >
             <ChevronRightIcon className="size-4" />
