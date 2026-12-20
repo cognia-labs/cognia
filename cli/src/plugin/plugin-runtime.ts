@@ -342,7 +342,11 @@ async function bootstrap(deps: PluginRuntimeDeps): Promise<PluginRuntimeResult> 
           getPlugins: () =>
             usePluginStore.getState().plugins as unknown as Record<
               string,
-              { manifest: import("@/types/plugin").PluginManifest; path: string; status: string }
+              {
+                manifest: import("@cognia/plugin-contract/types/plugin/index").PluginManifest
+                path: string
+                status: string
+              }
             >,
         })
         await registerDiskPlugins({
@@ -376,7 +380,11 @@ async function bootstrap(deps: PluginRuntimeDeps): Promise<PluginRuntimeResult> 
             const getPlugins = () =>
               usePluginStore.getState().plugins as unknown as Record<
                 string,
-                { manifest: import("@/types/plugin").PluginManifest; path: string; status: string }
+                {
+                  manifest: import("@cognia/plugin-contract/types/plugin/index").PluginManifest
+                  path: string
+                  status: string
+                }
               >
             const manager = makeHostManager({ manager: getPluginManager() as never, getPlugins })
             const skipIds = new Set(Object.keys(getPlugins()))

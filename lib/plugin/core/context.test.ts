@@ -19,7 +19,7 @@ import {
   createFullPluginContext,
   isFullPluginContext,
 } from "./context"
-import type { Plugin, PluginManifest } from "@/types/plugin"
+import type { Plugin, PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import type { PluginManager } from "./manager"
 import { generateCodeVerifier } from "@cognia/provider-core/providers/oauth"
 import { invoke } from "@tauri-apps/api/core"

@@ -1,4 +1,4 @@
-import type { PluginPermission } from "@/types/plugin"
+import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import { detectPlatform, isCliHost } from "@/lib/platform/detect"
 import {
   evaluatePluginApiCall,

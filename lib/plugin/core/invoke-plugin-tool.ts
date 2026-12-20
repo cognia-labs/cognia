@@ -38,7 +38,7 @@ import type {
   PluginTool,
   PluginToolContext,
   PluginProjectAPI,
-} from "@/types/plugin"
+} from "@cognia/plugin-contract/types/plugin/index"
 import { TimeoutError } from "@cognia/primitives"
 import { SandboxRuntimeError } from "@cognia/plugin-sdk/api/sandbox"
 
@@ -130,7 +130,7 @@ export interface InvokePluginToolDeps {
     getPlugin: (pluginId: string) =>
       | {
           status: string
-          source?: import("@/types/plugin").PluginSource
+          source?: import("@cognia/plugin-contract/types/plugin/index").PluginSource
           config?: Record<string, unknown>
           manifest: { permissions?: PluginPermission[]; resilience?: PluginResilienceConfig }
         }

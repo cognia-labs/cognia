@@ -108,7 +108,7 @@ import type {
   PluginContextProvider,
   PluginSharedMemoryReadOptions,
   PluginTwinMemoryQueryOptions,
-} from "@/types/plugin"
+} from "@cognia/plugin-contract/types/plugin/index"
 import {
   isAuthorCallableHostTool,
   PLUGIN_HOST_TOOL_PERMISSIONS,
@@ -653,7 +653,7 @@ export function createFullPluginContext(
   const fullContext = {
     ...baseContext,
     ...contextAPI,
-    services: ((): import("@/types/plugin").PluginServicesAPI => {
+    services: ((): import("@cognia/plugin-contract/types/plugin/index").PluginServicesAPI => {
       const base =
         manager.createPluginServicesAPI?.(pluginId, () => getBoundScopedContext()) ??
         baseContext.services

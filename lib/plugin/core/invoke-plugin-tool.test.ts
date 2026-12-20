@@ -28,7 +28,11 @@ jest.mock("@/lib/boot/capabilities", () => ({
   getBootProfile: () => mockGetBootProfile(),
 }))
 
-import type { PluginPermission, PluginResilienceConfig, PluginTool } from "@/types/plugin"
+import type {
+  PluginPermission,
+  PluginResilienceConfig,
+  PluginTool,
+} from "@cognia/plugin-contract/types/plugin/index"
 
 import { __resetRegistryForTesting } from "@/lib/plugin/resilience/breaker-registry"
 import {
@@ -247,7 +251,7 @@ describe("invokePluginTool", () => {
     __setInvokePluginToolDepsForTesting(makeDeps({ tools: [makeTool({ execute })] }))
     const project = {
       readKnowledgeRange: jest.fn(),
-    } as unknown as import("@/types/plugin").PluginProjectAPI
+    } as unknown as import("@cognia/plugin-contract/types/plugin/index").PluginProjectAPI
     await invokePluginTool("plug-a", "demo_tool", { project: "forged" }, { project })
     expect(execute.mock.calls[0][1].project).toBe(project)
     execute.mockClear()
