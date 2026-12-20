@@ -588,7 +588,10 @@ export function ContextWindowHeader({
       >
         {reported ? (
           <div
-            className={cn("h-full rounded transition-all duration-500", LEVEL_FILL[level])}
+            className={cn(
+              "h-full rounded transition-[width,background-color] duration-500",
+              LEVEL_FILL[level]
+            )}
             style={{ width: `${fraction * 100}%` }}
           />
         ) : null}

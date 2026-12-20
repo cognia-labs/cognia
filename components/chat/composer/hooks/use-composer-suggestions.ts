@@ -8,6 +8,7 @@ import {
 } from "@/components/ai-elements/prompt-input"
 import { type UseComposerGhostTextResult } from "@/hooks/chat/use-composer-ghost-text"
 import { useFollowUpSuggestions } from "@/hooks/chat/use-follow-up-suggestions"
+import { selectSessionSubagents } from "@/lib/chat/subagent-bridge"
 import { type DraftAttachmentMeta } from "@/lib/db/chat-drafts"
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
 import { useChatStore } from "@/stores/chat"
@@ -99,10 +100,9 @@ export function useComposerSuggestions(input: ComposerSuggestionsInput) {
 
   const hasRunningSubagent = useSubagentRuntimeStore((state) => {
     if (!sessionId) return false
-    for (const agent of Object.values(state.subAgents)) {
-      if (agent.sessionId === sessionId && agent.status === "running") return true
-    }
-    return false
+    return selectSessionSubagents(state.subAgents, sessionId).some(
+      (agent) => agent.status === "running"
+    )
   })
   const tailAssistantSignature = useChatStore((state) => {
     if (!sessionId) return ""

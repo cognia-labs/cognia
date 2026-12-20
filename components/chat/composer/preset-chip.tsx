@@ -19,12 +19,15 @@ import { applyPresetExtras } from "@/hooks/chat/use-apply-preset"
 import { useModeFeedback } from "@/hooks/chat/use-mode-feedback"
 import { useMemo, useState } from "react"
 import { ChatHeaderPresetPill } from "@/components/chat/chat-header-preset-pill"
-import { SessionSettingsSheet } from "@/components/chat/session-settings-sheet"
+import { useDeferredPanel } from "@/hooks/ui/use-deferred-panel"
 import { usePresets, useRecordPresetUsage, useUpdateSession } from "@/lib/data-hooks/context"
 import { useComposerEphemeralSkillIds } from "@/stores/chat/chat-store"
 import { buildPresetApplicationPlan } from "@/lib/presets/apply-to-session"
 import { loggers } from "@cognia/logging"
 import type { ChatSession, SystemPromptPreset } from "@cognia/agent-config-types"
+
+const loadSettingsSheet = () =>
+  import("@/components/chat/session-settings-sheet").then((m) => m.SessionSettingsSheet)
 
 interface Props {
   session: ChatSession
@@ -41,6 +44,13 @@ export function ComposerPresetChip({ session, disabled, className }: Props) {
   const recordPresetUsage = useRecordPresetUsage()
   const sessionSkillIds = useComposerEphemeralSkillIds(session.id)
   const [settingsOpen, setSettingsOpen] = useState(false)
+
+  const settingsSheet = useDeferredPanel(
+    settingsOpen,
+    loadSettingsSheet,
+    { session, open: settingsOpen, onOpenChange: setSettingsOpen },
+    () => setSettingsOpen(false)
+  )
 
   const handleSelectPreset = (preset: SystemPromptPreset) => {
     const plan = buildPresetApplicationPlan(preset, session, "fill-empty", { sessionSkillIds })
@@ -73,11 +83,14 @@ export function ComposerPresetChip({ session, disabled, className }: Props) {
         session={session}
         presets={presets}
         onSelectPreset={handleSelectPreset}
+        onOpen={() => {
+          void loadSettingsSheet().catch(() => undefined)
+        }}
         disabled={disabled}
         triggerClassName={className}
         align="start"
       />
-      <SessionSettingsSheet session={session} open={settingsOpen} onOpenChange={setSettingsOpen} />
+      {settingsSheet}
     </>
   )
 }

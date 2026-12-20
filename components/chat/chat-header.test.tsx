@@ -99,12 +99,12 @@ jest.mock("./header-account-switcher", () => ({
   HeaderAccountSwitcher: () => null,
 }))
 
-// Single-export trigger pulls in lots of unrelated machinery (multiple
-// renderers, html-formatter, etc.). Logic test of the header doesn't need it.
-jest.mock("@/components/chat/dialogs/single-export-trigger", () => ({
-  SingleExportTrigger: ({ session, variant }: { session: { id: string }; variant: string }) => (
-    <span data-share-session={session.id} data-share-variant={variant} />
-  ),
+// Single-export dialog pulls in multiple renderers/html-formatter. Logic test
+// of the header only needs to verify that choosing Share/Export opens it for
+// the active session.
+jest.mock("@/components/data/export/single-export-dialog", () => ({
+  SingleExportDialog: ({ session, open }: { session: { id: string }; open?: boolean }) =>
+    open ? <div data-testid="single-export-dialog" data-share-session={session.id} /> : null,
 }))
 
 // The live cost badge subscribes to the chat store + a Dexie liveQuery; the
@@ -137,6 +137,7 @@ jest.mock("@/components/plugins/plugin-extension-slot", () => ({
 }))
 
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import type { ReactNode } from "react"
 import { useChatStore } from "@/stores/chat"
 import { ChatHeader } from "./chat-header"
@@ -206,24 +207,38 @@ const mkCharacter = (overrides: Partial<Character> = {}): Character => ({
 })
 
 describe("ChatHeader", () => {
-  it("reuses the share trigger for the current conversation after switching sessions", () => {
+  it("opens the share/export dialog for the current conversation and closes it on session switch", async () => {
+    const user = userEvent.setup()
     const Wrapper = withAdapter(makeAdapter())
-    const { container, rerender } = render(
+    const { rerender } = render(
       <Wrapper>
         <ChatHeader session={mkSession()} />
       </Wrapper>
     )
-    expect(container.querySelector('[data-share-session="ses_1"]')).toHaveAttribute(
-      "data-share-variant",
-      "share"
+    expect(screen.getByTestId("chat-header-session-menu")).toHaveAttribute(
+      "data-session-id",
+      "ses_1"
     )
+    await user.click(screen.getByTestId("chat-header-session-menu"))
+    await user.click(await screen.findByTestId("chat-header-action-export"))
+    await waitFor(() =>
+      expect(screen.getByTestId("single-export-dialog")).toHaveAttribute(
+        "data-share-session",
+        "ses_1"
+      )
+    )
+
+    // Switching sessions must not carry the open export dialog over to the new session.
     rerender(
       <Wrapper>
         <ChatHeader session={mkSession({ id: "ses_2" })} />
       </Wrapper>
     )
-    expect(container.querySelector('[data-share-session="ses_1"]')).toBeNull()
-    expect(container.querySelector('[data-share-session="ses_2"]')).toBeInTheDocument()
+    expect(screen.getByTestId("chat-header-session-menu")).toHaveAttribute(
+      "data-session-id",
+      "ses_2"
+    )
+    expect(screen.queryByTestId("single-export-dialog")).toBeNull()
   })
   beforeEach(() => {
     mockIsTauri.mockReturnValue(false)
@@ -294,7 +309,8 @@ describe("ChatHeader", () => {
     expect(useArtifactDockLayoutStore.getState().dockCollapsed).toBe(false)
   })
 
-  it("shows a compact exit action only for the secondary split pane", () => {
+  it("shows exit-split action inside the session menu only for the secondary split pane", async () => {
+    const user = userEvent.setup()
     const onExitSplit = jest.fn()
     const Wrapper = withAdapter(makeAdapter())
     const { rerender } = render(
@@ -302,18 +318,22 @@ describe("ChatHeader", () => {
         <ChatHeader session={mkSession()} />
       </Wrapper>
     )
-    expect(screen.queryByRole("button", { name: /exit split view/i })).not.toBeInTheDocument()
+    await user.click(screen.getByTestId("chat-header-session-menu"))
+    expect(screen.queryByTestId("chat-header-action-exit-split")).not.toBeInTheDocument()
+    await user.keyboard("{Escape}")
 
     rerender(
       <Wrapper>
         <ChatHeader session={mkSession()} onExitSplit={onExitSplit} />
       </Wrapper>
     )
-    fireEvent.click(screen.getByRole("button", { name: /exit split view/i }))
+    await user.click(screen.getByTestId("chat-header-session-menu"))
+    await user.click(await screen.findByTestId("chat-header-action-exit-split"))
     expect(onExitSplit).toHaveBeenCalledTimes(1)
   })
 
-  it("shows a compact split action when another conversation is open", () => {
+  it("shows split-view action inside the session menu when another conversation is open", async () => {
+    const user = userEvent.setup()
     const onSplitView = jest.fn()
     const Wrapper = withAdapter(makeAdapter())
     render(
@@ -321,11 +341,13 @@ describe("ChatHeader", () => {
         <ChatHeader session={mkSession()} onSplitView={onSplitView} />
       </Wrapper>
     )
-    fireEvent.click(screen.getByRole("button", { name: /^split view$/i }))
+    await user.click(screen.getByTestId("chat-header-session-menu"))
+    await user.click(await screen.findByTestId("chat-header-action-split"))
     expect(onSplitView).toHaveBeenCalledTimes(1)
   })
 
-  it("dispatches the conversation to Codex App from the desktop header", async () => {
+  it("dispatches the conversation to Codex App from the desktop session menu", async () => {
+    const user = userEvent.setup()
     mockIsTauri.mockReturnValue(true)
     let finish!: (value: { threadId: string }) => void
     mockDispatchSessionToCodexApp.mockImplementationOnce(
@@ -339,14 +361,12 @@ describe("ChatHeader", () => {
       </Wrapper>
     )
 
-    const button = screen.getByRole("button", { name: /open in codex app/i })
-    fireEvent.click(button)
-    expect(button).toBeDisabled()
+    await user.click(screen.getByTestId("chat-header-session-menu"))
+    await user.click(await screen.findByTestId("chat-header-action-codex"))
     expect(mockDispatchSessionToCodexApp).toHaveBeenCalledWith(currentSession)
 
     finish({ threadId: "thread-1" })
     await waitFor(() => expect(mockToastSuccess).toHaveBeenCalled())
-    expect(button).not.toBeDisabled()
   })
 
   it("renders platform identity and controls in the common chat header", () => {
@@ -380,7 +400,8 @@ describe("ChatHeader", () => {
     expect(screen.queryByTestId("chat-header-open-in-inbox")).not.toBeInTheDocument()
   })
 
-  it("hides the Codex App dispatch action outside Tauri", () => {
+  it("hides the Codex App dispatch action outside Tauri", async () => {
+    const user = userEvent.setup()
     mockIsTauri.mockReturnValue(false)
     const Wrapper = withAdapter(makeAdapter())
     render(
@@ -388,10 +409,13 @@ describe("ChatHeader", () => {
         <ChatHeader session={mkSession()} />
       </Wrapper>
     )
-    expect(screen.queryByRole("button", { name: /open in codex app/i })).not.toBeInTheDocument()
+    await user.click(screen.getByTestId("chat-header-session-menu"))
+    await screen.findByTestId("chat-header-action-export")
+    expect(screen.queryByTestId("chat-header-action-codex")).not.toBeInTheDocument()
   })
 
   it("surfaces a Codex App dispatch failure", async () => {
+    const user = userEvent.setup()
     mockIsTauri.mockReturnValue(true)
     mockDispatchSessionToCodexApp.mockRejectedValueOnce(new Error("app too old"))
     const Wrapper = withAdapter(makeAdapter())
@@ -401,7 +425,8 @@ describe("ChatHeader", () => {
       </Wrapper>
     )
 
-    fireEvent.click(screen.getByRole("button", { name: /open in codex app/i }))
+    await user.click(screen.getByTestId("chat-header-session-menu"))
+    await user.click(await screen.findByTestId("chat-header-action-codex"))
     await waitFor(() => expect(mockToastError).toHaveBeenCalled())
   })
 
@@ -671,9 +696,9 @@ describe("ChatHeader — title-bar projection", () => {
     const summary = screen.getByRole("button", { name: "Task summary" })
     expect(screen.getByTestId("actions-outlet")).toContainElement(summary)
     expect(outlet).not.toContainElement(summary)
-    const splitButton = screen.getByRole("button", { name: /^split view$/i })
-    expect(screen.getByTestId("actions-outlet")).toContainElement(splitButton)
-    expect(outlet).not.toContainElement(splitButton)
+    const sessionMenu = screen.getByTestId("chat-header-session-menu")
+    expect(screen.getByTestId("session-actions-outlet")).toContainElement(sessionMenu)
+    expect(outlet).not.toContainElement(sessionMenu)
     expect(screen.getByText("Projected").closest("button")).toBeNull()
     // The bar keeps its own `primarySidebarToggle` / `secondarySidebarToggle`
     // segments on every route, so the projected row drops its duplicates of
@@ -682,10 +707,11 @@ describe("ChatHeader — title-bar projection", () => {
     expect(screen.queryByTestId("chat-artifact-dock-toggle")).toBeNull()
   })
 
-  it("keeps export and handoff outside the resizing conversation-title capture", () => {
+  it("keeps the consolidated session menu outside the resizing conversation-title capture", async () => {
+    const user = userEvent.setup()
     mockIsTauri.mockReturnValue(true)
     const Wrapper = withAdapter(makeAdapter())
-    const { container } = render(
+    render(
       <Wrapper>
         <TitleBarOutletsProvider>
           <CenterOutlet />
@@ -695,16 +721,17 @@ describe("ChatHeader — title-bar projection", () => {
         </TitleBarOutletsProvider>
       </Wrapper>
     )
-    const handoff = screen.getByRole("button", { name: "Open in Codex app" })
-    const share = container.querySelector<HTMLSpanElement>('[data-share-session="ses_1"]')
+    const menuTrigger = screen.getByTestId("chat-header-session-menu")
     const actions = screen.getByTestId("session-actions-outlet")
-    expect(actions).toContainElement(handoff)
-    expect(actions).toContainElement(share)
-    expect(screen.getByTestId("center-outlet")).not.toContainElement(handoff)
-    expect(screen.getByTestId("center-outlet")).not.toContainElement(share)
+    expect(actions).toContainElement(menuTrigger)
+    expect(screen.getByTestId("center-outlet")).not.toContainElement(menuTrigger)
+    await user.click(menuTrigger)
+    expect(await screen.findByTestId("chat-header-action-codex")).toBeInTheDocument()
+    expect(screen.getByTestId("chat-header-action-export")).toBeInTheDocument()
   })
 
-  it("projects only the focused pane's actions into the global right toolbar", () => {
+  it("projects only the focused pane's actions into the global right toolbar", async () => {
+    const user = userEvent.setup()
     const Wrapper = withAdapter(makeAdapter())
     useChatStore.setState({ activeSessionId: "first" })
     const { unmount } = render(
@@ -725,19 +752,23 @@ describe("ChatHeader — title-bar projection", () => {
       </Wrapper>
     )
     const sessionActions = screen.getByTestId("session-actions-outlet")
-    expect(sessionActions.querySelectorAll("[data-share-session]")).toHaveLength(1)
-    expect(sessionActions.querySelector('[data-share-session="first"]')).not.toBeNull()
-    // One summary opener in the bar: the focused pane's, like its split action.
+    const menus = sessionActions.querySelectorAll('[data-testid="chat-header-session-menu"]')
+    expect(menus).toHaveLength(1)
+    expect(menus[0]).toHaveAttribute("data-session-id", "first")
+    // One summary opener in the bar: the focused pane's.
     expect(screen.getAllByRole("button", { name: "Task summary" })).toHaveLength(1)
-    expect(screen.getByRole("button", { name: /^split view$/i })).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: /exit split view/i })).not.toBeInTheDocument()
+    await user.click(menus[0] as HTMLElement)
+    expect(await screen.findByTestId("chat-header-action-split")).toBeInTheDocument()
+    expect(screen.queryByTestId("chat-header-action-exit-split")).not.toBeInTheDocument()
+    await user.keyboard("{Escape}")
+
     act(() => useChatStore.setState({ activeSessionId: "second" }))
-    expect(screen.getByTestId("actions-outlet")).toContainElement(
-      screen.getByRole("button", { name: /exit split view/i })
-    )
-    expect(screen.queryByRole("button", { name: /^split view$/i })).not.toBeInTheDocument()
-    expect(sessionActions.querySelectorAll("[data-share-session]")).toHaveLength(1)
-    expect(sessionActions.querySelector('[data-share-session="second"]')).not.toBeNull()
+    const nextMenus = sessionActions.querySelectorAll('[data-testid="chat-header-session-menu"]')
+    expect(nextMenus).toHaveLength(1)
+    expect(nextMenus[0]).toHaveAttribute("data-session-id", "second")
+    await user.click(nextMenus[0] as HTMLElement)
+    expect(await screen.findByTestId("chat-header-action-exit-split")).toBeInTheDocument()
+    expect(screen.queryByTestId("chat-header-action-split")).not.toBeInTheDocument()
     unmount()
     useChatStore.setState({ activeSessionId: null })
   })

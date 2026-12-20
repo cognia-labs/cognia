@@ -51,7 +51,7 @@ export const DetailsBlock = memo(function DetailsBlock({
       </CollapsibleTrigger>
       <CollapsibleContent
         className={cn(
-          "overflow-hidden transition-all data-[state=closed]:animate-accordion-up data-[state=open]:animate-accordion-down",
+          "overflow-hidden data-[state=closed]:animate-accordion-up data-[state=open]:animate-accordion-down",
           variant !== "default" ? "px-3 pb-3 pt-0" : "pl-6 pt-2"
         )}
       >

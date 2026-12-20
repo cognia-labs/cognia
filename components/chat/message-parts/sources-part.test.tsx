@@ -3,7 +3,7 @@
  */
 import React from "react"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { SourcesPart } from "./sources-part"
+import { SourcesPart, SourcesToolbarTrigger } from "./sources-part"
 import type { SourcesPart as SourcesPartType, SourcesPartItem } from "@/lib/chat/parts-extensions"
 import en from "@/i18n/messages/en.json"
 import zhCN from "@/i18n/messages/zh-CN.json"
@@ -32,6 +32,10 @@ jest.mock("sonner", () => ({
 const mockManageMemory = jest.fn()
 jest.mock("@/lib/memory/control-plane/manage", () => ({
   manageMemory: (...args: unknown[]) => mockManageMemory(...args),
+}))
+const mockRevealSessionPanel = jest.fn()
+jest.mock("@/lib/artifacts/reveal", () => ({
+  revealSessionPanel: (...args: unknown[]) => mockRevealSessionPanel(...args),
 }))
 
 describe("SourcesPart", () => {
@@ -775,5 +779,184 @@ describe("SourcesPart deleted memory placeholder and direct actions (N4, G2)", (
     await waitFor(() =>
       expect(mockManageMemory).toHaveBeenCalledWith({ kind: "restore", id: "m1" })
     )
+  })
+})
+
+describe("SourcesToolbarTrigger (O8)", () => {
+  beforeEach(() => {
+    mockManageMemory.mockReset()
+    mockManageMemory.mockResolvedValue({ ok: true })
+    mockRevealSessionPanel.mockReset()
+  })
+
+  it("returns null when all parts have zero sources", () => {
+    const { container } = render(
+      <SourcesToolbarTrigger parts={[{ type: "sources", sources: [] }]} sessionId="s1" />
+    )
+    expect(container.firstChild).toBeNull()
+  })
+
+  it("opens a fixed-header scrollable popover without raw vector scores, renders labeled memory feedback, and opens the workbench panel", async () => {
+    const parts: SourcesPartType[] = [
+      {
+        type: "sources",
+        sources: [
+          {
+            id: "web-1",
+            title: "TanStack Virtual Dynamic Height",
+            url: "https://tanstack.com/virtual/latest/docs/guide/dynamic",
+            snippet: "Avoid mutating measured row heights at 60Hz.",
+            origin: "anthropic",
+            score: 0.94,
+          },
+          {
+            id: "mem-1",
+            title: "ADR-0270 · Chrome Budget",
+            snippet: "Conversation header controls stay minimal.",
+            origin: "memory",
+            score: 0.98,
+            memoryRef: "mem-id-1",
+          },
+        ],
+      },
+      {
+        // Duplicate ID across multiple parts should be deduplicated
+        type: "sources",
+        sources: [
+          {
+            id: "web-1",
+            title: "TanStack Virtual Dynamic Height",
+            url: "https://tanstack.com/virtual/latest/docs/guide/dynamic",
+            origin: "anthropic",
+          },
+        ],
+      },
+    ]
+
+    render(<SourcesToolbarTrigger parts={parts} sessionId="sess-o8" />)
+    const trigger = screen.getByTestId("message-sources-toolbar-trigger")
+    expect(trigger).toHaveTextContent(/2 sources|2 来源/)
+
+    fireEvent.click(trigger)
+    const header = await screen.findByTestId("sources-popover-header")
+    const body = screen.getByTestId("sources-popover-body")
+    // Header is pinned outside the scrollable body (sibling, not inside body)
+    expect(body).not.toContainElement(header)
+    expect(header).toHaveTextContent(/2 Sources|引用了 2 条来源/)
+
+    // Raw vector similarity float scores are intentionally omitted in compact mode
+    expect(screen.queryByTestId("sources-part-score")).toBeNull()
+    expect(body).toHaveTextContent("tanstack.com")
+    expect(body).toHaveTextContent("ADR-0270 · Chrome Budget")
+
+    // Labeled memory feedback buttons invoke runMemoryCommand cleanly
+    const helpfulBtn = screen.getByTestId("sources-part-feedback-helpful")
+    expect(helpfulBtn).toHaveTextContent(/Helpful|有帮助/)
+    fireEvent.click(helpfulBtn)
+    await waitFor(() =>
+      expect(mockManageMemory).toHaveBeenCalledWith({
+        kind: "retrieval-feedback",
+        id: "mem-id-1",
+        verdict: "helpful",
+      })
+    )
+
+    // Clicking "Open panel" reveals the session-sources workbench panel
+    fireEvent.click(screen.getByTestId("sources-popover-open-panel"))
+    expect(mockRevealSessionPanel).toHaveBeenCalledWith("sess-o8", "session-sources")
+  })
+
+  it("surfaces memoryDegraded + memoryBudget even with zero sources, omits panel button without sessionId, and handles Enter/Escape in memory edit", async () => {
+    const parts: SourcesPartType[] = [
+      {
+        type: "sources",
+        sources: [
+          {
+            id: "mem-edit",
+            title: "Use pnpm",
+            snippet: "Always run pnpm",
+            origin: "memory",
+            memoryRef: "m-edit",
+          },
+        ],
+        memoryDegraded: true,
+        memoryBudget: { used: 4, limit: 4, truncated: true },
+      },
+    ]
+
+    render(<SourcesToolbarTrigger parts={parts} sessionId={null} />)
+    const trigger = screen.getByTestId("message-sources-toolbar-trigger")
+    expect(trigger).toHaveAttribute("data-degraded", "true")
+    expect(screen.getByTestId("sources-toolbar-warning-icon")).toBeInTheDocument()
+
+    fireEvent.click(trigger)
+    await screen.findByTestId("sources-popover-header")
+    expect(screen.queryByTestId("sources-popover-open-panel")).toBeNull()
+    expect(screen.getByTestId("sources-memory-degraded")).toBeInTheDocument()
+    expect(screen.getByTestId("sources-popover-memory-meta")).toHaveTextContent(/4/)
+
+    // Escape inside edit input exits edit mode without closing the Popover
+    fireEvent.click(screen.getByTestId("sources-part-memory-edit"))
+    const input = screen.getByTestId("sources-part-memory-edit-input")
+    fireEvent.keyDown(input, { key: "Escape" })
+    expect(screen.queryByTestId("sources-part-memory-edit-input")).toBeNull()
+    expect(screen.getByTestId("sources-popover")).toBeInTheDocument()
+
+    // Enter inside edit input saves cleanly
+    fireEvent.click(screen.getByTestId("sources-part-memory-edit"))
+    const nextInput = screen.getByTestId("sources-part-memory-edit-input")
+    fireEvent.change(nextInput, { target: { value: "Use pnpm workspaces" } })
+    fireEvent.keyDown(nextInput, { key: "Enter" })
+    await waitFor(() =>
+      expect(mockManageMemory).toHaveBeenCalledWith({
+        kind: "update",
+        id: "m-edit",
+        patch: { text: "Use pnpm workspaces" },
+      })
+    )
+  })
+
+  it("hoists KnowledgeSourceButton preview dialog outside PopoverContent so it survives closing the popover", async () => {
+    mockLocate.mockResolvedValueOnce({
+      generationId: "generation-1",
+      contentHash: "hash-1",
+      documentVersion: "v1",
+      charStart: 10,
+      charEnd: 20,
+    })
+    mockReadRange.mockResolvedValueOnce({
+      title: "Architecture Guide",
+      text: "Important Evidence line",
+      charStart: 0,
+      charEnd: 23,
+      versionStatus: "current",
+    })
+
+    const parts: SourcesPartType[] = [
+      {
+        type: "sources",
+        sources: [
+          {
+            id: "kb-1",
+            title: "Architecture Guide",
+            origin: "agent-knowledge-base",
+            knowledgeBaseRef: {
+              knowledgeBaseId: "kb-main",
+              sourceId: "doc-1",
+              chunkId: "chunk-1",
+              generationId: "generation-1",
+            },
+          },
+        ],
+      },
+    ]
+
+    render(<SourcesToolbarTrigger parts={parts} sessionId="sess-kb" />)
+    fireEvent.click(screen.getByTestId("message-sources-toolbar-trigger"))
+    fireEvent.click(await screen.findByTestId("sources-part-view-knowledge"))
+
+    // Popover closes while hoisted TwinSourcePreviewDialog remains mounted & visible
+    await waitFor(() => expect(screen.queryByTestId("sources-popover")).toBeNull())
+    expect(await screen.findByRole("dialog")).toHaveTextContent("Architecture Guide")
   })
 })

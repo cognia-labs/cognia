@@ -48,7 +48,7 @@ import {
   type AutomatedTurnProducer,
 } from "@cognia/agent-config-types/automated-turn"
 import { createDiagnostic, type CogniaDiagnostic } from "@cognia/diagnostics"
-import { type UIMessage } from "ai"
+import type { UIMessage } from "ai"
 import { type AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import { type ChatTemplateRun } from "@/lib/chat/template/run"
 import type { TeamFileRunInput } from "@/types/team-files"

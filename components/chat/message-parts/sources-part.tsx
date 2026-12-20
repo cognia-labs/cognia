@@ -28,19 +28,32 @@ import {
 } from "@/components/ai-elements/inline-citation"
 import { Sources, SourcesContent, SourcesTrigger } from "@/components/ai-elements/sources"
 import { Badge } from "@/components/ui/badge"
+import {
+  Drawer,
+  DrawerContent,
+  DrawerHeader,
+  DrawerTitle,
+  DrawerTrigger,
+} from "@/components/ui/drawer"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { useTouchShell } from "@/hooks/ui/use-pointer"
+import { revealSessionPanel } from "@/lib/artifacts/reveal"
 import { cn } from "@/lib/utils"
 import { ExternalLink } from "@/components/shared/external-link"
 import { toast } from "sonner"
 import {
   AlertTriangleIcon,
   ArchiveIcon,
+  ArrowUpRightIcon,
   BookIcon,
   BrainIcon,
   CheckIcon,
   ChevronDownIcon,
   ClockAlertIcon,
   ExternalLinkIcon,
+  FileTextIcon,
   FolderGit2Icon,
+  GlobeIcon,
   PencilIcon,
   SparklesIcon,
   ThumbsDownIcon,
@@ -279,8 +292,10 @@ const WebCitations = memo(function WebCitations({ sources }: { sources: SourcesP
  */
 const JumpToSourceButton = memo(function JumpToSourceButton({
   messageRef,
+  onNavigate,
 }: {
   messageRef: NonNullable<SourcesPartItem["messageRef"]>
+  onNavigate?: () => void
 }) {
   const t = useTranslations("chat.sourcesPart")
   return (
@@ -288,7 +303,10 @@ const JumpToSourceButton = memo(function JumpToSourceButton({
       type="button"
       className="text-2xs text-muted-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 rounded-sm"
       data-testid="sources-part-jump"
-      onClick={() => {
+      onClick={(event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        onNavigate?.()
         void import("@/lib/chat/cross-session-jump")
           .then(({ jumpToSessionMessage }) =>
             jumpToSessionMessage(messageRef.sessionId, messageRef.messageId, { align: "center" })
@@ -323,15 +341,32 @@ const JumpToSourceButton = memo(function JumpToSourceButton({
  * into a live query per source.
  */
 const RETRIEVAL_FEEDBACK_OPTIONS = [
-  { verdict: "helpful", labelKey: "feedbackHelpful", Icon: ThumbsUpIcon },
-  { verdict: "wrong", labelKey: "feedbackWrong", Icon: ThumbsDownIcon },
-  { verdict: "outdated", labelKey: "feedbackOutdated", Icon: ClockAlertIcon },
+  {
+    verdict: "helpful",
+    labelKey: "feedbackHelpful",
+    shortKey: "feedbackHelpfulShort",
+    Icon: ThumbsUpIcon,
+  },
+  {
+    verdict: "wrong",
+    labelKey: "feedbackWrong",
+    shortKey: "feedbackWrongShort",
+    Icon: ThumbsDownIcon,
+  },
+  {
+    verdict: "outdated",
+    labelKey: "feedbackOutdated",
+    shortKey: "feedbackOutdatedShort",
+    Icon: ClockAlertIcon,
+  },
 ] as const
 
 const MemoryFeedbackButtons = memo(function MemoryFeedbackButtons({
   memoryId,
+  labeled = false,
 }: {
   memoryId: string
+  labeled?: boolean
 }) {
   const t = useTranslations("chat.sourcesPart")
   const [voted, setVoted] = useState<string | null>(null)
@@ -359,8 +394,11 @@ const MemoryFeedbackButtons = memo(function MemoryFeedbackButtons({
   )
 
   return (
-    <span className="flex shrink-0 items-center gap-0.5" data-testid="sources-part-feedback">
-      {RETRIEVAL_FEEDBACK_OPTIONS.map(({ verdict, labelKey, Icon }) => (
+    <span
+      className={cn("flex shrink-0 items-center", labeled ? "gap-1.5" : "gap-0.5")}
+      data-testid="sources-part-feedback"
+    >
+      {RETRIEVAL_FEEDBACK_OPTIONS.map(({ verdict, labelKey, shortKey, Icon }) => (
         <button
           key={verdict}
           type="button"
@@ -370,7 +408,8 @@ const MemoryFeedbackButtons = memo(function MemoryFeedbackButtons({
           aria-label={t(labelKey)}
           data-testid={`sources-part-feedback-${verdict}`}
           className={cn(
-            "rounded-sm p-0.5 text-muted-foreground transition-colors",
+            "inline-flex items-center gap-1 rounded-sm text-muted-foreground transition-colors",
+            labeled ? "px-1.5 py-0.5 text-[11px] hover:bg-muted" : "p-0.5",
             "hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
             "disabled:pointer-events-none disabled:opacity-40",
             voted === verdict && "text-primary opacity-100"
@@ -385,6 +424,7 @@ const MemoryFeedbackButtons = memo(function MemoryFeedbackButtons({
           }}
         >
           <Icon className="size-3" aria-hidden="true" />
+          {labeled ? <span>{t(shortKey)}</span> : null}
         </button>
       ))}
     </span>
@@ -423,28 +463,33 @@ function buildTwinDeepLink(ref: NonNullable<SourcesPartItem["chunkRef"]>): strin
   return `/twin?${params.toString()}`
 }
 
+interface KnowledgePreviewState {
+  title: string
+  text: string
+  textOffset: number
+  historicalVersion: boolean
+  location: {
+    charStart: number
+    charEnd: number
+    pageNumber?: number
+    pageEnd?: number
+    lineStart?: number
+    lineEnd?: number
+  }
+}
+
 /** Re-authorize every click; persisted citation provenance never grants access. */
 const KnowledgeSourceButton = memo(function KnowledgeSourceButton({
   reference,
+  onPreview,
 }: {
   reference: NonNullable<SourcesPartItem["knowledgeBaseRef"]>
+  /** When hosted inside a Popover/Drawer, hoist preview state outside so the Dialog survives overlay dismissal. */
+  onPreview?: (preview: KnowledgePreviewState) => void
 }) {
   const t = useTranslations("chat.sourcesPart")
   const [loading, setLoading] = useState(false)
-  const [preview, setPreview] = useState<{
-    title: string
-    text: string
-    textOffset: number
-    historicalVersion: boolean
-    location: {
-      charStart: number
-      charEnd: number
-      pageNumber?: number
-      pageEnd?: number
-      lineStart?: number
-      lineEnd?: number
-    }
-  } | null>(null)
+  const [preview, setPreview] = useState<KnowledgePreviewState | null>(null)
   const request = useRef(0)
   useEffect(
     () => () => {
@@ -500,7 +545,7 @@ const KnowledgeSourceButton = memo(function KnowledgeSourceButton({
         maxChars: MAX_PREVIEW_CHARS,
       })
       if (current !== request.current) return
-      setPreview({
+      const nextPreview: KnowledgePreviewState = {
         title: result.title,
         text: result.text,
         textOffset: result.charStart,
@@ -513,7 +558,9 @@ const KnowledgeSourceButton = memo(function KnowledgeSourceButton({
           lineStart: reference.lineStart,
           lineEnd: reference.lineEnd,
         },
-      })
+      }
+      if (onPreview) onPreview(nextPreview)
+      else setPreview(nextPreview)
     } catch (error) {
       if (current !== request.current) return
       const code = error && typeof error === "object" && "code" in error ? error.code : undefined
@@ -540,11 +587,15 @@ const KnowledgeSourceButton = memo(function KnowledgeSourceButton({
         aria-busy={loading}
         className="ml-auto rounded-sm text-2xs text-muted-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50"
         data-testid="sources-part-view-knowledge"
-        onClick={() => void open()}
+        onClick={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          void open()
+        }}
       >
         {t(loading ? "sourceLoading" : "viewSource")}
       </button>
-      {preview ? (
+      {!onPreview && preview ? (
         <TwinSourcePreviewDialog
           source={{ title: preview.title, source: preview.text }}
           open
@@ -563,8 +614,19 @@ const KnowledgeSourceButton = memo(function KnowledgeSourceButton({
   )
 })
 
-const SourceRow = memo(function SourceRow({ source }: { source: SourcesPartItem }) {
+const SourceRow = memo(function SourceRow({
+  source,
+  variant = "inline",
+  onPreviewKnowledge,
+  onNavigate,
+}: {
+  source: SourcesPartItem
+  variant?: "inline" | "compact"
+  onPreviewKnowledge?: (preview: KnowledgePreviewState) => void
+  onNavigate?: () => void
+}) {
   const t = useTranslations("chat.sourcesPart")
+  const compact = variant === "compact"
   const isMemoryOrigin = source.origin === "memory" || source.origin === "project-claim"
   const isScrubbedMemory = isMemoryOrigin && !source.title.trim() && !source.snippet
   const [editing, setEditing] = useState(false)
@@ -575,6 +637,24 @@ const SourceRow = memo(function SourceRow({ source }: { source: SourcesPartItem 
 
   const currentText = editedText ?? source.snippet ?? source.title
   const displayTitle = editedText ?? source.title
+  const hasInteractiveControls = Boolean(
+    source.chunkRef ||
+    source.knowledgeBaseRef ||
+    source.messageRef ||
+    (source.memoryRef && !isScrubbedMemory)
+  )
+  // Only wrap the entire row in `<ExternalLink>` when no nested buttons/links
+  // exist inside the row; otherwise attach `<ExternalLink>` directly to the
+  // title so HTML never nests interactive elements inside `<a>`.
+  const wrapWholeRowInLink = Boolean(source.url && !hasInteractiveControls)
+  const hostname = useMemo(() => {
+    if (!source.url || !ABSOLUTE_URL_RE.test(source.url)) return null
+    try {
+      return new URL(source.url).hostname.replace(/^www\./, "")
+    } catch {
+      return null
+    }
+  }, [source.url])
 
   const saveEdit = async () => {
     if (!source.memoryRef) return
@@ -651,41 +731,70 @@ const SourceRow = memo(function SourceRow({ source }: { source: SourcesPartItem 
             >
               {t("memoryDeleted")}
             </span>
+          ) : source.url && !wrapWholeRowInLink ? (
+            <ExternalLink
+              href={source.url}
+              preferEmbedded
+              className={cn(
+                "truncate font-medium underline-offset-2 hover:underline",
+                archived && "line-through opacity-70"
+              )}
+            >
+              {displayTitle}
+            </ExternalLink>
           ) : (
             <span className={cn("truncate font-medium", archived && "line-through opacity-70")}>
               {displayTitle}
             </span>
           )}
-          <Badge variant="secondary" className="text-2xs" data-testid="sources-part-origin">
-            {t(`originLabel.${ORIGIN_LABEL_KEY[source.origin]}`)}
-          </Badge>
-          {archived && (
-            <Badge variant="outline" className="text-2xs text-muted-foreground">
-              {t("memoryArchived")}
-            </Badge>
-          )}
-          {typeof source.score === "number" && (
-            <span className="text-2xs text-muted-foreground" data-testid="sources-part-score">
-              {source.score.toFixed(2)}
+          {compact ? (
+            <span
+              className="ml-auto shrink-0 text-[10.5px] text-muted-foreground"
+              data-testid="sources-part-origin"
+            >
+              {hostname ?? t(`originLabel.${ORIGIN_LABEL_KEY[source.origin]}`)}
             </span>
+          ) : (
+            <>
+              <Badge variant="secondary" className="text-2xs" data-testid="sources-part-origin">
+                {t(`originLabel.${ORIGIN_LABEL_KEY[source.origin]}`)}
+              </Badge>
+              {archived && (
+                <Badge variant="outline" className="text-2xs text-muted-foreground">
+                  {t("memoryArchived")}
+                </Badge>
+              )}
+              {typeof source.score === "number" && (
+                <span className="text-2xs text-muted-foreground" data-testid="sources-part-score">
+                  {source.score.toFixed(2)}
+                </span>
+              )}
+            </>
           )}
-          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <div className={cn("flex shrink-0 items-center gap-1.5", !compact && "ml-auto")}>
             {source.chunkRef && (
               <Link
                 href={buildTwinDeepLink(source.chunkRef)}
                 className="text-2xs text-muted-foreground hover:text-primary"
                 data-testid="sources-part-view-source"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onNavigate?.()
+                }}
               >
                 {t("viewSource")}
               </Link>
             )}
             {source.knowledgeBaseRef && (
-              <KnowledgeSourceButton reference={source.knowledgeBaseRef} />
+              <KnowledgeSourceButton
+                reference={source.knowledgeBaseRef}
+                onPreview={onPreviewKnowledge}
+              />
             )}
             {source.messageRef && !source.chunkRef && !source.knowledgeBaseRef && (
-              <JumpToSourceButton messageRef={source.messageRef} />
+              <JumpToSourceButton messageRef={source.messageRef} onNavigate={onNavigate} />
             )}
-            {source.memoryRef && !isScrubbedMemory && (
+            {!compact && source.memoryRef && !isScrubbedMemory && (
               <span
                 className="flex shrink-0 items-center gap-0.5"
                 data-testid="sources-part-memory-actions"
@@ -754,7 +863,7 @@ const SourceRow = memo(function SourceRow({ source }: { source: SourcesPartItem 
                 </Link>
               </span>
             )}
-            {source.memoryRef && !isScrubbedMemory && !archived && (
+            {!compact && source.memoryRef && !isScrubbedMemory && !archived && (
               <MemoryFeedbackButtons memoryId={source.memoryRef} />
             )}
           </div>
@@ -768,6 +877,19 @@ const SourceRow = memo(function SourceRow({ source }: { source: SourcesPartItem 
               data-testid="sources-part-memory-edit-input"
               onChange={(event) => setDraft(event.target.value)}
               onClick={(event) => event.stopPropagation()}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !busy && draft.trim()) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  void saveEdit()
+                } else if (event.key === "Escape") {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  event.nativeEvent.stopImmediatePropagation()
+                  setDraft(currentText)
+                  setEditing(false)
+                }
+              }}
               className="h-6 min-w-0 flex-1 rounded border border-border bg-background px-1.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             />
             <button
@@ -805,6 +927,7 @@ const SourceRow = memo(function SourceRow({ source }: { source: SourcesPartItem 
           <span
             className={cn(
               "line-clamp-2 break-words text-muted-foreground",
+              compact && "text-[11.5px] leading-snug",
               archived && "line-through opacity-70"
             )}
             data-testid="sources-part-snippet"
@@ -812,14 +935,89 @@ const SourceRow = memo(function SourceRow({ source }: { source: SourcesPartItem 
             {editedText ?? source.snippet}
           </span>
         )}
+        {compact && source.memoryRef && !isScrubbedMemory ? (
+          <div
+            className="mt-1 flex flex-wrap items-center gap-1.5"
+            data-testid="sources-part-memory-actions"
+          >
+            {!archived ? <MemoryFeedbackButtons memoryId={source.memoryRef} labeled /> : null}
+            {!archived ? (
+              <button
+                type="button"
+                disabled={busy}
+                title={t("archiveMemory")}
+                aria-label={t("archiveMemory")}
+                data-testid="sources-part-memory-archive"
+                className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-primary disabled:opacity-40"
+                onClick={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  void toggleArchive(true)
+                }}
+              >
+                <span>{t("archiveShort")}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                title={t("undoArchiveMemory")}
+                aria-label={t("undoArchiveMemory")}
+                data-testid="sources-part-memory-restore"
+                className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-primary disabled:opacity-40"
+                onClick={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  void toggleArchive(false)
+                }}
+              >
+                <span>{t("restoreShort")}</span>
+              </button>
+            )}
+            {!archived ? (
+              <button
+                type="button"
+                disabled={busy}
+                title={t("editMemory")}
+                aria-label={t("editMemory")}
+                data-testid="sources-part-memory-edit"
+                className="rounded-sm p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-primary disabled:opacity-40"
+                onClick={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setDraft(currentText)
+                  setEditing((prev) => !prev)
+                }}
+              >
+                <PencilIcon className="size-3" aria-hidden="true" />
+              </button>
+            ) : null}
+            <Link
+              href={`/memory?id=${encodeURIComponent(source.memoryRef)}`}
+              title={t("inspectMemory")}
+              aria-label={t("inspectMemory")}
+              data-testid="sources-part-memory-inspect"
+              className="ml-auto rounded-sm p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-primary"
+              onClick={(event) => {
+                event.stopPropagation()
+                onNavigate?.()
+              }}
+            >
+              <ExternalLinkIcon className="size-3" aria-hidden="true" />
+            </Link>
+          </div>
+        ) : null}
       </div>
     </div>
   )
 
-  if (source.url) {
+  if (wrapWholeRowInLink && source.url) {
     return (
       <ExternalLink
-        className="block rounded px-1 py-0.5 transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+        className={cn(
+          "block rounded-lg transition-colors hover:bg-muted/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+          compact ? "px-2 py-1.5" : "rounded px-1 py-0.5"
+        )}
         href={source.url}
         preferEmbedded
       >
@@ -827,7 +1025,277 @@ const SourceRow = memo(function SourceRow({ source }: { source: SourcesPartItem 
       </ExternalLink>
     )
   }
-  return <div className="rounded px-1 py-0.5">{body}</div>
+  return (
+    <div
+      className={cn(
+        compact
+          ? "rounded-lg px-2 py-1.5 transition-colors hover:bg-muted/65"
+          : "rounded px-1 py-0.5"
+      )}
+    >
+      {body}
+    </div>
+  )
+})
+
+function stackedDotIcon(origin: SourcesPartItem["origin"]) {
+  if (origin === "anthropic" || origin === "cognia-web") {
+    return <GlobeIcon className="size-2.5" aria-hidden="true" />
+  }
+  if (origin === "memory") {
+    return <BrainIcon className="size-2.5" aria-hidden="true" />
+  }
+  if (origin === "project-claim" || origin === "project-history") {
+    return <FolderGit2Icon className="size-2.5" aria-hidden="true" />
+  }
+  return <FileTextIcon className="size-2.5" aria-hidden="true" />
+}
+
+export interface SourcesToolbarTriggerProps {
+  parts: readonly SourcesPartType[]
+  sessionId?: string | null
+  className?: string
+}
+
+/**
+ * Toolbar-integrated Sources trigger + fixed-header scrollable popover (`O8`).
+ *
+ * Lives directly inside the assistant message's action toolbar rather than
+ * adding a standalone block beneath the reply. Reuses `SourceRow` (compact
+ * variant, omitting raw vector scores and surfacing labeled memory feedback)
+ * and `revealSessionPanel(sessionId, "session-sources")` for the panel link.
+ */
+export const SourcesToolbarTrigger = memo(function SourcesToolbarTrigger({
+  parts,
+  sessionId,
+  className,
+}: SourcesToolbarTriggerProps) {
+  const t = useTranslations("chat.sourcesPart")
+  const tMemory = useTranslations("chat.memoryChips")
+  const touchShell = useTouchShell()
+  const [open, setOpen] = useState(false)
+  // Hoisted outside PopoverContent / DrawerContent so opening a Knowledge Base
+  // preview dialog survives dismissing the parent overlay.
+  const [knowledgePreview, setKnowledgePreview] = useState<KnowledgePreviewState | null>(null)
+
+  const { items, twinDegraded, memoryDegraded, memoryBudget } = useMemo(() => {
+    const seen = new Set<string>()
+    const merged: SourcesPartItem[] = []
+    let twinDeg = false
+    let memDeg = false
+    let budget: SourcesPartType["memoryBudget"]
+    for (const part of parts) {
+      if (part.twinDegraded) twinDeg = true
+      if (part.memoryDegraded) memDeg = true
+      if (part.memoryBudget) budget = part.memoryBudget
+      for (const source of part.sources ?? []) {
+        if (seen.has(source.id)) continue
+        seen.add(source.id)
+        merged.push(source)
+      }
+    }
+    return {
+      items: merged,
+      twinDegraded: twinDeg,
+      memoryDegraded: memDeg,
+      memoryBudget: budget,
+    }
+  }, [parts])
+
+  const dotOrigins = useMemo(() => {
+    const unique: SourcesPartItem["origin"][] = []
+    for (const item of items) {
+      if (!unique.includes(item.origin)) unique.push(item.origin)
+      if (unique.length >= 3) break
+    }
+    return unique
+  }, [items])
+
+  const handlePreviewKnowledge = useCallback((next: KnowledgePreviewState) => {
+    setOpen(false)
+    setKnowledgePreview(next)
+  }, [])
+
+  const handleNavigate = useCallback(() => {
+    setOpen(false)
+  }, [])
+
+  if (items.length === 0 && !memoryDegraded) return null
+
+  const hasWarning = twinDegraded || memoryDegraded
+  const triggerLabel = t("toolbarTrigger", { count: items.length })
+  const headerTitle = t("toolbarPopoverTitle", { count: items.length })
+
+  const trigger = (
+    <button
+      type="button"
+      aria-label={triggerLabel}
+      data-testid="message-sources-toolbar-trigger"
+      data-degraded={hasWarning || undefined}
+      className={cn(
+        "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-muted-foreground transition-colors",
+        "hover:bg-muted/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+        open && "bg-muted/80 text-foreground",
+        className
+      )}
+    >
+      {dotOrigins.length > 0 ? (
+        <span className="inline-flex items-center" aria-hidden="true">
+          {dotOrigins.map((origin) => (
+            <span
+              key={origin}
+              className="-ml-1 inline-flex size-3.5 items-center justify-center rounded-full border border-background bg-muted text-muted-foreground first:ml-0"
+            >
+              {stackedDotIcon(origin)}
+            </span>
+          ))}
+        </span>
+      ) : null}
+      {hasWarning ? (
+        <AlertTriangleIcon
+          className="size-3 shrink-0 text-warning-ink"
+          aria-hidden="true"
+          data-testid="sources-toolbar-warning-icon"
+        />
+      ) : null}
+      <span className="whitespace-nowrap">{triggerLabel}</span>
+    </button>
+  )
+
+  const handleOpenPanel = () => {
+    if (!sessionId) return
+    setOpen(false)
+    revealSessionPanel(sessionId, "session-sources")
+  }
+
+  const headerAction = sessionId ? (
+    <button
+      type="button"
+      data-testid="sources-popover-open-panel"
+      onClick={handleOpenPanel}
+      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+    >
+      <span>{t("openSourcesPanel")}</span>
+      <ArrowUpRightIcon className="size-3" aria-hidden="true" />
+    </button>
+  ) : null
+
+  const listContent = (
+    <>
+      {twinDegraded ? (
+        <div
+          data-testid="sources-part-degraded"
+          role="status"
+          className="mb-1 flex items-start gap-1.5 rounded-md bg-warning/10 px-2 py-1.5 text-xs text-warning-ink"
+        >
+          <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          <span>{t("degradedNotice")}</span>
+        </div>
+      ) : null}
+      {items.map((source) => (
+        <SourceRow
+          key={source.id}
+          source={source}
+          variant="compact"
+          onPreviewKnowledge={handlePreviewKnowledge}
+          onNavigate={handleNavigate}
+        />
+      ))}
+      {memoryBudget || memoryDegraded ? (
+        <div
+          data-testid="sources-popover-memory-meta"
+          className="mt-1 space-y-0.5 border-t border-border/50 px-2 pt-1.5 text-[11px] text-muted-foreground"
+        >
+          {memoryBudget ? (
+            <p>
+              {tMemory("budgetLine", {
+                used: memoryBudget.used,
+                limit: memoryBudget.limit,
+              })}
+              {memoryBudget.truncated ? ` · ${tMemory("truncated")}` : null}
+            </p>
+          ) : null}
+          {memoryDegraded ? (
+            <p className="text-warning-ink" role="status" data-testid="sources-memory-degraded">
+              {tMemory("degradedNotice")}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+    </>
+  )
+
+  const hoistedPreviewDialog = knowledgePreview ? (
+    <TwinSourcePreviewDialog
+      source={{ title: knowledgePreview.title, source: knowledgePreview.text }}
+      open
+      onOpenChange={(isOpen) => {
+        if (!isOpen) setKnowledgePreview(null)
+      }}
+      location={knowledgePreview.location}
+      textOffset={knowledgePreview.textOffset}
+      historicalVersion={knowledgePreview.historicalVersion}
+    />
+  ) : null
+
+  if (touchShell) {
+    return (
+      <>
+        <Drawer open={open} onOpenChange={setOpen}>
+          <DrawerTrigger asChild>{trigger}</DrawerTrigger>
+          <DrawerContent aria-describedby={undefined}>
+            <DrawerHeader
+              className="flex shrink-0 flex-row items-center justify-between border-b pb-2.5"
+              data-testid="sources-popover-header"
+            >
+              <DrawerTitle className="text-sm">{headerTitle}</DrawerTitle>
+              {headerAction}
+            </DrawerHeader>
+            <div
+              className="max-h-[60vh] space-y-1 overflow-y-auto px-3 pb-6 pt-2 text-xs"
+              data-testid="sources-popover-body"
+            >
+              {listContent}
+            </div>
+          </DrawerContent>
+        </Drawer>
+        {hoistedPreviewDialog}
+      </>
+    )
+  }
+
+  return (
+    <>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+        <PopoverContent
+          side="top"
+          align="start"
+          sideOffset={8}
+          onEscapeKeyDown={(event) => {
+            if (event.target instanceof HTMLInputElement) event.preventDefault()
+          }}
+          className="flex max-h-80 w-[356px] max-w-[calc(100vw-1rem)] flex-col overflow-hidden p-0 text-xs"
+          data-testid="sources-popover"
+        >
+          <div
+            className="flex shrink-0 items-center justify-between border-b border-border/60 bg-popover px-3 py-2"
+            data-testid="sources-popover-header"
+          >
+            <span className="text-[11.5px] font-semibold text-muted-foreground">{headerTitle}</span>
+            {headerAction}
+          </div>
+          <div
+            className="min-h-0 flex-1 space-y-0.5 overflow-y-auto p-1.5"
+            data-testid="sources-popover-body"
+          >
+            {listContent}
+          </div>
+        </PopoverContent>
+      </Popover>
+      {hoistedPreviewDialog}
+    </>
+  )
 })
 
 export default SourcesPart

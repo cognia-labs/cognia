@@ -264,6 +264,15 @@ jest.mock("@/components/chat/message-parts/artifact-part", () => ({
 
 jest.mock("@/components/chat/message-parts/sources-part", () => ({
   SourcesPart: () => ReactForMocks.createElement("div", { "data-test": "sources-part" }),
+  SourcesToolbarTrigger: ({ parts }: { parts: Array<{ sources?: unknown[] }> }) =>
+    ReactForMocks.createElement(
+      "button",
+      {
+        type: "button",
+        "data-testid": "message-sources-toolbar-trigger",
+      },
+      `${parts.reduce((acc, part) => acc + (part.sources?.length ?? 0), 0)} sources`
+    ),
 }))
 
 jest.mock("@/components/chat/message-parts/terminal-tool-part", () => ({
@@ -1106,20 +1115,21 @@ describe("shared withheld parts", () => {
 })
 
 describe("memory transparency chips", () => {
-  it("mounts learned and recalled chips for a completed assistant turn", () => {
+  it("mounts learned chip and toolbar sources trigger (deduplicating recalled chip) for a completed assistant turn", () => {
     const msg = {
       id: "memory-1",
       role: "assistant",
       parts: [
         { type: "text", text: "answer" },
-        { type: "sources", sources: [{ type: "memory", id: "m1" }] },
+        { type: "sources", sources: [{ origin: "memory", id: "m1", title: "Pref" }] },
       ],
     } as unknown as UIMessage
 
     render(<MessageRenderer message={msg} isStreaming={false} />)
 
     expect(screen.getByTestId("memory-learned-chip")).toHaveTextContent("memory-1")
-    expect(screen.getByTestId("memory-recalled-chip")).toBeInTheDocument()
+    expect(screen.getByTestId("message-sources-toolbar-trigger")).toBeInTheDocument()
+    expect(screen.queryByTestId("memory-recalled-chip")).not.toBeInTheDocument()
   })
 
   it("puts the chips in the footer line, which keeps its row while the turn is live (D14)", () => {
@@ -3743,4 +3753,98 @@ it("keeps a declared asset identity even when the saved extraction format is unk
     "data-asset-id",
     "removed-copy"
   )
+})
+
+it("integrates Sources and Reactions inline inside the message action toolbar by default (O8)", () => {
+  render(
+    <MessageRenderer
+      message={
+        {
+          id: "o8-msg",
+          role: "assistant",
+          metadata: {
+            reactions: [{ emoji: "👍", actorIds: ["local"] }],
+          },
+          parts: [
+            { type: "text", text: "Root cause identified." },
+            {
+              type: "sources",
+              sources: [
+                {
+                  id: "src-mem",
+                  title: "ADR-0270",
+                  snippet: "Keep header lean.",
+                  origin: "memory",
+                  memoryRef: "mem-1",
+                },
+                {
+                  id: "src-web",
+                  title: "Docs",
+                  url: "https://example.com/docs",
+                  origin: "anthropic",
+                },
+              ],
+            },
+          ],
+        } as never
+      }
+    />
+  )
+
+  const actionLine = screen.getByTestId("message-action-line")
+  // Inline SourcesPart block is omitted in default mode; trigger lives inside action line
+  expect(screen.queryByTestId("sources-part")).toBeNull()
+  const sourcesTrigger = screen.getByTestId("message-sources-toolbar-trigger")
+  expect(actionLine).toContainElement(sourcesTrigger)
+  // Duplicate recalled-memory chip is deduplicated while toolbar sources are active
+  expect(screen.queryByTestId("memory-recalled-chip")).toBeNull()
+  // Reactions sit inline inside the action line, AFTER the action bar and Sources trigger
+  const reactions = screen.getByTestId("message-reactions")
+  expect(actionLine).toContainElement(reactions)
+  expect(
+    sourcesTrigger.compareDocumentPosition(reactions) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
+  // Leading divider before Sources carries `data-message-actions` so hover/select hides it too
+  const divider = screen.getByTestId("message-actions-sources-divider")
+  expect(divider).toHaveAttribute("data-message-actions", "")
+})
+
+it("honors display.sources === 'hidden', display.sources === 'expanded', and inline twinDegraded warnings (O8)", () => {
+  const msg = {
+    id: "o8-modes",
+    role: "assistant",
+    parts: [
+      { type: "text", text: "Answer body" },
+      {
+        type: "sources",
+        twinDegraded: true,
+        sources: [{ id: "m1", title: "Pref", origin: "memory", memoryRef: "m1" }],
+      },
+    ],
+  } as never
+
+  // Default mode keeps inline twinDegraded notice AND toolbar trigger
+  const { container, rerender } = render(<MessageRenderer message={msg} />)
+  expect(container.querySelector('[data-test="sources-part"]')).not.toBeNull()
+  expect(screen.getByTestId("message-sources-toolbar-trigger")).toBeInTheDocument()
+
+  // Hidden preference hides the toolbar trigger
+  rerender(
+    <MessageRenderer
+      message={msg}
+      messageDisplay={{ ...resolveMessageDisplayOptions(), sources: "hidden" }}
+    />
+  )
+  expect(screen.queryByTestId("message-sources-toolbar-trigger")).toBeNull()
+
+  // Expanded preference restores inline SourcesPart + MemoryRecalledChip and omits toolbar trigger
+  rerender(
+    <MessageRenderer
+      message={msg}
+      messageDisplay={{ ...resolveMessageDisplayOptions(), sources: "expanded" }}
+    />
+  )
+  expect(screen.queryByTestId("message-sources-toolbar-trigger")).toBeNull()
+  expect(container.querySelector('[data-test="sources-part"]')).not.toBeNull()
+  expect(screen.getByTestId("memory-recalled-chip")).toBeInTheDocument()
 })

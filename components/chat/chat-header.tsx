@@ -9,24 +9,35 @@ import {
   useTitleBarProjectionScope,
 } from "@/components/shell/title-bar-outlets"
 import { useTranslations } from "next-intl"
-import { Columns2Icon, ExternalLinkIcon, PanelLeftCloseIcon, PanelLeftOpenIcon } from "lucide-react"
+import {
+  Columns2Icon,
+  ExternalLinkIcon,
+  MoreHorizontalIcon,
+  PanelLeftCloseIcon,
+  PanelLeftOpenIcon,
+  Share2Icon,
+  TextSearchIcon,
+} from "lucide-react"
 import { toast } from "sonner"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Spinner } from "@/components/ui/spinner"
 import { ArtifactDockToggle } from "@/components/artifacts/artifact-dock-toggle"
 import { useCharacter } from "@/lib/data-hooks/context"
 import { avatarColor, avatarGlyph } from "@/lib/ui/avatar"
 import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
 import { SessionSummaryButton } from "@/components/context-workbench/session-summary-card/session-summary-trigger"
-import { SingleExportTrigger } from "@/components/chat/dialogs/single-export-trigger"
-import { BranchLineageChip } from "@/components/chat/branch-lineage-chip"
-import { ImportedOriginChip } from "@/components/chat/imported-origin-chip"
-import { ScheduledOriginChip } from "@/components/chat/scheduled-origin-chip"
-import { BranchChildrenChip } from "@/components/chat/branch-children-chip"
-import { CitedMessagesChip, MentionBacklinksChip } from "@/components/chat/mention-backlinks-chip"
-import { sessionBacklinkTarget } from "@/lib/chat/mentions/backlinks"
+import { SingleExportDialog } from "@/components/data/export/single-export-dialog"
+import { ConversationProvenancePill } from "@/components/chat/conversation-provenance-pill"
 import { dispatchSessionToCodexApp } from "@/lib/chat/dispatch-to-codex-app"
+import { getAppRegistration } from "@/lib/shortcuts/app-runtime"
 import {
   PlatformConversationHeader,
   PlatformConversationIdentity,
@@ -64,18 +75,23 @@ interface Props {
 export function ChatHeader({ session, onSplitView, onExitSplit }: Props) {
   const t = useTranslations("chat.header")
   const tConcurrent = useTranslations("chat.concurrent")
+  const tRow = useTranslations("desktop.sessionRow")
   const character = useCharacter(session.characterId)
-  const [codexDispatching, setCodexDispatching] = useState(false)
+  const [codexDispatchingSessionId, setCodexDispatchingSessionId] = useState<string | null>(null)
+  const [exportSessionId, setExportSessionId] = useState<string | null>(null)
+
+  const codexDispatching = codexDispatchingSessionId === session.id
 
   const handleOpenInCodexApp = async () => {
-    setCodexDispatching(true)
+    const targetSessionId = session.id
+    setCodexDispatchingSessionId(targetSessionId)
     try {
       await dispatchSessionToCodexApp(session)
       toast.success(t("openedInCodexApp"))
     } catch {
       toast.error(t("openInCodexAppFailed"))
     } finally {
-      setCodexDispatching(false)
+      setCodexDispatchingSessionId((current) => (current === targetSessionId ? null : current))
     }
   }
 
@@ -101,67 +117,111 @@ export function ChatHeader({ session, onSplitView, onExitSplit }: Props) {
   const ownsActions = !outlet || !activeSessionId || activeSessionId === session.id
   const actionsOutlet = useTitleBarProjection("actions", { active: ownsActions })
   const sessionActionsOutlet = useTitleBarProjection("sessionActions", { active: ownsActions })
-  // These controls belong to the focused session, but their geometry belongs
-  // to the fixed toolbar. Keeping them out of the title's clipped transition
-  // snapshot prevents them from popping when the conversation column resizes.
+  // Lower-frequency session actions live behind one compact `⋯` trigger so the
+  // title bar stays calm (`O1`). Keeping it in `sessionActions` (outside the
+  // title's clipped transition snapshot) prevents controls from popping when
+  // the conversation column resizes.
+  const canOpenInCodex = isTauri()
+  const exportOpen = ownsActions && exportSessionId === session.id
   const sessionActions = (
     <>
-      {isTauri() ? (
-        <Button
-          variant="ghost"
-          size="icon"
-          className={HEADER_ICON_BUTTON}
-          aria-label={t("openInCodexApp")}
-          title={t("openInCodexApp")}
-          disabled={codexDispatching}
-          onClick={() => void handleOpenInCodexApp()}
-        >
-          {codexDispatching ? (
-            <Spinner className="size-4" />
-          ) : (
-            <ExternalLinkIcon className="size-4" />
-          )}
-        </Button>
-      ) : null}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={HEADER_ICON_BUTTON}
+            aria-label={t("sessionActions")}
+            title={t("sessionActions")}
+            data-testid="chat-header-session-menu"
+            data-session-id={session.id}
+          >
+            {codexDispatching ? (
+              <Spinner className="size-4" />
+            ) : (
+              <MoreHorizontalIcon className="size-4" />
+            )}
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-52">
+          <DropdownMenuItem
+            data-testid="chat-header-action-export"
+            onSelect={() => {
+              // Defer past Radix DropdownMenu close so focus & pointer locks release first.
+              const sid = session.id
+              setTimeout(() => setExportSessionId(sid), 0)
+            }}
+          >
+            <Share2Icon className="size-4" />
+            <span>{tRow("exportShare")}</span>
+          </DropdownMenuItem>
 
-      <SingleExportTrigger
-        key={session.id}
-        session={session}
-        variant="share"
-        className={HEADER_ICON_BUTTON}
-      />
+          {onSplitView ? (
+            <DropdownMenuItem data-testid="chat-header-action-split" onSelect={onSplitView}>
+              <Columns2Icon className="size-4" />
+              <span>{tConcurrent("splitView")}</span>
+            </DropdownMenuItem>
+          ) : null}
+
+          {onExitSplit ? (
+            <DropdownMenuItem data-testid="chat-header-action-exit-split" onSelect={onExitSplit}>
+              <Columns2Icon className="size-4" />
+              <span>{tConcurrent("exitSplit")}</span>
+            </DropdownMenuItem>
+          ) : null}
+
+          <DropdownMenuItem
+            data-testid="chat-header-action-find"
+            onSelect={() => {
+              // Focus this pane and defer past menu close so DropdownMenu's
+              // onCloseAutoFocus does not steal focus back from MessageSearchBar.
+              const sid = session.id
+              setTimeout(() => {
+                const store = useChatStore.getState()
+                if (store.activeSessionId !== sid) store.setActiveSession(sid)
+                getAppRegistration("chat.search.toggle")?.handler(new KeyboardEvent("keydown"))
+              }, 0)
+            }}
+          >
+            <TextSearchIcon className="size-4" />
+            <span>{t("findInConversation")}</span>
+          </DropdownMenuItem>
+
+          {canOpenInCodex ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                data-testid="chat-header-action-codex"
+                disabled={codexDispatching}
+                onSelect={() => void handleOpenInCodexApp()}
+              >
+                <ExternalLinkIcon className="size-4" />
+                <span>{t("openInCodexApp")}</span>
+              </DropdownMenuItem>
+            </>
+          ) : null}
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      {exportOpen ? (
+        <SingleExportDialog
+          key={session.id}
+          session={session}
+          open={exportOpen}
+          onOpenChange={(next) => {
+            if (!next) setExportSessionId(null)
+          }}
+        />
+      ) : null}
     </>
   )
   const paneActions = (
     <>
-      {onSplitView && (
-        <Button
-          variant="ghost"
-          size="icon"
-          className={HEADER_ICON_BUTTON}
-          aria-label={tConcurrent("splitView")}
-          onClick={onSplitView}
-        >
-          <Columns2Icon className="size-4" />
-        </Button>
-      )}
-
-      {onExitSplit && (
-        <Button
-          variant="ghost"
-          size="icon"
-          className={HEADER_ICON_BUTTON}
-          aria-label={tConcurrent("exitSplit")}
-          onClick={onExitSplit}
-        >
-          <Columns2Icon className="size-4" />
-        </Button>
-      )}
-
       {/* The summary opener. Projected, it lands in the title bar's actions
           slot beside the layout toggles, for the focused pane only; inline (an
-          embedded chat surface) it sits on this row. Its floating card lives
-          on the pane's stage (`SessionSummaryStageHost` in `chat-view.tsx`). */}
+          embedded chat surface) it sits on this row. Its docked sidebar or
+          floating card lives on the pane's stage (`SessionSummaryStageHost`). */}
       <SessionSummaryButton key={session.id} session={session} />
     </>
   )
@@ -208,29 +268,10 @@ export function ChatHeader({ session, onSplitView, onExitSplit }: Props) {
           <PlatformBadge platform={session.platformBinding.platform} fullName />
         )}
         {session.platformBinding && <PlatformConversationIdentity session={session} />}
-        {/* Self-hides unless this session was branched from another one. */}
-        <BranchLineageChip session={session} />
-        {/* The reverse direction: self-hides unless this session HAS branches.
-            Both can show at once on a branch that was itself branched. */}
-        <BranchChildrenChip sessionId={session.id} />
-        {/* Self-hides unless this conversation came from an external agent's
-            on-disk history (ADR-0062). Also carries the "the source moved on"
-            warning for a frozen import — the badge `lib/data/import-merge.ts`
-            promised while nothing in the app read `importFrozen` at all. */}
-        <ImportedOriginChip session={session} />
-        {/* Self-hides unless a scheduled task's run opened this conversation;
-            opens that task and run on the scheduler page. */}
-        <ScheduledOriginChip session={session} />
-        {/* Self-hides unless another conversation has referenced this one with
-            `@chat:`. The fourth provenance question in this row: where did this
-            come from, what came out of it, and who else reached for it. */}
-        <MentionBacklinksChip
-          target={sessionBacklinkTarget(session.id)}
-          excludeSessionId={session.id}
-        />
-        {/* Its messages picked one by one elsewhere (`@msg:`, `@prompt:`, `^`),
-            which the conversation chip above does not count. */}
-        <CitedMessagesChip sessionId={session.id} />
+        {/* Self-hiding consolidated provenance pill (`O1`): combines parent
+            branch, child branches, imported origin, scheduled origin,
+            conversation backlinks, and cited messages into one trigger. */}
+        <ConversationProvenancePill key={session.id} session={session} />
       </div>
 
       {/* `toolbar.center` — in the bar it trails the centre outlet (this

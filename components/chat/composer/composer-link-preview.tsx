@@ -164,7 +164,7 @@ export function ComposerLinkPreview({
     const textarea = textareaRef.current
     if (!textarea) return
     textarea.addEventListener("input", close)
-    textarea.addEventListener("scroll", close)
+    textarea.addEventListener("scroll", close, { passive: true })
     textarea.addEventListener("blur", close)
     return () => {
       textarea.removeEventListener("input", close)

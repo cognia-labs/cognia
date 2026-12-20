@@ -128,10 +128,18 @@ describe("ChatHeaderPresetPill", () => {
   })
 
   it("opens the popover and renders grouped presets on click", () => {
+    const onOpen = jest.fn()
     renderUI(
-      <ChatHeaderPresetPill session={session({})} presets={presets} onSelectPreset={jest.fn()} />
+      <ChatHeaderPresetPill
+        session={session({})}
+        presets={presets}
+        onSelectPreset={jest.fn()}
+        onOpen={onOpen}
+      />
     )
+    expect(onOpen).not.toHaveBeenCalled()
     fireEvent.click(screen.getByTestId("chat-header-preset-pill"))
+    expect(onOpen).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId("chat-header-preset-pill-list")).toBeInTheDocument()
     expect(screen.getByText("Alpha")).toBeInTheDocument()
     expect(screen.getByText("Beta")).toBeInTheDocument()

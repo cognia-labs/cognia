@@ -27,9 +27,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
 import { buildHeadlessTurnLlmClient } from "@/lib/ai/headless-turn-llm-client"
-import { useSettingsStore } from "@/stores/settings/settings-store"
+import { buildComposerUtilityClient } from "@/lib/chat/completion/composer-client"
 import { enhancePrompt, ENHANCE_MODES, type EnhanceMode } from "@/lib/chat/completion/enhance"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { cn } from "@/lib/utils"
@@ -71,7 +70,10 @@ export function EnhanceButton({
   const run = useCallback(
     async (mode: EnhanceMode) => {
       if (busy) return
-      const appSettings = useSettingsStore.getState().settings
+      const { client: directClient, override } = buildComposerUtilityClient(
+        session,
+        "composer-enhance"
+      )
       // Direct provider call first: with a BYOK key configured this is the
       // cheap fast model (and honours the `composerAssistance.model` override).
       // It resolves to null on the app's primary auth mode, though — a Claude
@@ -80,15 +82,10 @@ export function EnhanceButton({
       // on a fully configured install. Fall back to one headless turn over the
       // same transport the chat uses.
       const client =
-        buildUtilityLlmClient({
-          session: session ?? null,
-          appSettings,
-          override: appSettings?.composerAssistance?.model,
-          featureId: "composer-enhance",
-        }) ??
+        directClient ??
         buildHeadlessTurnLlmClient({
           session: session ?? null,
-          override: appSettings?.composerAssistance?.model,
+          override,
           label: "Prompt enhancement",
         })
       if (!client) {

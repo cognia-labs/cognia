@@ -840,7 +840,7 @@ export const ConversationTimeline = memo(function ConversationTimeline({
                     // Dots at rest, short dashes on hover: widening on hover
                     // reads as the rail "opening up" under the pointer, and a
                     // dash is far easier to aim at than a 6px dot.
-                    "pointer-events-none absolute right-1 -translate-y-1/2 rounded-full transition-all",
+                    "pointer-events-none absolute right-1 -translate-y-1/2 rounded-full transition-[width,height,background-color]",
                     isScrub ? "h-2 w-2" : "h-1.5 w-1.5 group-hover:h-1 group-hover:w-2.5",
                     marker.isBookmarked
                       ? "bg-yellow-500"

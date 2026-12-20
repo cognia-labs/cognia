@@ -30,7 +30,7 @@ import { closeParkedAgentTurnRun } from "@/lib/execution/direct-chat-run"
 import { useChatStore } from "@/stores/chat"
 import { type SendContent, type SendOptions } from "@cognia/agent-config-types"
 import { createDiagnostic } from "@cognia/diagnostics"
-import { type UIMessage } from "ai"
+import type { UIMessage } from "ai"
 import { type useTranslations } from "next-intl"
 import { toast } from "sonner"
 

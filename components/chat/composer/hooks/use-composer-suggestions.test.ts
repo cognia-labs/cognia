@@ -8,6 +8,7 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import { useComposerSuggestions, type ComposerSuggestionsInput } from "./use-composer-suggestions"
 import { makeSessionSlice, useChatStore } from "@/stores/chat"
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
+import type { SubAgent } from "@/types/agent/sub-agent"
 
 const dismiss = jest.fn()
 const useFollowUpSuggestions = jest.fn((..._args: unknown[]) => ({
@@ -170,35 +171,63 @@ it("auto-defers predictions on trivial short assistant replies and while a sessi
       },
     },
   })
-  const shortHook = renderHook(() => useComposerSuggestions(input()))
-  expect(shortHook.result.current.predictionsDeferred).toBe(true)
+  const { result } = renderHook(() => useComposerSuggestions(input()))
+  expect(result.current.predictionsDeferred).toBe(true)
 
   // A question stays active even if short.
-  useChatStore.setState({
-    sessions: {
-      s1: {
-        ...makeSessionSlice(),
-        status: "idle",
-        messages: [
-          { id: "m-q", role: "assistant", parts: [{ type: "text", text: "Continue?" }] } as never,
-        ],
+  act(() =>
+    useChatStore.setState({
+      sessions: {
+        s1: {
+          ...makeSessionSlice(),
+          status: "idle",
+          messages: [
+            { id: "m-q", role: "assistant", parts: [{ type: "text", text: "Continue?" }] } as never,
+          ],
+        },
       },
-    },
-  })
-  const questionHook = renderHook(() => useComposerSuggestions(input()))
-  expect(questionHook.result.current.predictionsDeferred).toBe(false)
+    })
+  )
+  expect(result.current.predictionsDeferred).toBe(false)
 
   // Active running subagent in this session defers predictions.
-  useSubagentRuntimeStore.setState({
-    subAgents: {
-      sub1: { id: "sub1", sessionId: "s1", status: "running", name: "Worker" } as never,
-    },
-  })
+  const now = new Date()
+  const root: SubAgent = {
+    id: "sub1",
+    parentAgentId: "agent",
+    name: "Worker",
+    description: "",
+    task: "Test",
+    initialTask: "Test",
+    threadId: "thread",
+    status: "running",
+    context: { sessionId: "s1", parentAgentId: "agent", startTime: now, currentStep: 0 },
+    config: {},
+    messages: [],
+    sources: [],
+    logs: [],
+    progress: 0,
+    createdAt: now,
+    lastActivityAt: now,
+    retryCount: 0,
+    order: 0,
+  }
+  act(() => useSubagentRuntimeStore.setState({ subAgents: { sub1: root } }))
   try {
-    const subHook = renderHook(() => useComposerSuggestions(input()))
-    expect(subHook.result.current.predictionsDeferred).toBe(true)
+    expect(result.current.predictionsDeferred).toBe(true)
+    const child = { ...root, id: "sub2", parentSubagentId: root.id, context: undefined }
+    act(() =>
+      useSubagentRuntimeStore.setState({
+        subAgents: { sub1: { ...root, status: "completed" }, sub2: child },
+      })
+    )
+    expect(result.current.predictionsDeferred).toBe(true)
+    act(() => useSubagentRuntimeStore.setState({ subAgents: { sub2: child } }))
+    expect(result.current.predictionsDeferred).toBe(false)
   } finally {
-    useSubagentRuntimeStore.setState({ subAgents: {} })
-    useChatStore.setState({ sessions: {} })
+    act(() => {
+      useSubagentRuntimeStore.setState({ subAgents: {} })
+      useChatStore.setState({ sessions: {} })
+    })
   }
 })

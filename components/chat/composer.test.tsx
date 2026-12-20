@@ -125,8 +125,12 @@ const trackEventMock = jest.fn()
 jest.mock("@/lib/telemetry/events/track-event", () => ({
   trackEvent: (...a: unknown[]) => trackEventMock(...a),
 }))
+const mockVoiceProps = jest.fn()
 jest.mock("./composer/voice-controls", () => ({
-  VoiceControls: () => null,
+  VoiceControls: (props: unknown) => {
+    mockVoiceProps(props)
+    return null
+  },
 }))
 jest.mock("@/components/inbox/canned-response-picker", () => ({
   CannedResponsePicker: () => <button type="button" data-testid="canned-response-trigger" />,
@@ -323,6 +327,22 @@ describe("Composer — side chat input ownership", () => {
     return { view, tree, onSend, textarea: screen.getByRole("textbox") as HTMLTextAreaElement }
   }
 
+  it("protects composition and inserts confirmed speech into the active selection", () => {
+    const { textarea } = renderComposer()
+    const voice = () => mockVoiceProps.mock.calls.at(-1)![0]
+    fireEvent.compositionStart(textarea)
+    expect(voice().disabled).toBe(true)
+    fireEvent.compositionEnd(textarea)
+    expect(voice().disabled).toBe(false)
+    fireEvent.change(textarea, { target: { value: "one two three" } })
+    textarea.setSelectionRange(4, 7)
+    act(() => {
+      voice().onDictationStart()
+      voice().onTranscription("new")
+      voice().onDictationEnd()
+    })
+    expect(textarea).toHaveValue("one new three")
+  })
   it("keeps the attachment owner mounted while opening and resolving a tool approval", () => {
     const { view, tree, textarea } = renderComposer()
     const attach = screen.getByRole("button", { name: /attach$/i })

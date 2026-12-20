@@ -33,7 +33,8 @@
  * Exported as `RunStatusBar` from `./run-status-bar`, which `chat-view.tsx`
  * hands to the composer.
  */
-import { memo, useEffect, useMemo, useState } from "react"
+import { memo, useMemo, useState } from "react"
+import { useSharedNow } from "@/hooks/use-shared-now"
 import { useShallow } from "zustand/react/shallow"
 import { useTranslations } from "next-intl"
 import { motion } from "motion/react"
@@ -583,14 +584,8 @@ function RunPanelImpl({
 
   const busy = status === "streaming" || status === "awaiting_approval"
 
-  // Elapsed ticker — the interval mounts only while busy, so an idle pane never
-  // ticks. Free of synchronous set-state in the effect.
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (!busy) return
-    const id = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(id)
-  }, [busy])
+  // Shared visibility-aware 1s elapsed ticker — idle panes register zero timers.
+  const now = useSharedNow(1000, busy)
 
   const [expanded, setExpanded] = useState(false)
 

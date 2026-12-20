@@ -34,7 +34,7 @@ import {
 import { cn } from "@/lib/utils"
 import type { ChatSession } from "@cognia/agent-config-types"
 
-function isConversationBranch(session: ChatSession): boolean {
+export function isConversationBranch(session: ChatSession): boolean {
   if (session.importTombstonedAt || session.visibility === "embedded" || session.attachedChild) {
     return false
   }

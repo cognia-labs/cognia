@@ -23,7 +23,7 @@ import {
 } from "@/lib/ai/agent/external/session/session-models"
 import { getProviderDisplayName } from "@/lib/ai/icons"
 import { externalLink } from "@/lib/chat/engine-session"
-import { resolveModelDisplayName } from "@/lib/ai/model-options"
+import { resolveDefaultModelForProvider, resolveModelDisplayName } from "@/lib/ai/model-options"
 import { ANTHROPIC_DEFAULT_MODEL } from "@/lib/ai/provider-default-model"
 import {
   resolveAppDefaultModel,
@@ -54,12 +54,17 @@ export interface SessionModelContext {
   agentDefaultOf?: (agentId: string) => ExternalAgentCogniaModelBinding | null | undefined
   /** Auto-routing settings so disabled `"auto"` and global default Auto match send resolution. */
   autoRouting?: AppSettings["autoRouting"]
+  /** Per-provider settings for resolving configured default models when `model` is unset. */
+  providerSettings?: AppSettings["providerSettings"]
+  /** Custom provider definitions for resolving custom-provider default models when `model` is unset. */
+  customProviders?: AppSettings["customProviders"]
 }
 
 export type SessionModelIdentity =
   | {
       lane: "builtin"
-      modelId: string
+      /** Absent only when a non-Anthropic/custom provider is pinned without a known default model. */
+      modelId?: string
       providerId?: string
     }
   | {
@@ -139,6 +144,21 @@ export function resolveSessionModelIdentity(
   // The built-in lane. Share precedence with ModelPicker and resolveSendOptions
   // when `autoRouting` is supplied, while keeping phone-safe absent `providerId`
   // when `defaultProvider` is omitted.
+  const resolveBuiltInModel = (
+    configured: string | undefined,
+    providerId: string | undefined
+  ): string | undefined =>
+    configured ??
+    (providerId
+      ? resolveDefaultModelForProvider(
+          providerId,
+          undefined,
+          context.providerSettings,
+          context.customProviders
+        )
+      : undefined) ??
+    (!providerId || providerId === "anthropic" ? ANTHROPIC_DEFAULT_MODEL : undefined)
+
   const marked = isExternalAgentProviderId(session.providerOverride)
   if (context.autoRouting !== undefined) {
     const resolved = resolveEffectiveBuiltInModelSelection({
@@ -159,24 +179,31 @@ export function resolveSessionModelIdentity(
       context.character?.providerId ??
       resolved.appDefault.provider ??
       (configured ? undefined : "anthropic")
+    const modelId = resolveBuiltInModel(configured, providerId)
     return {
       lane: "builtin",
-      modelId: configured ?? ANTHROPIC_DEFAULT_MODEL,
+      ...(modelId ? { modelId } : {}),
       ...(providerId ? { providerId } : {}),
     }
   }
   const appDefault = resolveAppDefaultModel(context)
+  const explicitProvider =
+    (marked ? undefined : session.providerOverride) ?? context.character?.providerId
+  const inheritsAppDefaultProvider =
+    !explicitProvider || explicitProvider === (appDefault.provider ?? "anthropic")
   const configured =
-    (marked ? undefined : session.model) ?? context.character?.model ?? appDefault.model
+    (marked ? undefined : session.model) ??
+    context.character?.model ??
+    (inheritsAppDefaultProvider ? appDefault.model : undefined)
   const providerId =
-    (marked ? undefined : session.providerOverride) ??
-    context.character?.providerId ??
+    explicitProvider ??
     appDefault.provider ??
     // The last resort names a model, so it names that model's provider too.
     (configured ? undefined : "anthropic")
+  const modelId = resolveBuiltInModel(configured, providerId)
   return {
     lane: "builtin",
-    modelId: configured ?? ANTHROPIC_DEFAULT_MODEL,
+    ...(modelId ? { modelId } : {}),
     ...(providerId ? { providerId } : {}),
   }
 }
@@ -188,8 +215,11 @@ export function sessionModelLabels(identity: SessionModelIdentity): {
 } {
   const provider = identity.providerId ? getProviderDisplayName(identity.providerId) : undefined
   if (identity.lane === "builtin") {
+    const model = identity.modelId
+      ? resolveModelDisplayName(identity.providerId, identity.modelId)
+      : undefined
     return {
-      model: resolveModelDisplayName(identity.providerId, identity.modelId),
+      ...(model ? { model } : {}),
       ...(provider ? { provider } : {}),
     }
   }

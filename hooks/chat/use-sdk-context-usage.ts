@@ -13,75 +13,32 @@
  * message-derived estimate. Refreshes once after each completed turn.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useCallback, useState } from "react"
 
-import {
-  agentHostAvailable,
-  resolveAgentExecutionEnvironment,
-} from "@/lib/ai/agent/execution/host-environment"
 import { getSessionContextUsage } from "@/lib/ai/agent/execution/sidecar-client"
 import type { SdkContextUsage } from "@cognia/agent-config-types"
-import { useChatStore, useSessionStatus } from "@/stores/chat"
-import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
-
-/** Statuses during which a turn is in flight (no fresh context to read yet). */
-function isBusy(status: string | undefined): boolean {
-  return status === "streaming" || status === "awaiting_approval"
-}
+import {
+  useSdkControlRefreshLifecycle,
+  useSdkSessionControlScope,
+} from "./use-sdk-session-control-scope"
 
 export function useSdkContextUsage(
   sessionId: string | null,
   providerId?: string
 ): { snapshot: SdkContextUsage | null; refresh: () => void } {
-  const status = useSessionStatus(sessionId)
-  const runtimeScope = useChatStore((s) => {
-    const execution = sessionId ? s.lastSendBySession?.[sessionId]?.options.execution : undefined
-    return execution ? `${execution.hostRef}:${execution.runtimeAdapter}` : ""
-  })
+  const { enabled, scope, status, beginRequest } = useSdkSessionControlScope(sessionId, providerId)
   const [snapshot, setSnapshot] = useState<SdkContextUsage | null>(null)
-
-  // A local or paired host can report which controls the selected runtime supports.
-  // A negotiated Host whose Claude host tools are off for this caller (an org
-  // member's partition runs no Claude SDK session of theirs) refuses the
-  // control, so it is not asked: each refusal was a 503 per completed turn.
-  const host = useRuntimeSnapshot().host
-  const hostSessionControls = !host?.compatible || host.operations.includes("claude_sidecar_status")
-  const enabled =
-    hostSessionControls && agentHostAvailable(resolveAgentExecutionEnvironment()) && !!sessionId
-
-  // The live host owns runtime selection; a custom provider may also run the
-  // Claude SDK. Unsupported runtimes are probed once per scope, not each turn.
-  const scope = enabled ? `${sessionId}:${providerId ?? ""}:${runtimeScope}` : null
-  const requestState = useRef({ scope, generation: 0, unsupported: new Set<string>() })
-  useLayoutEffect(() => {
-    requestState.current = {
-      scope,
-      generation: requestState.current.generation + 1,
-      unsupported: new Set(),
-    }
-    return () => {
-      requestState.current.generation += 1
-    }
-  }, [scope])
 
   const refresh = useCallback(() => {
     if (!enabled || !sessionId) return
-    const generation = ++requestState.current.generation
-    const current = () =>
-      requestState.current.scope === scope && requestState.current.generation === generation
-    if (!requestState.current.unsupported.has("getSessionContextUsage")) {
-      getSessionContextUsage(sessionId)
-        .then((value) => {
-          if (current()) setSnapshot(value)
-        })
-        .catch((error: unknown) => {
-          if (!current()) return
-          if (String(error).includes("unsupported"))
-            requestState.current.unsupported.add("getSessionContextUsage")
-          setSnapshot(null)
-        })
-    }
-  }, [enabled, sessionId, scope])
+    const guard = beginRequest()
+    guard.probe(
+      "getSessionContextUsage",
+      () => getSessionContextUsage(sessionId),
+      (value) => setSnapshot(value),
+      () => setSnapshot(null)
+    )
+  }, [enabled, sessionId, beginRequest])
 
   // Clear stale data when the session (or eligibility) changes — done during
   // render (React's recommended pattern) so it isn't a synchronous setState in
@@ -93,19 +50,7 @@ export function useSdkContextUsage(
     setSnapshot(null)
   }
 
-  // Initial fetch when the session becomes eligible.
-  useEffect(() => {
-    if (enabled && sessionId) refresh()
-  }, [enabled, sessionId, refresh])
-
-  // Refresh once after each completed turn (busy → idle transition).
-  const prevBusy = useRef(isBusy(status))
-  useEffect(() => {
-    const was = prevBusy.current
-    const now = isBusy(status)
-    prevBusy.current = now
-    if (was && !now) refresh()
-  }, [status, refresh])
+  useSdkControlRefreshLifecycle(enabled, sessionId, status, refresh)
 
   return { snapshot, refresh }
 }

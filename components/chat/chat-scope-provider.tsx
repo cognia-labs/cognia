@@ -1,6 +1,6 @@
 "use client"
 
-import { createContext, useContext, type ReactNode } from "react"
+import { createContext, useContext, useMemo, type ReactNode } from "react"
 
 export interface ChatScopeValue {
   sessionId: string
@@ -24,11 +24,11 @@ export function ChatScopeProvider({
   resetRuntime?: () => Promise<void>
   children: ReactNode
 }) {
-  return (
-    <ChatScopeContext.Provider value={{ sessionId, compact, setModel, resetRuntime }}>
-      {children}
-    </ChatScopeContext.Provider>
+  const value = useMemo(
+    () => ({ sessionId, compact, setModel, resetRuntime }),
+    [sessionId, compact, setModel, resetRuntime]
   )
+  return <ChatScopeContext.Provider value={value}>{children}</ChatScopeContext.Provider>
 }
 
 export function useOptionalChatScope(): ChatScopeValue | null {

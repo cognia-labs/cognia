@@ -15,7 +15,7 @@ import type {
   SDKEventEnvelope,
   SDKPartialAssistantMessage,
 } from "@cognia/agent-config-types"
-import { type UIMessage } from "ai"
+import type { UIMessage } from "ai"
 import { loggers } from "@cognia/logging"
 
 const chatLog = loggers.chat

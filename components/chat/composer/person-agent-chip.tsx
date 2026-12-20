@@ -16,6 +16,10 @@ import { useFormatter, useTranslations } from "next-intl"
 import { AlertTriangleIcon, BotIcon, LockIcon, MessageSquareIcon } from "lucide-react"
 
 import { ResponsivePicker } from "@/components/shared/responsive-picker"
+import {
+  ExecutionBoundaryCard,
+  type ExecutionBoundaryCardProps,
+} from "@/components/chat/composer/execution-boundary-card"
 import { Badge } from "@/components/ui/badge"
 import { CommandGroup, CommandItem, CommandList } from "@/components/ui/command"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -50,6 +54,8 @@ export interface PersonAgentChipProps {
   dense?: boolean
   /** Starts the new conversation; `startNewSession` in the app. */
   onStartConversation: (seed: PersonAgentSeed) => Promise<unknown>
+  /** Optional ADR-0272 multi-tenant execution boundary & cross-Host budget summary. */
+  executionBoundary?: Omit<ExecutionBoundaryCardProps, "className">
 }
 
 function agentName(runtimeId: string): string {
@@ -66,6 +72,7 @@ export function PersonAgentChip({
   className,
   dense,
   onStartConversation,
+  executionBoundary,
 }: PersonAgentChipProps) {
   const t = useTranslations("personAgents")
   const format = useFormatter()
@@ -206,6 +213,9 @@ export function PersonAgentChip({
             <p className="text-warning-ink" role="alert" data-testid="person-agent-start-error">
               {t(`startError.${startError}`)}
             </p>
+          ) : null}
+          {executionBoundary ? (
+            <ExecutionBoundaryCard {...executionBoundary} className="mt-2" />
           ) : null}
         </div>
         <CommandList>

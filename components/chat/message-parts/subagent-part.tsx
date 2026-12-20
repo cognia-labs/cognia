@@ -19,7 +19,8 @@
  */
 
 import { useTranscriptSessionId } from "@/components/chat/transcript-session-context"
-import { memo, useEffect, useMemo, useState, type MouseEvent } from "react"
+import { memo, useMemo, useState, type MouseEvent } from "react"
+import { useSharedNow } from "@/hooks/use-shared-now"
 import { useTranslations } from "next-intl"
 import Link from "next/link"
 import { toast } from "sonner"
@@ -322,12 +323,7 @@ export const SubagentPart = memo(function SubagentPart({
     e.stopPropagation()
     cancelSubagentRun(part.subagentId, { backgrounded })
   }
-  const [now, setNow] = useState<number>(() => Date.now())
-  useEffect(() => {
-    if (!isRunning) return
-    const id = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(id)
-  }, [isRunning])
+  const now = useSharedNow(1000, isRunning)
   // Rendered through `formatDurationShort` ("2.4s", "1m 12s"), not raw
   // milliseconds. A five-minute run used to print "301274ms": unreadable, and
   // an unbounded-width cell in a row that already competes for space.

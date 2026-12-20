@@ -50,7 +50,11 @@ import type {
   ExternalAgentCogniaModelBinding,
   ExternalAgentModelChoice,
 } from "@cognia/agent-config-types"
-import { collectModelOptions, resolveModelDisplayName } from "@/lib/ai/model-options"
+import {
+  collectModelOptions,
+  resolveDefaultModelForProvider,
+  resolveModelDisplayName,
+} from "@/lib/ai/model-options"
 import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
 import { subscriptionAccountProviderFor } from "@/lib/ai/agent/execution/account-environment"
 import {
@@ -140,6 +144,8 @@ export function ModelPicker({
   const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
   const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
   const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
+  const providerSettings = useSettingsStore((s) => s.settings?.providerSettings)
+  const customProviders = useSettingsStore((s) => s.settings?.customProviders)
   const appAgentModelDefaults = useSettingsStore((s) => s.settings?.externalAgentModelDefaults)
   const saveSettings = useSettingsStore((s) => s.save)
   // Before a conversation exists the picks are the welcome draft's
@@ -513,21 +519,29 @@ export function ModelPicker({
   // same pick `startNewSession` seeds it with.
   const memberDefault =
     personAgents && memberLane && !session ? personDefaultModel(personAgents, {}, appDefault) : null
+  const activeBuiltInProvider =
+    optimisticProvider ??
+    builtInSelection.sessionProviderOverride ??
+    memberDefault?.providerOverride ??
+    builtInSelection.provider
   const activeModel = externalLane
     ? (cogniaBinding?.modelId ??
       (agentActiveModel || (hasNativeList ? agentActiveModel : AGENT_DEFAULT_MODEL_ID)))
     : (builtInSelection.sessionModel ??
       memberDefault?.model ??
       builtInSelection.model ??
+      resolveDefaultModelForProvider(
+        activeBuiltInProvider,
+        undefined,
+        providerSettings,
+        customProviders
+      ) ??
       ANTHROPIC_DEFAULT_MODEL)
   const activeProvider = externalLane
     ? cogniaBinding
       ? cogniaGatewayGroupId(cogniaBinding.providerId)
       : agentProviderMarker
-    : (optimisticProvider ??
-      builtInSelection.sessionProviderOverride ??
-      memberDefault?.providerOverride ??
-      builtInSelection.provider)
+    : activeBuiltInProvider
 
   /**
    * Record what this conversation runs the agent on.
@@ -866,7 +880,14 @@ export function ModelPicker({
   })
   const inheritedModelLabel = inheritedSelection.autoRequested
     ? t("autoModel")
-    : (inheritedSelection.model ?? ANTHROPIC_DEFAULT_MODEL)
+    : (inheritedSelection.model ??
+      resolveDefaultModelForProvider(
+        inheritedSelection.provider,
+        undefined,
+        providerSettings,
+        customProviders
+      ) ??
+      ANTHROPIC_DEFAULT_MODEL)
   const canResetToInherited = Boolean(
     session?.id &&
     !externalLane &&

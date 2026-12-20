@@ -17,23 +17,18 @@
  * on the host's sidecar over the companion transport.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 
-import {
-  agentHostAvailable,
-  resolveAgentExecutionEnvironment,
-} from "@/lib/ai/agent/execution/host-environment"
 import {
   getSessionSupportedCommands,
   getSessionSupportedModels,
   subscribeAgentEvents,
 } from "@/lib/ai/agent/execution/sidecar-client"
 import type { SdkModelInfo, SdkSlashCommand } from "@cognia/agent-config-types"
-import { useChatStore } from "@/stores/chat"
-
-function isBusy(status: string | undefined): boolean {
-  return status === "streaming" || status === "awaiting_approval"
-}
+import {
+  useSdkControlRefreshLifecycle,
+  useSdkSessionControlScope,
+} from "./use-sdk-session-control-scope"
 
 export function useSdkSessionCapabilities(
   sessionId: string | null,
@@ -43,61 +38,26 @@ export function useSdkSessionCapabilities(
   commands: SdkSlashCommand[] | null
   refresh: () => void
 } {
-  const status = useChatStore((s) => s.status)
-  const runtimeScope = useChatStore((s) => {
-    const execution = sessionId ? s.lastSendBySession?.[sessionId]?.options.execution : undefined
-    return execution ? `${execution.hostRef}:${execution.runtimeAdapter}` : ""
-  })
+  const { enabled, scope, status, beginRequest } = useSdkSessionControlScope(sessionId, providerId)
   const [models, setModels] = useState<SdkModelInfo[] | null>(null)
   const [commands, setCommands] = useState<SdkSlashCommand[] | null>(null)
 
-  const enabled = agentHostAvailable(resolveAgentExecutionEnvironment()) && !!sessionId
-
-  // The live host owns runtime selection; a custom provider may also run the
-  // Claude SDK. Unsupported runtimes are probed once per scope, not each turn.
-  const scope = enabled ? `${sessionId}:${providerId ?? ""}:${runtimeScope}` : null
-  const requestState = useRef({ scope, generation: 0, unsupported: new Set<string>() })
-  useLayoutEffect(() => {
-    requestState.current = {
-      scope,
-      generation: requestState.current.generation + 1,
-      unsupported: new Set(),
-    }
-    return () => {
-      requestState.current.generation += 1
-    }
-  }, [scope])
-
   const refresh = useCallback(() => {
     if (!enabled || !sessionId) return
-    const generation = ++requestState.current.generation
-    const current = () =>
-      requestState.current.scope === scope && requestState.current.generation === generation
-    if (!requestState.current.unsupported.has("getSessionSupportedModels")) {
-      getSessionSupportedModels(sessionId)
-        .then((value) => {
-          if (current()) setModels(value)
-        })
-        .catch((error: unknown) => {
-          if (!current()) return
-          if (String(error).includes("unsupported"))
-            requestState.current.unsupported.add("getSessionSupportedModels")
-          setModels(null)
-        })
-    }
-    if (!requestState.current.unsupported.has("getSessionSupportedCommands")) {
-      getSessionSupportedCommands(sessionId)
-        .then((value) => {
-          if (current()) setCommands(value)
-        })
-        .catch((error: unknown) => {
-          if (!current()) return
-          if (String(error).includes("unsupported"))
-            requestState.current.unsupported.add("getSessionSupportedCommands")
-          setCommands(null)
-        })
-    }
-  }, [enabled, sessionId, scope])
+    const guard = beginRequest()
+    guard.probe(
+      "getSessionSupportedModels",
+      () => getSessionSupportedModels(sessionId),
+      (value) => setModels(value),
+      () => setModels(null)
+    )
+    guard.probe(
+      "getSessionSupportedCommands",
+      () => getSessionSupportedCommands(sessionId),
+      (value) => setCommands(value),
+      () => setCommands(null)
+    )
+  }, [enabled, sessionId, beginRequest])
 
   // Clear stale lists on session / eligibility change during render (avoids a
   // synchronous setState in an effect).
@@ -109,9 +69,9 @@ export function useSdkSessionCapabilities(
     setCommands(null)
   }
 
-  useEffect(() => {
-    if (enabled && sessionId) refresh()
-  }, [enabled, sessionId, refresh])
+  // The SDK pushes command updates mid-session; re-fetch on a completed turn so
+  // a /compact or freshly-discovered skill command isn't stale.
+  useSdkControlRefreshLifecycle(enabled, sessionId, status, refresh)
 
   useEffect(() => {
     if (!enabled || !sessionId) return
@@ -138,16 +98,6 @@ export function useSdkSessionCapabilities(
       unsubscribe?.()
     }
   }, [enabled, refresh, sessionId])
-
-  // The SDK pushes command updates mid-session; re-fetch on a completed turn so
-  // a /compact or freshly-discovered skill command isn't stale.
-  const prevBusy = useRef(isBusy(status))
-  useEffect(() => {
-    const was = prevBusy.current
-    const now = isBusy(status)
-    prevBusy.current = now
-    if (was && !now) refresh()
-  }, [status, refresh])
 
   return { models, commands, refresh }
 }

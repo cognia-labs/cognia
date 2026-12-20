@@ -82,7 +82,7 @@ export const AlertBlock = memo(function AlertBlock({
       className={cn(
         // Compact, and on the shared block rhythm (ADR-0218). Sizes are `em`,
         // so the alert follows the chat text-size setting.
-        "my-(--rich-block-gap) rounded-md border-l-[3px] px-3 py-2.5 transition-all duration-200",
+        "my-(--rich-block-gap) rounded-md border-l-[3px] px-3 py-2.5 transition-[filter,box-shadow,background-color] duration-200",
         config.className,
         collapsible &&
           "cursor-pointer hover:brightness-95 dark:hover:brightness-110 hover:shadow-sm",
@@ -107,7 +107,7 @@ export const AlertBlock = memo(function AlertBlock({
             )}
           </div>
           {collapsible ? (
-            <CollapsibleContent className="mt-1 transition-all duration-300 ease-out [&>:first-child]:mt-0">
+            <CollapsibleContent className="mt-1 transition-opacity duration-300 ease-out [&>:first-child]:mt-0">
               {children}
             </CollapsibleContent>
           ) : (

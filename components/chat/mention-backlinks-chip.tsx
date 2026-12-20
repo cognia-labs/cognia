@@ -166,7 +166,7 @@ export function useMessageBacklinks(sessionId: string): MessageBacklinkSummary {
  * the store's active conversation, so from `/memory` or `/issues` the click did
  * nothing visible, and a turn that could not be reached failed silently.
  */
-function useOpenCitingTurn(): (sessionId: string, messageId: string) => void {
+export function useOpenCitingTurn(): (sessionId: string, messageId: string) => void {
   const t = useTranslations("chat.backlinks")
   const router = useRouter()
   const pathname = usePathname()

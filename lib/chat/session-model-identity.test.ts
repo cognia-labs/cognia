@@ -269,4 +269,70 @@ describe("persisted runtimeRef, agentDefaultOf, and autoRouting", () => {
     )
     expect(enabledDefault).toEqual({ lane: "builtin", modelId: "auto" })
   })
+
+  it("uses the pinned provider's default model rather than ANTHROPIC_DEFAULT_MODEL when model is unset", () => {
+    const identity = resolveSessionModelIdentity(
+      { id: "s-oai-pin", title: "t", createdAt: 1, updatedAt: 1 },
+      {
+        character: { providerId: "openai" } as never,
+        defaultModel: "claude-sonnet-4-6",
+        defaultProvider: "anthropic",
+        autoRouting: { enabled: false, defaultSelection: "manual" } as never,
+      }
+    )
+    expect(identity.lane).toBe("builtin")
+    if (identity.lane === "builtin") {
+      expect(identity.providerId).toBe("openai")
+      expect(identity.modelId).toBeTruthy()
+      expect(identity.modelId).not.toMatch(/^claude/)
+    }
+
+    // Same invariant when `autoRouting` is omitted (pre-hydration or phone callers).
+    const noAutoRouting = resolveSessionModelIdentity(
+      { id: "s-oai-no-auto", title: "t", createdAt: 1, updatedAt: 1 },
+      {
+        character: { providerId: "openai" } as never,
+        defaultModel: "claude-sonnet-4-6",
+        defaultProvider: "anthropic",
+      }
+    )
+    expect(noAutoRouting.lane).toBe("builtin")
+    if (noAutoRouting.lane === "builtin") {
+      expect(noAutoRouting.providerId).toBe("openai")
+      expect(noAutoRouting.modelId).toBeTruthy()
+      expect(noAutoRouting.modelId).not.toMatch(/^claude/)
+    }
+  })
+
+  it("uses configured custom-provider defaults and never fabricates an Anthropic model for unknown custom providers", () => {
+    const withCustom = resolveSessionModelIdentity(
+      { id: "s-custom", title: "t", createdAt: 1, updatedAt: 1 },
+      {
+        character: { providerId: "my-gateway" } as never,
+        defaultModel: "claude-sonnet-4-6",
+        defaultProvider: "anthropic",
+        customProviders: [
+          { id: "my-gateway", name: "My Gateway", enabled: true, defaultModel: "gw-model-1" },
+        ] as never,
+      }
+    )
+    expect(withCustom).toEqual({
+      lane: "builtin",
+      providerId: "my-gateway",
+      modelId: "gw-model-1",
+    })
+
+    const withoutCustom = resolveSessionModelIdentity(
+      { id: "s-custom-unknown", title: "t", createdAt: 1, updatedAt: 1 },
+      {
+        character: { providerId: "my-gateway" } as never,
+        defaultModel: "claude-sonnet-4-6",
+        defaultProvider: "anthropic",
+      }
+    )
+    expect(withoutCustom).toEqual({
+      lane: "builtin",
+      providerId: "my-gateway",
+    })
+  })
 })

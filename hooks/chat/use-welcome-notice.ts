@@ -14,7 +14,7 @@
  * queue entry on every render.
  */
 
-import { createContext, useContext, useEffect, useId } from "react"
+import { createContext, useContext, useEffect, useId, useMemo } from "react"
 
 import {
   pickWelcomeNotice,
@@ -72,7 +72,8 @@ export function useWelcomeNotice(notice: WelcomeNotice | null): void {
 export function useCurrentWelcomeNotice(
   local: WelcomeNoticeEntry | null = null
 ): WelcomeNotice | null {
-  const queued = useWelcomeNoticeStore((s) => pickWelcomeNotice(Object.values(s.entries)))
+  const entries = useWelcomeNoticeStore((s) => s.entries)
+  const queued = useMemo(() => pickWelcomeNotice(Object.values(entries)), [entries])
   if (!local) return queued?.notice ?? null
   return pickWelcomeNotice(queued ? [queued, local] : [local])?.notice ?? null
 }

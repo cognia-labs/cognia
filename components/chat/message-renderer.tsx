@@ -54,7 +54,7 @@ import { SquadRunPart } from "@/components/chat/message-parts/squad-run-part"
 import { SquadGatePart } from "@/components/chat/message-parts/squad-gate-part"
 import { VerificationVerdictPart } from "@/components/chat/message-parts/verification-verdict-part"
 import { ArtifactPart } from "@/components/chat/message-parts/artifact-part"
-import { SourcesPart } from "@/components/chat/message-parts/sources-part"
+import { SourcesPart, SourcesToolbarTrigger } from "@/components/chat/message-parts/sources-part"
 import { GroundingPart } from "@/components/chat/message-parts/grounding-part"
 import { CanvasInlinePart } from "@/components/chat/message-parts/canvas-inline-part"
 import { FilePartCard } from "@/components/chat/message-parts/file-part-preview"
@@ -121,6 +121,7 @@ import { ReplyToQuote } from "@/components/chat/message-parts/reply-to-quote"
 import { PromptPreambleCard } from "@/components/chat/message-parts/prompt-preamble-card"
 import { locatePromptPreamble, readPromptPreambleSummary } from "@/lib/chat/prompt-preamble"
 import { MessageReactionAdd, MessageReactionPills } from "@/components/chat/message-reactions"
+import { readReactions } from "@/lib/chat/reactions"
 import type { AgentFlowMode } from "@/types/appearance"
 import type { ResolvedMessageDisplayOptions } from "@/lib/chat/message-display"
 import { BranchNavigator } from "@/components/chat/branch-navigator"
@@ -592,10 +593,19 @@ function MessageRendererInner({
     typeof (message as { metadata?: { sessionId?: unknown } }).metadata?.sessionId === "string"
       ? ((message as { metadata?: { sessionId?: string } }).metadata!.sessionId as string)
       : null
-  const recalledSources =
+  const inlineExpandedSources = display.sources === "expanded"
+  // Derive from `presentationParts` so `display.sources === "hidden"` and
+  // inbound-IM visibility filters apply uniformly to the toolbar trigger too.
+  const sourcesParts =
     message.role === "assistant" && !isStreaming
-      ? (message.parts as unknown[]).find(isSourcesPart)
-      : undefined
+      ? (presentationParts as unknown[]).filter(isSourcesPart)
+      : []
+  const hasToolbarSources =
+    !inlineExpandedSources &&
+    display.sources !== "hidden" &&
+    sourcesParts.some((part) => (part.sources?.length ?? 0) > 0 || Boolean(part.memoryDegraded))
+  const recalledSources = sourcesParts[0]
+  const hasReactions = readReactions(message).length > 0
   const postTurnChips = (
     <div
       className="flex min-w-0 flex-wrap items-center gap-1 empty:hidden"
@@ -607,7 +617,11 @@ function MessageRendererInner({
       {message.role === "assistant" && !isStreaming ? (
         <>
           <MemoryLearnedChip messageId={message.id} />
-          {recalledSources ? <MemoryRecalledChip part={recalledSources} /> : null}
+          {/* Deduplicate recalled memory chip when the toolbar Sources popover
+              already surfaces all sources + memory edit/feedback controls (`O8`). */}
+          {inlineExpandedSources && recalledSources ? (
+            <MemoryRecalledChip part={recalledSources} />
+          ) : null}
         </>
       ) : null}
     </div>
@@ -1721,7 +1735,7 @@ function MessageRendererInner({
                 // assistant turn is live the line keeps one button row
                 // instead: the bar, chips and run summary a finished
                 // turn shows fill space that is already there.
-                "flex min-w-0 items-center gap-2",
+                "flex min-w-0 flex-wrap items-center gap-2",
                 turnLive && message.role === "assistant" ? "min-h-8" : "empty:hidden",
                 message.role === "user" && "justify-end"
               )}
@@ -1743,9 +1757,8 @@ function MessageRendererInner({
                   <BookmarkIcon aria-hidden className="size-3.5 fill-current" />
                 </span>
               ) : null}
-              <MessageReactionPills message={message} sessionId={branchSessionId} />
               {/* Marked so selection mode can set the row's own controls aside
-                  (`message-list.tsx`); the reactions beside them stay. */}
+                  (`message-list.tsx`); the sources & reactions beside them stay. */}
               {inlineActionBar ? (
                 <MessageActions
                   data-message-actions=""
@@ -1829,6 +1842,40 @@ function MessageRendererInner({
                   )}
                 </MessageActions>
               ) : null}
+              {hasToolbarSources ? (
+                <>
+                  {inlineActionBar ? (
+                    <span
+                      data-message-actions=""
+                      data-testid="message-actions-sources-divider"
+                      className={cn(
+                        "h-3.5 w-px shrink-0 bg-border/80 transition-opacity",
+                        display.actions === "hover" && HOVER_REVEAL_CLASS
+                      )}
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                  <SourcesToolbarTrigger parts={sourcesParts} sessionId={documentSessionId} />
+                </>
+              ) : null}
+              {hasReactions ? (
+                <>
+                  {hasToolbarSources ? (
+                    <span className="h-3.5 w-px shrink-0 bg-border/80" aria-hidden="true" />
+                  ) : inlineActionBar ? (
+                    <span
+                      data-message-actions=""
+                      data-testid="message-actions-reactions-divider"
+                      className={cn(
+                        "h-3.5 w-px shrink-0 bg-border/80 transition-opacity",
+                        display.actions === "hover" && HOVER_REVEAL_CLASS
+                      )}
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                  <MessageReactionPills message={message} sessionId={branchSessionId} />
+                </>
+              ) : null}
               {/* Footer meta: the run summary line on the row's right end.
                   Click opens the per-field popover — no inline expansion, so
                   the transcript below never shifts. */}
@@ -1853,9 +1900,8 @@ function MessageRendererInner({
               )}
               data-testid="message-action-line"
             >
-              <MessageReactionPills message={message} sessionId={branchSessionId} />
               {/* Marked so selection mode can set the row's own controls aside
-                  (`message-list.tsx`); the reactions beside them stay. */}
+                  (`message-list.tsx`); the sources & reactions beside them stay. */}
               <MessageActions
                 data-message-actions=""
                 className={cn(
@@ -1943,6 +1989,27 @@ function MessageRendererInner({
                   className="flex items-center gap-1 empty:hidden"
                 />
               </MessageActions>
+              {hasToolbarSources ? (
+                <>
+                  <span
+                    data-message-actions=""
+                    data-testid="message-actions-sources-divider"
+                    className="h-3.5 w-px shrink-0 bg-border/80"
+                    aria-hidden="true"
+                  />
+                  <SourcesToolbarTrigger parts={sourcesParts} sessionId={documentSessionId} />
+                </>
+              ) : null}
+              {hasReactions ? (
+                <>
+                  <span
+                    data-message-actions={hasToolbarSources ? undefined : ""}
+                    className="h-3.5 w-px shrink-0 bg-border/80"
+                    aria-hidden="true"
+                  />
+                  <MessageReactionPills message={message} sessionId={branchSessionId} />
+                </>
+              ) : null}
               {postTurnChips}
               <MessageMetaLine
                 message={message}
@@ -2299,13 +2366,16 @@ function renderPart(
   }
 
   if (type === "sources") {
-    return (
-      <SourcesPart
-        key={key}
-        part={part as unknown as SourcesPartType}
-        defaultOpen={display.sources === "expanded"}
-      />
-    )
+    const sourcesPart = part as unknown as SourcesPartType
+    if (display.sources === "expanded") {
+      return <SourcesPart key={key} part={sourcesPart} defaultOpen />
+    }
+    // By default sources live in the message action toolbar (`O8`); always keep
+    // a twin-degraded warning inline regardless of whether other sources exist.
+    if (sourcesPart.twinDegraded) {
+      return <SourcesPart key={key} part={{ type: "sources", sources: [], twinDegraded: true }} />
+    }
+    return null
   }
 
   if (type === "grounding") {

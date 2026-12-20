@@ -61,7 +61,13 @@ import {
   type ComposerSkinId,
   type ResolvedComposerSkin,
 } from "@/lib/chat/composer-skin"
+import { DEFAULT_SEASONAL_EFFECTS } from "@/types/appearance"
 import { resolveStylePack } from "@/types/appearance/style-pack"
+import {
+  ComposerDecorationLayer,
+  useComposerDecorationGlow,
+} from "@/components/appearance/composer-decoration-layer"
+import { computeContextWindowUsage, getLatestUsage } from "@/lib/usage/context-usage"
 import { getDocumentAcceptExtensions } from "@cognia/document/support-matrix"
 import { toast } from "sonner"
 import { cn } from "@/lib/utils"
@@ -404,6 +410,7 @@ export interface ComposerInnerProps {
   welcomeNotice?: WelcomeNotice | null
   /** The voice controls live in the toolbar's More menu (the welcome). */
   voiceInMore?: boolean
+  sharedTextareaRef?: React.RefObject<HTMLTextAreaElement | null>
   /**
    * Submit a turn. Resolves `true` when the turn was handled (the input should
    * be cleared) and `false` when the user cancelled (e.g. declined the oversize
@@ -602,7 +609,8 @@ function ComposerInner(props: ComposerInnerProps) {
       ),
     [props.session, props.status, props.disabled, props.onOpenSettings]
   )
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const ownTextareaRef = useRef<HTMLTextAreaElement>(null)
+  const textareaRef = props.sharedTextareaRef ?? ownTextareaRef
 
   // Send protection: the chat store only flips to "streaming" once the dispatch
   // pipeline reaches `setSessionStatus`, leaving a window after the click where
@@ -975,6 +983,7 @@ function ComposerInner(props: ComposerInnerProps) {
       ),
     [
       textInput,
+      textareaRef,
       sessionId,
       followUpChoice,
       props,
@@ -1119,6 +1128,7 @@ function ComposerInner(props: ComposerInnerProps) {
     [
       isComposing,
       textInput,
+      textareaRef,
       effectivePredictionEligible,
       prediction,
       selectedSuggestionIndex,
@@ -1334,6 +1344,8 @@ function ComposerInner(props: ComposerInnerProps) {
           skin={props.skin}
           compactLayout={compactLayout}
           permissionMode={permissionMode}
+          sessionId={sessionId}
+          modelId={props.session?.model}
           runStatus={props.runStatus}
           workNotice={props.workNotice}
           decisionDeck={props.decisionDeck}
@@ -1464,7 +1476,9 @@ function ComposerInner(props: ComposerInnerProps) {
               <>
                 {props.voiceInMore ? null : (
                   <VoiceTranscriptionBridge
-                    disabled={props.disabled}
+                    disabled={props.disabled || isComposing}
+                    textareaRef={textareaRef}
+                    session={props.session}
                     textInput={textInput}
                     destinationKey={sessionId}
                   />
@@ -1630,6 +1644,8 @@ function ComposerFusedWrapper({
   skin,
   compactLayout,
   permissionMode,
+  sessionId,
+  modelId,
   runStatus,
   workNotice,
   decisionDeck,
@@ -1639,14 +1655,48 @@ function ComposerFusedWrapper({
   skin: ResolvedComposerSkin
   compactLayout: boolean
   permissionMode?: PermissionMode | null
+  sessionId?: string | null
+  modelId?: string
   runStatus?: ReactNode
   workNotice?: ReactNode
   decisionDeck?: ReactNode
   pluginDeck?: ReactNode
   children: ReactNode
 }) {
-  const radius = `${composerCardRadiusPx(skin, compactLayout)}px`
+  const radiusPx = composerCardRadiusPx(skin, compactLayout)
+  const radius = `${radiusPx}px`
   const hasExplicitDeck = Boolean(decisionDeck || workNotice)
+  const seasonalEffects = useSettingsStore((s) => s.settings?.seasonalEffects)
+  const highContrast = useSettingsStore((s) => s.settings?.a11y?.highContrast ?? "off")
+  const saveSettings = useSettingsStore((s) => s.save)
+  const decorationGlow = useComposerDecorationGlow(seasonalEffects, highContrast)
+  const scaleWithContext = Boolean(
+    seasonalEffects?.enabled &&
+    seasonalEffects.composerDecorationId &&
+    seasonalEffects.scaleSnowdriftWithContext !== false
+  )
+  const sessionMessages = useChatStore((s) => {
+    if (!scaleWithContext || !sessionId) return null
+    return s.sessions[sessionId]?.messages ?? (sessionId === s.activeSessionId ? s.messages : null)
+  })
+  const contextFraction = useMemo(() => {
+    if (!scaleWithContext || !sessionMessages || sessionMessages.length === 0) return null
+    const usage = getLatestUsage(sessionMessages)
+    if (!usage) return null
+    return computeContextWindowUsage(usage, modelId).fraction
+  }, [scaleWithContext, sessionMessages, modelId])
+  const handleToggleHideSnow = useCallback(
+    (nextHidden: boolean) => {
+      void saveSettings({
+        seasonalEffects: {
+          ...DEFAULT_SEASONAL_EFFECTS,
+          ...(seasonalEffects ?? {}),
+          hideComposerSnow: nextHidden,
+        },
+      })
+    },
+    [saveSettings, seasonalEffects]
+  )
   // Keep ONE invariant div and keep `children` (`ComposerBox`) in the exact
   // same child position across idle ↔ runStatus ↔ pluginDeck ↔ workNotice ↔ approval
   // so React never unmounts the textarea, IME session, or attachment bindings.
@@ -1659,15 +1709,22 @@ function ComposerFusedWrapper({
   // `hasExplicitDeck` is false, CSS `:has()` promotes the outer shell to the
   // unified flush card and flattens `ComposerBox`'s top seam without altering
   // `ComposerBox`'s idle classic class string or triggering a remount.
+  const shellStyle: CSSProperties = decorationGlow
+    ? ({
+        borderRadius: radius,
+        "--composer-shadow-focus": `0 16px 40px -14px rgba(0, 0, 0, 0.35), 0 0 24px -6px ${decorationGlow}`,
+      } as CSSProperties)
+    : { borderRadius: radius }
+
   return (
     <div
       data-slot="composer-fused-shell"
       data-composer-skin={skin.id}
       data-fused-active={hasExplicitDeck ? "true" : undefined}
       data-tonality={hasExplicitDeck ? "translucent" : undefined}
-      style={{ borderRadius: radius }}
+      style={shellStyle}
       className={cn(
-        "relative",
+        "group/composer relative",
         hasExplicitDeck
           ? "border border-transparent bg-popover shadow-(--composer-shadow) ring-1 ring-border transition-[box-shadow] duration-200 focus-within:shadow-(--composer-shadow-focus)"
           : cn(
@@ -1716,6 +1773,14 @@ function ComposerFusedWrapper({
         ) : null}
       </div>
       {children}
+      <ComposerDecorationLayer
+        seasonalEffects={seasonalEffects}
+        highContrast={highContrast}
+        onToggleHideSnow={handleToggleHideSnow}
+        radiusPx={radiusPx}
+        contextFraction={contextFraction}
+        suppressTopCap={hasExplicitDeck || Boolean(runStatus)}
+      />
     </div>
   )
 }
@@ -1775,6 +1840,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
   const tToolbar = useTranslations("chat.composer.toolbar")
   // The welcome's More menu: the host's rows, then this composer's voice
   // controls, which the menu holds open while a dictation runs.
+  const sharedTextareaRef = useRef<HTMLTextAreaElement>(null)
   const [welcomeVoiceListening, setWelcomeVoiceListening] = useState(false)
   // A notice about the model itself replaces the model chip (ADR-0270 A2).
   const modelNotice = welcomeNotice?.model ? welcomeNotice : undefined
@@ -1790,6 +1856,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
               activatesControl: false,
               control: (
                 <WelcomeVoiceTranscription
+                  textareaRef={sharedTextareaRef}
                   disabled={disabled}
                   onListeningChange={setWelcomeVoiceListening}
                 />
@@ -2190,6 +2257,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
                   disabledPlaceholder={disabledPlaceholder}
                   welcomeNotice={welcomeNotice}
                   voiceInMore={welcomeMore !== undefined}
+                  sharedTextareaRef={sharedTextareaRef}
                   workflowMention={workflowMention}
                   routing={routing}
                   placeholderHints={placeholderHints}

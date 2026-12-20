@@ -4,13 +4,14 @@ import type {
   AttachmentExtractedContent,
 } from "@cognia/agent-config-types/attachment"
 import { formatAttachmentLocator } from "@cognia/agent-config-types/attachment"
-import { buildProviderOperationProfile } from "@cognia/provider-core/operations/capability-matrix"
+import { transcriptionSupport as attachmentTranscriptionSupport } from "@cognia/provider-core/operations/capability-matrix"
 import { builtInTranscriptionModels } from "@cognia/provider-types/transcription-models"
 import type { ProviderOperationExecutor } from "@/lib/ai/operations/executor"
 import { recordSurfaceUsage, swallowUsageWrite } from "@/lib/db/session-usage"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
 import { withTimeout } from "@cognia/primitives/with-timeout"
 import { readBlobAsArrayBuffer } from "@cognia/ocr/blob-utils"
+import { pcmToWav } from "@cognia/tts/audio-response"
 import { estimateFallbackTokens } from "@/lib/ai/tokens/fallback-estimator"
 import type { ExtractedAttachment } from "./dispatch"
 import { COMPOSER_MAX_ATTACHMENT_BYTES } from "./prepare"
@@ -40,38 +41,6 @@ export interface AttachmentMediaDeps {
 }
 
 const TARGET_AUDIO_SAMPLE_RATE = 16_000
-
-/** Encode mono 16-bit PCM samples as a standard RIFF/WAVE payload. */
-export function encodeMonoPcm16Wav(samples: Float32Array, sampleRate: number): Uint8Array {
-  const dataBytes = samples.length * 2
-  const buffer = new ArrayBuffer(44 + dataBytes)
-  const view = new DataView(buffer)
-  const writeAscii = (offset: number, text: string) => {
-    for (let i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i))
-  }
-  writeAscii(0, "RIFF")
-  view.setUint32(4, 36 + dataBytes, true)
-  writeAscii(8, "WAVE")
-  writeAscii(12, "fmt ")
-  view.setUint32(16, 16, true) // PCM header size
-  view.setUint16(20, 1, true) // PCM format
-  view.setUint16(22, 1, true) // mono
-  view.setUint32(24, sampleRate, true)
-  view.setUint32(28, sampleRate * 2, true) // byte rate
-  view.setUint16(32, 2, true) // block align
-  view.setUint16(34, 16, true) // bits per sample
-  writeAscii(36, "data")
-  view.setUint32(40, dataBytes, true)
-  for (let i = 0; i < samples.length; i += 1) {
-    const clamped = Math.max(-1, Math.min(1, samples[i] ?? 0))
-    view.setInt16(
-      44 + i * 2,
-      clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff),
-      true
-    )
-  }
-  return new Uint8Array(buffer)
-}
 
 /** Decode a media blob in the browser and extract a mono 16 kHz WAV slice for `range`. */
 async function extractBrowserAudioSliceWav(
@@ -131,7 +100,7 @@ async function extractBrowserAudioSliceWav(
         resampled[i] = (mono[lo] ?? 0) * (1 - frac) + (mono[hi] ?? 0) * frac
       }
     }
-    return { bytes: encodeMonoPcm16Wav(resampled, outRate), mediaType: "audio/wav" }
+    return { bytes: new Uint8Array(pcmToWav(resampled, outRate)), mediaType: "audio/wav" }
   } catch (error) {
     if (
       error instanceof Error &&
@@ -149,39 +118,9 @@ function videoRangeTag(range: VideoRange | null | undefined): string {
   return range ? `video-range:${range.startSec}-${range.endSec}` : "video-range:full"
 }
 
-/**
- * Whether a provider, and a model on it, can serve `transcription.create`.
- *
- * The pure ADR-0163 capability matrix answers for the vendor: a language-only
- * vendor such as Anthropic is `unsupported`, which the model picker used to
- * offer and the run then failed on a missing SDK factory. The built-in
- * transcription model list answers for the model: OpenAI transcribes, but
- * not with a chat model, and a vendor whose transcription this app cannot
- * reach lists none. A custom deployment, or an id neither knows, is `unknown`
- * and stays selectable: only the operation plane can answer for it at run
- * time. Without `modelId` the answer is for the provider alone.
- */
-export type AttachmentTranscriptionSupport = "supported" | "unsupported" | "unknown"
-
-export function attachmentTranscriptionSupport(
-  providerId: string,
-  modelId?: string
-): AttachmentTranscriptionSupport {
-  if (!providerId.trim()) return "unknown"
-  const cell = buildProviderOperationProfile({ providerId }).cells.find(
-    (candidate) => candidate.operationId === "transcription.create"
-  )
-  if (cell?.support === "unsupported") return "unsupported"
-  const listed = builtInTranscriptionModels(providerId)
-  if (listed) {
-    if (listed.length === 0) return "unsupported"
-    const model = modelId?.trim()
-    if (model && !listed.includes(model)) return "unsupported"
-    return "supported"
-  }
-  if (!cell || cell.support === "unknown") return "unknown"
-  return "supported"
-}
+// Preserve the attachment API for existing pickers.
+export { attachmentTranscriptionSupport }
+export type { TranscriptionSupport as AttachmentTranscriptionSupport } from "@cognia/provider-core/operations/capability-matrix"
 
 /**
  * Whether `modelId` is one of `providerId`'s listed transcription models. Those

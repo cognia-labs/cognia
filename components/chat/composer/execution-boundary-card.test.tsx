@@ -2,7 +2,8 @@
  * @jest-environment jsdom
  */
 
-import { fireEvent, render, screen } from "@testing-library/react"
+import { render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, args?: Record<string, unknown>) =>
@@ -12,21 +13,19 @@ jest.mock("next-intl", () => ({
 import { ExecutionBoundaryCard } from "./execution-boundary-card"
 
 describe("ExecutionBoundaryCard", () => {
-  it("renders locked Host, standing countdown, cross-Host budget, and org local CUA guard", () => {
+  it("renders locked Host, standing countdown, cross-Host budget, and org local CUA guard", async () => {
+    const user = userEvent.setup()
     const onSelect = jest.fn()
     render(
       <ExecutionBoundaryCard
-        memberLabel="Member A"
-        partitionKey="pb_alice_ep7_gen3"
-        lockedHostId="org-host-bj-01"
-        standingRevision={482}
-        standingRemainingSeconds={26}
-        remainingTokensLabel="4.82M"
-        activeRuns={1}
-        maxRuns={2}
-        volumeUsedGib="1.8"
-        volumeLimitGib="5.0"
-        inodePercent={14}
+        identity={{
+          memberLabel: "Member A",
+          partitionKey: "pb_alice_ep7_gen3",
+          lockedHostId: "org-host-bj-01",
+        }}
+        standing={{ revision: 482, remainingSeconds: 26 }}
+        budget={{ remainingTokensLabel: "4.82M", activeRuns: 1, maxRuns: 2 }}
+        volume={{ usedGib: "1.8", limitGib: "5.0", inodePercent: 14 }}
         onSelectDesktopKind={onSelect}
       />
     )
@@ -42,25 +41,21 @@ describe("ExecutionBoundaryCard", () => {
     ).toBeInTheDocument()
     expect(screen.getByText("localComputerUseForbidden")).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole("button", { name: "isolatedAssistGuest" }))
+    await user.click(screen.getByRole("button", { name: "isolatedAssistGuest" }))
     expect(onSelect).toHaveBeenCalledWith("assist_guest")
   })
 
   it("shows frozen standing badge when standing stream reports a prev gap or outage", () => {
     render(
       <ExecutionBoundaryCard
-        memberLabel="Member A"
-        partitionKey="pb_alice_ep7_gen3"
-        lockedHostId="org-host-bj-01"
-        standingRevision={482}
-        standingRemainingSeconds={0}
-        standingFrozen
-        remainingTokensLabel="4.82M"
-        activeRuns={1}
-        maxRuns={2}
-        volumeUsedGib="1.8"
-        volumeLimitGib="5.0"
-        inodePercent={14}
+        identity={{
+          memberLabel: "Member A",
+          partitionKey: "pb_alice_ep7_gen3",
+          lockedHostId: "org-host-bj-01",
+        }}
+        standing={{ revision: 482, remainingSeconds: 0, frozen: true }}
+        budget={{ remainingTokensLabel: "4.82M", activeRuns: 1, maxRuns: 2 }}
+        volume={{ usedGib: "1.8", limitGib: "5.0", inodePercent: 14 }}
       />
     )
     expect(screen.getByText("standingFrozen")).toBeInTheDocument()

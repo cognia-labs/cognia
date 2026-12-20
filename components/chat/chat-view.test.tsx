@@ -689,7 +689,9 @@ describe("ChatPane", () => {
           : screen.getByRole(banner === "recovery" ? "alert" : "status")
       expect(stage).toContainElement(notice)
       expect(host.parentElement).toBe(stage)
-      expect(host.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      // Rendered after the chat column wrapper in natural DOM/Tab order (WCAG 2.4.3),
+      // while remaining outside the shrinking transcript stage.
+      expect(notice.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expect(host.closest('[data-slot="chat-transcript-stage"]')).toBeNull()
       expect(stage).toHaveClass("relative", "flex-1", "min-h-0")
     }
@@ -2187,8 +2189,8 @@ describe("ChatPane", () => {
       expect(stage).not.toBeNull()
       // `relative`: popLayout pins the exiting surface against this box.
       // `flex-1 min-h-0`: the stage — not the surfaces — claims the column
-      // height, so whichever surface is present fills it edge to edge.
-      expect(stage).toHaveClass("relative", "flex-1", "min-h-0", "flex-col")
+      // height, while hosting the docked summary sidebar as a flex-row sibling.
+      expect(stage).toHaveClass("relative", "flex-1", "min-h-0")
       expect(stage).toContainElement(screen.getByRole("status"))
 
       storeState.messages = [loadedMessage]

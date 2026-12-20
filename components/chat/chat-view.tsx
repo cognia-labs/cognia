@@ -1398,67 +1398,69 @@ function ChatPaneContent({
           activityInComposer={activeSession.kind !== "subagent"}
         />
       )}
-      {/* The summary card is anchored to the whole pane below the header.
-          Notices stay in the reading column; their height must not move the
-          floating card in the side gutter. */}
-      <div className="relative flex min-h-0 flex-1 flex-col" data-slot="chat-surface-stage">
-        {inScope ? (
-          <SessionSummaryStageHost key={activeSession.id} session={activeSession} />
-        ) : null}
-        {runtimeNotice && !runtimeStrip && (
-          <ChatColumn className="mt-3">{runtimeNotice}</ChatColumn>
-        )}
-        {/* ADR-0030 — surfaces a destructive Alert when session.characterId
+      {/* The summary sidebar docks as a real flex sibling beside the chat
+          column when the right Context Workbench is collapsed (`O4`), yielding
+          back to the header popover card whenever the Workbench opens or on
+          narrow panes. */}
+      <div
+        className="relative flex min-h-0 flex-1 flex-row overflow-hidden"
+        data-slot="chat-surface-stage"
+      >
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          {runtimeNotice && !runtimeStrip && (
+            <ChatColumn className="mt-3">{runtimeNotice}</ChatColumn>
+          )}
+          {/* ADR-0030 — surfaces a destructive Alert when session.characterId
           no longer resolves (plugin disabled, local pack deleted). Renders
           nothing when the character resolves or the id is a plain Dexie
           row that's simply missing. */}
-        <ChatColumn className="mt-2">
-          <CharacterMissingBanner
-            characterId={activeSession.characterId}
-            onPickAnother={onPickCharacter ?? onCreate}
-          />
-        </ChatColumn>
-        {/* ADR-0123 — read-only subagent transcripts have no composer, so a
-          work-submission notice falls back to the top banner stack. Ordinary
-          chat panes mount WorkSubmissionNotice flush inside Composer's upper deck. */}
-        {activeSession.kind === "subagent" ? (
           <ChatColumn className="mt-2">
-            <WorkSubmissionNotice
-              sessionId={activeSession.id}
-              {...(handleResumeInterrupted ? { onResume: handleResumeInterrupted } : {})}
+            <CharacterMissingBanner
+              characterId={activeSession.characterId}
+              onPickAnother={onPickCharacter ?? onCreate}
             />
           </ChatColumn>
-        ) : null}
-        {/* ADR-0204 — a paused project's coordinator and threads refuse sends;
+          {/* ADR-0123 — read-only subagent transcripts have no composer, so a
+          work-submission notice falls back to the top banner stack. Ordinary
+          chat panes mount WorkSubmissionNotice flush inside Composer's upper deck. */}
+          {activeSession.kind === "subagent" ? (
+            <ChatColumn className="mt-2">
+              <WorkSubmissionNotice
+                sessionId={activeSession.id}
+                {...(handleResumeInterrupted ? { onResume: handleResumeInterrupted } : {})}
+              />
+            </ChatColumn>
+          ) : null}
+          {/* ADR-0204 — a paused project's coordinator and threads refuse sends;
           this says why and offers Resume. Nothing while the project runs. */}
-        {activeSession.projectRole && activeSession.projectId ? (
-          <ChatColumn className="mt-2">
-            <ProjectPausedBanner projectId={activeSession.projectId} />
-          </ChatColumn>
-        ) : null}
-        {/* ADR-0213 — an open archived conversation says so and offers
+          {activeSession.projectRole && activeSession.projectId ? (
+            <ChatColumn className="mt-2">
+              <ProjectPausedBanner projectId={activeSession.projectId} />
+            </ChatColumn>
+          ) : null}
+          {/* ADR-0213 — an open archived conversation says so and offers
           Unarchive. Not for an imported subagent transcript (ADR-0062): it is
           a read-only inner transcript, not a conversation in the list. */}
-        {activeSession.archivedAt != null && activeSession.kind !== "subagent" ? (
-          <ChatColumn className="mt-2">
-            <ArchivedConversationBanner session={activeSession} />
-          </ChatColumn>
-        ) : null}
-        {/* ADR-0103 / ADR-0224 A11c — a conversation that moved to another
+          {activeSession.archivedAt != null && activeSession.kind !== "subagent" ? (
+            <ChatColumn className="mt-2">
+              <ArchivedConversationBanner session={activeSession} />
+            </ChatColumn>
+          ) : null}
+          {/* ADR-0103 / ADR-0224 A11c — a conversation that moved to another
           device says where, and brings back the work its code got there. */}
-        {activeSession.handoffLock?.state === "committed" ? (
-          <ChatColumn className="mt-2">
-            <HandedOffBanner session={activeSession} />
-          </ChatColumn>
-        ) : null}
-        <ExternalAgentSessionPanel
-          sessionId={activeSession.id}
-          externalSession={externalPanelLink(activeSession.engineSession)}
-          onExecuteCommand={async (command) => {
-            await handleSend(command)
-          }}
-        />
-        {/* The surface swap (loader / welcome ⇄ transcript) is a crossfade IN
+          {activeSession.handoffLock?.state === "committed" ? (
+            <ChatColumn className="mt-2">
+              <HandedOffBanner session={activeSession} />
+            </ChatColumn>
+          ) : null}
+          <ExternalAgentSessionPanel
+            sessionId={activeSession.id}
+            externalSession={externalPanelLink(activeSession.engineSession)}
+            onExecuteCommand={async (command) => {
+              await handleSend(command)
+            }}
+          />
+          {/* The surface swap (loader / welcome ⇄ transcript) is a crossfade IN
           PLACE, not a reflow. `popLayout` lifts the exiting branch out of the
           flex column for the duration of its exit, so the entering branch owns
           the full height from its very first frame. Under `sync` both `flex-1`
@@ -1467,173 +1469,177 @@ function ChatPaneContent({
           the exit finished (messages "appearing in the middle, then at the
           top"). This wrapper is the positioned offset parent that popLayout
           pins the exiting branch against; keep it `relative`. */}
-        <div className="relative flex min-h-0 flex-1 flex-col" data-slot="chat-transcript-stage">
-          {boundId && !hasHistory && !showHistorySurface && !messagesLoadError && (
-            <ChatSwitchCommit sessionId={boundId} />
-          )}
-          <AnimatePresence mode="popLayout" initial={false} onExitComplete={restoreComposerFocus}>
-            {showHistorySurface || !hasHistory ? (
-              <motion.div
-                key="empty"
-                className="flex min-h-0 flex-1 flex-col"
-                // Both surfaces share one motion vocabulary — content rises in
-                // (y 8 → 0) and lifts away (y 0 → -6) — so the eye tracks a
-                // single upward handoff instead of two unrelated animations.
-                // `initial` only fires when this branch REPLACES the transcript
-                // (new session / cleared history); the presence root's
-                // `initial={false}` keeps the first mount static.
-                initial={reduce ? false : { opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={reduce ? undefined : { opacity: 0, y: -4 }}
-                transition={swapTransition}
-              >
-                {/* What a conversation switch settles (see ChatSurfaceTransition):
-                    the content, never the composer docked below it. */}
-                <div
-                  className="flex min-h-0 flex-1 flex-col"
-                  {...{ [CHAT_SETTLE_TARGET_ATTRIBUTE]: "" }}
-                >
-                  {messagesLoadError && !hasHistory ? (
-                    // History load failed — surface it with a retry instead of the
-                    // welcome layout, which would read as silently lost history.
-                    <div
-                      role="alert"
-                      className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center"
-                    >
-                      <AlertTriangle className="size-8 text-destructive" aria-hidden />
-                      <p className="text-sm text-muted-foreground">{tHistory("loadError")}</p>
-                      <Button variant="outline" size="sm" onClick={handleRetryLoad}>
-                        {tHistory("retry")}
-                      </Button>
-                    </div>
-                  ) : showHistoryLoader ? (
-                    <HistoryLoadingIndicator label={tHistory("loading")} />
-                  ) : coldHistoryLoading ? (
-                    // Keep fast Dexie reads visually quiet. If the wait crosses the
-                    // anti-flicker threshold, the animated indicator replaces this.
-                    <div className="min-h-0 flex-1" aria-busy="true" />
-                  ) : (
-                    // The same welcome as the home (ADR-0270 §6), without a
-                    // composer of its own: this conversation's composer sits
-                    // below, and it already exists, so no New chat action.
-                    <EmptyChatState
-                      onCreate={onCreate}
-                      onUseSample={fillWelcomeComposer}
-                      hideCreateAction
-                      hideSamples={!composerCore}
-                      startersNoticeSlot={composerCore ? startersNotice : undefined}
-                      characterSamples={characterSamples}
-                      roomMembers={roomMemberNames}
-                      aiSamples={aiStarters}
-                      override={emptyState}
-                      starters={welcomeStarters}
-                      overviewSlot={welcomeOverview}
-                      summary={welcomeSummary}
-                      pluginSection={welcomePluginSection}
-                      hiddenSections={welcomeHidden}
-                      onDismissSection={handleDismissSection}
-                      // Same density, toggle and name as the no-session welcome.
-                      welcomeStyle={welcomeStyle}
-                      onToggleStyle={handleToggleWelcomeStyle}
-                      userName={userName}
-                    />
-                  )}
-                </div>
-              </motion.div>
-            ) : (
-              <motion.div
-                key="chat"
-                className="flex min-h-0 flex-1 flex-col"
-                initial={reduce ? false : { opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={swapTransition}
-              >
-                <div
-                  className="relative flex min-h-0 flex-1 flex-col"
-                  data-computer-use-pip-host
-                  {...{ [CHAT_SETTLE_TARGET_ATTRIBUTE]: "" }}
-                >
-                  {messagesLoadError && isWebCompanionPane && !usesCompanionTranscript && (
-                    <div
-                      role="status"
-                      data-testid="companion-cached-history-banner"
-                      className="flex items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-800 dark:text-amber-200"
-                    >
-                      <span>{tHistory("cachedOfflineNotice")}</span>
-                      <Button variant="outline" size="sm" onClick={handleRetryLoad}>
-                        {tHistory("retry")}
-                      </Button>
-                    </div>
-                  )}
-                  {/* A pending renderer must not acknowledge a committed switch. */}
-                  <Suspense fallback={<HistoryLoadingIndicator label={tHistory("loading")} />}>
-                    {boundId && !messagesLoadError && <ChatSwitchCommit sessionId={boundId} />}
-                    <ChatMessages
-                      sessionId={boundId}
-                      messageDisplayOverride={activeSession?.messageDisplayOverride}
-                      directCharacter={activeCharacter ?? null}
-                      projectRoot={projectRoot}
-                      onCopy={handleCopySuccess}
-                      onRegenerate={activeSession.platformBinding ? undefined : handleRegenerate}
-                      onEditResend={activeSession.platformBinding ? undefined : handleEditResend}
-                      onRewindFiles={
-                        onRewindFiles ?? (directSession ? runtime.rewindFiles : undefined)
-                      }
-                      useCompanionTranscript={usesCompanionTranscript}
-                    />
-                  </Suspense>
-                  {boundId && <ComputerUsePictureInPicture sessionId={boundId} />}
-                </div>
-              </motion.div>
+          <div className="relative flex min-h-0 flex-1 flex-col" data-slot="chat-transcript-stage">
+            {boundId && !hasHistory && !showHistorySurface && !messagesLoadError && (
+              <ChatSwitchCommit sessionId={boundId} />
             )}
-          </AnimatePresence>
-        </div>
-        {/* Docked outside AnimatePresence so the empty→chat transition on the
+            <AnimatePresence mode="popLayout" initial={false} onExitComplete={restoreComposerFocus}>
+              {showHistorySurface || !hasHistory ? (
+                <motion.div
+                  key="empty"
+                  className="flex min-h-0 flex-1 flex-col"
+                  // Both surfaces share one motion vocabulary — content rises in
+                  // (y 8 → 0) and lifts away (y 0 → -6) — so the eye tracks a
+                  // single upward handoff instead of two unrelated animations.
+                  // `initial` only fires when this branch REPLACES the transcript
+                  // (new session / cleared history); the presence root's
+                  // `initial={false}` keeps the first mount static.
+                  initial={reduce ? false : { opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={reduce ? undefined : { opacity: 0, y: -4 }}
+                  transition={swapTransition}
+                >
+                  {/* What a conversation switch settles (see ChatSurfaceTransition):
+                    the content, never the composer docked below it. */}
+                  <div
+                    className="flex min-h-0 flex-1 flex-col"
+                    {...{ [CHAT_SETTLE_TARGET_ATTRIBUTE]: "" }}
+                  >
+                    {messagesLoadError && !hasHistory ? (
+                      // History load failed — surface it with a retry instead of the
+                      // welcome layout, which would read as silently lost history.
+                      <div
+                        role="alert"
+                        className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center"
+                      >
+                        <AlertTriangle className="size-8 text-destructive" aria-hidden />
+                        <p className="text-sm text-muted-foreground">{tHistory("loadError")}</p>
+                        <Button variant="outline" size="sm" onClick={handleRetryLoad}>
+                          {tHistory("retry")}
+                        </Button>
+                      </div>
+                    ) : showHistoryLoader ? (
+                      <HistoryLoadingIndicator label={tHistory("loading")} />
+                    ) : coldHistoryLoading ? (
+                      // Keep fast Dexie reads visually quiet. If the wait crosses the
+                      // anti-flicker threshold, the animated indicator replaces this.
+                      <div className="min-h-0 flex-1" aria-busy="true" />
+                    ) : (
+                      // The same welcome as the home (ADR-0270 §6), without a
+                      // composer of its own: this conversation's composer sits
+                      // below, and it already exists, so no New chat action.
+                      <EmptyChatState
+                        onCreate={onCreate}
+                        onUseSample={fillWelcomeComposer}
+                        hideCreateAction
+                        hideSamples={!composerCore}
+                        startersNoticeSlot={composerCore ? startersNotice : undefined}
+                        characterSamples={characterSamples}
+                        roomMembers={roomMemberNames}
+                        aiSamples={aiStarters}
+                        override={emptyState}
+                        starters={welcomeStarters}
+                        overviewSlot={welcomeOverview}
+                        summary={welcomeSummary}
+                        pluginSection={welcomePluginSection}
+                        hiddenSections={welcomeHidden}
+                        onDismissSection={handleDismissSection}
+                        // Same density, toggle and name as the no-session welcome.
+                        welcomeStyle={welcomeStyle}
+                        onToggleStyle={handleToggleWelcomeStyle}
+                        userName={userName}
+                      />
+                    )}
+                  </div>
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="chat"
+                  className="flex min-h-0 flex-1 flex-col"
+                  initial={reduce ? false : { opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={swapTransition}
+                >
+                  <div
+                    className="relative flex min-h-0 flex-1 flex-col"
+                    data-computer-use-pip-host
+                    {...{ [CHAT_SETTLE_TARGET_ATTRIBUTE]: "" }}
+                  >
+                    {messagesLoadError && isWebCompanionPane && !usesCompanionTranscript && (
+                      <div
+                        role="status"
+                        data-testid="companion-cached-history-banner"
+                        className="flex items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-800 dark:text-amber-200"
+                      >
+                        <span>{tHistory("cachedOfflineNotice")}</span>
+                        <Button variant="outline" size="sm" onClick={handleRetryLoad}>
+                          {tHistory("retry")}
+                        </Button>
+                      </div>
+                    )}
+                    {/* A pending renderer must not acknowledge a committed switch. */}
+                    <Suspense fallback={<HistoryLoadingIndicator label={tHistory("loading")} />}>
+                      {boundId && !messagesLoadError && <ChatSwitchCommit sessionId={boundId} />}
+                      <ChatMessages
+                        sessionId={boundId}
+                        messageDisplayOverride={activeSession?.messageDisplayOverride}
+                        directCharacter={activeCharacter ?? null}
+                        projectRoot={projectRoot}
+                        onCopy={handleCopySuccess}
+                        onRegenerate={activeSession.platformBinding ? undefined : handleRegenerate}
+                        onEditResend={activeSession.platformBinding ? undefined : handleEditResend}
+                        onRewindFiles={
+                          onRewindFiles ?? (directSession ? runtime.rewindFiles : undefined)
+                        }
+                        useCompanionTranscript={usesCompanionTranscript}
+                      />
+                    </Suspense>
+                    {boundId && <ComputerUsePictureInPicture sessionId={boundId} />}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+          {/* Docked outside AnimatePresence so the empty→chat transition on the
             first archived turn (including Live Voice turns, AV13) never unmounts
             the Composer or an active call dialog. */}
-        {errorAndFooter}
-        {hasHistory && !showHistorySurface && boundId && ownsDecisions && directSession && (
-          <ChatColumn>
-            <PlanApprovalDock
-              sessionId={boundId}
-              session={activeSession}
-              onResume={handleResumeAfterPlanApproval}
-              onSendPlanFeedback={handleSendPlanFeedback}
-            />
-          </ChatColumn>
-        )}
-        {hasHistory && !showHistorySurface && boundId && (
-          <ChatColumn>
-            <PlanHaltDock sessionId={boundId} />
-          </ChatColumn>
-        )}
-        {supportPanel}
-        {/* Modules' notice sources, while this conversation is still the welcome. */}
-        {welcomeNotices && sessionWelcomeReady && composerCore !== null ? (
-          <ModuleWelcomeNoticeSources />
+          {errorAndFooter}
+          {hasHistory && !showHistorySurface && boundId && ownsDecisions && directSession && (
+            <ChatColumn>
+              <PlanApprovalDock
+                sessionId={boundId}
+                session={activeSession}
+                onResume={handleResumeAfterPlanApproval}
+                onSendPlanFeedback={handleSendPlanFeedback}
+              />
+            </ChatColumn>
+          )}
+          {hasHistory && !showHistorySurface && boundId && (
+            <ChatColumn>
+              <PlanHaltDock sessionId={boundId} />
+            </ChatColumn>
+          )}
+          {supportPanel}
+          {/* Modules' notice sources, while this conversation is still the welcome. */}
+          {welcomeNotices && sessionWelcomeReady && composerCore !== null ? (
+            <ModuleWelcomeNoticeSources />
+          ) : null}
+          {hasHistory && !showHistorySurface && runStatusEl}
+          {(hasHistory || (!messagesLoadError && !showHistorySurface)) &&
+            (boundId ? (
+              <ChatScopeProvider
+                sessionId={boundId}
+                // Compacting and resetting rewrite the transcript, so they
+                // wait for the full history like a send does.
+                compact={async () => {
+                  await afterFullHistory(() => (onCompact ? onCompact() : runtime.compact(boundId)))
+                }}
+                setModel={onSetModel ?? ((model) => runtime.setModel(boundId, model))}
+                resetRuntime={async () => {
+                  await afterFullHistory(() =>
+                    onResetRuntime ? onResetRuntime() : runtime.resetRuntime(boundId)
+                  )
+                }}
+              >
+                {composerEl}
+              </ChatScopeProvider>
+            ) : (
+              composerEl
+            ))}
+        </div>
+        {inScope ? (
+          <SessionSummaryStageHost key={activeSession.id} session={activeSession} />
         ) : null}
-        {hasHistory && !showHistorySurface && runStatusEl}
-        {(hasHistory || (!messagesLoadError && !showHistorySurface)) &&
-          (boundId ? (
-            <ChatScopeProvider
-              sessionId={boundId}
-              // Compacting and resetting rewrite the transcript, so they
-              // wait for the full history like a send does.
-              compact={async () => {
-                await afterFullHistory(() => (onCompact ? onCompact() : runtime.compact(boundId)))
-              }}
-              setModel={onSetModel ?? ((model) => runtime.setModel(boundId, model))}
-              resetRuntime={async () => {
-                await afterFullHistory(() =>
-                  onResetRuntime ? onResetRuntime() : runtime.resetRuntime(boundId)
-                )
-              }}
-            >
-              {composerEl}
-            </ChatScopeProvider>
-          ) : (
-            composerEl
-          ))}
       </div>
     </ChatSurfaceTransition>
   )

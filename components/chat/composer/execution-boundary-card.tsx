@@ -1,24 +1,41 @@
 "use client"
 
 import { useTranslations } from "next-intl"
-import { Lock, ShieldCheck, ShieldAlert } from "lucide-react"
+import { Lock, ShieldAlert, ShieldCheck } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
-export interface ExecutionBoundaryCardProps {
+export interface ExecutionBoundaryIdentity {
   memberLabel: string
   partitionKey: string
   lockedHostId: string
-  standingRevision: number
-  standingRemainingSeconds: number
-  standingFrozen?: boolean
+}
+
+export interface ExecutionBoundaryStanding {
+  revision: number
+  remainingSeconds: number
+  frozen?: boolean
+}
+
+export interface ExecutionBoundaryBudget {
   remainingTokensLabel: string
   activeRuns: number
   maxRuns: number
-  volumeUsedGib: string
-  volumeLimitGib: string
+}
+
+export interface ExecutionBoundaryVolume {
+  usedGib: string
+  limitGib: string
   inodePercent: number
+}
+
+export interface ExecutionBoundaryCardProps {
+  identity: ExecutionBoundaryIdentity
+  standing: ExecutionBoundaryStanding
+  budget: ExecutionBoundaryBudget
+  volume: ExecutionBoundaryVolume
   multiTenantOrgMode?: boolean
   selectedDesktopKind?: "org_desktop" | "assist_guest" | "local_cua"
   onSelectDesktopKind?: (kind: "org_desktop" | "assist_guest") => void
@@ -26,31 +43,24 @@ export interface ExecutionBoundaryCardProps {
 }
 
 /**
- * Pre-send Execution Boundary & Cross-Host Budget card (ADR-0272 §8.1 / Page 01).
+ * Pre-send Execution Boundary & Cross-Host Budget card (ADR-0272 §8.1).
  * Displays verified identity partition, locked homeHost (no silent migration),
  * cross-Host token/concurrency budget, private encrypted volume pressure,
  * live Q1 30s standing lease countdown, and disables local CUA pass-through
  * in multi-tenant organization sessions.
  */
 export function ExecutionBoundaryCard({
-  memberLabel,
-  partitionKey,
-  lockedHostId,
-  standingRevision,
-  standingRemainingSeconds,
-  standingFrozen = false,
-  remainingTokensLabel,
-  activeRuns,
-  maxRuns,
-  volumeUsedGib,
-  volumeLimitGib,
-  inodePercent,
+  identity,
+  standing,
+  budget,
+  volume,
   multiTenantOrgMode = true,
   selectedDesktopKind = "org_desktop",
   onSelectDesktopKind,
   className,
 }: ExecutionBoundaryCardProps) {
   const t = useTranslations("multiUserIsolation.chat")
+  const standingFrozen = standing.frozen ?? false
 
   return (
     <section
@@ -65,10 +75,7 @@ export function ExecutionBoundaryCard({
           {standingFrozen ? (
             <ShieldAlert className="size-3.5 text-destructive" aria-hidden="true" />
           ) : (
-            <ShieldCheck
-              className="size-3.5 text-emerald-600 dark:text-emerald-400"
-              aria-hidden="true"
-            />
+            <ShieldCheck className="size-3.5 text-success-ink" aria-hidden="true" />
           )}
           <span>{t("boundaryTitle")}</span>
         </div>
@@ -76,8 +83,8 @@ export function ExecutionBoundaryCard({
           {standingFrozen
             ? t("standingFrozen")
             : t("standingBadge", {
-                rev: standingRevision,
-                seconds: standingRemainingSeconds,
+                rev: standing.revision,
+                seconds: standing.remainingSeconds,
               })}
         </Badge>
       </div>
@@ -86,7 +93,8 @@ export function ExecutionBoundaryCard({
         <div className="rounded-lg border border-border/70 bg-muted/40 p-2">
           <dt className="text-[11px] text-muted-foreground">{t("identityLabel")}</dt>
           <dd className="mt-0.5 text-xs font-medium">
-            {memberLabel} · <span className="font-mono text-[11px]">{partitionKey}</span>
+            {identity.memberLabel} ·{" "}
+            <span className="font-mono text-[11px]">{identity.partitionKey}</span>
           </dd>
         </div>
 
@@ -95,7 +103,7 @@ export function ExecutionBoundaryCard({
             <Lock className="size-3" aria-hidden="true" />
             <span>{t("lockedHostLabel")}</span>
           </dt>
-          <dd className="mt-0.5 font-mono text-xs font-medium">{lockedHostId}</dd>
+          <dd className="mt-0.5 font-mono text-xs font-medium">{identity.lockedHostId}</dd>
           {multiTenantOrgMode ? (
             <p className="mt-0.5 text-[10.5px] text-muted-foreground">{t("lockedHostHint")}</p>
           ) : null}
@@ -105,9 +113,9 @@ export function ExecutionBoundaryCard({
           <dt className="text-[11px] text-muted-foreground">{t("budgetLabel")}</dt>
           <dd className="mt-0.5 text-xs font-medium tabular-nums">
             {t("budgetValue", {
-              remainingTokens: remainingTokensLabel,
-              activeRuns,
-              maxRuns,
+              remainingTokens: budget.remainingTokensLabel,
+              activeRuns: budget.activeRuns,
+              maxRuns: budget.maxRuns,
             })}
           </dd>
         </div>
@@ -116,9 +124,9 @@ export function ExecutionBoundaryCard({
           <dt className="text-[11px] text-muted-foreground">{t("volumeLabel")}</dt>
           <dd className="mt-0.5 text-xs font-medium tabular-nums">
             {t("volumeValue", {
-              usedGib: volumeUsedGib,
-              limitGib: volumeLimitGib,
-              inodePercent,
+              usedGib: volume.usedGib,
+              limitGib: volume.limitGib,
+              inodePercent: volume.inodePercent,
             })}
           </dd>
         </div>
@@ -127,30 +135,22 @@ export function ExecutionBoundaryCard({
       {multiTenantOrgMode ? (
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-2.5">
           <div className="flex items-center gap-1.5">
-            <button
+            <Button
               type="button"
+              size="sm"
+              variant={selectedDesktopKind === "org_desktop" ? "default" : "outline"}
               onClick={() => onSelectDesktopKind?.("org_desktop")}
-              className={cn(
-                "rounded-md border px-2 py-1 text-[11px] font-medium transition-colors",
-                selectedDesktopKind === "org_desktop"
-                  ? "border-foreground bg-foreground text-background"
-                  : "border-border bg-background text-muted-foreground hover:text-foreground"
-              )}
             >
               {t("dedicatedCloudDesktop")}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              size="sm"
+              variant={selectedDesktopKind === "assist_guest" ? "default" : "outline"}
               onClick={() => onSelectDesktopKind?.("assist_guest")}
-              className={cn(
-                "rounded-md border px-2 py-1 text-[11px] font-medium transition-colors",
-                selectedDesktopKind === "assist_guest"
-                  ? "border-foreground bg-foreground text-background"
-                  : "border-border bg-background text-muted-foreground hover:text-foreground"
-              )}
             >
               {t("isolatedAssistGuest")}
-            </button>
+            </Button>
           </div>
           <span className="text-[11px] text-muted-foreground">
             {t("localComputerUseForbidden")}

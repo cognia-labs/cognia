@@ -54,6 +54,7 @@ const micPermission: MicPermission = { loading: false, request: jest.fn(), state
 const micDevices: MediaDeviceInfo[] = []
 
 jest.mock("@/components/ai-elements/mic-selector", () => ({
+  useMicSelectorDevices: () => micDevices,
   MicSelector: ({ children }: { children: React.ReactNode }) => (
     <div data-testid="mic-selector">{children}</div>
   ),
@@ -75,15 +76,14 @@ jest.mock("@/components/ai-elements/mic-selector", () => ({
   MicSelectorTrigger: ({ children }: { children: React.ReactNode }) => (
     <button data-testid="mic-trigger">{children}</button>
   ),
-  MicSelectorValue: () => <span>value</span>,
 }))
 
 // `mockSettings` is read lazily inside the selector, so each test can flip it.
 let mockSettings: Record<string, unknown> | undefined = undefined
-jest.mock("@/stores/settings", () => ({
-  useSettingsStore: (
-    selector: (s: { settings?: Record<string, unknown>; save: jest.Mock }) => unknown
-  ) => selector({ settings: mockSettings, save: jest.fn() }),
+jest.mock("@/lib/speech/settings", () => ({
+  speechSettingsView: { get: () => mockSettings, update: jest.fn(async () => {}) },
+  normalizeDictationHotwords: (v: unknown) => v ?? [],
+  useSpeechSettingsView: (select: (s: unknown) => unknown) => select(mockSettings),
 }))
 
 // Live voice is its own surface with its own suite; capture forwarded props so
@@ -110,6 +110,10 @@ jest.mock("@/hooks/use-platform", () => ({ usePlatform: () => platformRef.curren
 
 jest.mock("@/lib/capacitor/microphone", () => ({ ensureMicrophonePermission: jest.fn() }))
 jest.mock("@/lib/capacitor/app-settings", () => ({ openAppSettings: jest.fn() }))
+const mockStart = jest.fn()
+jest.mock("@/lib/modules/ports", () => ({
+  loadPort: async () => ({ dictation: { start: mockStart } }),
+}))
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (k: string) => k,
@@ -120,6 +124,7 @@ import { toast } from "sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { openAppSettings } from "@/lib/capacitor/app-settings"
 import { ensureMicrophonePermission } from "@/lib/capacitor/microphone"
+import { acquireLiveVoiceFocus, getDictationFocusOwner } from "@/lib/runtime/audio-focus"
 import { VOICE_START_TIMEOUT_MS, VoiceControls } from "./voice-controls"
 
 const ensureMicMock = ensureMicrophonePermission as jest.Mock
@@ -141,9 +146,136 @@ describe("VoiceControls", () => {
     platformRef.current = "web"
   })
 
+  describe("cross-window dictation", () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, "locks")
+    type Grant = (lock: object | null) => Promise<void> | void
+    function installLock(request: (name: string, options: unknown, grant: Grant) => Promise<void>) {
+      Object.defineProperty(navigator, "locks", { configurable: true, value: { request } })
+    }
+    afterEach(() => {
+      if (original) Object.defineProperty(navigator, "locks", original)
+      else Reflect.deleteProperty(navigator, "locks")
+    })
+
+    it("never prompts or starts while a second window owns dictation, and retries only on another tap", async () => {
+      platformRef.current = "mobile"
+      ensureMicMock.mockResolvedValue({ kind: "ok", value: "granted" })
+      let busy = true
+      const released = jest.fn()
+      const request = jest.fn(async (_name, _options, grant: Grant) => {
+        if (busy) return grant(null)
+        await grant({})
+        released()
+      })
+      installLock(request)
+      const user = userEvent.setup()
+      const view = renderWithTooltipProvider(<VoiceControls onTranscription={jest.fn()} />)
+      const button = screen.getByRole("button", { name: "startListening" })
+      await user.click(button)
+      expect(ensureMicMock).not.toHaveBeenCalled()
+      expect(toastError).toHaveBeenCalledWith("errors.busy")
+      expect(getDictationFocusOwner()).toBeNull()
+      busy = false
+      await user.click(button)
+      expect(screen.getByRole("status")).toHaveTextContent("listening")
+      expect(request).toHaveBeenCalledTimes(2)
+      expect(ensureMicMock).toHaveBeenCalledTimes(1)
+      expect(released).not.toHaveBeenCalled()
+      view.unmount()
+      await Promise.resolve()
+      expect(released).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(["cancel", "live", "unmount"])(
+      "drops a delayed lock grant after %s",
+      async (reason) => {
+        const pending = Promise.withResolvers<void>()
+        installLock(async (_name, _options, grant) => {
+          await pending.promise
+          await grant({})
+        })
+        const user = userEvent.setup()
+        const onStart = jest.fn()
+        const view = renderWithTooltipProvider(
+          <VoiceControls onTranscription={jest.fn()} onDictationStart={onStart} />
+        )
+        const button = screen.getByRole("button", { name: "startListening" })
+        await user.click(button)
+        expect(onStart).not.toHaveBeenCalled()
+        if (reason === "cancel") await user.click(button)
+        else if (reason === "unmount") view.unmount()
+        else {
+          let release!: () => void
+          act(() => {
+            release = acquireLiveVoiceFocus("call")
+          })
+          act(() => release())
+        }
+        await act(async () => pending.resolve())
+        expect(onStart).not.toHaveBeenCalled()
+        expect(getDictationFocusOwner()).toBeNull()
+        expect(toastError).not.toHaveBeenCalled()
+      }
+    )
+
+    it("fails closed if supported locks fail and releases a granted lock on a permission error", async () => {
+      platformRef.current = "mobile"
+      const user = userEvent.setup()
+      const released = jest.fn()
+      installLock(async () => {
+        throw new Error("not allowed")
+      })
+      renderWithTooltipProvider(<VoiceControls onTranscription={jest.fn()} />)
+      const button = screen.getByRole("button", { name: "startListening" })
+      await user.click(button)
+      expect(ensureMicMock).not.toHaveBeenCalled()
+      expect(getDictationFocusOwner()).toBeNull()
+      expect(toastError).toHaveBeenCalledWith("errors.generic")
+      toastError.mockClear()
+      installLock(async (_name, _options, grant) => {
+        await grant({})
+        released()
+      })
+      ensureMicMock.mockRejectedValueOnce(new Error("plugin unavailable"))
+      await user.click(button)
+      expect(toastError).toHaveBeenCalledWith("errors.generic")
+      expect(getDictationFocusOwner()).toBeNull()
+      expect(released).toHaveBeenCalledTimes(1)
+    })
+  })
+
   describe("on the native mobile shell", () => {
     beforeEach(() => {
       platformRef.current = "mobile"
+    })
+
+    it("holds focus during permission and ignores a stale grant after Live Voice intervenes", async () => {
+      const permission = Promise.withResolvers<unknown>()
+      ensureMicMock.mockReturnValueOnce(permission.promise)
+      const user = userEvent.setup()
+      renderWithTooltipProvider(
+        <>
+          <VoiceControls onTranscription={jest.fn()} />
+          <VoiceControls dictationOnly onTranscription={jest.fn()} />
+        </>
+      )
+      const [pane, panel] = screen.getAllByRole("button", { name: "startListening" })
+      await user.click(pane)
+      expect(panel).toBeDisabled()
+      await user.click(panel)
+      expect(ensureMicMock).toHaveBeenCalledTimes(1)
+      let release!: () => void
+      act(() => {
+        release = acquireLiveVoiceFocus("temporary")
+      })
+      expect(pane).toBeDisabled()
+      act(() => release())
+      expect(panel).toBeEnabled()
+      await act(async () => permission.resolve({ kind: "ok", value: "granted" }))
+      expect(screen.queryByRole("status")).not.toBeInTheDocument()
+      ensureMicMock.mockResolvedValueOnce({ kind: "ok", value: "denied" })
+      await user.click(panel)
+      expect(pane).toBeEnabled()
     })
 
     it("asks for the microphone first, then starts dictation", async () => {
@@ -207,6 +339,51 @@ describe("VoiceControls", () => {
     })
   })
 
+  it("keeps the active pane usable and releases a competing panel on unmount", async () => {
+    const user = userEvent.setup()
+    const first = renderWithTooltipProvider(<VoiceControls onTranscription={jest.fn()} />)
+    renderWithTooltipProvider(<VoiceControls dictationOnly onTranscription={jest.fn()} />)
+    const [pane, panel] = screen.getAllByRole("button", { name: "startListening" })
+    await user.click(pane)
+    expect(pane).toBeEnabled()
+    expect(panel).toBeDisabled()
+    first.unmount()
+    expect(panel).toBeEnabled()
+    await user.click(panel)
+    expect(panel).toHaveAccessibleName("stopListening")
+  })
+
+  it("guards a local model load and aborts it before handing focus to Live Voice", async () => {
+    mockSettings = { dictation: { source: "local" } }
+    const loading = Promise.withResolvers<unknown>()
+    mockStart.mockReturnValueOnce(loading.promise)
+    const user = userEvent.setup()
+    renderWithTooltipProvider(
+      <>
+        <VoiceControls onTranscription={jest.fn()} />
+        <VoiceControls dictationOnly onTranscription={jest.fn()} />
+      </>
+    )
+    const [pane, panel] = screen.getAllByRole("button", { name: "startListening" })
+    await user.click(pane)
+    expect(pane).toHaveAccessibleName("cancelRecognition")
+    expect(panel).toBeDisabled()
+    expect(mockStart).toHaveBeenCalledTimes(1)
+    let release!: () => void
+    act(() => {
+      release = acquireLiveVoiceFocus("call")
+    })
+    expect(mockStart.mock.calls[0][0].signal.aborted).toBe(true)
+    const abort = jest.fn()
+    await act(async () => loading.resolve({ abort }))
+    expect(abort).toHaveBeenCalled()
+    act(() => release())
+    expect(panel).toBeEnabled()
+    mockStart.mockRejectedValueOnce(new Error("unavailable"))
+    await user.click(panel)
+    expect(pane).toBeEnabled()
+  })
+
   it("dictates in the app language until the user picks one", () => {
     // A zh-CN UI listened in en-US and transcribed Chinese speech as English.
     mockSettings = { language: "zh-CN" }
@@ -258,6 +435,37 @@ describe("VoiceControls", () => {
     expect(onListeningChange).toHaveBeenLastCalledWith(false)
   })
 
+  it("explains missing audio consent without starting a provider or requesting mobile permission", async () => {
+    platformRef.current = "mobile"
+    mockSettings = {
+      dictation: { source: "provider", providerId: "groq", modelId: "whisper-large-v3" },
+    }
+    renderWithTooltipProvider(<VoiceControls onTranscription={jest.fn()} />)
+    await userEvent.click(screen.getByRole("button", { name: "startListening" }))
+    expect(ensureMicMock).not.toHaveBeenCalled()
+    expect(toastError).toHaveBeenCalledWith("configureProvider")
+    expect(screen.queryByRole("status")).not.toBeInTheDocument()
+  })
+  it("does not start the mic after a double hotkey press before the panel mounted", async () => {
+    mockSettings = { language: "en" }
+    jest.useFakeTimers()
+    try {
+      const view = renderWithTooltipProvider(
+        <VoiceControls toggleSignal={2} onTranscription={jest.fn()} />
+      )
+      act(() => jest.advanceTimersByTime(40))
+      expect(screen.queryByRole("status")).not.toBeInTheDocument()
+      view.rerender(
+        <TooltipProvider>
+          <VoiceControls toggleSignal={3} onTranscription={jest.fn()} />
+        </TooltipProvider>
+      )
+      act(() => jest.advanceTimersByTime(40))
+      expect(screen.getByRole("status")).toBeInTheDocument()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
   it("labels the mic as unsupported when Speech Recognition is unavailable", () => {
     ;(globalThis as Record<string, unknown>).__mockSpeechMode = "none"
     renderWithTooltipProvider(<VoiceControls onTranscription={() => {}} />)
@@ -434,6 +642,56 @@ describe("SpeechInput recognizer lifecycle", () => {
     return { onListeningChange, onTranscriptionChange, rerender, unmount: view.unmount }
   }
 
+  it("replaces interim hypotheses, commits each final once and ends only on success", async () => {
+    const onInterimChange = jest.fn()
+    const onDictationEnd = jest.fn()
+    const { onTranscriptionChange, rerender } = renderInput({ onInterimChange, onDictationEnd })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button"))
+    const [recognition] = FakeRecognition.instances
+    const emit = (...segments: [string, boolean][]) =>
+      act(() => {
+        const results = segments.map(([transcript, isFinal]) =>
+          Object.assign([{ transcript }], { isFinal })
+        )
+        recognition.dispatchEvent(Object.assign(new Event("result"), { resultIndex: 0, results }))
+      })
+    emit(["hello", false])
+    expect(onInterimChange).toHaveBeenLastCalledWith("hello")
+    expect(onTranscriptionChange).not.toHaveBeenCalled()
+    emit(["hi", true], ["a", false])
+    emit(["hi", true], ["again", false])
+    expect(onInterimChange).toHaveBeenLastCalledWith("again")
+    expect(onTranscriptionChange).toHaveBeenCalledTimes(1)
+    emit(["hi", true], ["again", true])
+    expect(onInterimChange).toHaveBeenLastCalledWith("")
+    expect(onTranscriptionChange).toHaveBeenLastCalledWith("again")
+    await user.click(screen.getByRole("button"))
+    expect(onDictationEnd).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByRole("button"))
+    act(() => recognition.emitFinal("new session"))
+    expect(onTranscriptionChange).toHaveBeenLastCalledWith("new session")
+    await act(async () => rerender({ disabled: true }))
+    expect(onDictationEnd).toHaveBeenCalledTimes(1)
+  })
+
+  it("cancels a pending browser start when the shortcut is pressed again", async () => {
+    const { onListeningChange } = renderInput()
+    const [rec] = FakeRecognition.instances
+    rec.start = () => {
+      rec.starts++
+      rec.active = true
+    }
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button"))
+    await user.click(screen.getByRole("button"))
+    expect(rec.aborts).toBe(1)
+    expect(onListeningChange).toHaveBeenCalledWith(false)
+    act(() => rec.dispatchEvent(new Event("start")))
+    expect(onListeningChange).not.toHaveBeenCalledWith(true)
+    expect(onListeningChange).toHaveBeenCalledTimes(1)
+  })
+
   it("resets listening when the language changes mid-dictation, so the next click starts", async () => {
     const user = userEvent.setup()
     const { onListeningChange, rerender } = renderInput()
@@ -552,6 +810,7 @@ describe("SpeechInput recognizer lifecycle", () => {
 
     await act(async () => rerender({ disabled: true }))
     expect(rec.aborts).toBe(1)
+    expect(onListeningChange).toHaveBeenCalledWith(false)
 
     // Now the late `start` event arrives from the browser — must abort again and never enter listening.
     act(() => {

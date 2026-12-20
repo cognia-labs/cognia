@@ -1,4 +1,5 @@
-import { render } from "@testing-library/react"
+import { toast } from "sonner"
+import { act, render, waitFor } from "@testing-library/react"
 
 import type { TextInputContext } from "@/components/ai-elements/prompt-input"
 
@@ -90,4 +91,184 @@ it("gives the welcome's More row a dictation into the box it sits under", () => 
   )
   transcribe?.("hello")
   expect(mockContextText.value).toBe("draft hello")
+})
+
+const mockFormat = jest.fn()
+const mockSubscribe = jest.fn((_listener: (s: unknown) => void) => () => {})
+let mockDictation: Record<string, unknown> = {}
+jest.mock("@/lib/chat/completion/dictation", () => ({
+  formatDictation: (args: unknown) => mockFormat(args),
+}))
+jest.mock("@/lib/speech/settings", () => ({
+  normalizeDictationHotwords: (terms: unknown) => terms ?? [],
+  speechSettingsView: {
+    subscribe: (listener: (s: unknown) => void) => mockSubscribe(listener),
+    get: () => ({ dictation: mockDictation }),
+  },
+}))
+jest.mock("sonner", () => ({ toast: { error: jest.fn(), info: jest.fn(), success: jest.fn() } }))
+jest.mock("next-intl", () => ({ useTranslations: () => (k: string) => k }))
+
+describe("dictated spans", () => {
+  const controls = () => voiceProps.mock.calls.at(-1)![0]
+  beforeEach(() => {
+    mockFormat.mockReset()
+    mockDictation = { autoFormat: true, style: "list", hotwords: ["Cognia"] }
+  })
+  it("forwards the coarse insertion target only to the formatter", async () => {
+    const textInput = textInputWith("")
+    mockDictation = { autoFormat: true, style: "auto" }
+    mockFormat.mockResolvedValue("Hello.")
+    render(
+      <VoiceTranscriptionBridge textInput={textInput} destinationKey={null} targetKind="email" />
+    )
+    expect(controls()).not.toHaveProperty("targetKind")
+    act(() => {
+      controls().onDictationStart()
+      transcribe?.("hello")
+      controls().onDictationEnd()
+    })
+    await waitFor(() =>
+      expect(mockFormat).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: "hello",
+          style: "auto",
+          targetKind: "email",
+        })
+      )
+    )
+  })
+  it("formats just this recording once after end, preserving the surrounding draft and supporting undo", async () => {
+    const textInput = textInputWith("Before old after")
+    const el = document.createElement("textarea")
+    el.value = textInput.value
+    el.setSelectionRange(7, 10)
+    mockFormat.mockResolvedValue("第一，交付。\n第二，复盘。")
+    render(
+      <VoiceTranscriptionBridge
+        textInput={textInput}
+        destinationKey="s"
+        textareaRef={{ current: el }}
+      />
+    )
+    act(() => {
+      controls().onDictationStart()
+      transcribe?.("第一交付")
+      transcribe?.("第二复盘")
+    })
+    expect(textInput.value).toBe("Before 第一交付第二复盘 after")
+    expect(mockFormat).not.toHaveBeenCalled()
+    act(() => controls().onDictationEnd())
+    await waitFor(() => expect(textInput.value).toBe("Before 第一，交付。\n第二，复盘。 after"))
+    expect(mockFormat).toHaveBeenCalledTimes(1)
+    expect(mockFormat).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "第一交付第二复盘", style: "list", hotwords: ["Cognia"] })
+    )
+    act(() => controls().onUndo())
+    expect(textInput.value).toBe("Before 第一交付第二复盘 after")
+  })
+  it("cancels a pending automatic request if consent is withdrawn", async () => {
+    const textInput = textInputWith("")
+    let resolve!: (text: string) => void
+    mockFormat.mockImplementation(
+      () =>
+        new Promise<string>((done) => {
+          resolve = done
+        })
+    )
+    render(<VoiceTranscriptionBridge textInput={textInput} destinationKey="s" />)
+    act(() => {
+      controls().onDictationStart()
+      transcribe?.("hello")
+      controls().onDictationEnd()
+    })
+    await waitFor(() => expect(mockFormat).toHaveBeenCalled())
+    await act(async () => {
+      mockSubscribe.mock.calls.at(-1)![0]({ dictation: { autoFormat: false } })
+      resolve("changed")
+    })
+    expect(mockFormat.mock.calls[0][0].signal.aborted).toBe(true)
+    expect(textInput.value).toBe("hello")
+  })
+  it("formats only the core of a selected phrase, keeping spaces and line breaks outside the model", async () => {
+    const textInput = textInputWith("one two \nthree")
+    const el = document.createElement("textarea")
+    el.value = textInput.value
+    el.setSelectionRange(3, 9)
+    mockFormat.mockResolvedValue("Two")
+    render(
+      <VoiceTranscriptionBridge
+        textInput={textInput}
+        destinationKey="s"
+        textareaRef={{ current: el }}
+      />
+    )
+    act(() => controls().onFormat())
+    await waitFor(() => expect(mockFormat).toHaveBeenCalled())
+    expect(mockFormat.mock.calls[0][0].text).toBe("two")
+    expect(textInput.value).toBe("one Two \nthree")
+  })
+  it("allows the toast to restore an unchanged welcome draft after its menu closes", async () => {
+    const textInput = textInputWith("")
+    const el = document.createElement("textarea")
+    document.body.append(el)
+    const view = render(
+      <VoiceTranscriptionBridge
+        textInput={textInput}
+        destinationKey={null}
+        textareaRef={{ current: el }}
+      />
+    )
+    mockFormat.mockResolvedValueOnce("Hello.")
+    act(() => {
+      controls().onDictationStart()
+      transcribe?.("hello")
+      controls().onDictationEnd()
+    })
+    await waitFor(() => expect(textInput.value).toBe("Hello."))
+    el.value = textInput.value
+    const undo = (toast.success as jest.Mock).mock.calls.at(-1)[1].action.onClick
+    view.unmount()
+    act(() => undo())
+    expect(textInput.value).toBe("hello")
+    el.remove()
+  })
+  it("leaves an edited draft untouched if the model finishes late", async () => {
+    const textInput = textInputWith("start")
+    let resolve!: (s: string) => void
+    mockFormat.mockImplementation(
+      () =>
+        new Promise<string>((done) => {
+          resolve = done
+        })
+    )
+    render(<VoiceTranscriptionBridge textInput={textInput} destinationKey="s" />)
+    act(() => {
+      controls().onDictationStart()
+      transcribe?.("first")
+      controls().onDictationEnd()
+    })
+    await waitFor(() => expect(mockFormat).toHaveBeenCalled())
+    textInput.setInput("user edit")
+    await act(async () => resolve("formatted"))
+    expect(textInput.value).toBe("user edit")
+    expect(controls().onUndo).toBeUndefined()
+  })
+  it("never sends intervening edits or dictation with automatic formatting switched off", async () => {
+    const textInput = textInputWith("")
+    render(<VoiceTranscriptionBridge textInput={textInput} destinationKey="s" />)
+    await act(async () => {
+      controls().onDictationStart()
+      transcribe?.("one")
+      textInput.setInput("changed")
+      transcribe?.("two")
+      controls().onDictationEnd()
+      mockDictation = { autoFormat: false }
+      controls().onDictationStart()
+      transcribe?.("three")
+      controls().onDictationEnd()
+    })
+    expect(textInput.value).toBe("changed two three")
+    expect(mockFormat).not.toHaveBeenCalled()
+  })
 })

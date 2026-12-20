@@ -5,6 +5,7 @@
 let mockStatus = "idle"
 let mockRuntime = "claude-agent-sdk"
 jest.mock("@/stores/chat", () => ({
+  useSessionStatus: (sessionId: string | null) => (sessionId === "s1" ? mockStatus : "idle"),
   useChatStore: (sel: (s: unknown) => unknown) =>
     sel({
       status: mockStatus,
@@ -32,6 +33,10 @@ jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
 }))
 
 import { act, renderHook, waitFor } from "@testing-library/react"
+import {
+  __resetRuntimeSnapshotForTesting,
+  setRuntimeSnapshot,
+} from "@/lib/runtime/runtime-snapshot-store"
 import { useSdkSessionCapabilities } from "./use-sdk-session-capabilities"
 
 const MODELS = [{ value: "m", displayName: "M", description: "d" }]
@@ -43,6 +48,7 @@ beforeEach(() => {
   mockRuntime = "claude-agent-sdk"
   mockHostProfile.mockReturnValue("desktop")
   subscribeAgentEvents.mockResolvedValue(jest.fn())
+  __resetRuntimeSnapshotForTesting()
 })
 
 describe("useSdkSessionCapabilities", () => {
@@ -88,6 +94,22 @@ describe("useSdkSessionCapabilities", () => {
       await Promise.resolve()
     })
     expect(getSessionSupportedModels).not.toHaveBeenCalled()
+  })
+
+  it("does not ask a paired Host whose Claude host tools are off for this caller", async () => {
+    mockHostProfile.mockReturnValue("cloud-companion")
+    setRuntimeSnapshot({
+      target: null,
+      vaultState: "unlocked",
+      connectionState: "online",
+      host: { compatible: true, operations: ["host_state_submit", "agent_send"], grants: [] },
+    })
+    renderHook(() => useSdkSessionCapabilities("s1", "anthropic"))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(getSessionSupportedModels).not.toHaveBeenCalled()
+    expect(getSessionSupportedCommands).not.toHaveBeenCalled()
   })
 
   it.each(["mobile-companion", "cloud-companion", "headless"])(

@@ -28,6 +28,8 @@ export interface ChatHeaderPresetPillProps {
   session: Pick<ChatSession, "activePresetId" | "systemPrompt">
   presets: SystemPromptPreset[]
   onSelectPreset: (preset: SystemPromptPreset) => void
+  /** Warm the host's conflict resolver while the picker is in use. */
+  onOpen?: () => void
   /** Where the "Manage all presets…" footer link points. */
   manageHref?: string
   disabled?: boolean
@@ -64,6 +66,7 @@ export function ChatHeaderPresetPill({
   session,
   presets,
   onSelectPreset,
+  onOpen,
   manageHref = "/settings?section=presets",
   disabled = false,
   triggerClassName,
@@ -107,7 +110,13 @@ export function ChatHeaderPresetPill({
   }
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next)
+        if (next) onOpen?.()
+      }}
+    >
       <Tooltip>
         <TooltipTrigger asChild>
           <PopoverTrigger asChild>

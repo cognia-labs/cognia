@@ -13,11 +13,21 @@ jest.mock("next-intl", () => ({
 
 // The sheet owns the conflict dialog; here it only needs to report whether the
 // chip asked for it.
-jest.mock("@/components/chat/session-settings-sheet", () => ({
-  SessionSettingsSheet: ({ open }: { open: boolean }) => (
-    <div data-testid="session-settings-sheet" data-open={open ? "true" : "false"} />
-  ),
-}))
+const mockLoadSettings = jest.fn()
+jest.mock("@/components/chat/session-settings-sheet", () => {
+  const body = {
+    SessionSettingsSheet: ({ open }: { open: boolean }) => (
+      <div data-testid="session-settings-sheet" data-open={open ? "true" : "false"} />
+    ),
+  }
+  return {
+    __esModule: true,
+    get SessionSettingsSheet() {
+      mockLoadSettings()
+      return body.SessionSettingsSheet
+    },
+  }
+})
 
 const mockChooseMode = jest.fn(async () => "local")
 jest.mock("@/lib/agent/session-runtime-choice", () => ({
@@ -106,8 +116,11 @@ describe("ComposerPresetChip", () => {
     )
     const pill = screen.getByTestId("chat-header-preset-pill")
     expect(pill).toHaveClass("toolbar-chip")
+    expect(mockLoadSettings).not.toHaveBeenCalled()
     fireEvent.click(pill)
-    fireEvent.click(await screen.findByText("pill-preset-one"))
+    const preset = await screen.findByText("pill-preset-one")
+    expect(mockLoadSettings).toHaveBeenCalled()
+    fireEvent.click(preset)
     await waitFor(() => expect(updateSession).toHaveBeenCalledTimes(1))
     const [id, patch] = updateSession.mock.calls[0] as unknown as [string, Record<string, unknown>]
     expect(id).toBe("ses_1")
@@ -120,7 +133,7 @@ describe("ComposerPresetChip", () => {
       expect(mockChooseMode).toHaveBeenCalledWith("ses_1", { presetId: "research" })
     )
     expect(recordPresetUsage).toHaveBeenCalledWith("p1")
-    expect(screen.getByTestId("session-settings-sheet")).toHaveAttribute("data-open", "false")
+    expect(screen.queryByTestId("session-settings-sheet")).not.toBeInTheDocument()
   })
 
   it("routes a conflicting pick to the settings sheet instead of overwriting", async () => {

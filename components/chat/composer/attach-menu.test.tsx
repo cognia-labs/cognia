@@ -646,7 +646,7 @@ it("mounts chat.input.attach extensions inside the + menu popover with closeMenu
       <TooltipProvider>
         <ComposerAttachMenu
           onPickFiles={jest.fn()}
-          onAcceptFiles={jest.fn(async () => {})}
+          onAcceptFiles={acceptFiles}
           onInsert={onInsert}
         />
       </TooltipProvider>
@@ -656,6 +656,6 @@ it("mounts chat.input.attach extensions inside the + menu popover with closeMenu
     fireEvent.click(item)
     expect(onInsert).toHaveBeenCalledWith("@plugin:doc")
   } finally {
-    clearAllMockExtensions()
+    act(() => clearAllMockExtensions())
   }
 })

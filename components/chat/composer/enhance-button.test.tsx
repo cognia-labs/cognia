@@ -70,6 +70,9 @@ describe("EnhanceButton", () => {
     const { onApply } = renderButton()
     await pickMode(user, "Improve")
     expect(await screen.findByText("Make a polished thing.")).toBeInTheDocument()
+    expect(mockBuildClient).toHaveBeenCalledWith(
+      expect.objectContaining({ session: null, featureId: "composer-enhance" })
+    )
     await user.click(screen.getByText("Apply"))
     expect(onApply).toHaveBeenCalledWith("Make a polished thing.")
     expect(toast.success).toHaveBeenCalled()

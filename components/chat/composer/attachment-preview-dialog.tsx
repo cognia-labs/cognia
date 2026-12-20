@@ -49,12 +49,11 @@ import { countRedactions, splitRedactionSpans } from "@/lib/chat/attachments/red
 import { formatBytesCompact } from "@/lib/observability/format-utils"
 import type { StagedAttachmentState } from "./staged-attachment-store"
 import { VideoPreprocessPanel } from "./video-preprocess-panel"
-import { builtInTranscriptionModels } from "@cognia/provider-types/transcription-models"
 import {
-  ModelSelect,
-  type ModelProviderGroup,
-  type ModelSelectChoice,
-} from "@/components/shared/model-select"
+  transcriptionOnlyGroup,
+  withTranscriptionGroup,
+} from "@/components/shared/transcription-models"
+import { ModelSelect, type ModelSelectChoice } from "@/components/shared/model-select"
 import {
   attachmentTranscriptionSupport,
   isTranscriptionOnlyModel,
@@ -106,34 +105,6 @@ export interface AttachmentPreviewDialogProps {
   /** Re-samples a staged video or animated GIF with new settings. */
   onApplyVideoSettings: (attachmentId: string, settings: VideoPreprocessSettings) => void
 }
-
-/**
- * A provider's group as a transcription picker offers it. A provider with a
- * listed model set offers those models (a configured entry of the same id
- * keeps its name and metadata), because the chat catalog lists none of them;
- * a deployment that names its own models offers every configured one; a
- * provider that cannot transcribe offers nothing. `withChat` keeps the chat
- * models too, for a video, whose picker also describes frames.
- */
-function transcriptionGroup(
-  group: ModelProviderGroup,
-  withChat: boolean
-): ModelProviderGroup | null {
-  if (attachmentTranscriptionSupport(group.providerId) === "unsupported") {
-    return withChat ? group : null
-  }
-  const listed = builtInTranscriptionModels(group.providerId)
-  if (!listed) return group
-  const configured = new Map(group.models.map((model) => [model.id, model]))
-  const transcription = listed.map((id) => configured.get(id) ?? { id, name: id })
-  if (!withChat) return { ...group, models: transcription }
-  const chat = group.models.filter((model) => !listed.includes(model.id))
-  return { ...group, models: [...chat, ...transcription] }
-}
-
-/** Module-level so the picker's adapters keep one identity across renders. */
-const transcriptionOnlyGroup = (group: ModelProviderGroup) => transcriptionGroup(group, false)
-const withTranscriptionGroup = (group: ModelProviderGroup) => transcriptionGroup(group, true)
 
 /** Renders extracted text with the PII gate's substitutions marked. */
 function RedactedText({ text }: { text: string }) {

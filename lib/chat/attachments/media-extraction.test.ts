@@ -6,7 +6,10 @@ import {
   type AttachmentMediaDeps,
 } from "./media-extraction"
 import type { ExtractedAttachment } from "./dispatch"
-import { buildProviderOperationProfile } from "@cognia/provider-core/operations/capability-matrix"
+import {
+  buildProviderOperationProfile,
+  transcriptionSupport,
+} from "@cognia/provider-core/operations/capability-matrix"
 import { BUILT_IN_TRANSCRIPTION_MODELS } from "@cognia/provider-types/transcription-models"
 import { estimateFallbackTokens } from "@/lib/ai/tokens/fallback-estimator"
 
@@ -196,6 +199,7 @@ it("does not call a provider without an explicit model", async () => {
 })
 
 it("answers transcription support from the provider capability matrix", () => {
+  expect(attachmentTranscriptionSupport).toBe(transcriptionSupport)
   // Language-only vendors have no transcription endpoint (ADR-0163).
   expect(attachmentTranscriptionSupport("anthropic")).toBe("unsupported")
   expect(attachmentTranscriptionSupport("deepseek")).toBe("unsupported")
@@ -440,6 +444,38 @@ it("retains completed transcripts when local source cleanup fails", async () => 
 })
 
 describe("A02 video transcription trim range, audio-only extraction, and range cache isolation", () => {
+  it("encodes browser-decoded tracks as 16 kHz mono PCM16 for transcription", async () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, "AudioContext")
+    class AudioContext {
+      async decodeAudioData() {
+        return {
+          duration: 3 / 16_000,
+          length: 3,
+          sampleRate: 16_000,
+          numberOfChannels: 1,
+          getChannelData: () => new Float32Array([-1, 0.1, 1]),
+        }
+      }
+      async close() {}
+    }
+    Object.defineProperty(globalThis, "AudioContext", { configurable: true, value: AudioContext })
+    try {
+      const services = deps({ text: "words" })
+      const video = { ...source(), kind: "video" as const, video: videoPayload() }
+      await processAttachmentMedia(video, "clip.mp4", options, services)
+      const call = (services.executor.execute as jest.Mock).mock.calls[0][0]
+      const { bytes, mimeType } = call.input.audio
+      expect(mimeType).toBe("audio/wav")
+      const view = new DataView(bytes.buffer)
+      expect(view.getUint16(22, true)).toBe(1)
+      expect(view.getUint32(24, true)).toBe(16_000)
+      expect(Array.from(bytes.slice(44))).toEqual([0, 128, 205, 12, 255, 127])
+    } finally {
+      if (original) Object.defineProperty(globalThis, "AudioContext", original)
+      else Reflect.deleteProperty(globalThis, "AudioContext")
+    }
+  })
+
   it("extracts only trimmed audio-only slices (never raw MP4) and rejects out-of-range timestamps", async () => {
     const trimmedVideo = videoPayload()
     trimmedVideo.sampled.info.durationSec = 120
