@@ -75,6 +75,17 @@ const GO_MENU_SECTIONS: &[&[GoMenuItem]] = &[
     &[("go-logs", "Logs"), ("go-settings", "Settings")],
 ];
 
+fn build_about_metadata() -> tauri::menu::AboutMetadata<'static> {
+    AboutMetadataBuilder::new()
+        .name(Some("Cognia"))
+        .version(Some(env!("CARGO_PKG_VERSION")))
+        .copyright(Some("© 2025–2026 AstroAir"))
+        .license(Some("AGPL-3.0"))
+        .website(Some("https://cognia.cn"))
+        .website_label(Some("cognia.cn"))
+        .build()
+}
+
 /// Build the application menu (File / Edit / View / Go / Tools / Window /
 /// Help) and route menu events to the frontend as `menu://<id>` events.
 ///
@@ -280,12 +291,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
     let about = PredefinedMenuItem::about(
         handle,
         Some("About Cognia"),
-        Some(
-            AboutMetadataBuilder::new()
-                .name(Some("Cognia"))
-                .version(Some(env!("CARGO_PKG_VERSION")))
-                .build(),
-        ),
+        Some(build_about_metadata()),
     )?;
     let help = SubmenuBuilder::new(handle, "Help")
         .item(&keyboard_shortcuts)
@@ -411,5 +417,16 @@ mod tests {
     fn new_view_items_use_registered_menu_ids() {
         assert!(crate::commands::MENU_IDS.contains(&TOGGLE_RIGHT_SIDEBAR_MENU_ID));
         assert!(crate::commands::MENU_IDS.contains(&TOGGLE_TERMINAL_MENU_ID));
+    }
+
+    #[test]
+    fn about_metadata_includes_license_copyright_and_website() {
+        let meta = super::build_about_metadata();
+        assert_eq!(meta.name.as_deref(), Some("Cognia"));
+        assert_eq!(meta.version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+        assert_eq!(meta.license.as_deref(), Some("AGPL-3.0"));
+        assert!(meta.copyright.as_deref().unwrap_or("").contains("AstroAir"));
+        assert_eq!(meta.website.as_deref(), Some("https://cognia.cn"));
+        assert_eq!(meta.website_label.as_deref(), Some("cognia.cn"));
     }
 }

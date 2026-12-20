@@ -33,12 +33,51 @@ use super::{
 const PROXY_CREDENTIAL_NAMESPACE: &str = "cognia-network-proxy";
 const PROXY_CREDENTIAL_KEY: &str = "manual-password";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProxyTestReachability {
+    Reachable,
+    AuthOrMethodRejected,
+    ProxyAuthRequired,
+    HttpError,
+    TransportFailed,
+}
+
+/// Classify an HTTP status returned during a proxy connectivity probe (N1).
+/// Any non-proxy-failure response from the origin (including 401/403/404/405/
+/// 429 on unauthenticated LLM API endpoints like `/v1/messages`) proves the
+/// network path and proxy tunnel are working. `407` (Proxy Auth Required) and
+/// `502/503/504` (proxy/gateway upstream errors) remain failures.
+pub fn classify_proxy_test_status(status: u16) -> (bool, ProxyTestReachability) {
+    if (200..400).contains(&status) {
+        (true, ProxyTestReachability::Reachable)
+    } else if status == 407 {
+        (false, ProxyTestReachability::ProxyAuthRequired)
+    } else if (400..500).contains(&status) {
+        (true, ProxyTestReachability::AuthOrMethodRejected)
+    } else if matches!(status, 502 | 503 | 504) {
+        (false, ProxyTestReachability::HttpError)
+    } else {
+        (true, ProxyTestReachability::HttpError)
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct ProxyTestResult {
     pub ok: bool,
     pub status: Option<u16>,
     #[serde(rename = "latencyMs")]
     pub latency_ms: u128,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reachability: Option<ProxyTestReachability>,
+    #[serde(rename = "dnsMs", skip_serializing_if = "Option::is_none")]
+    pub dns_ms: Option<u64>,
+    #[serde(rename = "tcpMs", skip_serializing_if = "Option::is_none")]
+    pub tcp_ms: Option<u64>,
+    #[serde(rename = "tlsMs", skip_serializing_if = "Option::is_none")]
+    pub tls_ms: Option<u64>,
+    #[serde(rename = "ttfbMs", skip_serializing_if = "Option::is_none")]
+    pub ttfb_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(rename = "errorCode", skip_serializing_if = "Option::is_none")]
@@ -201,36 +240,117 @@ pub struct ProxyTestInput {
     /// Optional timeout in milliseconds. Defaults to 10 000.
     #[serde(default, rename = "timeoutMs")]
     pub timeout_ms: Option<u64>,
+    /// When true, bypass the configured proxy to test direct reachability (N5).
+    #[serde(default, rename = "bypassProxy")]
+    pub bypass_proxy: Option<bool>,
+}
+
+/// Exact public IP-echo endpoints allowed to request a diagnostic direct-egress
+/// check (`bypassProxy: true`) on `proxy_http_request`. Restricting direct
+/// opt-out to this narrow allowlist + `redirect::Policy::none()` + Ready policy
+/// prevents plugins/callers from bypassing corporate proxy rules or SSRF guards.
+const DIRECT_DIAGNOSTIC_ALLOWLIST: &[&str] = &[
+    "https://ipinfo.io/json",
+    "https://1.1.1.1/cdn-cgi/trace",
+    "https://api.ip.sb/geoip",
+];
+
+fn is_allowed_direct_diagnostic_url(url: &str) -> bool {
+    DIRECT_DIAGNOSTIC_ALLOWLIST.contains(&url)
 }
 
 #[tauri::command]
 pub async fn proxy_test(input: ProxyTestInput) -> Result<ProxyTestResult, String> {
     super::ensure_crypto_provider();
+    // Always enforce initialized / non-blocked proxy policy before any probe.
+    let live_cfg = super::current()
+        .map_err(|error| serde_json::to_string(&error).unwrap_or_else(|_| error.to_string()))?;
     let timeout = Duration::from_millis(input.timeout_ms.unwrap_or(10_000));
-    let (builder, route) =
-        super::apply_reqwest_policy(reqwest::Client::builder().timeout(timeout), &input.url)
-            .map_err(|error| serde_json::to_string(&error).unwrap_or_else(|_| error.to_string()))?;
+    let bypass = input.bypass_proxy == Some(true);
+    if bypass && host_is_private(&input.url) {
+        return Err("refusing direct diagnostic probe to a private/loopback address".into());
+    }
+    let base_builder = if bypass {
+        reqwest::Client::builder()
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none())
+    } else {
+        reqwest::Client::builder().timeout(timeout)
+    };
+    let (builder, route) = if bypass {
+        super::apply_direct_diagnostic_policy(base_builder)
+    } else {
+        super::apply_reqwest_policy(base_builder, &input.url)
+            .map_err(|error| serde_json::to_string(&error).unwrap_or_else(|_| error.to_string()))?
+    };
     let client = builder
         .build()
         .map_err(|e| format!("client build failed: {e}"))?;
 
-    let started = Instant::now();
-    let result = client.get(&input.url).send().await;
-    let latency_ms = started.elapsed().as_millis();
+    let timing_cfg = if matches!(route, ProxyRouteSummary::Proxy { .. }) {
+        Some(&live_cfg)
+    } else {
+        None
+    };
+    let parsed_url = reqwest::Url::parse(&input.url).ok();
+    let timing_timeout = timeout.min(Duration::from_secs(2));
+
+    // Measure the HTTP request's own elapsed duration independently so a slow
+    // diagnostic breakdown probe never inflates `latencyMs`.
+    let ((latency_ms, result), seg) = tokio::join!(
+        async {
+            let started = Instant::now();
+            let res = client.get(&input.url).send().await;
+            (started.elapsed().as_millis(), res)
+        },
+        async {
+            match parsed_url.as_ref() {
+                Some(url) => {
+                    cognia_net::proxy_config::wsproxy::probe_connection_timing(
+                        url,
+                        timing_cfg,
+                        timing_timeout,
+                    )
+                    .await
+                }
+                None => Default::default(),
+            }
+        }
+    );
 
     Ok(match result {
-        Ok(resp) => ProxyTestResult {
-            ok: resp.status().is_success() || resp.status().is_redirection(),
-            status: Some(resp.status().as_u16()),
-            latency_ms,
-            error: None,
-            error_code: None,
-            route: Some(route.clone()),
-        },
+        Ok(resp) => {
+            let status_code = resp.status().as_u16();
+            let (ok, reachability) = classify_proxy_test_status(status_code);
+            let setup_ms = seg
+                .dns_ms
+                .unwrap_or(0)
+                .saturating_add(seg.tcp_ms.unwrap_or(0))
+                .saturating_add(seg.tls_ms.unwrap_or(0));
+            let ttfb_ms = (latency_ms as u64).checked_sub(setup_ms).or(Some(latency_ms as u64));
+            ProxyTestResult {
+                ok,
+                status: Some(status_code),
+                latency_ms,
+                reachability: Some(reachability),
+                dns_ms: seg.dns_ms,
+                tcp_ms: seg.tcp_ms,
+                tls_ms: seg.tls_ms,
+                ttfb_ms,
+                error: None,
+                error_code: None,
+                route: Some(route.clone()),
+            }
+        }
         Err(e) => ProxyTestResult {
             ok: false,
             status: None,
             latency_ms,
+            reachability: Some(ProxyTestReachability::TransportFailed),
+            dns_ms: seg.dns_ms,
+            tcp_ms: seg.tcp_ms,
+            tls_ms: seg.tls_ms,
+            ttfb_ms: None,
             error: Some(e.without_url().to_string()),
             error_code: Some(ProxyErrorCode::ProxyConnectFailed),
             route: Some(route),
@@ -314,6 +434,10 @@ pub struct ProxyHttpRequestInput {
     /// and base64-encoding up to 64 MiB across IPC.
     #[serde(default)]
     pub max_response_bytes: Option<usize>,
+    /// Diagnostic opt-out of the active proxy for dual-route Direct vs Proxy IP
+    /// comparison (N5). Ignored when `download_policy` is set or target is private.
+    #[serde(default, rename = "bypassProxy")]
+    pub bypass_proxy: Option<bool>,
 }
 
 pub(super) use cognia_net::guarded_http::host_is_private;
@@ -413,16 +537,30 @@ pub async fn proxy_http_request(
     });
     super::ensure_crypto_provider();
     let make_builder = |url: &str| {
+        let direct_diag =
+            !strict && input.bypass_proxy == Some(true) && is_allowed_direct_diagnostic_url(url);
         let builder = reqwest::Client::builder().timeout(timeout).redirect(
-            cognia_net::guarded_http::redirect_policy(input.redirect.as_deref())?,
-        );
-        let (builder, route) = super::apply_reqwest_policy(builder, url).map_err(|error| {
-            if strict {
-                "download_proxy_policy_failed".to_string()
+            if direct_diag {
+                reqwest::redirect::Policy::none()
             } else {
+                cognia_net::guarded_http::redirect_policy(input.redirect.as_deref())?
+            },
+        );
+        let (builder, route) = if direct_diag {
+            // Must still verify the runtime proxy state is initialized & Ready.
+            let _ = super::current().map_err(|error| {
                 serde_json::to_string(&error).unwrap_or_else(|_| error.to_string())
-            }
-        })?;
+            })?;
+            super::apply_direct_diagnostic_policy(builder)
+        } else {
+            super::apply_reqwest_policy(builder, url).map_err(|error| {
+                if strict {
+                    "download_proxy_policy_failed".to_string()
+                } else {
+                    serde_json::to_string(&error).unwrap_or_else(|_| error.to_string())
+                }
+            })?
+        };
         if strict && matches!(route, ProxyRouteSummary::Proxy { .. }) {
             return Err("download_proxy_unsupported".into());
         }
@@ -902,11 +1040,48 @@ mod tests {
         let result = proxy_test(ProxyTestInput {
             url: "http://127.0.0.1:1/should-fail".to_string(),
             timeout_ms: Some(500),
+            bypass_proxy: None,
         })
         .await
         .unwrap();
         assert!(!result.ok);
+        assert_eq!(
+            result.reachability,
+            Some(ProxyTestReachability::TransportFailed)
+        );
         assert!(result.error.is_some());
+    }
+
+    #[test]
+    fn classify_proxy_test_status_treats_401_and_405_as_reachable_but_407_and_502_as_failed() {
+        assert_eq!(
+            classify_proxy_test_status(200),
+            (true, ProxyTestReachability::Reachable)
+        );
+        assert_eq!(
+            classify_proxy_test_status(302),
+            (true, ProxyTestReachability::Reachable)
+        );
+        assert_eq!(
+            classify_proxy_test_status(401),
+            (true, ProxyTestReachability::AuthOrMethodRejected)
+        );
+        assert_eq!(
+            classify_proxy_test_status(405),
+            (true, ProxyTestReachability::AuthOrMethodRejected)
+        );
+        assert_eq!(
+            classify_proxy_test_status(407),
+            (false, ProxyTestReachability::ProxyAuthRequired)
+        );
+        assert_eq!(
+            classify_proxy_test_status(502),
+            (false, ProxyTestReachability::HttpError)
+        );
+        assert_eq!(
+            classify_proxy_test_status(503),
+            (false, ProxyTestReachability::HttpError)
+        );
     }
 
     #[tokio::test]
@@ -1022,6 +1197,7 @@ mod tests {
             block_private: None,
             download_policy: None,
             max_response_bytes: None,
+            bypass_proxy: None,
         })
         .await;
         assert!(res.is_err());
@@ -1042,6 +1218,7 @@ mod tests {
             block_private: None,
             download_policy: None,
             max_response_bytes: None,
+            bypass_proxy: None,
         })
         .await;
         assert!(res.unwrap_err().starts_with("invalid HTTP method: "));
@@ -1067,6 +1244,7 @@ mod tests {
                 block_private: Some(true),
                 download_policy: None,
                 max_response_bytes: None,
+                bypass_proxy: None,
             })
             .await
             .unwrap_err();

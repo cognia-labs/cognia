@@ -346,6 +346,19 @@ impl ShortcutRegistry {
                     crate::automation::kill_switch::KillSwitchCause::Shortcut,
                 );
             }
+            "speech.dictation" => {
+                use tauri::Manager;
+                let state = app.try_state::<crate::automation::commands::AutomationState>();
+                crate::automation::commands::dictation::shortcut_pressed(state.as_deref());
+                // The microphone is activated by an actual bound chord. Do not
+                // expose this as an invocable plugin or assistant command.
+                let _ = app.emit_to(
+                    tauri::EventTarget::webview_window("main"),
+                    "dictation://toggle",
+                    (),
+                );
+                return;
+            }
             "selection.captureClipboard" => {
                 crate::selection_toolbar::spawn_clipboard_capture(app);
             }
@@ -423,7 +436,8 @@ pub fn format_shortcut(shortcut: &Shortcut) -> String {
     if shortcut.mods.contains(Modifiers::SHIFT) {
         parts.push("shift");
     }
-    if shortcut.mods.contains(Modifiers::META) {
+    // global-hotkey normalizes Meta to Super in Shortcut::new.
+    if shortcut.mods.intersects(Modifiers::META | Modifiers::SUPER) {
         parts.push("meta");
     }
     let key_lower = part_from_code(shortcut.key);
@@ -606,6 +620,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dictation_requires_an_explicit_binding() {
+        assert!(!BUILTIN_SHORTCUT_DEFAULTS
+            .iter()
+            .any(|(id, _)| *id == "speech.dictation"));
+        assert!(!is_selection_scoped("speech.dictation"));
+    }
+
+    #[test]
     fn builtins_include_smart_snapshot_shortcut() {
         assert!(BUILTIN_SHORTCUT_DEFAULTS
             .iter()
@@ -647,6 +669,22 @@ mod tests {
         let original = "ctrl+shift+l";
         let parsed = parse_chord(original).unwrap();
         assert_eq!(format_shortcut(&parsed), original);
+    }
+
+    #[test]
+    fn global_command_and_control_bindings_stay_distinct_at_dispatch() {
+        for chord in ["ctrl+d", "meta+d", "ctrl+alt+shift+meta+d"] {
+            let parsed = parse_chord(chord).unwrap();
+            assert_eq!(
+                parsed.mods.contains(Modifiers::SUPER),
+                chord.contains("meta")
+            );
+            assert_eq!(
+                parsed.mods.contains(Modifiers::CONTROL),
+                chord.contains("ctrl")
+            );
+            assert_eq!(format_shortcut(&parsed), chord);
+        }
     }
 
     #[test]

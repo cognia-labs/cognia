@@ -155,8 +155,10 @@ pub fn perf_reset_hotspots() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn perf_system_details() -> Result<SystemDetails, String> {
-    Ok(system_info::gather())
+pub async fn perf_system_details() -> Result<SystemDetails, String> {
+    tokio::task::spawn_blocking(system_info::gather_extended)
+        .await
+        .map_err(|e| format!("perf_system_details failed: {e}"))
 }
 
 #[tauri::command]

@@ -1,13 +1,19 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "desktop-extras",
-  "description": "Renderer staging directories and generated media.",
+  "description": "Managed chat workspaces, renderer staging directories and generated media.",
   "platforms": ["linux", "macOS", "windows"],
   "windows": ["main"],
   "permissions": [
     {
       "identifier": "fs:scope",
       "allow": [
+        {
+          "path": "$APPLOCALDATA/managed-workspaces"
+        },
+        {
+          "path": "$APPLOCALDATA/managed-workspaces/**"
+        },
         {
           "path": "$APPDATA/generated-videos"
         },

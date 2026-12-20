@@ -1781,6 +1781,8 @@ pub fn run() {
             automation::commands::desktop_unsubscribe,
             automation::commands::desktop_get_focus,
             automation::commands::desktop_list_apps,
+            automation::commands::dictation::dictation_take_shortcut,
+            automation::commands::dictation::dictation_finish,
             automation::commands::desktop_bind_window,
             automation::commands::desktop_cancel_window_wait,
             automation::commands::desktop_list_windows,

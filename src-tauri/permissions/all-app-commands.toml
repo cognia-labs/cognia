@@ -493,6 +493,8 @@ commands.allow = [
   "destroy_pet_window",
   "detect_binary",
   "detect_binary_invalidate",
+  "dictation_finish",
+  "dictation_take_shortcut",
   "download_cognia_cli",
   "dsh_runtime_facts",
   "dsh_runtime_finalize",
