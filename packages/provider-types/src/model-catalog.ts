@@ -8,7 +8,11 @@
 
 import { z } from "zod"
 
-import { findSecretMaterialPaths, type ProfileParseResult } from "./provider-profile"
+import {
+  findSecretMaterialPaths,
+  modelCapabilitiesSchema,
+  type ProfileParseResult,
+} from "./provider-profile"
 
 /**
  * Bumped when the enums below widen. Readers accept any snapshot whose
@@ -375,19 +379,7 @@ export const providerDefinitionSchema = z.object({
 })
 export type ProviderDefinition = z.infer<typeof providerDefinitionSchema>
 
-export const modelCapabilitiesSchema = z.object({
-  streaming: z.boolean().optional(),
-  tools: z.boolean().optional(),
-  structuredOutput: z.boolean().optional(),
-  reasoning: z.boolean().optional(),
-  attachments: z.boolean().optional(),
-  temperature: z.boolean().optional(),
-  openWeights: z.boolean().optional(),
-  embeddings: z.boolean().optional(),
-  rerank: z.boolean().optional(),
-  imageGeneration: z.boolean().optional(),
-  speechGeneration: z.boolean().optional(),
-})
+export { modelCapabilitiesSchema }
 export type CatalogModelCapabilities = z.infer<typeof modelCapabilitiesSchema>
 export type ModelCapability = keyof CatalogModelCapabilities
 

@@ -1,5 +1,6 @@
 import {
   BUILT_IN_PROVIDER_IDS,
+  SDK_DEFAULT_BASE_URLS,
   buildDefaultBuiltInProviderSettings,
   buildQuickAddProviderPresets,
   ANTHROPIC_FALLBACK_MODEL_ID,
@@ -325,9 +326,12 @@ describe("built-in provider catalog", () => {
   )
 
   it("uses the documented current OpenCode Go endpoint for its recommendation", () => {
+    expect(getBuiltInProviderCatalogEntry("opencode")?.docsUrl).toBe(
+      "https://opencode.ai/docs/console/models/"
+    )
     expect(getBuiltInProviderCatalogEntry("opencode-go")).toMatchObject({
       defaultBaseURL: "https://opencode.ai/inference/go/openai/v1",
-      docsUrl: "https://opencode.ai/v2/docs/console/go/",
+      docsUrl: "https://opencode.ai/docs/console/go/",
     })
     expect(
       getBuiltInProviderCatalogEntry("opencode-go")?.models?.find(
@@ -502,3 +506,12 @@ describe("ANTHROPIC_FALLBACK_MODEL_ID", () => {
     )
   })
 })
+
+it.each(["openai", "mistral"] as const)(
+  "keeps %s SDK defaults and built-in login probe on the same endpoint",
+  (id) => {
+    expect(getBuiltInProviderCatalogEntry(id)?.keyLogin?.validate).toMatchObject({
+      url: SDK_DEFAULT_BASE_URLS[id] + "/models",
+    })
+  }
+)

@@ -89,6 +89,8 @@ export interface ModelConfig {
   supportsStructuredOutput?: boolean
   supportsImageGeneration?: boolean
   supportsEmbedding?: boolean
+  supportsDecisions?: boolean
+  supportedEndpoints?: string[]
   pricing?: ModelPricing
 }
 
@@ -114,7 +116,18 @@ export interface ProviderModelDiscoveryEntry {
   supportsImageGeneration?: boolean
   supportsEmbedding?: boolean
   supportsStructuredOutput?: boolean
+  supportsDecisions?: boolean
+  supportedEndpoints?: string[]
   pricing?: Partial<ModelPricing>
+}
+
+/** True when a model explicitly advertises only SystemOne/Decisions endpoints. */
+export function isDecisionOnlyModel(
+  model: Pick<ProviderModelDiscoveryEntry, "supportedEndpoints" | "supportsDecisions"> | undefined
+): boolean {
+  const endpoints = model?.supportedEndpoints
+  if (!endpoints || endpoints.length === 0) return false
+  return endpoints.every((ep) => /\/(?:systemone|decisions)$/i.test(ep.trim().replace(/\/+$/, "")))
 }
 
 // Alias for component usage

@@ -343,6 +343,13 @@ export function isBuiltInProviderId(providerId: string): providerId is BuiltInPr
   return BUILT_IN_PROVIDER_ID_SET.has(providerId)
 }
 
+/** SDK defaults shared by credential probes and operations that must pin a
+ * destination before sending data. The ordinary chat settings stay unset. */
+export const SDK_DEFAULT_BASE_URLS = {
+  openai: "https://api.openai.com/v1",
+  mistral: "https://api.mistral.ai/v1",
+} as const
+
 const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = {
   openai: {
     id: "openai",
@@ -351,7 +358,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
     keyLogin: {
       validate: {
         kind: "models-endpoint",
-        url: "https://api.openai.com/v1/models",
+        url: `${SDK_DEFAULT_BASE_URLS.openai}/models`,
         auth: "bearer",
       },
     },
@@ -972,7 +979,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
     keyLogin: {
       validate: {
         kind: "models-endpoint",
-        url: "https://api.mistral.ai/v1/models",
+        url: `${SDK_DEFAULT_BASE_URLS.mistral}/models`,
         auth: "bearer",
       },
     },
@@ -1369,9 +1376,9 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
     category: "aggregator",
     description:
       "OpenCode Zen — pay-per-request gateway to curated coding models (Claude, GPT, Gemini, Kimi, GLM, Qwen)",
-    website: "https://opencode.ai/zen",
-    dashboardUrl: "https://opencode.ai/auth",
-    docsUrl: "https://opencode.ai/v2/docs/console/models/",
+    website: "https://opencode.ai/console",
+    dashboardUrl: "https://opencode.ai/console",
+    docsUrl: "https://opencode.ai/docs/console/models/",
     quickAdd: { mode: "shortcut", category: "global" },
     // Claude uses a separate Anthropic endpoint; this provider keeps the OpenAI chat wire.
     models: [
@@ -1489,9 +1496,9 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
     category: "aggregator",
     description:
       "OpenCode Go — flat-rate subscription for open coding models (Kimi, GLM, Qwen, MiniMax, DeepSeek, MiMo)",
-    website: "https://opencode.ai/go",
-    dashboardUrl: "https://opencode.ai/auth",
-    docsUrl: "https://opencode.ai/v2/docs/console/go/",
+    website: "https://opencode.ai/console",
+    dashboardUrl: "https://opencode.ai/console",
+    docsUrl: "https://opencode.ai/docs/console/go/",
     quickAdd: { mode: "shortcut", category: "global" },
     // Verified 2026-10-19 against OpenCode Go docs and the reviewed models.dev shard.
     models: [

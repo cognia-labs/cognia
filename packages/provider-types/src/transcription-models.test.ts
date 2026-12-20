@@ -1,5 +1,10 @@
 import { isBuiltInProviderId } from "./built-in-provider-catalog"
-import { BUILT_IN_TRANSCRIPTION_MODELS, builtInTranscriptionModels } from "./transcription-models"
+import {
+  liveTranscriptionModels,
+  liveTranscriptionRate,
+  BUILT_IN_TRANSCRIPTION_MODELS,
+  builtInTranscriptionModels,
+} from "./transcription-models"
 
 describe("built-in transcription models", () => {
   it("names only built-in providers", () => {
@@ -43,4 +48,11 @@ describe("built-in transcription models", () => {
     // Not fooled by keys every object inherits.
     expect(builtInTranscriptionModels("constructor")).toBeNull()
   })
+})
+
+it("keeps native PCM rates separate from file transcription capabilities", () => {
+  expect(liveTranscriptionRate("openai", "gpt-live-transcribe")).toBe(24000)
+  expect(liveTranscriptionRate("openai", "whisper-1")).toBeUndefined()
+  expect(liveTranscriptionRate("mistral", liveTranscriptionModels("mistral")[0])).toBe(16000)
+  expect(liveTranscriptionModels("other")).toEqual([])
 })

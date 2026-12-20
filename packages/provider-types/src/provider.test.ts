@@ -157,6 +157,20 @@ describe("catalogEntryToProviderConfig", () => {
   })
 })
 
+import { isDecisionOnlyModel } from "./provider"
+
+describe("isDecisionOnlyModel", () => {
+  it("detects models restricted to SystemOne or Decisions endpoints", () => {
+    expect(isDecisionOnlyModel({ supportedEndpoints: ["/api/v1/systemone"] })).toBe(true)
+    expect(isDecisionOnlyModel({ supportedEndpoints: ["/v1/decisions"] })).toBe(true)
+    expect(
+      isDecisionOnlyModel({ supportedEndpoints: ["/v1/chat/completions", "/api/v1/systemone"] })
+    ).toBe(false)
+    expect(isDecisionOnlyModel({ supportedEndpoints: [] })).toBe(false)
+    expect(isDecisionOnlyModel(undefined)).toBe(false)
+  })
+})
+
 describe("isChatCapableCatalogEntry", () => {
   const entry: BuiltInProviderCatalogEntry = {
     id: "x",

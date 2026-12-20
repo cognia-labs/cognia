@@ -131,17 +131,13 @@ export const LOCAL_PROVIDER_URLS = Object.fromEntries(
   ])
 ) as Record<LocalProviderName, string>
 
+import { formatModelSize } from "./ollama"
+
 /**
  * Format model size in bytes to human-readable string
  * Named differently from ollama.ts to avoid export conflict
  */
-export function formatLocalModelSize(bytes: number): string {
-  if (bytes === 0) return "0 B"
-  const k = 1024
-  const sizes = ["B", "KB", "MB", "GB", "TB"]
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`
-}
+export const formatLocalModelSize: (bytes: number) => string = formatModelSize
 
 /**
  * Get the OpenAI-compatible base URL for a local provider

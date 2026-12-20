@@ -82,3 +82,24 @@ export function builtInTranscriptionModels(providerId: string): readonly string[
     ? BUILT_IN_TRANSCRIPTION_MODELS[providerId]
     : null
 }
+
+/** Live input is mono PCM16, separate from the file-only adapter list. */
+const LIVE_MODELS = {
+  openai: { ids: ["gpt-live-transcribe"], sampleRate: 24_000 },
+  mistral: {
+    ids: ["voxtral-mini-transcribe-realtime-3", "voxtral-mini-transcribe-realtime-3-0"],
+    sampleRate: 16_000,
+  },
+}
+function liveProvider(providerId: string) {
+  return providerId === "openai" || providerId === "mistral" ? LIVE_MODELS[providerId] : undefined
+}
+
+export function liveTranscriptionModels(providerId: string): readonly string[] {
+  return liveProvider(providerId)?.ids ?? []
+}
+
+export function liveTranscriptionRate(providerId: string, modelId: string) {
+  const provider = liveProvider(providerId)
+  return provider?.ids.includes(modelId) ? provider.sampleRate : undefined
+}

@@ -16,6 +16,21 @@
 
 import { z } from "zod"
 
+/** Capability flags shared by catalog models and user-owned deployment overrides. */
+export const modelCapabilitiesSchema = z.object({
+  streaming: z.boolean().optional(),
+  tools: z.boolean().optional(),
+  structuredOutput: z.boolean().optional(),
+  reasoning: z.boolean().optional(),
+  attachments: z.boolean().optional(),
+  temperature: z.boolean().optional(),
+  openWeights: z.boolean().optional(),
+  embeddings: z.boolean().optional(),
+  rerank: z.boolean().optional(),
+  imageGeneration: z.boolean().optional(),
+  speechGeneration: z.boolean().optional(),
+})
+
 /** Bump when a document shape changes incompatibly. Readers refuse newer. */
 export const PROFILE_STORE_SCHEMA_VERSION = 2
 
@@ -104,21 +119,7 @@ export const deploymentModelSchema = z.object({
           dimensions: z.number().int().positive().optional(),
         })
         .optional(),
-      capabilities: z
-        .object({
-          streaming: z.boolean().optional(),
-          tools: z.boolean().optional(),
-          structuredOutput: z.boolean().optional(),
-          reasoning: z.boolean().optional(),
-          attachments: z.boolean().optional(),
-          temperature: z.boolean().optional(),
-          openWeights: z.boolean().optional(),
-          embeddings: z.boolean().optional(),
-          rerank: z.boolean().optional(),
-          imageGeneration: z.boolean().optional(),
-          speechGeneration: z.boolean().optional(),
-        })
-        .optional(),
+      capabilities: modelCapabilitiesSchema.optional(),
     })
     .optional(),
   pricing: deploymentModelPricingSchema.optional(),
