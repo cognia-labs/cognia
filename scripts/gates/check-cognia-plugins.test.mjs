@@ -4,10 +4,16 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
-import { PLUGIN_RELEASE_PIN } from "../build/fetch-plugin-artifacts.mjs"
+import {
+  PLUGIN_RELEASE_CACHE,
+  PLUGIN_RELEASE_PIN,
+  RELEASE_ARCHIVE_ROOT,
+} from "../build/fetch-plugin-artifacts.mjs"
+import { PLUGIN_ARTIFACT_MANIFEST } from "../build/plugin-artifact-format.mjs"
 import {
   AUTHORING_KIT_PIN,
   PRODUCT_PROFILE_FILE,
+  sha256,
   valueSha256,
 } from "../build/plugin-artifact-contract.mjs"
 import { pluginSourceTreeSha256 } from "../plugin/artifacts/produce.mjs"
@@ -68,6 +74,31 @@ test("a pin naming the app's kit and profile, over unchanged released sources, h
   assert.deepEqual(pluginPinProblems(checkout(t).root), [])
   // Once plugins/ is gone (P5) only the kit and profile are compared.
   assert.deepEqual(pluginPinProblems(checkout(t, { withPlugins: false }).root), [])
+})
+
+test("cached release identity must match its own pin even with a compatible newer Host kit", (t) => {
+  const { root, write, pin } = checkout(t)
+  write(AUTHORING_KIT_PIN, { schema: 1, sha256: "c".repeat(64), authoring: {} })
+  const file = path.join(
+    PLUGIN_RELEASE_CACHE,
+    pin.archive.sha256,
+    RELEASE_ARCHIVE_ROOT,
+    PLUGIN_ARTIFACT_MANIFEST
+  )
+  const manifest = JSON.stringify({
+    source: { revision: pin.revision, sourceTreeSha256: pin.sourceTreeSha256 },
+    authoring: pin.authoring,
+    profile: pin.profile,
+  })
+  write(file, manifest)
+  pin.set.manifestSha256 = sha256(manifest)
+  write(PLUGIN_RELEASE_PIN, pin)
+  assert.deepEqual(pluginPinProblems(root), [])
+  write(PLUGIN_RELEASE_PIN, { ...pin, authoring: { kitSha256: "c".repeat(64) } })
+  assert.match(pluginPinProblems(root).join("\n"), /authoring kit .* is not the pinned/)
+  write(PLUGIN_RELEASE_PIN, pin)
+  write(file, manifest + "\n")
+  assert.match(pluginPinProblems(root).join("\n"), /is not the pinned one/)
 })
 
 test("an edit to plugins/ is refused: plugin changes land in the plugins repository", (t) => {

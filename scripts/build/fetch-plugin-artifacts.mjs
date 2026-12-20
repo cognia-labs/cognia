@@ -250,11 +250,8 @@ export function extractReleaseArchive(archive, { outDir, unpackedBytes, files })
   return modes
 }
 
-/** Throw unless the set in `dir` is the pinned one and passes `verifySet`. */
-async function verifyReleaseSet(dir, pin, verifySet, modes) {
-  const manifestFile = path.join(dir, PLUGIN_ARTIFACT_MANIFEST)
-  if (!fs.existsSync(manifestFile)) throw new Error(`the set has no ${PLUGIN_ARTIFACT_MANIFEST}`)
-  const manifestBytes = fs.readFileSync(manifestFile)
+/** Bind the bytes being checked to the release, independent of the live Host ABI. */
+export function verifyPinnedReleaseManifest(manifestBytes, pin) {
   if (sha256(manifestBytes) !== pin.set.manifestSha256)
     throw new Error(`its ${PLUGIN_ARTIFACT_MANIFEST} is not the pinned one`)
   const manifest = JSON.parse(manifestBytes.toString())
@@ -265,6 +262,15 @@ async function verifyReleaseSet(dir, pin, verifySet, modes) {
     ["product profile", manifest.profile?.sha256, pin.profile.sha256],
   ])
     if (actual !== expected) throw new Error(`its ${field} ${actual} is not the pinned ${expected}`)
+  return manifest
+}
+
+/** Throw unless the set in `dir` is the pinned one and passes `verifySet`. */
+async function verifyReleaseSet(dir, pin, verifySet, modes) {
+  const manifestFile = path.join(dir, PLUGIN_ARTIFACT_MANIFEST)
+  if (!fs.existsSync(manifestFile)) throw new Error(`the set has no ${PLUGIN_ARTIFACT_MANIFEST}`)
+  const manifestBytes = fs.readFileSync(manifestFile)
+  const manifest = verifyPinnedReleaseManifest(manifestBytes, pin)
   if (modes)
     for (const [relative, mode] of modes)
       if (relative !== PLUGIN_ARTIFACT_MANIFEST && manifest.modes?.[relative] !== mode)

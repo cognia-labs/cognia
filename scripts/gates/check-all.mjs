@@ -204,6 +204,7 @@ const REGISTRY = [
   { script: "audit:network-egress", group: "audit" },
   { script: "audit:command-parity", group: "audit" },
   { script: "audit:companion-command-manifest", group: "audit" },
+  { script: "audit:multi-user-command-policy", group: "audit" },
   // ADR-0175: every command name is <resource>.<verb> over a declared resource
   // tree and a closed verb vocabulary; list verbs paginate by token, byte I/O
   // uses offset/length, and a renamed name may not survive as a client literal.

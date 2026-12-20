@@ -46,6 +46,7 @@ export async function runWithPluginArtifacts({
       root,
       env,
       hold: true,
+      development: args[0] === "next" && args[1] === "dev",
       ...(isMobile ? MOBILE_STAGING : {}),
     }))
   const signals = new Map()

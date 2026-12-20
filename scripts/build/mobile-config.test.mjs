@@ -388,6 +388,19 @@ test("desktop CSS hot updates keep a loaded sheet active through the swap", asyn
   assert.equal(recovered.sheet.disabled, false)
 })
 
+test("only App Router Rspack dev avoids Pages Router filter invalidations", () => {
+  const dev = { NODE_ENV: "development", COGNIA_DEV_BUNDLER: "rspack" }
+  assert.equal(config(dev).experimental.clientRouterFilter, false)
+  for (const override of [
+    { NODE_ENV: "production" },
+    { NEXT_PUBLIC_PLATFORM: "mobile" },
+    { COGNIA_DEV_BUNDLER: "webpack" },
+    { COGNIA_DEV_BUNDLER: "turbopack" },
+  ]) {
+    assert.equal(config({ ...dev, ...override }).experimental.clientRouterFilter, undefined)
+  }
+})
+
 test("only main local Rspack development uses on-demand compilation", () => {
   const dev = { NODE_ENV: "development", COGNIA_DEV_BUNDLER: "rspack" }
   assert.equal(typeof config(dev).rewrites, "function")
@@ -423,7 +436,10 @@ test("only main local Rspack development uses on-demand compilation", () => {
       assert.equal(options.lazyCompilation, undefined)
     } else {
       const { common, vendor } = options.optimization.splitChunks.cacheGroups
-      assert.equal(options.optimization.splitChunks.cacheGroups.importHelpers, undefined)
+      const { importHelpers } = options.optimization.splitChunks.cacheGroups
+      assert.equal(importHelpers.name, "dev-import-helpers")
+      assert.ok(importHelpers.test.test("/repo/scripts/build/dev-import-loader.mjs"))
+      assert.ok(!importHelpers.test.test("/repo/components/global-search/global-search-dialog-content.tsx"))
       for (const dependency of ["/src/node_modules/demo/lib/file.js", "C:\\src\\node_modules\\demo\\components\\file.js"]) {
         assert.equal(common.test.test(dependency), false)
         assert.ok(vendor.test.test(dependency))
@@ -433,8 +449,33 @@ test("only main local Rspack development uses on-demand compilation", () => {
       assert.equal(common.minChunks, 1)
       const chunk = (file) => common.name({ nameForCondition: () => join(process.cwd(), file) })
       assert.equal(chunk("components/ui/input-group.tsx"), chunk("components/ui/button.tsx"))
+      assert.equal(chunk("hooks/chat/actions/open.ts"), chunk("hooks/chat/queries/find.ts"))
+      assert.notEqual(chunk("components/chat/composer/input.tsx"), chunk("components/chat/renderers/view.tsx"))
       assert.notEqual(chunk("hooks/ui/index.ts"), chunk("components/ui/button.tsx"))
-      const { icons } = options.optimization.splitChunks.cacheGroups
+      // An async import into a directory with startup code must not turn
+      // into a download of the unopened panel in that directory's chunk.
+      for (const file of [
+        "chat/composer/attachment-preview",
+        "global-search/global-search-dialog-content",
+        "chat/session-settings-sheet",
+        "settings/project-environment-manager",
+        "artifact-app/publish-dialog",
+        "agent/external-agent/manager",
+      ]) {
+        const dir = file.slice(0, file.lastIndexOf("/"))
+        assert.notEqual(chunk(`components/${file}.tsx`), chunk(`components/${dir}/index.ts`))
+      }
+      // Opening Settings in another tab must not move modules out of the
+      // already-mounted loading entry, which cannot accept that hot update.
+      const { icons, routeShell } = options.optimization.splitChunks.cacheGroups
+      assert.equal(routeShell.chunks, "all")
+      assert.equal(routeShell.enforce, true)
+      assert.ok(routeShell.priority > vendor.priority)
+      assert.ok(routeShell.priority > common.priority)
+      assert.ok(routeShell.test.test("/src/node_modules/next-themes/dist/index.mjs"))
+      assert.ok(routeShell.test.test("C:\\src\\lib\\platform\\window-routes.ts"))
+      assert.ok(!routeShell.test.test("/src/components/runtime/lightweight-route-shell.tsx"))
+      assert.ok(!routeShell.test.test("/src/lib/platform/window-routes.test.ts"))
       assert.equal(icons.chunks, "all")
       assert.ok(icons.test.test("/src/lib/icons/lucide-catalog.generated.json"))
       assert.ok(icons.test.test("C:\\src\\lib\\icons\\lucide-icon-names.generated.json"))
@@ -455,15 +496,23 @@ test("only main local Rspack development uses on-demand compilation", () => {
         "lib/voice/live/controller.ts",
         "lib/plugin/wasm-bridge/index.ts",
         "lib/retrieval/ingest/chunk.ts",
-        "packages/provider-embedding/src/embedding.ts",
         "node_modules/ai/dist/index.js",
         "lib/ai/provider-consumption.ts",
         "lib/ai/operations/index.ts",
         "lib/ai/tokens/fallback-estimator.ts",
-        "lib/chat/attachments/dispatch.ts",
+        "lib/chat/attachments/media-extraction.ts",
         "components/organization/organization-people-section.tsx",
       ]) {
         assert.ok(options.lazyCompilation.test.test("/src/" + file), file)
+      }
+      for (const file of [
+        "lib/chat/attachments/dispatch.ts",
+        "components/chat/composer/attachment-preview.tsx",
+        "components/global-search/global-search-dialog-content.tsx",
+        "packages/provider-embedding/src/embedding.ts",
+        "node_modules/@ai-sdk/openai/dist/index.js",
+      ]) {
+        assert.equal(options.lazyCompilation.test.test("/src/" + file), false, file)
       }
       assert.ok(!options.lazyCompilation.test.test("/src/components/connectors/inbound-notification-bridge.tsx"))
       assert.ok(!options.lazyCompilation.test.test("/src/components/desktop/desktop-chat-workspace.tsx"))

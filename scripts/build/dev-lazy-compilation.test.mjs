@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { channel } from "node:diagnostics_channel"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -24,6 +24,9 @@ test(
     assert.equal((await post("before boot")).status, 503)
     mkdirSync(join(root, "components/chat"), { recursive: true })
     mkdirSync(join(root, "components/ai-elements"), { recursive: true })
+    const search = join(root, "components/global-search/global-search-dialog-content.tsx")
+    mkdirSync(join(root, "components/global-search"), { recursive: true })
+    writeFileSync(search, 'export const render = () => "first-search-body"')
     const persona = join(root, "components/ai-elements/persona.tsx")
     const engine = join(root, "components/ai-elements/engine.js")
     writeFileSync(persona, 'export { render } from "./engine.js"')
@@ -31,6 +34,7 @@ test(
     writeFileSync(
       join(root, "index.js"),
       'export const open = () => import("./components/chat/message-list.js");' +
+        'export const find = () => import("./components/global-search/global-search-dialog-content.tsx");' +
         'export const voice = () => import("./components/ai-elements/persona.tsx")'
     )
     writeFileSync(
@@ -60,6 +64,12 @@ test(
       rmSync(root, { recursive: true, force: true })
     })
     const initial = await build.promise
+    // A first search must need only an async chunk request, never a compiler
+    // activation. It must not execute or download as part of the entry.
+    assert.ok(initial.includes(search))
+    assert.ok(!initial.includes("lazy-compilation-proxy|" + search))
+    const entry = readFileSync(join(root, "dist/main.js"), "utf8")
+    assert.ok(!entry.includes("first-search-body"))
     const renderer = join(root, "components/chat/message-list.js")
     const proxy = initial.find((id) => id === "lazy-compilation-proxy|" + renderer)
     assert.ok(proxy)
@@ -99,7 +109,14 @@ test("only defer optional feature entrypoints, leaving worker and bootstrap impo
     ["lib/ai/media/provider-generation.ts", true],
     ["lib/ai/provider-resolution.ts", false],
     ["lib/provider-diagnostics/companion.ts", true],
-    ["packages/vector/src/embedding.ts", true],
+    ["packages/vector/src/embedding.ts", false],
+    ["packages/provider-embedding/src/embedding.ts", false],
+    ["packages/provider-embedding/src/embedding-utils.ts", true],
+    ["node_modules/@ai-sdk/openai/dist/index.js", false],
+    ["node_modules/@ai-sdk/anthropic/dist/index.js", true],
+    ["components/chat/composer/attachment-preview.tsx", false],
+    ["lib/chat/attachments/dispatch.ts", false],
+    ["lib/chat/attachments/media-extraction.ts", true],
     ["lib/audio/transcode.ts", true],
     ["lib/audio/formats.ts", false],
     ["lib/audio/aac.ts", false],

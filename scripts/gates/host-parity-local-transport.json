@@ -192,6 +192,14 @@
       ],
       "references": 0
     },
+    "lib/shortcuts/ipc.ts": {
+      "uses": [
+        "call:dictation_finish",
+        "call:dictation_take_shortcut",
+        "subscribe:dictation://toggle"
+      ],
+      "references": 0
+    },
     "lib/subscription/siwc/native-fetch.ts": {
       "uses": ["call:<dynamic:command>"],
       "references": 0

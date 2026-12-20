@@ -12,6 +12,7 @@ import { collectExtractionInventory } from "./extraction-inventory.mjs"
 import {
   sha256,
   valueSha256,
+  readHostAuthoringAbi,
   readHostAuthoringIdentity,
   readProductProfile,
   verifyPluginArtifactContract,
@@ -27,7 +28,16 @@ const argument = (name) => {
   return index < 0 ? undefined : process.argv[index + 1]
 }
 const kitRoot = path.resolve(argument("--kit") ?? ".cache/plugin-extraction/authoring-kit")
-const authoring = readHostAuthoringIdentity(ROOT)
+// Validate an explicitly identified candidate before the release updates the Host pin.
+// The regular proof still requires that pin and has its own output file.
+const candidate = process.argv.includes("--candidate-sha256")
+const digest = argument("--candidate-sha256")
+if (candidate && !/^[a-f0-9]{64}$/.test(digest ?? "")) {
+  throw new Error("--candidate-sha256 requires a SHA-256 digest")
+}
+const expectedAuthoring = () =>
+  candidate ? { ...readHostAuthoringAbi(ROOT), kitSha256: digest } : readHostAuthoringIdentity(ROOT)
+const authoring = expectedAuthoring()
 const kit = readAuthoringKit(kitRoot, authoring.kitSha256)
 assert.deepEqual(kit.authoring, authoring, "Kit and Host authoring mismatch")
 const { manifest, compilerContract } = kit
@@ -424,7 +434,7 @@ console.log('[authoring-proof] packages',packages.length);
     }
   }
   assert.equal(sha256(fs.readFileSync(fileURLToPath(import.meta.url))), harnessSha256)
-  assert.deepEqual(readHostAuthoringIdentity(ROOT), authoring, "Host Kit drifted during proof")
+  assert.deepEqual(expectedAuthoring(), authoring, "Host Kit drifted during proof")
   assert.deepEqual(
     readAuthoringKit(kitRoot, authoring.kitSha256).authoring,
     authoring,
@@ -509,6 +519,7 @@ console.log('[authoring-proof] packages',packages.length);
     }
   }
   const report = {
+    ...(candidate ? { candidate: true } : {}),
     kitSha256: pin.sha256,
     harnessSha256,
     sourceFiles: copied,
@@ -523,7 +534,11 @@ console.log('[authoring-proof] packages',packages.length);
   }
   fs.mkdirSync(path.join(ROOT, ".cache/plugin-extraction"), { recursive: true })
   fs.writeFileSync(
-    path.join(ROOT, ".cache/plugin-extraction/authoring-proof.json"),
+    path.join(
+      ROOT,
+      ".cache/plugin-extraction",
+      candidate ? "authoring-candidate-proof.json" : "authoring-proof.json"
+    ),
     JSON.stringify(report, null, 2) + "\n"
   )
   console.log(JSON.stringify(report))

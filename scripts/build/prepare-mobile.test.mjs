@@ -13,6 +13,7 @@ test("mobile preparation retains browser resources without staging desktop runti
     [process.execPath, "scripts/build/copy-monaco-assets.mjs"],
     [process.execPath, "scripts/build/build-artifact-runtime.mjs"],
     [process.execPath, "scripts/build/copy-ocr-assets.mjs"],
+    [process.execPath, "scripts/build/copy-transformers-assets.mjs"],
     [process.execPath, "scripts/build/build-builtin-skills.mjs"],
     [process.execPath, "scripts/build/build-support-docs.mjs"],
     [process.execPath, "scripts/build/sw-precache-policy.mjs", "prune", "public"],

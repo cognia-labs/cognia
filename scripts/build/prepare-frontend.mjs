@@ -10,6 +10,7 @@ export const frontendAssets = [
   "copy-monaco-assets.mjs",
   "build-artifact-runtime.mjs",
   "copy-ocr-assets.mjs",
+  "copy-transformers-assets.mjs",
   "build-builtin-skills.mjs",
   "build-support-docs.mjs",
 ]

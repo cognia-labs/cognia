@@ -122,3 +122,16 @@ test("the macOS bundle contract is hardened, latest-only, and never ad-hoc", () 
   assert.equal(macos?.minimumSystemVersion, "14.4")
   assert.equal(Object.hasOwn(macos, "signingIdentity"), false)
 })
+
+test("the macOS app declares microphone use and allows hardened audio capture", () => {
+  const dir = `${repositoryRoot}/src-tauri`
+  const { bundle } = JSON.parse(readFileSync(`${dir}/tauri.conf.json`, "utf8"))
+  assert.match(
+    readFileSync(`${dir}/Info.plist`, "utf8"),
+    /<key>NSMicrophoneUsageDescription<\/key>\s*<string>[^<]+<\/string>/
+  )
+  assert.match(
+    readFileSync(`${dir}/${bundle.macOS.entitlements}`, "utf8"),
+    /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\s*\/>/
+  )
+})

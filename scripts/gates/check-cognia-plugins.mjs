@@ -6,9 +6,9 @@
  * This check keeps that pin consistent with the app without downloading it:
  *
  * - the pin is well formed (`validatePluginReleasePin`);
- * - it names the authoring kit the app pins (`lib/plugin/distribution/authoring-kit.json`)
- *   and the product profile the app ships (`product-profile.json`), so the
- *   release was built for this app's plugin ABI and selection;
+ * - the Host authoring kit matches the current sources and the pinned release
+ *   matches the product profile. A cached release must match its own pin and
+ *   satisfy the current runtime ABI, even when the Host kit has advanced;
  * - while the app still carries `plugins/`, that tree is exactly the
  *   released sources (its digest equals the pin's `sourceTreeSha256`): plugin
  *   code changes land in cognia-labs/cognia-plugins and reach the app through
@@ -44,7 +44,9 @@ import {
   PLUGIN_RELEASE_PIN,
   RELEASE_ARCHIVE_ROOT,
   readPluginReleasePin,
+  verifyPinnedReleaseManifest,
 } from "../build/fetch-plugin-artifacts.mjs"
+import { PLUGIN_ARTIFACT_MANIFEST } from "../build/plugin-artifact-format.mjs"
 import { readPluginArtifactSet } from "../build/stage-plugin-artifacts.mjs"
 import { pluginSourceTreeSha256 } from "../plugin/artifacts/produce.mjs"
 import { fetchPinned } from "./check-cognia-services.mjs"
@@ -98,20 +100,27 @@ export function pluginPinProblems(root) {
     pin.archive.sha256,
     RELEASE_ARCHIVE_ROOT
   )
-  if (hasHostSources && productProfile && fs.existsSync(cachedSetDir)) {
+  if (fs.existsSync(cachedSetDir)) {
     try {
-      const sections = readPluginArtifactSet(cachedSetDir)
-      const contractCatalog = JSON.parse(
-        fs.readFileSync(path.join(root, "packages/plugin-contract/contract/catalog.json"), "utf8")
+      const sections = hasHostSources && productProfile ? readPluginArtifactSet(cachedSetDir) : null
+      verifyPinnedReleaseManifest(
+        sections?.manifestBytes ??
+          fs.readFileSync(path.join(cachedSetDir, PLUGIN_ARTIFACT_MANIFEST)),
+        pin
       )
-      verifyPluginArtifactContract({
-        manifest: sections.manifest,
-        sections,
-        profile: productProfile,
-        authoring: readHostAuthoringAbi(root),
-        contractCatalog,
-        hostExports: readHostRuntimeExports(root),
-      })
+      if (sections) {
+        const contractCatalog = JSON.parse(
+          fs.readFileSync(path.join(root, "packages/plugin-contract/contract/catalog.json"), "utf8")
+        )
+        verifyPluginArtifactContract({
+          manifest: sections.manifest,
+          sections,
+          profile: productProfile,
+          authoring: readHostAuthoringAbi(root),
+          contractCatalog,
+          hostExports: readHostRuntimeExports(root),
+        })
+      }
     } catch (error) {
       problems.push(`${release} is incompatible with this Host: ${error.message}`)
     }

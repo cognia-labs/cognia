@@ -630,6 +630,19 @@ test("an explicit set named through a link is read from its target; a linked man
   )
 })
 
+test("the artifact inventory rejects nested links and unlisted names inherited by plain objects", (t) => {
+  const set = writeSet(tempDir(t, "set-"))
+  const extra = path.join(set, "constructor")
+  fs.writeFileSync(extra, "unexpected")
+  assert.throws(() => readPluginArtifactSet(set), /contains constructor/)
+  fs.unlinkSync(extra)
+  const folder = path.join(set, "plugin-icons/alpha")
+  const external = path.join(tempDir(t, "outside-set-"), "alpha")
+  fs.renameSync(folder, external)
+  fs.symlinkSync(external, folder, "junction")
+  assert.throws(() => readPluginArtifactSet(set), /Symlink in plugin artifact set/)
+})
+
 test("an explicit set wins over plugin sources in the checkout", async (t) => {
   const root = tempDir(t, "host-")
   fs.mkdirSync(path.join(root, "plugins"))
@@ -800,6 +813,52 @@ test("trees are mirrored, and an unchanged set rewrites nothing", async (t) => {
   const again = await stagePluginArtifacts({ root, from: set, env: {} })
   assert.deepEqual(again.changed, [])
   for (const file of watched) assert.equal(fs.statSync(file).mtimeMs, past.getTime())
+})
+
+test("dev checks an unchanged host copy once under the writer lock and still rejects changed bytes", async (t) => {
+  const root = tempDir(t, "dev-host-")
+  const from = writeSet(tempDir(t, "dev-set-"))
+  const options = { root, from, env: {}, development: true }
+  const { immutableDir } = await stagePluginArtifacts(options)
+  const target = host(root, `public/_cognia/builtin-plugins/alpha/${CHUNK_DIGEST}.cjs`)
+  const reader = t.mock.method(fs, "readFileSync")
+  const held = await stagePluginArtifacts({ ...options, hold: true })
+  try {
+    assert.equal(reader.mock.calls.filter(({ arguments: [file] }) => file === target).length, 1)
+    const before = fs.statSync(target)
+    fs.writeFileSync(target, CHUNK.replace("1", "2"))
+    fs.utimesSync(target, before.atime, before.mtime)
+    await assert.rejects(stagePluginArtifacts(options), /artifact_in_use/)
+  } finally {
+    held.release()
+  }
+  const repaired = await stagePluginArtifacts(options)
+  assert.deepEqual(repaired.changed, ["builtinChunks"])
+  assert.equal(fs.readFileSync(target, "utf8"), CHUNK)
+  fs.writeFileSync(path.join(immutableDir, CHUNK_PATH), CHUNK.replace("1", "2"))
+  await assert.rejects(stagePluginArtifacts(options), /digest|modified/)
+})
+
+test("dev rechecks secondary entry exports against the current host even for a previously admitted set", async (t) => {
+  const root = tempDir(t, "dev-exports-host-")
+  const index = JSON.parse(SET_FILES["browser-builtin-assets.json"])
+  const entry = "dist/extension.js"
+  const code = 'const L = require("lucide-react"); module.exports = L.AlertCircle;'
+  index.entries.alpha.asset.sharedModules = ["lucide-react"]
+  index.entries.alpha.asset.entryHashes = { [entry]: createHash("sha256").update(code).digest("hex") }
+  const from = writeSet(tempDir(t, "dev-exports-set-"), {
+    "browser-builtin-assets.json": JSON.stringify(index),
+    [`builtin-plugins/alpha/resources/${entry}`]: code,
+  })
+  const symbols = new Set(["AlertCircle"])
+  const hostExports = new Map([["lucide-react", symbols]])
+  const options = { root, from, env: {}, development: true, hostExports }
+  await stagePluginArtifacts(options)
+  symbols.clear()
+  await assert.rejects(
+    stagePluginArtifacts(options),
+    /missing host export alpha\/dist\/extension\.js\/lucide-react#AlertCircle/
+  )
 })
 
 test("a changed desktop section replaces the whole staged tree", async (t) => {

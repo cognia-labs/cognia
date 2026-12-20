@@ -98,12 +98,6 @@
     "protection": "Routing queries are user-authored; local candidate metadata is application-owned."
   },
   {
-    "file": "lib/plugin/vscode-shim/lm-handler.ts",
-    "boundaries": ["ai"],
-    "reason": "VS Code LM compatibility boundary handles extension-requested sends.",
-    "protection": "Extension input is an explicit model request; semantic review remains in the PII auditor."
-  },
-  {
     "file": "lib/twin/distill/llm.ts",
     "boundaries": [
       "ai",
@@ -144,17 +138,16 @@
     "protection": "No outbound embedding call is emitted here."
   },
   {
-    "file": "packages/provider-embedding/src/embedding.ts",
+    "file": "packages/provider-embedding/src/embedding-sdk.ts",
     "boundaries": [
-      "ai",
       "@ai-sdk/amazon-bedrock",
       "@ai-sdk/openai",
       "@ai-sdk/google",
       "@ai-sdk/cohere",
       "@ai-sdk/mistral"
     ],
-    "reason": "Low-level provider-agnostic embedding transport.",
-    "protection": "Callers must redact derived local data before invoking this package boundary."
+    "reason": "Loads the selected embedding provider module without receiving an input payload.",
+    "protection": "embedding.ts checks each input with hasNoLeakingPii before calling embed or embedMany."
   },
   {
     "file": "packages/rag/src/answer-grounding.ts",
@@ -187,12 +180,6 @@
     "protection": "Explicit user-directed provider request; local derived data is not added here."
   },
   {
-    "file": "sidecar/src/mcp/client/tools.ts",
-    "boundaries": ["@ai-sdk/mcp", "@ai-sdk/mcp/mcp-stdio"],
-    "reason": "MCP transport imports are tool protocol boundaries, not model sends.",
-    "protection": "No LLM or embedding payload is emitted by these imports."
-  },
-  {
     "file": "sidecar/src/tools/adapters/ai-sdk-tool-search.ts",
     "boundaries": ["ai"],
     "reason": "Uses the AI SDK `tool()` helper only to declare the ToolSearch schema.",
@@ -221,9 +208,10 @@
       "@ai-sdk/cohere",
       "@ai-sdk/azure",
       "@ai-sdk/amazon-bedrock",
-      "@ai-sdk/deepseek"
+      "@ai-sdk/deepseek",
+      "@ai-sdk/provider"
     ],
-    "reason": "Low-level sidecar protocol adapter receives fully assembled user turns.",
+    "reason": "Low-level sidecar protocol adapter receives fully assembled user turns. The provider import classifies APICallError failures.",
     "protection": "Application feature boundaries gate derived context before sidecar dispatch."
   },
   {
@@ -251,12 +239,6 @@
     "protection": "The imported helpers only transform in-memory audio samples and emit no network request."
   },
   {
-    "file": "sidecar/src/mcp/client/discovery.ts",
-    "boundaries": ["@ai-sdk/mcp"],
-    "reason": "Creates an ephemeral MCP client for explicit server capability discovery, not an LLM or embedding send.",
-    "protection": "Every remote MCP transport is created through the existing egress guard, and discovery sends only protocol capability requests to the configured server."
-  },
-  {
     "file": "sidecar/src/platform/telemetry/index.ts",
     "boundaries": ["ai", "@langfuse/vercel-ai-sdk"],
     "reason": "Registers the process-wide official Langfuse AI SDK 7 telemetry integration before the first model call.",
@@ -267,5 +249,52 @@
     "boundaries": ["ai"],
     "reason": "The ambient plugin host runtime (renderer, Tauri, Capacitor). It executes an already-gated ctx.ai.chat payload and assembles nothing of its own. The boundary MOVED here out of lib/plugin/api/ai-provider-api.ts in 17ef13615 (ADR-0155, plugins reach the host through one door); the gate stayed above the seam and the allowlist entry did not follow, which is what this entry repairs.",
     "protection": "lib/plugin/api/ai-provider-api.ts:253 calls assertNoLeakingPii (lib/plugin/api/plugin-pii-gate.ts, which imports @cognia/redact hasNoLeakingPii) as the FIRST statement of ctx.ai.chat, above both the custom-provider branch and resolvePluginHostRuntime, so no runtime can be the one that forgot. ctx.ai.embed is gated the same way at :273. The module is host-private (not re-exported through @cognia/plugin-sdk) and its only production importer is lib/plugin/runtime/host-runtime.ts:183. The ordering is pinned by lib/plugin/api/ai-provider-api.test.ts, which mocks `ai` and asserts the throw precedes streamText."
+  },
+  {
+    "file": "lib/ai/media/provider-generation.ts",
+    "boundaries": [
+      "@ai-sdk/fal",
+      "@ai-sdk/deepinfra",
+      "@ai-sdk/fireworks",
+      "@ai-sdk/replicate",
+      "@ai-sdk/togetherai",
+      "@ai-sdk/xai",
+      "@ai-sdk/bytedance",
+      "@ai-sdk/openai",
+      "@ai-sdk/alibaba",
+      "ai"
+    ],
+    "reason": "Builds media adapters and sends image requests through generateProviderImage.",
+    "protection": "provider-resolution.ts owns assertSafeMediaPrompt and hasSafeMediaProviderOptions. generateProviderImage and the video job engine apply them before dispatch."
+  },
+  {
+    "file": "lib/chat/transcript/runtime-send.ts",
+    "boundaries": ["ai"],
+    "reason": "Uses convertToModelMessages to prepare the local conversation transcript.",
+    "protection": "Conversion does not call a provider. The owning runtime handles dispatch."
+  },
+  {
+    "file": "lib/decisions/providers/decisions-http.ts",
+    "boundaries": ["@ai-sdk/provider"],
+    "reason": "Loads SDK error classes alongside the decision transport.",
+    "protection": "runDecision redacts state and questions and requires hasNoLeakingPiiDeep before provider.decide for both SDK and legacy requests."
+  },
+  {
+    "file": "sidecar/src/runtimes/ai-sdk/tool-result-archive.ts",
+    "boundaries": ["ai"],
+    "reason": "Defines a local tool to read a previously reviewed result.",
+    "protection": "The tool uses prepareModelToolOutput and performs no provider call."
+  },
+  {
+    "file": "sidecar/src/tools/adapters/ai-sdk-tool-call-repair.ts",
+    "boundaries": ["ai"],
+    "reason": "Classifies SDK tool errors to repair names and arguments locally.",
+    "protection": "No model or network call occurs in the repair function."
+  },
+  {
+    "file": "sidecar/test-support/ai-sdk-prefix.ts",
+    "boundaries": ["ai"],
+    "reason": "Serializes tool definitions for prefix comparisons in tests.",
+    "protection": "asSchema converts local schemas without sending a request."
   }
 ]

@@ -44,7 +44,7 @@ import {
   assertSetRelativePath,
 } from "./plugin-artifact-format.mjs"
 import { writeIfChanged } from "./esbuild-input-cache.mjs"
-import { assertArtifactIdentity, readProductProfile, readHostAuthoringAbi, readHostRuntimeExports, verifyPluginArtifactContract } from "./plugin-artifact-contract.mjs"
+import { assertArtifactIdentity, verifyStagedPluginArtifactContract } from "./plugin-artifact-contract.mjs"
 import { activePluginArtifactLeases, createPluginArtifactLease, withPluginArtifactLock } from "./plugin-artifact-lease.mjs"
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
@@ -241,16 +241,15 @@ export function readPluginArtifactSet(dir) {
     Object.keys(PLUGIN_ARTIFACT_SECTIONS).map((name) => [name, new Map()])
   )
   Object.defineProperties(sections, { manifest: { value: manifest }, manifestBytes: { value: manifestBytes } })
+  // Walk each directory once, rejecting links before opening any files. Require
+  // actual membership too, so case folding cannot alias a missing manifest path.
+  const present = new Set(listFiles(dir, true))
   for (const [relative, digest] of Object.entries(listed)) {
     assertSetRelativePath(relative)
-    let contained = dir
-    for (const segment of relative.split("/")) {
-      contained = path.join(contained, segment)
-      if (fs.existsSync(contained) && fs.lstatSync(contained).isSymbolicLink()) throw new Error(`Symlink in plugin artifact set: ${relative}`)
-    }
     const owner = sectionOf(relative)
     if (!owner) throw new Error(`Plugin artifact set lists ${relative}, which belongs to no section`)
-    const file = path.join(dir, ...relative.split("/"))
+    if (!present.delete(relative)) throw new Error(`Plugin artifact set is missing ${relative}`)
+    const file = path.join(dir, relative)
     let bytes
     try {
       bytes = fs.readFileSync(file)
@@ -268,19 +267,20 @@ export function readPluginArtifactSet(dir) {
     if (section.kind === "file" && !sections[name].has(""))
       throw new Error(`Plugin artifact set has no ${section.set}`)
   }
-  for (const relative of listFiles(dir)) {
-    if (relative !== PLUGIN_ARTIFACT_MANIFEST && !(relative in listed))
+  for (const relative of present) {
+    if (relative !== PLUGIN_ARTIFACT_MANIFEST)
       throw new Error(`Plugin artifact set contains ${relative}, which its manifest does not list`)
   }
   return sections
 }
 
-function listFiles(directory) {
+function listFiles(directory, rejectLinks = false) {
   if (!fs.existsSync(directory)) return []
   const files = []
   const walk = (current, prefix) => {
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name
+      if (rejectLinks && entry.isSymbolicLink()) throw new Error(`Symlink in plugin artifact set: ${relative}`)
       if (entry.isDirectory()) walk(path.join(current, entry.name), relative)
       else files.push(relative)
     }
@@ -559,6 +559,7 @@ export async function stagePluginArtifacts({
   contractCatalog,
   hostExports,
   hold = false,
+  development = false,
   beforeWrite,
 } = {}) {
   root = path.resolve(root)
@@ -594,11 +595,7 @@ export async function stagePluginArtifacts({
   const resolved = await resolvePluginArtifactSet({ root, from, env, source, cachedOnly, produce, fetchRelease, log })
   const { dir, sections, pin } = resolved
   const manifest = sections.manifest
-  profile ??= readProductProfile(root)
-  authoring ??= readHostAuthoringAbi(root)
-  contractCatalog ??= JSON.parse(fs.readFileSync(path.join(root, "packages/plugin-contract/contract/catalog.json"), "utf8"))
-  if (hostExports === undefined) hostExports = readHostRuntimeExports(root)
-  verifyPluginArtifactContract({ manifest, sections, profile, authoring, contractCatalog, hostExports })
+  await verifyStagedPluginArtifactContract({ root, sections, development, profile, authoring, contractCatalog, hostExports })
   const artifactSha256 = sha256(sections.manifestBytes)
   const hostFilesBySection = Object.fromEntries(
     Object.keys(PLUGIN_ARTIFACT_SECTIONS).map((name) => [
@@ -612,7 +609,9 @@ export async function stagePluginArtifacts({
   return withPluginArtifactLock(root, async (accessDirectory) => {
   recoverInterruptedStaging(root, accessDirectory)
   const active = activePluginArtifactLeases(accessDirectory)
-  const needsWrite = Object.entries(PLUGIN_ARTIFACT_SECTIONS).some(([name, section]) => {
+  // With no active readers the staging loop itself decides what changed. Only
+  // a competing reader needs this preflight before we may run beforeWrite.
+  const needsWrite = active.length > 0 && Object.entries(PLUGIN_ARTIFACT_SECTIONS).some(([name, section]) => {
     if (!only.includes(name)) return false
     const target = path.join(root, ...section.host.split("/"))
     if (section.kind === "tree") return !treeMatches(target, hostFilesBySection[name], sectionModes[name])

@@ -1,4 +1,5 @@
 /** Build-time identity and mechanical runtime compatibility admission shared by producer and Host. */
+import { fork } from "node:child_process"
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import { createRequire, isBuiltin } from "node:module"
@@ -757,8 +758,7 @@ function verifyManifestAgainstCatalog(plugin, id, contractCatalog) {
   }
 }
 
-function verifyChunkCode(code, { id, declaredModules, allowedModules, hostExports }) {
-  const { requires, consumed } = analyzePluginChunk(code)
+function verifyChunkCode({ requires, consumed }, { id, declaredModules, allowedModules, hostExports }) {
   for (const specifier of requires) {
     if (specifier.startsWith("@/")) fail(`host-private import ${id}/${specifier}`)
     if (specifier.startsWith(".") || isBuiltin(specifier)) continue
@@ -777,14 +777,96 @@ function verifyChunkCode(code, { id, declaredModules, allowedModules, hostExport
   }
 }
 
-export function verifyPluginArtifactContract({
-  manifest,
-  sections,
-  profile,
-  authoring,
-  contractCatalog,
-  hostExports,
-}) {
+function hostContract(root, { profile, authoring, contractCatalog, hostExports }) {
+  return {
+    profile: profile ?? readProductProfile(root),
+    authoring: authoring ?? readHostAuthoringAbi(root),
+    contractCatalog: contractCatalog ?? read(root, "packages/plugin-contract/contract/catalog.json"),
+    hostExports: hostExports === undefined ? readHostRuntimeExports(root) : hostExports,
+  }
+}
+
+// The dev wrapper owns the lease for the lifetime of Next. Do the two
+// independent, parser-heavy jobs in short-lived processes so their TypeScript
+// and YAML heaps can be reclaimed before the compiler starts.
+if (import.meta.main && process.send) {
+  process.once("message", ({ root, host, chunks }) => {
+    try {
+      process.send({ result: chunks ? chunks.map(analyzePluginChunk) : hostContract(root, host) })
+    } catch (error) {
+      process.send({ error })
+    }
+  })
+}
+
+function isolatedContractJob(input) {
+  return new Promise((resolve, reject) => {
+    const worker = fork(new URL(import.meta.url), [], {
+      serialization: "advanced",
+      // Most ASTs die after one file. Keep their nursery small while both
+      // parsers run, without capping live data or changing the compiler heap.
+      execArgv: ["--max-semi-space-size=1"],
+    })
+    let reply
+    worker.once("message", (value) => {
+      reply = value
+    })
+    worker.once("error", reject)
+    worker.once("exit", (code) => {
+      if (reply?.error) reject(reply.error)
+      else if (code !== 0 || !reply?.result)
+        reject(new Error(`Plugin verification worker exited with code ${code}`))
+      else resolve(reply.result)
+    })
+    worker.send(input)
+  })
+}
+
+async function analyzeVerifiedChunks(sections) {
+  const chunks = new Set()
+  const index = jsonFile(sections.builtinIndex, "")
+  const add = (file) => {
+    const bytes = sections.builtinChunks.get(file)
+    if (bytes) chunks.add(bytes.toString("utf8"))
+  }
+  for (const [id, entry] of Object.entries(index.entries ?? {})) {
+    const asset = entry?.asset
+    add(`${id}/${asset?.sha256}.cjs`)
+    for (const file of Object.keys(asset?.entryHashes ?? {})) {
+      if (file !== entry?.manifest?.main && /\.[cm]?js$/.test(file)) add(`${id}/resources/${file}`)
+    }
+  }
+  const sources = [...chunks]
+  const facts = await isolatedContractJob({ chunks: sources })
+  return new Map(sources.map((source, i) => [source, facts[i]]))
+}
+
+// Parse only bytes in the verified set. Lookup by the exact source string,
+// never by a path or an on-disk receipt. The regular verifier still checks
+// every declared entry and analyzes any code not covered by the prepass.
+export async function verifyStagedPluginArtifactContract({ root, sections, development, ...host }) {
+  const manifest = sections.manifest
+  if (!development) {
+    return verifyPluginArtifactContract({ manifest, sections, ...hostContract(root, host) })
+  }
+  const [inputs, facts] = await Promise.all([
+    isolatedContractJob({ root, host }),
+    analyzeVerifiedChunks(sections),
+  ])
+  return verifyContract(
+    { manifest, sections, ...inputs },
+    (code) => facts.get(code) ?? analyzePluginChunk(code)
+  )
+}
+
+export function verifyPluginArtifactContract(inputs) {
+  return verifyContract(inputs, analyzePluginChunk)
+}
+
+function verifyContract(
+  { manifest, sections, profile, authoring, contractCatalog, hostExports },
+  analyze
+) {
   assertArtifactIdentity(manifest)
   if (
     profile?.schema !== 1 ||
@@ -879,7 +961,7 @@ export function verifyPluginArtifactContract({
     )
       fail(`shared modules ${id}`)
     const declaredModules = new Set(asset.sharedModules)
-    verifyChunkCode(sections.builtinChunks.get(chunk).toString("utf8"), {
+    verifyChunkCode(analyze(sections.builtinChunks.get(chunk).toString("utf8")), {
       id,
       declaredModules,
       allowedModules,
@@ -909,7 +991,7 @@ export function verifyPluginArtifactContract({
       const bytes = sections.builtinChunks.get(`${resourcePrefix}${relative}`)
       if (!bytes || sha256(bytes) !== digest) fail(`entry resource ${id}/${relative}`)
       if (relative !== plugin.main && /\.[cm]?js$/.test(relative)) {
-        verifyChunkCode(bytes.toString("utf8"), {
+        verifyChunkCode(analyze(bytes.toString("utf8")), {
           id: `${id}/${relative}`,
           declaredModules,
           allowedModules,

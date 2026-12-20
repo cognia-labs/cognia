@@ -18,20 +18,23 @@ const optionalImports = [
   /lib\/(eval\/(prompt|workflow)-evaluation-port|voice\/live\/controller|retrieval\/ingest\/chunk)\.ts$/,
   /lib\/(companion\/desktop-(message|write)-source|plugin\/core\/vscode-loader|knowledge-base\/ports\/retrieval-domain)\.ts$/,
   /hooks\/browser\/(use-browser-downloads|use-selection-to-chat)\.ts$/,
-  /packages\/(provider-embedding|vector)\/src\/embedding\.ts$/,
+  // Compile the first search, attachment preview/dispatch and embedding
+  // adapters into ordinary async chunks. Keep the actual import() calls:
+  // a keystroke or send should not wait for a dev rebuild and HMR round trip.
+  // Mistral has an optional realtime peer, so keep its existing SDK preload.
   /packages\/provider-core\/src\/core\/client\.ts$/,
-  /node_modules\/(ai\/dist\/index\.js|@ai-sdk\/[^/]+\/dist\/index\.js)$/,
+  /node_modules\/(ai\/dist\/index\.js|@ai-sdk\/(?!(?:openai|google|cohere|amazon-bedrock)\/)[^/]+\/dist\/index\.js)$/,
   /lib\/ai\/(provider-consumption|operations\/index|media\/provider-generation|tokens\/fallback-estimator|chat\/standalone-engine|agent\/agent-executor|providers\/bedrock-connection)\.ts$/,
-  /lib\/(retrieval\/models|decisions\/providers\/decision-sdk|plugin\/api\/ai-provider-api|chat\/attachments\/(dispatch|media-extraction))\.ts$/,
+  /lib\/(retrieval\/models|decisions\/providers\/decision-sdk|plugin\/api\/ai-provider-api|chat\/attachments\/media-extraction)\.ts$/,
   /hooks\/chat\/use-template-assist\.ts$/,
-  /components\/chat\/composer\/(attachment-preview|artifact-selection-chips)\.tsx$/,
+  /components\/chat\/composer\/artifact-selection-chips\.tsx$/,
   // Rive and the extension parser are static dependencies of these imports.
   // Match the caller's dynamic boundary, before the compiler walks the tree.
   /components\/ai-elements\/persona\.tsx$/,
   /lib\/plugin\/vscode-shim\/openvsx-install-flow\.ts$/,
   /generated\/built-in-skills\/resources\/[^/]+\.generated\.ts$/,
   /components\/providers\/initializers\/(managed-ide-broker|integration-boot|knowledge-agent-boot|desktop-tools|workflow-automation|router-fusion|local-character)/,
-  /components\/(a2ui|artifacts|canvas|file-viewer|global-search|plugins|workflow\/editor)\//,
+  /components\/(a2ui|artifacts|canvas|file-viewer|plugins|workflow\/editor)\//,
   /components\/chat\/(message-list|companion-transcript-messages|session-insights\/|renderers\/)/,
   /components\/inbox\/(conversation-header|history-load-earlier|notices\/notice-area)\.tsx$/,
   /components\/(agent\/team\/gate-modals|context-workbench\/context-workbench|performance\/perf-sparkline-chart|pet\/skins\/|terminal\/terminal-dock)/,

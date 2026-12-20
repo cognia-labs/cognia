@@ -41,7 +41,10 @@ test("Next dev prepares and starts the same bundler across web, desktop and mobi
       root,
       args,
       env,
-      prepare: async () => ({ release() {} }),
+      prepare: async ({ development }) => {
+        assert.equal(development, true)
+        return { release() {} }
+      },
     })
     assert.equal(result.code, 0)
     const argv = JSON.parse(fs.readFileSync(path.join(root, "argv.json"), "utf8"))
@@ -69,7 +72,8 @@ test("prepares before the real child starts and retains its lease until child ex
       "-e",
       "const fs=require('fs');if(!fs.existsSync('active'))process.exit(7);fs.writeFileSync('compiled','done')",
     ],
-    prepare: async ({ hold }) => {
+    prepare: async ({ hold, development }) => {
+      assert.equal(development, false)
       assert.equal(hold, true)
       fs.writeFileSync(marker, "leased")
       return {

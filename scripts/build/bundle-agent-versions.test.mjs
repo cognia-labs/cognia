@@ -107,7 +107,12 @@ describe("check against the repository", () => {
     assert.ok(validatePins(version).some((problem) => problem.includes(`gemini-cli: version 0.58.0 is not @google/gemini-cli@${inputs.packageJson.dependencies["@google/gemini-cli"]}`)))
 
     const conflict = clone(inputs)
-    byId(conflict.pins, "opencode-acp").commands[0].smoke = "syntax"
+    const opencodeAcp = byId(conflict.pins, "opencode-acp")
+    conflict.pins.runtimes.push({
+      ...structuredClone(opencodeAcp),
+      id: "opencode-conflict",
+      commands: [{ ...opencodeAcp.commands[0], smoke: "syntax" }],
+    })
     assert.match(validatePins(conflict).join("\n"), /command opencode is defined two different ways/)
 
     const assets = clone(inputs)

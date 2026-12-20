@@ -183,6 +183,7 @@ export const EXEMPTIONS = {
   "audit:plugin-externals:test": "covered by scripts:test:gates",
   "audit:pro-ide-perf:test": "covered by scripts:test:gates and scripts:test:ci",
   "audit:companion-command-manifest:test": "covered by scripts:test:gates",
+  "audit:multi-user-command-policy:test": "covered by scripts:test:gates",
   "audit:command-grammar:test": "covered by scripts:test:gates",
   "audit:rpc-semantic-parity:test": "covered by scripts:test:gates",
   "audit:invoke-arg-parity:test": "covered by scripts:test:gates",

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import { fileURLToPath } from "node:url"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -55,4 +57,25 @@ test("kit files and manifest pin are verified before contracts are used", (t) =>
   assert.throws(() => readAuthoringKit(directory, "0".repeat(64)), /manifest digest/)
   fs.writeFileSync(path.join(directory, "contract/style.json"), '{"tampered":true}')
   assert.throws(() => readAuthoringKit(directory, sha256(manifest)), /file digest/)
+})
+
+test("a pre-release proof rejects a missing or mismatched candidate digest before installation", (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "kit-candidate-"))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  fs.writeFileSync(path.join(directory, "authoring-kit.json"), "{}")
+  const script = fileURLToPath(new URL("./test-authoring-kit.mjs", import.meta.url))
+  for (const [args, expected] of [
+    [[], /requires a SHA-256 digest/],
+    [["0".repeat(64)], /Authoring kit manifest digest mismatch/],
+  ]) {
+    const result = spawnSync(
+      process.execPath,
+      [script, "--kit", directory, "--candidate-sha256", ...args],
+      {
+        encoding: "utf8",
+      }
+    )
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, expected)
+  }
 })

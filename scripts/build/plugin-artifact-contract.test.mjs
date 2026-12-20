@@ -11,6 +11,7 @@ import {
   readProductProfile,
   resolveHostAuthoringIdentity,
   verifyAuthoringCompatibility,
+  verifyStagedPluginArtifactContract,
   AUTHORING_KIT_PIN,
   PRODUCT_PROFILE_FILE,
   valueSha256,
@@ -257,6 +258,20 @@ test("an authoring source that imports a package the Host lock does not resolve 
   )
   write("packages/plugin-sdk/src/extra.ts", 'import fs from "node:fs"\nexport const read = fs.readFileSync')
   assert.ok(readHostAuthoringAbi(root).dependencies)
+})
+
+test("the dev verification process re-reads the live ABI and propagates invalid imports", async (t) => {
+  const { root, write } = authoringHost(t)
+  write("packages/plugin-sdk/src/extra.ts", 'import type { Thing } from "not-installed"')
+  await assert.rejects(
+    verifyStagedPluginArtifactContract({
+      root,
+      development: true,
+      profile: {},
+      sections: { builtinIndex: new Map([["", Buffer.from('{"entries":{}}')]]) },
+    }),
+    /authoring source packages\/plugin-sdk\/src\/extra\.ts imports not-installed/
+  )
 })
 
 test("unrelated app/globals.css selectors, testing subpaths, and tsup config do not churn ABI", (t) => {

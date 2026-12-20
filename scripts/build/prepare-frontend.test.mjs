@@ -6,6 +6,7 @@ import { prepareDev } from "./prepare-frontend.mjs"
 test("predev starts independent asset producers together and waits for the slowest", async () => {
   const { scripts } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url)))
   assert.equal(scripts.predev, "node scripts/build/prepare-frontend.mjs")
+  assert.match(scripts.prebuild, /scripts\/build\/copy-transformers-assets\.mjs/)
   const calls = []
   const gate = Promise.withResolvers()
   let finished = false
@@ -23,6 +24,7 @@ test("predev starts independent asset producers together and waits for the slowe
     "copy-monaco-assets.mjs",
     "build-artifact-runtime.mjs",
     "copy-ocr-assets.mjs",
+    "copy-transformers-assets.mjs",
     "build-builtin-skills.mjs",
     "build-support-docs.mjs",
   ])
