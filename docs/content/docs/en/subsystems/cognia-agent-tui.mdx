@@ -28,12 +28,10 @@ description: The interactive terminal UI of the standalone `cognia-agent` coding
 </TLDR>
 
 <StatGrid>
-  <Stat label="TUI source files" value="~175" hint="cli/src/tui/**/*.ts(x), excluding tests" />
-  <Stat label="Top-level slash commands" value="45+" hint="commands/registry.ts + feature clusters" />
-  <Stat label="Runtime controllers" value="19" hint="runtime/*-controller.ts" />
-  <Stat label="Overlays" value="14" hint="components/overlays/*.tsx (incl. AskUserDialog)" />
+  <Stat label="Runtime controllers" value="32" hint="runtime/*-controller.ts" />
+  <Stat label="Overlays" value="30" hint="components/overlays/*.tsx, excluding tests" />
   <Stat label="Built-in themes" value="7" hint="cognia (default) · dark · light · 2× daltonized · ansi · mono" />
-  <Stat label="Rebindable editor chords" value="13" hint="input/keybindings.ts KEYBINDABLE_ACTIONS" />
+  <Stat label="Rebindable editor chords" value="27" hint="input/keybindings.ts KEYBINDABLE_ACTIONS" />
 </StatGrid>
 
 ## Where it lives
@@ -218,6 +216,10 @@ revision, and opening a hit lands the find bar on the match.
   user-level Claude Code settings, memory, and skills (`user` setting source)
   are not loaded in incognito mode; Cognia emits a warning when they are
   requested. External agents keep their own session history and warn at startup.
+  Plans are not saved to disk, `/export` reads the in-memory transcript, and
+  an attached Host's outbox stays in memory. An incognito session does not
+  restore an earlier Host attachment, and attaching warns that the Host keeps
+  its own record of the conversation.
 - **Native input cursor.** Set `COGNIA_TUI_CURSOR=native` before starting the TUI
   for terminals that anchor IME composition to the hardware cursor. This mode
   reserves one terminal row. The default keeps the inline caret.
