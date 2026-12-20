@@ -8,7 +8,7 @@
 // The result is cached for the process lifetime; callers return a clean
 // structured error when this resolves to null (never crash).
 
-import { spawnInProcessSandbox as spawn } from "../../../platform/process/exec.ts"
+import { lookupBinaryOnPath as pathLookup } from "../../../platform/process/which.ts"
 import { createRequire } from "node:module"
 import fs from "node:fs"
 import path from "node:path"
@@ -104,50 +104,6 @@ export function stagedBinaryPath(moduleUrl = import.meta.url, executablePath = p
     }
   }
   return null
-}
-
-/**
- * Locate a binary on PATH without blocking the event loop. Mirrors rg.ts.
- * @param {string} name
- * @returns {Promise<string | null>}
- */
-async function pathLookup(name: string): Promise<string | null> {
-  const [cmd, args]: [string, string[]] =
-    process.platform === "win32" ? ["where", [name]] : ["sh", ["-c", `command -v ${name}`]]
-  const child = await spawn(cmd, args, { windowsHide: true })
-  return new Promise<string | null>((resolve) => {
-    let settled = false
-    const finish = (val: string | null) => {
-      if (!settled) {
-        settled = true
-        resolve(val)
-      }
-    }
-    let out = ""
-    const timer = setTimeout(() => {
-      try {
-        child.kill()
-      } catch {
-        /* already gone */
-      }
-      finish(null)
-    }, 5_000)
-    child.stdout?.on("data", (chunk: Buffer | string) => {
-      out += chunk
-    })
-    child.on("error", () => {
-      clearTimeout(timer)
-      finish(null)
-    })
-    child.on("close", (code: number | null) => {
-      clearTimeout(timer)
-      if (code === 0) {
-        const first = out.split(/\r?\n/).find((l) => l.trim().length > 0)
-        if (first && fs.existsSync(first.trim())) return finish(first.trim())
-      }
-      finish(null)
-    })
-  })
 }
 
 function knownLocations(): string[] {

@@ -39,6 +39,39 @@ test("file_binary_write writes base64 payload", async () => {
   assert.deepEqual([...got], [...data])
 })
 
+test("file_binary_write rejects malformed base64 without truncating an existing file", async () => {
+  const f = path.join(TMP, "preserve.dat")
+  const original = Buffer.from([0, 1, 127, 128, 255])
+  fs.writeFileSync(f, original)
+  for (const data of ["!!!!", "YQ==!", "YWJj!!!!YWJj", "A", "YQ=", "AA=F", "AB==", " \n"]) {
+    const r = await execFileBinaryWrite({ path: f, data, createDirectories: false })
+    assert.deepEqual(fs.readFileSync(f), original, data)
+    assert.equal(r.isError, true, data)
+    assert.equal(r._meta?.["cognia/failure"]?.kind, "invalid-args")
+    assert.equal(r._meta?.["cognia/failure"]?.effects, "none")
+  }
+})
+
+test("file_binary_write validates the payload before creating parent directories", async () => {
+  const dir = path.join(TMP, "invalid")
+  const r = await execFileBinaryWrite({
+    path: path.join(dir, "out.bin"),
+    data: "YQ==Yg==",
+    createDirectories: true,
+  })
+  assert.equal(fs.existsSync(dir), false)
+  assert.equal(r.isError, true)
+})
+
+test("file_binary_write accepts line-wrapped and unpadded base64", async () => {
+  const f = path.join(TMP, "wrapped.dat")
+  for (const data of ["AQID\r\nBAU=", "AQIDBAU", "AQIDBAU="]) {
+    const r = await execFileBinaryWrite({ path: f, data, createDirectories: false })
+    assert.equal(r.isError, undefined)
+    assert.deepEqual([...fs.readFileSync(f)], [1, 2, 3, 4, 5])
+  }
+})
+
 test("file_binary_write creates parent dirs when asked", async () => {
   const f = path.join(TMP, "nested", "deep", "bin.dat")
   await execFileBinaryWrite({

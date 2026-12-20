@@ -672,8 +672,7 @@ export class CogniaLspClient {
   // ────────────────────────────────────────────────────────────────────
 
   async completion(uri: string, position: LspPosition, token?: unknown): Promise<unknown> {
-    this.assertRunning()
-    return this.connection!.sendRequest(
+    return this.requestRaw(
       "textDocument/completion",
       {
         textDocument: { uri },
@@ -684,8 +683,7 @@ export class CogniaLspClient {
   }
 
   async hover(uri: string, position: LspPosition, token?: unknown): Promise<unknown> {
-    this.assertRunning()
-    return this.connection!.sendRequest(
+    return this.requestRaw(
       "textDocument/hover",
       {
         textDocument: { uri },
@@ -696,8 +694,7 @@ export class CogniaLspClient {
   }
 
   async definition(uri: string, position: LspPosition, token?: unknown): Promise<unknown> {
-    this.assertRunning()
-    return this.connection!.sendRequest(
+    return this.requestRaw(
       "textDocument/definition",
       {
         textDocument: { uri },
@@ -708,8 +705,7 @@ export class CogniaLspClient {
   }
 
   async references(uri: string, position: LspPosition, token?: unknown): Promise<unknown> {
-    this.assertRunning()
-    return this.connection!.sendRequest(
+    return this.requestRaw(
       "textDocument/references",
       {
         textDocument: { uri },
@@ -721,8 +717,7 @@ export class CogniaLspClient {
   }
 
   async formatting(uri: string, token?: unknown): Promise<unknown> {
-    this.assertRunning()
-    return this.connection!.sendRequest(
+    return this.requestRaw(
       "textDocument/formatting",
       {
         textDocument: { uri },
@@ -733,8 +728,7 @@ export class CogniaLspClient {
   }
 
   async rangeFormatting(uri: string, range: LspRange, token?: unknown): Promise<unknown> {
-    this.assertRunning()
-    return this.connection!.sendRequest(
+    return this.requestRaw(
       "textDocument/rangeFormatting",
       {
         textDocument: { uri },
@@ -751,8 +745,7 @@ export class CogniaLspClient {
     diagnostics: unknown[] = [],
     token?: unknown
   ): Promise<unknown> {
-    this.assertRunning()
-    return this.connection!.sendRequest(
+    return this.requestRaw(
       "textDocument/codeAction",
       {
         textDocument: { uri },
@@ -764,8 +757,7 @@ export class CogniaLspClient {
   }
 
   async signatureHelp(uri: string, position: LspPosition, token?: unknown): Promise<unknown> {
-    this.assertRunning()
-    return this.connection!.sendRequest(
+    return this.requestRaw(
       "textDocument/signatureHelp",
       {
         textDocument: { uri },
@@ -776,8 +768,7 @@ export class CogniaLspClient {
   }
 
   async documentSymbol(uri: string, token?: unknown): Promise<unknown> {
-    this.assertRunning()
-    return this.connection!.sendRequest(
+    return this.requestRaw(
       "textDocument/documentSymbol",
       {
         textDocument: { uri },
@@ -792,8 +783,7 @@ export class CogniaLspClient {
     newName: string,
     token?: unknown
   ): Promise<unknown> {
-    this.assertRunning()
-    return this.connection!.sendRequest(
+    return this.requestRaw(
       "textDocument/rename",
       {
         textDocument: { uri },
@@ -805,8 +795,7 @@ export class CogniaLspClient {
   }
 
   async foldingRange(uri: string, token?: unknown): Promise<unknown> {
-    this.assertRunning()
-    return this.connection!.sendRequest(
+    return this.requestRaw(
       "textDocument/foldingRange",
       {
         textDocument: { uri },
@@ -816,8 +805,7 @@ export class CogniaLspClient {
   }
 
   async semanticTokens(uri: string, token?: unknown): Promise<unknown> {
-    this.assertRunning()
-    return this.connection!.sendRequest(
+    return this.requestRaw(
       "textDocument/semanticTokens/full",
       {
         textDocument: { uri },
@@ -836,7 +824,11 @@ export class CogniaLspClient {
       throw new Error(`LSP_METHOD_UNSUPPORTED: ${method}`)
     }
     this.assertRunning()
-    return this.connection!.sendRequest(method, params, cancellationToken)
+    // vscode-jsonrpc serializes an explicit undefined token as [params, null].
+    // Omit it so language servers receive a single named parameter object.
+    return cancellationToken == null
+      ? this.connection!.sendRequest(method, params)
+      : this.connection!.sendRequest(method, params, cancellationToken)
   }
 
   notifyRaw(method: string, params: unknown): void {

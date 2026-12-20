@@ -115,7 +115,7 @@ export function findOccupiedContributionIds(
   )
 }
 
-function compatibilityError(code: string, detail: string) {
+export function compatibilityError(code: string, detail: string) {
   const error: Error & { code?: string } = new Error(`${code}: ${detail}`)
   error.code = code
   return error

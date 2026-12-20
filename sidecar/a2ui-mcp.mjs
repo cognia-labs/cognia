@@ -211,7 +211,13 @@ function buildDispatch(name, args) {
 }
 
 // sidecar/src/mcp/servers/protocol-version.ts
-var A2UI_MCP_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18"];
+var A2UI_MCP_PROTOCOL_VERSIONS = [
+  "2024-11-05",
+  "2025-03-26",
+  "2025-06-18",
+  "2025-11-25",
+  "2026-07-28"
+];
 var A2UI_MCP_PREFERRED_PROTOCOL_VERSION = "2025-06-18";
 function negotiateProtocolVersion(clientVersion) {
   if (typeof clientVersion === "string" && A2UI_MCP_PROTOCOL_VERSIONS.includes(clientVersion)) {

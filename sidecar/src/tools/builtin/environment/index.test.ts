@@ -1,18 +1,18 @@
 import { test, before, after } from "node:test"
 import assert from "node:assert/strict"
 
-import { __testExports, listEnvTool, getEnvTool, systemInfoTool, currentTimeTool } from "./index.ts"
+import {
+  __testExports,
+  listEnvTool,
+  getEnvTool,
+  systemInfoTool,
+  networkInfoTool,
+  currentTimeTool,
+} from "./index.ts"
 import { firstText, firstJson } from "../../../../test-support/tool-result.ts"
 
-const {
-  execListEnv,
-  execGetEnv,
-  execSystemInfo,
-  execCurrentTime,
-  isSecretKey,
-  redactValue,
-  safeUser,
-} = __testExports
+const { execListEnv, execGetEnv, execCurrentTime, isSecretKey, redactValue, safeUser } =
+  __testExports
 
 interface EnvEntry {
   key: string
@@ -36,6 +36,18 @@ interface EnvOutput {
   cpuCount: number
   totalMemoryBytes: number
   hostname: string
+  homedir: string
+  userInfoUsername: string
+  toolchains: { node: string; git: string | null; python: string | null; docker: string | null }
+  interfaces: Array<{ name: string; family: string; internal: boolean; addressRedacted: string }>
+  activeTunnels: Array<{ name: string; kind: string }>
+  dnsServers: string[]
+  proxyEnv: {
+    http: { configured: boolean; endpoint?: string }
+    https: { configured: boolean; endpoint?: string }
+    all: { configured: boolean; endpoint?: string }
+    noProxy: string | null
+  }
   cogniaTools: {
     serverName: string
     serverVersion: string
@@ -163,14 +175,17 @@ test("get_env returns plain value for non-secret keys", async () => {
   assert.equal(data.redacted, false)
 })
 
-test("system_info returns platform + arch + cpu count", async () => {
-  const r = await execSystemInfo()
+test("system_info returns redacted platform + arch + cpu + disk + toolchains (S9 / S12)", async () => {
+  const r = await __testExports.execSystemInfo()
   const data = decode(r)
   assert.equal(data.platform, process.platform)
   assert.equal(data.arch, process.arch)
   assert.ok(data.cpuCount >= 1)
   assert.ok(data.totalMemoryBytes > 0)
-  assert.ok(typeof data.hostname === "string")
+  assert.equal(data.hostname, "[REDACTED_HOST]")
+  assert.equal(data.homedir, "~")
+  assert.equal(data.userInfoUsername, "[REDACTED_USER]")
+  assert.equal(data.toolchains.node, process.version)
   assert.equal(data.cogniaTools.serverName, "cognia-tools")
   assert.match(data.cogniaTools.serverVersion, /^\d+\.\d+\.\d+$/)
   assert.equal(data.cogniaTools.pid, process.pid)
@@ -180,6 +195,23 @@ test("system_info returns platform + arch + cpu count", async () => {
   assert.equal(data.cogniaTools.health.checks.stdio.ok, true)
   assert.equal(data.cogniaTools.health.checks.tempDirectory.ok, true)
   assert.equal(data.cogniaTools.health.checks.git.ok, true)
+})
+
+test("network_info returns sanitized interfaces, DNS, and strips proxy credentials (N12)", async () => {
+  const r = await __testExports.execNetworkInfo()
+  const data = decode(r)
+  assert.ok(Array.isArray(data.interfaces))
+  assert.ok(Array.isArray(data.activeTunnels))
+  assert.ok(Array.isArray(data.dnsServers))
+  assert.equal(typeof data.proxyEnv.http.configured, "boolean")
+  const stripped = __testExports.sanitizeProxyEnvValue("http://alice:supersecret@proxy.corp:8080")
+  assert.deepEqual(stripped, { configured: true, endpoint: "http://proxy.corp:8080" })
+  assert.equal(__testExports.redactIp("203.0.113.42"), "203.0.xxx.xxx")
+  assert.equal(__testExports.redactIp("192.168.1.55"), "192.168.x.x")
+  assert.deepEqual(__testExports.parseOsRelease('NAME="Ubuntu"\nVERSION="24.04.1 LTS"\n'), {
+    name: "Ubuntu",
+    version: "24.04.1 LTS",
+  })
 })
 
 test("current_time returns UTC + epoch + localized fields", async () => {
@@ -214,7 +246,7 @@ test("current_time falls back to host timezone for an empty string", async () =>
 })
 
 test("exported tool definitions have name + description", () => {
-  for (const t of [listEnvTool, getEnvTool, systemInfoTool, currentTimeTool]) {
+  for (const t of [listEnvTool, getEnvTool, systemInfoTool, networkInfoTool, currentTimeTool]) {
     assert.equal(typeof t.name, "string")
     assert.ok(t.name.length > 0)
     assert.ok(typeof t.description === "string" && t.description.length > 0)

@@ -110,6 +110,23 @@ export interface IndexWriter {
   dispose(): void
 }
 
+/**
+ * Resolve a repo-relative source path below `canonicalRoot` without following
+ * any file or directory symlink or exposing secret paths.
+ */
+export function resolveConfinedSourcePath(canonicalRoot: string, rel: string): string | null {
+  if (path.isAbsolute(rel) || rel.split(/[\\/]/).some((part) => !part || part.startsWith(".")))
+    return null
+  try {
+    const expected = path.join(canonicalRoot, rel)
+    if (isSecretPath(expected)) return null
+    if (fs.realpathSync(expected) !== expected || !fs.lstatSync(expected).isFile()) return null
+    return expected
+  } catch {
+    return null
+  }
+}
+
 export function createIndexWriter(opts: IndexWriterOptions): IndexWriter {
   const root = path.resolve(opts.root)
   const now = opts.now ?? Date.now
@@ -168,17 +185,12 @@ export function createIndexWriter(opts: IndexWriterOptions): IndexWriter {
   // Discovery and direct reads must never follow a file or directory symlink
   // below the selected root, including a path from a persisted graph.
   function sourcePath(rel: string): string | null {
-    if (path.isAbsolute(rel) || rel.split(/[\\/]/).some((part) => !part || part.startsWith(".")))
-      return null
     try {
       canonicalRoot ??= fs.realpathSync(root)
-      const expected = path.join(canonicalRoot, rel)
-      if (isSecretPath(expected)) return null
-      if (fs.realpathSync(expected) !== expected || !fs.lstatSync(expected).isFile()) return null
-      return expected
     } catch {
       return null
     }
+    return resolveConfinedSourcePath(canonicalRoot, rel)
   }
 
   function observeExtraction(event: ExtractionEvent): void {

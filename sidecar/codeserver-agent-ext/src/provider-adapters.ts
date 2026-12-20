@@ -7,7 +7,8 @@ import type { ProviderDescriptor, ProxyDescriptor, ProviderBroker } from "./type
  * invokes the single Cognia-owned runtime through the managed broker.
  */
 
-import { managedIdPrefix, walkthroughCommandId } from "./contribution-ids.ts"
+import { compatibilityError, managedIdPrefix, walkthroughCommandId } from "./contribution-ids.ts"
+import { reviveRange } from "./protocol-adapters.ts"
 import { probe } from "./test-probe.ts"
 
 export const PROVIDER_ADAPTER_KINDS = Object.freeze([
@@ -1038,12 +1039,6 @@ function requiredMetadata(provider: ProviderDescriptor, key: any) {
   return value
 }
 
-function compatibilityError(code: any, message: any) {
-  const error: Error & { code?: string } = new Error(`${code}: ${message}`)
-  error.code = code
-  return error
-}
-
 function cancellationToken(args: any) {
   return [...args]
     .reverse()
@@ -1194,15 +1189,6 @@ function reviveValue(value: any, provider?: any): any {
     Object.entries(value)
       .filter(([key]: any) => key !== "$type")
       .map(([key, entry]: any): any => [key, reviveValue(entry, provider)])
-  )
-}
-
-function reviveRange(vscode: any, value: any) {
-  return new vscode.Range(
-    value?.start?.line ?? 0,
-    value?.start?.character ?? 0,
-    value?.end?.line ?? 0,
-    value?.end?.character ?? 0
   )
 }
 

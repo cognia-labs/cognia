@@ -12,7 +12,9 @@
 // read. It is removed rather than gated: handing raw secrets to the model also
 // contradicts the repo-wide PII redaction gate that fronts every LLM call.
 
+import dns from "node:dns"
 import os from "node:os"
+import path from "node:path"
 import process from "node:process"
 import { constants as fsConstants, fstatSync } from "node:fs"
 import fsp from "node:fs/promises"
@@ -123,10 +125,17 @@ interface HealthCheck {
 
 const errorText = (err: unknown) => String((err as { message?: unknown } | null)?.message ?? err)
 
+function redactLocalPath(rawPath: string): string {
+  return rawPath
+    .replace(/(\/(?:Users|home)\/)[^/\r\n]+/g, "~")
+    .replace(/([A-Za-z]:[\\/]+Users[\\/]+)[^\\/\r\n]+/gi, "$1[REDACTED_USER]")
+}
+
 async function runtimeHealth() {
+  const safeTmp = redactLocalPath(os.tmpdir())
   const checks: { stdio: HealthCheck; tempDirectory: HealthCheck; git: HealthCheck } = {
     stdio: { ok: true },
-    tempDirectory: { ok: true, path: os.tmpdir() },
+    tempDirectory: { ok: true, path: safeTmp },
     git: { ok: true },
   }
 
@@ -140,7 +149,7 @@ async function runtimeHealth() {
   } catch (err) {
     checks.tempDirectory = {
       ok: false,
-      path: os.tmpdir(),
+      path: safeTmp,
       error: errorText(err),
     }
   }
@@ -160,30 +169,108 @@ async function runtimeHealth() {
   }
 }
 
+const OS_RELEASE_PATHS = ["/run/host/os-release", "/etc/os-release"] as const
+
+function parseOsRelease(text: string): { name: string; version: string | null } | null {
+  const fields = new Map<string, string>()
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^([A-Z0-9_]+)=(.*)$/.exec(line.trim())
+    if (!match || !match[1] || match[2] === undefined) continue
+    fields.set(match[1], match[2].replace(/^(["'])(.*)\1$/, "$2").trim())
+  }
+  const name = fields.get("NAME")
+  if (name) return { name, version: fields.get("VERSION") || fields.get("VERSION_ID") || null }
+  const pretty = fields.get("PRETTY_NAME")
+  return pretty ? { name: pretty, version: null } : null
+}
+
+async function readLinuxDistribution(): Promise<{ name: string; version: string | null } | null> {
+  if (process.platform !== "linux") return null
+  for (const p of OS_RELEASE_PATHS) {
+    try {
+      const parsed = parseOsRelease(await fsp.readFile(p, "utf8"))
+      if (parsed) return parsed
+    } catch {
+      /* try next */
+    }
+  }
+  return null
+}
+
+async function readDiskSummary(): Promise<{
+  mount: string
+  freeBytes: number
+  totalBytes: number
+} | null> {
+  if (typeof fsp.statfs !== "function") return null
+  // On Windows probe the drive root (e.g. `C:\`) rather than `os.tmpdir()` so
+  // the real OS username in `C:\Users\<name>\AppData\Local\Temp` never leaks.
+  const target = process.platform === "win32" ? path.parse(os.tmpdir()).root || "C:\\" : "/"
+  try {
+    const st = await fsp.statfs(target)
+    const totalBytes = st.blocks * st.bsize
+    const freeBytes = st.bavail * st.bsize
+    if (Number.isFinite(totalBytes) && totalBytes > 0) {
+      return { mount: target, freeBytes: Math.max(0, freeBytes), totalBytes }
+    }
+  } catch {
+    /* ignore */
+  }
+  return null
+}
+
+async function probeVersion(cmd: string, args: string[]): Promise<string | null> {
+  try {
+    const { stdout } = await runCapped(cmd, args, { timeoutMs: 1500, maxBuffer: 8 * 1024 })
+    const line = stdout.trim().split(/\r?\n/, 1)[0]?.trim()
+    return line || null
+  } catch {
+    return null
+  }
+}
+
 async function execSystemInfo() {
   try {
+    const pythonCmd = process.platform === "win32" ? "python" : "python3"
+    const [health, osDistribution, disk, pythonVersion, dockerVersion] = await Promise.all([
+      runtimeHealth(),
+      readLinuxDistribution(),
+      readDiskSummary(),
+      probeVersion(pythonCmd, ["--version"]),
+      probeVersion("docker", ["--version"]),
+    ])
     return toolText({
       platform: process.platform,
       arch: process.arch,
       nodeVersion: process.version,
+      osDistribution,
       cpuCount: os.cpus().length,
       cpuModel: os.cpus()[0]?.model ?? null,
       totalMemoryBytes: os.totalmem(),
       freeMemoryBytes: os.freemem(),
-      hostname: os.hostname(),
+      disk,
+      // Default PII redaction (S9): never expose raw hostnames, home paths, or
+      // OS usernames to the model context.
+      hostname: "[REDACTED_HOST]",
       uptimeSec: Math.round(os.uptime()),
       release: os.release(),
       type: os.type(),
-      tmpdir: os.tmpdir(),
-      homedir: os.homedir(),
-      userInfoUsername: safeUser(),
+      tmpdir: redactLocalPath(os.tmpdir()),
+      homedir: "~",
+      userInfoUsername: "[REDACTED_USER]",
+      toolchains: {
+        node: process.version,
+        git: health.checks.git.version ?? null,
+        python: pythonVersion,
+        docker: dockerVersion,
+      },
       cogniaTools: {
         serverName: BUILTIN_SERVER_NAME,
         serverVersion: BUILTIN_SERVER_VERSION,
         pid: process.pid,
         startedAt: TOOLS_STARTED_AT,
         runtimeFingerprint: RUNTIME_FINGERPRINT,
-        health: await runtimeHealth(),
+        health,
       },
     })
   } catch (err) {
@@ -192,19 +279,122 @@ async function execSystemInfo() {
 }
 
 function safeUser() {
-  try {
-    return os.userInfo().username
-  } catch {
-    return null
-  }
+  return "[REDACTED_USER]"
 }
 
 export const systemInfoTool = tool(
   "system_info",
-  "Report platform resources plus Cognia Tools runtime identity and stdio/temp/Git health checks. Use the runtime fingerprint to detect a stale sidecar after an update.",
+  "Report platform resources (OS/distro, CPU, memory, disk, toolchains) plus Cognia Tools runtime identity and health checks (hostnames and user paths redacted). Use the runtime fingerprint to detect a stale sidecar after an update.",
   systemInfoShape,
   execSystemInfo,
   { alwaysLoad: true }
+)
+
+// ---- network_info (N12) ---------------------------------------------------
+
+const networkInfoShape = {}
+
+function redactIp(ip: string): string {
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) {
+    const [a, b] = ip.split(".")
+    const second = Number(b)
+    const isPrivate =
+      a === "10" || (a === "192" && b === "168") || (a === "172" && second >= 16 && second <= 31)
+    return isPrivate ? `${a}.${b}.x.x` : `${a}.${b}.xxx.xxx`
+  }
+  if (ip.includes(":")) {
+    return `${ip.split(":").slice(0, 2).join(":")}::xxxx`
+  }
+  return ip
+}
+
+function sanitizeProxyEnvValue(raw: string | undefined): {
+  configured: boolean
+  endpoint?: string
+} {
+  if (!raw || !raw.trim()) return { configured: false }
+  try {
+    const parsed = new URL(raw.trim())
+    parsed.username = ""
+    parsed.password = ""
+    return { configured: true, endpoint: `${parsed.protocol}//${parsed.host}` }
+  } catch {
+    return { configured: true }
+  }
+}
+
+function classifyTunnelName(name: string): "tun" | "wireguard" | "tailscale" | "vpn" | null {
+  const lower = name.toLowerCase()
+  if (lower.startsWith("tailscale")) return "tailscale"
+  if (/^wg\d*$/.test(lower) || lower.includes("wireguard")) return "wireguard"
+  if (/^(?:u?tun|tap)\d+$/.test(lower)) return "tun"
+  if (/^(?:ipsec|ppp)\d+$/.test(lower) || lower.includes("vpn")) return "vpn"
+  return null
+}
+
+async function execNetworkInfo() {
+  try {
+    const rawIfaces = os.networkInterfaces()
+    const interfaces: Array<{
+      name: string
+      family: string
+      internal: boolean
+      addressRedacted: string
+    }> = []
+    const activeTunnels: Array<{ name: string; kind: string }> = []
+    const seenTunnels = new Set<string>()
+
+    for (const [name, entries] of Object.entries(rawIfaces)) {
+      if (!entries) continue
+      const tunnelKind = classifyTunnelName(name)
+      for (const entry of entries) {
+        if (tunnelKind && !entry.internal && entry.family === "IPv4" && !seenTunnels.has(name)) {
+          seenTunnels.add(name)
+          activeTunnels.push({ name, kind: tunnelKind })
+        }
+        if (entry.internal) continue
+        interfaces.push({
+          name,
+          family: String(entry.family),
+          internal: entry.internal,
+          addressRedacted: redactIp(entry.address),
+        })
+      }
+    }
+
+    let dnsServers: string[] = []
+    try {
+      dnsServers = dns.getServers()
+    } catch {
+      dnsServers = []
+    }
+
+    const httpProxy = sanitizeProxyEnvValue(process.env.HTTP_PROXY ?? process.env.http_proxy)
+    const httpsProxy = sanitizeProxyEnvValue(process.env.HTTPS_PROXY ?? process.env.https_proxy)
+    const allProxy = sanitizeProxyEnvValue(process.env.ALL_PROXY ?? process.env.all_proxy)
+
+    return toolText({
+      interfaces,
+      activeTunnels,
+      dnsServers,
+      proxyEnv: {
+        http: httpProxy,
+        https: httpsProxy,
+        all: allProxy,
+        noProxy: process.env.NO_PROXY ?? process.env.no_proxy ?? null,
+      },
+    })
+  } catch (err) {
+    return toolError(err, "network_info")
+  }
+}
+
+export const networkInfoTool = tool(
+  "network_info",
+  "Inspect sanitized host network overview (redacted interface IPs, active VPN/TUN tunnels, DNS servers, and credential-stripped proxy environment presence). Read-only with automatic PII redaction.",
+  networkInfoShape,
+  execNetworkInfo,
+  { alwaysLoad: false }
 )
 
 // ---- current_time ---------------------------------------------------------
@@ -265,15 +455,25 @@ export const currentTimeTool = tool(
 
 // ---- Exports --------------------------------------------------------------
 
-export const environmentTools = [listEnvTool, getEnvTool, systemInfoTool, currentTimeTool]
+export const environmentTools = [
+  listEnvTool,
+  getEnvTool,
+  systemInfoTool,
+  networkInfoTool,
+  currentTimeTool,
+]
 
 export const __testExports = {
   execListEnv,
   execGetEnv,
   execSystemInfo,
+  execNetworkInfo,
   execCurrentTime,
   isSecretKey,
   redactValue,
+  redactIp,
+  sanitizeProxyEnvValue,
+  parseOsRelease,
   safeUser,
   runtimeHealth,
 }

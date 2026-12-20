@@ -9,6 +9,7 @@
 // fallback engine when this resolves to null.
 
 import { spawnInProcessSandbox as spawn } from "../../../platform/process/exec.ts"
+import { lookupBinaryOnPath } from "../../../platform/process/which.ts"
 import fs from "node:fs"
 import path from "node:path"
 
@@ -20,48 +21,8 @@ export function __resetRgCache(): void {
   cachedPath = undefined
 }
 
-/**
- * Locate `rg` on PATH without blocking the event loop. The previous `spawnSync`
- * probe stalled the whole sidecar on the first search of a session (a synchronous
- * subprocess with a 5s ceiling); this awaits an async `spawn` instead.
- */
 async function pathLookup(): Promise<string | null> {
-  const [cmd, args]: [string, string[]] =
-    process.platform === "win32" ? ["where", ["rg"]] : ["sh", ["-c", "command -v rg"]]
-  const child = await spawn(cmd, args, { windowsHide: true })
-  return new Promise<string | null>((resolve) => {
-    let settled = false
-    const finish = (val: string | null) => {
-      if (!settled) {
-        settled = true
-        resolve(val)
-      }
-    }
-    let out = ""
-    const timer = setTimeout(() => {
-      try {
-        child.kill()
-      } catch {
-        /* already gone */
-      }
-      finish(null)
-    }, 5_000)
-    child.stdout?.on("data", (chunk: Buffer | string) => {
-      out += chunk
-    })
-    child.on("error", () => {
-      clearTimeout(timer)
-      finish(null)
-    })
-    child.on("close", (code: number | null) => {
-      clearTimeout(timer)
-      if (code === 0) {
-        const first = out.split(/\r?\n/).find((l) => l.trim().length > 0)
-        if (first && fs.existsSync(first.trim())) return finish(first.trim())
-      }
-      finish(null)
-    })
-  })
+  return lookupBinaryOnPath("rg")
 }
 
 function knownWin32Locations(): string[] {

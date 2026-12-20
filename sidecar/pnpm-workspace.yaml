@@ -37,6 +37,9 @@ minimumReleaseAgeExclude:
   - "@ai-sdk/otel@1.0.198"
   - "@ai-sdk/provider-utils@5.0.93"
   - "@ai-sdk/provider@4.0.41"
+  - "@opencode/client@2.6.4"
+  - "@opencode/protocol@2.6.4"
+  - "@opencode/schema@2.6.4"
 
 # Security floors for transitive dependencies.
 overrides:

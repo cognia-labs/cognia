@@ -55,7 +55,9 @@ async function execDirectoryDelete(args: ToolArgs<typeof directoryDeleteShape>) 
     const st = await statOrNull(args.path)
     if (!st) return toolError(`directory not found: ${args.path}`)
     if (!st.isDirectory()) return toolError(`not a directory: ${args.path}`)
-    await fsp.rm(args.path, { recursive: args.recursive, force: false })
+    // rmdir atomically checks that the directory is empty. Non-recursive rm rejects all directories.
+    if (args.recursive) await fsp.rm(args.path, { recursive: true, force: false })
+    else await fsp.rmdir(args.path)
     return toolText({ path: args.path, deleted: true })
   } catch (err) {
     return toolError(err, "directory_delete")

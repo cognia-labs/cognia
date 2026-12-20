@@ -8,6 +8,7 @@ import type { ProtocolDescriptor, ProxyDescriptor, ProtocolBroker } from "./type
  * broker to a supervised process owned by the Cognia runtime.
  */
 
+import { compatibilityError } from "./contribution-ids.ts"
 import { createLspConverters } from "./lsp-converters.ts"
 import { probe } from "./test-probe.ts"
 import { createHash } from "node:crypto"
@@ -1224,7 +1225,7 @@ function reviveWorkspaceEdit(vscode: any, value: any) {
   return edit
 }
 
-function reviveRange(vscode: any, value: any) {
+export function reviveRange(vscode: any, value: any) {
   return new vscode.Range(
     value?.start?.line ?? 0,
     value?.start?.character ?? 0,
@@ -1240,10 +1241,4 @@ function combine(vscode: any, ...disposables: any[]) {
       for (const disposable of disposables.reverse()) disposable.dispose()
     },
   }
-}
-
-function compatibilityError(code: any, message: any) {
-  const error: Error & { code?: string } = new Error(`${code}: ${message}`)
-  error.code = code
-  return error
 }

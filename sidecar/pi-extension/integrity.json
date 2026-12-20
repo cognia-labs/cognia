@@ -1,6 +1,6 @@
 {
   "//": "SHA-256 of cognia-pi-extension.ts, cognia-pi-shell-guard.ts, and packages/agent-pi/src/subagent-models.ts. Regenerate with `pnpm pi:extension:pin` after any edit; a stale digest refuses the extension and blocks Pi sessions.",
-  "sha256": "cc99499da866ebc0be324215d9bdcdcd00ef7d7131b4057051ff1be26ce4a843",
+  "sha256": "17814a5acfcb6de50a9e44d363f92d00bd615423cefbab463530e906335fe4c3",
   "shellGuardSha256": "ce77ca828d113ad5a51327b2c71f5587dc87beb27eed4d69a23c9fc67861d97f",
   "subagentModelsSha256": "8bb9c04c1c69b3964e18618554e9b4d32e8c196172a2e031d5dc3f1401a99aca"
 }

@@ -69,6 +69,16 @@ const fileBinaryWriteShape = {
   createDirectories: z.boolean().default(false).describe("Create parent directories if missing."),
 }
 
+// Buffer.from silently skips invalid characters and stops at misplaced padding.
+// Check the alphabet, then round-trip only the final quartet to validate padding
+// and unused bits without re-encoding up to 100 MiB. Missing padding is allowed.
+function isValidBase64(data: string): boolean {
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return false
+  const tail = data.slice(Math.floor((data.length - 1) / 4) * 4)
+  const canonical = Buffer.from(tail, "base64").toString("base64")
+  return tail === canonical || tail === canonical.replace(/=+$/, "")
+}
+
 async function execFileBinaryWrite(args: ToolArgs<typeof fileBinaryWriteShape>) {
   try {
     // Reject early so a multi-hundred-MB blob never reaches Buffer.from.
@@ -80,11 +90,18 @@ async function execFileBinaryWrite(args: ToolArgs<typeof fileBinaryWriteShape>) 
       )
     }
     assertNotSecretEscape(undefined, args.path)
+    const data = args.data.replace(/[ \t\r\n\f]+/g, "")
+    if (!isValidBase64(data)) {
+      return toolError("Invalid base64 payload", "file_binary_write", {
+        kind: "invalid-args",
+        effects: "none",
+      })
+    }
+    const bytes = Buffer.from(data, "base64")
     if (args.createDirectories) {
       const parent = path.dirname(args.path)
       await fsp.mkdir(parent, { recursive: true })
     }
-    const bytes = Buffer.from(args.data, "base64")
     await fsp.writeFile(args.path, bytes)
     return toolText({ path: args.path, bytesWritten: bytes.byteLength })
   } catch (err) {

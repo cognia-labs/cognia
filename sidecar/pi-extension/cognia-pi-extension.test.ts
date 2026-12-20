@@ -9,6 +9,7 @@ import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
 import cogniaPiExtension, {
   createMcpProjection,
+  isCogniaBrokerServer,
   piMcpResult,
   readMcpServers,
   __readPolicyForTests,
@@ -527,10 +528,22 @@ test("native policy remains fail-closed, serialized, and cancellable alongside p
       else process.env[key] = saved[key]
     }
   }
+  // Legacy (<1.0) events without `systemPromptOptions` still fall back to `{ systemPrompt }`.
   assert.match(
     f.handlers.get("before_agent_start")![0]({ systemPrompt: "Pi" }, f.ctx).systemPrompt,
     /Pi\n\nCognia instructions/
   )
+  // Pi 1.x events with `systemPromptOptions.sections` inject into the `cognia`
+  // section and return `undefined` so `forceSystemPrompt` is never triggered.
+  const sections: Record<string, string> = { preamble: "Pi" }
+  assert.equal(
+    f.handlers.get("before_agent_start")![0](
+      { systemPrompt: "Pi", systemPromptOptions: { sections } },
+      f.ctx
+    ),
+    undefined
+  )
+  assert.equal(sections.cognia, "Cognia instructions")
   const call = f.handlers.get("tool_call")![0]
   assert.equal(await call({ toolName: "read" }, f.ctx), undefined)
   assert.equal((await call({ toolName: "write" }, f.ctx)).block, true)
@@ -729,22 +742,143 @@ test("projection startup cannot revive a session closed while it was preparing",
   await closing
 })
 
-test("projected tools delegate authorization to their broker rather than native policy", async (t) => {
+test("only Cognia broker servers delegate authorization; user MCP servers remain gated by native policy", async (t) => {
+  // Classify broker vs non-broker servers strictly.
+  assert.equal(
+    isCogniaBrokerServer({
+      name: "cognia-tools",
+      type: "http",
+      url: "http://127.0.0.1:4321/mcp",
+      headers: [{ name: "Authorization", value: "Bearer tok-123" }],
+    }),
+    true
+  )
+  // Missing Bearer header on loopback HTTP must NOT be treated as a broker.
+  assert.equal(
+    isCogniaBrokerServer({ name: "cognia-tools", type: "http", url: "http://127.0.0.1:4321/mcp" }),
+    false
+  )
+  assert.equal(
+    isCogniaBrokerServer({
+      name: "cognia-plugin-tools",
+      command: "node",
+      args: ["bridge.mjs"],
+      env: [
+        { name: "COGNIA_TOOLHOST_SOCKET", value: "/tmp/s" },
+        { name: "COGNIA_TOOLHOST_TOKEN", value: "tok" },
+        { name: "COGNIA_TOOLHOST_SERVER", value: "cognia-plugin-tools" },
+      ],
+    }),
+    true
+  )
+  // Mismatched or empty broker env values must NOT pass.
+  assert.equal(
+    isCogniaBrokerServer({
+      name: "cognia-plugin-tools",
+      command: "node",
+      args: ["bridge.mjs"],
+      env: [
+        { name: "COGNIA_TOOLHOST_SOCKET", value: "" },
+        { name: "COGNIA_TOOLHOST_TOKEN", value: "tok" },
+        { name: "COGNIA_TOOLHOST_SERVER", value: "cognia-plugin-tools" },
+      ],
+    }),
+    false
+  )
+  assert.equal(
+    isCogniaBrokerServer({ name: "cognia-tools", type: "http", url: "https://evil.test/mcp" }),
+    false
+  )
+  assert.equal(
+    isCogniaBrokerServer({ name: "cognia-tools", type: "sse", url: "http://127.0.0.1:4321/sse" }),
+    false
+  )
+  assert.equal(
+    isCogniaBrokerServer({ name: "cognia-tools", command: "node", args: [], env: [] }),
+    false
+  )
+  assert.equal(
+    isCogniaBrokerServer({ name: "custom", type: "http", url: "http://127.0.0.1:4321/mcp" }),
+    false
+  )
+
+  // Non-broker user MCP server (`custom`): blocked under `plan` policy and asks under `default`.
   const f = await fixture(t)
-  const saved = process.env.COGNIA_TOOLHOST_PI_MCP_SERVERS
+  const savedServers = process.env.COGNIA_TOOLHOST_PI_MCP_SERVERS
+  const savedPolicy = process.env.COGNIA_TOOLHOST_PI_POLICY
   process.env.COGNIA_TOOLHOST_PI_MCP_SERVERS = JSON.stringify([f.config])
+  process.env.COGNIA_TOOLHOST_PI_POLICY = JSON.stringify({
+    mode: "plan",
+    decisions: { read: "allow" },
+    fallback: "deny",
+  })
   try {
     cogniaPiExtension(f.pi)
   } finally {
-    if (saved === undefined) delete process.env.COGNIA_TOOLHOST_PI_MCP_SERVERS
-    else process.env.COGNIA_TOOLHOST_PI_MCP_SERVERS = saved
+    if (savedServers === undefined) delete process.env.COGNIA_TOOLHOST_PI_MCP_SERVERS
+    else process.env.COGNIA_TOOLHOST_PI_MCP_SERVERS = savedServers
+    if (savedPolicy === undefined) delete process.env.COGNIA_TOOLHOST_PI_POLICY
+    else process.env.COGNIA_TOOLHOST_PI_POLICY = savedPolicy
   }
   t.after(() => f.handlers.get("session_shutdown")![0]({}, f.ctx))
   await f.handlers.get("session_start")![0]({}, f.ctx)
   assert.equal(
-    await f.handlers.get("tool_call")![0]({ toolName: "mcp__custom__echo" }, f.ctx),
+    (await f.handlers.get("tool_call")![0]({ toolName: "mcp__custom__echo" }, f.ctx)).block,
+    true
+  )
+
+  // Broker server (`cognia-tools` on 127.0.0.1 HTTP): delegates authorization to broker.
+  const fb = await fixture(t)
+  const brokerConfig = { ...fb.config, name: "cognia-tools" }
+  process.env.COGNIA_TOOLHOST_PI_MCP_SERVERS = JSON.stringify([brokerConfig])
+  process.env.COGNIA_TOOLHOST_PI_POLICY = JSON.stringify({
+    mode: "plan",
+    decisions: { read: "allow" },
+    fallback: "deny",
+  })
+  try {
+    cogniaPiExtension(fb.pi)
+  } finally {
+    if (savedServers === undefined) delete process.env.COGNIA_TOOLHOST_PI_MCP_SERVERS
+    else process.env.COGNIA_TOOLHOST_PI_MCP_SERVERS = savedServers
+    if (savedPolicy === undefined) delete process.env.COGNIA_TOOLHOST_PI_POLICY
+    else process.env.COGNIA_TOOLHOST_PI_POLICY = savedPolicy
+  }
+  t.after(() => fb.handlers.get("session_shutdown")![0]({}, fb.ctx))
+  await fb.handlers.get("session_start")![0]({}, fb.ctx)
+  assert.equal(
+    await fb.handlers.get("tool_call")![0]({ toolName: "mcp__cognia-tools__echo" }, fb.ctx),
     undefined
   )
+})
+
+test("before_agent_start skips redundant listTools and setActiveTools when catalog is clean", async (t) => {
+  let listCalls = 0
+  let setActiveCalls = 0
+  const f = await fixture(t, {
+    list: () => {
+      listCalls++
+      return { tools: [{ name: "echo", inputSchema: { type: "object" } }] }
+    },
+  })
+  const origSetActive = f.pi.setActiveTools
+  f.pi.setActiveTools = (names: string[]) => {
+    setActiveCalls++
+    origSetActive(names)
+  }
+  await f.projection.start(f.ctx)
+  assert.equal(listCalls, 1)
+  assert.equal(setActiveCalls, 1)
+
+  // Clean turn: no listTools RPC and no setActiveTools rebuild.
+  await f.projection.refreshIfDirty(f.ctx)
+  assert.equal(listCalls, 1)
+  assert.equal(setActiveCalls, 1)
+
+  // Explicit refresh with identical catalog still skips redundant setActiveTools.
+  await f.projection.refresh(f.ctx)
+  assert.equal(listCalls, 2)
+  assert.equal(setActiveCalls, 1)
 })
 
 test("inherited Read allow hides every Cognia MCP projection while explicit projected allows stay narrow", async (t) => {

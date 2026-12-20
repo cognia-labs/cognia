@@ -18,10 +18,14 @@ import fs from "node:fs"
 import path from "node:path"
 import crypto from "node:crypto"
 
-import { isSecretPath } from "../../platform/fs/secret-paths.ts"
 import { canonicalisePartial } from "../../platform/fs/paths.ts"
 import { isSupportedFile } from "./languages/index.ts"
-import { createIndexWriter, isBunHashRuntime, MAX_FILE_BYTES } from "./index-writer.ts"
+import {
+  createIndexWriter,
+  isBunHashRuntime,
+  MAX_FILE_BYTES,
+  resolveConfinedSourcePath,
+} from "./index-writer.ts"
 import type {
   BunHashRuntime,
   ExtractionEvent,
@@ -182,17 +186,12 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
   // Direct snippet reads must never follow a file or directory symlink below
   // the selected root, including a path from a persisted graph.
   function sourcePath(rel: string): string | null {
-    if (path.isAbsolute(rel) || rel.split(/[\\/]/).some((part) => !part || part.startsWith(".")))
-      return null
     try {
       canonicalRoot ??= fs.realpathSync(root)
-      const expected = path.join(canonicalRoot, rel)
-      if (isSecretPath(expected)) return null
-      if (fs.realpathSync(expected) !== expected || !fs.lstatSync(expected).isFile()) return null
-      return expected
     } catch {
       return null
     }
+    return resolveConfinedSourcePath(canonicalRoot, rel)
   }
 
   function assertActive(): void {

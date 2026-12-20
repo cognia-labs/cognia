@@ -42,12 +42,21 @@ test("directory_delete refuses regular files", async () => {
   assert.equal(r.isError, true)
 })
 
+test("directory_delete removes an empty directory without recursive permission", async () => {
+  const dir = path.join(TMP, "del-empty")
+  fs.mkdirSync(dir)
+  const r = await execDirectoryDelete({ path: dir, recursive: false })
+  assert.equal(r.isError, undefined)
+  assert.equal(fs.existsSync(dir), false)
+})
+
 test("directory_delete needs recursive for non-empty dirs", async () => {
   const dir = path.join(TMP, "del-nonempty")
   fs.mkdirSync(dir)
   fs.writeFileSync(path.join(dir, "a.txt"), "x")
   const r = await execDirectoryDelete({ path: dir, recursive: false })
   assert.equal(r.isError, true)
+  assert.equal(fs.readFileSync(path.join(dir, "a.txt"), "utf8"), "x")
 })
 
 test("directory_delete with recursive=true removes the tree", async () => {

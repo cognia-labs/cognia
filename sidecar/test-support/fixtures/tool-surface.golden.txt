@@ -40,7 +40,8 @@ start_process desc=09da2721fd36 schema=0ca90018ff19 meta={"anthropic/alwaysLoad"
 terminate_process desc=f2ebcb1b2d1b schema=175c6a0f4bf4 meta={"anthropic/alwaysLoad":true}
 list_env desc=0ed6ed940b89 schema=13ab1fc8c7d6 meta={"anthropic/alwaysLoad":true}
 get_env desc=a1ce56920f20 schema=31ca06a5adac meta={"anthropic/alwaysLoad":true}
-system_info desc=371e4daf2ce6 schema=7a014b717a77 meta={"anthropic/alwaysLoad":true}
+system_info desc=6d927672247e schema=7a014b717a77 meta={"anthropic/alwaysLoad":true}
+network_info desc=213c0ecf77ed schema=7a014b717a77 meta={"anthropic/alwaysLoad":true}
 current_time desc=c5081a95d22b schema=84645bcaaa6e meta={"anthropic/alwaysLoad":true}
 shell_execute_advanced desc=139255ee0334 schema=2133d1c2962b meta={"anthropic/alwaysLoad":true}
 terminal_repl_spawn desc=7ec92939262b schema=f46432d7b91f meta={"anthropic/alwaysLoad":true}
@@ -109,7 +110,8 @@ start_process desc=09da2721fd36 schema=0ca90018ff19
 terminate_process desc=f2ebcb1b2d1b schema=175c6a0f4bf4
 list_env desc=0ed6ed940b89 schema=13ab1fc8c7d6 meta={"anthropic/alwaysLoad":true}
 get_env desc=a1ce56920f20 schema=31ca06a5adac meta={"anthropic/alwaysLoad":true}
-system_info desc=371e4daf2ce6 schema=7a014b717a77 meta={"anthropic/alwaysLoad":true}
+system_info desc=6d927672247e schema=7a014b717a77 meta={"anthropic/alwaysLoad":true}
+network_info desc=213c0ecf77ed schema=7a014b717a77
 current_time desc=c5081a95d22b schema=84645bcaaa6e meta={"anthropic/alwaysLoad":true}
 shell_execute_advanced desc=139255ee0334 schema=2133d1c2962b
 terminal_repl_spawn desc=7ec92939262b schema=f46432d7b91f
@@ -254,12 +256,13 @@ lsp_hover desc=bcf61082b111 schema=5b414330c901
 monitor_cancel desc=1c4d587f0b41 schema=47fe3864d51f
 monitor_list desc=faff83615025 schema=f973399805c1
 multi_edit desc=dd6821e2e6d2 schema=8d72a7dabca9
+network_info desc=213c0ecf77ed schema=f973399805c1
 notes_search desc=a51166b4569b schema=1dc63095e867
 read desc=c733e94f40be schema=23ec0d479061
 search_processes desc=b7d521d6701f schema=a1833e8299be
 shell_execute_advanced desc=139255ee0334 schema=76c8d6cadec2
 start_process desc=09da2721fd36 schema=fbcfdac464a5
-system_info desc=371e4daf2ce6 schema=f973399805c1
+system_info desc=6d927672247e schema=f973399805c1
 terminal_repl_kill desc=4a910c9d954a schema=563974b5d0c3
 terminal_repl_read desc=4472d1e4dd14 schema=b031fdf2d8b2
 terminal_repl_spawn desc=7ec92939262b schema=25432d935d15
@@ -341,11 +344,12 @@ lsp_hover desc=bcf61082b111 schema=5b414330c901
 monitor_cancel desc=1c4d587f0b41 schema=47fe3864d51f
 monitor_list desc=faff83615025 schema=f973399805c1
 multi_edit desc=dd6821e2e6d2 schema=8d72a7dabca9
+network_info desc=213c0ecf77ed schema=f973399805c1
 read desc=c733e94f40be schema=23ec0d479061
 search_processes desc=b7d521d6701f schema=a1833e8299be
 shell_execute_advanced desc=139255ee0334 schema=76c8d6cadec2
 start_process desc=09da2721fd36 schema=fbcfdac464a5
-system_info desc=371e4daf2ce6 schema=f973399805c1
+system_info desc=6d927672247e schema=f973399805c1
 terminal_repl_kill desc=4a910c9d954a schema=563974b5d0c3
 terminal_repl_read desc=4472d1e4dd14 schema=b031fdf2d8b2
 terminal_repl_spawn desc=7ec92939262b schema=25432d935d15
@@ -405,7 +409,8 @@ start_process desc=09da2721fd36 schema=336ffdac3461
 terminate_process desc=f2ebcb1b2d1b schema=3291d024c52e
 list_env desc=0ed6ed940b89 schema=39662e4eed45
 get_env desc=a1ce56920f20 schema=e3f28d5ffc1a
-system_info desc=371e4daf2ce6 schema=93ab7499dc3c
+system_info desc=6d927672247e schema=93ab7499dc3c
+network_info desc=213c0ecf77ed schema=93ab7499dc3c
 current_time desc=c5081a95d22b schema=9c7e0eae192d
 shell_execute_advanced desc=139255ee0334 schema=bca52a2f5ab7
 terminal_repl_spawn desc=7ec92939262b schema=37368818f296
@@ -454,7 +459,7 @@ dispatch_agent desc=f9e8991ed5f1 schema=efddc7bd8bbc
 ### anthropic read, uncapped
   [Read: {"path":"<root>/notes.txt","version":"efd25a37e232b40b8ddfdb577b381c97f7d9251a40b251600af5d8576d7720d2","start":1,"end":7,"totalLines":7,"complete":true,"truncated":false}]
        1	alpha line: contact <EMAIL_001> for access
-       2	beta line: call +1 <PHONE_001> after five
+       2	beta line: call <PHONE_001> after five
        3	filler 0 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
        4	filler 1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
        5	filler 2 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
@@ -470,7 +475,7 @@ dispatch_agent desc=f9e8991ed5f1 schema=efddc7bd8bbc
 ### ai-sdk read (no result cap on this rail)
   asked for mcp__cognia-tools__read, allowed; [Read: {"path":"<root>/notes.txt","version":"efd25a37e232b40b8ddfdb577b381c97f7d9251a40b251600af5d8576d7720d2","start":1,"end":7,"totalLines":7,"complete":true,"truncated":false}]
        1	alpha line: contact <EMAIL_001> for access
-       2	beta line: call +1 <PHONE_001> after five
+       2	beta line: call <PHONE_001> after five
        3	filler 0 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
        4	filler 1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
        5	filler 2 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx

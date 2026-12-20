@@ -17,6 +17,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createServer } from "node:net"
+import { CancellationTokenSource } from "vscode-jsonrpc/node"
 
 const { CogniaLspClient, selectConfigurationSection } = await import("../dist/lsp-client.js")
 
@@ -199,7 +200,7 @@ test("invalid language-server memory limits fail before transport creation", asy
   assert.equal(constructed, false)
 })
 
-test("socket transport connects only to the declared loopback endpoint", async () => {
+test("loopback transport sends named provider parameters with or without a cancellation token", async () => {
   const sockets = new Set<import("node:net").Socket>()
   const server = createServer((socket: any) => {
     sockets.add(socket)
@@ -216,8 +217,10 @@ test("socket transport connects only to the declared loopback endpoint", async (
         if (!Number.isSafeInteger(length) || buffer.length < frameEnd) return
         const message = JSON.parse(buffer.subarray(headerEnd + 4, frameEnd).toString("utf8"))
         buffer = buffer.subarray(frameEnd)
-        if (message.method === "initialize" || message.method === "shutdown") {
-          const result = message.method === "initialize" ? { capabilities: ECHO_CAPS } : null
+        if (message.id !== undefined) {
+          // Echo the actual wire shape. The in-process mock ignores extra positional arguments.
+          const result =
+            message.method === "initialize" ? { capabilities: ECHO_CAPS } : message.params
           const body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }))
           socket.write(`Content-Length: ${body.length}\r\n\r\n`)
           socket.write(body)
@@ -238,11 +241,25 @@ test("socket transport connects only to the declared loopback endpoint", async (
     transport: "socket",
     endpoint: `tcp://127.0.0.1:${address.port}`,
   })
+  const source = new CancellationTokenSource()
   try {
     await client.start()
     assert.equal(client.getState(), "running")
-    await client.stop()
+    const uri = "file:///unit.ts"
+    const position = { line: 1, character: 7 }
+    const params = { textDocument: { uri }, position }
+    assert.deepEqual(await client.definition(uri, position), params)
+    assert.deepEqual(await client.hover(uri, position), params)
+    assert.deepEqual(await client.references(uri, position), {
+      ...params,
+      context: { includeDeclaration: true },
+    })
+    assert.deepEqual(await client.documentSymbol(uri), { textDocument: { uri } })
+    assert.deepEqual(await client.requestRaw("textDocument/hover", params), params)
+    assert.deepEqual(await client.hover(uri, position, source.token), params)
   } finally {
+    source.dispose()
+    await client.stop()
     for (const socket of sockets) socket.destroy()
     await new Promise<any>((resolve: any) => server.close(resolve))
   }

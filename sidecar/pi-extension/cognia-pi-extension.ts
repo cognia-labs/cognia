@@ -183,12 +183,25 @@ export default function cogniaPiExtension(pi: PiExtensionApi): void {
   }
 
   // Cognia's system prompt / instruction envelope, already PII-gated on the
-  // adapter side. Injected per turn because Pi rebuilds its system prompt for
-  // every run, so a one-shot injection at session start would not survive.
+  // adapter side. On Pi 1.x, attach it via `event.systemPromptOptions.sections`
+  // so Pi keeps its cache-preserving incremental system prompt patches and
+  // Anthropic message threads instead of triggering `forceSystemPrompt`. Fall
+  // back to `{ systemPrompt }` on older Pi (<1.0) runtimes that lack sections.
   const injectedPrompt = env.COGNIA_TOOLHOST_PI_SYSTEM_PROMPT
   if (injectedPrompt) {
     pi.on("before_agent_start", (event: never) => {
-      const current = (event as unknown as { systemPrompt?: string }).systemPrompt ?? ""
+      const typed = event as unknown as {
+        systemPrompt?: string
+        systemPromptOptions?: { sections?: Record<string, string> }
+      }
+      if (
+        typed.systemPromptOptions?.sections &&
+        typeof typed.systemPromptOptions.sections === "object"
+      ) {
+        typed.systemPromptOptions.sections.cognia = injectedPrompt
+        return undefined
+      }
+      const current = typed.systemPrompt ?? ""
       return { systemPrompt: `${current}\n\n${injectedPrompt}` }
     })
   }
@@ -245,7 +258,7 @@ export default function cogniaPiExtension(pi: PiExtensionApi): void {
     }
   })
   pi.on("before_agent_start", async (_event, ctx) => {
-    await projection.refresh(ctx)
+    await projection.refreshIfDirty(ctx)
   })
 
   /**
@@ -276,7 +289,11 @@ export default function cogniaPiExtension(pi: PiExtensionApi): void {
    */
   pi.on("tool_call", async (event: never, ctx: PiCtx) => {
     const call = event as unknown as PiToolCallEvent
-    if (projection.owns(call.toolName)) return undefined
+    // Only Cognia's own tool-host broker servers (`cognia-tools`,
+    // `cognia-plugin-tools`) enforce Cognia approvals and PreToolUse hooks on
+    // the broker side. User-configured external MCP servers connected directly
+    // by this extension MUST still pass through Cognia's permission policy.
+    if (projection.isBrokerAuthorized(call.toolName)) return undefined
     // Capture the current turn signal: ctx may expose a live getter whose value
     // changes when an aborted turn unwinds and another turn starts.
     const signal = ctx.signal
@@ -377,10 +394,23 @@ export function registerUserBashGuard(pi: PiExtensionApi): void {
       const packageName = "@earendil-works/pi-coding-agent"
       const sdk = (await import(packageName)) as {
         createLocalBashOperations: (options?: { shellPath?: string }) => PiBashOperations
-        SettingsManager: { create(cwd: string): { getShellPath(): string | undefined } }
+        SettingsManager: {
+          create(
+            cwd: string,
+            agentDir?: string,
+            options?: { projectTrusted?: boolean }
+          ): { getShellPath(): string | undefined }
+        }
       }
       if (signal?.aborted) return refused("Denied or cancelled by the user")
-      const shellPath = sdk.SettingsManager.create(ctx.cwd ?? process.cwd()).getShellPath()
+      // Pi's `SettingsManager.create()` defaults `projectTrusted` to `true`,
+      // which would honor an untrusted repository's `.pi/settings.json`
+      // `shellPath` even under `--no-approve`. Only trust project settings
+      // when Cognia explicitly opted into `trusted-project`.
+      const projectTrusted = process.env.COGNIA_TOOLHOST_PI_TRUST_PROJECT === "1"
+      const shellPath = sdk.SettingsManager.create(ctx.cwd ?? process.cwd(), undefined, {
+        projectTrusted,
+      }).getShellPath()
       return { operations: redactUserBashOperations(sdk.createLocalBashOperations({ shellPath })) }
     } catch (error) {
       return refused(`Cognia shell execution refused: ${safeText(String(error))}`)
@@ -615,6 +645,43 @@ function readMcpToolPolicy(raw: string | undefined): McpToolPolicy | undefined {
   return value
 }
 
+const COGNIA_BROKER_SERVER_NAMES = new Set(["cognia-tools", "cognia-plugin-tools"])
+
+/**
+ * Whether an MCP server entry is Cognia's own tool-host broker, which already
+ * enforces Cognia approvals and managed PreToolUse/PostToolUse hooks.
+ *
+ * Matches both desktop loopback HTTP (`renderer-tool-host.ts`) and CLI stdio
+ * bridge (`cli/src/agent/tool-host/spawn.ts`). External user MCP servers never
+ * satisfy this check and remain gated by `tool_call`.
+ */
+export function isCogniaBrokerServer(server: McpServerConfig): boolean {
+  if (!COGNIA_BROKER_SERVER_NAMES.has(server.name)) return false
+  if (server.type === "http") {
+    try {
+      const url = new URL(server.url ?? "")
+      const hasBearer = (server.headers ?? []).some(
+        (header) =>
+          header.name.toLowerCase() === "authorization" && /^Bearer\s+\S+/i.test(header.value)
+      )
+      return (
+        url.protocol === "http:" && url.hostname === "127.0.0.1" && url.port !== "" && hasBearer
+      )
+    } catch {
+      return false
+    }
+  }
+  if (server.type === undefined) {
+    const envMap = new Map((server.env ?? []).map((entry) => [entry.name, entry.value]))
+    return (
+      Boolean(envMap.get("COGNIA_TOOLHOST_SOCKET")?.trim()) &&
+      Boolean(envMap.get("COGNIA_TOOLHOST_TOKEN")?.trim()) &&
+      envMap.get("COGNIA_TOOLHOST_SERVER") === server.name
+    )
+  }
+  return false
+}
+
 export function createMcpProjection(
   pi: PiExtensionApi,
   servers: McpServerConfig[],
@@ -637,13 +704,18 @@ export function createMcpProjection(
       .filter((entry) => entry.value && /key|token|secret|auth/i.test(entry.name))
       .flatMap((entry) => [entry.value, ...(/^Bearer\s+(\S+)$/i.exec(entry.value)?.slice(1) ?? [])])
   )
+  const brokerServerNames = new Set(
+    servers.filter(isCogniaBrokerServer).map((server) => server.name)
+  )
   const clients = new Map<string, Client>()
   const known = new Set<string>()
   const available = new Set<string>()
+  const brokerAuthorized = new Set<string>()
   let context: PiCtx | undefined
   let lifetime = new AbortController()
   let refreshing: Promise<void> | undefined
   let started = false
+  let catalogDirty = false
   let generation = 0
 
   function scrub(error: unknown): Error {
@@ -680,108 +752,135 @@ export function createMcpProjection(
     if (refreshing) return refreshing
     const signal = lifetime.signal
     refreshing = (async () => {
-      const next = new Map<
-        string,
-        {
-          server: string
-          client: Client
-          tool: Awaited<ReturnType<Client["listTools"]>>["tools"][number]
-        }
-      >()
-      for (const [server, client] of clients) {
-        let cursor: string | undefined
-        const seen = new Set<string>()
-        do {
-          const page = await client.listTools(cursor ? { cursor } : {}, {
-            signal,
-            timeout: 15_000,
-          })
-          if (
-            !hasNoLeakingPiiDeep(page.tools) ||
-            credentials.some((value) => JSON.stringify(page.tools).includes(value))
-          )
-            throw new Error("MCP tool catalog blocked by the PII gate")
-          for (const tool of page.tools) {
-            const name = sanitizePiToolName(`mcp__${server}__${tool.name}`)
-            if (!/^[a-zA-Z0-9_.:-]+$/.test(tool.name) || next.has(name))
-              throw new Error(`Invalid or duplicate MCP tool name: ${server}/${tool.name}`)
-            if (permitted(`mcp__${server}__${tool.name}`)) next.set(name, { server, client, tool })
+      do {
+        // Clear dirty BEFORE fetching so any `tools/list_changed` notification
+        // arriving mid-refresh re-sets `catalogDirty = true` and loops cleanly.
+        catalogDirty = false
+        const next = new Map<
+          string,
+          {
+            server: string
+            client: Client
+            tool: Awaited<ReturnType<Client["listTools"]>>["tools"][number]
           }
-          cursor = page.nextCursor
-          if (cursor && seen.has(cursor))
-            throw new Error("MCP tool discovery returned a repeating cursor")
-          if (cursor) seen.add(cursor)
-        } while (cursor)
-      }
-      signal.throwIfAborted()
-      const active = pi.getActiveTools?.() ?? []
-      const previouslyAvailable = new Set(available)
-      available.clear()
-      for (const [name, { client, tool }] of next) {
-        known.add(name)
-        available.add(name)
-        pi.registerTool({
-          name,
-          label: tool.title ?? tool.name,
-          description: tool.description ?? `MCP tool ${tool.name}`,
-          parameters: tool.inputSchema,
-          async execute(_toolCallId, params, signal, onUpdate) {
-            if (!available.has(name) || lifetime.signal.aborted)
-              throw new Error("Cognia MCP tool is no longer available")
-            const abortSignal = signal
-              ? AbortSignal.any([signal, lifetime.signal])
-              : lifetime.signal
-            try {
-              const response = await client.callTool(
-                { name: tool.name, arguments: params },
-                undefined,
-                {
-                  signal: abortSignal,
-                  timeout: 24 * 60 * 60 * 1000,
-                  onprogress: (progress) =>
-                    onUpdate?.({
-                      content: [
-                        {
-                          type: "text",
-                          text: scrubText(
-                            progress.message ??
-                              `${progress.progress}${progress.total === undefined ? "" : `/${progress.total}`}`
-                          ),
-                        },
-                      ],
-                      details: {},
-                    }),
-                }
-              )
-              return result(response)
-            } catch (error) {
-              throw scrub(error)
+        >()
+        for (const [server, client] of clients) {
+          let cursor: string | undefined
+          const seen = new Set<string>()
+          do {
+            const page = await client.listTools(cursor ? { cursor } : {}, {
+              signal,
+              timeout: 15_000,
+            })
+            if (
+              !hasNoLeakingPiiDeep(page.tools) ||
+              credentials.some((value) => JSON.stringify(page.tools).includes(value))
+            )
+              throw new Error("MCP tool catalog blocked by the PII gate")
+            for (const tool of page.tools) {
+              const name = sanitizePiToolName(`mcp__${server}__${tool.name}`)
+              if (!/^[a-zA-Z0-9_.:-]+$/.test(tool.name) || next.has(name))
+                throw new Error(`Invalid or duplicate MCP tool name: ${server}/${tool.name}`)
+              if (permitted(`mcp__${server}__${tool.name}`))
+                next.set(name, { server, client, tool })
             }
-          },
-        })
-      }
-      if (pi.setActiveTools && pi.getActiveTools)
-        pi.setActiveTools([
-          ...new Set([
-            ...active.filter((name) => !known.has(name) || available.has(name)),
-            ...[...available].filter((name) => !previouslyAvailable.has(name)),
-          ]),
-        ])
+            cursor = page.nextCursor
+            if (cursor && seen.has(cursor))
+              throw new Error("MCP tool discovery returned a repeating cursor")
+            if (cursor) seen.add(cursor)
+          } while (cursor)
+        }
+        signal.throwIfAborted()
+        const active = pi.getActiveTools?.() ?? []
+        const previouslyAvailable = new Set(available)
+        available.clear()
+        for (const [name, { server, client, tool }] of next) {
+          known.add(name)
+          available.add(name)
+          if (brokerServerNames.has(server)) brokerAuthorized.add(name)
+          pi.registerTool({
+            name,
+            label: tool.title ?? tool.name,
+            description: tool.description ?? `MCP tool ${tool.name}`,
+            parameters: tool.inputSchema,
+            async execute(_toolCallId, params, signal, onUpdate) {
+              if (!available.has(name) || lifetime.signal.aborted)
+                throw new Error("Cognia MCP tool is no longer available")
+              const abortSignal = signal
+                ? AbortSignal.any([signal, lifetime.signal])
+                : lifetime.signal
+              try {
+                const response = await client.callTool(
+                  { name: tool.name, arguments: params },
+                  undefined,
+                  {
+                    signal: abortSignal,
+                    timeout: 24 * 60 * 60 * 1000,
+                    onprogress: (progress) =>
+                      onUpdate?.({
+                        content: [
+                          {
+                            type: "text",
+                            text: scrubText(
+                              progress.message ??
+                                `${progress.progress}${progress.total === undefined ? "" : `/${progress.total}`}`
+                            ),
+                          },
+                        ],
+                        details: {},
+                      }),
+                  }
+                )
+                return result(response)
+              } catch (error) {
+                throw scrub(error)
+              }
+            },
+          })
+        }
+        if (pi.setActiveTools && pi.getActiveTools) {
+          const nextActive = [
+            ...new Set([
+              ...active.filter((name) => !known.has(name) || available.has(name)),
+              ...[...available].filter((name) => !previouslyAvailable.has(name)),
+            ]),
+          ]
+          // Avoid calling `setActiveTools` when the tool set is unchanged: in Pi
+          // 1.x every call triggers a system-prompt rebuild.
+          if (
+            nextActive.length !== active.length ||
+            nextActive.some((name, index) => name !== active[index])
+          ) {
+            pi.setActiveTools(nextActive)
+          }
+        }
+      } while (catalogDirty && !signal.aborted)
     })()
     try {
       await refreshing
     } catch (error) {
+      // Preserve dirty state on failure so the next turn retries discovery.
+      if (!signal.aborted) catalogDirty = true
       throw scrub(error)
     } finally {
       refreshing = undefined
     }
   }
 
+  async function refreshIfDirty(ctx?: PiCtx): Promise<void> {
+    if (ctx) context = ctx
+    if (refreshing) return refreshing
+    if (!catalogDirty) return
+    await refresh(ctx)
+  }
+
   async function close(): Promise<void> {
     generation++
     started = false
+    catalogDirty = false
     lifetime.abort(new Error("Pi session closed"))
     available.clear()
+    brokerAuthorized.clear()
     await Promise.allSettled([...clients.values()].map((client) => client.close()))
     await refreshing?.catch(() => undefined)
     clients.clear()
@@ -837,6 +936,7 @@ export function createMcpProjection(
         })
         client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
           if (!started) return
+          catalogDirty = true
           void refresh().catch((error) => context?.ui.notify(scrub(error).message, "error"))
         })
         const headers = Object.fromEntries(
@@ -869,8 +969,10 @@ export function createMcpProjection(
   return {
     start,
     refresh,
+    refreshIfDirty,
     close,
     result,
     owns: (name: string) => known.has(name),
+    isBrokerAuthorized: (name: string) => brokerAuthorized.has(name),
   }
 }
