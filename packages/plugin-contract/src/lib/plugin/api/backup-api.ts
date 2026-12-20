@@ -2,7 +2,7 @@
  * The plugin contract's share of `lib/plugin/api/backup-api.ts`, which re-exports these.
  */
 import type { BackupHistoryRow, BackupHistoryType } from "../../db/backup-history"
-import type { BackupPackageV3, ImportMergeStrategy, ImportSummary } from "@/lib/data/types"
+import type { ImportMergeStrategy, ImportSummary, OpaqueBackupPackage } from "../../data/types"
 import type {
   BackupDestinationContribution,
   BackupDestinationRegistration,
@@ -27,11 +27,11 @@ export interface PluginBackupAPI {
   /** Frontend/hybrid contribution; absent destinations fail on headless runtimes (P9). */
   registerDestination(contribution: BackupDestinationContribution): BackupDestinationRegistration
   /** Build an encrypted backup package (never carries the API key). */
-  create(opts?: PluginBackupCreateOptions): Promise<BackupPackageV3>
+  create(opts?: PluginBackupCreateOptions): Promise<OpaqueBackupPackage>
   /** Serialize a package to its on-disk JSON string. */
-  serialize(pkg: BackupPackageV3): string
+  serialize(pkg: OpaqueBackupPackage): string
   /** Validate + migrate an arbitrary envelope into a current package. */
-  validate(input: unknown): Promise<BackupPackageV3>
+  validate(input: unknown): Promise<OpaqueBackupPackage>
   /** Restore a backup (overwrites local data; never restores the API key). */
   restore(envelope: unknown, opts: PluginBackupRestoreOptions): Promise<ImportSummary>
   /** Newest-first backup/restore history rows. */

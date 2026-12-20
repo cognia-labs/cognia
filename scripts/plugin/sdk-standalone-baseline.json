@@ -2,7 +2,6 @@
   "$comment": "Host-source references left in the plugin SDK, the plugin contract, and the @cognia packages they reach, one `file -> specifier` entry per occurrence. The list may only shrink — see scripts/plugin/check-sdk-standalone.mjs.",
   "references": [
     "packages/agent-config-types/src/agent-execution.test.ts -> ../../../protocol/agent-sdk-surface.json",
-    "packages/plugin-contract/src/lib/plugin/api/backup-api.ts -> @/lib/data/types",
     "packages/plugin-sdk/src/api/effort-surface.test.ts -> @/lib/ai/effort-surface",
     "packages/plugin-sdk/src/index.ts -> @/lib/ai/effort-surface",
     "packages/vector/src/index.test.ts -> @/lib/platform/detect"

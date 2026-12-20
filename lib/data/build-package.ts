@@ -28,6 +28,7 @@ import {
   type BackupPackageV3,
   type BackupPayloadV3,
   type ExportOptions,
+  type OpaqueBackupPackage,
 } from "./types"
 import { browserSnapshotStorage, SNAPSHOT_MODULES } from "./snapshots/registry"
 import { artifactsSnapshot } from "./snapshots/artifacts"
@@ -599,7 +600,8 @@ export async function buildBackupPackage(
 }
 
 /** Pretty-printed JSON serialization of a backup package. */
-export function serializePackage(pkg: BackupPackageV3): string {
+/** Any package serializes the same way, including one a plugin holds as an `OpaqueBackupPackage`. */
+export function serializePackage(pkg: OpaqueBackupPackage): string {
   return JSON.stringify(pkg, null, 2)
 }
 
