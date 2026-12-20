@@ -193,31 +193,127 @@ pub async fn person_execution_standing(person: &crate::person_partition::PersonP
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::standing::test_support as person_standing_test_support;
 
+/// Process-wide ADR-0272 Q1/F06 standing admission gate tracking revocation
+/// watermarks, one-use execution permits, and bounded 30s run authorization leases.
+static STANDING_ADMISSION_GATE: Lazy<Mutex<crate::auth_lease::StandingAdmissionGate>> =
+    Lazy::new(Default::default);
+
+pub fn standing_admission_gate() -> &'static Mutex<crate::auth_lease::StandingAdmissionGate> {
+    &STANDING_ADMISSION_GATE
+}
+
+/// Authorize a private member resource action through the unified
+/// `cognia-tenant-auth` private-action matrix (ADR-0272 §3.2).
+pub fn authorize_private_resource_surface(
+    caller: &cognia_tenant_auth::private_actions::PrivateResourceCaller<'_>,
+    action: cognia_tenant_auth::private_actions::PrivateAction,
+) -> Result<(), Refusal> {
+    cognia_tenant_auth::actions::authorize_private_action(caller, action)
+        .map_err(|_| forbidden("private_resource_action_forbidden"))
+}
+
+/// Validate that a Host/service/bot identity call does not confuse the three
+/// separated service identity classes (ADR-0272 §3.3).
+pub fn validate_host_service_identity(
+    kind: crate::auth_lease::ServiceIdentityKind,
+    acting_for_member: bool,
+    verified_actor_bound: bool,
+    requests_internal_service_exception: bool,
+) -> Result<(), Refusal> {
+    crate::auth_lease::validate_service_identity_call(
+        kind,
+        acting_for_member,
+        verified_actor_bound,
+        requests_internal_service_exception,
+    )
+    .map_err(forbidden)
+}
+
 /// P6e lifecycle hooks captured at spawn. The exact generation is compared
 /// before renewal/revocation, so delayed exits cannot retire replacements.
+/// Also binds a Q1 30-second [`crate::auth_lease::RunAuthLease`] so expired
+/// or standing-revoked leases stop renewing immediately.
 struct PersonExecutionLease {
     binding: PlacementBinding,
+    auth_lease: crate::auth_lease::RunAuthLease,
     keep: Arc<dyn Fn() -> bool + Send + Sync>,
     revoke: Arc<dyn Fn() + Send + Sync>,
 }
 static PERSON_EXECUTION_LEASES: Lazy<Mutex<HashMap<String, PersonExecutionLease>>> = Lazy::new(Default::default);
 pub fn person_execution_lease_bind(id: &str, binding: &PlacementBinding,
     keep: Arc<dyn Fn() -> bool + Send + Sync>, revoke: Arc<dyn Fn() + Send + Sync>) -> Result<(), &'static str> {
+    let now = Instant::now();
+    let watermark = {
+        let gate = STANDING_ADMISSION_GATE.lock();
+        if gate.is_frozen() {
+            return Err("standing_stream_frozen");
+        }
+        gate.revocation_watermark(&binding.org_id, &binding.actor_user_id).max(1)
+    };
+    let auth_lease = crate::auth_lease::RunAuthLease::issue(
+        id,
+        binding.org_id.clone(),
+        binding.actor_user_id.clone(),
+        watermark,
+        now,
+        now,
+        None,
+    )?;
     let mut leases = PERSON_EXECUTION_LEASES.lock();
     if leases.contains_key(id) { return Err("credential_delivery_refused"); }
-    leases.insert(id.into(), PersonExecutionLease { binding: binding.clone(), keep, revoke });
+    leases.insert(id.into(), PersonExecutionLease { binding: binding.clone(), auth_lease, keep, revoke });
     Ok(())
 }
 pub fn person_execution_lease_refresh(id: &str, binding: &PlacementBinding) -> bool {
-    let keep = PERSON_EXECUTION_LEASES.lock().get(id).filter(|lease| lease.binding == *binding).map(|lease| lease.keep.clone());
-    keep.is_some_and(|keep| keep())
+    let now = Instant::now();
+    let (frozen, watermark) = {
+        let gate = STANDING_ADMISSION_GATE.lock();
+        (
+            gate.is_frozen(),
+            gate.revocation_watermark(&binding.org_id, &binding.actor_user_id).max(1),
+        )
+    };
+    if frozen {
+        return false;
+    }
+    let keep = {
+        let mut leases = PERSON_EXECUTION_LEASES.lock();
+        let Some(lease) = leases.get_mut(id).filter(|lease| lease.binding == *binding) else {
+            return false;
+        };
+        if !lease.auth_lease.is_valid_at(now, watermark) {
+            leases.remove(id);
+            return false;
+        }
+        // Renew bounded Q1 lease window on verified standing refresh while preserving its auth_revision.
+        if let Ok(renewed) = crate::auth_lease::RunAuthLease::issue(
+            id,
+            binding.org_id.clone(),
+            binding.actor_user_id.clone(),
+            lease.auth_lease.auth_revision,
+            now,
+            now,
+            None,
+        ) {
+            lease.auth_lease = renewed;
+        }
+        lease.keep.clone()
+    };
+    keep()
 }
 pub fn person_execution_lease_revoke(id: &str, binding: &PlacementBinding) {
     let lease = {
         let mut leases = PERSON_EXECUTION_LEASES.lock();
         if leases.get(id).is_some_and(|lease| lease.binding == *binding) { leases.remove(id) } else { None }
     };
-    if let Some(lease) = lease { (lease.revoke)(); }
+    if let Some(lease) = lease {
+        STANDING_ADMISSION_GATE.lock().record_revocation(
+            &lease.binding.org_id,
+            &lease.binding.actor_user_id,
+            lease.auth_lease.auth_revision.saturating_add(1),
+        );
+        (lease.revoke)();
+    }
 }
 
 /// The people with a live sandboxed run on this Host (ADR-0253 §3 sweep).

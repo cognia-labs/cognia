@@ -2000,33 +2000,7 @@ pub async fn cancel_run_handler(
     }
 }
 
-fn parse_last_event_id(headers: &HeaderMap) -> Result<u64, Problem> {
-    let Some(raw) = headers.get("last-event-id") else {
-        return Ok(0);
-    };
-    let raw = raw.to_str().map_err(|_| {
-        api_error(
-            StatusCode::BAD_REQUEST,
-            "invalid_event_cursor",
-            "Last-Event-ID must be a non-negative safe integer",
-        )
-    })?;
-    let value = raw.parse::<u64>().map_err(|_| {
-        api_error(
-            StatusCode::BAD_REQUEST,
-            "invalid_event_cursor",
-            "Last-Event-ID must be a non-negative safe integer",
-        )
-    })?;
-    if value > 9_007_199_254_740_991 {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "invalid_event_cursor",
-            "Last-Event-ID must be a non-negative safe integer",
-        ));
-    }
-    Ok(value)
-}
+use crate::workflow_api::{parse_last_event_id, sse_event};
 
 async fn load_events(
     state: &SharedState,
@@ -2082,18 +2056,6 @@ struct EventStreamState {
     queue: VecDeque<Value>,
     terminal: bool,
     _metrics_guard: super::metrics::WorkflowAppSseGuard,
-}
-
-fn sse_event(value: Value) -> Event {
-    let sequence = value.get("sequence").and_then(Value::as_u64).unwrap_or(0);
-    let event_type = value
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or("workflow_event");
-    Event::default()
-        .id(sequence.to_string())
-        .event(event_type)
-        .data(value.to_string())
 }
 
 pub async fn events_handler(

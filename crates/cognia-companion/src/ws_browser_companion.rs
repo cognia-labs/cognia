@@ -26,7 +26,7 @@ use std::{
 
 use axum::{
     extract::{
-        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
+        ws::{Message, WebSocket, WebSocketUpgrade},
         Query,
     },
     http::StatusCode,
@@ -977,14 +977,7 @@ async fn close_for(socket: &mut WebSocket, reason: CloseReason) {
     }
 }
 
-async fn close_with(socket: &mut WebSocket, code: u16, reason: &str) {
-    let _ = socket
-        .send(Message::Close(Some(CloseFrame {
-            code,
-            reason: reason.to_string().into(),
-        })))
-        .await;
-}
+use crate::ws_bridge::close_with;
 
 fn unix_time_secs() -> i64 {
     SystemTime::now()

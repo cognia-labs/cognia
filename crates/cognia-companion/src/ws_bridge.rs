@@ -1069,7 +1069,7 @@ pub async fn ws_bridge_handler(
 }
 
 /// Send a close frame with `code`/`reason`, ignoring transport errors.
-async fn close_with(socket: &mut WebSocket, code: u16, reason: &str) {
+pub(crate) async fn close_with(socket: &mut WebSocket, code: u16, reason: &str) {
     let _ = socket
         .send(Message::Close(Some(CloseFrame {
             code,

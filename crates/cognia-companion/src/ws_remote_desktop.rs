@@ -21,7 +21,9 @@
 //! in `cognia-remote-desktop`. [`device_principal`] is the one place a device
 //! is turned into a remote desktop principal, for the commands too.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use once_cell::sync::Lazy;
+use parking_lot::Mutex;
 
 use axum::{
     extract::{
@@ -33,11 +35,44 @@ use axum::{
 };
 use cognia_companion_connectivity::signaling::peer::DataChannelTag;
 use cognia_remote_desktop::{
+    assistance::AssistanceSessionGuard,
     bridge::{ViewerStream, MAX_FRAME_BYTES},
     commands::installed,
     error::RemoteDesktopError,
     session::{Principal, SessionMode},
 };
+
+/// Active multi-tenant assistance guards keyed by `session_id` (ADR-0272 §7.3).
+static ASSISTANCE_GUARDS: Lazy<Mutex<HashMap<String, AssistanceSessionGuard>>> =
+    Lazy::new(Default::default);
+
+pub fn register_assistance_guard(session_id: impl Into<String>, guard: AssistanceSessionGuard) {
+    ASSISTANCE_GUARDS.lock().insert(session_id.into(), guard);
+}
+
+pub fn remove_assistance_guard(session_id: &str) -> Option<AssistanceSessionGuard> {
+    ASSISTANCE_GUARDS.lock().remove(session_id)
+}
+
+/// Gate WebSocket remote-desktop attachment against any registered assistance
+/// privacy guard (lock-screen stream cut, generation match, observe permission).
+/// `viewer_user_id` must be the authenticated person's user ID (never a device ID).
+pub fn validate_assistance_ws_attach(
+    session_id: &str,
+    viewer_user_id: Option<&str>,
+) -> Result<(), &'static str> {
+    let guards = ASSISTANCE_GUARDS.lock();
+    let Some(guard) = guards.get(session_id) else {
+        return Ok(());
+    };
+    let Some(viewer_user_id) = viewer_user_id.filter(|v| !v.trim().is_empty()) else {
+        return Err("assistance_viewer_identity_unbound");
+    };
+    if viewer_user_id != guard.owner_user_id && !guard.permissions.observe {
+        return Err("assistance_observe_not_authorized");
+    }
+    guard.check_frame_emission(guard.allocation_generation, None).map(|_| ())
+}
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -196,6 +231,20 @@ pub async fn ws_remote_desktop_handler(
             StatusCode::FORBIDDEN,
             "browser_origin_removed",
             "browser origin was removed from Browser Access",
+            false,
+            serde_json::json!({}),
+        );
+    }
+    let viewer_user_id = store
+        .active_oidc_device_person(&tenant_id, &device_id)
+        .ok()
+        .flatten()
+        .map(|person| person.user_id.to_string());
+    if let Err(code) = validate_assistance_ws_attach(&session_id, viewer_user_id.as_deref()) {
+        return crate::api::public_error_response(
+            StatusCode::FORBIDDEN,
+            code,
+            "assistance privacy guard refused remote desktop stream attachment",
             false,
             serde_json::json!({}),
         );
@@ -939,5 +988,28 @@ mod tests {
         })
         .await;
         assert!(texts(&channel).is_empty());
+    }
+
+    #[test]
+    fn assistance_ws_attach_verifies_user_identity_not_device_id() {
+        use cognia_remote_desktop::assistance::ProjectionScope;
+        let sid = "assist-ws-user-id-test";
+        let guard = AssistanceSessionGuard::new(
+            sid,
+            1,
+            "usr_owner_a",
+            ProjectionScope::IsolatedAssistanceGuest,
+        );
+        register_assistance_guard(sid, guard);
+        assert_eq!(
+            validate_assistance_ws_attach(sid, None),
+            Err("assistance_viewer_identity_unbound")
+        );
+        assert_eq!(
+            validate_assistance_ws_attach(sid, Some("dev_owner_macbook")),
+            Err("assistance_observe_not_authorized")
+        );
+        assert_eq!(validate_assistance_ws_attach(sid, Some("usr_owner_a")), Ok(()));
+        remove_assistance_guard(sid);
     }
 }

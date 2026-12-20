@@ -179,6 +179,14 @@ impl StandingAdmissionGate {
         self.frozen_reason.as_deref()
     }
 
+    /// Return the current monotonic revocation revision watermark for `(org_id, subject_id)`.
+    pub fn revocation_watermark(&self, org_id: &str, subject_id: &str) -> u64 {
+        self.revocation_watermarks
+            .get(&(org_id.to_string(), subject_id.to_string()))
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// Record a standing revocation at `new_revision`, immediately invalidating
     /// any active leases for `(org_id, subject_id)` at an older revision.
     pub fn record_revocation(

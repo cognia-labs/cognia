@@ -370,7 +370,7 @@ pub async fn cancel_run_handler(
     }
 }
 
-fn parse_last_event_id(headers: &HeaderMap) -> Result<u64, Problem> {
+pub(crate) fn parse_last_event_id(headers: &HeaderMap) -> Result<u64, Problem> {
     let Some(raw) = headers.get("last-event-id") else {
         return Ok(0);
     };
@@ -463,7 +463,7 @@ struct EventStreamState {
     request_id: String,
 }
 
-fn sse_event(value: Value) -> Event {
+pub(crate) fn sse_event(value: Value) -> Event {
     let sequence = value.get("sequence").and_then(Value::as_u64).unwrap_or(0);
     let event_type = value
         .get("type")

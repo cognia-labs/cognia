@@ -1920,6 +1920,115 @@ fn runtime_session_response(
     Ok(response)
 }
 
+/// Enforce multi-tenant per-member browser scoping before dispatching any browser RPC (ADR-0272 §4.3).
+/// Fails closed when scoped coordinates (`orgId`, `memberId`, `workspaceId`, `runId`,
+/// `sessionGeneration`) are omitted or mismatch the active person partition.
+fn enforce_multi_tenant_browser_rpc_scope(
+    name: &str,
+    args: &Value,
+    tenant_id: &str,
+) -> Result<(), BrowserGatewayError> {
+    if crate::deployment::deployment_mode() != crate::deployment::DeploymentMode::MultiTenant {
+        return Ok(());
+    }
+    if name == "agent.kill-all" {
+        return Err(BrowserGatewayError::new(
+            "agent_kill_all_forbidden_in_multi_tenant",
+            "multi-tenant browser gateway call refused: agent_kill_all_forbidden_in_multi_tenant",
+        ));
+    }
+    let person = crate::person_partition::current();
+    let workspace_id = args
+        .get("workspaceId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let using_singleton = args
+        .get("usingSingletonFallback")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || (name != "browser_runtime_status" && workspace_id.is_none());
+    let expected = ScopedBrowserEndpointKey {
+        org_id: person
+            .as_ref()
+            .map(|p| p.org_id.clone())
+            .unwrap_or_else(|| tenant_id.to_string()),
+        member_id: person
+            .as_ref()
+            .map(|p| p.user_id.clone())
+            .unwrap_or_default(),
+        workspace_id: workspace_id.unwrap_or_default().to_string(),
+        run_id: args
+            .get("expectedRunId")
+            .or_else(|| args.get("runId"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        session_generation: args
+            .get("expectedSessionGeneration")
+            .or_else(|| args.get("sessionGeneration"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+    };
+    let presented = ScopedBrowserEndpointKey {
+        org_id: args
+            .get("orgId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        member_id: args
+            .get("memberId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        workspace_id: workspace_id.unwrap_or_default().to_string(),
+        run_id: args
+            .get("presentedRunId")
+            .or_else(|| args.get("runId"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        session_generation: args
+            .get("presentedSessionGeneration")
+            .or_else(|| args.get("sessionGeneration"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+    };
+    // Require non-empty authenticated coordinates for state-mutating / session RPCs.
+    if name != "browser_runtime_status"
+        && name != "browser_capability"
+        && (presented.org_id.is_empty()
+            || presented.member_id.is_empty()
+            || presented.run_id.is_empty()
+            || presented.session_generation == 0)
+    {
+        return Err(BrowserGatewayError::new(
+            "browser_endpoint_scope_mismatch",
+            "multi-tenant browser gateway call requires explicit orgId, memberId, workspaceId, runId, and sessionGeneration",
+        ));
+    }
+    let audience = match args.get("ticketAudience").and_then(Value::as_str) {
+        Some("observe_only") | Some("observe") => BrowserTicketAudience::Observe,
+        Some("agent_turn") => BrowserTicketAudience::AgentTurn,
+        Some("control") => BrowserTicketAudience::Control,
+        _ if name == "browser_runtime_status" || name == "browser_capability" => {
+            BrowserTicketAudience::Observe
+        }
+        _ => BrowserTicketAudience::Observe,
+    };
+    let action = match name {
+        "browser_runtime_status" | "browser_capability" => "status.read",
+        other => other,
+    };
+    validate_scoped_browser_gateway_call(&expected, &presented, audience, action, using_singleton)
+        .map_err(|code| {
+            BrowserGatewayError::new(
+                code,
+                format!("multi-tenant browser gateway call refused: {code}"),
+            )
+        })
+}
+
 #[cfg(feature = "workspace-runtime-exec")]
 pub async fn dispatch_browser_rpc(
     name: &str,
@@ -1927,6 +2036,7 @@ pub async fn dispatch_browser_rpc(
     tenant_id: &str,
     device_id: &str,
 ) -> Result<Value, BrowserGatewayError> {
+    enforce_multi_tenant_browser_rpc_scope(name, &args, tenant_id)?;
     if name == "browser_runtime_status" {
         let workspace_id = args.get("workspaceId").and_then(Value::as_str);
         return serde_json::to_value(browser_runtime_status(workspace_id).await).map_err(|error| {
@@ -2117,9 +2227,10 @@ async fn dispatch_workspace_browser_rpc(
 pub async fn dispatch_browser_rpc(
     name: &str,
     args: Value,
-    _account_id: &str,
+    account_id: &str,
     _device_id: &str,
 ) -> Result<Value, BrowserGatewayError> {
+    enforce_multi_tenant_browser_rpc_scope(name, &args, account_id)?;
     if name == "browser_runtime_status" {
         let workspace_id = args.get("workspaceId").and_then(Value::as_str);
         return serde_json::to_value(browser_runtime_status(workspace_id).await).map_err(|error| {
