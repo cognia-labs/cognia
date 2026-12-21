@@ -3,7 +3,8 @@
 // over: it publishes the figure snapshot (look and do not disturb) on the
 // figure bridge, answers the figure's skin-asset requests, and runs what the
 // figure asks for (open the pet conversation, do not disturb, open Settings).
-// It renders nothing; `PetMount` mounts it while the pet is on.
+// On the desktop it also mounts the pet card's bridge host (`PetCardHost`).
+// It draws nothing; `PetMount` mounts it while the pet is on.
 
 "use client"
 
@@ -29,6 +30,7 @@ import { petSettingsHref } from "@/lib/pet/settings-panes"
 import { loadLive2dSkinAsset } from "@/lib/pet/skin-assets"
 import { isTauri } from "@/lib/platform/detect"
 import { showMainWindow } from "@/lib/tauri/overlay-windows"
+import { PetCardHost } from "./pet-card-host"
 
 /** Run a do-not-disturb request from the figure's menu. */
 export function runFigureDndRequest(request: PetFigureDndRequest): void {
@@ -120,7 +122,8 @@ export function PetMainRuntime({ settings }: { settings: Readonly<AppSettings> }
     for (const asset of assetsRef.current) asset.sync()
   }, [snapshot])
 
-  return null
+  // The card is a separate Tauri window; the browser has none to answer.
+  return isTauri() ? <PetCardHost /> : null
 }
 
 export default PetMainRuntime

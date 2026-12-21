@@ -1,0 +1,282 @@
+import {
+  decodePetCardReply,
+  decodePetCardRequest,
+  decodePetCardRequestMessage,
+  isPetCardSnapshot,
+  petCardRunStatus,
+  PET_CARD_SOURCE,
+} from "./protocol"
+
+const base = { requestId: "r1", source: PET_CARD_SOURCE }
+
+describe("decodePetCardRequest", () => {
+  it("accepts every kind with its fields", () => {
+    expect(decodePetCardRequest({ ...base, kind: "snapshot" })).toEqual({
+      ...base,
+      kind: "snapshot",
+    })
+    expect(decodePetCardRequest({ ...base, kind: "presence" })).toEqual({
+      ...base,
+      kind: "presence",
+    })
+    expect(decodePetCardRequest({ ...base, kind: "presence", leaving: true })).toEqual({
+      ...base,
+      kind: "presence",
+      leaving: true,
+    })
+    expect(
+      decodePetCardRequest({
+        ...base,
+        kind: "timeline",
+        conversationId: "c",
+        cursor: "k",
+        limit: 5,
+      })
+    ).toEqual({ ...base, kind: "timeline", conversationId: "c", cursor: "k", limit: 5 })
+    expect(
+      decodePetCardRequest({
+        ...base,
+        kind: "turnMessages",
+        conversationId: "c",
+        request: { turnKey: "t", revision: 3, detailRevision: 2, sessionId: "other" },
+      })
+    ).toEqual({
+      ...base,
+      kind: "turnMessages",
+      conversationId: "c",
+      request: { turnKey: "t", revision: 3, detailRevision: 2 },
+    })
+    expect(
+      decodePetCardRequest({
+        ...base,
+        kind: "media",
+        conversationId: "c",
+        hash: "ab",
+        variant: "thumbnail",
+      })
+    ).toMatchObject({ kind: "media", hash: "ab", variant: "thumbnail" })
+    expect(
+      decodePetCardRequest({
+        ...base,
+        kind: "send",
+        conversationId: "c",
+        clientRequestId: "x",
+        text: "hi",
+      })
+    ).toMatchObject({ kind: "send", clientRequestId: "x", text: "hi" })
+    expect(decodePetCardRequest({ ...base, kind: "abort", conversationId: "c" })).toMatchObject({
+      kind: "abort",
+    })
+    expect(
+      decodePetCardRequest({
+        ...base,
+        kind: "approve",
+        conversationId: "c",
+        approvalRequestId: "a",
+        decision: "deny",
+        message: "back it up first",
+      })
+    ).toMatchObject({ kind: "approve", decision: "deny", message: "back it up first" })
+    expect(
+      decodePetCardRequest({
+        ...base,
+        kind: "dismissApproval",
+        conversationId: "c",
+        approvalRequestId: "a",
+      })
+    ).toMatchObject({ kind: "dismissApproval", approvalRequestId: "a" })
+    expect(
+      decodePetCardRequest({ ...base, kind: "markRead", conversationId: "c", readThrough: 40 })
+    ).toMatchObject({ kind: "markRead", readThrough: 40 })
+    expect(
+      decodePetCardRequest({ ...base, kind: "clear", conversationId: "c", confirm: true })
+    ).toMatchObject({ kind: "clear", confirm: true })
+    expect(
+      decodePetCardRequest({ ...base, kind: "openInMain", target: "pet-settings" })
+    ).toMatchObject({
+      kind: "openInMain",
+      target: "pet-settings",
+    })
+    expect(decodePetCardRequest({ ...base, kind: "pickerOptions" })).toMatchObject({
+      kind: "pickerOptions",
+    })
+    expect(
+      decodePetCardRequest({ ...base, kind: "choosePet", choice: { characterId: "ch" } })
+    ).toMatchObject({ choice: { characterId: "ch" } })
+    expect(
+      decodePetCardRequest({ ...base, kind: "choosePet", choice: { template: { name: "Pebble" } } })
+    ).toMatchObject({ choice: { template: { name: "Pebble" } } })
+  })
+
+  it("rejects a request from another source, without an id, or of an unknown kind", () => {
+    expect(decodePetCardRequest({ requestId: "r", source: "pet", kind: "snapshot" })).toBeNull()
+    expect(decodePetCardRequest({ source: PET_CARD_SOURCE, kind: "snapshot" })).toBeNull()
+    expect(
+      decodePetCardRequest({ ...base, requestId: "x".repeat(513), kind: "snapshot" })
+    ).toBeNull()
+    expect(decodePetCardRequest({ ...base, kind: "delete" })).toBeNull()
+    expect(decodePetCardRequest(null)).toBeNull()
+  })
+
+  it("rejects malformed bodies whole", () => {
+    const bad = [
+      { kind: "timeline" },
+      { kind: "timeline", conversationId: "c", limit: 0 },
+      { kind: "timeline", conversationId: "c", limit: 10_000 },
+      { kind: "turnMessages", conversationId: "c", request: { turnKey: "t" } },
+      { kind: "media", conversationId: "c", hash: "ab", variant: "original" },
+      { kind: "send", conversationId: "c", clientRequestId: "x", text: "   " },
+      { kind: "send", conversationId: "c", text: "hi" },
+      { kind: "approve", conversationId: "c", approvalRequestId: "a", decision: "maybe" },
+      {
+        kind: "approve",
+        conversationId: "c",
+        approvalRequestId: "a",
+        decision: "allow",
+        updatedInput: [],
+      },
+      { kind: "markRead", conversationId: "c", readThrough: -1 },
+      { kind: "markRead", conversationId: "c", readThrough: Number.NaN },
+      { kind: "clear", conversationId: "c" },
+      { kind: "openInMain", target: "files" },
+      { kind: "choosePet", choice: { characterId: "a", template: { name: "b" } } },
+      { kind: "choosePet", choice: { template: { name: "x".repeat(121) } } },
+      { kind: "presence", leaving: "yes" },
+    ]
+    for (const body of bad) expect(decodePetCardRequest({ ...base, ...body })).toBeNull()
+  })
+
+  it("reads a request only from a request message", () => {
+    expect(
+      decodePetCardRequestMessage({ v: 1, t: "request", request: { ...base, kind: "snapshot" } })
+    ).toMatchObject({ kind: "snapshot" })
+    expect(
+      decodePetCardRequestMessage({ v: 2, t: "request", request: { ...base, kind: "snapshot" } })
+    ).toBeNull()
+    expect(
+      decodePetCardRequestMessage({ v: 1, t: "result", request: { ...base, kind: "snapshot" } })
+    ).toBeNull()
+  })
+})
+
+describe("decodePetCardReply", () => {
+  const state = {
+    conversationId: "c",
+    status: "running",
+    errorMessage: null,
+    queued: [{ id: "q", text: "later" }],
+    unread: { count: 2, readThrough: 40 },
+    revision: 7,
+  }
+
+  it("reads results, with a transcript code on a refused read", () => {
+    expect(decodePetCardReply({ v: 1, t: "result", requestId: "r", ok: true, value: 1 })).toEqual({
+      v: 1,
+      t: "result",
+      requestId: "r",
+      ok: true,
+      value: 1,
+    })
+    expect(
+      decodePetCardReply({
+        v: 1,
+        t: "result",
+        requestId: "r",
+        ok: false,
+        error: "transcript",
+        code: "TRANSCRIPT_STALE",
+      })
+    ).toMatchObject({ ok: false, error: "transcript", code: "TRANSCRIPT_STALE" })
+    expect(
+      decodePetCardReply({ v: 1, t: "result", requestId: "r", ok: false, error: "nope" })
+    ).toBeNull()
+  })
+
+  it("reads events and drops malformed ones", () => {
+    expect(decodePetCardReply({ v: 1, t: "event", event: "ready" })).toMatchObject({
+      event: "ready",
+    })
+    expect(
+      decodePetCardReply({ v: 1, t: "event", event: "conversation-changed", conversationId: null })
+    ).toMatchObject({ conversationId: null })
+    expect(decodePetCardReply({ v: 1, t: "event", event: "state", state })).toMatchObject({
+      event: "state",
+      state,
+    })
+    expect(
+      decodePetCardReply({ v: 1, t: "event", event: "state", state: { ...state, status: "busy" } })
+    ).toBeNull()
+    expect(
+      decodePetCardReply({
+        v: 1,
+        t: "event",
+        event: "approvals",
+        conversationId: "c",
+        approvals: [{ requestId: "a", sessionId: "c" }],
+      })
+    ).toMatchObject({ event: "approvals" })
+    expect(
+      decodePetCardReply({
+        v: 1,
+        t: "event",
+        event: "approvals",
+        conversationId: "c",
+        approvals: [{}],
+      })
+    ).toBeNull()
+    expect(decodePetCardReply({ v: 1, t: "event", event: "other" })).toBeNull()
+  })
+})
+
+describe("petCardRunStatus", () => {
+  it("maps the chat statuses", () => {
+    expect(petCardRunStatus("streaming")).toBe("running")
+    expect(petCardRunStatus("awaiting_approval")).toBe("awaiting-approval")
+    expect(petCardRunStatus("error")).toBe("error")
+    expect(petCardRunStatus("idle")).toBe("idle")
+    expect(petCardRunStatus(undefined)).toBe("idle")
+  })
+})
+
+describe("isPetCardSnapshot", () => {
+  it("accepts a snapshot with and without a pet", () => {
+    expect(
+      isPetCardSnapshot({
+        pet: null,
+        conversationId: null,
+        dndUntil: null,
+        state: null,
+        approvals: [],
+        liveTail: [],
+      })
+    ).toBe(true)
+    expect(
+      isPetCardSnapshot({
+        pet: { id: "p", name: "Pebble" },
+        conversationId: "c",
+        dndUntil: 5,
+        state: {
+          conversationId: "c",
+          status: "idle",
+          errorMessage: null,
+          queued: [],
+          unread: { count: 0, readThrough: 0 },
+          revision: 1,
+        },
+        approvals: [],
+        liveTail: [],
+      })
+    ).toBe(true)
+    expect(
+      isPetCardSnapshot({
+        pet: null,
+        conversationId: 3,
+        dndUntil: null,
+        state: null,
+        approvals: [],
+        liveTail: [],
+      })
+    ).toBe(false)
+    expect(isPetCardSnapshot(null)).toBe(false)
+  })
+})

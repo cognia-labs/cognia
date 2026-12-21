@@ -1,7 +1,7 @@
 # 桌宠对话伴侣实施计划（ADR-0273）
 
 日期：2026-12-20
-状态：已评审（2026-12-20，Q1–Q7 与第 13 节新增默认值全部采纳建议）；ADR-0273 已接受；P1 进行中（WP1、WP2、WP3 与 WP7 远程部分已实现）
+状态：已评审（2026-12-20，Q1–Q7 与第 13 节新增默认值全部采纳建议）；ADR-0273 已接受；P1 进行中（WP1、WP2、WP3、WP4 与 WP7 远程部分已实现；WP4 的立绘未读角标与气泡随后提交）
 关联：[ADR-0273](../content/docs/en/adr/0273-the-desktop-pet-is-an-agent-you-talk-to-in-one-conversation.md)（取代 ADR-0058，修订 ADR-0219）；术语见 `CONTEXT.md`「Desktop pet」一节。
 深度：重（UI、Dexie、AI 运行时、Tauri 窗口与 capability、插件契约、配对协议、工作流节点、`cognia-plugins` 仓库）
 证据基线：`dev` 的 `6548df4602`。下文「已确认」指在该版本代码里读到；「推断」指由已确认事实推出；「待定」指需评审或真机才能决定。
@@ -76,21 +76,21 @@
 ```mermaid
 flowchart LR
   subgraph Card["桌宠卡片窗口 pet-card"]
-    CV["对话视图<br/>applySdkEvent"]
-    CB["ComposerBox compactLayout"]
+    CV["对话视图<br/>时间线分页 + applySdkEvent"]
+    CB["紧凑输入框"]
     TR["活动托盘"]
   end
   subgraph Figure["立绘窗口 pet"]
     FG["表情 / 拖拽投掷 / 视线"]
   end
   subgraph Main["主窗口"]
-    BR["桌宠桥服务<br/>pet://request"]
+    BR["桌宠桥服务<br/>cognia-pet-card"]
     PR["桌宠运行时<br/>推送 · 投递 · 立绘状态"]
     CH["聊天运行时<br/>resolveSendOptions · Dexie"]
     AT["灵动岛投影 · 未读 · 已查看"]
   end
   SC[("Node sidecar")]
-  CB -->|send / approve / history| BR --> CH -->|sendPrompt| SC
+  CB -->|send / approve / timeline| BR --> CH -->|sendPrompt| SC
   SC -->|"claude://message 广播"| CV
   SC -->|"claude://message"| CH
   PR -->|"runAndCaptureAssistantReply"| SC
@@ -100,16 +100,16 @@ flowchart LR
 
 ### 3.2 关键决定
 
-| 决定           | 选择                                                                                                     | 备选                                           | 理由                                                                        | 代价                                         |
-| -------------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------- |
-| 卡片如何流式   | 订阅广播 `claude://message`，按会话过滤，用 `applySdkEvent` 归约                                         | 主窗口转发增量；借用 `transcript://live` 帧    | 广播已到达所有窗口（`host.rs:56`），归约器已是纯函数且手机端已这样用        | 卡片需处理“快照与直播帧的衔接”（§5）         |
-| 卡片如何写     | 照搬 glance 的请求-响应通道，事件名 `pet://request` / `pet://result`                                     | 卡片直接调 sidecar IPC；卡片直写 Dexie         | 发送参数只在主窗口解析；Dexie 单写者                                        | 每次操作多一次窗口间往返（本机事件，毫秒级） |
-| 审批如何到卡片 | 卡片打开时在主窗口登记为桌宠对话的「打开窗格」，审批经桥推给卡片                                         | 让 `isSessionOpen` 永远对桌宠对话为真          | 否则审批会被自动拒绝；按窗格登记，卡片关闭时恢复原规则                      | 需给 `isSessionOpen` 增加“外部窗格”来源      |
-| 桌宠状态存放   | 新单例表 `petState`（Q1）                                                                                | 继续用 `petProfile` 改形状；放进 `petSettings` | `petProfile` 满是养成字段，留名会误导；计数器与指针不是设置，不该随设置同步 | Dexie 多一张表                               |
-| 桌宠对话标记   | `petState.conversationId` 指针（Q2）                                                                     | 新 `SessionKind` "pet"                         | 不动遍布全仓库的 `kind` 分支；配对设备上本来就是普通对话                    | 侧栏判断“是否桌宠对话”要读 `petState`        |
-| 推送执行       | `runAndCaptureAssistantReply` + 新 `ExecutionLegKind` "pet"（Q4）                                        | 复用 "scheduled"                               | 用量与执行面板能单列桌宠推送                                                | 驾驶舱标签与筛选加一项                       |
-| 兴趣简报       | 两步：研究在临时会话里跑，有新内容才在桌宠对话里推送（Q6）                                               | 直接在桌宠对话里跑                             | 避免对话里堆满“今天没有新消息”                                              | 每次简报两次模型调用                         |
-| 投递进入上下文 | 存为带 `petDelivery` 元数据的消息用于显示；经桌宠模块的 `context` 贡献把未读过的投递作为引用数据送给模型 | 伪造一轮用户消息                               | SDK 会话有自己的转写，写 Dexie 不会进上下文；`context` 是仓库规定的注入点   | 投递在下一轮才被模型看到                     |
+| 决定           | 选择                                                                                                                                                                                       | 备选                                                                                 | 理由                                                                                                         | 代价                                                                                          |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| 卡片如何流式   | 历史：时间线分页（与配对设备同一投影 `readTranscriptTimeline`），由共用的 `TranscriptTimelineSurface` 绘制；进行中的轮次：订阅广播 `claude://message`，按会话过滤，用 `applySdkEvent` 归约 | 主窗口转发增量；借用 `transcript://live` 帧                                          | 广播已到达所有窗口（`host.rs:56`），归约器已是纯函数且手机端已这样用；历史走现成分页，不在卡片里重建消息存储 | 卡片需处理“快照与直播帧的衔接”（§5）                                                          |
+| 卡片如何写     | 请求-响应通道 BroadcastChannel `cognia-pet-card`（与立绘桥 `cognia-pet-figure` 同一做法），信封带 `requestId`，来源必须是 `pet-card`                                                       | `emitTo` 的 `pet://request` / `pet://result`；卡片直接调 sidecar IPC；卡片直写 Dexie | 发送参数只在主窗口解析；Dexie 单写者；同源窗口间不需要 Rust 中转，浏览器里也能测                             | 每次操作多一次窗口间往返（本机，毫秒级）                                                      |
+| 审批如何到卡片 | 卡片在场时向主窗口续租（`presence`，45 秒有效、15 秒续一次），主窗口按租约对桌宠对话 `retainPane(conversationId, "pet-card")`；审批经桥推给卡片                                            | 让 `isSessionOpen` 永远对桌宠对话为真                                                | 否则审批会被自动拒绝；`isSessionOpen` 已按窗格计数，无需新增来源；租约过期或卡片离开即释放                   | 隐藏窗口的定时器可能被节流，租约可能在卡片收起时失效（P0 核实，WP5 可改为随原生窗口生命周期） |
+| 桌宠状态存放   | 新单例表 `petState`（Q1）                                                                                                                                                                  | 继续用 `petProfile` 改形状；放进 `petSettings`                                       | `petProfile` 满是养成字段，留名会误导；计数器与指针不是设置，不该随设置同步                                  | Dexie 多一张表                                                                                |
+| 桌宠对话标记   | `petState.conversationId` 指针（Q2）                                                                                                                                                       | 新 `SessionKind` "pet"                                                               | 不动遍布全仓库的 `kind` 分支；配对设备上本来就是普通对话                                                     | 侧栏判断“是否桌宠对话”要读 `petState`                                                         |
+| 推送执行       | `runAndCaptureAssistantReply` + 新 `ExecutionLegKind` "pet"（Q4）                                                                                                                          | 复用 "scheduled"                                                                     | 用量与执行面板能单列桌宠推送                                                                                 | 驾驶舱标签与筛选加一项                                                                        |
+| 兴趣简报       | 两步：研究在临时会话里跑，有新内容才在桌宠对话里推送（Q6）                                                                                                                                 | 直接在桌宠对话里跑                                                                   | 避免对话里堆满“今天没有新消息”                                                                               | 每次简报两次模型调用                                                                          |
+| 投递进入上下文 | 存为带 `petDelivery` 元数据的消息用于显示；经桌宠模块的 `context` 贡献把未读过的投递作为引用数据送给模型                                                                                   | 伪造一轮用户消息                                                                     | SDK 会话有自己的转写，写 Dexie 不会进上下文；`context` 是仓库规定的注入点                                    | 投递在下一轮才被模型看到                                                                      |
 
 ## 4. 契约与数据
 
@@ -127,22 +127,34 @@ flowchart LR
 
 ### 4.2 桌宠桥
 
-请求从 `pet-card` 发往主窗口（`emitTo("main", "pet://request", req)`），主窗口回 `pet://result`。形状照 `parseGlanceRequest` 校验：未知 `kind`、缺 `requestId`、来源窗口不是 `pet-card` 一律拒绝。超时 10 秒，超时的请求在卡片上显示可重试的错误。
+实现：`lib/pet/card/`（`protocol.ts` 形状与解码、`bridge.ts` 两端、`service.ts` 主窗口服务、`transcript-source.ts` 卡片的转写源、`live-tail.ts` 帧归约、`main-state.ts` 状态推导），主窗口端由 `components/pet/pet-card-host.tsx` 接线，`PetMainRuntime` 只在 Tauri 里挂载它。
 
-| `kind`                  | 入参                                                        | 结果                                                                                                       | 幂等                            |
-| ----------------------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| `snapshot`              | —                                                           | 当前桌宠（id、名称、头像、皮肤）、`conversationId`、最新一页消息、`cursor`、待答审批、运行状态、未读、勿扰 | 只读                            |
-| `history`               | `cursor`、`limit ≤ 50`                                      | 一页更早的消息                                                                                             | 只读                            |
-| `send`                  | `clientRequestId`、`content`（文本与附件引用，P2 起含附件） | `{ userMessageId }` 或错误 `no-pet` / `busy` / `pii-blocked` / `failed`                                    | 同一 `clientRequestId` 只发一次 |
-| `abort`                 | —                                                           | 结果                                                                                                       | 重复无副作用                    |
-| `approve`               | `requestId`、`decision`、可选修改后的入参                   | 结果                                                                                                       | 已答过的返回 `already-resolved` |
-| `markRead`              | `upToMessageId`                                             | 结果                                                                                                       | 单调                            |
-| `clear`                 | `confirm: true`                                             | 新 `conversationId`                                                                                        | 重复只清一次                    |
-| `openInMain`            | 目标（对话 id 或活动行）                                    | 结果                                                                                                       | —                               |
-| `activity`（P3）        | —                                                           | 托盘快照                                                                                                   | 只读                            |
-| `attachmentChunk`（P2） | `uploadId`、序号、字节                                      | 结果                                                                                                       | 按序号去重                      |
+通道是 BroadcastChannel `cognia-pet-card`（立绘桥 `cognia-pet-figure` 的同一做法）。信封 `{ v: 1, t: "request" | "result" | "event" }`；请求带 `requestId` 与 `source: "pet-card"`，主窗口逐字段校验：未知 `kind`、缺 `requestId`、来源不是卡片一律不执行（格式错的请求回 `failed`）。超时 10 秒；卡片连接时按 1s、3s、7s 重试，仍无应答显示“打开主窗口”。改写类请求（`send`、`abort`、`approve`、`dismissApproval`、`markRead`、`clear`、`choosePet`）按 `requestId` 记住答复（最近 128 条），重发得到同一答复；凡带 `conversationId` 的请求先核对它仍是桌宠对话，否则回 `conversation-changed`（无桌宠时 `no-pet`）。
 
-主窗口发往卡片的事件：`pet://conversation-changed`（换桌宠或清空）、`pet://approvals`、`pet://activity`（P3）。发往立绘：`pet://figure-state`（`speaking`、`listening`、`unread`、托盘最高状态、勿扰）。旧的 `cross-window-bridge` 整体删除。
+| `kind`                  | 入参                                                                                              | 结果                                                                                              | 幂等                                               |
+| ----------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `snapshot`              | —                                                                                                 | 桌宠 Character（无则 `null`）、`conversationId`、`dndUntil`、对话状态、待答审批、进行中轮次的消息 | 只读                                               |
+| `presence`              | 可选 `leaving`                                                                                    | `{ held }`：主窗口为桌宠对话登记卡片窗格，45 秒内未续则释放                                       | 续租                                               |
+| `timeline`              | 时间线分页请求（`TRANSCRIPT_TIMELINE_PAGE_MAX`）                                                  | 一页时间线（配对设备同一投影）；转写错误码（如 `TRANSCRIPT_STALE`）原样返回                       | 只读                                               |
+| `turnMessages`          | 轮次详情分页请求                                                                                  | 该轮的一页消息                                                                                    | 只读                                               |
+| `media`                 | `conversationId`、64 位十六进制哈希、`thumbnail` / `canonical`                                    | 字节与类型；只给该对话引用过的媒体                                                                | 只读                                               |
+| `send`                  | `conversationId`、`clientRequestId`、`text`                                                       | 输入进入转写即 `accepted`（不等轮次结束），或 `busy` / `failed`                                   | 同一 `conversationId` + `clientRequestId` 只发一次 |
+| `abort`                 | `conversationId`                                                                                  | `stopped` 或 `idle`                                                                               | 重复无副作用                                       |
+| `approve`               | `conversationId`、`approvalRequestId`、`decision`、可选 `message` / `updatedInput` / `forRequest` | 结果；已答过回 `already-resolved`，不允许“总是允许”回 `not-permitted`                             | 按 `requestId`                                     |
+| `dismissApproval`       | `conversationId`、`approvalRequestId`                                                             | 只清掉已中断的审批提示                                                                            | 重复无副作用                                       |
+| `markRead`              | `conversationId`、`readThrough`（卡片看到的未读水位）                                             | 结果；水位之后到达的消息不被清掉                                                                  | 单调                                               |
+| `clear`                 | `conversationId`、`confirm: true`                                                                 | 新 `conversationId` 与旧对话是否保留                                                              | 按 `requestId`                                     |
+| `openInMain`            | `conversation` 或 `pet-settings`                                                                  | 结果                                                                                              | —                                                  |
+| `pickerOptions`         | —                                                                                                 | 可选的 Character（id、名称、头像色与表情）                                                        | 只读                                               |
+| `choosePet`             | `{ characterId }` 或 `{ template: { name } }`                                                     | 新桌宠对话 id                                                                                     | 按 `requestId`                                     |
+| `activity`（P3）        | —                                                                                                 | 托盘快照                                                                                          | 只读                                               |
+| `attachmentChunk`（P2） | `uploadId`、序号、字节                                                                            | 结果                                                                                              | 按序号去重                                         |
+
+错误码：`no-pet`、`conversation-changed`、`busy`、`already-resolved`、`not-permitted`、`not-found`、`transcript`（带原错误码）、`unavailable`、`failed`。计划初稿里的 `pii-blocked` 不存在：用户打的字不过门禁（§6）。`send` 不返回 `userMessageId`：发送参数没有调用方指定 id 的入口，卡片显示待发气泡，直到时间线修订号越过受理时的修订号。
+
+主窗口发往卡片的事件：`ready`（主窗口桥启动）、`conversation-changed`（换桌宠、清空、桌宠 Character 改名或换头像）、`state`（运行状态、错误、排队的追问、未读与水位、转写修订号；去重后才发）、`approvals`、`activity`（P3）。发往立绘的 `pet://figure-state`（`speaking`、`listening`、`unread`、托盘最高状态、勿扰）随 WP6。旧的 `cross-window-bridge` 已在 WP1 删除。
+
+**卡片的绘制。** 卡片没有本地库：账户数据库只在主窗口解锁，未启动运行时的窗口打开 `getDb` 会读到旧库。所以卡片用主聊天的共用渲染器，在消息渲染上下文里打开 `storeless`：读写本地库的部件（子代理、Squad、派生任务、项目线程、建议线程、视频任务）画成一行“在主窗口查看”，其余部件跳过本地读取，媒体只经 `media` 请求取字节。输入框是卡片自己的紧凑输入框（Enter 发送、Shift+Enter 换行、输入法组合中不发送、失败退回文字），`ComposerBox` 依赖主输入框的状态与 Dexie 草稿，不在卡片里用；附件、截屏、听写随 P2。
 
 ### 4.3 数据
 
@@ -216,19 +228,20 @@ stateDiagram-v2
 
 ## 5. 失败、并发与恢复
 
-| 情况                         | 处理                                                                                                                                    |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| 卡片打开时轮次正在流式       | 先订阅帧并缓存，再请求 `snapshot`；快照到达后按消息 id 用 `applySdkEvent` 重放缓存帧（同 id 覆盖），与 `use-remote-session-stream` 一致 |
-| 主窗口未就绪或桥超时         | 卡片显示“正在连接主窗口”并重试三次（1s、3s、7s），失败给出“打开主窗口”按钮                                                              |
-| 重复点击发送                 | `clientRequestId` 去重；主窗口对同一 id 返回第一次的结果                                                                                |
-| 用户发送时推送正在跑         | 用户轮次优先：推送在 `deferred` 等待；用户轮次进行中到达的推送触发同样延后                                                              |
-| 卡片关闭时有审批             | 卡片关闭即在主窗口注销窗格，回到原规则；若主窗口也没打开该对话，审批按现有规则自动拒绝，并在桌宠对话里留下“已自动拒绝”的系统行          |
-| 桌宠 Character 被删除        | `petState.characterId` 置空，对话变普通对话，下次打开卡片重新选择                                                                       |
-| 桌宠对话在主窗口被归档或删除 | 侧栏对桌宠对话只提供「清空对话」；若被其他路径删除，下次 `snapshot` 时新建并更新指针                                                    |
-| 应用崩溃                     | 卡片与立绘按 `PetSettings` 重开；推送账本在 `petState`，不会重复推送；正在跑的推送随租约丢失，不补发                                    |
-| 跨日                         | 账本按本地日期滚动；时区变化以新日期为准                                                                                                |
-| 旧数据                       | 升版本后养成表消失；`storageLayout` 不变，不触发重置                                                                                    |
-| 投递时桌宠关闭               | 拒绝并返回 `pet-unavailable`，不排队                                                                                                    |
+| 情况                         | 处理                                                                                                                                                                                                                                                                                                       |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 卡片打开时轮次正在流式       | 先订阅帧并缓存，再请求 `snapshot`（含主窗口里进行中轮次的消息）；快照到达后只重放可安全重放的帧：assistant、user、result、rate_limit_event 与 `message_start` / `message_delta` / `message_stop`（同 id 覆盖）。逐 token 增量与块开始被丢弃，因为帧没有序号，重放会重复文字；下一个完整的 assistant 帧补齐 |
+| 主窗口未就绪或桥超时         | 卡片显示“正在连接主窗口”并重试三次（1s、3s、7s），失败给出“打开主窗口”按钮                                                                                                                                                                                                                                 |
+| 重复点击发送                 | `clientRequestId` 去重；主窗口对同一 id 返回第一次的结果                                                                                                                                                                                                                                                   |
+| 用户发送时推送正在跑         | 用户轮次优先：推送在 `deferred` 等待；用户轮次进行中到达的推送触发同样延后                                                                                                                                                                                                                                 |
+| 卡片关闭时有审批             | 卡片离开（`pagehide` 发 `presence leaving`）或 45 秒未续租即在主窗口释放窗格，回到原规则；若主窗口也没打开该对话，审批按现有规则自动拒绝，并在桌宠对话里留下“已自动拒绝”的系统行                                                                                                                           |
+| 卡片窗口被隐藏时定时器被节流 | 租约可能过期，审批回到原规则。P0 核实隐藏 WebView 的定时器行为；若被节流，WP5 把租约改为随原生窗口的显示与关闭                                                                                                                                                                                             |
+| 桌宠 Character 被删除        | `petState.characterId` 置空，对话变普通对话，下次打开卡片重新选择                                                                                                                                                                                                                                          |
+| 桌宠对话在主窗口被归档或删除 | 侧栏对桌宠对话只提供「清空对话」；若被其他路径删除，下次 `snapshot` 时新建并更新指针                                                                                                                                                                                                                       |
+| 应用崩溃                     | 卡片与立绘按 `PetSettings` 重开；推送账本在 `petState`，不会重复推送；正在跑的推送随租约丢失，不补发                                                                                                                                                                                                       |
+| 跨日                         | 账本按本地日期滚动；时区变化以新日期为准                                                                                                                                                                                                                                                                   |
+| 旧数据                       | 升版本后养成表消失；`storageLayout` 不变，不触发重置                                                                                                                                                                                                                                                       |
+| 投递时桌宠关闭               | 拒绝并返回 `pet-unavailable`，不排队                                                                                                                                                                                                                                                                       |
 
 ## 6. 安全、隐私与权限
 
@@ -238,7 +251,7 @@ stateDiagram-v2
 - **插件权限。** `pet:deliver` 安装时授予；每源每日上限和屏蔽在主窗口执行，插件无法绕过；限流表加 `pet:deliver`。
 - **Agent 投递。** 来源键 = 对话 id；桌宠对话不能投递给自己，避免循环。
 - **卡片 capability。** 只开 http(s)/mailto 链接；文件对话框只读；不授予文件系统或 shell 权限。
-- **桥。** 只接受来自 `pet-card` 窗口标签的请求；所有入参校验后才执行。
+- **桥。** BroadcastChannel 只在同源文档之间传递：插件 webview 是不带 `allow-same-origin` 的不透明源，加载外部网址的预览框架属于对方的源，都收不到也发不出 `cognia-pet-card`。主窗口只执行 `source` 为 `pet-card`、逐字段校验通过的请求，且只对当前桌宠对话执行。
 
 ## 7. 可观测性
 
@@ -305,7 +318,7 @@ stateDiagram-v2
 | WP1 删除养成   | 删 `lib/pet/` 的 achievements、care、economy、needs、xp、stats、soul、state、bubbles（模板与 speak）、interaction、events（来源、总线、跨窗口桥）、tasks、audio、console 动作、`behavior/locomotion-fsm.ts` 与 `wander-config.ts`、`llm/persona.ts` 与 `history.ts` 与 `recall.ts`、`chat/`；`components/pet/` 的养成组件与 `console/` 大部分；`hooks/pet/` 对应 hook；`stores/pet/`；`lib/db/pet-conversation.ts`；`/pet` 斜杠命令去掉照护参数；模块 `dependsOn` 缩减；插件、Agent 工具、工作流节点按 §4.5 的 P1 列删除；kit 重建一次 | P0       | `audit:modules`、`plugin:contract:check`、工作流对齐测试 |
 | WP2 数据       | Dexie 升版本（§4.3），`petState` 类型与访问层，`PetSettings` 改形，同步处理器只留绑定                                                                                                                                                                                                                                                                                                                                                                                                                                                  | WP1      | 迁移测试：旧库升级后养成表不存在，皮肤表数据完整         |
 | WP3 桌宠与对话 | 首次选择页与内置桌宠模板（注册到 Prompt Center）、`petState.characterId` / `conversationId`、侧栏置顶与标识、「清空对话」、换桌宠规则                                                                                                                                                                                                                                                                                                                                                                                                  | WP2      | 单元测试 + 浏览器验收                                    |
-| WP4 桥与卡片   | `pet://request` 服务与客户端、卡片路由与视图（`applySdkEvent` + 帧缓存重放）、`ComposerBox compactLayout`、审批窗格登记（`isSessionOpen` 外部来源）、未读角标与立绘气泡、`markRead`                                                                                                                                                                                                                                                                                                                                                    | WP3      | 桥契约测试、审批不被自动拒绝的测试                       |
+| WP4 桥与卡片   | 桌宠桥服务与客户端（§4.2）、卡片路由与视图（时间线分页 + `applySdkEvent` 帧缓存重放）、无本地库渲染、紧凑输入框、审批窗格租约、未读角标与立绘气泡、`markRead`                                                                                                                                                                                                                                                                                                                                                                          | WP3      | 桥契约测试、审批不被自动拒绝的测试                       |
 | WP5 窗口       | `pet-card` 窗口与 `PetCardPanel`、毛玻璃分级、降低透明度、卡片定位与钉住、Esc 收起、原生右键菜单、删 `popup.rs` 与 `pet-popup` 路由、`pet-card.json`、快捷键默认不绑定与首次提示、全屏设置、点击穿透默认关                                                                                                                                                                                                                                                                                                                             | P0       | Rust 测试、Tauri 冒烟                                    |
 | WP6 立绘       | 用 `pet://figure-state` 驱动表情；保留拖拽投掷与视线；删游走与攀爬；遮挡判断保留 `surfaces.rs`（Q5）                                                                                                                                                                                                                                                                                                                                                                                                                                   | WP4      | `cursor-position.spec.ts`                                |
 | WP7 设置与远程 | 设置 → 桌宠按 ADR-0273 §13 重做；文案统一为「桌宠」；配对协议按 §4.5 删改；远程页缩为立绘、勿扰、打开桌宠对话；ADR-0219 页面与 `me/pet` 路由改写                                                                                                                                                                                                                                                                                                                                                                                       | WP2、WP3 | `companion-api:check`、远程分派测试                      |
@@ -394,18 +407,20 @@ stateDiagram-v2
 
 ## 进度
 
-| 阶段                                                                | 状态   | 提交       |
-| ------------------------------------------------------------------- | ------ | ---------- |
-| ADR-0273、ADR-0058/0219 状态、`CONTEXT.md`、`SUBSYSTEMS.md`、本计划 | 已提交 | 见 git log |
-| P0 真机前置                                                         | 未开始 | —          |
-| P1 对话伴侣骨架                                                     | 进行中 | —          |
-| P1 WP1 删除养成                                                     | 已提交 | 0d0877b749 |
-| P1 WP2 数据                                                         | 已提交 | 0d0877b749 |
-| P1 WP7 远程页与配对协议部分（`pet_get` 缩减、`pet_dnd_set`）        | 已提交 | 0d0877b749 |
-| P1 WP3 桌宠与对话（含远程页「打开桌宠对话」）                       | 已提交 | 见 git log |
-| P2 输入能力                                                         | 未开始 | —          |
-| P3 推送、投递、活动托盘                                             | 未开始 | —          |
-| P4 实时语音                                                         | 未开始 | —          |
+| 阶段                                                                   | 状态   | 提交                               |
+| ---------------------------------------------------------------------- | ------ | ---------------------------------- |
+| ADR-0273、ADR-0058/0219 状态、`CONTEXT.md`、`SUBSYSTEMS.md`、本计划    | 已提交 | 见 git log                         |
+| P0 真机前置                                                            | 未开始 | —                                  |
+| P1 对话伴侣骨架                                                        | 进行中 | —                                  |
+| P1 WP1 删除养成                                                        | 已提交 | 0d0877b749                         |
+| P1 WP2 数据                                                            | 已提交 | 0d0877b749                         |
+| P1 WP7 远程页与配对协议部分（`pet_get` 缩减、`pet_dnd_set`）           | 已提交 | 0d0877b749                         |
+| P1 WP3 桌宠与对话（含远程页「打开桌宠对话」）                          | 已提交 | a4eb93a0df                         |
+| P1 WP4 桥与卡片（卡片窗口由 WP5 建，在此之前没有窗口加载 `/pet-card`） | 已提交 | 06d2977501、9ea96a62db、见 git log |
+| P1 WP4 立绘未读角标与气泡                                              | 未开始 | —                                  |
+| P2 输入能力                                                            | 未开始 | —                                  |
+| P3 推送、投递、活动托盘                                                | 未开始 | —                                  |
+| P4 实时语音                                                            | 未开始 | —                                  |
 
 ## 来源
 

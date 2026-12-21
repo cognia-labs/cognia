@@ -17,8 +17,9 @@ description: A figure on the desktop backed by a Character, with one pet convers
   template) with one long-lived conversation in the main chat, pinned at the head of every conversation list with a
   paw; its Delete is Clear conversation. A tap on the figure opens that conversation in the main window. Settings →
   Pet has four panes, and a paired phone or browser sees the desktop's figure, do not disturb and a way into the pet
-  conversation through `pet_get` and `pet_dnd_set`. The glass pet card, the activity tray, pushes, deliveries and live
-  voice are later ADR-0273 work and are not built yet.
+  conversation through `pet_get` and `pet_dnd_set`. The glass pet card's bridge and view are built, but no window loads
+  them until its native window lands (plan WP5). The activity tray, pushes, deliveries and live voice are later
+  ADR-0273 work and are not built yet.
 </TLDR>
 
 <StatGrid>
@@ -40,8 +41,8 @@ what the code does today.
 | Area | Today | Planned in ADR-0273 |
 | --- | --- | --- |
 | Identity | First open asks for an existing Agent or one made from the built-in pet template; Settings → Pet → Pet changes it | Done (§1) |
-| Conversation | One pet conversation in the main chat, pinned at the head of the lists; a tap on the figure opens it in the main window | Shown and continued in the glass pet card (§2, §4) |
-| Windows | The figure window only | A glass pet card beside the figure (§4–§7) |
+| Conversation | One pet conversation in the main chat, pinned at the head of the lists; a tap on the figure opens it in the main window. The card's bridge and view (`/pet-card`) are built | Shown and continued in the glass pet card (§2, §4, §5) |
+| Windows | The figure window only; the card's route and role exist, its native window is plan WP5 | A glass pet card beside the figure (§4–§7) |
 | Right-click | Native menu: talk to the pet, do not disturb, hide the pet, Settings → Pet | An "open the card" item (§4) |
 | Attention | None on the pet | Activity tray of work that needs you, is unread or is working (§8) |
 | Proactive messages | None | Greetings, watch-list briefs, schedule reminders (§9) |
@@ -54,7 +55,7 @@ what the code does today.
 ```ts
 type WindowRole =
   | "main" | "overlay" | "island" | "selection-toolbar" | "tray-panel"
-  | "usage-dock" | "chat-copilot" | "recorder-controller" | "region-picker" | "web"
+  | "usage-dock" | "chat-copilot" | "recorder-controller" | "region-picker" | "pet-card" | "web"
 ```
 
 The same static export boots into every role; `getWindowRole()` (`lib/platform/window-role.ts`) resolves it from the
@@ -160,6 +161,69 @@ and never imports the pet:
 
 With the pet switched off the topic is `null`, and the conversation is an ordinary pinned conversation. The paired
 chats show it as an ordinary conversation too.
+
+## The pet card: a view over the main window
+
+The glass pet card is a second window (role `pet-card`, label `PET_CARD_WINDOW_LABEL`, route `/pet-card`) that never
+runs a turn and never opens the account database. Its bridge, its view and the main window's side are built; the
+native window that loads `/pet-card` is plan WP5 (`open_pet_card`), so until then no window loads the route.
+
+| Part | Where | What it does |
+| --- | --- | --- |
+| Wire shapes | `lib/pet/card/protocol.ts` | Request kinds, events, error codes, constants, strict decoders |
+| Two ends of the channel | `lib/pet/card/bridge.ts` | `startMainCardBridge` (main) and `connectCardBridge` (card) over the `cognia-pet-card` BroadcastChannel |
+| The main window's service | `lib/pet/card/service.ts` | Scope check, request-id memory, send dedupe, presence lease |
+| Live wiring | `components/pet/pet-card-host.tsx` | Mounted by `PetMainRuntime` under Tauri only; answers through the chat runtime's bridges and pushes state |
+| The card's session | `hooks/pet/use-pet-card-session.ts` | Connect, snapshot, frame buffer and replay, presence renewal |
+| The card's view | `components/pet/card/` | Connecting / unreachable states, first-pet picker, conversation, compact composer |
+
+**The bridge.** Every request carries a `requestId` and `source: "pet-card"`; the main window decodes it field by field
+and answers a malformed one `failed`. A request times out after 10 seconds. While connecting, the card retries after
+1, 3 and 7 seconds and then offers to bring the main window forward. Requests that change something (`send`, `abort`,
+`approve`, `dismissApproval`, `markRead`, `clear`, `choosePet`) are remembered by `requestId`, the last 128, so a
+retried request gets the first answer. A send is also deduped by conversation and `clientRequestId`, so the card can
+retry a send whose answer was lost. Any request that names a conversation is refused with `conversation-changed`
+unless it is still the pet conversation (`no-pet` when there is no pet). The main window pushes `ready` when its end
+starts, `conversation-changed` when the pet, its conversation, or the pet Agent's name or avatar changes, `state`
+(run status, error, queued follow-ups, unread count and its watermark, transcript revision) and `approvals`, each only
+when it changed.
+
+**History and the running turn.** The card reads history as timeline pages through `timeline` and `turnMessages`,
+answered by `readTranscriptTimeline` / `readTranscriptTurnMessages` (`lib/companion/desktop-message-source.ts`), the
+same projection paired devices read, and draws them with the main chat's `TranscriptTimelineSurface` and
+`useTranscriptController`. The running turn comes from the broadcast `claude://message` frames, reduced by
+`applySdkEvent`. The card subscribes before it asks for the snapshot and buffers frames (at most 2,000). The snapshot
+carries the main window's messages for the running turn, and only replay-safe frames are replayed on top:
+`assistant`, `user`, `result`, `rate_limit_event` and the `message_start` / `message_delta` / `message_stop` stream
+events (`lib/pet/card/live-tail.ts`). Token deltas and block starts are dropped, because frames carry no sequence
+number and replaying them would repeat text; the next complete `assistant` frame fills them in. Once the timeline has
+read past the turn, the card drops its copy.
+
+**Approvals reach the card.** A permission request from a conversation that is not open is denied automatically
+(`hooks/chat/agent-chat-events.ts`). While the card is present it renews a `presence` lease every 15 seconds, and the
+main window holds a pane on the pet conversation (`retainPane(conversationId, "pet-card")`), so `isSessionOpen` is
+true. The lease lapses after 45 seconds without a renewal, and the card gives it up on `pagehide`. Whether a hidden
+card window's timers keep running is a P0 hardware check; if they are throttled, WP5 ties the lease to the native
+window's lifecycle instead.
+
+**Store-less rendering.** The account database is unlocked only in the main window, and `getDb` in a window that has
+not booted the runtime would open a different database. The card therefore sets `storeless` in the message render
+context (`lib/chat/message-render-context.ts`, read through `useStorelessRender`). Parts whose content lives in the
+database (a subagent run, a Squad run, a spawned task, a project thread, suggested threads, a video job) draw
+`StorelessPartRow`, a compact row with "Open in main window". Branch markers, side-chat source links, attachment
+source actions and learned-memory chips draw nothing; recalled memories show the snippet the turn persisted; the plan
+card, the image workbench lock, the turn changes card, kept-copy sources, message commands and platform avatars skip
+their reads. Media is resolved with `localStore: false`, so every image comes through the `media` request, which
+serves only media the conversation references. A file preview fetches nothing that needs the personal-egress check.
+
+**Writing from the card.** The composer is the card's own (`pet-card-composer.tsx`): Enter sends, Shift+Enter breaks
+the line, nothing sends during IME composition, and a refused send puts the words back. Sends go through
+`submitChatMessage` (`hooks/chat/chat-send-bridge.ts`), which settles `accepted` as soon as the input reaches the
+transcript, so the main chat's own steer-or-queue rules apply. The card shows the message as pending until the
+timeline revision moves past the one at which it was accepted. Approvals use the main chat's `PendingDecisionSurface`.
+Reading the card marks the conversation read through the watermark it was shown (`markSessionRead(id, readThrough)`),
+so a message that arrived later stays unread. The card's menu opens the conversation or Settings → Pet in the main
+window and offers Clear conversation with the pet's confirm.
 
 ## The reveal contract exists because of a real bug
 

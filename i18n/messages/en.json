@@ -38326,6 +38326,60 @@
       "useGlobal": "Default species",
       "useSvg": "Built-in vector mascot"
     },
+    "card": {
+      "approval": {
+        "heading": "{tool} needs your OK",
+        "waitingBehind": "{count, plural, one {# more is waiting} other {# more are waiting}}"
+      },
+      "composer": {
+        "label": "Message to {name}",
+        "placeholder": "Message {name}",
+        "send": "Send",
+        "sendFollowUp": "Send as a follow-up",
+        "stop": "Stop"
+      },
+      "connecting": "Connecting to the main window…",
+      "copied": "Copied",
+      "empty": "Say hello to {name}.",
+      "errors": {
+        "alreadyResolved": "That was already answered.",
+        "busy": "{name} is finishing a turn. Try again in a moment.",
+        "changed": "The conversation changed. Showing the current one.",
+        "failed": "That didn't work. Try again.",
+        "notPermitted": "This can't be allowed always.",
+        "turnFailed": "The last turn failed.",
+        "unreachable": "The main window didn't answer."
+      },
+      "menu": {
+        "label": "Pet card menu",
+        "openInMain": "Open in main window",
+        "settings": "Pet settings"
+      },
+      "openMainWindow": "Open the main window",
+      "picker": {
+        "existing": "Use an agent you have",
+        "loadFailed": "Your agents couldn't be loaded.",
+        "loading": "Loading your agents…",
+        "none": "You have no agents yet.",
+        "retry": "Retry"
+      },
+      "queued": "Queued: {text}",
+      "retry": "Try again",
+      "status": {
+        "dnd": "Do not disturb",
+        "idle": "Here",
+        "needsYou": "Needs you",
+        "working": "Working…"
+      },
+      "transcript": {
+        "collapse": "Hide turn",
+        "expand": "Show turn",
+        "loading": "Loading the conversation…",
+        "loadingOlder": "Loading earlier messages…",
+        "retry": "Retry"
+      },
+      "unreachable": "The main window isn't answering. Bring it forward, then try again."
+    },
     "commands": {
       "moveDown": "Move desktop pet down",
       "moveLeft": "Move desktop pet left",

@@ -6,6 +6,7 @@ import {
   sendAutomatedChatMessage,
   sendChatMessage,
   submitAutomatedChatMessage,
+  submitChatMessage,
   __resetChatSendBridgeForTesting,
   type ChatSendOutcome,
 } from "./chat-send-bridge"
@@ -116,6 +117,46 @@ describe("submitAutomatedChatMessage", () => {
     registerChatSendBridge(send)
     expect(submitAutomatedChatMessage("", "brief", "project-coordinator")).toBeNull()
     expect(submitAutomatedChatMessage("s-1", "  ", "project-coordinator")).toBeNull()
+    expect(send).not.toHaveBeenCalled()
+  })
+})
+
+describe("submitChatMessage", () => {
+  beforeEach(() => __resetChatSendBridgeForTesting())
+  afterEach(() => __resetChatSendBridgeForTesting())
+
+  it("sends as the person and settles accepted at admission, not at the turn's end", async () => {
+    let accept!: () => void
+    const send = jest.fn((_text: string, _sessionId: string, _producer, onInputAccepted) => {
+      accept = onInputAccepted!
+      return new Promise<ChatSendOutcome>(() => undefined)
+    })
+    registerChatSendBridge(send)
+    const outcome = submitChatMessage("s-1", "hello")
+    expect(send).toHaveBeenCalledWith("hello", "s-1", undefined, expect.any(Function))
+    accept()
+    await expect(outcome).resolves.toBe("accepted")
+  })
+
+  it("reports busy and refused as the send settled them", async () => {
+    registerChatSendBridge(jest.fn(async () => "busy" as const))
+    await expect(submitChatMessage("s-1", "hello")).resolves.toBe("busy")
+    registerChatSendBridge(jest.fn(async () => "refused" as const))
+    await expect(submitChatMessage("s-1", "hello")).resolves.toBe("refused")
+    registerChatSendBridge(
+      jest.fn(() => {
+        throw new Error("unmounted")
+      })
+    )
+    await expect(submitChatMessage("s-1", "hello")).resolves.toBe("refused")
+  })
+
+  it("is unavailable with no runtime, and refuses unusable input without sending", async () => {
+    await expect(submitChatMessage("s-1", "hello")).resolves.toBe("unavailable")
+    const send = jest.fn()
+    registerChatSendBridge(send)
+    await expect(submitChatMessage("", "hello")).resolves.toBe("refused")
+    await expect(submitChatMessage("s-1", "  ")).resolves.toBe("refused")
     expect(send).not.toHaveBeenCalled()
   })
 })

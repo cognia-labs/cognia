@@ -109,6 +109,28 @@ describe("markSessionRead", () => {
     const row = await getSessionState("s1")
     expect(row?.unreadCount).toBe(0)
   })
+
+  it("clears through the watermark another window read", async () => {
+    await getDb().sessionState.put({
+      sessionId: "s1",
+      lastReadAt: 5,
+      unreadCount: 2,
+      updatedAt: 40,
+    })
+    await markSessionRead("s1", 40)
+    expect(await getSessionState("s1")).toMatchObject({ unreadCount: 0 })
+  })
+
+  it("keeps a message that arrived after the watermark another window read unread", async () => {
+    await getDb().sessionState.put({
+      sessionId: "s1",
+      lastReadAt: 5,
+      unreadCount: 2,
+      updatedAt: 40,
+    })
+    await markSessionRead("s1", 30)
+    expect(await getSessionState("s1")).toMatchObject({ unreadCount: 2 })
+  })
 })
 
 describe("bumpUnread", () => {
@@ -236,6 +258,24 @@ describe("multi-device read receipts", () => {
       }),
     ])
     expect(await getSessionState("s1")).toMatchObject({ unreadCount: 0, updatedAt: 30 })
+  })
+
+  it("relays a read taken at an older watermark without clearing it optimistically", async () => {
+    const { setActiveRuntimeTargetContext } = await import("@/lib/runtime/runtime-target-context")
+    const { getRuntimeSnapshot } = jest.requireMock("@/lib/runtime/runtime-snapshot-store")
+    getRuntimeSnapshot.mockReturnValue({ target: { kind: "companion" } })
+    setActiveRuntimeTargetContext("acct_read", "host_read")
+    await getDb().sessionState.put({
+      sessionId: "s1",
+      lastReadAt: 10,
+      unreadCount: 3,
+      updatedAt: 30,
+    })
+    await markSessionRead("s1", 20)
+    expect(await getDb().mobileOutboundQueue.toArray()).toEqual([
+      expect.objectContaining({ payload: { sessionId: "s1", readThrough: 20 } }),
+    ])
+    expect(await getSessionState("s1")).toMatchObject({ unreadCount: 3, updatedAt: 30 })
   })
 
   it("keeps a browser-owned conversation local while paired", async () => {

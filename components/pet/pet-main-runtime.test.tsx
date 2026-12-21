@@ -65,6 +65,7 @@ jest.mock("@/lib/tauri/overlay-windows", () => ({ showMainWindow: () => showMain
 
 let tauri = true
 jest.mock("@/lib/platform/detect", () => ({ isTauri: () => tauri }))
+jest.mock("./pet-card-host", () => ({ PetCardHost: () => <div data-testid="pet-card-host" /> }))
 
 import { PetMainRuntime, runFigureDndRequest } from "./pet-main-runtime"
 
@@ -137,6 +138,15 @@ describe("PetMainRuntime", () => {
     unmount()
     expect(disposeBridge).toHaveBeenCalledTimes(1)
     expect(assetDispose).toHaveBeenCalledTimes(3)
+  })
+
+  it("answers the pet card from the desktop main window only", () => {
+    const desktop = render(<PetMainRuntime settings={settings} />)
+    expect(desktop.getByTestId("pet-card-host")).toBeInTheDocument()
+    desktop.unmount()
+    tauri = false
+    const browser = render(<PetMainRuntime settings={settings} />)
+    expect(browser.queryByTestId("pet-card-host")).toBeNull()
   })
 
   it("opens no channel in the browser, which has no figure window", () => {

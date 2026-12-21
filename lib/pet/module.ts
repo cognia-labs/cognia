@@ -9,10 +9,11 @@ export default defineHostModule({
   kind: "module",
   stage: "stable",
   acceptance: { realSmoke: "pending" },
-  // The figure window's route and the settings section are the pet's, and so
+  // The figure and card windows' routes and the settings section are the pet's, and so
   // are its data files: only the pet reads them (ADR-0250 M2).
   owns: [
     "app/(window)/pet-overlay/",
+    "app/(window)/pet-card/",
     "components/settings/pet/",
     "lib/db/pet.ts",
     "lib/db/pet-media-packs.ts",

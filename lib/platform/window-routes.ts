@@ -6,6 +6,7 @@
 export const WINDOW_ROUTE_PREFIXES = [
   "/chat-copilot",
   "/island",
+  "/pet-card",
   "/pet-overlay",
   "/recorder-controller",
   "/selection-toolbar",

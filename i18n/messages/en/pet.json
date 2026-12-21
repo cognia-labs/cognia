@@ -124,5 +124,59 @@
       "choosing": "Setting up…"
     },
     "failed": "The pet could not be set"
+  },
+  "card": {
+    "connecting": "Connecting to the main window…",
+    "unreachable": "The main window isn't answering. Bring it forward, then try again.",
+    "openMainWindow": "Open the main window",
+    "retry": "Try again",
+    "empty": "Say hello to {name}.",
+    "copied": "Copied",
+    "queued": "Queued: {text}",
+    "composer": {
+      "placeholder": "Message {name}",
+      "label": "Message to {name}",
+      "send": "Send",
+      "sendFollowUp": "Send as a follow-up",
+      "stop": "Stop"
+    },
+    "picker": {
+      "existing": "Use an agent you have",
+      "loading": "Loading your agents…",
+      "loadFailed": "Your agents couldn't be loaded.",
+      "retry": "Retry",
+      "none": "You have no agents yet."
+    },
+    "status": {
+      "idle": "Here",
+      "working": "Working…",
+      "needsYou": "Needs you",
+      "dnd": "Do not disturb"
+    },
+    "menu": {
+      "label": "Pet card menu",
+      "openInMain": "Open in main window",
+      "settings": "Pet settings"
+    },
+    "errors": {
+      "busy": "{name} is finishing a turn. Try again in a moment.",
+      "unreachable": "The main window didn't answer.",
+      "changed": "The conversation changed. Showing the current one.",
+      "alreadyResolved": "That was already answered.",
+      "notPermitted": "This can't be allowed always.",
+      "failed": "That didn't work. Try again.",
+      "turnFailed": "The last turn failed."
+    },
+    "transcript": {
+      "expand": "Show turn",
+      "collapse": "Hide turn",
+      "loadingOlder": "Loading earlier messages…",
+      "loading": "Loading the conversation…",
+      "retry": "Retry"
+    },
+    "approval": {
+      "heading": "{tool} needs your OK",
+      "waitingBehind": "{count, plural, one {# more is waiting} other {# more are waiting}}"
+    }
   }
 }

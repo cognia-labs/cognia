@@ -1,0 +1,324 @@
+"use client"
+
+// The main window's end of the pet card bridge (ADR-0273 §5, plan §4.2). The
+// card is a view over this window's runtime: this host answers its requests
+// through the main window's own paths (the chat runtime's send, stop and
+// approval bridges, the transcript pages paired devices read, the pet
+// lifecycle) and tells it when the pet conversation's state changes. It
+// renders nothing; `PetMainRuntime` mounts it in the main desktop window while
+// the pet is on.
+
+import { useEffect, useRef } from "react"
+import { liveQuery } from "dexie"
+import { useTranslations } from "next-intl"
+import type { PendingApproval } from "@cognia/agent-config-types"
+import { answerChatApproval, stopChatTurn } from "@/hooks/chat/chat-control-bridge"
+import { submitChatMessage } from "@/hooks/chat/chat-send-bridge"
+import { focusSessionInItsWorkspace } from "@/lib/chat/focus-session"
+import { listResolvedCharacters, resolveCharacterById } from "@/lib/db/characters"
+import { getMessageMedia } from "@/lib/db/message-media"
+import { isMessageMediaReferencedBySession } from "@/lib/db/message-media-refs"
+import { getPetState } from "@/lib/db/pet"
+import { getSessionState, markSessionRead } from "@/lib/db/session-state"
+import { getSession } from "@/lib/db/sessions"
+import { startMainCardBridge, type MainCardBridge } from "@/lib/pet/card/bridge"
+import {
+  petCardApprovalsOf,
+  petCardLiveTailOf,
+  petCardStateOf,
+  samePetCardApprovals,
+  samePetCardState,
+  type PetCardSliceView,
+  type PetCardUnreadView,
+} from "@/lib/pet/card/main-state"
+import {
+  PET_CARD_PANE_ID,
+  type PetCardConversationState,
+  type PetCardSnapshot,
+} from "@/lib/pet/card/protocol"
+import { createPetCardService, type PetCardServiceDeps } from "@/lib/pet/card/service"
+import {
+  choosePet,
+  clearPetConversation,
+  createPetFromTemplate,
+  ensurePetConversation,
+} from "@/lib/pet/conversation"
+import { requestPetConversation } from "@/lib/pet/open-conversation"
+import type { PetTemplateCopy } from "@/lib/pet/template"
+import { requestPetSettings } from "@/lib/pet/settings-panes"
+import { readTopic, subscribeTopic } from "@/lib/runtime/topics"
+import { useChatStore } from "@/stores/chat/chat-store"
+
+const MEDIA_HASH = /^[a-f0-9]{64}$/
+
+function sliceOf(conversationId: string): PetCardSliceView | undefined {
+  return useChatStore.getState().sessions[conversationId]
+}
+
+async function readBytes(blob: Blob): Promise<Uint8Array> {
+  return new Uint8Array(await blob.arrayBuffer())
+}
+
+/** The live wiring of the card service. */
+export function livePetCardServiceDeps(
+  templateCopy: () => PetTemplateCopy,
+  conversationState: (conversationId: string) => Promise<PetCardConversationState>
+): PetCardServiceDeps {
+  return {
+    conversationId: () => readTopic("pet.conversation")?.conversationId ?? null,
+    async snapshot(): Promise<PetCardSnapshot> {
+      const state = await getPetState()
+      const empty: PetCardSnapshot = {
+        pet: null,
+        conversationId: null,
+        dndUntil: state.dndUntil,
+        state: null,
+        approvals: [],
+        liveTail: [],
+      }
+      // The pet's conversation, repaired or recreated when something else
+      // removed it (plan §5). With the pet off the topic is null and the card
+      // has nothing to show.
+      if (readTopic("pet.conversation") === undefined) return empty
+      const ensured = await ensurePetConversation()
+      if (ensured.status === "no-pet") return empty
+      const pet = (await resolveCharacterById(ensured.characterId)) ?? null
+      if (!pet) return empty
+      const slice = sliceOf(ensured.conversationId)
+      return {
+        pet,
+        conversationId: ensured.conversationId,
+        dndUntil: state.dndUntil,
+        state: await conversationState(ensured.conversationId),
+        approvals: petCardApprovalsOf(slice),
+        liveTail: petCardLiveTailOf(slice),
+      }
+    },
+    async readTimeline(request) {
+      const { readTranscriptTimeline } = await import("@/lib/companion/desktop-message-source")
+      return readTranscriptTimeline(request)
+    },
+    async readTurnMessages(request) {
+      const { readTranscriptTurnMessages } = await import("@/lib/companion/desktop-message-source")
+      return readTranscriptTurnMessages(request)
+    },
+    async readMedia(conversationId, hash, variant) {
+      // Only bytes the conversation references, read under the same rule the
+      // paired devices' media requests follow.
+      if (!MEDIA_HASH.test(hash)) return null
+      if (!(await isMessageMediaReferencedBySession(conversationId, hash))) return null
+      const media = await getMessageMedia(hash)
+      if (!media) return null
+      const blob = variant === "thumbnail" ? (media.thumbBlob ?? media.blob) : media.blob
+      if (!blob) return null
+      return { mediaType: blob.type || media.mediaType, bytes: await readBytes(blob) }
+    },
+    send: (conversationId, text) => submitChatMessage(conversationId, text),
+    async stop(conversationId) {
+      const status = sliceOf(conversationId)?.status
+      if (status !== "streaming" && status !== "awaiting_approval") return "idle"
+      return (await stopChatTurn(conversationId)) ? "stopped" : "unavailable"
+    },
+    pendingApproval: (conversationId, approvalRequestId) =>
+      sliceOf(conversationId)?.pendingApprovals.find(
+        (candidate) =>
+          candidate.requestId === approvalRequestId && candidate.status !== "interrupted"
+      ) ?? null,
+    answerApproval: (approval, decision, options) =>
+      answerChatApproval(approval, decision, options),
+    dismissApproval(conversationId, approvalRequestId) {
+      const notice = sliceOf(conversationId)?.pendingApprovals.find(
+        (candidate) =>
+          candidate.requestId === approvalRequestId && candidate.status === "interrupted"
+      )
+      if (!notice) return false
+      useChatStore.getState().clearApproval(approvalRequestId, conversationId)
+      return true
+    },
+    markRead: (conversationId, readThrough) => markSessionRead(conversationId, readThrough),
+    async clear() {
+      const state = await getPetState()
+      if (!state.characterId) return null
+      const result = await clearPetConversation()
+      // The main window follows the cleared conversation the way the list's
+      // Clear does, so it never stays on a deleted one.
+      const active = useChatStore.getState().activeSessionId
+      if (result.previousConversationId && active === result.previousConversationId) {
+        await focusSessionInItsWorkspace(result.conversationId)
+      }
+      return {
+        conversationId: result.conversationId,
+        previousConversationKept: result.previousConversationKept,
+      }
+    },
+    async openInMain(target) {
+      if (target === "conversation") requestPetConversation()
+      else requestPetSettings({ pane: "pet" })
+    },
+    async pickerOptions() {
+      const characters = await listResolvedCharacters()
+      return {
+        characters: characters.map((character) => ({
+          characterId: character.id,
+          name: character.name,
+          avatarColor: character.avatarColor,
+          ...(character.avatarEmoji ? { avatarEmoji: character.avatarEmoji } : {}),
+        })),
+      }
+    },
+    async choosePet(choice) {
+      const ready =
+        "characterId" in choice
+          ? await choosePet(choice.characterId)
+          : await createPetFromTemplate(choice.template.name, templateCopy())
+      return ready.conversationId
+    },
+    holdPane: (conversationId) =>
+      useChatStore.getState().retainPane(conversationId, PET_CARD_PANE_ID),
+    releasePane: (conversationId) =>
+      useChatStore.getState().releasePane(conversationId, PET_CARD_PANE_ID),
+    setTimer: (run, ms) => setTimeout(run, ms),
+    clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  }
+}
+
+/** The conversation's revision and unread pointer, read together. */
+async function readConversationRows(conversationId: string): Promise<{
+  revision: number
+  unread: PetCardUnreadView | undefined
+}> {
+  const [session, unread] = await Promise.all([
+    getSession(conversationId),
+    getSessionState(conversationId),
+  ])
+  return { revision: session?.transcriptRevision ?? 0, unread }
+}
+
+export function PetCardHost(): null {
+  const t = useTranslations("pet.picker")
+  const copyRef = useRef<PetTemplateCopy>({
+    defaultName: t("template.defaultName"),
+    description: t("template.agentDescription"),
+  })
+  useEffect(() => {
+    copyRef.current = {
+      defaultName: t("template.defaultName"),
+      description: t("template.agentDescription"),
+    }
+  }, [t])
+
+  useEffect(() => {
+    let disposed = false
+    let bridge: MainCardBridge | null = null
+    let conversationId: string | null = readTopic("pet.conversation")?.conversationId ?? null
+    let rows: { revision: number; unread: PetCardUnreadView | undefined } | null = null
+    let lastState: PetCardConversationState | null = null
+    let lastApprovals: PendingApproval[] = []
+    let stopRows: (() => void) | null = null
+
+    const stateOf = (id: string, current: typeof rows) =>
+      petCardStateOf({
+        conversationId: id,
+        slice: sliceOf(id),
+        unread: current?.unread,
+        revision: current?.revision ?? 0,
+      })
+
+    const service = createPetCardService(
+      livePetCardServiceDeps(
+        () => copyRef.current,
+        async (id) =>
+          stateOf(id, id === conversationId && rows ? rows : await readConversationRows(id))
+      )
+    )
+
+    const publish = () => {
+      if (disposed || !bridge || conversationId === null) return
+      const id = conversationId
+      const state = stateOf(id, rows)
+      if (!samePetCardState(lastState, state)) {
+        lastState = state
+        bridge.emit({ event: "state", state })
+      }
+      const approvals = petCardApprovalsOf(sliceOf(id))
+      if (!samePetCardApprovals(lastApprovals, approvals)) {
+        lastApprovals = approvals
+        bridge.emit({ event: "approvals", conversationId: id, approvals })
+      }
+    }
+
+    const watchRows = (id: string | null) => {
+      stopRows?.()
+      stopRows = null
+      rows = null
+      lastState = null
+      lastApprovals = []
+      if (id === null) return
+      const subscription = liveQuery(() => readConversationRows(id)).subscribe({
+        next: (next) => {
+          if (conversationId !== id) return
+          rows = next
+          publish()
+        },
+        error: (error: unknown) => console.warn("pet card could not watch its conversation", error),
+      })
+      stopRows = () => subscription.unsubscribe()
+    }
+
+    bridge = startMainCardBridge({ handle: (request) => service.handle(request) })
+    watchRows(conversationId)
+
+    const stopTopic = subscribeTopic("pet.conversation", (value) => {
+      const next = value?.conversationId ?? null
+      if (next === conversationId) return
+      conversationId = next
+      service.conversationChanged(next)
+      watchRows(next)
+      bridge?.emit({ event: "conversation-changed", conversationId: next })
+    })
+
+    // The pet's Character changing (a rename, a new avatar) redraws the card's
+    // header: the card takes a fresh snapshot.
+    let characterSeen = false
+    const character = liveQuery(async () => {
+      const state = await getPetState()
+      const resolved = state.characterId ? await resolveCharacterById(state.characterId) : undefined
+      return resolved
+        ? [
+            resolved.id,
+            resolved.name,
+            resolved.avatarColor,
+            resolved.avatarEmoji ?? "",
+            resolved.updatedAt ?? 0,
+          ].join("\u0000")
+        : null
+    }).subscribe({
+      next: () => {
+        if (!characterSeen) {
+          characterSeen = true
+          return
+        }
+        bridge?.emit({ event: "conversation-changed", conversationId })
+      },
+      error: (error: unknown) => console.warn("pet card could not watch the pet's agent", error),
+    })
+
+    const stopStore = useChatStore.subscribe((state, previous) => {
+      if (conversationId === null) return
+      if (state.sessions[conversationId] !== previous.sessions[conversationId]) publish()
+    })
+
+    return () => {
+      disposed = true
+      stopStore()
+      character.unsubscribe()
+      stopTopic()
+      stopRows?.()
+      service.dispose()
+      bridge?.dispose()
+      bridge = null
+    }
+  }, [])
+
+  return null
+}

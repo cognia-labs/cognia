@@ -556,6 +556,10 @@ export const INTERNAL_ROUTE_EXEMPTIONS = [
   // Same category as `/plugin-auth/callback`: an identity-provider return leg
   // that hands off and navigates away, with no runtime of its own to classify.
   "/logto/callback",
+  // The pet card (ADR-0273 §5), a view over the main window's runtime in its
+  // own Tauri window. It boots no runtime of its own: everything goes through
+  // the pet card bridge to the main window.
+  "/pet-card",
   "/pet-overlay",
   "/plugin-auth/callback",
   // An unauthenticated end-user portal for a published workflow app. Its API

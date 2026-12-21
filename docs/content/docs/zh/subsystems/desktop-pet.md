@@ -14,7 +14,7 @@ description: 由一个 Character 支撑的桌面立绘，它的一条桌宠对�
   右键弹出原生菜单。勿扰是 `petState` 行里的一个字段。桌宠是用户首次打开时选定的一个 Agent（已有的，或用内置桌宠模板新建的），
   在主聊天里有一条长期对话，带爪印标识置顶在每个对话列表的最前，它的「删除」是「清空对话」。轻点立绘会在主窗口打开这条对话。
   设置 → 桌宠有四个窗格，配对的手机或浏览器通过 `pet_get` 与 `pet_dnd_set` 看到桌面端的立绘、勿扰，并能打开桌宠对话。
-  毛玻璃桌宠卡片、活动托盘、主动推送、投递和实时语音属于 ADR-0273 的后续工作，尚未实现。
+  毛玻璃桌宠卡片的桥和视图已经实现，但在它的原生窗口（计划 WP5）落地之前没有窗口加载它们。活动托盘、主动推送、投递和实时语音属于 ADR-0273 的后续工作，尚未实现。
 </TLDR>
 
 <StatGrid>
@@ -35,8 +35,8 @@ ADR-0273 分阶段交付（计划：`docs/plans/2026-12-20-pet-conversation-comp
 | 方面 | 现在 | ADR-0273 的计划 |
 | --- | --- | --- |
 | 身份 | 首次打开时选择已有 Agent，或用内置桌宠模板新建；设置 → 桌宠 → 桌宠里可以更换 | 已完成（§1） |
-| 对话 | 主聊天里的一条桌宠对话，置顶在列表最前；轻点立绘在主窗口打开它 | 在毛玻璃桌宠卡片里显示和继续（§2、§4） |
-| 窗口 | 只有立绘窗口 | 立绘旁的毛玻璃桌宠卡片（§4–§7） |
+| 对话 | 主聊天里的一条桌宠对话，置顶在列表最前；轻点立绘在主窗口打开它。卡片的桥和视图（`/pet-card`）已实现 | 在毛玻璃桌宠卡片里显示和继续（§2、§4、§5） |
+| 窗口 | 只有立绘窗口；卡片的路由和角色已存在，它的原生窗口属于计划 WP5 | 立绘旁的毛玻璃桌宠卡片（§4–§7） |
 | 右键 | 原生菜单：与桌宠对话、勿扰、隐藏桌宠、设置 → 桌宠 | 增加「打开卡片」（§4） |
 | 待办提醒 | 桌宠上没有 | 活动托盘：需要你处理、未读、进行中的工作（§8） |
 | 主动消息 | 没有 | 问候、关注列表简报、日程提醒（§9） |
@@ -49,7 +49,7 @@ ADR-0273 分阶段交付（计划：`docs/plans/2026-12-20-pet-conversation-comp
 ```ts
 type WindowRole =
   | "main" | "overlay" | "island" | "selection-toolbar" | "tray-panel"
-  | "usage-dock" | "chat-copilot" | "recorder-controller" | "region-picker" | "web"
+  | "usage-dock" | "chat-copilot" | "recorder-controller" | "region-picker" | "pet-card" | "web"
 ```
 
 同一份静态导出会启动成每一种角色；`getWindowRole()`（`lib/platform/window-role.ts`）从 Tauri webview label 解析出当前角色。桌宠的 label `PET_WINDOW_LABEL`（`"pet"`）对应 `overlay`。`isSecondaryOverlayRole()` 与 `isMainAppWindow()` 是守卫：它们让仅限主窗口的工作（启动引导、迁移、单例、账户数据库读取）不在立绘窗口和其他浮层里执行。
@@ -103,6 +103,51 @@ flowchart LR
 - **写入门禁。** `useSessionWrite` 拒绝包含桌宠对话的删除、归档、取消置顶和移入文件夹，并用提示说明原因。包含它的批量写入整体拒绝。
 
 桌宠关闭时话题为 `null`，这条对话就是一条普通的置顶对话。配对设备的聊天里，它同样是普通对话。
+
+## 桌宠卡片：主窗口的一个视图
+
+毛玻璃桌宠卡片是第二个窗口（角色 `pet-card`、label `PET_CARD_WINDOW_LABEL`、路由 `/pet-card`），它从不跑轮次，也从不打开账户数据库。
+它的桥、视图和主窗口一侧都已实现；加载 `/pet-card` 的原生窗口属于计划 WP5（`open_pet_card`），在此之前没有窗口加载这个路由。
+
+| 部分 | 位置 | 作用 |
+| --- | --- | --- |
+| 线上形状 | `lib/pet/card/protocol.ts` | 请求种类、事件、错误码、常量、严格的解码器 |
+| 通道两端 | `lib/pet/card/bridge.ts` | 经 `cognia-pet-card` BroadcastChannel 的 `startMainCardBridge`（主窗口）与 `connectCardBridge`（卡片） |
+| 主窗口服务 | `lib/pet/card/service.ts` | 对话范围核对、按请求 id 记住答复、发送去重、在场租约 |
+| 实际接线 | `components/pet/pet-card-host.tsx` | 仅在 Tauri 里由 `PetMainRuntime` 挂载；经聊天运行时的桥作答并推送状态 |
+| 卡片会话 | `hooks/pet/use-pet-card-session.ts` | 连接、快照、帧缓存与重放、续租 |
+| 卡片视图 | `components/pet/card/` | 连接中 / 连不上状态、首次选择桌宠、对话、紧凑输入框 |
+
+**桥。** 每个请求带 `requestId` 和 `source: "pet-card"`；主窗口逐字段解码，格式错误的请求回 `failed`。请求 10 秒超时。
+连接期间，卡片在 1、3、7 秒后重试，仍无应答就提供“打开主窗口”。会改动东西的请求（`send`、`abort`、`approve`、`dismissApproval`、
+`markRead`、`clear`、`choosePet`）按 `requestId` 记住答复（最近 128 条），重发的请求得到第一次的答复。发送还按对话与
+`clientRequestId` 去重，所以卡片可以重发一个答复丢失的发送。凡是指明对话的请求，若该对话已不是桌宠对话，回 `conversation-changed`
+（没有桌宠时回 `no-pet`）。主窗口在它那端启动时推送 `ready`；桌宠、桌宠对话，或桌宠 Agent 的名字、头像变化时推送
+`conversation-changed`；另有 `state`（运行状态、错误、排队的追问、未读数及其水位、转写修订号）和 `approvals`，都只在有变化时推送。
+
+**历史与进行中的轮次。** 卡片经 `timeline` 和 `turnMessages` 按时间线分页读取历史，由 `readTranscriptTimeline` /
+`readTranscriptTurnMessages`（`lib/companion/desktop-message-source.ts`）作答，这和配对设备读的是同一个投影；绘制用主聊天的
+`TranscriptTimelineSurface` 和 `useTranscriptController`。进行中的轮次来自广播的 `claude://message` 帧，用 `applySdkEvent` 归约。
+卡片先订阅、再请求快照，期间缓存帧（最多 2,000 条）。快照带着主窗口里进行中轮次的消息，之后只重放可安全重放的帧：
+`assistant`、`user`、`result`、`rate_limit_event`，以及 `message_start` / `message_delta` / `message_stop` 这几个流事件
+（`lib/pet/card/live-tail.ts`）。逐 token 的增量和块开始被丢弃，因为帧没有序号，重放会重复文字；下一个完整的 `assistant` 帧会补齐。
+时间线读过这一轮之后，卡片丢弃自己的副本。
+
+**审批能到卡片。** 未打开对话的权限请求会被自动拒绝（`hooks/chat/agent-chat-events.ts`）。卡片在场时每 15 秒续一次 `presence` 租约，
+主窗口为桌宠对话持有一个窗格（`retainPane(conversationId, "pet-card")`），于是 `isSessionOpen` 为真。45 秒未续租即失效，卡片在
+`pagehide` 时主动放弃。隐藏的卡片窗口里定时器是否照常运行，是 P0 的真机核实项；若被节流，WP5 改为让租约随原生窗口的生命周期。
+
+**无本地库渲染。** 账户数据库只在主窗口解锁，在没有启动运行时的窗口里调用 `getDb` 会打开另一个库。所以卡片在消息渲染上下文
+（`lib/chat/message-render-context.ts`，经 `useStorelessRender` 读取）里打开 `storeless`。内容在数据库里的部件（子代理运行、Squad 运行、
+派生任务、项目线程、建议的线程、视频任务）画成 `StorelessPartRow`：一行紧凑的提示，带“在主窗口打开”。分支标记、旁聊来源链接、
+附件来源操作和“学到的记忆”标签不画；召回的记忆显示该轮落库时的摘录；计划卡片、图片工作台的锁、本轮改动卡片、保留副本的来源、
+消息命令和平台头像都跳过各自的读取。媒体以 `localStore: false` 解析，每张图都经 `media` 请求取得，而 `media` 只给该对话引用过的媒体。
+文件预览不取需要个人出站检查的内容。
+
+**从卡片写入。** 输入框是卡片自己的（`pet-card-composer.tsx`）：Enter 发送，Shift+Enter 换行，输入法组合期间不发送，被拒的发送把文字退回。
+发送经 `submitChatMessage`（`hooks/chat/chat-send-bridge.ts`），输入一进入转写就回 `accepted`，因此主聊天自己的插话或排队规则照常生效。
+卡片把这条消息显示为待发，直到时间线修订号越过受理时的修订号。审批用主聊天的 `PendingDecisionSurface`。卡片被看到时，按它显示的水位把对话标为已读
+（`markSessionRead(id, readThrough)`），之后到达的消息仍是未读。卡片菜单可在主窗口打开对话或设置 → 桌宠，并提供带桌宠确认的「清空对话」。
 
 ## 揭示协议源自一个真实 bug
 

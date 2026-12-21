@@ -150,8 +150,15 @@ async function nextSessionStateRelaySeq(
   )
 }
 
-/** Mark a session as read — clears unread count and bumps the read pointer. */
-export async function markSessionRead(sessionId: string): Promise<void> {
+/**
+ * Mark a session as read — clears unread count and bumps the read pointer.
+ *
+ * `readThrough` is the unread watermark (`updatedAt`) the reader saw, for a
+ * read taken in another window from a snapshot (the pet card): a message that
+ * arrived after it keeps the conversation unread. Without it the read covers
+ * everything up to now.
+ */
+export async function markSessionRead(sessionId: string, readThrough?: number): Promise<void> {
   const route = await resolveSessionStateRoute(sessionId)
   if (!route) return
   const { database: db, scope, scopeChanged } = route
@@ -161,13 +168,15 @@ export async function markSessionRead(sessionId: string): Promise<void> {
     await db.transaction("rw", db.sessions, db.sessionState, db.mobileOutboundQueue, async () => {
       if ((await db.sessions.where("id").equals(sessionId).count()) === 0) return
       const current = await db.sessionState.get(sessionId)
-      const readThrough = current?.updatedAt ?? current?.lastReadAt ?? 0
+      const watermark = current?.updatedAt ?? current?.lastReadAt ?? 0
+      const readThroughNow =
+        readThrough === undefined ? watermark : Math.min(readThrough, watermark)
       const channel = sessionStateRelayChannel(sessionId)
       const clientSeq = await nextSessionStateRelaySeq(db, channel)
       if (scopeChanged()) throw new Error("Session read scope changed")
       await enqueue({
         command: "session_mark_read",
-        payload: { sessionId, readThrough },
+        payload: { sessionId, readThrough: readThroughNow },
         accountId: scope?.accountId,
         targetId: scope?.targetId,
         channel,
@@ -175,17 +184,20 @@ export async function markSessionRead(sessionId: string): Promise<void> {
         clientSeq,
       })
       if (scopeChanged()) throw new Error("Session read scope changed")
+      // A read from an older snapshot clears nothing optimistically: the Host
+      // decides whether newer messages keep the conversation unread.
+      if (readThroughNow < watermark) return
       await db.sessionState.put({
         ...sessionAttentionOf(current),
         sessionId,
-        lastReadAt: Math.max(current?.lastReadAt ?? 0, readThrough),
+        lastReadAt: Math.max(current?.lastReadAt ?? 0, readThroughNow),
         unreadCount: 0,
-        updatedAt: readThrough,
+        updatedAt: readThroughNow,
       })
     })
     return
   }
-  await markSessionReadOnHost(sessionId)
+  await markSessionReadOnHost(sessionId, readThrough)
 }
 
 /**

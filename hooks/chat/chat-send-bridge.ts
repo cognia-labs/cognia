@@ -109,6 +109,32 @@ export function submitAutomatedChatMessage(
 }
 
 /**
+ * Send `text` into `sessionId` as the person's own message from a surface
+ * outside the chat runtime's tree that must report what happened (the pet
+ * card, through the main window). Settles `accepted` as soon as the input
+ * reaches the transcript, never waiting for the turn; `unavailable` when no
+ * chat runtime is registered.
+ */
+export function submitChatMessage(
+  sessionId: string,
+  text: string
+): Promise<ChatSendOutcome | "unavailable"> {
+  const send = bridge
+  if (!send) return Promise.resolve("unavailable")
+  if (!sessionId || !text.trim()) return Promise.resolve("refused")
+  return new Promise<ChatSendOutcome>((resolve) => {
+    try {
+      Promise.resolve(send(text, sessionId, undefined, () => resolve("accepted"))).then(
+        (outcome) => resolve(outcome),
+        () => resolve("refused")
+      )
+    } catch {
+      resolve("refused")
+    }
+  })
+}
+
+/**
  * Re-run a session's last turn — the Retry on a transcript row whose turn never
  * ran (`components/chat/message-parts/turn-admission-badge.tsx`). A separate
  * registration because a retry is a regenerate, not a new message: the user's

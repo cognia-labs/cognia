@@ -8,6 +8,7 @@ import {
   isMainAppWindow,
   isSecondaryOverlayRole,
   SELECTION_TOOLBAR_WINDOW_LABEL,
+  PET_CARD_WINDOW_LABEL,
   PET_WINDOW_LABEL,
   REGION_PICKER_WINDOW_LABEL,
   USAGE_DOCK_WINDOW_LABEL,
@@ -91,6 +92,12 @@ describe("getWindowRole", () => {
     expect(REGION_PICKER_WINDOW_LABEL).toBe("region-picker")
   })
 
+  it("returns 'pet-card' for the pet card window's label", () => {
+    setTauri(true)
+    expect(getWindowRole(() => PET_CARD_WINDOW_LABEL)).toBe("pet-card")
+    expect(PET_CARD_WINDOW_LABEL).toBe("pet-card")
+  })
+
   it("exposes the canonical pet window labels", () => {
     expect(PET_WINDOW_LABEL).toBe("pet")
     expect(ISLAND_WINDOW_LABEL).toBe("island")
@@ -104,6 +111,7 @@ describe("isSecondaryOverlayRole", () => {
     expect(isSecondaryOverlayRole("island")).toBe(true)
     expect(isSecondaryOverlayRole("selection-toolbar")).toBe(true)
     expect(isSecondaryOverlayRole("region-picker")).toBe(true)
+    expect(isSecondaryOverlayRole("pet-card")).toBe(true)
     expect(isSecondaryOverlayRole("main")).toBe(false)
     expect(isSecondaryOverlayRole("web")).toBe(false)
   })

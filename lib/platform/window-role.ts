@@ -32,6 +32,7 @@ export type WindowRole =
   | "chat-copilot"
   | "recorder-controller"
   | "region-picker"
+  | "pet-card"
   | "web"
 
 /** Label given to the desktop-pet overlay window by the Rust `open_pet_window`. */
@@ -74,6 +75,15 @@ export const RECORDER_CONTROLLER_WINDOW_LABEL = "recorder-controller"
  * `capture/region_picker.rs:REGION_PICKER_LABEL`. Kept in lockstep with it.
  */
 export const REGION_PICKER_WINDOW_LABEL = "region-picker"
+
+/**
+ * Label of the pet card window (ADR-0273 §4, §5): the glass card that shows
+ * the pet conversation. It is a view over the main window's runtime and talks
+ * to it through the pet card bridge (`lib/pet/card/`). The native window that
+ * carries this label is built in plan WP5 (`open_pet_card`); until then no
+ * window loads `/pet-card`.
+ */
+export const PET_CARD_WINDOW_LABEL = "pet-card"
 
 interface TauriInternalsShape {
   metadata?: {
@@ -118,6 +128,7 @@ export function getWindowRole(getLabel: () => string | undefined = readWebviewLa
   if (label === CHAT_COPILOT_WINDOW_LABEL) return "chat-copilot"
   if (label === RECORDER_CONTROLLER_WINDOW_LABEL) return "recorder-controller"
   if (label === REGION_PICKER_WINDOW_LABEL) return "region-picker"
+  if (label === PET_CARD_WINDOW_LABEL) return "pet-card"
   return "main"
 }
 
@@ -138,7 +149,8 @@ export function isSecondaryOverlayRole(role: WindowRole): boolean {
     role === "usage-dock" ||
     role === "chat-copilot" ||
     role === "recorder-controller" ||
-    role === "region-picker"
+    role === "region-picker" ||
+    role === "pet-card"
   )
 }
 

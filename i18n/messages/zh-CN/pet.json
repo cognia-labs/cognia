@@ -124,5 +124,59 @@
       "choosing": "正在设置…"
     },
     "failed": "无法设置桌宠"
+  },
+  "card": {
+    "connecting": "正在连接主窗口…",
+    "unreachable": "主窗口没有响应。把它调到前台后再试一次。",
+    "openMainWindow": "打开主窗口",
+    "retry": "重试",
+    "empty": "和{name}打个招呼吧。",
+    "copied": "已复制",
+    "queued": "排队中：{text}",
+    "composer": {
+      "placeholder": "给{name}发消息",
+      "label": "发给{name}的消息",
+      "send": "发送",
+      "sendFollowUp": "作为追加消息发送",
+      "stop": "停止"
+    },
+    "picker": {
+      "existing": "用你已有的 Agent",
+      "loading": "正在加载你的 Agent…",
+      "loadFailed": "无法加载你的 Agent。",
+      "retry": "重试",
+      "none": "你还没有 Agent。"
+    },
+    "status": {
+      "idle": "在这儿",
+      "working": "正在处理…",
+      "needsYou": "需要你",
+      "dnd": "勿扰"
+    },
+    "menu": {
+      "label": "桌宠卡片菜单",
+      "openInMain": "在主窗口打开",
+      "settings": "桌宠设置"
+    },
+    "errors": {
+      "busy": "{name}正在结束一轮对话，请稍后再试。",
+      "unreachable": "主窗口没有响应。",
+      "changed": "对话已变化，正在显示当前对话。",
+      "alreadyResolved": "这一项已经处理过了。",
+      "notPermitted": "这一项不能设为始终允许。",
+      "failed": "没有成功，请重试。",
+      "turnFailed": "上一轮对话失败了。"
+    },
+    "transcript": {
+      "expand": "展开这一轮",
+      "collapse": "收起这一轮",
+      "loadingOlder": "正在加载更早的消息…",
+      "loading": "正在加载对话…",
+      "retry": "重试"
+    },
+    "approval": {
+      "heading": "{tool}需要你确认",
+      "waitingBehind": "{count, plural, other {还有 # 项在等待}}"
+    }
   }
 }

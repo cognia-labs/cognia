@@ -1,0 +1,520 @@
+// The pet card's conversation bridge (ADR-0273 §5, plan §4.2). The card is a
+// view over the main window's runtime: the main window alone holds the account
+// database and the chat runtime, so the card asks it for every read beyond the
+// broadcast `claude://message` frames and for every write. This file is the
+// wire: message shapes, the limits, and the decoders both sides run on what
+// they receive. Pure, so the card window loads it without the chat runtime.
+//
+// Transport is a same-origin `BroadcastChannel` (`PET_CARD_CHANNEL`), the one
+// the figure bridge (`lib/pet/figure/bridge.ts`) already rides between these
+// windows. Values travel by structured clone, so media bytes cross as a
+// `Uint8Array` with no encoding.
+//
+// Card → main: `request` (`requestId`, `source: "pet-card"`, a `kind`).
+// Main → card: `result` (the answer to one request) and `event` (`ready` when
+// the main side starts, `conversation-changed`, `state`, `approvals`).
+//
+// Every request that names the conversation carries the `conversationId` the
+// card is showing. The main window refuses a mismatch with
+// `conversation-changed` instead of acting on whatever conversation is the
+// pet's now: a clear or a pet change between the card's read and its write must
+// not send the card's words into a conversation the card is not showing.
+
+import type { UIMessage } from "ai"
+import type {
+  ApprovalDecision,
+  Character,
+  PendingApproval,
+  SessionTimelinePage,
+  SessionTurnMessagesPage,
+  SessionTurnMessagesRequest,
+} from "@cognia/agent-config-types"
+import {
+  TRANSCRIPT_DETAIL_PAGE_MAX,
+  TRANSCRIPT_TIMELINE_PAGE_MAX,
+} from "@cognia/agent-config-types"
+
+/** The `BroadcastChannel` name both window sides share. */
+export const PET_CARD_CHANNEL = "cognia-pet-card"
+/** The only `source` the main window answers. */
+export const PET_CARD_SOURCE = "pet-card"
+/** How long the card waits for one answer before it shows a retryable error. */
+export const PET_CARD_REQUEST_TIMEOUT_MS = 10_000
+/** The card's connection retries after a timed-out snapshot, then "open the main window". */
+export const PET_CARD_RETRY_DELAYS_MS: readonly number[] = [1_000, 3_000, 7_000]
+/**
+ * The card holds the pet conversation open in the main window by a lease it
+ * renews (`presence`). A card that crashed stops renewing, and the main window
+ * lets the pane go after the lease runs out, so an approval is never parked on
+ * a card that will not answer it.
+ */
+export const PET_CARD_PRESENCE_TTL_MS = 45_000
+export const PET_CARD_PRESENCE_RENEW_MS = 15_000
+/** The pane id the card's lease holds in the chat store (`retainPane`). */
+export const PET_CARD_PANE_ID = "pet-card"
+
+const ID_MAX = 512
+const HASH_MAX = 256
+const CODE_MAX = 64
+
+/** Where `openInMain` takes the person. */
+export type PetCardOpenTarget = "conversation" | "pet-settings"
+
+/** What the card offers in the picker when there is no pet. */
+export interface PetCardPickerOption {
+  characterId: string
+  name: string
+  avatarColor: string
+  avatarEmoji?: string
+}
+
+export interface PetCardPickerOptions {
+  characters: PetCardPickerOption[]
+}
+
+/** Make an existing agent the pet, or create one from the template (an empty name takes the default). */
+export type PetCardPetChoice = { characterId: string } | { template: { name: string } }
+
+const TEMPLATE_NAME_MAX = 120
+
+/** Where the pet conversation's turn is. */
+export type PetCardRunStatus = "idle" | "running" | "awaiting-approval" | "error"
+
+/** A follow-up waiting for the running turn's boundary (the chat's steer queue). */
+export interface PetCardQueuedInput {
+  id: string
+  text: string
+}
+
+/** The pet conversation's live state, as the main window's runtime holds it. */
+export interface PetCardConversationState {
+  conversationId: string
+  status: PetCardRunStatus
+  /** The failed turn's message while `status` is `error`. */
+  errorMessage: string | null
+  queued: PetCardQueuedInput[]
+  /** `sessionState`: the unread count and the watermark a read reports back. */
+  unread: { count: number; readThrough: number }
+  /** The transcript revision the timeline pages are read at. */
+  revision: number
+}
+
+export interface PetCardSnapshot {
+  /** The pet's Character, or null when there is no pet to talk to. */
+  pet: Character | null
+  conversationId: string | null
+  /** When do not disturb ends (epoch ms), or null. */
+  dndUntil: number | null
+  state: PetCardConversationState | null
+  approvals: PendingApproval[]
+  /**
+   * The running turn's messages as the main window has reduced them, from its
+   * user message on. Empty when no turn runs. The card replays the frames it
+   * buffered since subscribing on top (`live-tail.ts`).
+   */
+  liveTail: UIMessage[]
+}
+
+export interface PetCardClearResult {
+  conversationId: string
+  /** The old conversation could not be deleted and stays, unpinned. */
+  previousConversationKept: boolean
+}
+
+export interface PetCardMedia {
+  mediaType: string
+  bytes: Uint8Array
+}
+
+/** Each request kind, with what it carries and what it answers. */
+export interface PetCardRequestMap {
+  snapshot: { body: Record<never, never>; value: PetCardSnapshot }
+  /** Renew (or, with `leaving`, drop) the card's hold on the pet conversation. */
+  presence: { body: { leaving?: boolean }; value: { held: boolean } }
+  timeline: {
+    body: { conversationId: string; cursor?: string; limit?: number }
+    value: SessionTimelinePage
+  }
+  turnMessages: {
+    body: { conversationId: string; request: Omit<SessionTurnMessagesRequest, "sessionId"> }
+    value: SessionTurnMessagesPage
+  }
+  media: {
+    body: { conversationId: string; hash: string; variant: "thumbnail" | "canonical" }
+    value: PetCardMedia
+  }
+  /** `clientRequestId` makes a retried send land once. */
+  send: {
+    body: { conversationId: string; clientRequestId: string; text: string }
+    value: { accepted: true }
+  }
+  abort: { body: { conversationId: string }; value: { stopped: boolean } }
+  approve: {
+    body: {
+      conversationId: string
+      approvalRequestId: string
+      decision: ApprovalDecision
+      message?: string
+      updatedInput?: Record<string, unknown>
+      forRequest?: boolean
+    }
+    value: { answered: true }
+  }
+  /** Take down an interrupted ask's notice (an interrupted ask has no answer). */
+  dismissApproval: {
+    body: { conversationId: string; approvalRequestId: string }
+    value: { dismissed: true }
+  }
+  /** Monotonic: a read never clears what arrived after `readThrough`. */
+  markRead: { body: { conversationId: string; readThrough: number }; value: { read: true } }
+  clear: { body: { conversationId: string; confirm: true }; value: PetCardClearResult }
+  openInMain: { body: { target: PetCardOpenTarget }; value: { opened: true } }
+  pickerOptions: { body: Record<never, never>; value: PetCardPickerOptions }
+  choosePet: { body: { choice: PetCardPetChoice }; value: { conversationId: string } }
+}
+
+export type PetCardRequestKind = keyof PetCardRequestMap
+
+export type PetCardRequest = {
+  [K in PetCardRequestKind]: {
+    requestId: string
+    source: typeof PET_CARD_SOURCE
+    kind: K
+  } & PetCardRequestMap[K]["body"]
+}[PetCardRequestKind]
+
+export type PetCardRequestOf<K extends PetCardRequestKind> = Extract<PetCardRequest, { kind: K }>
+
+/**
+ * Why the main window refused.
+ *
+ * - `no-pet`: there is no pet (none picked, or the pet is off).
+ * - `conversation-changed`: the pet's conversation is not the one the request
+ *   named; take a fresh snapshot.
+ * - `busy`: the conversation is stopping a turn, or preparing one, and takes
+ *   no input until it settles.
+ * - `already-resolved`: the approval was answered elsewhere, or its call ended.
+ * - `not-permitted`: "allow always" on an ask that offers no standing grant.
+ * - `not-found`: the media named no longer exists.
+ * - `transcript`: a timeline or turn read was refused; `code` carries the
+ *   transcript protocol's code (`TRANSCRIPT_STALE`, `TURN_NOT_FOUND`, …) so
+ *   the card's transcript controller recovers exactly as it does over a
+ *   paired transport.
+ * - `unavailable`: the main window's chat runtime is not mounted yet.
+ * - `failed`: anything else; the card offers a retry.
+ */
+export type PetCardError =
+  | "no-pet"
+  | "conversation-changed"
+  | "busy"
+  | "already-resolved"
+  | "not-permitted"
+  | "not-found"
+  | "transcript"
+  | "unavailable"
+  | "failed"
+
+export const PET_CARD_ERRORS: readonly PetCardError[] = [
+  "no-pet",
+  "conversation-changed",
+  "busy",
+  "already-resolved",
+  "not-permitted",
+  "not-found",
+  "transcript",
+  "unavailable",
+  "failed",
+]
+
+export type PetCardResult =
+  | { requestId: string; ok: true; value: unknown }
+  | { requestId: string; ok: false; error: PetCardError; code?: string }
+
+export type PetCardEvent =
+  /** The main side (re)started: a card waiting on it asks again now. */
+  | { event: "ready" }
+  /** The pet or its conversation changed: take a fresh snapshot. */
+  | { event: "conversation-changed"; conversationId: string | null }
+  | { event: "state"; state: PetCardConversationState }
+  | { event: "approvals"; conversationId: string; approvals: PendingApproval[] }
+
+export type PetCardMessage =
+  | { v: 1; t: "request"; request: PetCardRequest }
+  | ({ v: 1; t: "result" } & PetCardResult)
+  | ({ v: 1; t: "event" } & PetCardEvent)
+
+// ── Decoding ────────────────────────────────────────────────────────────────
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function isId(value: unknown, max = ID_MAX): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= max
+}
+
+function isOptionalId(value: unknown): boolean {
+  return value === undefined || isId(value)
+}
+
+function isCount(value: unknown, max: number): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= max
+}
+
+function isDecision(value: unknown): value is ApprovalDecision {
+  return value === "allow" || value === "allow_always" || value === "deny"
+}
+
+function isOpenTarget(value: unknown): value is PetCardOpenTarget {
+  return value === "conversation" || value === "pet-settings"
+}
+
+function decodeTurnMessagesRequest(
+  value: unknown
+): Omit<SessionTurnMessagesRequest, "sessionId"> | null {
+  if (!isRecord(value) || !isId(value.turnKey)) return null
+  if (!isOptionalId(value.cursor)) return null
+  if (value.limit !== undefined && !isCount(value.limit, TRANSCRIPT_DETAIL_PAGE_MAX)) return null
+  const { revision, detailRevision } = value
+  if (typeof revision !== "number" || !Number.isFinite(revision)) return null
+  if (typeof detailRevision !== "number" || !Number.isFinite(detailRevision)) return null
+  return {
+    turnKey: value.turnKey,
+    revision,
+    detailRevision,
+    ...(value.cursor !== undefined ? { cursor: value.cursor as string } : {}),
+    ...(value.limit !== undefined ? { limit: value.limit as number } : {}),
+  }
+}
+
+function decodeChoice(value: unknown): PetCardPetChoice | null {
+  if (!isRecord(value)) return null
+  const template = value.template
+  if (isRecord(template) && value.characterId === undefined) {
+    const name = template.name
+    if (typeof name !== "string" || name.length > TEMPLATE_NAME_MAX) return null
+    return { template: { name } }
+  }
+  if (isId(value.characterId) && value.template === undefined) {
+    return { characterId: value.characterId }
+  }
+  return null
+}
+
+/**
+ * A request the main window may act on, or null. Anything malformed is
+ * rejected whole: an unknown kind, a missing id, a source other than the card,
+ * an empty send, an unconfirmed clear.
+ */
+export function decodePetCardRequest(raw: unknown): PetCardRequest | null {
+  if (!isRecord(raw) || !isId(raw.requestId) || raw.source !== PET_CARD_SOURCE) return null
+  const base = { requestId: raw.requestId, source: PET_CARD_SOURCE } as const
+  const conversationId = raw.conversationId
+  switch (raw.kind) {
+    case "snapshot":
+      return { ...base, kind: "snapshot" }
+    case "pickerOptions":
+      return { ...base, kind: "pickerOptions" }
+    case "presence":
+      if (raw.leaving !== undefined && typeof raw.leaving !== "boolean") return null
+      return raw.leaving
+        ? { ...base, kind: "presence", leaving: true }
+        : { ...base, kind: "presence" }
+    case "timeline":
+      if (!isId(conversationId) || !isOptionalId(raw.cursor)) return null
+      if (raw.limit !== undefined && !isCount(raw.limit, TRANSCRIPT_TIMELINE_PAGE_MAX)) return null
+      return {
+        ...base,
+        kind: "timeline",
+        conversationId,
+        ...(raw.cursor !== undefined ? { cursor: raw.cursor as string } : {}),
+        ...(raw.limit !== undefined ? { limit: raw.limit as number } : {}),
+      }
+    case "turnMessages": {
+      const request = decodeTurnMessagesRequest(raw.request)
+      if (!isId(conversationId) || !request) return null
+      return { ...base, kind: "turnMessages", conversationId, request }
+    }
+    case "media":
+      if (!isId(conversationId) || !isId(raw.hash, HASH_MAX)) return null
+      if (raw.variant !== "thumbnail" && raw.variant !== "canonical") return null
+      return { ...base, kind: "media", conversationId, hash: raw.hash, variant: raw.variant }
+    case "send":
+      if (!isId(conversationId) || !isId(raw.clientRequestId)) return null
+      if (typeof raw.text !== "string" || raw.text.trim().length === 0) return null
+      return {
+        ...base,
+        kind: "send",
+        conversationId,
+        clientRequestId: raw.clientRequestId,
+        text: raw.text,
+      }
+    case "abort":
+      if (!isId(conversationId)) return null
+      return { ...base, kind: "abort", conversationId }
+    case "approve": {
+      if (!isId(conversationId) || !isId(raw.approvalRequestId) || !isDecision(raw.decision)) {
+        return null
+      }
+      if (raw.message !== undefined && typeof raw.message !== "string") return null
+      if (raw.updatedInput !== undefined && !isRecord(raw.updatedInput)) return null
+      if (raw.forRequest !== undefined && typeof raw.forRequest !== "boolean") return null
+      return {
+        ...base,
+        kind: "approve",
+        conversationId,
+        approvalRequestId: raw.approvalRequestId,
+        decision: raw.decision,
+        ...(raw.message !== undefined ? { message: raw.message as string } : {}),
+        ...(raw.updatedInput !== undefined
+          ? { updatedInput: raw.updatedInput as Record<string, unknown> }
+          : {}),
+        ...(raw.forRequest !== undefined ? { forRequest: raw.forRequest as boolean } : {}),
+      }
+    }
+    case "dismissApproval":
+      if (!isId(conversationId) || !isId(raw.approvalRequestId)) return null
+      return {
+        ...base,
+        kind: "dismissApproval",
+        conversationId,
+        approvalRequestId: raw.approvalRequestId,
+      }
+    case "markRead":
+      if (!isId(conversationId)) return null
+      if (typeof raw.readThrough !== "number" || !Number.isFinite(raw.readThrough)) return null
+      if (raw.readThrough < 0) return null
+      return { ...base, kind: "markRead", conversationId, readThrough: raw.readThrough }
+    case "clear":
+      if (!isId(conversationId) || raw.confirm !== true) return null
+      return { ...base, kind: "clear", conversationId, confirm: true }
+    case "openInMain":
+      if (!isOpenTarget(raw.target)) return null
+      return { ...base, kind: "openInMain", target: raw.target }
+    case "choosePet": {
+      const choice = decodeChoice(raw.choice)
+      if (!choice) return null
+      return { ...base, kind: "choosePet", choice }
+    }
+    default:
+      return null
+  }
+}
+
+function isRunStatus(value: unknown): value is PetCardRunStatus {
+  return (
+    value === "idle" || value === "running" || value === "awaiting-approval" || value === "error"
+  )
+}
+
+function decodeState(value: unknown): PetCardConversationState | null {
+  if (!isRecord(value) || !isId(value.conversationId) || !isRunStatus(value.status)) return null
+  if (value.errorMessage !== null && typeof value.errorMessage !== "string") return null
+  if (!Array.isArray(value.queued)) return null
+  const queued: PetCardQueuedInput[] = []
+  for (const entry of value.queued) {
+    if (!isRecord(entry) || !isId(entry.id) || typeof entry.text !== "string") return null
+    queued.push({ id: entry.id, text: entry.text })
+  }
+  const unread = value.unread
+  if (!isRecord(unread)) return null
+  if (typeof unread.count !== "number" || typeof unread.readThrough !== "number") return null
+  if (typeof value.revision !== "number") return null
+  return {
+    conversationId: value.conversationId,
+    status: value.status,
+    errorMessage: value.errorMessage,
+    queued,
+    unread: { count: unread.count, readThrough: unread.readThrough },
+    revision: value.revision,
+  }
+}
+
+function isApprovalList(value: unknown): value is PendingApproval[] {
+  return (
+    Array.isArray(value) &&
+    value.every((entry) => isRecord(entry) && isId(entry.requestId) && isId(entry.sessionId))
+  )
+}
+
+/** A result or event from the main window, or null when malformed. */
+export function decodePetCardReply(raw: unknown): Exclude<PetCardMessage, { t: "request" }> | null {
+  if (!isRecord(raw) || raw.v !== 1) return null
+  if (raw.t === "result") {
+    if (!isId(raw.requestId)) return null
+    if (raw.ok === true)
+      return { v: 1, t: "result", requestId: raw.requestId, ok: true, value: raw.value }
+    if (raw.ok === false && PET_CARD_ERRORS.includes(raw.error as PetCardError)) {
+      if (raw.code !== undefined && !isId(raw.code, CODE_MAX)) return null
+      return {
+        v: 1,
+        t: "result",
+        requestId: raw.requestId,
+        ok: false,
+        error: raw.error as PetCardError,
+        ...(raw.code !== undefined ? { code: raw.code as string } : {}),
+      }
+    }
+    return null
+  }
+  if (raw.t !== "event") return null
+  switch (raw.event) {
+    case "ready":
+      return { v: 1, t: "event", event: "ready" }
+    case "conversation-changed":
+      if (raw.conversationId !== null && !isId(raw.conversationId)) return null
+      return {
+        v: 1,
+        t: "event",
+        event: "conversation-changed",
+        conversationId: raw.conversationId as string | null,
+      }
+    case "state": {
+      const state = decodeState(raw.state)
+      return state ? { v: 1, t: "event", event: "state", state } : null
+    }
+    case "approvals":
+      if (!isId(raw.conversationId) || !isApprovalList(raw.approvals)) return null
+      return {
+        v: 1,
+        t: "event",
+        event: "approvals",
+        conversationId: raw.conversationId,
+        approvals: raw.approvals,
+      }
+    default:
+      return null
+  }
+}
+
+/** The request envelope a decoded `request` message carries, or null. */
+export function decodePetCardRequestMessage(raw: unknown): PetCardRequest | null {
+  if (!isRecord(raw) || raw.v !== 1 || raw.t !== "request") return null
+  return decodePetCardRequest(raw.request)
+}
+
+/** Map the main runtime's chat status onto the card's. */
+export function petCardRunStatus(
+  status: "idle" | "streaming" | "awaiting_approval" | "error" | undefined
+): PetCardRunStatus {
+  switch (status) {
+    case "streaming":
+      return "running"
+    case "awaiting_approval":
+      return "awaiting-approval"
+    case "error":
+      return "error"
+    default:
+      return "idle"
+  }
+}
+
+/** Whether a decoded snapshot value is shaped like one (the card checks before trusting it). */
+export function isPetCardSnapshot(value: unknown): value is PetCardSnapshot {
+  if (!isRecord(value)) return false
+  if (value.pet !== null && !(isRecord(value.pet) && isId(value.pet.id))) return false
+  if (value.conversationId !== null && !isId(value.conversationId)) return false
+  if (value.dndUntil !== null && typeof value.dndUntil !== "number") return false
+  if (value.state !== null && !decodeState(value.state)) return false
+  return isApprovalList(value.approvals) && Array.isArray(value.liveTail)
+}
