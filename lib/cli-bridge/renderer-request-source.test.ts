@@ -33,7 +33,7 @@ jest.mock("@/lib/companion/desktop-write-source", () => ({
 }))
 
 const uninstallMock = jest.fn()
-jest.mock("@/hooks/plugins/use-plugin-uninstall", () => ({
+jest.mock("@/lib/plugin/lifecycle/uninstall-plugin", () => ({
   uninstallPluginForHost: (...args: unknown[]) => uninstallMock(...args),
 }))
 const pluginDevReloadMock = jest.fn()

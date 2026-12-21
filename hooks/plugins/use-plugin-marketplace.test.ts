@@ -4,7 +4,7 @@
 
 import { act, renderHook, waitFor } from "@testing-library/react"
 
-jest.mock("./use-plugin-uninstall", () => ({
+jest.mock("@/lib/plugin/lifecycle/uninstall-plugin", () => ({
   uninstallPluginForHost: jest.fn(async () => {}),
 }))
 jest.mock("@/lib/plugin/package/marketplace", () => ({
@@ -21,7 +21,7 @@ import {
   __resetPluginMarketplaceClientForTests,
   type PluginMarketplaceEntry,
 } from "./use-plugin-marketplace"
-import { uninstallPluginForHost } from "./use-plugin-uninstall"
+import { uninstallPluginForHost } from "@/lib/plugin/lifecycle/uninstall-plugin"
 
 const SAMPLE: PluginMarketplaceEntry[] = [
   { id: "p1", name: "Plugin 1", version: "1.0.0", type: "plugin" },

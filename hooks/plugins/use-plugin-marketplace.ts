@@ -338,7 +338,7 @@ export function usePluginMarketplace(options?: UsePluginMarketplaceOptions): Use
   const uninstall = useCallback(async (id: string) => {
     setInstallingId(id)
     try {
-      const { uninstallPluginForHost } = await import("./use-plugin-uninstall")
+      const { uninstallPluginForHost } = await import("@/lib/plugin/lifecycle/uninstall-plugin")
       await uninstallPluginForHost(id)
     } finally {
       setInstallingId(null)

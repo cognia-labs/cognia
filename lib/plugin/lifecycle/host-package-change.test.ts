@@ -1,5 +1,14 @@
 /** @jest-environment node */
 
+const mockUninstallPluginForHost = jest.fn(async (_pluginId: string, _options?: unknown) => {})
+jest.mock("./uninstall-plugin", () => ({
+  uninstallPluginForHost: (pluginId: string, options?: unknown) =>
+    mockUninstallPluginForHost(pluginId, options),
+}))
+jest.mock("@/lib/plugin/core/manager", () => ({ getPluginManager: () => ({}) }))
+jest.mock("@/lib/tauri", () => ({ isTauri: () => true }))
+jest.mock("@tauri-apps/api/core", () => ({ invoke: jest.fn() }))
+
 import {
   HOST_PACKAGE_CHANGE_COMMANDS,
   transportCommandTimeoutMs,
@@ -11,6 +20,7 @@ import {
   applyHostPackageChange,
   expectRuntimeEvent,
   HOST_PACKAGE_COMMANDS,
+  hostPackageChangeDeps,
   isHostPackageCommand,
   takeExpectedRuntimeEvent,
   type HostPackageChangeDeps,
@@ -91,11 +101,6 @@ function host(
       world.events.push("unload")
       if (world.status !== undefined) world.status = "installed"
     }),
-    uninstallPlugin: jest.fn(async () => {
-      world.events.push("uninstall")
-      world.status = undefined
-      world.recorded = undefined
-    }),
     reservePluginRuntimeGraph: jest.fn(() => ({}) as never),
     releasePluginRuntimeGraph: jest.fn(() => true),
     withPluginPackageMutation: <T>(_id: string, operation: () => Promise<T>): Promise<T> =>
@@ -106,12 +111,20 @@ function host(
     world.recorded = world.disk
     if (world.status === undefined) world.status = "installed"
   })
+  // The one host uninstall path (`uninstall-plugin.test.ts` pins what it does).
+  const uninstall = jest.fn(async (_pluginId: string, removePackage: () => Promise<void>) => {
+    world.events.push("uninstall")
+    if (world.status === undefined) await removePackage()
+    world.status = undefined
+    world.recorded = undefined
+  })
   const deps: HostPackageChangeDeps = {
     manager,
     native: native as HostPackageChangeDeps["native"],
     register,
+    uninstall,
   }
-  return { world, deps, native, manager, register }
+  return { world, deps, native, manager, register, uninstall }
 }
 
 beforeEach(() => __resetExpectedRuntimeEventsForTests())
@@ -470,17 +483,38 @@ describe("plugin_install_from_github", () => {
 })
 
 describe("plugin_uninstall", () => {
-  it("goes through the manager, which unloads before removing", async () => {
-    const { deps, world, native } = host({ status: "enabled" })
+  it("runs the uninstall every surface runs, so the row and its tombstone go too", async () => {
+    const { deps, world, native, uninstall } = host({ status: "enabled" })
     await applyHostPackageChange("plugin_uninstall", { pluginId: "demo" }, deps)
+    expect(uninstall).toHaveBeenCalledWith("demo", expect.any(Function))
     expect(world.events).toEqual(["uninstall"])
     expect(native).not.toHaveBeenCalled()
   })
 
-  it("removes a package the manager never registered natively", async () => {
-    const { deps, world } = host()
+  it("hands it the native removal for a package the manager never registered", async () => {
+    const { deps, world, native } = host()
     await applyHostPackageChange("plugin_uninstall", { pluginId: "demo" }, deps)
-    expect(world.events).toEqual(["native:plugin_uninstall"])
+    expect(world.events).toEqual(["uninstall", "native:plugin_uninstall"])
+    expect(native).toHaveBeenCalledWith("plugin_uninstall", { pluginId: "demo" })
+  })
+
+  it("answers a failed uninstall as failed", async () => {
+    const { deps, uninstall } = host({ status: "enabled" })
+    uninstall.mockRejectedValueOnce(new Error('Cannot stop plugin "demo": required by "other"'))
+    await expect(
+      applyHostPackageChange("plugin_uninstall", { pluginId: "demo" }, deps)
+    ).rejects.toThrow(/required by "other"/)
+  })
+})
+
+describe("hostPackageChangeDeps", () => {
+  it("uninstalls through the one host uninstall path", async () => {
+    const deps = await hostPackageChangeDeps()
+    const removePackage = jest.fn(async () => {})
+    await deps.uninstall("demo", removePackage)
+    expect(mockUninstallPluginForHost).toHaveBeenCalledWith("demo", {
+      removeUnregisteredPackage: removePackage,
+    })
   })
 })
 

@@ -85,7 +85,7 @@ Every environment that replaces a package runs one implementation of the steps, 
 | Package change a device asks a Host for (`host-package-change.ts`) | yes: a staged update commits only at the reviewed `expectedVersion`, checked again in Rust before the swap; a manifest install only under its own id; a GitHub install is staged first | **no**: once the Host accepted it, a request has no cancel point | yes | yes | new package kept, runtime stopped, `plugin_restart_required` answered | `host-package-change.test.ts` |
 | Cogpack carried to a Host (`transfer-install.ts`) | yes: manifest hash and member list, plus the Host's own signature and policy checks | — | yes, members this Host already runs included | yes | a member that cannot start is reported as not installed | `transfer-install.test.ts` |
 | Paired client | the Host's answer is held to the reviewed id and version (`plugin-transfer.ts`) | — | Host-side | queued until the Host answers, then its rows are read back | Host-side | `plugin-transfer.test.ts`, `mirrored-toggle-receipt.test.ts` |
-| Capacitor mirror | read-only: no install, update, rollback or uninstall | — | runs nothing | queued until the Host answers, then its rows are read back | — | `set-plugin-enabled-for-host.test.ts`, `use-plugin-uninstall.test.tsx` |
+| Capacitor mirror | read-only: no install, update, rollback or uninstall | — | runs nothing | queued until the Host answers, then its rows are read back | — | `set-plugin-enabled-for-host.test.ts`, `uninstall-plugin.test.ts` |
 
 ## Consequences
 

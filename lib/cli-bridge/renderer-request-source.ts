@@ -129,7 +129,7 @@ export async function dispatchCommand(
       ) {
         throw new Error("Invalid CLI plugin uninstall request")
       }
-      const { uninstallPluginForHost } = await import("@/hooks/plugins/use-plugin-uninstall")
+      const { uninstallPluginForHost } = await import("@/lib/plugin/lifecycle/uninstall-plugin")
       await uninstallPluginForHost(pluginId, { cascade: purgeData, fromCli: true, packagePresent })
       return { pluginId, dataPurged: purgeData }
     }

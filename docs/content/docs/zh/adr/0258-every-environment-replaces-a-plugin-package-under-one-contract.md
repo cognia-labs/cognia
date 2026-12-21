@@ -92,7 +92,7 @@ description: "覆盖安装、更新和回滚插件是同一个操作：替换已
 | 设备请求 Host 做的包变更（`host-package-change.ts`） | 是：暂存的更新只按审核过的 `expectedVersion` 提交，替换之前在 Rust 中再查一次；manifest 安装只认它自己的 id；GitHub 安装先暂存 | **否**：Host 接受请求之后没有取消点 | 是 | 是 | 新包保留，运行时已停止，返回 `plugin_restart_required` | `host-package-change.test.ts` |
 | 迁移到 Host 的 cogpack（`transfer-install.ts`） | 是：manifest 哈希和成员清单，外加 Host 自己的签名与策略检查 | — | 是，包括 Host 上已在运行的成员 | 是 | 无法启动的成员报告为未安装 | `transfer-install.test.ts` |
 | 配对客户端 | 用审核过的 id 和版本核对 Host 的回复（`plugin-transfer.ts`） | — | 由 Host 负责 | Host 回复之前为“已排队”，之后从 Host 读回插件行 | 由 Host 负责 | `plugin-transfer.test.ts`、`mirrored-toggle-receipt.test.ts` |
-| Capacitor 镜像 | 只读：不安装、不更新、不回滚、不卸载 | — | 不运行插件 | Host 回复之前为“已排队”，之后从 Host 读回插件行 | — | `set-plugin-enabled-for-host.test.ts`、`use-plugin-uninstall.test.tsx` |
+| Capacitor 镜像 | 只读：不安装、不更新、不回滚、不卸载 | — | 不运行插件 | Host 回复之前为“已排队”，之后从 Host 读回插件行 | — | `set-plugin-enabled-for-host.test.ts`、`uninstall-plugin.test.ts` |
 
 ## 影响
 

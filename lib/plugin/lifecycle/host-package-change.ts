@@ -105,9 +105,7 @@ export class HostPackageChangeError extends Error {
 }
 
 /** The plugin manager, as far as these commands use it. `PluginManager` satisfies it. */
-export type HostPackageManager = Parameters<typeof packageOwnerOf>[0] & {
-  uninstallPlugin(pluginId: string): Promise<void>
-}
+export type HostPackageManager = Parameters<typeof packageOwnerOf>[0]
 
 export interface HostPackageChangeDeps {
   manager: HostPackageManager
@@ -115,6 +113,13 @@ export interface HostPackageChangeDeps {
   native: <T>(command: string, args: Record<string, unknown>) => Promise<T>
   /** Make the manager hold the manifest now on disk for `pluginId`. */
   register: (pluginId: string) => Promise<void>
+  /**
+   * Uninstall through the one host uninstall path (`uninstallPluginForHost`),
+   * which removes the row, origin and scheduled tasks and records the sync
+   * tombstone after the package. `removePackage` removes a package the
+   * runtime never registered.
+   */
+  uninstall: (pluginId: string, removePackage: () => Promise<void>) => Promise<void>
   /**
    * Tell the headless Node backend's reconciler that the `plugin://runtime-changed`
    * event this change publishes is already applied. Returns a cancel for a
@@ -186,6 +191,10 @@ export async function hostPackageChangeDeps(): Promise<HostPackageChangeDeps> {
     import("@/lib/tauri"),
   ])
   const manager = getPluginManager()
+  const uninstall: HostPackageChangeDeps["uninstall"] = async (pluginId, removePackage) => {
+    const { uninstallPluginForHost } = await import("./uninstall-plugin")
+    await uninstallPluginForHost(pluginId, { removeUnregisteredPackage: removePackage })
+  }
   if (isTauri()) {
     const { invoke } = await import("@tauri-apps/api/core")
     return {
@@ -197,6 +206,7 @@ export async function hostPackageChangeDeps(): Promise<HostPackageChangeDeps> {
           throw new Error(`plugin_not_discovered: ${pluginId} is on disk but discovery refused it`)
         }
       },
+      uninstall,
     }
   }
   if (isHeadlessHost()) {
@@ -208,6 +218,7 @@ export async function hostPackageChangeDeps(): Promise<HostPackageChangeDeps> {
         if (!headlessRegistration) throw new Error("headless plugin runtime has not started")
         await headlessRegistration(pluginId)
       },
+      uninstall,
       expectRuntimeEvent,
     }
   }
@@ -411,14 +422,14 @@ export async function applyHostPackageChange(
     }
     case "plugin_uninstall": {
       const request = parse(command, raw)
-      // Through the manager, which unloads the runtime before removing the
-      // package and drops its records afterwards. The headless Node backend's
-      // reconciliation of the event that follows finds nothing left to do.
-      if (owner.statusOf(request.pluginId) === undefined) {
+      // The uninstall every surface runs: the manager unloads the runtime
+      // before removing the package (or the package goes natively when the
+      // runtime never registered it), then the row, origin and scheduled
+      // tasks go and the tombstone tells paired clients. The headless Node
+      // backend's reconciliation of the event that follows finds nothing left.
+      await d.uninstall(request.pluginId, async () => {
         await d.native(command, request)
-      } else {
-        await d.manager.uninstallPlugin(request.pluginId)
-      }
+      })
       return null
     }
   }
