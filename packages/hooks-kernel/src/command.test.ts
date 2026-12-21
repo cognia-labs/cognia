@@ -299,6 +299,14 @@ describe("runCommandDetached", () => {
     expect(failures).toEqual(["async hook exited with code 7"])
   })
 
+  it("stamps COGNIA_HOOK_RUNNER=1 on sync command subprocesses", async () => {
+    const out = await runCommandHandler(
+      nodeCmd("process.stdout.write('runner=' + (process.env.COGNIA_HOOK_RUNNER || ''))"),
+      { payloadJson: "{}" }
+    )
+    expect(out).toEqual({ additionalContext: "runner=1" })
+  })
+
   it("settles once even when error and close both fire", () => {
     const child = fakeChild()
     let settledCount = 0

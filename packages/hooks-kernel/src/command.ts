@@ -15,6 +15,8 @@ export type HookSpawn = (
 
 export const DEFAULT_HOOK_TIMEOUT_SECS = 5
 export const HOOK_TIMEOUT_CAP_SECS = 30
+/** Env flag stamped on hook command subprocesses to prevent Fleet forwarder re-entry. */
+export const HOOK_RUNNER_ENV = "COGNIA_HOOK_RUNNER"
 /**
  * An `async: true` command's deadline, its default and its cap: Claude Code's
  * command default. Claude Code never times a background hook out; this runner
@@ -171,6 +173,7 @@ export function runCommandHandler(command: string, opts: RunCommandOptions): Pro
         windowsHide: true,
         // Its own process group on POSIX, so a deadline ends what it started.
         detached: platform !== "win32",
+        env: { ...process.env, [HOOK_RUNNER_ENV]: "1" },
         ...(typeof opts.cwd === "string" && opts.cwd ? { cwd: opts.cwd } : {}),
       }
       const start = opts.timings && performance.now()
@@ -287,6 +290,7 @@ export function runCommandDetached(command: string, opts: RunDetachedOptions): H
       shell: true,
       windowsHide: true,
       detached: platform !== "win32",
+      env: { ...process.env, [HOOK_RUNNER_ENV]: "1" },
       stdio: ["pipe", "ignore", "ignore"],
       ...(typeof opts.cwd === "string" && opts.cwd ? { cwd: opts.cwd } : {}),
     }

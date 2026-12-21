@@ -96,6 +96,7 @@ export interface HookHandler extends Record<string, unknown> {
   timeout?: number
   url?: string
   headers?: Record<string, string>
+  allowedEnvVars?: string[]
   pluginId?: string
   hookId?: string
   model?: string

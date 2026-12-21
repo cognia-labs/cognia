@@ -8,6 +8,7 @@
 
 import { canonicalJson } from "./entry-audit"
 import { KNOWN_HOOK_EVENTS } from "./events"
+import { hookUrlRefusal, narrowAllowedHttpHookUrls } from "./http-url"
 import {
   asRecord,
   type HandlerPolicy,
@@ -98,6 +99,14 @@ export interface EffectiveHooks {
    * then blocks with this reason, as Claude Code refuses to start.
    */
   managedFailure?: string
+  /**
+   * Merged `allowedHttpHookUrls` allowlist from `managed`/`user` settings,
+   * when configured (`user` may only narrow `managed`; an entry survives when
+   * the other scope's patterns cover it). Absent means no URL allowlist was
+   * declared (the destination guard still applies: public HTTPS, or this
+   * machine over http or https).
+   */
+  allowedHttpHookUrls?: string[]
   diagnostics: HookDiagnostic[]
 }
 
@@ -154,7 +163,8 @@ function cleanHandler(
   raw: unknown,
   layer: Effective,
   event: string,
-  diagnostics: HookDiagnostic[]
+  diagnostics: HookDiagnostic[],
+  allowedEnvCeiling?: readonly string[]
 ): HookHandler | null {
   const at = { source: layer.source, origin: layer.origin, event }
   const record = asRecord(raw)
@@ -221,6 +231,41 @@ function cleanHandler(
       handler.onFailure = "continue"
     }
   }
+  // Security boundary for `allowedEnvVars`: project, local, and plugin hooks
+  // cannot self-grant access to arbitrary host environment secrets (such as
+  // ANTHROPIC_API_KEY). They may only read env vars explicitly granted by
+  // managed/user `httpHookAllowedEnvVars`. Managed/user hooks honour their own
+  // `allowedEnvVars`, narrowed by `httpHookAllowedEnvVars` when configured.
+  if (handler.type === "http" || handler.type === "webhook") {
+    // The runner refuses these URLs on every call; say so when the
+    // configuration loads instead of only in the per-run failure.
+    const refusal = hookUrlRefusal(record.url as string)
+    if (refusal) {
+      diagnostics.push({ code: "invalid-handler", severity: "warning", ...at, detail: refusal })
+    }
+    const rawVars = (handler as Record<string, unknown>).allowedEnvVars
+    if (rawVars !== undefined) {
+      if (!Array.isArray(rawVars) || !rawVars.every((v) => typeof v === "string")) {
+        diagnostics.push({
+          code: "invalid-setting",
+          severity: "warning",
+          ...at,
+          detail: "allowedEnvVars must be an array of strings",
+        })
+        delete (handler as Record<string, unknown>).allowedEnvVars
+      } else if (layer.source !== "managed" && layer.source !== "user") {
+        const ceiling = new Set(allowedEnvCeiling ?? [])
+        const kept = rawVars.filter((v) => ceiling.has(v))
+        if (kept.length > 0) handler.allowedEnvVars = kept
+        else delete (handler as Record<string, unknown>).allowedEnvVars
+      } else if (allowedEnvCeiling !== undefined) {
+        const ceiling = new Set(allowedEnvCeiling)
+        const kept = rawVars.filter((v) => ceiling.has(v))
+        if (kept.length > 0) handler.allowedEnvVars = kept
+        else delete (handler as Record<string, unknown>).allowedEnvVars
+      }
+    }
+  }
   return handler
 }
 
@@ -228,7 +273,8 @@ function mergeGroups(
   layer: Effective,
   out: HooksConfig,
   seen: Set<string>,
-  diagnostics: HookDiagnostic[]
+  diagnostics: HookDiagnostic[],
+  allowedEnvCeiling?: readonly string[]
 ): void {
   const raw = layer.settings.hooks
   if (raw === undefined || raw === null) return
@@ -274,7 +320,7 @@ function mergeGroups(
       const matcher = group.matcher as string | undefined
       const handlers: HookHandler[] = []
       for (const rawHandler of group.hooks as unknown[]) {
-        const handler = cleanHandler(rawHandler, layer, event, diagnostics)
+        const handler = cleanHandler(rawHandler, layer, event, diagnostics, allowedEnvCeiling)
         if (!handler) continue
         if (DEDUPED_SOURCES.has(layer.source)) {
           // Compare the full rule in memory. Audit ids deliberately omit header values.
@@ -310,6 +356,33 @@ function mergeGroups(
       ;(out[event] ??= []).push(next)
     }
   }
+}
+
+function stringListSetting(
+  layer: Effective,
+  key: string,
+  diagnostics: HookDiagnostic[]
+): string[] | undefined {
+  const value = layer.settings[key]
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) {
+    diagnostics.push({
+      code: "invalid-setting",
+      severity: "warning",
+      source: layer.source,
+      origin: layer.origin,
+      detail: `${key} must be an array of strings`,
+    })
+    return undefined
+  }
+  return value
+}
+
+/** Exact-name intersection, for lists whose entries are names, not patterns. */
+function narrowAllowlist(current: string[] | undefined, next: string[]): string[] {
+  if (current === undefined) return [...next]
+  const allowed = new Set(next)
+  return current.filter((item) => allowed.has(item))
 }
 
 function booleanSetting(
@@ -455,6 +528,43 @@ export function mergeHookLayers(
     }
   }
 
+  // HTTP hook security ceilings (`allowedHttpHookUrls` and
+  // `httpHookAllowedEnvVars`): managed sets the hard ceiling; user may only
+  // narrow (never widen); project/local/plugin cannot declare them.
+  let allowedHttpHookUrls: string[] | undefined
+  let allowedEnvCeiling: string[] | undefined
+  for (const layer of usable) {
+    const urls = stringListSetting(layer, "allowedHttpHookUrls", diagnostics)
+    const envVars = stringListSetting(layer, "httpHookAllowedEnvVars", diagnostics)
+    if (layer.source === "managed" || layer.source === "user") {
+      // URL entries are patterns: a user entry inside a managed wildcard
+      // narrows it rather than vanishing because the strings differ.
+      if (urls !== undefined) {
+        allowedHttpHookUrls = narrowAllowedHttpHookUrls(allowedHttpHookUrls, urls)
+      }
+      if (envVars !== undefined) allowedEnvCeiling = narrowAllowlist(allowedEnvCeiling, envVars)
+    } else {
+      if (urls !== undefined) {
+        diagnostics.push({
+          code: "invalid-setting",
+          severity: "warning",
+          source: layer.source,
+          origin: layer.origin,
+          detail: "allowedHttpHookUrls is honoured only in managed or user settings",
+        })
+      }
+      if (envVars !== undefined) {
+        diagnostics.push({
+          code: "invalid-setting",
+          severity: "warning",
+          source: layer.source,
+          origin: layer.origin,
+          detail: "httpHookAllowedEnvVars is honoured only in managed or user settings",
+        })
+      }
+    }
+  }
+
   const hooks: HooksConfig = {}
   const seen = new Set<string>()
   for (const layer of usable) {
@@ -473,7 +583,7 @@ export function mergeHookLayers(
         continue
       }
     }
-    mergeGroups(layer, hooks, seen, diagnostics)
+    mergeGroups(layer, hooks, seen, diagnostics, allowedEnvCeiling)
   }
 
   // Built-ins: only the user scope can turn one off; managed, project and
@@ -547,6 +657,7 @@ export function mergeHookLayers(
     hooks,
     enabledBuiltins,
     ...(managedFailure ? { managedFailure } : {}),
+    ...(allowedHttpHookUrls !== undefined ? { allowedHttpHookUrls } : {}),
     diagnostics,
   }
 }
