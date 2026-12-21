@@ -469,6 +469,17 @@ export interface CogpackImportResult {
   installed: string[]
   failed: Array<{ pluginId: string; message: string }>
   missing: Array<{ pluginId: string; reason: CogpackMissingReason }>
+  /**
+   * Secrets that were entered but not saved: the member's version did not
+   * end up installed (failed, skipped, unavailable), or the installed version
+   * does not declare the field as a secret, so writing it would store it as
+   * plain config.
+   */
+  unappliedSecrets: Array<{
+    pluginId: string
+    fields: string[]
+    reason: CogpackUnappliedSecretReason
+  }>
   agentPackages: Array<{
     key: string
     outcome: CogpackAgentPackageOutcome
@@ -477,6 +488,8 @@ export interface CogpackImportResult {
     output?: string
   }>
 }
+
+export type CogpackUnappliedSecretReason = "not-installed" | "not-secret"
 
 export class CogpackRefusedError extends Error {
   constructor(readonly refusedBy: NonNullable<CogpackTrustResult["refusedBy"]>) {
@@ -635,18 +648,45 @@ export async function applyCogpackImport(
     })
   }
 
-  // Secrets go to the plugin, never into the cogset.
+  // Secrets go to the plugin, never into the cogset, and only to the version
+  // the import leaves in place: one installed now, one already at the
+  // cogpack's version, or one the user chose to keep. A member whose install
+  // failed still has its previous version on disk; that version never asked
+  // for these values. Each field must be a secret in the installed manifest,
+  // or the write would store it as plain config.
+  const failedIds = new Set(failed.map((entry) => entry.pluginId))
+  const installedIds = new Set(installed)
+  const planById = new Map(plan.members.map((member) => [member.member.id, member]))
+  const unappliedSecrets: CogpackImportResult["unappliedSecrets"] = []
   for (const [pluginId, values] of Object.entries(choices.secrets)) {
-    const filled = Object.fromEntries(
-      Object.entries(values).filter(([, value]) => value.length > 0)
-    )
-    if (Object.keys(filled).length === 0) continue
-    const row = await d.getPlugin(pluginId)
-    if (!row) continue
-    await d.applyConfig(pluginId, { ...(row.config ?? {}), ...filled })
+    const filled = Object.entries(values).filter(([, value]) => value.length > 0)
+    if (filled.length === 0) continue
+    const member = planById.get(pluginId)
+    const inPlace =
+      !!member &&
+      !failedIds.has(pluginId) &&
+      (installedIds.has(pluginId) ||
+        member.status === "same" ||
+        (member.status === "different-version" && !choices.install.has(pluginId)))
+    const row = inPlace ? await d.getPlugin(pluginId) : undefined
+    if (!row) {
+      unappliedSecrets.push({
+        pluginId,
+        fields: filled.map(([field]) => field).sort(),
+        reason: "not-installed",
+      })
+      continue
+    }
+    const declared = new Set(listSecretConfigFields(row.manifest))
+    const accepted = filled.filter(([field]) => declared.has(field))
+    const refused = filled.filter(([field]) => !declared.has(field)).map(([field]) => field)
+    if (refused.length > 0) {
+      unappliedSecrets.push({ pluginId, fields: refused.sort(), reason: "not-secret" })
+    }
+    if (accepted.length === 0) continue
+    await d.applyConfig(pluginId, { ...(row.config ?? {}), ...Object.fromEntries(accepted) })
   }
 
-  const failedIds = new Set(failed.map((entry) => entry.pluginId))
   const missing: CogpackImportResult["missing"] = []
   const keptVersion = new Map<string, string>()
   for (const member of plan.members) {
@@ -712,5 +752,13 @@ export async function applyCogpackImport(
   })
   if (choices.trustSigner && manifest.signature) await d.trustSigner(manifest.signature)
 
-  return { installId, cogsetId, installed, failed, missing, agentPackages: agentResults }
+  return {
+    installId,
+    cogsetId,
+    installed,
+    failed,
+    missing,
+    unappliedSecrets,
+    agentPackages: agentResults,
+  }
 }

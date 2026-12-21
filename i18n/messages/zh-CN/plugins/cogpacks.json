@@ -115,11 +115,13 @@
     "installing": "正在安装 {done}/{total}…",
     "done": "已导入{name}",
     "doneWithMissing": "已导入{name}，缺少 {count, plural, other {# 个插件}}",
+    "doneWithUnappliedSecrets": "已导入 {name}，部分密钥未保存。",
     "failed": "无法导入 Cogpack",
     "switchNow": "立即切换",
     "close": "关闭",
     "resultTitle": "{name}已导入",
     "resultMissing": "未安装",
+    "resultUnappliedSecrets": "未保存的密钥",
     "reason": {
       "install-failed": "安装失败",
       "skipped": "已跳过",
@@ -129,6 +131,10 @@
       "desktop-only": "需要桌面端",
       "invalid-embedded": "复制的文件无效",
       "unavailable": "不可用"
+    },
+    "unappliedSecretReason": {
+      "not-installed": "插件未安装",
+      "not-secret": "已安装的版本不会把它作为密钥保存"
     },
     "agentPackages": {
       "title": "Agent 扩展包",

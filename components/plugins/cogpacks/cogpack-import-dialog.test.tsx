@@ -167,6 +167,7 @@ describe("CogpackImportDialog", () => {
       installed: [],
       failed: [],
       missing: [],
+      unappliedSecrets: [],
       agentPackages: [
         {
           key: agentPackage.key,
@@ -251,6 +252,7 @@ describe("CogpackImportDialog", () => {
       cogsetId: "c",
       installed: [],
       missing: [],
+      unappliedSecrets: [],
       failed: [],
       agentPackages: [{ key: agentPackage.key, outcome: "needs-workspace" }],
     })
@@ -284,6 +286,7 @@ describe("CogpackImportDialog", () => {
       installed: [],
       failed: [],
       missing: [],
+      unappliedSecrets: [],
       agentPackages: [
         { key: present.key, outcome: "already-installed" },
         { key: agentPackage.key, outcome: "installed" },
@@ -306,6 +309,34 @@ describe("CogpackImportDialog", () => {
     expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("done"))
   })
 
+  it("lists secrets the import did not save and warns instead of reporting success", async () => {
+    planCogpackImport.mockResolvedValue(plan())
+    applyCogpackImport.mockResolvedValue({
+      installId: "i",
+      cogsetId: "c",
+      installed: [],
+      failed: [],
+      agentPackages: [],
+      missing: [],
+      unappliedSecrets: [{ pluginId: "gh", fields: ["token"], reason: "not-secret" }],
+    })
+    render(
+      <CogpackImportDialog
+        file={file}
+        onOpenChange={jest.fn()}
+        pluginName={(id) => `n:${id}`}
+        onSwitch={jest.fn()}
+      />
+    )
+    await waitFor(() => expect(screen.getByTestId("cogpack-import-submit")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("cogpack-import-submit"))
+    const section = await screen.findByTestId("cogpack-import-unapplied-secrets")
+    expect(section.textContent).toContain("n:gh: token")
+    expect(section.textContent).toContain("unappliedSecretReason.not-secret")
+    expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining("doneWithUnappliedSecrets"))
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+
   it("reviews trust, compatibility, members, dependencies and what turns off, then imports", async () => {
     planCogpackImport.mockResolvedValue(plan())
     applyCogpackImport.mockResolvedValue({
@@ -315,6 +346,7 @@ describe("CogpackImportDialog", () => {
       failed: [],
       agentPackages: [],
       missing: [{ pluginId: "shipped", reason: "builtin-missing" }],
+      unappliedSecrets: [],
     })
     const onSwitch = jest.fn()
     render(
@@ -376,6 +408,7 @@ describe("CogpackImportDialog", () => {
       failed: [],
       agentPackages: [],
       missing: [],
+      unappliedSecrets: [],
     })
     render(
       <CogpackImportDialog
@@ -437,6 +470,7 @@ describe("CogpackImportDialog", () => {
       failed: [],
       agentPackages: [],
       missing: [],
+      unappliedSecrets: [],
     })
     render(
       <CogpackImportDialog

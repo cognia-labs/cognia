@@ -39582,6 +39582,7 @@
         "disabledOnActivation": "Switching to it turns off: {names}",
         "done": "Imported {name}",
         "doneWithMissing": "{name} was imported without {count, plural, =1 {1 plugin} other {# plugins}}",
+        "doneWithUnappliedSecrets": "Imported {name}. Some secrets were not saved.",
         "failed": "Could not import the cogpack",
         "importNew": "Import as a new cogset",
         "installPinned": "Install {version}",
@@ -39627,6 +39628,7 @@
         },
         "resultMissing": "Not installed",
         "resultTitle": "{name} is imported",
+        "resultUnappliedSecrets": "Secrets not saved",
         "reviewAfterInstall": "Its permissions are reviewed once it is downloaded, before it is installed.",
         "secretPlaceholder": "Saved with the plugin, not in the cogset",
         "secrets": "Secrets for {name}",
@@ -39646,6 +39648,10 @@
           "unsigned": "Not signed"
         },
         "trustSigner": "Trust this publisher from now on",
+        "unappliedSecretReason": {
+          "not-installed": "The plugin was not installed",
+          "not-secret": "The installed version does not keep this as a secret"
+        },
         "unavailable": {
           "builtin-missing": "This app does not ship it",
           "desktop-only": "It needs the desktop app",

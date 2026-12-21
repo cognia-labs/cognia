@@ -115,11 +115,13 @@
     "installing": "Installing {done} of {total}…",
     "done": "Imported {name}",
     "doneWithMissing": "{name} was imported without {count, plural, =1 {1 plugin} other {# plugins}}",
+    "doneWithUnappliedSecrets": "Imported {name}. Some secrets were not saved.",
     "failed": "Could not import the cogpack",
     "switchNow": "Switch to it now",
     "close": "Close",
     "resultTitle": "{name} is imported",
     "resultMissing": "Not installed",
+    "resultUnappliedSecrets": "Secrets not saved",
     "reason": {
       "install-failed": "Installation failed",
       "skipped": "Skipped",
@@ -129,6 +131,10 @@
       "desktop-only": "Needs the desktop app",
       "invalid-embedded": "Invalid copied files",
       "unavailable": "Not available"
+    },
+    "unappliedSecretReason": {
+      "not-installed": "The plugin was not installed",
+      "not-secret": "The installed version does not keep this as a secret"
     },
     "agentPackages": {
       "title": "Agent packages",

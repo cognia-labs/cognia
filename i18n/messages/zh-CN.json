@@ -39582,6 +39582,7 @@
         "disabledOnActivation": "切换到它会关闭：{names}",
         "done": "已导入{name}",
         "doneWithMissing": "已导入{name}，缺少 {count, plural, other {# 个插件}}",
+        "doneWithUnappliedSecrets": "已导入 {name}，部分密钥未保存。",
         "failed": "无法导入 Cogpack",
         "importNew": "导入为新的 Cogset",
         "installPinned": "安装 {version}",
@@ -39627,6 +39628,7 @@
         },
         "resultMissing": "未安装",
         "resultTitle": "{name}已导入",
+        "resultUnappliedSecrets": "未保存的密钥",
         "reviewAfterInstall": "下载后、安装前审核它的权限。",
         "secretPlaceholder": "保存到插件中，而不是 Cogset",
         "secrets": "{name}的机密信息",
@@ -39646,6 +39648,10 @@
           "unsigned": "未签名"
         },
         "trustSigner": "今后信任此发布者",
+        "unappliedSecretReason": {
+          "not-installed": "插件未安装",
+          "not-secret": "已安装的版本不会把它作为密钥保存"
+        },
         "unavailable": {
           "builtin-missing": "本应用未提供该插件",
           "desktop-only": "需要桌面端",

@@ -286,6 +286,8 @@ export function CogpackImportDialog({
       const name = current.inspected.manifest.name
       if (result.missing.length > 0)
         toast.warning(t("doneWithMissing", { name, count: result.missing.length }))
+      else if (result.unappliedSecrets.length > 0)
+        toast.warning(t("doneWithUnappliedSecrets", { name }))
       else if (
         result.agentPackages.some(
           ({ outcome }) =>
@@ -389,6 +391,27 @@ export function CogpackImportDialog({
                     {pluginName(entry.pluginId)}: {entry.message}
                   </p>
                 ))}
+              </div>
+            )}
+
+            {stage.kind === "result" && stage.result.unappliedSecrets.length > 0 && (
+              <div className="space-y-1.5" data-testid="cogpack-import-unapplied-secrets">
+                <h3 className="text-sm font-medium">{t("resultUnappliedSecrets")}</h3>
+                <ul className="divide-y rounded-md border text-sm">
+                  {stage.result.unappliedSecrets.map((entry) => (
+                    <li
+                      key={`${entry.pluginId}:${entry.reason}`}
+                      className="flex flex-wrap justify-between gap-2 px-3 py-1.5"
+                    >
+                      <span className="break-words">
+                        {pluginName(entry.pluginId)}: {entry.fields.join(", ")}
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        {t(`unappliedSecretReason.${entry.reason}`)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
 

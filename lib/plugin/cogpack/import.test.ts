@@ -265,6 +265,20 @@ describe("planCogpackImport", () => {
   })
 })
 
+/** What `getPlugin` reads back after the import's rescan. */
+const tokenSchema = {
+  configSchema: { type: "object", properties: { token: { type: "string", secret: true } } },
+}
+let rowsAfterImport: Record<string, PluginRow> = {}
+beforeEach(() => {
+  rowsAfterImport = {
+    older: row("older", "2.0.0", {
+      config: { mode: "slow" },
+      manifest: { id: "older", ...tokenSchema } as PluginRow["manifest"],
+    }),
+  }
+})
+
 function applyDeps() {
   const created: Array<{ name: string; members: CogsetMember[]; source: CogsetRow["source"] }> = []
   const updated: Array<{ id: string; patch: unknown }> = []
@@ -272,11 +286,11 @@ function applyDeps() {
   const deps: CogpackImportApplyDeps & {
     rescan: jest.Mock
     applyConfig: jest.Mock
+    getPlugin: jest.Mock
     trustSigner: jest.Mock
   } = {
     rescan: jest.fn(async () => undefined),
-    getPlugin: async (id) =>
-      id === "older" ? row("older", "2.0.0", { config: { mode: "slow" } }) : undefined,
+    getPlugin: jest.fn(async (id: string) => rowsAfterImport[id]),
     applyConfig: jest.fn(async () => undefined),
     createCogset: async (draft) => {
       created.push(draft)
@@ -373,6 +387,75 @@ describe("applyCogpackImport", () => {
       installedAt: 99,
     })
     expect(result.cogsetId).toBe("new-cogset")
+  })
+
+  it("never hands entered secrets to a version the import did not put in place", async () => {
+    const plan = await planCogpackImport(await cogpackBytes(), planDeps())
+    const a = applyDeps()
+    // The upgrade fails: the previous 1.0.0 is still installed, and it does
+    // not keep `token` as a secret.
+    installers.older.mockRejectedValueOnce(new Error("checksum mismatch"))
+    rowsAfterImport.older = row("older", "1.0.0", { config: { mode: "slow" } })
+    const result = await applyCogpackImport(
+      plan,
+      {
+        install: new Set(["older"]),
+        secrets: { older: { token: "s3cret" } },
+        trustSigner: false,
+        mode: "new",
+        useNext: new Set(),
+      },
+      { deps: a.deps }
+    )
+    expect(a.deps.applyConfig).not.toHaveBeenCalled()
+    expect(a.deps.getPlugin).not.toHaveBeenCalledWith("older")
+    expect(result.unappliedSecrets).toEqual([
+      { pluginId: "older", fields: ["token"], reason: "not-installed" },
+    ])
+    expect(JSON.stringify(a.created)).not.toContain("s3cret")
+  })
+
+  it("keeps a secret out of a kept version that would store it as plain config", async () => {
+    const plan = await planCogpackImport(await cogpackBytes(), planDeps())
+    const a = applyDeps()
+    rowsAfterImport.older = row("older", "1.0.0", { config: { mode: "slow" } })
+    const result = await applyCogpackImport(
+      plan,
+      {
+        install: new Set(),
+        secrets: { older: { token: "s3cret" } },
+        trustSigner: false,
+        mode: "new",
+        useNext: new Set(),
+      },
+      { deps: a.deps }
+    )
+    expect(a.deps.applyConfig).not.toHaveBeenCalled()
+    expect(result.unappliedSecrets).toEqual([
+      { pluginId: "older", fields: ["token"], reason: "not-secret" },
+    ])
+  })
+
+  it("saves a secret to a kept version that declares it", async () => {
+    const plan = await planCogpackImport(await cogpackBytes(), planDeps())
+    const a = applyDeps()
+    rowsAfterImport.older = row("older", "1.0.0", {
+      config: { mode: "slow" },
+      manifest: { id: "older", ...tokenSchema } as PluginRow["manifest"],
+    })
+    const result = await applyCogpackImport(
+      plan,
+      {
+        install: new Set(),
+        secrets: { older: { token: "s3cret" } },
+        trustSigner: false,
+        mode: "new",
+        useNext: new Set(),
+      },
+      { deps: a.deps }
+    )
+    expect(a.deps.applyConfig).toHaveBeenCalledWith("older", { mode: "slow", token: "s3cret" })
+    expect(result.unappliedSecrets).toEqual([])
   })
 
   it("pins the kept version when the user keeps their own, and lists skipped members", async () => {
