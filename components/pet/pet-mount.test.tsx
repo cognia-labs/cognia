@@ -5,6 +5,7 @@ const getWindowRole = jest.fn<"main" | "overlay" | "web", []>()
 const usePlatform = jest.fn<"tauri" | "mobile" | "web", []>()
 type PetCommandOpts = {
   windowTitle?: string
+  cardTitle?: string
   conversationTitle?: string
   windowActionTitles?: Record<string, string>
 }
@@ -46,8 +47,14 @@ jest.mock("@/lib/tauri/pet-window", () => ({
   isPetWindowOpen: () => isPetWindowOpen(),
   setPetClickThrough: (ignore: boolean) => setPetClickThrough(ignore),
   setPetWindowSize: (w: number, h: number) => setPetWindowSize(w, h),
+  setPetShowOverFullscreen: (show: boolean) => setPetShowOverFullscreen(show),
   closePetWindow: () => closePetWindow(),
   destroyPetWindow: () => destroyPetWindow(),
+}))
+const setPetShowOverFullscreen = jest.fn().mockResolvedValue(true)
+const destroyPetCard = jest.fn().mockResolvedValue(true)
+jest.mock("@/lib/tauri/pet-card-window", () => ({
+  destroyPetCard: () => destroyPetCard(),
 }))
 jest.mock("@/lib/pet/settings-sync", () => ({
   startPetSettingsFollower: () => startPetSettingsFollower(),
@@ -109,6 +116,8 @@ beforeEach(() => {
   setPetWindowSize.mockClear()
   closePetWindow.mockClear()
   destroyPetWindow.mockClear()
+  destroyPetCard.mockClear()
+  setPetShowOverFullscreen.mockClear()
   followerDispose.mockReset()
   startPetSettingsFollower.mockReset()
   startPetSettingsFollower.mockReturnValue(followerDispose)
@@ -284,8 +293,21 @@ describe("PetMount", () => {
         y: 240,
         positionSpace: "desktop",
         clickThrough: true,
+        showOverFullscreen: false,
       })
     })
+  })
+
+  it("opens the figure over full-screen apps when the person asked for it", async () => {
+    settingsValue = desktopSettings({ showOverFullscreen: true })
+    getWindowRole.mockReturnValue("main")
+    isTauri.mockReturnValue(true)
+    render(<PetMount />)
+    await waitFor(() =>
+      expect(openPetWindow).toHaveBeenCalledWith(
+        expect.objectContaining({ showOverFullscreen: true })
+      )
+    )
   })
 
   it("passes an unmarked position on without a space, which the native open ignores", async () => {
@@ -400,6 +422,7 @@ describe("PetMount", () => {
     render(<PetMount />)
     const opts = registerPetCommands.mock.calls[0][0]
     expect(opts?.windowTitle).toBe("Toggle desktop pet")
+    expect(opts?.cardTitle).toBe("Open or collapse the pet card")
     expect(opts?.conversationTitle).toBe("Talk to the pet")
     expect(Object.keys(opts?.windowActionTitles ?? {})).toEqual([
       "pet.toggle-click-through",
@@ -515,6 +538,19 @@ describe("PetMount — desktop surfaces and window lifecycle", () => {
     expect(openPetWindow).not.toHaveBeenCalled()
   })
 
+  it("applies the full-screen setting to an open figure live, never on first render", async () => {
+    settingsValue = desktopSettings({ showOverFullscreen: false })
+    isPetWindowOpen.mockResolvedValue(true)
+    const { rerender } = render(<PetMount />)
+    await waitFor(() => expect(isPetWindowOpen).toHaveBeenCalled())
+    expect(setPetShowOverFullscreen).not.toHaveBeenCalled()
+
+    settingsValue = desktopSettings({ showOverFullscreen: true })
+    rerender(<PetMount />)
+    await waitFor(() => expect(setPetShowOverFullscreen).toHaveBeenCalledWith(true))
+    expect(openPetWindow).not.toHaveBeenCalled()
+  })
+
   it("does not resize a window that is not open", async () => {
     settingsValue = desktopSettings({ size: 128 })
     const { rerender } = render(<PetMount />)
@@ -534,6 +570,8 @@ describe("PetMount — desktop surfaces and window lifecycle", () => {
     settingsValue = desktopSettings({ enabled: true }, { enabled: false })
     rerender(<PetMount />)
     await waitFor(() => expect(destroyPetWindow).toHaveBeenCalledTimes(1))
+    // The card has nothing to show without the pet's runtime.
+    expect(destroyPetCard).toHaveBeenCalledTimes(1)
   })
 
   it("hides the overlay when only the desktop intent is turned off", async () => {
@@ -647,6 +685,8 @@ describe("PetMount — desktop surfaces and window lifecycle", () => {
       activateAccountDatabase("acct_b")
     })
     await waitFor(() => expect(destroyPetWindow).toHaveBeenCalledTimes(1))
+    // Account A's conversation never stays on screen in the card either.
+    expect(destroyPetCard).toHaveBeenCalledTimes(1)
     unmount()
 
     // Account B mounts with desktopPet.enabled = false while a stale native window

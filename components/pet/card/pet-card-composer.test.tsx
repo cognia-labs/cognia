@@ -61,4 +61,31 @@ describe("PetCardComposer", () => {
     setup()
     expect(screen.queryByTestId("pet-card-stop")).toBeNull()
   })
+
+  it("takes focus when it mounts and each time the card comes on screen", () => {
+    const onSend = jest.fn(async () => true)
+    const { rerender } = render(
+      <PetCardComposer
+        onSend={onSend}
+        onStop={jest.fn()}
+        running={false}
+        petName="Pebble"
+        focusRequest={0}
+      />
+    )
+    const input = screen.getByTestId("pet-card-composer-input")
+    expect(input).toHaveFocus()
+    input.blur()
+    expect(input).not.toHaveFocus()
+    rerender(
+      <PetCardComposer
+        onSend={onSend}
+        onStop={jest.fn()}
+        running={false}
+        petName="Pebble"
+        focusRequest={1}
+      />
+    )
+    expect(input).toHaveFocus()
+  })
 })

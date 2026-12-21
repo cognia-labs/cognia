@@ -124,6 +124,21 @@ beforeEach(() => {
 })
 
 describe("PetCardConversation", () => {
+  it("puts the window's buttons in its header and a notice under it", () => {
+    render(
+      <PetCardConversation
+        session={session()}
+        pet={pet}
+        conversationId="c1"
+        dndUntil={null}
+        windowControls={<button type="button">window-controls</button>}
+        notice={<p>a notice</p>}
+      />
+    )
+    expect(screen.getByRole("button", { name: "window-controls" }).closest("header")).not.toBeNull()
+    expect(screen.getByText("a notice").closest("header")).toBeNull()
+  })
+
   it("greets an empty conversation and shows the pet's name and state", () => {
     renderCard(session())
     expect(screen.getByTestId("pet-card-name")).toHaveTextContent("Pebble")

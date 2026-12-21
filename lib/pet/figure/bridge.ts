@@ -1,15 +1,16 @@
 // The pet figure's channel to the main window (ADR-0273). Only the main window
 // opens the account database, so it hands the figure window what to draw (the
-// look and do not disturb) and runs what the figure asks for: a tap or the
-// native menu opening the pet conversation, do not disturb, Settings → Pet.
+// look and do not disturb) and runs what the figure asks for: a tap toggling
+// the pet card, the bubble or the native menu opening it, do not disturb,
+// Settings → Pet.
 // The pet card's conversation bridge is a separate channel.
 //
 // Main → figure: `snapshot` (null when the pet goes away): the look, do not
 // disturb, what the pet conversation is doing (`PetFigureActivity`, which
 // drives the figure's expression), and its unread count with the latest
 // message's preview for the figure's badge and bubble.
-// Figure → main: `request-snapshot` on connect, `open-conversation`, `dnd`,
-// `open-settings`.
+// Figure → main: `request-snapshot` on connect, `card` (open or toggle the
+// pet card), `dnd`, `open-settings`.
 //
 // Both sides degrade to inert disposers without `BroadcastChannel` (SSR, old
 // runtimes), so callers never feature-check.
@@ -77,11 +78,14 @@ export function samePetFigureUnread(a: PetFigureUnread, b: PetFigureUnread): boo
 
 export type PetFigureDndRequest = { action: "start"; durationMs: number } | { action: "end" }
 
+/** What the figure asks of the pet card: open it, or toggle it (a tap). */
+export type PetFigureCardAction = "open" | "toggle"
+
 export type PetFigureMessage =
   | { v: 1; t: "snapshot"; snapshot: PetFigureSnapshot | null }
   | { v: 1; t: "request-snapshot" }
   | ({ v: 1; t: "dnd" } & PetFigureDndRequest)
-  | { v: 1; t: "open-conversation" }
+  | { v: 1; t: "card"; action: PetFigureCardAction }
   | { v: 1; t: "open-settings" }
 
 /** The `BroadcastChannel` name both window sides share. */
@@ -148,8 +152,10 @@ export function decodePetFigureMessage(raw: unknown): PetFigureMessage | null {
       return { v: 1, t: "request-snapshot" }
     case "open-settings":
       return { v: 1, t: "open-settings" }
-    case "open-conversation":
-      return { v: 1, t: "open-conversation" }
+    case "card":
+      return raw.action === "open" || raw.action === "toggle"
+        ? { v: 1, t: "card", action: raw.action }
+        : null
     case "dnd":
       if (raw.action === "end") return { v: 1, t: "dnd", action: "end" }
       if (
@@ -183,7 +189,7 @@ export interface MainFigureBridgeDeps {
   /** The latest snapshot, answered to a figure that connects late. */
   current: () => PetFigureSnapshot | null
   onDnd: (request: PetFigureDndRequest) => void
-  onOpenConversation: () => void
+  onCard: (action: PetFigureCardAction) => void
   onOpenSettings: () => void
 }
 
@@ -203,7 +209,7 @@ export function startMainFigureBridge(deps: MainFigureBridgeDeps): MainFigureBri
           ? { action: "start", durationMs: message.durationMs }
           : { action: "end" }
       )
-    } else if (message.t === "open-conversation") deps.onOpenConversation()
+    } else if (message.t === "card") deps.onCard(message.action)
     else if (message.t === "open-settings") deps.onOpenSettings()
   }
   post(deps.current())
@@ -219,7 +225,10 @@ export function startMainFigureBridge(deps: MainFigureBridgeDeps): MainFigureBri
 
 export interface FigureBridge {
   requestDnd(request: PetFigureDndRequest): void
-  openConversation(): void
+  /** Open the pet card, or bring it forward (the bubble, the menu). */
+  openCard(): void
+  /** Collapse the pet card when it shows, open it otherwise (a tap). */
+  toggleCard(): void
   openSettings(): void
   dispose(): void
 }
@@ -233,7 +242,8 @@ export function startFigureBridge(deps: {
   if (!channel) {
     return {
       requestDnd: () => {},
-      openConversation: () => {},
+      openCard: () => {},
+      toggleCard: () => {},
       openSettings: () => {},
       dispose: () => {},
     }
@@ -246,8 +256,10 @@ export function startFigureBridge(deps: {
   return {
     requestDnd: (request) =>
       channel.postMessage({ v: 1, t: "dnd", ...request } satisfies PetFigureMessage),
-    openConversation: () =>
-      channel.postMessage({ v: 1, t: "open-conversation" } satisfies PetFigureMessage),
+    openCard: () =>
+      channel.postMessage({ v: 1, t: "card", action: "open" } satisfies PetFigureMessage),
+    toggleCard: () =>
+      channel.postMessage({ v: 1, t: "card", action: "toggle" } satisfies PetFigureMessage),
     openSettings: () =>
       channel.postMessage({ v: 1, t: "open-settings" } satisfies PetFigureMessage),
     dispose: () => {

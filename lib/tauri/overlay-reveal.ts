@@ -1,5 +1,5 @@
 // Shared first-paint reveal for the transparent desktop overlay windows (pet
-// figure, fleet island, tray panel). Rust creates these windows
+// figure, pet card, fleet island, tray panel). Rust creates these windows
 // `visible(false)` and never shows them on the create path, because on Windows
 // a `transparent(true)` window shown before its WebView commits a first paint
 // renders an opaque (black) rectangle until a recomposite — the "invisible /
@@ -13,7 +13,7 @@
 
 import { isTauri } from "@/lib/platform/detect"
 import { isMacPlatform } from "@/lib/tauri/os"
-import { revealIslandWindow, revealPetWindow } from "@/lib/tauri/overlay-windows"
+import { revealIslandWindow, revealPetCard, revealPetWindow } from "@/lib/tauri/overlay-windows"
 import { revealTrayPanel } from "@/lib/tauri/tray-panel"
 import { getWindowRole } from "@/lib/platform/window-role"
 
@@ -58,6 +58,9 @@ export function scheduleOverlayWindowReveal(options: OverlayWindowRevealOptions 
             await revealTrayPanel(Boolean(options.focus))
           } else if (role === "overlay") {
             await revealPetWindow(Boolean(options.focus))
+          } else if (role === "pet-card") {
+            // Whether the card takes focus was decided when it was opened.
+            await revealPetCard()
           }
           return
         }
@@ -68,13 +71,16 @@ export function scheduleOverlayWindowReveal(options: OverlayWindowRevealOptions 
         if (cancelled) return
         const win = getCurrentWindow()
         const role = getWindowRole()
-        if (role === "overlay") {
-          // The pet figure shows through its native owner on every platform:
-          // it checks the open generation first, so a close that landed
-          // between the open and this frame wins instead of being revealed
-          // here, and it records the figure's first paint (a second open
-          // racing the build then leaves the reveal to this call).
-          const shown = await revealPetWindow(Boolean(options.focus))
+        if (role === "overlay" || role === "pet-card") {
+          // The pet figure and the pet card show through their native owner
+          // on every platform: it checks the open generation first, so a
+          // close that landed between the open and this frame wins instead of
+          // being revealed here, and it records the first paint (a second
+          // open racing the build then leaves the reveal to this call).
+          const shown =
+            role === "overlay"
+              ? await revealPetWindow(Boolean(options.focus))
+              : await revealPetCard()
           if (!shown || cancelled) return
           // A cancelled generation shows nothing; there is no surface to
           // recomposite, and resizing a hidden window could flash it.
@@ -88,7 +94,8 @@ export function scheduleOverlayWindowReveal(options: OverlayWindowRevealOptions 
         await win.setResizable(true)
         await win.setSize(new PhysicalSize(size.width, size.height + 1))
         await win.setSize(new PhysicalSize(size.width, size.height))
-        await win.setResizable(false)
+        // The card is the one overlay the person resizes.
+        await win.setResizable(role === "pet-card")
       } catch {
         // Best-effort: if the reveal fails the window stays hidden, and
         // re-toggling it reopens via the already-painted re-show path.

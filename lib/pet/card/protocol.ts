@@ -113,6 +113,11 @@ export interface PetCardSnapshot {
    * buffered since subscribing on top (`live-tail.ts`).
    */
   liveTail: UIMessage[]
+  /**
+   * Offer once to set a shortcut for the card (ADR-0273 §4): true until the
+   * person answers the offer or binds a chord to the card's toggle.
+   */
+  offerShortcut: boolean
 }
 
 export interface PetCardClearResult {
@@ -169,6 +174,11 @@ export interface PetCardRequestMap {
   markRead: { body: { conversationId: string; readThrough: number }; value: { read: true } }
   clear: { body: { conversationId: string; confirm: true }; value: PetCardClearResult }
   openInMain: { body: { target: PetCardOpenTarget }; value: { opened: true } }
+  /**
+   * The person answered the shortcut offer: it is not made again, and taking
+   * it opens Settings → Pet → Windows, where the card's shortcut is set.
+   */
+  answerShortcutOffer: { body: { take: boolean }; value: { answered: true } }
   pickerOptions: { body: Record<never, never>; value: PetCardPickerOptions }
   choosePet: { body: { choice: PetCardPetChoice }; value: { conversationId: string } }
 }
@@ -391,6 +401,9 @@ export function decodePetCardRequest(raw: unknown): PetCardRequest | null {
     case "openInMain":
       if (!isOpenTarget(raw.target)) return null
       return { ...base, kind: "openInMain", target: raw.target }
+    case "answerShortcutOffer":
+      if (typeof raw.take !== "boolean") return null
+      return { ...base, kind: "answerShortcutOffer", take: raw.take }
     case "choosePet": {
       const choice = decodeChoice(raw.choice)
       if (!choice) return null
@@ -516,5 +529,6 @@ export function isPetCardSnapshot(value: unknown): value is PetCardSnapshot {
   if (value.conversationId !== null && !isId(value.conversationId)) return false
   if (value.dndUntil !== null && typeof value.dndUntil !== "number") return false
   if (value.state !== null && !decodeState(value.state)) return false
+  if (typeof value.offerShortcut !== "boolean") return false
   return isApprovalList(value.approvals) && Array.isArray(value.liveTail)
 }

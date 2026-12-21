@@ -1,6 +1,6 @@
 ---
 title: Desktop Pet
-description: A figure on the desktop backed by a Character, with one pet conversation pinned at the head of the conversation lists. One transparent always-on-top window fed by the main window, four governed renderers, explicit model compatibility, drag and throw, local gaze, do not disturb, and a slim remote page for paired devices.
+description: A figure on the desktop backed by a Character, with one pet conversation pinned at the head of the conversation lists and shown in a glass pet card beside the figure. Two windows fed by the main window, four governed renderers, explicit model compatibility, drag and throw, local gaze, do not disturb, and a slim remote page for paired devices.
 ---
 
 # Desktop Pet
@@ -9,22 +9,24 @@ description: A figure on the desktop backed by a Character, with one pet convers
 
 <TLDR>
   ADR-0273 replaced the nurture game with a figure backed by a Character (Agent). What has shipped so far: nurture,
-  the click popup, the pet console and the old pet chat are deleted. The pet is one transparent, always-on-top Tauri
-  window (label `pet`, role `overlay`, route `/pet-overlay`) that holds no data of its own: the main window, the only
-  one that opens the account database, resolves the look, do not disturb and what the pet conversation is doing, and
-  hands them over the `cognia-pet-figure` BroadcastChannel, so the figure thinks while a turn runs, moves its mouth
-  while the reply streams, and shows an approval wait or a failed turn. Right-click opens a native menu. Do not disturb is one field of the `petState`
-  row. The pet is one Agent the person picks on first open (an existing one, or one made from the built-in pet
-  template) with one long-lived conversation in the main chat, pinned at the head of every conversation list with a
-  paw; its Delete is Clear conversation. A tap on the figure opens that conversation in the main window. Settings →
-  Pet has four panes, and a paired phone or browser sees the desktop's figure, do not disturb and a way into the pet
-  conversation through `pet_get` and `pet_dnd_set`. The glass pet card's bridge and view are built, but no window loads
-  them until its native window lands (plan WP5). The activity tray, pushes, deliveries and live voice are later
-  ADR-0273 work and are not built yet.
+  the click popup, the pet console and the old pet chat are deleted. The pet has two Tauri windows that hold no data
+  of their own: the transparent, always-on-top figure (label `pet`, role `overlay`, route `/pet-overlay`) and the glass
+  pet card beside it (label `pet-card`, role `pet-card`, route `/pet-card`). The main window, the only one that opens
+  the account database, resolves the look, do not disturb and what the pet conversation is doing, and hands them to
+  the figure over the `cognia-pet-figure` BroadcastChannel, so the figure thinks while a turn runs, moves its mouth
+  while the reply streams, and shows an approval wait or a failed turn. Right-click opens a native menu. Do not
+  disturb is one field of the `petState` row. The pet is one Agent the person picks on first open (an existing one, or
+  one made from the built-in pet template) with one long-lived conversation in the main chat, pinned at the head of
+  every conversation list with a paw; its Delete is Clear conversation. A tap on the figure opens the pet card, a view
+  over the main window's chat runtime that shows and continues that conversation: it follows the figure, collapses
+  instead of closing, can be pinned above other windows, and its glass falls back by platform. Settings → Pet has four
+  panes, and a paired phone or browser sees the desktop's figure, do not disturb and a way into the pet conversation
+  through `pet_get` and `pet_dnd_set`. The activity tray, pushes, deliveries, attachments in the card and live voice
+  are later ADR-0273 work and are not built yet.
 </TLDR>
 
 <StatGrid>
-  <Stat label="Pet windows" value="1" hint="pet · role overlay · /pet-overlay" />
+  <Stat label="Pet windows" value="2" hint="pet · /pet-overlay and pet-card · /pet-card" />
   <Stat label="Governed renderers" value="4" hint="svg · live2d · sprite-v2 · media" />
   <Stat label="Pet tables" value="6" hint="petState + five skin tables" />
   <Stat label="Remote commands" value="2" hint="pet_get · pet_dnd_set" />
@@ -42,16 +44,16 @@ what the code does today.
 | Area | Today | Planned in ADR-0273 |
 | --- | --- | --- |
 | Identity | First open asks for an existing Agent or one made from the built-in pet template; Settings → Pet → Pet changes it | Done (§1) |
-| Conversation | One pet conversation in the main chat, pinned at the head of the lists; a tap on the figure opens it in the main window. The card's bridge and view (`/pet-card`) are built | Shown and continued in the glass pet card (§2, §4, §5) |
-| Windows | The figure window only; the card's route and role exist, its native window is plan WP5 | A glass pet card beside the figure (§4–§7) |
-| Right-click | Native menu: talk to the pet, do not disturb, hide the pet, Settings → Pet | An "open the card" item (§4) |
+| Conversation | One pet conversation in the main chat, pinned at the head of the lists, shown and continued in the glass pet card that a tap on the figure opens | Done (§2, §5); attachments, screenshot and dictation in the card come with P2 (§7) |
+| Windows | The figure and the glass pet card beside it: the card follows the figure, collapses instead of closing, can be pinned, and its glass falls back by platform; the figure hides over full-screen apps unless asked | Done (§4, §6) |
+| Right-click | Native menu: open the pet card, do not disturb, hide the pet, Settings → Pet | Done (§4) |
 | Attention | The figure's expression, unread badge and bubble follow the pet conversation | Activity tray of work that needs you, is unread or is working, its highest state on the figure (§8) |
 | Proactive messages | None | Greetings, watch-list briefs, schedule reminders (§9) |
 | Plugins, workflows, agents | Read-only `ctx.pet`; the agent tool `pet_show` | `ctx.pet.deliver`, a delivery agent tool, `action.pet.deliver` (§10) |
 | Voice | None on the pet | Live voice in the card (§11) |
 | Paired devices | Remote page: the figure, do not disturb, and a button that opens the pet conversation in paired chat | Done (§12) |
 
-## One figure window, fed by the main window
+## Two windows, fed by the main window
 
 ```ts
 type WindowRole =
@@ -60,15 +62,17 @@ type WindowRole =
 ```
 
 The same static export boots into every role; `getWindowRole()` (`lib/platform/window-role.ts`) resolves it from the
-Tauri webview label. The pet's label `PET_WINDOW_LABEL` (`"pet"`) maps to `overlay`. `isSecondaryOverlayRole()` and
-`isMainAppWindow()` are the guards that keep main-window-only work (bootstrapping, migrations, singletons, account
-database reads) out of the figure window and the other overlays.
+Tauri webview label. The figure's label `PET_WINDOW_LABEL` (`"pet"`) maps to `overlay`, the card's
+`PET_CARD_WINDOW_LABEL` (`"pet-card"`) to `pet-card`. `isSecondaryOverlayRole()` and `isMainAppWindow()` are the
+guards that keep main-window-only work (bootstrapping, migrations, singletons, account database reads) out of the
+figure window, the card and the other overlays.
 
 ```mermaid
 flowchart LR
   subgraph MAIN["Main window (account database)"]
     MOUNT["PetMount<br/>settings · commands · window lifecycle"]
     RT["PetMainRuntime<br/>usePetLook → snapshot"]
+    HOST["PetCardHost<br/>requests · state · approvals"]
     PUB["PetStatusPublisher<br/>pet.status topic"]
     CPUB["PetConversationPublisher<br/>pet.conversation topic"]
     DB[("petState · petCharacterBindings<br/>skin tables")]
@@ -77,11 +81,18 @@ flowchart LR
     VIEW["PetOverlayView<br/>renderer · drag and throw · gaze"]
     MENU["Native menu"]
   end
+  subgraph CARD["Pet card window (label pet-card)"]
+    CVIEW["PetCardView<br/>conversation · composer"]
+  end
   DB --> RT
   DB --> PUB
   RT -- "snapshot (look, dndUntil, activity, unread)" --> VIEW
   RT -- "selected skin asset only" --> VIEW
-  MENU -- "dnd · open-settings · open-conversation" --> RT
+  VIEW -- "tap: card toggle" --> RT
+  MENU -- "dnd · open-settings · card open" --> RT
+  RT -- "open_pet_card" --> CVIEW
+  CVIEW -- "requests (cognia-pet-card)" --> HOST
+  HOST -- "snapshot · state · approvals" --> CVIEW
   PUB --> TRAY["Tray menu"]
   PUB --> PLUG["ctx.pet"]
   DB --> CPUB
@@ -91,16 +102,19 @@ flowchart LR
 - **`PetMount`** (`components/pet/pet-mount.tsx`) is mounted by the module effects host in every window and acts only
   in the main desktop window. It reads the pet settings, gates on `resolvePetAvailability`
   (`lib/pet/access/availability.ts`), persists the account seed the bones grow from, registers the pet's commands,
-  and owns the figure window's lifecycle: the cold-start reconcile, live size and click-through, teardown when the pet
-  is switched off by any route, and teardown on an account lock or database switch. Capacitor builds a `null` variant
+  and owns the figure window's lifecycle: the cold-start reconcile, live size, click-through and whether the figure
+  shows over full-screen apps, teardown when the pet is switched off by any route, and teardown on an account lock or
+  database switch. The same two teardowns destroy the pet card (`destroyPetCard`). Capacitor builds a `null` variant
   (`pet-mount.mobile.tsx`).
 - **`PetMainRuntime`** (`components/pet/pet-main-runtime.tsx`) renders nothing. It resolves the look through
   `usePetLook`, publishes a `PetFigureSnapshot` (the look, `dndUntil`, the pet conversation's `activity` and `unread`)
-  over the figure bridge, runs the do-not-disturb
-  and open-settings requests the figure's menu sends back, and starts the three asset bridges.
+  over the figure bridge, runs the do-not-disturb, open-settings and card requests the figure sends back (a tap
+  toggles the card; the menu and the unread bubble open it; both focus its composer), keeps `card.lastPosition` and
+  `card.pinned` in step with the native card (`startPetCardWindowSync`), mounts `PetCardHost` under Tauri, and starts
+  the three asset bridges.
 - **The figure bridge** (`lib/pet/figure/bridge.ts`, channel `"cognia-pet-figure"`, messages versioned `v: 1`): main
   to figure sends `snapshot` (null when the pet goes away); figure to main sends `request-snapshot` on connect, `dnd`
-  (start with a duration, or end), `open-settings` and `open-conversation`. A malformed message is dropped. Without `BroadcastChannel` both
+  (start with a duration, or end), `open-settings` and `card` (`open` or `toggle`). A malformed message is dropped. Without `BroadcastChannel` both
   sides are inert disposers. In the figure window the snapshot lands in `stores/pet/pet-store.ts`, beside the queue of
   one-shot flourishes.
 - **The asset bridges** (`lib/pet/live2d/asset-bridge.ts`, `lib/pet/sprite-v2/asset-bridge.ts`,
@@ -138,11 +152,13 @@ place that moves them:
   leaves the pet with the fresh conversation; the old one stays behind as an ordinary conversation and the dialog
   says so (`previousConversationKept`).
 
-On first open there is no pet: a tap on the figure, "Talk to the pet" in its menu or ⌘K land on Settings → Pet → Pet
+On first open there is no pet: a tap on the figure opens the card on its first-pet picker
+(`components/pet/card/pet-card-picker.tsx`), and ⌘K "Talk to the pet" lands on Settings → Pet → Pet
 (`components/settings/pet/pet-pane.tsx`), whose picker (`components/pet/pet-picker.tsx`) offers the template or an
-existing Agent through the shared `CharacterPicker`. With a pet, the same requests run `openPetConversation`
-(`lib/pet/open-conversation.ts`): `PetMount` shows the main window, focuses the conversation in its workspace and
-navigates to the chat. ⌘K "Talk to the pet" (`pet.open-conversation`) is not a bindable shortcut.
+existing Agent through the shared `CharacterPicker`. With a pet, ⌘K "Talk to the pet", Settings → Pet's Open
+conversation and the card's "Open in main window" run `openPetConversation` (`lib/pet/open-conversation.ts`):
+`PetMount` shows the main window, focuses the conversation in its workspace and navigates to the chat. ⌘K "Talk to
+the pet" (`pet.open-conversation`) is not a bindable shortcut; the card's is `pet.toggle-card`.
 
 `PetConversationPublisher` (`components/pet/pet-conversation-publisher.tsx`) publishes the `pet.conversation` topic
 (`types/pet/topics.ts`) where the pet can run (the main desktop window): the conversation id while the pet is on and
@@ -167,8 +183,8 @@ chats show it as an ordinary conversation too.
 ## The pet card: a view over the main window
 
 The glass pet card is a second window (role `pet-card`, label `PET_CARD_WINDOW_LABEL`, route `/pet-card`) that never
-runs a turn and never opens the account database. Its bridge, its view and the main window's side are built; the
-native window that loads `/pet-card` is plan WP5 (`open_pet_card`), so until then no window loads the route.
+runs a turn and never opens the account database. Everything it draws and sends goes over the card bridge; the native
+window itself is described in [The card window](#the-card-window).
 
 | Part | Where | What it does |
 | --- | --- | --- |
@@ -177,7 +193,9 @@ native window that loads `/pet-card` is plan WP5 (`open_pet_card`), so until the
 | The main window's service | `lib/pet/card/service.ts` | Scope check, request-id memory, send dedupe, presence lease |
 | Live wiring | `components/pet/pet-card-host.tsx` | Mounted by `PetMainRuntime` under Tauri only; answers through the chat runtime's bridges and pushes state |
 | The card's session | `hooks/pet/use-pet-card-session.ts` | Connect, snapshot, frame buffer and replay, presence renewal |
-| The card's view | `components/pet/card/` | Connecting / unreachable states, first-pet picker, conversation, compact composer |
+| The card's view | `components/pet/card/` | Connecting / unreachable states, first-pet picker, conversation, compact composer, pin and collapse, the shortcut offer |
+| The native window | `src-tauri/src/pet_window/card.rs`, `lib/tauri/pet-card-window.ts` | Placement, follow, pin, glass, collapse, events |
+| Window state | `lib/pet/card/window.ts`, `hooks/pet/use-pet-card-window.ts` | The main window's open, toggle and settings sync; the card's pin, collapse and Esc |
 
 **The bridge.** Every request carries a `requestId` and `source: "pet-card"`; the main window decodes it field by field
 and answers a malformed one `failed`. A request times out after 10 seconds. While connecting, the card retries after
@@ -204,9 +222,11 @@ read past the turn, the card drops its copy.
 **Approvals reach the card.** A permission request from a conversation that is not open is denied automatically
 (`hooks/chat/agent-chat-events.ts`). While the card is present it renews a `presence` lease every 15 seconds, and the
 main window holds a pane on the pet conversation (`retainPane(conversationId, "pet-card")`), so `isSessionOpen` is
-true. The lease lapses after 45 seconds without a renewal, and the card gives it up on `pagehide`. Whether a hidden
-card window's timers keep running is a P0 hardware check; if they are throttled, WP5 ties the lease to the native
-window's lifecycle instead.
+true. The lease lapses after 45 seconds without a renewal, and the card gives it up on `pagehide`. Collapsing the
+card hides its window without closing it, so the card stays present and keeps the lease: an approval still reaches it,
+and the figure shows the wait. The first hardware check (macOS, ten minutes hidden) found that a hidden window's
+WebView keeps running its timers, clamped to about two seconds and never suspended, well inside the 15-second
+renewal. Destroying the card (the pet switched off, an account lock) ends the lease through `pagehide`.
 
 **Store-less rendering.** The account database is unlocked only in the main window, and `getDb` in a window that has
 not booted the runtime would open a different database. The card therefore sets `storeless` in the message render
@@ -225,7 +245,54 @@ transcript, so the main chat's own steer-or-queue rules apply. The card shows th
 timeline revision moves past the one at which it was accepted. Approvals use the main chat's `PendingDecisionSurface`.
 Reading the card marks the conversation read through the watermark it was shown (`markSessionRead(id, readThrough)`),
 so a message that arrived later stays unread. The card's menu opens the conversation or Settings → Pet in the main
-window and offers Clear conversation with the pet's confirm.
+window, bringing a hidden main window forward first, and offers Clear conversation with the pet's confirm.
+
+## The card window
+
+`src-tauri/src/pet_window/card.rs` owns the native window, `lib/tauri/pet-card-window.ts` wraps its commands and
+events, and the card's own state lives in `PetSettings.card` (`PetCardSettings`: `pinned`, `lastPosition`,
+`shortcutOffered`).
+
+- **Created hidden, revealed after the first paint.** The window is transparent, undecorated, resizable (380×560 by
+  default, at least 320×420), out of the taskbar, and created hidden and unfocused. Its renderer reveals it through
+  `reveal_pet_card` after the first painted frame, under the same contract as the figure, with an 8-second safety
+  net. On macOS it becomes the key-capable, non-activating panel the other overlays with inputs share, so typing in it
+  never activates the app.
+- **Beside the figure** (`src-tauri/src/pet_window/card_placement.rs`): right of the figure's box, left of it at a
+  screen edge, above it when neither side has room, its bottom level with the figure's feet, 12 px from the figure and
+  16 px inside the work area; a card larger than the display shrinks to fit, never below its minimum. It follows the
+  figure while the figure is dragged, thrown or resized (`follow_figure`, from the figure's `Moved` event and
+  `pet_window_set_size`). Once the person drags the card itself, it stays where they put it until the next open. With
+  the figure closed, the card opens where it was last (`card.lastPosition`, clamped onto that display) or at the
+  bottom-right corner.
+- **Never hides on blur.** Esc (unless an open menu or dialog, or IME composition, takes it), the collapse button and a
+  native close hide the window instead of closing it, so the draft, the scroll position and the bridge's state survive.
+  The card is destroyed only when the pet is switched off or at an account lock or database switch. Changing pets
+  keeps the window; the card follows `conversation-changed`.
+- **Pin.** Pinned, the card floats above other windows on every Space and over full-screen apps (on macOS the
+  floating level with `CanJoinAllSpaces` and `FullScreenAuxiliary`; elsewhere always on top and on all workspaces);
+  unpinned it is an ordinary window. The pin button in the card's header and the switch in Settings → Pet → Windows
+  both call `set_pet_card_pinned`, which emits `pet-card://pinned`, and the main window persists `card.pinned` from
+  that event.
+- **Glass falls back by platform** (`PetCardMaterial`). Liquid Glass on macOS 26, with `HudWindow` named beside it so
+  macOS 15 and earlier get Tauri's own `HudWindow` fallback; the effect state is `Active`, so the material stays lit
+  while the card is not key. Mica on Windows 11 (build 22000 and later); an opaque card on Windows 10 and Linux. When
+  the system asks to reduce transparency (`accessibilityDisplayShouldReduceTransparency` on macOS, the transparency
+  effects setting on Windows), every platform gets the opaque card. The card reads the material through
+  `pet_card_window_state` and `pet-card://appearance`, re-checked on every open and whenever the card takes focus,
+  and paints itself to match (`data-material`): a translucent surface over glass, the theme surface otherwise.
+- **Remembered position.** `pet-card://moved` reports where the card came to rest; `startPetCardWindowSync`
+  (`lib/pet/card/window.ts`) writes `card.lastPosition` once it has been still for 500 ms.
+- **Opening it switches the pet on.** `openPetCardWindow` turns a switched-off pet on before it opens the card, as
+  every summon of the figure does.
+- **The shortcut.** `pet.toggle-card` toggles the card and focuses its composer. It has no default chord. Until the
+  person has answered once, a card opened while it is unbound shows a one-line offer: "Set a shortcut" opens
+  Settings → Pet → Windows, whose card block shows the chord and links to Settings → Shortcuts; "Not now" puts the
+  offer away for good (`answerShortcutOffer`, `card.shortcutOffered`).
+- **Capability.** `src-tauri/capabilities/pet-card.json` covers the `pet-card` window only: event listening, dragging
+  and the size commands, opening links in the system browser (http, https and mailto only), and the card's own commands
+  (`reveal_pet_card`, `hide_pet_card`, `set_pet_card_pinned`, `pet_card_window_state`, `show_main_window`). Opening
+  and destroying the card stay with the main window; neither the figure's capability nor the card's grants them.
 
 ## The reveal contract exists because of a real bug
 
@@ -245,7 +312,8 @@ it is visible. An existing window is never re-shown before its first paint. The 
 The figure window is created non-focusing (`.focused(false)`; `WS_EX_NOACTIVATE` / `WS_EX_TOOLWINDOW` on Windows; a
 non-activating NSPanel on macOS, `src-tauri/src/pet_window/macos_panel.rs`), so the pet never takes focus from the app
 the person is in and never appears in Alt-Tab. An OS close routes through the same close path as the UI. Its
-capability, `src-tauri/capabilities/pet.json`, covers the `pet` window only.
+capability, `src-tauri/capabilities/pet.json`, covers the `pet` window only; the card's is described in
+[The card window](#the-card-window).
 
 | Concern | Owner |
 | --- | --- |
@@ -256,6 +324,8 @@ capability, `src-tauri/capabilities/pet.json`, covers the `pet` window only.
 | Pet settings writes from either window | `updatePetSettings` / `updateDesktopPetSettings` (`lib/pet/settings-sync.ts`) |
 | Skin files the figure cannot read | The three asset bridges, selected skin only |
 | The right-click menu | `showPetFigureMenu` (`lib/pet/figure/context-menu.ts`) over `@tauri-apps/api/menu`; `core:default` already grants the menu commands |
+| Full-screen apps | `desktopPet.showOverFullscreen`, off by default, applied live through `pet_window_set_show_over_fullscreen` (`src-tauri/src/pet_window/fullscreen.rs`): on macOS the figure's collection behavior drops `FullScreenAuxiliary`, so AppKit keeps it off a full-screen app's Space; on Windows `SHQueryUserNotificationState` is read every 2 s while the figure is open and hides it over a full-screen, presentation-mode or Direct3D exclusive app until that ends; Linux does not detect it, and Settings says so |
+| Window-state persistence | The window-state plugin skips `pet` and `pet-card`; their positions live in `PetSettings` |
 
 The click popup window, its placement code (`pet_window/popup.rs`), its route and its window role are deleted, and so
 is the perch command `pet_window_get_surfaces`. `src-tauri/src/pet_window/surfaces.rs` still enumerates other apps'
@@ -299,21 +369,21 @@ while that Agent is the pet.
   disturb), and the badge and bubble hold it, so a figure with something to read keeps following the pointer.
   Listening in a voice call joins in WP13.
 - **Taps.** A tap resolves a body zone (`lib/pet/interaction/hit-zones.ts`: head → `love`, belly → `happy`, tail →
-  `surprised`, body → `petted`), plays that flourish locally, then asks the main window to open the pet conversation
-  (`open-conversation` over the figure bridge). A drag never counts as a tap.
+  `surprised`, body → `petted`), plays that flourish locally, then asks the main window to toggle the pet card
+  (`card` over the figure bridge). A drag never counts as a tap.
 - **Drag and throw.** A small movement threshold starts a drag of the OS window, rAF-throttled and converted to desktop
   units (points on macOS, physical pixels elsewhere). A flick throws it: `lib/pet/behavior/ballistics.ts` steps
   gravity, diminishing ground bounces, wall bounces and ground friction, driven by `hooks/pet/use-pet-locomotion.ts`;
   landing plays `land`. `PetLocomotion` is `resting` or `falling`. A gentle drag places the window where it is let go,
   and the resting spot persists into `PetSettings.desktopPet.position`. Wandering and window climbing are gone.
-- **Native menu.** Talk to the pet, do not disturb (presets, or end a running session), hide the pet, and Settings →
-  Pet (`lib/pet/figure/context-menu.ts`).
+- **Native menu.** Open the pet card, do not disturb (presets, or end a running session), hide the pet, and
+  Settings → Pet (`lib/pet/figure/context-menu.ts`).
 - **Unread.** The figure snapshot carries `unread` (`PetFigureUnread`): the pet conversation's `sessionState` unread
   count and, while it is non-zero, the session row's `lastMessagePreview` / `lastMessageAt` clipped to 200 characters.
   `PetMainRuntime` follows both rows live for the conversation the `pet.conversation` topic names. The figure draws the
   count as a badge on its corner (capped at "9+") and the preview as a bubble in the headroom above it
-  (`components/pet/pet-figure-unread.tsx`). The bubble opens the pet conversation like a tap; its × puts it away until
-  a newer message arrives. Do not disturb holds the bubble back and keeps the badge. Reading the conversation clears
+  (`components/pet/pet-figure-unread.tsx`). The bubble opens the pet card; its × puts it away until a newer message
+  arrives. Do not disturb holds the bubble back and keeps the badge. Reading the conversation clears
   both.
 - **Keyboard.** When focus reaches the figure, Enter or Space opens the menu and the arrow keys nudge the window
   (Shift moves farther), clamped to the work area and persisted. The `pet.move-*` commands do the same from a bound
@@ -330,7 +400,7 @@ while that Agent is the pet.
   `pet://suspend` and `document.hidden`. Covered windows: the figure is always on top, so only another always-on-top
   window or a full-screen app can cover it. On macOS WebKit tracks the window's occlusion itself (wry leaves
   `_windowOcclusionDetectionEnabled` on): a covered figure, or one on another Space, reads `document.hidden` and stops
-  drawing. WebView2 on Windows does not; there the figure hides over full-screen apps (ADR-0273 §4, plan WP5). Window
+  drawing. WebView2 on Windows does not; there the figure hides over full-screen apps (see Window plumbing). Window
   geometry from `src-tauri/src/pet_window/surfaces.rs` cannot see z-order, which is why no geometric occlusion check is
   wired; the enumeration stays for the fleet island's full-screen Space probe.
 
@@ -411,7 +481,8 @@ The pet module (`lib/pet/module.ts`) declares six live tables. Access is in `lib
 | `petMediaPacks` | Imported Media Packs |
 
 Preferences live in `AppSettings.petSettings` (`PetSettings`): the master switch, motion preference, skin pick, low
-power, gaze following and the figure window's `desktopPet` block (shown, click-through, size, position).
+power, gaze following, the figure window's `desktopPet` block (shown, click-through, size, position, over full-screen
+apps) and the card's `card` block (pinned, last position, whether the shortcut offer was answered).
 
 `CURRENT_SCHEMA` sets the nurture tables and the old pet chat (`petProfile`, `petActivityLog`, `petAchievements`,
 `petInventory`, `petConversationV2`) to `null`; their data is not migrated. No pet table is mirrored to paired devices:
@@ -437,8 +508,9 @@ master switch's job.
 - **Commands** (`lib/pet/command-ids.ts`): `pet.toggle-window` plus the window actions `pet.toggle-click-through`,
   `pet.toggle-dnd`, `pet.reset-position` and `pet.move-up` / `-down` / `-left` / `-right`. All are bindable in
   Settings → Shortcuts and stay registered while the pet is off, so a bound chord still summons it. `pet.toggle-window`
-  has no default chord; until the pet card exists it toggles the figure. `pet.open-conversation` ("Talk to the pet")
-  is a ⌘K command only, not a bindable shortcut.
+  toggles the figure. `pet.toggle-card` opens the card and focuses its composer, or collapses it; the card offers to
+  set a chord for it (see [The card window](#the-card-window)). Neither has a default chord.
+  `pet.open-conversation` ("Talk to the pet") is a ⌘K command only, not a bindable shortcut.
 - **Tray** (`lib/tray/defaults.ts`): `tray.pet-toggle`, `tray.pet-disable-click-through` (the recovery when
   click-through has stranded the pointer) and `tray.pet-dnd`.
 - **Slash command** `/pet` (`lib/pet/slash-command.ts`): `status`, `show`, `dnd [30m | 1h | 2h | 4h | off]`. It
@@ -459,7 +531,7 @@ pet's master switch over a rail of panes, with the pane named in the URL:
 | --- | --- |
 | `pet` (default) | Who the pet is: the picker on first open, else the pet Agent with Open conversation, Edit agent, Change pet (keeping the old conversation as an ordinary one) and Clear conversation; a missing Agent is said and the picker offered |
 | `appearance` | The skin (built-in mascot, Live2D models, sprite and media packs, `$hatch-pet`), the Live2D look, low power, gaze following, and per-Character bindings, over a live preview that draws what the figure draws |
-| `windows` | The figure window: shown, click-through, size, reset position. Desktop only; other profiles say where it lives |
+| `windows` | The figure window (shown, click-through, size, over full-screen apps, reset position) and the pet card (pinned, its shortcut). Desktop only; other profiles say where they live |
 | `dnd` | Start a preset or end a running session |
 
 `resolvePetSettingsMode` (`lib/pet/settings-mode.ts`, fed by `hooks/pet/use-pet-settings-mode.ts`) decides which form

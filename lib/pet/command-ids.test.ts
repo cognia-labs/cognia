@@ -1,4 +1,5 @@
 import {
+  PET_CARD_COMMAND_ID,
   PET_CONVERSATION_COMMAND_ID,
   PET_WINDOW_ACTION_COMMAND_IDS,
   PET_WINDOW_COMMAND_ID,
@@ -21,6 +22,12 @@ describe("pet command ids", () => {
     ])
     expect(new Set(PET_WINDOW_ACTION_COMMAND_IDS).size).toBe(PET_WINDOW_ACTION_COMMAND_IDS.length)
     expect(PET_WINDOW_ACTION_COMMAND_IDS).not.toContain(PET_WINDOW_COMMAND_ID)
+  })
+
+  it("name the card toggle apart from the figure's commands", () => {
+    expect(PET_CARD_COMMAND_ID).toBe("pet.toggle-card")
+    expect(PET_CARD_COMMAND_ID).not.toBe(PET_WINDOW_COMMAND_ID)
+    expect(PET_WINDOW_ACTION_COMMAND_IDS).not.toContain(PET_CARD_COMMAND_ID)
   })
 
   it("keep the conversation command out of the bindable figure commands", () => {

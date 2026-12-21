@@ -22,6 +22,7 @@ import {
   closePetWindow,
   destroyPetWindow,
   setPetClickThrough,
+  setPetShowOverFullscreen,
   setPetWindowPosition,
   setPetWindowSize,
   getPetWindowPosition,
@@ -71,6 +72,17 @@ describe("lib/tauri/pet-window — happy path command mapping", () => {
     mockInvoke.mockResolvedValue(undefined)
     await expect(setPetClickThrough(true)).resolves.toBe(true)
     expect(mockInvoke).toHaveBeenCalledWith("pet_window_set_ignore_cursor_events", { ignore: true })
+  })
+
+  it("setPetShowOverFullscreen passes the flag", async () => {
+    mockInvoke.mockResolvedValue(undefined)
+    await expect(setPetShowOverFullscreen(true)).resolves.toBe(true)
+    expect(mockInvoke).toHaveBeenCalledWith("pet_window_set_show_over_fullscreen", { show: true })
+  })
+
+  it("setPetShowOverFullscreen warns and resolves false when the command fails", async () => {
+    mockInvoke.mockRejectedValue(new Error("boom"))
+    await expect(setPetShowOverFullscreen(false)).resolves.toBe(false)
   })
 
   it("setPetWindowPosition passes x/y", async () => {
@@ -130,6 +142,7 @@ describe("lib/tauri/pet-window — off Tauri", () => {
     await expect(closePetWindow()).resolves.toBe(false)
     await expect(destroyPetWindow()).resolves.toBe(false)
     await expect(setPetClickThrough(true)).resolves.toBe(false)
+    await expect(setPetShowOverFullscreen(true)).resolves.toBe(false)
     await expect(setPetWindowPosition(1, 1)).resolves.toBe(false)
     await expect(setPetWindowSize(1, 1)).resolves.toBe(false)
     await expect(getPetWindowPosition()).resolves.toBeNull()

@@ -13,7 +13,7 @@ const disposeBridge = jest.fn()
 let bridgeDeps: {
   current: () => unknown
   onDnd: (request: unknown) => void
-  onOpenConversation: () => void
+  onCard: (action: "open" | "toggle") => void
   onOpenSettings: () => void
 } | null = null
 jest.mock("@/lib/pet/figure/bridge", () => ({
@@ -56,9 +56,14 @@ jest.mock("@/lib/pet/set-dnd", () => ({
   endPetDnd: () => endPetDnd(),
 }))
 
-const requestPetConversation = jest.fn().mockReturnValue(true)
-jest.mock("@/lib/pet/open-conversation", () => ({
-  requestPetConversation: () => requestPetConversation(),
+const openPetCardWindow = jest.fn().mockResolvedValue(true)
+const togglePetCardWindow = jest.fn().mockResolvedValue(true)
+const stopCardSync = jest.fn()
+const startPetCardWindowSync = jest.fn(() => stopCardSync)
+jest.mock("@/lib/pet/card/window", () => ({
+  openPetCardWindow: (options: unknown) => openPetCardWindow(options),
+  togglePetCardWindow: (options: unknown) => togglePetCardWindow(options),
+  startPetCardWindowSync: () => startPetCardWindowSync(),
 }))
 
 const showMainWindow = jest.fn().mockResolvedValue(true)
@@ -259,10 +264,19 @@ describe("PetMainRuntime", () => {
     expect(push).toHaveBeenCalledWith("/settings?section=pet")
   })
 
-  it("hands a tap or the menu's conversation item to the pet's open request", () => {
+  it("toggles the card for a tap and opens it for the bubble or the menu, focused", () => {
     render(<PetMainRuntime settings={settings} />)
-    bridgeDeps?.onOpenConversation()
-    expect(requestPetConversation).toHaveBeenCalledTimes(1)
+    bridgeDeps?.onCard("toggle")
+    expect(togglePetCardWindow).toHaveBeenCalledWith({ focus: true })
+    bridgeDeps?.onCard("open")
+    expect(openPetCardWindow).toHaveBeenCalledWith({ focus: true })
+  })
+
+  it("remembers the card's spot and pin while it runs on the desktop", () => {
+    const { unmount } = render(<PetMainRuntime settings={settings} />)
+    expect(startPetCardWindowSync).toHaveBeenCalledTimes(1)
+    unmount()
+    expect(stopCardSync).toHaveBeenCalledTimes(1)
   })
 
   it("tears the bridge and asset channels down on unmount", () => {

@@ -100,6 +100,11 @@ describe("decodePetCardRequest", () => {
     expect(decodePetCardRequest({ ...base, kind: "pickerOptions" })).toMatchObject({
       kind: "pickerOptions",
     })
+    expect(decodePetCardRequest({ ...base, kind: "answerShortcutOffer", take: false })).toEqual({
+      ...base,
+      kind: "answerShortcutOffer",
+      take: false,
+    })
     expect(
       decodePetCardRequest({ ...base, kind: "choosePet", choice: { characterId: "ch" } })
     ).toMatchObject({ choice: { characterId: "ch" } })
@@ -142,6 +147,8 @@ describe("decodePetCardRequest", () => {
       { kind: "choosePet", choice: { characterId: "a", template: { name: "b" } } },
       { kind: "choosePet", choice: { template: { name: "x".repeat(121) } } },
       { kind: "presence", leaving: "yes" },
+      { kind: "answerShortcutOffer" },
+      { kind: "answerShortcutOffer", take: "yes" },
     ]
     for (const body of bad) expect(decodePetCardRequest({ ...base, ...body })).toBeNull()
   })
@@ -248,6 +255,7 @@ describe("isPetCardSnapshot", () => {
         state: null,
         approvals: [],
         liveTail: [],
+        offerShortcut: false,
       })
     ).toBe(true)
     expect(
@@ -265,6 +273,7 @@ describe("isPetCardSnapshot", () => {
         },
         approvals: [],
         liveTail: [],
+        offerShortcut: false,
       })
     ).toBe(true)
     expect(
@@ -275,8 +284,23 @@ describe("isPetCardSnapshot", () => {
         state: null,
         approvals: [],
         liveTail: [],
+        offerShortcut: false,
       })
     ).toBe(false)
     expect(isPetCardSnapshot(null)).toBe(false)
+  })
+
+  it("requires the shortcut offer flag", () => {
+    const base = {
+      pet: null,
+      conversationId: null,
+      dndUntil: null,
+      state: null,
+      approvals: [],
+      liveTail: [],
+    }
+    expect(isPetCardSnapshot(base)).toBe(false)
+    expect(isPetCardSnapshot({ ...base, offerShortcut: "yes" })).toBe(false)
+    expect(isPetCardSnapshot({ ...base, offerShortcut: true })).toBe(true)
   })
 })

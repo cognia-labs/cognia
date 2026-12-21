@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { WINDOW_ROUTE_PREFIXES } from "./window-routes"
 
@@ -19,14 +19,19 @@ function rustSources(dir: string): string[] {
   })
 }
 
-// Intentional dormancy (ADR-0273 plan WP4/WP5): the pet card's route, role and
-// bridge exist, but the native window that loads `/pet-card` (`open_pet_card`
-// and its capability) is built in WP5. Flip this when it lands.
-it("serves the pet card route while no native window opens it yet", () => {
+// The pet card (ADR-0273 §4): its route is served, a capability grants the
+// window exactly what it uses, and the native side builds the window that
+// loads it (`open_pet_card` in `src-tauri/src/pet_window/card.rs`).
+it("serves the pet card route to the native window that opens it", () => {
   expect(WINDOW_ROUTE_PREFIXES).toContain("/pet-card")
-  expect(existsSync(join(process.cwd(), "src-tauri/capabilities/pet-card.json"))).toBe(false)
-  const opener = rustSources(join(process.cwd(), "src-tauri/src")).filter((path) =>
-    /"pet-card"|open_pet_card/.test(readFileSync(path, "utf8"))
+  const capability = JSON.parse(
+    readFileSync(join(process.cwd(), "src-tauri/capabilities/pet-card.json"), "utf8")
+  ) as { windows: string[] }
+  expect(capability.windows).toEqual(["pet-card"])
+  const card = readFileSync(join(process.cwd(), "src-tauri/src/pet_window/card.rs"), "utf8")
+  expect(card).toContain('WebviewUrl::App("pet-card".into())')
+  const registered = rustSources(join(process.cwd(), "src-tauri/src")).some((path) =>
+    /pet_window::card::open_pet_card/.test(readFileSync(path, "utf8"))
   )
-  expect(opener).toEqual([])
+  expect(registered).toBe(true)
 })

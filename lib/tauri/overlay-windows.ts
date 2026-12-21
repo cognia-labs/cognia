@@ -1,7 +1,7 @@
 /**
  * Native show and reveal commands for the desktop app's windows: bring the main
- * window back, and reveal a transparent overlay (the pet figure, the fleet
- * island) once its first frame has painted.
+ * window back, and reveal a transparent overlay (the pet figure, the pet card,
+ * the fleet island) once its first frame has painted.
  *
  * Shared by every secondary window, so they sit in the foundation layer
  * beside `lib/platform/window-role.ts` rather than in one feature's wrapper
@@ -28,6 +28,22 @@ export async function revealPetWindow(focus = false): Promise<boolean> {
     return true
   } catch (err) {
     tauriLog.warn("revealPetWindow failed", { error: err })
+    return false
+  }
+}
+
+/**
+ * Reveal the pet card after its first paint, on every platform. Like the
+ * figure, Rust checks the open generation first and records the first paint;
+ * whether the card takes focus was decided when it was opened.
+ */
+export async function revealPetCard(): Promise<boolean> {
+  if (!isTauri()) return false
+  try {
+    await invoke("reveal_pet_card")
+    return true
+  } catch (err) {
+    tauriLog.warn("revealPetCard failed", { error: err })
     return false
   }
 }

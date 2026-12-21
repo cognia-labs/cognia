@@ -28,6 +28,7 @@
     "resetPosition": "Reset desktop pet position",
     "toggleClickThrough": "Toggle pet click-through",
     "toggleWindow": "Toggle desktop pet",
+    "toggleCard": "Open or collapse the pet card",
     "toggleDnd": "Toggle pet do not disturb",
     "openConversation": "Talk to the pet"
   },
@@ -82,7 +83,7 @@
     "labelWaiting": "Desktop pet, waiting for your approval",
     "labelError": "Desktop pet, its last reply failed",
     "menu": {
-      "conversation": "Talk to the pet",
+      "card": "Open the pet card",
       "dnd": "Do not disturb",
       "dndEnd": "End do not disturb",
       "dndPresets": {
@@ -96,7 +97,7 @@
     },
     "unread": "{count, plural, one {# unread message from your pet} other {# unread messages from your pet}}",
     "bubble": {
-      "open": "Open the pet conversation",
+      "open": "Open the pet card",
       "dismiss": "Dismiss"
     }
   },
@@ -186,6 +187,16 @@
     "approval": {
       "heading": "{tool} needs your OK",
       "waitingBehind": "{count, plural, one {# more is waiting} other {# more are waiting}}"
+    },
+    "window": {
+      "pin": "Keep on top",
+      "unpin": "Stop keeping on top",
+      "collapse": "Collapse"
+    },
+    "shortcutOffer": {
+      "text": "Open this card from anywhere with a shortcut.",
+      "take": "Set a shortcut",
+      "dismiss": "Not now"
     }
   }
 }

@@ -13,7 +13,15 @@
 // opens the conversation in the main window instead (`storeless` in the
 // message render context).
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react"
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react"
 import { useNow, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
@@ -90,6 +98,12 @@ export interface PetCardConversationProps {
   pet: Character
   conversationId: string
   dndUntil: number | null
+  /** The card window's own buttons, at the end of the header. */
+  windowControls?: ReactNode
+  /** A one-line notice under the header (the shortcut offer). */
+  notice?: ReactNode
+  /** Changes each time the card comes on screen: the composer takes focus. */
+  focusRequest?: number
 }
 
 export function PetCardConversation({
@@ -97,6 +111,9 @@ export function PetCardConversation({
   pet,
   conversationId,
   dndUntil,
+  windowControls,
+  notice,
+  focusRequest,
 }: PetCardConversationProps) {
   const t = useTranslations("pet.card")
   const tClear = useTranslations("pet.conversation.clear")
@@ -386,7 +403,9 @@ export function PetCardConversation({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        {windowControls}
       </header>
+      {notice}
 
       <div className="flex min-h-0 flex-1 flex-col">
         {transcript.snapshot.mode !== "timeline" ? (
@@ -497,7 +516,13 @@ export function PetCardConversation({
         </div>
       ) : null}
 
-      <PetCardComposer onSend={send} onStop={stop} running={running} petName={pet.name} />
+      <PetCardComposer
+        onSend={send}
+        onStop={stop}
+        running={running}
+        petName={pet.name}
+        focusRequest={focusRequest}
+      />
 
       <AlertDialog
         open={confirmClear}

@@ -1,17 +1,19 @@
 "use client"
 
 /**
- * Settings → Pet → Windows (ADR-0273 §13): the pet figure's window. Desktop
- * only: the figure is a native always-on-top window, so other profiles say
- * where it lives instead of offering switches that do nothing.
+ * Settings → Pet → Windows (ADR-0273 §13): the pet figure's window (full
+ * screen and click-through among it) and the pet card's (its pin and its
+ * shortcut). Desktop only: both are native windows, so other profiles say
+ * where they live instead of offering switches that do nothing.
  */
 
 import { useTranslations } from "next-intl"
-import { MonitorIcon } from "lucide-react"
+import { MessageSquareIcon, MonitorIcon } from "lucide-react"
 
 import { CapabilityGate } from "@/components/platform/capability-gate"
 import { SettingsBlock, SettingsStack } from "@/components/settings/common/settings-block"
 import { FieldDescription } from "@/components/ui/field"
+import { PetCardControls } from "@/components/pet/settings/pet-card-controls"
 import { PetDesktopControls } from "@/components/pet/settings/pet-desktop-controls"
 import { usePetSettingsView } from "@/lib/pet/settings"
 import { updatePetSettings } from "@/lib/pet/settings-sync"
@@ -37,6 +39,19 @@ export function PetWindowsPane() {
             fallback={<FieldDescription>{t("figure.desktopOnly")}</FieldDescription>}
           >
             <PetDesktopControls pet={pet} patch={patch} />
+          </CapabilityGate>
+        </SettingsBlock>
+        <SettingsBlock
+          settingId="pet-card"
+          icon={<MessageSquareIcon />}
+          title={t("card.title")}
+          description={t("card.description")}
+        >
+          <CapabilityGate
+            profiles={["desktop"]}
+            fallback={<FieldDescription>{t("card.desktopOnly")}</FieldDescription>}
+          >
+            <PetCardControls pet={pet} />
           </CapabilityGate>
         </SettingsBlock>
       </SettingsStack>

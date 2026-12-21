@@ -1,14 +1,13 @@
-// Opening the pet conversation (ADR-0273 §1, §2) from wherever the person asks:
-// a tap or the native menu on the figure, the ⌘K command, Settings → Pet.
-//
-// Until the pet card exists (P1 WP4–WP5) the conversation opens in the main
-// window's chat, where it is pinned at the top of the sidebar. With no pet
+// Opening the pet conversation (ADR-0273 §1, §2) in the main window's chat,
+// where it is pinned at the top of the sidebar: the ⌘K command "Talk to the
+// pet", Settings → Pet, and the pet card's "Open in main window". The figure
+// itself opens the pet card instead (`lib/pet/card/window.ts`). With no pet
 // picked yet, the person lands on Settings → Pet's first pane, which asks them
 // to pick an existing agent or create one from the pet template.
 //
-// Callers without the app router (the command registry, the figure bridge)
-// fire `requestPetConversation`; `PetMount` takes the request in the main
-// window and runs `openPetConversation` with its router.
+// Callers without the app router (the command registry, the card host) fire
+// `requestPetConversation`; `PetMount` takes the request in the main window
+// and runs `openPetConversation` with its router.
 
 import type { EnsurePetConversationResult } from "./conversation"
 import { petSettingsHref } from "./settings-panes"

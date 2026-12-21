@@ -398,7 +398,9 @@ pub fn run() {
                     // The tray panel joins the overlay windows here: its
                     // position is recomputed from the tray-icon anchor on every
                     // open, so a restored one would fight the placement math.
-                    .with_denylist(&["pet", "island", "tray-panel"])
+                    // "pet-card": it opens beside the figure, or where
+                    // `PetSettings.card.lastPosition` says.
+                    .with_denylist(&["pet", "island", "tray-panel", "pet-card"])
                     .with_state_flags(
                         tauri_plugin_window_state::StateFlags::all()
                             & !tauri_plugin_window_state::StateFlags::FULLSCREEN
@@ -862,6 +864,15 @@ pub fn run() {
             pet_window::pet_window_get_cursor_position,
             pet_window::pet_window_get_work_area,
             pet_window::is_pet_window_open,
+            pet_window::pet_window_set_show_over_fullscreen,
+            // The pet card window (ADR-0273 §4–§6).
+            pet_window::card::open_pet_card,
+            pet_window::card::reveal_pet_card,
+            pet_window::card::hide_pet_card,
+            pet_window::card::set_pet_card_pinned,
+            pet_window::card::is_pet_card_open,
+            pet_window::card::pet_card_window_state,
+            pet_window::card::destroy_pet_card,
             // Per-conversation "keep the screen on while this runs" holds
             // (`lib/power/screen-wake-lock.ts`).
             power_assertion::power_screen_holds_set,

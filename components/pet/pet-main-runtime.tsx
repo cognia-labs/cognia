@@ -3,8 +3,9 @@
 // over: it publishes the figure snapshot (look, do not disturb, what the pet
 // conversation is doing, and what is unread in it) on the figure bridge,
 // answers the figure's skin-asset requests, and runs what the figure asks for
-// (open the pet conversation, do not disturb, open Settings).
-// On the desktop it also mounts the pet card's bridge host (`PetCardHost`).
+// (open or toggle the pet card, do not disturb, open Settings).
+// On the desktop it also mounts the pet card's bridge host (`PetCardHost`) and
+// remembers where the card rests and whether it is pinned.
 // It draws nothing; `PetMount` mounts it while the pet is on.
 
 "use client"
@@ -33,7 +34,11 @@ import { petFigureActivityOf } from "@/lib/pet/figure/activity"
 import { startMainLive2dAssets } from "@/lib/pet/live2d/asset-bridge"
 import { startMainMediaAssets } from "@/lib/pet/media-packs/asset-bridge"
 import { startMainSpriteAssets } from "@/lib/pet/sprite-v2/asset-bridge"
-import { requestPetConversation } from "@/lib/pet/open-conversation"
+import {
+  openPetCardWindow,
+  startPetCardWindowSync,
+  togglePetCardWindow,
+} from "@/lib/pet/card/window"
 import { endPetDnd, startPetDnd } from "@/lib/pet/set-dnd"
 import { petSettingsHref } from "@/lib/pet/settings-panes"
 import { loadLive2dSkinAsset } from "@/lib/pet/skin-assets"
@@ -116,8 +121,14 @@ export function PetMainRuntime({ settings }: { settings: Readonly<AppSettings> }
     const bridge = startMainFigureBridge({
       current: () => snapshotRef.current,
       onDnd: runFigureDndRequest,
-      // `PetMount` opens it, the same way the ⌘K command does.
-      onOpenConversation: () => void requestPetConversation(),
+      // A tap toggles the card; the bubble and the menu open it. The card
+      // takes typing at once: the person reached for the pet to talk to it.
+      onCard: (action) => {
+        const run = action === "toggle" ? togglePetCardWindow : openPetCardWindow
+        void run({ focus: true }).catch((error) =>
+          console.warn("pet card could not be opened", error)
+        )
+      },
       onOpenSettings: () => {
         void showMainWindow()
         router.push(petSettingsHref())
@@ -129,6 +140,13 @@ export function PetMainRuntime({ settings }: { settings: Readonly<AppSettings> }
       bridge.dispose()
     }
   }, [router])
+
+  // The card window reports where it comes to rest and its pin; both are
+  // remembered for its next open.
+  useEffect(() => {
+    if (!isTauri()) return
+    return startPetCardWindowSync()
+  }, [])
 
   // Skin assets the figure cannot read itself: only the selected one is
   // projected, and a selection change re-syncs it.

@@ -23,6 +23,11 @@
       "action": "重置位置",
       "done": "桌宠已回到默认位置。",
       "failed": "无法移动桌宠，请重试。"
+    },
+    "overFullscreen": {
+      "label": "在全屏应用上方显示",
+      "description": "关闭时，全屏应用会隐藏桌宠立绘，退出全屏后再出现。",
+      "unavailable": "Linux 无法判断应用是否处于全屏，桌宠立绘会一直显示在最上层。"
     }
   },
   "enabled": {
@@ -333,6 +338,11 @@
       "title": "桌宠立绘",
       "description": "桌宠在自己的透明窗口中悬浮在桌面上。",
       "desktopOnly": "桌宠立绘仅在桌面应用中提供。"
+    },
+    "card": {
+      "title": "桌宠卡片",
+      "description": "和桌宠对话的窗口。它在立绘旁打开，直到你收起才会关闭。",
+      "desktopOnly": "桌宠卡片仅在桌面应用中提供。"
     }
   },
   "dndPane": {
@@ -404,6 +414,19 @@
     "secondary-window": {
       "title": "打开主窗口",
       "description": "桌宠设置位于应用主窗口中。"
+    }
+  },
+  "card": {
+    "pinned": {
+      "label": "卡片置顶",
+      "description": "置顶后，卡片会停留在其他窗口之上，并出现在每个桌面。"
+    },
+    "shortcut": {
+      "label": "快捷键",
+      "description": "在任何地方打开卡片并直接输入，再按一次即可收起。",
+      "unset": "未设置",
+      "set": "前往快捷键设置",
+      "change": "在快捷键设置中更改"
     }
   }
 }

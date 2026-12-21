@@ -36,6 +36,11 @@ export interface PetWindowOpts {
    */
   positionSpace?: PetPositionSpace
   clickThrough: boolean
+  /**
+   * Stay on screen over full-screen apps (`desktopPet.showOverFullscreen`).
+   * Absent means hide under them, the default.
+   */
+  showOverFullscreen?: boolean
 }
 
 /** Open (or show + focus, if already open) the desktop-pet overlay window. */
@@ -70,6 +75,23 @@ export async function destroyPetWindow(): Promise<boolean> {
     return true
   } catch (err) {
     tauriLog.warn("destroyPetWindow failed", { error: err })
+    return false
+  }
+}
+
+/**
+ * Whether the figure stays over full-screen apps, applied live: macOS changes
+ * the panel's collection behavior, Windows changes what its full-screen
+ * watcher does. Linux has no full-screen detection, so it changes nothing
+ * there.
+ */
+export async function setPetShowOverFullscreen(show: boolean): Promise<boolean> {
+  if (!isTauri()) return false
+  try {
+    await invoke("pet_window_set_show_over_fullscreen", { show })
+    return true
+  } catch (err) {
+    tauriLog.warn("setPetShowOverFullscreen failed", { error: err })
     return false
   }
 }

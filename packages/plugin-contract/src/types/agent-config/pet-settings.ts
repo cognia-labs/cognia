@@ -31,6 +31,30 @@ export interface PetDesktopOverlaySettings {
    * pixels elsewhere. The native open ignores a position without `space`.
    */
   position?: { x: number; y: number; space?: PetPositionSpace } | null
+  /**
+   * Whether the figure stays on screen over full-screen apps. Off by default:
+   * a full-screen app hides it. macOS decides this through the figure panel's
+   * collection behavior, Windows by watching for a full-screen app. Linux has
+   * no full-screen detection, so there the figure shows over everything and
+   * Settings marks the switch unavailable.
+   */
+  showOverFullscreen?: boolean
+}
+
+/** The pet card's window (Tauri only). */
+export interface PetCardSettings {
+  /** Keep the card above other windows and on every Space. Off by default. */
+  pinned: boolean
+  /**
+   * Where the card last came to rest (top-left, desktop units), used when it
+   * opens with the figure turned off. Null until it has been placed.
+   */
+  lastPosition: { x: number; y: number; space?: PetPositionSpace } | null
+  /**
+   * The card's one-time offer to set a shortcut for it has been answered
+   * (taken or declined), so it is not offered again.
+   */
+  shortcutOffered: boolean
 }
 
 export interface PetSettings {
@@ -58,6 +82,8 @@ export interface PetSettings {
   activeMediaPackId?: string
   /** The pet figure's window (Tauri only). */
   desktopPet?: PetDesktopOverlaySettings
+  /** The pet card's window (Tauri only). */
+  card?: PetCardSettings
   /** Low-power mode: caps the Live2D ticker at 30 fps and disables canvas antialiasing. */
   lowPower?: boolean
   /** Follow the cursor with the pet's gaze. Defaults to true. */
@@ -69,6 +95,13 @@ export const DEFAULT_PET_DESKTOP_OVERLAY: PetDesktopOverlaySettings = {
   clickThrough: false,
   size: 256,
   position: null,
+  showOverFullscreen: false,
+}
+
+export const DEFAULT_PET_CARD: PetCardSettings = {
+  pinned: false,
+  lastPosition: null,
+  shortcutOffered: false,
 }
 
 export const DEFAULT_PET_SETTINGS: PetSettings = {

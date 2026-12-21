@@ -112,6 +112,7 @@
   "petResetPosition": "Pet: reset position",
   "petToggleClickThrough": "Pet: toggle click-through",
   "petToggleWindow": "Toggle desktop pet",
+  "petToggleCard": "Open or collapse the pet card",
   "pressKey": "Press any key…",
   "record": "Record",
   "reservedWarning": "May conflict with the system {feature} shortcut",

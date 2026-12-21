@@ -1,6 +1,8 @@
 // The pet figure's window (ADR-0273 §4): whether it is open, click-through,
-// its size and a way back to the default spot. Desktop only; the Windows pane
-// gates it on the desktop profile.
+// whether it stays over full-screen apps, its size and a way back to the
+// default spot. Desktop only; the Windows pane gates it on the desktop
+// profile. Linux cannot tell when an app is full screen, so there the switch
+// is shown on and unavailable: the figure stays over everything.
 
 "use client"
 
@@ -22,6 +24,7 @@ import {
 import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
 import { openDesktopPetWindow, resetDesktopPetPosition } from "@/lib/pet/commands"
+import { isLinuxOs } from "@/lib/platform/os"
 import { destroyPetWindow, setPetClickThrough } from "@/lib/tauri/pet-window"
 import { updateDesktopPetSettings } from "@/lib/pet/settings-sync"
 import {
@@ -40,6 +43,8 @@ export function PetDesktopControls({ pet }: PetControlsProps) {
   // and a drag across the range is a dozen steps.
   const [sizeDraft, setSizeDraft] = useState<number | null>(null)
   const shownSize = sizeDraft ?? desktopPet.size
+  // The OS never changes under a running app.
+  const [noFullscreenDetection] = useState(isLinuxOs)
 
   // Nested fields merge into the freshly persisted desktop record, never into
   // this render's copy: the overlay persists its resting position from its own
@@ -115,6 +120,26 @@ export function PetDesktopControls({ pet }: PetControlsProps) {
           id="pet-desktop-clickthrough"
           checked={desktopPet.clickThrough}
           onCheckedChange={handleClickThrough}
+        />
+      </Field>
+
+      <Field orientation="responsive" data-disabled={noFullscreenDetection || undefined}>
+        <FieldContent>
+          <FieldLabel htmlFor="pet-desktop-over-fullscreen">
+            {t("desktopPet.overFullscreen.label")}
+          </FieldLabel>
+          <FieldDescription data-testid="pet-desktop-over-fullscreen-description">
+            {noFullscreenDetection
+              ? t("desktopPet.overFullscreen.unavailable")
+              : t("desktopPet.overFullscreen.description")}
+          </FieldDescription>
+        </FieldContent>
+        {/* `PetMount` applies a change to an open figure. */}
+        <Switch
+          id="pet-desktop-over-fullscreen"
+          checked={noFullscreenDetection || Boolean(desktopPet.showOverFullscreen)}
+          disabled={noFullscreenDetection}
+          onCheckedChange={(showOverFullscreen) => patchDesktop({ showOverFullscreen })}
         />
       </Field>
 

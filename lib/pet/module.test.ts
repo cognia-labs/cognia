@@ -11,14 +11,16 @@ describe("pet module manifest", () => {
     expect(petModule.acceptance).toEqual({ realSmoke: "pending" })
   })
 
-  it("claims the figure window's route, the settings section and its own data files", () => {
+  it("claims both windows' routes and native commands, the settings section and its own data files", () => {
     expect(petModule.owns).toEqual([
       "app/(window)/pet-overlay/",
+      "app/(window)/pet-card/",
       "components/settings/pet/",
       "lib/db/pet.ts",
       "lib/db/pet-media-packs.ts",
       "lib/db/pet-sprite-packs.ts",
       "lib/tauri/pet-window.ts",
+      "lib/tauri/pet-card-window.ts",
     ])
   })
 

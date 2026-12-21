@@ -21,11 +21,11 @@ describe("PetFigureBadge", () => {
 })
 
 describe("PetFigureBubble", () => {
-  it("opens the pet conversation", () => {
+  it("opens the pet card", () => {
     const onOpen = jest.fn()
     render(<PetFigureBubble unread={reply(1)} resting={false} onOpen={onOpen} />)
     expect(screen.getByTestId("pet-figure-bubble")).toHaveTextContent("All done.")
-    fireEvent.click(screen.getByRole("button", { name: "Open the pet conversation" }))
+    fireEvent.click(screen.getByRole("button", { name: "Open the pet card" }))
     expect(onOpen).toHaveBeenCalledTimes(1)
   })
 

@@ -1,6 +1,6 @@
 ---
 title: 桌宠
-description: 由一个 Character 支撑的桌面立绘，它的一条桌宠对话置顶在对话列表最前。一个透明置顶窗口由主窗口供数，四套受治理渲染器、显式模型兼容性、拖拽与投掷、本地视线跟随、勿扰，以及给配对设备的精简远程页。
+description: 由一个 Character 支撑的桌面立绘，它的一条桌宠对话置顶在对话列表最前，并显示在立绘旁的毛玻璃桌宠卡片里。两个窗口由主窗口供数，四套受治理渲染器、显式模型兼容性、拖拽与投掷、本地视线跟随、勿扰，以及给配对设备的精简远程页。
 ---
 
 # 桌宠
@@ -9,17 +9,17 @@ description: 由一个 Character 支撑的桌面立绘，它的一条桌宠对�
 
 <TLDR>
   ADR-0273 用一个由 Character（Agent）支撑的立绘取代了养成游戏。目前已交付的部分：养成、点击弹出窗口、桌宠控制台和旧的桌宠聊天都已删除。
-  桌宠只有一个透明置顶的 Tauri 窗口（label `pet`、角色 `overlay`、路由 `/pet-overlay`），它自己不持有任何数据：
+  桌宠有两个 Tauri 窗口，都不持有自己的数据：透明置顶的立绘（label `pet`、角色 `overlay`、路由 `/pet-overlay`），和它旁边的毛玻璃桌宠卡片（label `pet-card`、角色 `pet-card`、路由 `/pet-card`）。
   只有主窗口打开账户数据库，由主窗口解析外观、勿扰和桌宠对话正在做什么，再经 `cognia-pet-figure` 这个 BroadcastChannel 交给立绘窗口：
   一轮对话进行时立绘在思考，回复流入时张嘴说话，等待批准或一轮失败时也有对应表情。
   右键弹出原生菜单。勿扰是 `petState` 行里的一个字段。桌宠是用户首次打开时选定的一个 Agent（已有的，或用内置桌宠模板新建的），
-  在主聊天里有一条长期对话，带爪印标识置顶在每个对话列表的最前，它的「删除」是「清空对话」。轻点立绘会在主窗口打开这条对话。
+  在主聊天里有一条长期对话，带爪印标识置顶在每个对话列表的最前，它的「删除」是「清空对话」。轻点立绘打开桌宠卡片：它是主窗口聊天运行时的一个视图，显示并继续这条对话；它跟随立绘、收起而不关闭、可以钉在其他窗口上方，毛玻璃按平台降级。
   设置 → 桌宠有四个窗格，配对的手机或浏览器通过 `pet_get` 与 `pet_dnd_set` 看到桌面端的立绘、勿扰，并能打开桌宠对话。
-  毛玻璃桌宠卡片的桥和视图已经实现，但在它的原生窗口（计划 WP5）落地之前没有窗口加载它们。活动托盘、主动推送、投递和实时语音属于 ADR-0273 的后续工作，尚未实现。
+  活动托盘、主动推送、投递、卡片里的附件和实时语音属于 ADR-0273 的后续工作，尚未实现。
 </TLDR>
 
 <StatGrid>
-  <Stat label="桌宠窗口" value="1" hint="pet · 角色 overlay · /pet-overlay" />
+  <Stat label="桌宠窗口" value="2" hint="pet · /pet-overlay 与 pet-card · /pet-card" />
   <Stat label="受治理渲染器" value="4" hint="svg · live2d · sprite-v2 · media" />
   <Stat label="桌宠数据表" value="6" hint="petState + 五张皮肤表" />
   <Stat label="远程命令" value="2" hint="pet_get · pet_dnd_set" />
@@ -36,16 +36,16 @@ ADR-0273 分阶段交付（计划：`docs/plans/2026-12-20-pet-conversation-comp
 | 方面 | 现在 | ADR-0273 的计划 |
 | --- | --- | --- |
 | 身份 | 首次打开时选择已有 Agent，或用内置桌宠模板新建；设置 → 桌宠 → 桌宠里可以更换 | 已完成（§1） |
-| 对话 | 主聊天里的一条桌宠对话，置顶在列表最前；轻点立绘在主窗口打开它。卡片的桥和视图（`/pet-card`）已实现 | 在毛玻璃桌宠卡片里显示和继续（§2、§4、§5） |
-| 窗口 | 只有立绘窗口；卡片的路由和角色已存在，它的原生窗口属于计划 WP5 | 立绘旁的毛玻璃桌宠卡片（§4–§7） |
-| 右键 | 原生菜单：与桌宠对话、勿扰、隐藏桌宠、设置 → 桌宠 | 增加「打开卡片」（§4） |
+| 对话 | 主聊天里的一条桌宠对话，置顶在列表最前，在轻点立绘打开的毛玻璃桌宠卡片里显示和继续 | 已完成（§2、§5）；卡片里的附件、截屏和听写随 P2（§7） |
+| 窗口 | 立绘和它旁边的毛玻璃桌宠卡片：卡片跟随立绘、收起而不关闭、可钉住，毛玻璃按平台降级；立绘默认在全屏应用上方隐藏 | 已完成（§4、§6） |
+| 右键 | 原生菜单：打开桌宠卡片、勿扰、隐藏桌宠、设置 → 桌宠 | 已完成（§4） |
 | 待办提醒 | 立绘的表情、未读角标和气泡跟随桌宠对话 | 活动托盘：需要你处理、未读、进行中的工作，立绘显示其最高状态（§8） |
 | 主动消息 | 没有 | 问候、关注列表简报、日程提醒（§9） |
 | 插件、工作流、Agent | 只读的 `ctx.pet`；Agent 工具 `pet_show` | `ctx.pet.deliver`、投递用的 Agent 工具、`action.pet.deliver`（§10） |
 | 语音 | 桌宠上没有 | 卡片内的实时语音（§11） |
 | 配对设备 | 远程页：立绘、勿扰，以及在配对聊天里打开桌宠对话的按钮 | 已完成（§12） |
 
-## 一个立绘窗口，由主窗口供数
+## 两个窗口，由主窗口供数
 
 ```ts
 type WindowRole =
@@ -53,13 +53,14 @@ type WindowRole =
   | "usage-dock" | "chat-copilot" | "recorder-controller" | "region-picker" | "pet-card" | "web"
 ```
 
-同一份静态导出会启动成每一种角色；`getWindowRole()`（`lib/platform/window-role.ts`）从 Tauri webview label 解析出当前角色。桌宠的 label `PET_WINDOW_LABEL`（`"pet"`）对应 `overlay`。`isSecondaryOverlayRole()` 与 `isMainAppWindow()` 是守卫：它们让仅限主窗口的工作（启动引导、迁移、单例、账户数据库读取）不在立绘窗口和其他浮层里执行。
+同一份静态导出会启动成每一种角色；`getWindowRole()`（`lib/platform/window-role.ts`）从 Tauri webview label 解析出当前角色。立绘的 label `PET_WINDOW_LABEL`（`"pet"`）对应 `overlay`，卡片的 `PET_CARD_WINDOW_LABEL`（`"pet-card"`）对应 `pet-card`。`isSecondaryOverlayRole()` 与 `isMainAppWindow()` 是守卫：它们让仅限主窗口的工作（启动引导、迁移、单例、账户数据库读取）不在立绘窗口、卡片和其他浮层里执行。
 
 ```mermaid
 flowchart LR
   subgraph MAIN["主窗口（账户数据库）"]
     MOUNT["PetMount<br/>设置 · 命令 · 窗口生命周期"]
     RT["PetMainRuntime<br/>usePetLook → 快照"]
+    HOST["PetCardHost<br/>请求 · 状态 · 审批"]
     PUB["PetStatusPublisher<br/>pet.status 话题"]
     CPUB["PetConversationPublisher<br/>pet.conversation 话题"]
     DB[("petState · petCharacterBindings<br/>皮肤表")]
@@ -68,20 +69,27 @@ flowchart LR
     VIEW["PetOverlayView<br/>渲染 · 拖拽投掷 · 视线"]
     MENU["原生菜单"]
   end
+  subgraph CARD["桌宠卡片窗口（label pet-card）"]
+    CVIEW["PetCardView<br/>对话 · 输入框"]
+  end
   DB --> RT
   DB --> PUB
   RT -- "快照（外观、dndUntil、activity、unread）" --> VIEW
   RT -- "仅当前皮肤的资源" --> VIEW
-  MENU -- "勿扰 · 打开设置 · 打开对话" --> RT
+  VIEW -- "轻点：切换卡片" --> RT
+  MENU -- "勿扰 · 打开设置 · 打开卡片" --> RT
+  RT -- "open_pet_card" --> CVIEW
+  CVIEW -- "请求（cognia-pet-card）" --> HOST
+  HOST -- "快照 · 状态 · 审批" --> CVIEW
   PUB --> TRAY["托盘菜单"]
   PUB --> PLUG["ctx.pet"]
   DB --> CPUB
   CPUB --> LISTS["对话列表<br/>会话写入门禁"]
 ```
 
-- **`PetMount`**（`components/pet/pet-mount.tsx`）由模块 effects 宿主挂载到每个窗口，但只在桌面主窗口里起作用。它读取桌宠设置，按 `resolvePetAvailability`（`lib/pet/access/availability.ts`）决定是否运行，持久化生成骨骼所用的账户种子，注册桌宠命令，并管理立绘窗口的生命周期：冷启动时的对账、尺寸与点击穿透的实时同步、桌宠经任何途径被关闭时的销毁，以及账户锁定或切换数据库时的销毁。Capacitor 构建使用返回 `null` 的变体（`pet-mount.mobile.tsx`）。
-- **`PetMainRuntime`**（`components/pet/pet-main-runtime.tsx`）不渲染任何内容。它通过 `usePetLook` 解析外观，在立绘桥上发布 `PetFigureSnapshot`（外观、`dndUntil`、桌宠对话的 `activity` 与 `unread`），执行立绘菜单发回的勿扰和打开设置请求，并启动三条资源桥。
-- **立绘桥**（`lib/pet/figure/bridge.ts`，频道 `"cognia-pet-figure"`，消息带版本 `v: 1`）：主窗口发往立绘的是 `snapshot`（桌宠离开时为 null）；立绘发往主窗口的是连接时的 `request-snapshot`、`dnd`（带时长开始，或结束）、`open-settings` 和 `open-conversation`。格式不对的消息直接丢弃。没有 `BroadcastChannel` 时两端都是空操作。在立绘窗口里，快照落在 `stores/pet/pet-store.ts`，旁边是一次性动作的队列。
+- **`PetMount`**（`components/pet/pet-mount.tsx`）由模块 effects 宿主挂载到每个窗口，但只在桌面主窗口里起作用。它读取桌宠设置，按 `resolvePetAvailability`（`lib/pet/access/availability.ts`）决定是否运行，持久化生成骨骼所用的账户种子，注册桌宠命令，并管理立绘窗口的生命周期：冷启动时的对账、尺寸、点击穿透以及是否显示在全屏应用上方的实时同步、桌宠经任何途径被关闭时的销毁，以及账户锁定或切换数据库时的销毁。这两种销毁同样销毁桌宠卡片（`destroyPetCard`）。Capacitor 构建使用返回 `null` 的变体（`pet-mount.mobile.tsx`）。
+- **`PetMainRuntime`**（`components/pet/pet-main-runtime.tsx`）不渲染任何内容。它通过 `usePetLook` 解析外观，在立绘桥上发布 `PetFigureSnapshot`（外观、`dndUntil`、桌宠对话的 `activity` 与 `unread`），执行立绘发回的勿扰、打开设置和卡片请求（轻点切换卡片，菜单和未读气泡打开卡片，都聚焦它的输入框），让 `card.lastPosition` 与 `card.pinned` 跟随原生卡片（`startPetCardWindowSync`），在 Tauri 里挂载 `PetCardHost`，并启动三条资源桥。
+- **立绘桥**（`lib/pet/figure/bridge.ts`，频道 `"cognia-pet-figure"`，消息带版本 `v: 1`）：主窗口发往立绘的是 `snapshot`（桌宠离开时为 null）；立绘发往主窗口的是连接时的 `request-snapshot`、`dnd`（带时长开始，或结束）、`open-settings` 和 `card`（`open` 或 `toggle`）。格式不对的消息直接丢弃。没有 `BroadcastChannel` 时两端都是空操作。在立绘窗口里，快照落在 `stores/pet/pet-store.ts`，旁边是一次性动作的队列。
 - **资源桥**（`lib/pet/live2d/asset-bridge.ts`、`lib/pet/sprite-v2/asset-bridge.ts`、`lib/pet/media-packs/asset-bridge.ts`）只把当前选中皮肤的文件从主窗口投影到立绘窗口，全程在内存中，不共享账户密钥。选择变化时重新同步。
 - **`pet.status`**（`types/pet/topics.ts`）携带 `enabled`、`figureVisible` 和 `dndUntil`。`PetStatusPublisher`（`components/pet/pet-status-publisher.tsx`）只在打开了账户数据库的地方发布（桌面主窗口，或浏览器的单一上下文），勿扰结束的那一刻再发布一次，卸载时撤回。托盘菜单（`lib/tray/state-snapshot.ts`）和 `ctx.pet`（`lib/plugin/api/pet-api.ts`）读取这个话题，而不导入桌宠模块。
 - **设置写入**经过 `updatePetSettings`（`lib/pet/settings-sync.ts`）。主窗口在 Web Lock 下重新读取已持久化的记录再应用更新函数。立绘窗口通过 `updateDesktopPetSettings` 把窄范围的桌面补丁（停靠位置、点击穿透）委托给主窗口并等待确认；主窗口广播一份白名单内的展示快照，立绘窗口跟随它。
@@ -95,7 +103,7 @@ flowchart LR
 - **`createPetFromTemplate(name)`** 用内置桌宠模板（`lib/pet/template.ts`）新建 Agent：人设是注册在 Prompt Center 的提示词 `agents.pet.template-persona`（`lib/pet/prompts.ts`），温暖、简短；记忆的所有操作和作用域都打开，并开启 `autoLearn`；头像是暖色底上的爪印。默认名字随语言本地化。
 - **`clearPetConversation()`** 是桌宠对话的「删除」。它先把 `petState` 指向空，确保一条新的空对话，再取消旧对话的置顶并删除它。桌宠的记忆保留。删除被拒绝或失败时，桌宠照样换上新的空对话，旧对话作为普通对话留下，确认框会说明这一点（`previousConversationKept`）。
 
-首次打开时还没有桌宠：轻点立绘、菜单里的「与桌宠对话」或 ⌘K 都会进入「设置 → 桌宠 → 桌宠」（`components/settings/pet/pet-pane.tsx`），其中的选择器（`components/pet/pet-picker.tsx`）提供模板，或经共用的 `CharacterPicker` 选择已有 Agent。有了桌宠后，同样的请求走 `openPetConversation`（`lib/pet/open-conversation.ts`）：`PetMount` 显示主窗口，在对话所属的工作区聚焦它并导航到聊天。⌘K「与桌宠对话」（`pet.open-conversation`）不是可绑定的快捷键。
+首次打开时还没有桌宠：轻点立绘会打开停在首次选择页的卡片（`components/pet/card/pet-card-picker.tsx`），⌘K「与桌宠对话」进入「设置 → 桌宠 → 桌宠」（`components/settings/pet/pet-pane.tsx`），其中的选择器（`components/pet/pet-picker.tsx`）提供模板，或经共用的 `CharacterPicker` 选择已有 Agent。有了桌宠后，⌘K「与桌宠对话」、设置 → 桌宠的「打开对话」和卡片的「在主窗口打开」走 `openPetConversation`（`lib/pet/open-conversation.ts`）：`PetMount` 显示主窗口，在对话所属的工作区聚焦它并导航到聊天。⌘K「与桌宠对话」（`pet.open-conversation`）不是可绑定的快捷键；卡片的快捷键是 `pet.toggle-card`。
 
 `PetConversationPublisher`（`components/pet/pet-conversation-publisher.tsx`）在桌宠能运行的地方（桌面主窗口）发布 `pet.conversation` 话题（`types/pet/topics.ts`）：桌宠开启且其 Agent 存在时是对话 id，否则为 `null`。存储的 Agent 被删除时，它也负责释放桌宠。聊天模块读取这个话题，从不导入桌宠模块：
 
@@ -108,7 +116,7 @@ flowchart LR
 ## 桌宠卡片：主窗口的一个视图
 
 毛玻璃桌宠卡片是第二个窗口（角色 `pet-card`、label `PET_CARD_WINDOW_LABEL`、路由 `/pet-card`），它从不跑轮次，也从不打开账户数据库。
-它的桥、视图和主窗口一侧都已实现；加载 `/pet-card` 的原生窗口属于计划 WP5（`open_pet_card`），在此之前没有窗口加载这个路由。
+它画的和发的一切都走卡片桥；原生窗口本身见[卡片窗口](#卡片窗口)。
 
 | 部分 | 位置 | 作用 |
 | --- | --- | --- |
@@ -117,7 +125,9 @@ flowchart LR
 | 主窗口服务 | `lib/pet/card/service.ts` | 对话范围核对、按请求 id 记住答复、发送去重、在场租约 |
 | 实际接线 | `components/pet/pet-card-host.tsx` | 仅在 Tauri 里由 `PetMainRuntime` 挂载；经聊天运行时的桥作答并推送状态 |
 | 卡片会话 | `hooks/pet/use-pet-card-session.ts` | 连接、快照、帧缓存与重放、续租 |
-| 卡片视图 | `components/pet/card/` | 连接中 / 连不上状态、首次选择桌宠、对话、紧凑输入框 |
+| 卡片视图 | `components/pet/card/` | 连接中 / 连不上状态、首次选择桌宠、对话、紧凑输入框、钉住与收起、快捷键提示 |
+| 原生窗口 | `src-tauri/src/pet_window/card.rs`、`lib/tauri/pet-card-window.ts` | 定位、跟随、钉住、毛玻璃、收起、事件 |
+| 窗口状态 | `lib/pet/card/window.ts`、`hooks/pet/use-pet-card-window.ts` | 主窗口的打开、切换和设置同步；卡片自己的钉住、收起与 Esc |
 
 **桥。** 每个请求带 `requestId` 和 `source: "pet-card"`；主窗口逐字段解码，格式错误的请求回 `failed`。请求 10 秒超时。
 连接期间，卡片在 1、3、7 秒后重试，仍无应答就提供“打开主窗口”。会改动东西的请求（`send`、`abort`、`approve`、`dismissApproval`、
@@ -136,7 +146,9 @@ flowchart LR
 
 **审批能到卡片。** 未打开对话的权限请求会被自动拒绝（`hooks/chat/agent-chat-events.ts`）。卡片在场时每 15 秒续一次 `presence` 租约，
 主窗口为桌宠对话持有一个窗格（`retainPane(conversationId, "pet-card")`），于是 `isSessionOpen` 为真。45 秒未续租即失效，卡片在
-`pagehide` 时主动放弃。隐藏的卡片窗口里定时器是否照常运行，是 P0 的真机核实项；若被节流，WP5 改为让租约随原生窗口的生命周期。
+`pagehide` 时主动放弃。收起卡片只是隐藏窗口、不关闭它，所以卡片仍然在场并保有租约：审批照样能到卡片，立绘显示等待表情。
+第一项真机验证（macOS，隐藏 10 分钟）表明隐藏窗口的 WebView 定时器照常运行，只被钳到约 2 秒、从不挂起，远在 15 秒续租间隔之内。
+销毁卡片（关闭桌宠、账户锁定）经 `pagehide` 结束租约。
 
 **无本地库渲染。** 账户数据库只在主窗口解锁，在没有启动运行时的窗口里调用 `getDb` 会打开另一个库。所以卡片在消息渲染上下文
 （`lib/chat/message-render-context.ts`，经 `useStorelessRender` 读取）里打开 `storeless`。内容在数据库里的部件（子代理运行、Squad 运行、
@@ -148,7 +160,38 @@ flowchart LR
 **从卡片写入。** 输入框是卡片自己的（`pet-card-composer.tsx`）：Enter 发送，Shift+Enter 换行，输入法组合期间不发送，被拒的发送把文字退回。
 发送经 `submitChatMessage`（`hooks/chat/chat-send-bridge.ts`），输入一进入转写就回 `accepted`，因此主聊天自己的插话或排队规则照常生效。
 卡片把这条消息显示为待发，直到时间线修订号越过受理时的修订号。审批用主聊天的 `PendingDecisionSurface`。卡片被看到时，按它显示的水位把对话标为已读
-（`markSessionRead(id, readThrough)`），之后到达的消息仍是未读。卡片菜单可在主窗口打开对话或设置 → 桌宠，并提供带桌宠确认的「清空对话」。
+（`markSessionRead(id, readThrough)`），之后到达的消息仍是未读。卡片菜单可在主窗口打开对话或设置 → 桌宠（主窗口隐藏时先把它带到前面），并提供带桌宠确认的「清空对话」。
+
+## 卡片窗口
+
+`src-tauri/src/pet_window/card.rs` 负责原生窗口，`lib/tauri/pet-card-window.ts` 封装它的命令与事件，卡片自己的状态在
+`PetSettings.card`（`PetCardSettings`：`pinned`、`lastPosition`、`shortcutOffered`）。
+
+- **创建时隐藏，首帧后揭示。** 窗口透明、无边框、可缩放（默认 380×560，最小 320×420）、不进任务栏，创建时隐藏且不获得焦点。
+  渲染端在首帧绘制后经 `reveal_pet_card` 揭示它，与立绘同一个协议，另有 8 秒兜底。macOS 上它转为其他带输入的浮层共用的
+  可成为 key、不激活应用的面板，所以在卡片里打字不会激活应用。
+- **在立绘旁边**（`src-tauri/src/pet_window/card_placement.rs`）：优先放在立绘身体的右侧，到屏幕边缘时放左侧，两侧都放不下时放上方；
+  底边与立绘的脚平齐，离立绘 12 px，离工作区边缘 16 px；比显示器还大的卡片会缩到放得下，但不小于最小尺寸。立绘被拖动、投掷或改尺寸时卡片跟随
+  （`follow_figure`，由立绘的 `Moved` 事件和 `pet_window_set_size` 调用）。用户亲手拖过卡片之后，它留在用户放的地方，直到下次打开。
+  立绘关闭时，卡片在上次的位置打开（`card.lastPosition`，限制在那块显示器内），没有记录时在右下角。
+- **失焦不隐藏。** Esc（除非被打开的菜单、对话框或输入法组合接走）、收起按钮和系统关闭都只隐藏窗口、不关闭它，草稿、滚动位置和桥的状态都保留。
+  只有关闭桌宠、账户锁定或切换数据库时才销毁卡片。换桌宠不销毁窗口，卡片跟随 `conversation-changed`。
+- **钉住**（界面上叫「置顶」）。钉住时卡片浮在其他窗口上方、出现在每个 Space 上、也在全屏应用上方（macOS 用浮动层级加 `CanJoinAllSpaces` 与
+  `FullScreenAuxiliary`；其他平台为置顶且在所有工作区可见）；不钉住时是普通窗口。卡片标题栏的钉住按钮和「设置 → 桌宠 → 窗口」里的开关
+  都调用 `set_pet_card_pinned`，它发出 `pet-card://pinned`，主窗口据此持久化 `card.pinned`。
+- **毛玻璃按平台降级**（`PetCardMaterial`）。macOS 26 用 Liquid Glass，并在旁边写上 `HudWindow`，所以 macOS 15 及更早版本得到
+  Tauri 自己的 `HudWindow` 降级；效果状态为 `Active`，卡片不是 key 时材质也保持激活。Windows 11（build 22000 起）用 Mica；
+  Windows 10 和 Linux 是不透明卡片。系统要求降低透明度时（macOS 的 `accessibilityDisplayShouldReduceTransparency`、Windows 的透明效果设置），
+  所有平台都画不透明卡片。卡片经 `pet_card_window_state` 和 `pet-card://appearance` 读取材质（每次打开和卡片获得焦点时重新检查），
+  并画成相应样子（`data-material`）：毛玻璃上是半透明表面，否则是主题表面。
+- **记住位置。** `pet-card://moved` 报告卡片停下的位置；`startPetCardWindowSync`（`lib/pet/card/window.ts`）在它静止 500 ms 后写入 `card.lastPosition`。
+- **打开卡片会打开桌宠。** `openPetCardWindow` 先把已关闭的桌宠打开再打开卡片，和每一次召唤立绘一样。
+- **快捷键。** `pet.toggle-card` 切换卡片并聚焦它的输入框，没有默认快捷键。在用户回答过一次之前，未绑定时打开的卡片会显示一行提示：
+  「设置快捷键」打开「设置 → 桌宠 → 窗口」，那里的卡片区块显示当前快捷键并链接到「设置 → 快捷键」；「以后再说」则永久收起这条提示
+  （`answerShortcutOffer`、`card.shortcutOffered`）。
+- **capability。** `src-tauri/capabilities/pet-card.json` 只覆盖 `pet-card` 窗口：事件监听、拖动和尺寸命令、在系统浏览器打开链接
+  （只允许 http、https 和 mailto），以及卡片自己的命令（`reveal_pet_card`、`hide_pet_card`、`set_pet_card_pinned`、`pet_card_window_state`、
+  `show_main_window`）。打开和销毁卡片留在主窗口；立绘和卡片的 capability 都不授予它们。
 
 ## 揭示协议源自一个真实 bug
 
@@ -156,7 +199,7 @@ flowchart LR
 
 ## 窗口管线
 
-立绘窗口以不抢焦点的方式创建（`.focused(false)`；Windows 上为 `WS_EX_NOACTIVATE` / `WS_EX_TOOLWINDOW`；macOS 上为不激活的 NSPanel，见 `src-tauri/src/pet_window/macos_panel.rs`），桌宠不会抢走用户正在使用的应用的焦点，也不会出现在 Alt-Tab 中。系统关闭走与 UI 相同的关闭路径。它的 capability `src-tauri/capabilities/pet.json` 只覆盖 `pet` 窗口。
+立绘窗口以不抢焦点的方式创建（`.focused(false)`；Windows 上为 `WS_EX_NOACTIVATE` / `WS_EX_TOOLWINDOW`；macOS 上为不激活的 NSPanel，见 `src-tauri/src/pet_window/macos_panel.rs`），桌宠不会抢走用户正在使用的应用的焦点，也不会出现在 Alt-Tab 中。系统关闭走与 UI 相同的关闭路径。它的 capability `src-tauri/capabilities/pet.json` 只覆盖 `pet` 窗口；卡片的见[卡片窗口](#卡片窗口)。
 
 | 关注点 | 负责者 |
 | --- | --- |
@@ -167,6 +210,8 @@ flowchart LR
 | 任一窗口的桌宠设置写入 | `updatePetSettings` / `updateDesktopPetSettings`（`lib/pet/settings-sync.ts`） |
 | 立绘窗口读不到的皮肤文件 | 三条资源桥，只投影当前皮肤 |
 | 右键菜单 | `showPetFigureMenu`（`lib/pet/figure/context-menu.ts`），基于 `@tauri-apps/api/menu`；`core:default` 已授权菜单命令 |
+| 全屏应用 | `desktopPet.showOverFullscreen` 默认关，经 `pet_window_set_show_over_fullscreen` 实时生效（`src-tauri/src/pet_window/fullscreen.rs`）：macOS 上立绘的集合行为去掉 `FullScreenAuxiliary`，AppKit 便不把它放到全屏应用的 Space 上；Windows 上立绘打开期间每 2 秒读一次 `SHQueryUserNotificationState`，有全屏、演示模式或 Direct3D 独占应用时隐藏立绘，结束后恢复；Linux 不检测，设置里如实说明 |
+| 窗口状态持久化 | 窗口状态插件跳过 `pet` 和 `pet-card`；它们的位置存在 `PetSettings` 里 |
 
 点击弹出窗口、它的定位代码（`pet_window/popup.rs`）、它的路由和窗口角色都已删除，栖附命令 `pet_window_get_surfaces` 也已删除。`src-tauri/src/pet_window/surfaces.rs` 仍然枚举其他应用的可见窗口，因为灵动岛要用它区分全屏 Space 和最大化窗口（`src-tauri/src/fleet/island_space.rs`）；桌宠不再爬到窗口顶上。
 
@@ -186,14 +231,14 @@ flowchart LR
 
 - **视觉状态。** `packages/plugin-contract/src/types/pet/visual-state.ts` 定义了 `PetVisualState`（`idle`、`thinking`、`waiting`、`review`、`happy`、`error`、`sleeping`、`greeting`、`interacting`）和 `PetOneShot`（`wave`、`happy`、`petted`、`surprised`、`love`、`land`）。桌宠对话驱动 `idle`、`thinking`、`waiting`、`error` 和 `sleeping`；`review` 是留给活动托盘填充的槽位（计划 WP12）。
 - **表情。** `PetMainRuntime` 把桌宠对话的聊天切片归结为一个 `PetFigureActivity`（`lib/pet/figure/activity.ts`），随快照发出：一轮在跑而还没有回复文字流入时（推理、工具调用、等待首个 token）为 `thinking`；最后一个助手片段是仍在流入的文字时为 `speaking`；这一轮等待批准时为 `waiting`；对话的运行处于出错状态时为 `error`（持续到下一次发送，与其他运行状态界面的报告方式一致）；否则为 `idle`。立绘用 `petFigureExpressionOf` 换算（`hooks/pet/use-pet-figure-expression.ts`）：`speaking` 保持待机身体并打开渲染器的 `speaking`（SVG 嘴巴开合，Live2D 口型同步并保持满帧率，精灵包提亮），所以眼睛仍跟随指针；其余三种就是同名视觉状态。勿扰压过所有这些。立绘的无障碍名称也说明同样的状态（「桌宠（正在回复）」）。未读不是表情：新到的未读消息会播放一次 `wave`（立绘连上时已经未读的消息不算，勿扰期间也不播放），之后由角标和气泡保留，所以有消息待读的立绘仍会跟随指针。语音通话里的「听」在 WP13 加入。
-- **轻点。** 轻点会解析出身体部位（`lib/pet/interaction/hit-zones.ts`：头 → `love`，肚子 → `happy`，尾巴 → `surprised`，身体 → `petted`）在本地播放对应动作，然后请主窗口打开桌宠对话（经立绘桥发送 `open-conversation`）。拖动从不算作轻点。
+- **轻点。** 轻点会解析出身体部位（`lib/pet/interaction/hit-zones.ts`：头 → `love`，肚子 → `happy`，尾巴 → `surprised`，身体 → `petted`）在本地播放对应动作，然后请主窗口切换桌宠卡片（经立绘桥发送 `card`）。拖动从不算作轻点。
 - **拖拽与投掷。** 超过一个小的移动阈值后开始拖动系统窗口，按 rAF 节流并换算成桌面单位（macOS 为点，其他平台为物理像素）。快速甩出会投掷它：`lib/pet/behavior/ballistics.ts` 逐帧计算重力、逐次衰减的地面弹跳、墙面弹跳和地面摩擦，由 `hooks/pet/use-pet-locomotion.ts` 驱动；落地时播放 `land`。`PetLocomotion` 只有 `resting` 和 `falling` 两种。轻柔的拖动则把窗口放在松手的地方，停靠位置持久化到 `PetSettings.desktopPet.position`。自主游走和攀爬窗口都已删除。
-- **原生菜单。** 与桌宠对话、勿扰（预设，或结束正在进行的勿扰）、隐藏桌宠、设置 → 桌宠（`lib/pet/figure/context-menu.ts`）。
-- **未读。** 立绘快照带着 `unread`（`PetFigureUnread`）：桌宠对话 `sessionState` 里的未读数，以及未读不为零时会话行的 `lastMessagePreview` / `lastMessageAt`（截到 200 个字符）。`PetMainRuntime` 对 `pet.conversation` 话题指明的对话实时跟随这两行。立绘把未读数画成角上的角标（超过 9 显示「9+」），把预览画成头顶留白处的气泡（`components/pet/pet-figure-unread.tsx`）。点气泡和轻点立绘一样打开桌宠对话；气泡上的 × 把它收起，直到有更新的消息。勿扰期间气泡暂不显示，角标保留。读过对话后两者都消失。
+- **原生菜单。** 打开桌宠卡片、勿扰（预设，或结束正在进行的勿扰）、隐藏桌宠、设置 → 桌宠（`lib/pet/figure/context-menu.ts`）。
+- **未读。** 立绘快照带着 `unread`（`PetFigureUnread`）：桌宠对话 `sessionState` 里的未读数，以及未读不为零时会话行的 `lastMessagePreview` / `lastMessageAt`（截到 200 个字符）。`PetMainRuntime` 对 `pet.conversation` 话题指明的对话实时跟随这两行。立绘把未读数画成角上的角标（超过 9 显示「9+」），把预览画成头顶留白处的气泡（`components/pet/pet-figure-unread.tsx`）。点气泡打开桌宠卡片；气泡上的 × 把它收起，直到有更新的消息。勿扰期间气泡暂不显示，角标保留。读过对话后两者都消失。
 - **键盘。** 焦点落在立绘上时，Enter 或空格打开菜单，方向键挪动窗口（按住 Shift 挪得更远），限制在工作区内并持久化。`pet.move-*` 命令可以从已绑定的快捷键做同样的事。
 - **视线。** `hooks/pet/use-pet-look-target.ts` 通过原生光标命令跟随光标，只在本地进行。关闭视线跟随、减少动效或勿扰期间它不工作；窗口隐藏或挂起、开启点击穿透时它暂停。
 - **勿扰**让立绘安静下来：没有待机动作，也没有视线跟随；但用户对它做的事（拖动、轻点的动作）照样显示。
-- **渲染开销。** `lib/pet/animation/idle-quiescence.ts` 让无事可表的立绘静止：普通 `idle` 在 12 秒后（低功耗下 6 秒），等用户处理的状态（`waiting`、`review`、`error`，可能持续数小时）在 30 秒后（15 秒），并保留面部表情。会自行结束的状态（`thinking`、`greeting` 等）保持动作。之后 SVG 皮肤停在一帧静止画面上，Live2D 把 ticker 降到 12 fps。窗口隐藏时经 `pet://suspend` 与 `document.hidden` 暂停。被遮挡的情况：立绘总在最上层，只有另一个置顶窗口或全屏应用能盖住它。macOS 上 WebKit 自己跟踪窗口遮挡（wry 没有关闭 `_windowOcclusionDetectionEnabled`）：被盖住或位于另一个 Space 的立绘读到 `document.hidden` 并停止绘制。Windows 上的 WebView2 不会这样做；在那里立绘在全屏应用上方时隐藏（ADR-0273 §4，计划 WP5）。`src-tauri/src/pet_window/surfaces.rs` 给出的窗口几何看不到 z 序，所以没有接入基于几何的遮挡判断；这份窗口枚举留给灵动岛判断全屏 Space。
+- **渲染开销。** `lib/pet/animation/idle-quiescence.ts` 让无事可表的立绘静止：普通 `idle` 在 12 秒后（低功耗下 6 秒），等用户处理的状态（`waiting`、`review`、`error`，可能持续数小时）在 30 秒后（15 秒），并保留面部表情。会自行结束的状态（`thinking`、`greeting` 等）保持动作。之后 SVG 皮肤停在一帧静止画面上，Live2D 把 ticker 降到 12 fps。窗口隐藏时经 `pet://suspend` 与 `document.hidden` 暂停。被遮挡的情况：立绘总在最上层，只有另一个置顶窗口或全屏应用能盖住它。macOS 上 WebKit 自己跟踪窗口遮挡（wry 没有关闭 `_windowOcclusionDetectionEnabled`）：被盖住或位于另一个 Space 的立绘读到 `document.hidden` 并停止绘制。Windows 上的 WebView2 不会这样做；在那里立绘在全屏应用上方时隐藏（见窗口管线）。`src-tauri/src/pet_window/surfaces.rs` 给出的窗口几何看不到 z 序，所以没有接入基于几何的遮挡判断；这份窗口枚举留给灵动岛判断全屏 Space。
 
 ## 勿扰
 
@@ -237,7 +282,7 @@ Character 绑定可以继承全局选择，也可以选择 SVG、某个 Live2D �
 | `petSpritePacks` | 导入的 Sprite v2 图集 |
 | `petMediaPacks` | 导入的媒体包 |
 
-偏好存放在 `AppSettings.petSettings`（`PetSettings`）：总开关、动效偏好、皮肤选择、低功耗、视线跟随，以及立绘窗口的 `desktopPet` 块（是否显示、点击穿透、尺寸、位置）。
+偏好存放在 `AppSettings.petSettings`（`PetSettings`）：总开关、动效偏好、皮肤选择、低功耗、视线跟随，立绘窗口的 `desktopPet` 块（是否显示、点击穿透、尺寸、位置、是否显示在全屏应用上方），以及卡片的 `card` 块（是否钉住、上次位置、快捷键提示是否已回答）。
 
 `CURRENT_SCHEMA` 把养成相关表和旧桌宠聊天（`petProfile`、`petActivityLog`、`petAchievements`、`petInventory`、`petConversationV2`）置为 `null`，数据不迁移。没有任何桌宠表镜像到配对设备：远程页读取的是实时的 `pet_get` 应答。
 
@@ -247,7 +292,7 @@ Character 绑定可以继承全局选择，也可以选择 SVG、某个 Live2D �
 
 所有召唤路径都运行 `openDesktopPetWindow()`（`lib/pet/commands.ts`），它按保存的几何位置打开立绘，并把已关闭的桌宠打开：命令 `pet.toggle-window`（全局快捷键、托盘的 `tray.pet-toggle`、托盘的「所有命令」菜单）、⌘K「切换桌宠」、设置 → 桌宠的开关、`/pet show`，以及 Agent 工具 `pet_show`。关闭立绘（原生菜单的「隐藏」、切换命令、设置）会通过 `hideDesktopPetWindow` 持久化 `desktopPet.enabled = false`，但从不关闭桌宠本身；那是总开关的职责。
 
-- **命令**（`lib/pet/command-ids.ts`）：`pet.toggle-window`，以及窗口动作 `pet.toggle-click-through`、`pet.toggle-dnd`、`pet.reset-position` 和 `pet.move-up` / `-down` / `-left` / `-right`。它们都可以在「设置 → 快捷键」中绑定，桌宠关闭时仍保持注册，所以已绑定的快捷键依然能召唤它。`pet.toggle-window` 没有默认快捷键；在桌宠卡片出现之前，它切换的是立绘。`pet.open-conversation`（「与桌宠对话」）只是 ⌘K 命令，不能绑定快捷键。
+- **命令**（`lib/pet/command-ids.ts`）：`pet.toggle-window`，以及窗口动作 `pet.toggle-click-through`、`pet.toggle-dnd`、`pet.reset-position` 和 `pet.move-up` / `-down` / `-left` / `-right`。它们都可以在「设置 → 快捷键」中绑定，桌宠关闭时仍保持注册，所以已绑定的快捷键依然能召唤它。`pet.toggle-window` 切换立绘。`pet.toggle-card` 打开卡片并聚焦输入框，或收起卡片；卡片会提示为它设置快捷键（见[卡片窗口](#卡片窗口)）。两者都没有默认快捷键。`pet.open-conversation`（「与桌宠对话」）只是 ⌘K 命令，不能绑定快捷键。
 - **托盘**（`lib/tray/defaults.ts`）：`tray.pet-toggle`、`tray.pet-disable-click-through`（点击穿透困住指针时的恢复手段）和 `tray.pet-dnd`。
 - **斜杠命令** `/pet`（`lib/pet/slash-command.ts`）：`status`、`show`、`dnd [30m | 1h | 2h | 4h | off]`。在无法运行桌宠的宿主上，它如实说明。
 - **Agent 工具** `pet_show`（`lib/pet/agent-tools.ts`）：目标 `figure` 唤出立绘（这是一次召唤，会打开桌宠），目标 `settings` 打开设置 → 桌宠，可指定窗格。它只在桌面端、用户打开桌宠工具后提供，运行前会征求同意。养成相关的工具已删除。
@@ -261,7 +306,7 @@ Character 绑定可以继承全局选择，也可以选择 SVG、某个 Live2D �
 | --- | --- |
 | `pet`（默认） | 桌宠是谁：首次打开时是选择器，之后是桌宠 Agent，以及「打开对话」「编辑 Agent」「更换桌宠」（旧对话留作普通对话）和「清空对话」；Agent 不存在时说明并提供选择器 |
 | `appearance` | 皮肤（内置吉祥物、Live2D 模型、精灵包与媒体包、`$hatch-pet`）、Live2D 外观、低功耗、视线跟随和各 Character 的绑定，上方是与立绘完全一致的实时预览 |
-| `windows` | 立绘窗口：是否显示、点击穿透、尺寸、重置位置。仅桌面端；其他环境说明它在哪里 |
+| `windows` | 立绘窗口（是否显示、点击穿透、尺寸、是否显示在全屏应用上方、重置位置）和桌宠卡片（是否钉住、快捷键）。仅桌面端；其他环境说明它们在哪里 |
 | `dnd` | 开始一个预设，或结束正在进行的勿扰 |
 
 `resolvePetSettingsMode`（`lib/pet/settings-mode.ts`，由 `hooks/pet/use-pet-settings-mode.ts` 提供输入）决定这个设置区呈现哪种形态：

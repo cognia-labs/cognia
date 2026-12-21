@@ -71,15 +71,22 @@ jest.mock("@/lib/pet/set-dnd", () => ({
   togglePetDnd: () => togglePetDnd(),
 }))
 
+const togglePetCardWindow = jest.fn<Promise<boolean>, [unknown]>().mockResolvedValue(true)
+jest.mock("@/lib/pet/card/window", () => ({
+  togglePetCardWindow: (options: unknown) => togglePetCardWindow(options),
+}))
+
 import { isTauri } from "@/lib/platform/detect"
 import {
   hideDesktopPetWindow,
   moveDesktopPetBy,
   openDesktopPetWindow,
   PET_CONVERSATION_COMMAND_ID,
+  PET_CARD_COMMAND_ID,
   PET_KEYBOARD_MOVE_STEP_CSS,
   PET_WINDOW_ACTION_COMMAND_IDS,
   PET_WINDOW_COMMAND_ID,
+  registerPetCardCommand,
   registerPetCommands,
   registerPetConversationCommand,
   registerPetWindowActionCommands,
@@ -111,11 +118,12 @@ beforeEach(() => {
 })
 
 describe("registerPetCommands", () => {
-  it("registers the window toggle, the conversation and the seven window actions under the Pet category", () => {
+  it("registers the window toggle, the card, the conversation and the seven window actions under the Pet category", () => {
     registerPetCommands()
     const ids = registerCommand.mock.calls.map(([reg]) => reg.id)
     expect(ids).toEqual([
       "pet.toggle-window",
+      "pet.toggle-card",
       "pet.open-conversation",
       "pet.toggle-click-through",
       "pet.toggle-dnd",
@@ -127,6 +135,7 @@ describe("registerPetCommands", () => {
     ])
     expect(ids).toEqual([
       PET_WINDOW_COMMAND_ID,
+      PET_CARD_COMMAND_ID,
       PET_CONVERSATION_COMMAND_ID,
       ...PET_WINDOW_ACTION_COMMAND_IDS,
     ])
@@ -146,6 +155,14 @@ describe("registerPetCommands", () => {
     expect(openPetWindow).toHaveBeenCalledTimes(1)
   })
 
+  it("pet.toggle-card toggles the card with its composer focused", async () => {
+    registerPetCommands()
+    const handler = registerCommand.mock.calls.find(([reg]) => reg.id === "pet.toggle-card")![0]
+      .handler
+    await expect(handler()).resolves.toBe(true)
+    expect(togglePetCardWindow).toHaveBeenCalledWith({ focus: true })
+  })
+
   it("pet.open-conversation asks the main window to open the pet conversation", () => {
     registerPetCommands()
     const handler = registerCommand.mock.calls.find(
@@ -158,19 +175,21 @@ describe("registerPetCommands", () => {
   it("forwards localized titles to every registration", () => {
     registerPetCommands({
       windowTitle: "切换桌宠",
+      cardTitle: "打开或收起桌宠卡片",
       conversationTitle: "与桌宠对话",
       windowActionTitles: { "pet.toggle-dnd": "切换桌宠勿扰" },
     })
     const byId = Object.fromEntries(registerCommand.mock.calls.map(([reg]) => [reg.id, reg.title]))
     expect(byId["pet.toggle-window"]).toBe("切换桌宠")
+    expect(byId["pet.toggle-card"]).toBe("打开或收起桌宠卡片")
     expect(byId["pet.open-conversation"]).toBe("与桌宠对话")
     expect(byId["pet.toggle-dnd"]).toBe("切换桌宠勿扰")
     // An action without a localized title keeps its English fallback.
     expect(byId["pet.reset-position"]).toBe("Reset desktop pet position")
   })
 
-  it("returns a dispose function that unregisters all nine commands", () => {
-    const disposeFns = Array.from({ length: 9 }, () => jest.fn())
+  it("returns a dispose function that unregisters all ten commands", () => {
+    const disposeFns = Array.from({ length: 10 }, () => jest.fn())
     let call = 0
     registerCommand.mockImplementation(() => disposeFns[call++])
     const disposeAll = registerPetCommands()
@@ -181,6 +200,11 @@ describe("registerPetCommands", () => {
   it("registerPetWindowCommand falls back to the English title", () => {
     registerPetWindowCommand()
     expect(registerCommand.mock.calls[0][0].title).toBe("Toggle desktop pet")
+  })
+
+  it("registerPetCardCommand falls back to the English title", () => {
+    registerPetCardCommand()
+    expect(registerCommand.mock.calls[0][0].title).toBe("Open or collapse the pet card")
   })
 
   it("registerPetConversationCommand falls back to the English title", () => {

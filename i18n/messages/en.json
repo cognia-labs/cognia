@@ -38365,6 +38365,11 @@
       },
       "queued": "Queued: {text}",
       "retry": "Try again",
+      "shortcutOffer": {
+        "dismiss": "Not now",
+        "take": "Set a shortcut",
+        "text": "Open this card from anywhere with a shortcut."
+      },
       "status": {
         "dnd": "Do not disturb",
         "idle": "Here",
@@ -38378,7 +38383,12 @@
         "loadingOlder": "Loading earlier messages…",
         "retry": "Retry"
       },
-      "unreachable": "The main window isn't answering. Bring it forward, then try again."
+      "unreachable": "The main window isn't answering. Bring it forward, then try again.",
+      "window": {
+        "collapse": "Collapse",
+        "pin": "Keep on top",
+        "unpin": "Stop keeping on top"
+      }
     },
     "commands": {
       "moveDown": "Move desktop pet down",
@@ -38387,6 +38397,7 @@
       "moveUp": "Move desktop pet up",
       "openConversation": "Talk to the pet",
       "resetPosition": "Reset desktop pet position",
+      "toggleCard": "Open or collapse the pet card",
       "toggleClickThrough": "Toggle pet click-through",
       "toggleDnd": "Toggle pet do not disturb",
       "toggleWindow": "Toggle desktop pet"
@@ -38409,7 +38420,7 @@
     "figure": {
       "bubble": {
         "dismiss": "Dismiss",
-        "open": "Open the pet conversation"
+        "open": "Open the pet card"
       },
       "label": "Desktop pet",
       "labelError": "Desktop pet, its last reply failed",
@@ -38418,7 +38429,7 @@
       "labelThinking": "Desktop pet, working on a reply",
       "labelWaiting": "Desktop pet, waiting for your approval",
       "menu": {
-        "conversation": "Talk to the pet",
+        "card": "Open the pet card",
         "dnd": "Do not disturb",
         "dndEnd": "End do not disturb",
         "dndPresets": {
@@ -61290,6 +61301,19 @@
           "title": "Skin and motion"
         }
       },
+      "card": {
+        "pinned": {
+          "description": "Pinned, the card stays above other windows and on every desktop.",
+          "label": "Keep the card on top"
+        },
+        "shortcut": {
+          "change": "Change in Shortcuts",
+          "description": "Opens the card from anywhere, ready to type. Press it again to collapse the card.",
+          "label": "Shortcut",
+          "set": "Set in Shortcuts",
+          "unset": "Not set"
+        }
+      },
       "description": "Your pet on the desktop: the agent you talk to, how it looks, its window and do not disturb.",
       "desktopPet": {
         "clickThrough": {
@@ -61303,6 +61327,11 @@
           "label": "Show the pet figure"
         },
         "hotkeyLink": "Configure a global hotkey to show/hide the desktop pet",
+        "overFullscreen": {
+          "description": "When this is off, a full-screen app hides the figure until you leave full screen.",
+          "label": "Show over full-screen apps",
+          "unavailable": "Linux can't tell when an app is full screen, so the figure stays on screen over everything."
+        },
         "resetPosition": {
           "action": "Reset position",
           "description": "Move the pet figure back to its default spot.",
@@ -61673,6 +61702,11 @@
         }
       },
       "windows": {
+        "card": {
+          "description": "The window you talk to the pet in. It opens beside the figure and stays open until you collapse it.",
+          "desktopOnly": "The pet card lives in the desktop app.",
+          "title": "Pet card"
+        },
         "figure": {
           "description": "The pet floats on your desktop in its own transparent window.",
           "desktopOnly": "The pet figure lives in the desktop app.",
@@ -64234,6 +64268,7 @@
       "petMoveRight": "Pet: move right",
       "petMoveUp": "Pet: move up",
       "petResetPosition": "Pet: reset position",
+      "petToggleCard": "Open or collapse the pet card",
       "petToggleClickThrough": "Pet: toggle click-through",
       "petToggleDnd": "Pet: toggle do not disturb",
       "petToggleWindow": "Toggle desktop pet",

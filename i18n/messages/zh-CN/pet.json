@@ -28,6 +28,7 @@
     "resetPosition": "重置桌宠位置",
     "toggleClickThrough": "切换桌宠鼠标穿透",
     "toggleWindow": "切换桌宠",
+    "toggleCard": "打开或收起桌宠卡片",
     "toggleDnd": "切换桌宠勿扰",
     "openConversation": "与桌宠对话"
   },
@@ -82,7 +83,7 @@
     "labelWaiting": "桌宠（等你批准）",
     "labelError": "桌宠（上一条回复失败）",
     "menu": {
-      "conversation": "与桌宠对话",
+      "card": "打开桌宠卡片",
       "dnd": "勿扰",
       "dndEnd": "结束勿扰",
       "dndPresets": {
@@ -96,7 +97,7 @@
     },
     "unread": "{count, plural, other {桌宠有 # 条未读消息}}",
     "bubble": {
-      "open": "打开桌宠对话",
+      "open": "打开桌宠卡片",
       "dismiss": "关闭"
     }
   },
@@ -186,6 +187,16 @@
     "approval": {
       "heading": "{tool}需要你确认",
       "waitingBehind": "{count, plural, other {还有 # 项在等待}}"
+    },
+    "window": {
+      "pin": "置顶",
+      "unpin": "取消置顶",
+      "collapse": "收起"
+    },
+    "shortcutOffer": {
+      "text": "设置一个快捷键，在任何地方都能打开这张卡片。",
+      "take": "设置快捷键",
+      "dismiss": "以后再说"
     }
   }
 }

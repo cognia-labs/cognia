@@ -40,6 +40,12 @@ jest.mock("@/lib/pet/settings-sync", () => ({
   },
 }))
 
+let mockLinux = false
+jest.mock("@/lib/platform/os", () => ({
+  ...jest.requireActual("@/lib/platform/os"),
+  isLinuxOs: () => mockLinux,
+}))
+
 import { PetDesktopControls } from "./pet-desktop-controls"
 import {
   DEFAULT_PET_DESKTOP_OVERLAY,
@@ -57,6 +63,7 @@ beforeEach(() => {
   toastError.mockClear()
   persistedDesktop = {}
   desktopWrites.length = 0
+  mockLinux = false
 })
 
 /** Props AND the persisted record start from the same desktop settings. */
@@ -175,6 +182,31 @@ describe("PetDesktopControls", () => {
     expect(screen.getByText(/512px/)).toBeInTheDocument()
     expect(desktopWrites).toHaveLength(1)
     expect(desktopWrites[0]).toEqual(expect.objectContaining({ size: 512 }))
+  })
+
+  it("hides the figure under full-screen apps by default and saves the choice", () => {
+    render(
+      <PetDesktopControls
+        pet={withDesktop({ enabled: true, clickThrough: false, size: 128, position: null })}
+        patch={jest.fn()}
+      />
+    )
+    const toggle = screen.getByRole("switch", { name: "Show over full-screen apps" })
+    expect(toggle).not.toBeChecked()
+    expect(toggle).toBeEnabled()
+    fireEvent.click(toggle)
+    expect(desktopWrites.at(-1)).toEqual(expect.objectContaining({ showOverFullscreen: true }))
+  })
+
+  it("marks the full-screen switch unavailable on Linux, where the figure stays over everything", () => {
+    mockLinux = true
+    render(<PetDesktopControls pet={DEFAULT_PET_SETTINGS} patch={jest.fn()} />)
+    const toggle = screen.getByRole("switch", { name: "Show over full-screen apps" })
+    expect(toggle).toBeChecked()
+    expect(toggle).toBeDisabled()
+    expect(screen.getByTestId("pet-desktop-over-fullscreen-description")).toHaveTextContent(
+      "Linux can't tell when an app is full screen"
+    )
   })
 
   it("sends the figure back to its default spot and says so", async () => {

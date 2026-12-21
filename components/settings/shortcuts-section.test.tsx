@@ -110,9 +110,11 @@ describe("ShortcutsSection", () => {
     it("renders 'Not set' with no Clear button until the user records one", () => {
       render(<ShortcutsSection />)
       expect(screen.getByText("Toggle desktop pet")).toBeInTheDocument()
-      // The window toggle, 7 desktop pet controls (do not disturb among them),
-      // the chat copilot and dictation.
-      expect(screen.getAllByText("Not set")).toHaveLength(10)
+      // This suite's next-intl mock echoes the key when no fallback is given.
+      expect(screen.getByText("petToggleCard")).toBeInTheDocument()
+      // The window toggle, the card toggle, 7 desktop pet controls (do not
+      // disturb among them), the chat copilot and dictation.
+      expect(screen.getAllByText("Not set")).toHaveLength(11)
       expect(screen.getByText("Pet: toggle click-through")).toBeInTheDocument()
       expect(screen.getByText("Pet: toggle do not disturb")).toBeInTheDocument()
       expect(screen.getByText("Pet: reset position")).toBeInTheDocument()
@@ -134,7 +136,7 @@ describe("ShortcutsSection", () => {
       invoke.mockResolvedValue(undefined)
       useShortcutStore.setState({ bindings: { "pet.toggle-dnd": "ctrl+alt+d" }, hydrated: true })
       render(<ShortcutsSection />)
-      expect(screen.getAllByText("Not set")).toHaveLength(9)
+      expect(screen.getAllByText("Not set")).toHaveLength(10)
       fireEvent.click(screen.getByLabelText("Clear"))
       await act(async () => {
         await Promise.resolve()
@@ -273,14 +275,32 @@ describe("ShortcutsSection", () => {
         hydrated: true,
       })
       render(<ShortcutsSection />)
-      // Only the 7 desktop pet controls, the chat copilot and dictation still say so.
-      expect(screen.getAllByText("Not set")).toHaveLength(9)
+      // Only the card toggle, the 7 desktop pet controls, the chat copilot and
+      // dictation still say so.
+      expect(screen.getAllByText("Not set")).toHaveLength(10)
       const clearButton = screen.getByLabelText("Clear")
       fireEvent.click(clearButton)
       await act(async () => {
         await Promise.resolve()
       })
       expect(invoke).toHaveBeenCalledWith("shortcut_unbind", { id: "pet.toggle-window" })
+    })
+
+    it("binds the pet card toggle apart from the figure toggle", async () => {
+      invoke.mockResolvedValue(undefined)
+      useShortcutStore.setState({
+        bindings: { "pet.toggle-card": "ctrl+alt+k" },
+        hydrated: true,
+      })
+      render(<ShortcutsSection />)
+      // The figure toggle still says so; the card toggle carries the chord.
+      expect(screen.getAllByText("Not set")).toHaveLength(10)
+      fireEvent.click(screen.getByLabelText("Clear"))
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(invoke).toHaveBeenCalledWith("shortcut_unbind", { id: "pet.toggle-card" })
+      expect(invoke).not.toHaveBeenCalledWith("shortcut_unbind", { id: "pet.toggle-window" })
     })
   })
 })

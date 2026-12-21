@@ -23,6 +23,11 @@
       "action": "Reset position",
       "done": "The pet is back in its default spot.",
       "failed": "Couldn't move the pet. Try again."
+    },
+    "overFullscreen": {
+      "label": "Show over full-screen apps",
+      "description": "When this is off, a full-screen app hides the figure until you leave full screen.",
+      "unavailable": "Linux can't tell when an app is full screen, so the figure stays on screen over everything."
     }
   },
   "enabled": {
@@ -333,6 +338,11 @@
       "title": "Pet figure",
       "description": "The pet floats on your desktop in its own transparent window.",
       "desktopOnly": "The pet figure lives in the desktop app."
+    },
+    "card": {
+      "title": "Pet card",
+      "description": "The window you talk to the pet in. It opens beside the figure and stays open until you collapse it.",
+      "desktopOnly": "The pet card lives in the desktop app."
     }
   },
   "dndPane": {
@@ -404,6 +414,19 @@
     "secondary-window": {
       "title": "Open the main window",
       "description": "Pet settings live in the app's main window."
+    }
+  },
+  "card": {
+    "pinned": {
+      "label": "Keep the card on top",
+      "description": "Pinned, the card stays above other windows and on every desktop."
+    },
+    "shortcut": {
+      "label": "Shortcut",
+      "description": "Opens the card from anywhere, ready to type. Press it again to collapse the card.",
+      "unset": "Not set",
+      "set": "Set in Shortcuts",
+      "change": "Change in Shortcuts"
     }
   }
 }

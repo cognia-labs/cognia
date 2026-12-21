@@ -100,6 +100,11 @@ pub(crate) enum PetPanelRole {
     /// full-screen windows and their pop-up menus, since all of them are in
     /// the frozen image and must be selectable rather than drawn over it.
     RegionPicker,
+    /// The pet card (ADR-0273 §4): the pet conversation's glass window beside
+    /// the figure. Key-capable (its composer takes typing) and resizable.
+    /// Pinned, it floats at the sprite's level on every Space; unpinned, it is
+    /// an ordinary window on one Space. Losing focus never hides it.
+    PetCard,
 }
 
 static SPRITE_PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -110,6 +115,7 @@ static TRAY_PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 static USAGE_DOCK_PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 static CHAT_COPILOT_PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 static REGION_PICKER_PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
+static PET_CARD_PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 static SPRITE_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 static ISLAND_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 static SELECTION_TOOLBAR_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
@@ -118,6 +124,7 @@ static TRAY_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 static USAGE_DOCK_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 static CHAT_COPILOT_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 static REGION_PICKER_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
+static PET_CARD_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug)]
 struct PanelLifecycle {
@@ -157,6 +164,20 @@ static REGION_PICKER_PANEL_LIFECYCLE: Mutex<PanelLifecycle> = Mutex::new(PanelLi
     destroying: false,
     in_flight_builds: 0,
 });
+static PET_CARD_PANEL_LIFECYCLE: Mutex<PanelLifecycle> = Mutex::new(PanelLifecycle {
+    destroying: false,
+    in_flight_builds: 0,
+});
+
+/// Whether the pet card is pinned. Read when the card is (re)classed and
+/// written by `set_pet_card_pinned`, so a conversion always applies the
+/// person's current choice.
+static PET_CARD_PINNED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the figure shows over full-screen apps (`desktopPet.showOverFullscreen`,
+/// off by default). Off, the sprite's collection behavior drops
+/// `FullScreenAuxiliary`, so it stays off a full-screen app's Space.
+static SPRITE_OVER_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 
 /// Test-only serialization for the per-role statics above. They are
 /// process-wide and `cargo test` runs cases on parallel threads, so every test
@@ -187,6 +208,7 @@ fn panel_generation(role: PetPanelRole) -> &'static AtomicU64 {
         PetPanelRole::UsageDock => &USAGE_DOCK_PANEL_GENERATION,
         PetPanelRole::ChatCopilot => &CHAT_COPILOT_PANEL_GENERATION,
         PetPanelRole::RegionPicker => &REGION_PICKER_PANEL_GENERATION,
+        PetPanelRole::PetCard => &PET_CARD_PANEL_GENERATION,
     }
 }
 
@@ -200,6 +222,7 @@ fn panel_open_intent(role: PetPanelRole) -> &'static AtomicBool {
         PetPanelRole::UsageDock => &USAGE_DOCK_PANEL_OPEN,
         PetPanelRole::ChatCopilot => &CHAT_COPILOT_PANEL_OPEN,
         PetPanelRole::RegionPicker => &REGION_PICKER_PANEL_OPEN,
+        PetPanelRole::PetCard => &PET_CARD_PANEL_OPEN,
     }
 }
 
@@ -213,6 +236,7 @@ fn panel_lifecycle(role: PetPanelRole) -> &'static Mutex<PanelLifecycle> {
         PetPanelRole::UsageDock => &USAGE_DOCK_PANEL_LIFECYCLE,
         PetPanelRole::ChatCopilot => &CHAT_COPILOT_PANEL_LIFECYCLE,
         PetPanelRole::RegionPicker => &REGION_PICKER_PANEL_LIFECYCLE,
+        PetPanelRole::PetCard => &PET_CARD_PANEL_LIFECYCLE,
     }
 }
 
@@ -385,6 +409,7 @@ impl PetPanelRole {
                 | PetPanelRole::TrayPanel
                 | PetPanelRole::ChatCopilot
                 | PetPanelRole::RegionPicker
+                | PetPanelRole::PetCard
         )
     }
 
@@ -402,6 +427,9 @@ impl PetPanelRole {
             | PetPanelRole::SelectionToolbar
             | PetPanelRole::UsageDock
             | PetPanelRole::ChatCopilot => 3,
+            // The card follows its pin: the sprite's floating level pinned,
+            // an ordinary window unpinned.
+            PetPanelRole::PetCard => pet_card_window_level(PET_CARD_PINNED.load(Ordering::SeqCst)),
             // `NSStatusWindowLevel` (25) — one above `NSMainMenuWindowLevel`
             // (24) so the top-hugging island draws over the menu bar instead
             // of hiding behind it. The recorder controller needs the same, so
@@ -440,6 +468,66 @@ pub(crate) fn pet_panel_floating_level() -> i64 {
 /// FullScreenAuxiliary(256) | CanJoinAllApplications(262144)`.
 pub(crate) fn pet_collection_behavior_bits() -> u64 {
     (1 << 0) | (1 << 4) | (1 << 6) | (1 << 8) | (1 << 18)
+}
+
+/// The sprite's collection behavior: the overlay mask, without
+/// `FullScreenAuxiliary(256)` unless the person lets the figure show over
+/// full-screen apps (ADR-0273 §4).
+pub(crate) fn sprite_collection_behavior_bits(over_fullscreen: bool) -> u64 {
+    let bits = pet_collection_behavior_bits();
+    if over_fullscreen {
+        bits
+    } else {
+        bits & !(1 << 8)
+    }
+}
+
+/// The pet card's collection behavior. Pinned: on every Space, over
+/// full-screen apps, and out of the window cycle like the other overlays.
+/// Unpinned: AppKit's default, an ordinary window that lives on one Space.
+pub(crate) fn pet_card_collection_behavior_bits(pinned: bool) -> u64 {
+    if pinned {
+        (1 << 0) | (1 << 8)
+    } else {
+        0
+    }
+}
+
+/// The pet card's window level: `NSFloatingWindowLevel` (3) pinned,
+/// `NSNormalWindowLevel` (0) unpinned.
+pub(crate) fn pet_card_window_level(pinned: bool) -> i64 {
+    if pinned {
+        3
+    } else {
+        0
+    }
+}
+
+/// Record the card's pin; the next conversion or `apply_pet_card_pin` uses it.
+pub(crate) fn set_pet_card_pinned_state(pinned: bool) {
+    PET_CARD_PINNED.store(pinned, Ordering::SeqCst);
+}
+
+pub(crate) fn pet_card_pinned_state() -> bool {
+    PET_CARD_PINNED.load(Ordering::SeqCst)
+}
+
+/// Record whether the figure shows over full-screen apps.
+pub(crate) fn set_sprite_over_fullscreen_state(show: bool) {
+    SPRITE_OVER_FULLSCREEN.store(show, Ordering::SeqCst);
+}
+
+pub(crate) fn sprite_over_fullscreen_state() -> bool {
+    SPRITE_OVER_FULLSCREEN.load(Ordering::SeqCst)
+}
+
+/// The collection behavior a role's panel gets right now.
+pub(crate) fn panel_collection_behavior_bits(role: PetPanelRole) -> u64 {
+    match role {
+        PetPanelRole::Sprite => sprite_collection_behavior_bits(sprite_over_fullscreen_state()),
+        PetPanelRole::PetCard => pet_card_collection_behavior_bits(pet_card_pinned_state()),
+        _ => pet_collection_behavior_bits(),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -586,15 +674,16 @@ pub(crate) fn apply_pet_panel_behavior<R: Runtime>(
     use objc2_app_kit::NSWindowCollectionBehavior;
     use tauri_nspanel::{CollectionBehavior, StyleMask, WebviewWindowExt};
 
-    let behavior = CollectionBehavior::from_raw(
-        NSWindowCollectionBehavior::CanJoinAllSpaces
-            | NSWindowCollectionBehavior::Stationary
-            | NSWindowCollectionBehavior::IgnoresCycle
-            | NSWindowCollectionBehavior::FullScreenAuxiliary
-            | NSWindowCollectionBehavior::CanJoinAllApplications,
-    );
+    let behavior = CollectionBehavior::from_raw(NSWindowCollectionBehavior(
+        panel_collection_behavior_bits(role) as usize,
+    ));
     // Borderless (empty) + non-activating so showing/keying never activates the app.
-    let style = StyleMask::empty().nonactivating_panel();
+    // The card is also resizable (its minimum size is the window's).
+    let style = if role == PetPanelRole::PetCard {
+        StyleMask::empty().nonactivating_panel().resizable()
+    } else {
+        StyleMask::empty().nonactivating_panel()
+    };
 
     let panel = match role {
         // The sprite alone can move its transparent headroom above the screen.
@@ -615,7 +704,8 @@ pub(crate) fn apply_pet_panel_behavior<R: Runtime>(
         | PetPanelRole::RecorderController
         | PetPanelRole::TrayPanel
         | PetPanelRole::ChatCopilot
-        | PetPanelRole::RegionPicker => {
+        | PetPanelRole::RegionPicker
+        | PetPanelRole::PetCard => {
             debug_assert!(role.can_become_key());
             let panel = window
                 .to_panel::<PetKeyCapablePanel<R>>()
@@ -631,11 +721,14 @@ pub(crate) fn apply_pet_panel_behavior<R: Runtime>(
     panel
         .set_style_mask(style.into())
         .map_err(|error| format!("overlay panel style mask failed: {error:?}"))?;
-    panel.set_floating_panel(true);
+    // An unpinned card is an ordinary window, not a floating panel.
+    panel.set_floating_panel(role != PetPanelRole::PetCard || pet_card_pinned_state());
     panel.set_hides_on_deactivate(role.hides_on_deactivate());
     panel.set_works_when_modal(role.works_when_modal());
     panel.set_released_when_closed(false);
-    panel.set_has_shadow(false);
+    // The card is a window you read in: it keeps the system shadow. The
+    // transparent overlays draw their own edges.
+    panel.set_has_shadow(role == PetPanelRole::PetCard);
     panel.set_transparent(true);
     panel.set_opaque(false);
     // Set the level last: `setFloatingPanel:` can reset an NSPanel's level to
@@ -657,6 +750,46 @@ pub(crate) fn configure_pet_panel<R: Runtime>(
     run_on_appkit_thread(window, "panel conversion", move || {
         apply_pet_panel_behavior(&win, role)
     })
+}
+
+/// Re-apply a converted panel's collection behavior, level and floating flag
+/// from the current pin / full-screen state (the card's pin, the sprite's
+/// full-screen choice), on the AppKit thread. A window not converted yet picks
+/// the state up when it is.
+#[cfg(target_os = "macos")]
+pub(crate) fn reapply_panel_placement_policy<R: Runtime>(
+    window: &WebviewWindow<R>,
+    role: PetPanelRole,
+) -> Result<(), String> {
+    use objc2_app_kit::NSWindowCollectionBehavior;
+    use tauri_nspanel::{CollectionBehavior, ManagerExt};
+
+    let app = window.app_handle().clone();
+    let label = window.label().to_string();
+    run_on_appkit_thread(window, "panel placement policy", move || {
+        let Ok(panel) = app.get_webview_panel(&label) else {
+            return Ok(());
+        };
+        panel.set_collection_behavior(
+            CollectionBehavior::from_raw(NSWindowCollectionBehavior(
+                panel_collection_behavior_bits(role) as usize,
+            ))
+            .into(),
+        );
+        if role == PetPanelRole::PetCard {
+            panel.set_floating_panel(pet_card_pinned_state());
+        }
+        panel.set_level(role.window_level());
+        Ok(())
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn reapply_panel_placement_policy<R: Runtime>(
+    _window: &WebviewWindow<R>,
+    _role: PetPanelRole,
+) -> Result<(), String> {
+    Ok(())
 }
 
 /// Reveal through `NSPanel::orderFrontRegardless` so another active app never
@@ -887,6 +1020,47 @@ mod tests {
         // NSStatusWindowLevel (25) > NSMainMenuWindowLevel (24): a strip at
         // the true top edge must draw over the menu bar, not behind it.
         assert_eq!(PetPanelRole::Island.window_level(), 25);
+    }
+
+    #[test]
+    fn the_figure_stays_off_full_screen_apps_unless_allowed() {
+        let _guard = lock_panel_state_for_test();
+        assert_eq!(sprite_collection_behavior_bits(true), 262_481);
+        assert_eq!(sprite_collection_behavior_bits(false), 262_481 - 256);
+        set_sprite_over_fullscreen_state(false);
+        assert_eq!(
+            panel_collection_behavior_bits(PetPanelRole::Sprite),
+            262_481 - 256
+        );
+        set_sprite_over_fullscreen_state(true);
+        assert_eq!(panel_collection_behavior_bits(PetPanelRole::Sprite), 262_481);
+        set_sprite_over_fullscreen_state(false);
+        // The other overlays keep the full-screen-capable mask.
+        assert_eq!(panel_collection_behavior_bits(PetPanelRole::Island), 262_481);
+    }
+
+    #[test]
+    fn the_pinned_card_floats_on_every_space_and_the_unpinned_one_is_ordinary() {
+        let _guard = lock_panel_state_for_test();
+        assert!(PetPanelRole::PetCard.can_become_key());
+        assert!(!PetPanelRole::PetCard.hides_on_deactivate());
+        set_pet_card_pinned_state(true);
+        assert_eq!(PetPanelRole::PetCard.window_level(), 3);
+        assert_eq!(panel_collection_behavior_bits(PetPanelRole::PetCard), 1 | 256);
+        set_pet_card_pinned_state(false);
+        assert_eq!(PetPanelRole::PetCard.window_level(), 0);
+        assert_eq!(panel_collection_behavior_bits(PetPanelRole::PetCard), 0);
+    }
+
+    #[test]
+    fn the_card_has_its_own_reveal_generation() {
+        let _guard = lock_panel_state_for_test();
+        let card = begin_panel_open(PetPanelRole::PetCard);
+        let sprite = begin_panel_open(PetPanelRole::Sprite);
+        cancel_panel_reveal(PetPanelRole::Sprite);
+        assert!(!panel_generation_is_current(PetPanelRole::Sprite, sprite));
+        assert!(panel_generation_is_current(PetPanelRole::PetCard, card));
+        cancel_panel_reveal(PetPanelRole::PetCard);
     }
 
     #[test]

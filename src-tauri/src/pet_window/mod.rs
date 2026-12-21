@@ -41,6 +41,9 @@ use crate::automation::platform::shared::desktop_space::{self, DesktopMonitor};
 use crate::automation::types::Rect as DesktopRect;
 use crate::selection_toolbar::{desktop_monitors, place_window};
 
+pub mod card;
+mod card_placement;
+mod fullscreen;
 mod macos_panel;
 mod reclaim;
 
@@ -239,6 +242,10 @@ pub struct PetWindowOpts {
     /// When true the window ignores cursor events (click-through mode).
     #[serde(default = "default_click_through")]
     pub click_through: bool,
+    /// Stay on screen over full-screen apps (`desktopPet.showOverFullscreen`).
+    /// Off by default: a full-screen app hides the figure (`fullscreen.rs`).
+    #[serde(default)]
+    pub show_over_fullscreen: bool,
 }
 
 fn default_click_through() -> bool {
@@ -425,8 +432,12 @@ fn open_pet_window_claimed<R: Runtime>(
     app: &AppHandle<R>,
     opts: PetWindowOpts,
 ) -> Result<(), String> {
+    // Read by the panel conversion below (macOS collection behavior) and by
+    // the Windows full-screen watcher.
+    macos_panel::set_sprite_over_fullscreen_state(opts.show_over_fullscreen);
     if let Some(window) = app.get_webview_window("pet") {
         set_fixed_logical_size(&window, opts.width, opts.height)?;
+        macos_panel::reapply_panel_placement_policy(&window, macos_panel::PetPanelRole::Sprite)?;
         // Re-validate the position before revealing: monitors may have been
         // unplugged / rearranged / DPI-changed while the window sat hidden
         // (the window-state plugin is denylisted for "pet", so nothing else
@@ -618,6 +629,8 @@ fn open_pet_window_claimed<R: Runtime>(
                 let _ = app_handle.emit("pet://work-area-changed", serde_json::Value::Null);
             }
             tauri::WindowEvent::Moved(_) => {
+                // The card rides beside the figure while it is dragged or thrown.
+                card::follow_figure(&app_handle);
                 let Some(window) = app_handle.get_webview_window("pet") else {
                     return;
                 };
@@ -734,7 +747,9 @@ async fn open_pet_window_inner<R: Runtime>(
         if let Some(_build_guard) =
             macos_panel::try_begin_panel_build(macos_panel::PetPanelRole::Sprite)
         {
-            return open_pet_window_claimed(app, opts);
+            open_pet_window_claimed(app, opts)?;
+            fullscreen::ensure_watcher(app);
+            return Ok(());
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
@@ -748,6 +763,8 @@ fn close_pet_window_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> 
     // Invalidate any pending force-show safety net from a recent open — a
     // close inside the grace period must win over the net.
     macos_panel::cancel_panel_reveal(macos_panel::PetPanelRole::Sprite);
+    // The person put the figure away: a full-screen hide no longer applies.
+    fullscreen::reset();
     if let Some(window) = app.get_webview_window("pet") {
         apply_click_through(&window, false)?;
         window.hide().map_err(|e| e.to_string())?;
@@ -875,6 +892,7 @@ async fn destroy_pet_window_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), 
     }
     SPRITE_FIRST_PAINT_DONE.store(false, Ordering::SeqCst);
     SPRITE_REVEAL_REQUESTED.store(false, Ordering::SeqCst);
+    fullscreen::reset();
     emit_pet_state(app, false, false);
     sprite_result
 }
@@ -958,7 +976,24 @@ pub async fn pet_window_set_size(
         &desktop_monitors(&app),
     );
     set_fixed_logical_size(&window, width, height)?;
-    place_window(&window, x, y)
+    place_window(&window, x, y)?;
+    card::follow_figure(&app);
+    Ok(())
+}
+
+/// Whether the figure stays over full-screen apps, applied live: macOS
+/// re-applies the panel's collection behavior, Windows's watcher reads the
+/// new rule on its next reading (and brings back a figure it hid). Linux has
+/// no full-screen detection, so nothing changes there.
+#[tauri::command]
+pub async fn pet_window_set_show_over_fullscreen(app: AppHandle, show: bool) -> Result<(), String> {
+    macos_panel::set_sprite_over_fullscreen_state(show);
+    match app.get_webview_window("pet") {
+        Some(window) => {
+            macos_panel::reapply_panel_placement_policy(&window, macos_panel::PetPanelRole::Sprite)
+        }
+        None => Ok(()),
+    }
 }
 
 fn resolve_resize_position(
@@ -1642,6 +1677,16 @@ mod tests {
     }
 
     #[test]
+    fn opts_hide_the_figure_under_full_screen_apps_unless_asked() {
+        let opts: PetWindowOpts = serde_json::from_str(r#"{"width":280,"height":320}"#).unwrap();
+        assert!(!opts.show_over_fullscreen);
+        let opts: PetWindowOpts =
+            serde_json::from_str(r#"{"width":280,"height":320,"showOverFullscreen":true}"#)
+                .unwrap();
+        assert!(opts.show_over_fullscreen);
+    }
+
+    #[test]
     fn opts_preserves_an_explicit_click_through_opt_out() {
         let opts: PetWindowOpts =
             serde_json::from_str(r#"{"width":280,"height":320,"clickThrough":false}"#).unwrap();
@@ -1672,6 +1717,55 @@ mod tests {
             "pet_window_get_surfaces",
         ] {
             assert!(!permission.contains(retired), "{retired} is still granted");
+        }
+        // The figure asks the main window to open the card; it never opens,
+        // pins or destroys the card window itself.
+        for card_command in ["open_pet_card", "set_pet_card_pinned", "destroy_pet_card"] {
+            assert!(!permission.contains(card_command), "{card_command} is granted to the figure");
+        }
+    }
+
+    #[test]
+    fn pet_card_capability_grants_the_card_window_only_what_it_uses() {
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../../capabilities/pet-card.json")).unwrap();
+        let permission = include_str!("../../permissions/pet-card-app-commands.toml");
+        assert_eq!(capability["windows"], serde_json::json!(["pet-card"]));
+        let granted: Vec<String> = capability["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| match entry {
+                serde_json::Value::String(id) => id.clone(),
+                other => other["identifier"].as_str().unwrap().to_string(),
+            })
+            .collect();
+        assert!(granted.contains(&"allow-pet-card-app-commands".to_string()));
+        assert!(granted.contains(&"core:window:allow-start-dragging".to_string()));
+        assert!(!granted.iter().any(|id| id == "allow-all-app-commands"));
+        assert!(!granted.iter().any(|id| id.starts_with("fs:") || id.starts_with("shell:")));
+        // Links open in the system browser, and only web and mail links.
+        let opener = capability["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["identifier"] == "opener:allow-open-url")
+            .expect("the card opens links");
+        assert_eq!(
+            opener["allow"],
+            serde_json::json!([{ "url": "https://*" }, { "url": "http://*" }, { "url": "mailto:*" }])
+        );
+        for command in [
+            "reveal_pet_card",
+            "hide_pet_card",
+            "set_pet_card_pinned",
+            "pet_card_window_state",
+            "show_main_window",
+        ] {
+            assert!(permission.contains(&format!("\"{command}\"")), "{command} is missing");
+        }
+        for command in ["open_pet_card", "destroy_pet_card", "open_pet_window", "destroy_pet_window"] {
+            assert!(!permission.contains(&format!("\"{command}\"")), "{command} is granted");
         }
     }
 }

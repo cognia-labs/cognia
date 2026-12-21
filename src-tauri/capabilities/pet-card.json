@@ -1,0 +1,22 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "pet-card-window",
+  "description": "Least-privilege capabilities for the pet card window (ADR-0273 §5). It is a view over the main window's runtime: it hears the chat's frames, talks to the main window over a BroadcastChannel, drags, resizes, pins and collapses itself, and opens web and mail links in the system browser. It cannot read the account database, settings or files.",
+  "windows": ["pet-card"],
+  "permissions": [
+    "core:default",
+    "notification:allow-is-permission-granted",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:webview:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-inner-size",
+    "core:window:allow-set-size",
+    "core:window:allow-set-resizable",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "https://*" }, { "url": "http://*" }, { "url": "mailto:*" }]
+    },
+    "allow-pet-card-app-commands"
+  ]
+}

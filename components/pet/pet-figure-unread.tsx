@@ -2,8 +2,8 @@
 
 // What the figure shows of an unread pet conversation (ADR-0273, plan WP4): a
 // count badge on the figure and, above it in the window's headroom, a bubble
-// with the latest message's preview. The bubble opens the pet conversation
-// (as a tap on the figure does) and can be put away until the next message;
+// with the latest message's preview. The bubble opens the pet card (as a tap
+// on the figure does) and can be put away until the next message;
 // do not disturb holds it back while the badge stays. The data comes from the
 // main window in the figure snapshot (`PetFigureUnread`).
 

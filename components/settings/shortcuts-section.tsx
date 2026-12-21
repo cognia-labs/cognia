@@ -5,7 +5,11 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { KeyboardIcon, RotateCcwIcon } from "lucide-react"
 import { isTauri } from "@/lib/tauri"
-import { PET_WINDOW_ACTION_COMMAND_IDS, PET_WINDOW_COMMAND_ID } from "@/lib/pet/command-ids"
+import {
+  PET_CARD_COMMAND_ID,
+  PET_WINDOW_ACTION_COMMAND_IDS,
+  PET_WINDOW_COMMAND_ID,
+} from "@/lib/pet/command-ids"
 import { CHAT_COPILOT_COMMAND_ID } from "@/lib/reply-copilot/screen/overlay-client"
 import { CAPTURE_DESKTOP_REGION_COMMAND_ID } from "@/lib/chat/desktop-region-delivery"
 import { useRegionPickerCapabilities } from "@/hooks/chat/use-region-picker-capabilities"
@@ -99,10 +103,12 @@ const SELECTION_SHORTCUT_DEFAULTS = [
  * `lib/plugin/commands/registry.ts` so the bound chord actually dispatches
  * somewhere. The pet's ids come from the same list `lib/pet/commands.ts`
  * registers from, and `PetMount` registers all of them on the main desktop
- * window: the window toggle, the figure's controls and do not disturb.
+ * window: the window toggle, the card toggle, the figure's controls and do
+ * not disturb.
  */
 const OPTIONAL_SHORTCUT_IDS = [
   PET_WINDOW_COMMAND_ID,
+  PET_CARD_COMMAND_ID,
   ...PET_WINDOW_ACTION_COMMAND_IDS,
   // Native only. A plugin command must never be able to start the microphone.
   DICTATION_SHORTCUT_ID,
@@ -224,6 +230,7 @@ export function ShortcutsSection() {
 
   const optionalLabels: Record<(typeof OPTIONAL_SHORTCUT_IDS)[number], string> = {
     "pet.toggle-window": t("petToggleWindow", { fallback: "Toggle desktop pet" }),
+    "pet.toggle-card": t("petToggleCard"),
     "pet.toggle-click-through": t("petToggleClickThrough", {
       fallback: "Pet: toggle click-through",
     }),

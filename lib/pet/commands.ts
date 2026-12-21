@@ -6,11 +6,13 @@
 
 import { registerCommand } from "@/lib/plugin/commands/registry"
 import {
+  PET_CARD_COMMAND_ID,
   PET_CONVERSATION_COMMAND_ID,
   PET_WINDOW_ACTION_COMMAND_IDS,
   PET_WINDOW_COMMAND_ID,
   type PetWindowActionCommandId,
 } from "@/lib/pet/command-ids"
+import { togglePetCardWindow } from "@/lib/pet/card/window"
 import { requestPetConversation } from "@/lib/pet/open-conversation"
 import {
   closePetWindow,
@@ -38,6 +40,7 @@ import {
 } from "@cognia/plugin-contract/types/pet/index"
 
 export {
+  PET_CARD_COMMAND_ID,
   PET_CONVERSATION_COMMAND_ID,
   PET_WINDOW_ACTION_COMMAND_IDS,
   PET_WINDOW_COMMAND_ID,
@@ -201,6 +204,22 @@ export function registerPetConversationCommand(opts: { title?: string } = {}): (
 }
 
 /**
+ * Registers the pet card's toggle: opens the card with its composer focused,
+ * or collapses it. Like the window toggle it works with the pet switched off
+ * (opening the card switches the pet on), so a bound chord never dispatches
+ * to nothing.
+ */
+export function registerPetCardCommand(opts: { title?: string } = {}): () => void {
+  return registerCommand({
+    id: PET_CARD_COMMAND_ID,
+    title: opts.title ?? "Open or collapse the pet card",
+    category: "Pet",
+    pluginId: null,
+    handler: () => togglePetCardWindow({ focus: true }),
+  })
+}
+
+/**
  * Keyboard equivalent for toggling overlay click-through: updates the
  * persisted preference and reconciles the live overlay window when open.
  */
@@ -359,23 +378,27 @@ export function registerPetWindowActionCommands(
 }
 
 /**
- * Convenience: register all pet commands (window toggle, the conversation,
- * window actions) at once. Returns a single bulk-unregister handle.
+ * Convenience: register all pet commands (window toggle, the card, the
+ * conversation, window actions) at once. Returns a single bulk-unregister
+ * handle.
  */
 export function registerPetCommands(
   opts: {
     windowTitle?: string
+    cardTitle?: string
     conversationTitle?: string
     windowActionTitles?: Partial<Record<PetWindowActionCommandId, string>>
   } = {}
 ): () => void {
   const disposeWindow = registerPetWindowCommand({ title: opts.windowTitle })
+  const disposeCard = registerPetCardCommand({ title: opts.cardTitle })
   const disposeConversation = registerPetConversationCommand({ title: opts.conversationTitle })
   const disposeWindowActions = registerPetWindowActionCommands({
     titles: opts.windowActionTitles,
   })
   return () => {
     disposeWindow()
+    disposeCard()
     disposeConversation()
     disposeWindowActions()
   }

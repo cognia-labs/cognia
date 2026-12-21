@@ -7,8 +7,10 @@
 // card (which hides its window, it does not unload it) keeps it.
 //
 // Enter sends, Shift+Enter breaks the line, and IME composition never sends.
+// The box takes focus when it mounts and whenever the card comes on screen
+// (`focusRequest` changes), so typing goes straight to the pet.
 
-import { useCallback, useRef, useState, type KeyboardEvent } from "react"
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react"
 import { useTranslations } from "next-intl"
 import { SendIcon, SquareIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -24,6 +26,8 @@ export interface PetCardComposerProps {
   running: boolean
   disabled?: boolean
   petName: string
+  /** Changes each time the card comes on screen: the box takes focus. */
+  focusRequest?: number
 }
 
 export function PetCardComposer({
@@ -32,12 +36,17 @@ export function PetCardComposer({
   running,
   disabled,
   petName,
+  focusRequest = 0,
 }: PetCardComposerProps) {
   const t = useTranslations("pet.card.composer")
   const [draft, setDraft] = useState("")
   const [sending, setSending] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const canSend = draft.trim().length > 0 && !sending && !disabled
+
+  useEffect(() => {
+    textareaRef.current?.focus()
+  }, [focusRequest])
 
   const submit = useCallback(async () => {
     const text = draft

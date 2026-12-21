@@ -37,6 +37,7 @@ import {
   type PetCardSnapshot,
 } from "@/lib/pet/card/protocol"
 import { createPetCardService, type PetCardServiceDeps } from "@/lib/pet/card/service"
+import { patchPetCardSettings, petCardShortcutOfferPending } from "@/lib/pet/card/window"
 import {
   choosePet,
   clearPetConversation,
@@ -47,6 +48,7 @@ import { requestPetConversation } from "@/lib/pet/open-conversation"
 import type { PetTemplateCopy } from "@/lib/pet/template"
 import { requestPetSettings } from "@/lib/pet/settings-panes"
 import { readTopic, subscribeTopic } from "@/lib/runtime/topics"
+import { showMainWindow } from "@/lib/tauri/overlay-windows"
 import { useChatStore } from "@/stores/chat/chat-store"
 
 const MEDIA_HASH = /^[a-f0-9]{64}$/
@@ -75,6 +77,7 @@ export function livePetCardServiceDeps(
         state: null,
         approvals: [],
         liveTail: [],
+        offerShortcut: false,
       }
       // The pet's conversation, repaired or recreated when something else
       // removed it (plan §5). With the pet off the topic is null and the card
@@ -92,6 +95,7 @@ export function livePetCardServiceDeps(
         state: await conversationState(ensured.conversationId),
         approvals: petCardApprovalsOf(slice),
         liveTail: petCardLiveTailOf(slice),
+        offerShortcut: petCardShortcutOfferPending(),
       }
     },
     async readTimeline(request) {
@@ -152,8 +156,19 @@ export function livePetCardServiceDeps(
       }
     },
     async openInMain(target) {
-      if (target === "conversation") requestPetConversation()
-      else requestPetSettings({ pane: "pet" })
+      if (target === "conversation") {
+        requestPetConversation()
+        return
+      }
+      // The main window may be hidden behind the card: bring it forward.
+      void showMainWindow()
+      requestPetSettings({ pane: "pet" })
+    },
+    async answerShortcutOffer(take) {
+      await patchPetCardSettings({ shortcutOffered: true })
+      if (!take) return
+      void showMainWindow()
+      requestPetSettings({ pane: "windows" })
     },
     async pickerOptions() {
       const characters = await listResolvedCharacters()

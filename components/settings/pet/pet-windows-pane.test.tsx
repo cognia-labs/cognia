@@ -19,6 +19,13 @@ jest.mock("@/components/pet/settings/pet-desktop-controls", () => ({
     return <div data-testid="stub-desktop-controls" />
   },
 }))
+const cardControls = jest.fn()
+jest.mock("@/components/pet/settings/pet-card-controls", () => ({
+  PetCardControls: (props: { pet: unknown }) => {
+    cardControls(props)
+    return <div data-testid="stub-card-controls" />
+  },
+}))
 jest.mock("@/lib/pet/settings", () => ({
   usePetSettingsView: (select: (s: unknown) => unknown) =>
     select({ petSettings: { enabled: true, motion: "full" } }),
@@ -30,6 +37,7 @@ import { PetWindowsPane } from "./pet-windows-pane"
 beforeEach(() => {
   mockProfile = "desktop"
   controls.mockClear()
+  cardControls.mockClear()
 })
 
 describe("PetWindowsPane", () => {
@@ -41,10 +49,18 @@ describe("PetWindowsPane", () => {
     )
   })
 
-  it("says where the figure lives on any other profile", () => {
+  it("offers the card's window controls on the desktop, with the stored settings", () => {
+    render(<PetWindowsPane />)
+    expect(screen.getByTestId("stub-card-controls")).toBeInTheDocument()
+    expect(cardControls).toHaveBeenLastCalledWith({ pet: { enabled: true, motion: "full" } })
+  })
+
+  it("says where the figure and the card live on any other profile", () => {
     mockProfile = "web"
     render(<PetWindowsPane />)
     expect(screen.queryByTestId("stub-desktop-controls")).toBeNull()
+    expect(screen.queryByTestId("stub-card-controls")).toBeNull()
     expect(screen.getByText("The pet figure lives in the desktop app.")).toBeInTheDocument()
+    expect(screen.getByText("The pet card lives in the desktop app.")).toBeInTheDocument()
   })
 })

@@ -16,8 +16,8 @@
 //  - Follow pet-settings writes made in the main window (size, gaze,
 //    click-through), so this long-lived webview never runs on the copy it
 //    booted with.
-//  - A tap plays a local flourish and opens the pet conversation; right-click
-//    opens the native menu.
+//  - A tap plays a local flourish and opens or collapses the pet card;
+//    right-click opens the native menu.
 //  - Show what is unread in the pet conversation: a count badge on the figure
 //    and the latest message's bubble in the headroom above it.
 
@@ -25,7 +25,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
-import { useReducedMotion } from "motion/react"
+import { usePrefersReducedMotion } from "@/hooks/ui/use-media-query"
 import { usePetSettingsView } from "@/lib/pet/settings"
 import {
   DEFAULT_PET_DESKTOP_OVERLAY,
@@ -85,7 +85,7 @@ export function PetOverlayView() {
   const selection = figure?.look.selection ?? { skinId: "svg" as const }
   const dnd = usePetDnd(figure?.dndUntil)
 
-  const osReduced = useReducedMotion()
+  const osReduced = usePrefersReducedMotion()
   const reduced = pet.motion === "reduced" || (pet.motion === "auto" && Boolean(osReduced))
 
   // The expression follows the pet conversation. Do not disturb rests the
@@ -222,7 +222,7 @@ export function PetOverlayView() {
     void showPetFigureMenu(
       dnd.active,
       {
-        conversation: t("menu.conversation"),
+        card: t("menu.card"),
         dnd: t("menu.dnd"),
         dndEnd: t("menu.dndEnd"),
         dndPresets: {
@@ -235,7 +235,7 @@ export function PetOverlayView() {
         settings: t("menu.settings"),
       },
       {
-        openConversation: () => bridgeRef.current?.openConversation(),
+        openCard: () => bridgeRef.current?.openCard(),
         startDnd: (durationMs) => bridgeRef.current?.requestDnd({ action: "start", durationMs }),
         endDnd: () => bridgeRef.current?.requestDnd({ action: "end" }),
         hide: () => void hideDesktopPetWindow(),
@@ -357,9 +357,9 @@ export function PetOverlayView() {
         locomotion.facing
       )
       usePetStore.getState().enqueueOneShot(reactionForZone(zone))
-      // A tap is how the person talks to the pet: it opens the pet
-      // conversation in the main window (ADR-0273 §1).
-      bridgeRef.current?.openConversation()
+      // A tap is how the person talks to the pet: it opens the pet card, and
+      // collapses it when it shows (ADR-0273 §4).
+      bridgeRef.current?.toggleCard()
     },
     onCancel: ({ wasDrag }) => {
       if (wasDrag) setDragging(false)
@@ -449,7 +449,7 @@ export function PetOverlayView() {
         <PetFigureBubble
           unread={figure.unread}
           resting={dnd.active}
-          onOpen={() => bridgeRef.current?.openConversation()}
+          onOpen={() => bridgeRef.current?.openCard()}
         />
       ) : null}
       {figure ? (

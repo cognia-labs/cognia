@@ -14,7 +14,7 @@ import {
 } from "./context-menu"
 
 const labels: PetFigureMenuLabels = {
-  conversation: "Talk to the pet",
+  card: "Open the pet card",
   dnd: "Do not disturb",
   dndEnd: "End do not disturb",
   dndPresets: { halfHour: "30 min", hour: "1 hour", twoHours: "2 hours", fourHours: "4 hours" },
@@ -24,7 +24,7 @@ const labels: PetFigureMenuLabels = {
 
 function actions(): jest.Mocked<PetFigureMenuActions> {
   return {
-    openConversation: jest.fn(),
+    openCard: jest.fn(),
     startDnd: jest.fn(),
     endDnd: jest.fn(),
     hide: jest.fn(),
@@ -38,11 +38,11 @@ beforeEach(() => {
 })
 
 describe("buildPetFigureMenuItems", () => {
-  it("opens with the pet conversation, then the do-not-disturb presets, hiding and settings", () => {
+  it("opens with the pet card, then the do-not-disturb presets, hiding and settings", () => {
     const a = actions()
     const items = buildPetFigureMenuItems(false, labels, a)
     expect(items.map((item) => ("id" in item ? item.id : item.item))).toEqual([
-      "pet.conversation",
+      "pet.card",
       "Separator",
       "pet.dnd",
       "Separator",
@@ -72,13 +72,13 @@ describe("buildPetFigureMenuItems", () => {
     expect(a.endDnd).toHaveBeenCalled()
   })
 
-  it("routes the conversation, hide and settings to their actions", () => {
+  it("routes the card, hide and settings to their actions", () => {
     const a = actions()
     const items = buildPetFigureMenuItems(false, labels, a) as Array<{ action?: () => void }>
     items[0].action?.()
     items[4].action?.()
     items[5].action?.()
-    expect(a.openConversation).toHaveBeenCalled()
+    expect(a.openCard).toHaveBeenCalled()
     expect(a.hide).toHaveBeenCalled()
     expect(a.openSettings).toHaveBeenCalled()
   })

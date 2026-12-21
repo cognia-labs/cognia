@@ -1,16 +1,41 @@
+import type { ReactNode } from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 import type { Character } from "@cognia/agent-config-types"
 import type { PetCardSession } from "@/hooks/pet/use-pet-card-session"
+import type { PetCardWindow } from "@/hooks/pet/use-pet-card-window"
 
 const mockSession = { current: null as unknown as PetCardSession }
 jest.mock("@/hooks/pet/use-pet-card-session", () => ({
   usePetCardSession: () => mockSession.current,
 }))
+const mockWindow = { current: null as unknown as PetCardWindow }
+jest.mock("@/hooks/pet/use-pet-card-window", () => ({
+  usePetCardWindow: () => mockWindow.current,
+}))
+const cancelReveal = jest.fn()
+const scheduleOverlayWindowReveal = jest.fn(() => cancelReveal)
+jest.mock("@/lib/tauri/overlay-reveal", () => ({
+  scheduleOverlayWindowReveal: () => scheduleOverlayWindowReveal(),
+}))
 jest.mock("@/lib/tauri/overlay-windows", () => ({ showMainWindow: jest.fn(async () => undefined) }))
 jest.mock("./pet-card-conversation", () => ({
-  PetCardConversation: ({ pet, conversationId }: { pet: Character; conversationId: string }) => (
-    <div data-testid="conversation">
+  PetCardConversation: ({
+    pet,
+    conversationId,
+    windowControls,
+    notice,
+    focusRequest,
+  }: {
+    pet: Character
+    conversationId: string
+    windowControls: ReactNode
+    notice: ReactNode
+    focusRequest: number
+  }) => (
+    <div data-testid="conversation" data-focus-request={focusRequest}>
       {pet.name}:{conversationId}
+      {windowControls}
+      {notice}
     </div>
   ),
 }))
@@ -26,6 +51,36 @@ import { showMainWindow } from "@/lib/tauri/overlay-windows"
 import { PetCardView } from "./pet-card-view"
 
 const pet = { id: "pet", name: "Pebble", avatarColor: "red" } as Character
+
+function cardWindow(overrides: Partial<PetCardWindow> = {}): PetCardWindow {
+  return {
+    pinned: false,
+    appearance: { material: "opaque", reduceTransparency: false },
+    shownCount: 0,
+    collapse: jest.fn(),
+    setPinned: jest.fn(),
+    ...overrides,
+  }
+}
+
+beforeEach(() => {
+  mockWindow.current = cardWindow()
+  scheduleOverlayWindowReveal.mockClear()
+  cancelReveal.mockClear()
+})
+
+const ready = (offerShortcut: boolean) =>
+  session({
+    snapshot: {
+      pet,
+      conversationId: "c1",
+      dndUntil: null,
+      state: null,
+      approvals: [],
+      liveTail: [],
+      offerShortcut,
+    },
+  })
 
 function session(overrides: Partial<PetCardSession>): PetCardSession {
   return {
@@ -77,6 +132,7 @@ describe("PetCardView", () => {
         state: null,
         approvals: [],
         liveTail: [],
+        offerShortcut: false,
       },
     })
     mockSession.current = value
@@ -94,6 +150,7 @@ describe("PetCardView", () => {
         state: null,
         approvals: [],
         liveTail: [],
+        offerShortcut: false,
       },
     })
     render(<PetCardView />)
@@ -107,5 +164,59 @@ describe("PetCardView", () => {
     expect(document.documentElement).toHaveAttribute("data-pet-overlay", "1")
     unmount()
     expect(document.documentElement).not.toHaveAttribute("data-pet-overlay")
+  })
+
+  it("shows its window once the first frame painted, and cancels on unmount", () => {
+    mockSession.current = session({ phase: "connecting" })
+    const { unmount } = render(<PetCardView />)
+    expect(scheduleOverlayWindowReveal).toHaveBeenCalledTimes(1)
+    unmount()
+    expect(cancelReveal).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps a draggable bar with the window buttons while there is no conversation", () => {
+    mockSession.current = session({ phase: "connecting" })
+    render(<PetCardView />)
+    const bar = screen.getByTestId("pet-card-window-bar")
+    expect(bar).toHaveAttribute("data-tauri-drag-region")
+    fireEvent.click(screen.getByTestId("pet-card-collapse"))
+    expect(mockWindow.current.collapse).toHaveBeenCalled()
+  })
+
+  it("hands the window buttons and the composer's focus to the conversation's header", () => {
+    mockWindow.current = cardWindow({ shownCount: 3 })
+    mockSession.current = ready(false)
+    render(<PetCardView />)
+    expect(screen.queryByTestId("pet-card-window-bar")).toBeNull()
+    expect(screen.getByTestId("conversation")).toHaveAttribute("data-focus-request", "3")
+    fireEvent.click(screen.getByTestId("pet-card-pin"))
+    expect(mockWindow.current.setPinned).toHaveBeenCalledWith(true)
+  })
+
+  it("draws on the native glass, or as an opaque card", () => {
+    mockSession.current = session({ phase: "connecting" })
+    const { rerender } = render(<PetCardView />)
+    expect(screen.getByTestId("pet-card")).toHaveAttribute("data-material", "opaque")
+    mockWindow.current = cardWindow({
+      appearance: { material: "liquidGlass", reduceTransparency: false },
+    })
+    rerender(<PetCardView />)
+    expect(screen.getByTestId("pet-card")).toHaveAttribute("data-material", "liquidGlass")
+  })
+
+  it("offers a shortcut once and records the answer", () => {
+    const value = ready(true)
+    jest.mocked(value.request).mockResolvedValue({ answered: true } as never)
+    mockSession.current = value
+    render(<PetCardView />)
+    fireEvent.click(screen.getByTestId("pet-card-shortcut-offer-take"))
+    expect(value.request).toHaveBeenCalledWith("answerShortcutOffer", { take: true })
+    expect(screen.queryByTestId("pet-card-shortcut-offer")).toBeNull()
+  })
+
+  it("makes no offer the snapshot does not ask for", () => {
+    mockSession.current = ready(false)
+    render(<PetCardView />)
+    expect(screen.queryByTestId("pet-card-shortcut-offer")).toBeNull()
   })
 })

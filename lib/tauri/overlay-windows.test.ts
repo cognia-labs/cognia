@@ -12,7 +12,12 @@ jest.mock("@/lib/tauri", () => ({
   isTauri: () => mockIsTauri,
 }))
 
-import { revealIslandWindow, revealPetWindow, showMainWindow } from "./overlay-windows"
+import {
+  revealIslandWindow,
+  revealPetCard,
+  revealPetWindow,
+  showMainWindow,
+} from "./overlay-windows"
 
 let warnSpy: jest.SpyInstance
 
@@ -50,6 +55,17 @@ describe("lib/tauri/overlay-windows — command mapping", () => {
     expect(mockInvoke).toHaveBeenCalledWith("reveal_pet_window", { focus: false })
   })
 
+  it("revealPetCard delegates first-paint reveal to the card's window owner", async () => {
+    mockInvoke.mockResolvedValue(undefined)
+    await expect(revealPetCard()).resolves.toBe(true)
+    expect(mockInvoke).toHaveBeenCalledWith("reveal_pet_card")
+  })
+
+  it("revealPetCard answers false when the native reveal fails", async () => {
+    mockInvoke.mockRejectedValue(new Error("gone"))
+    await expect(revealPetCard()).resolves.toBe(false)
+  })
+
   it("revealIslandWindow delegates first-paint reveal to the island window owner", async () => {
     mockInvoke.mockResolvedValue(undefined)
     await expect(revealIslandWindow(true)).resolves.toBe(true)
@@ -68,6 +84,7 @@ describe("lib/tauri/overlay-windows — off Tauri", () => {
     mockIsTauri = false
     await expect(showMainWindow()).resolves.toBe(false)
     await expect(revealPetWindow(false)).resolves.toBe(false)
+    await expect(revealPetCard()).resolves.toBe(false)
     await expect(revealIslandWindow(false)).resolves.toBe(false)
     expect(mockInvoke).not.toHaveBeenCalled()
   })

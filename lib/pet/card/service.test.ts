@@ -36,6 +36,7 @@ function makeDeps(overrides: Partial<PetCardServiceDeps> = {}) {
       state: null,
       approvals: [],
       liveTail: [],
+      offerShortcut: false,
     })),
     readTimeline: jest.fn(async () => ({ items: [] }) as never),
     readTurnMessages: jest.fn(async () => ({ messages: [] }) as never),
@@ -48,6 +49,7 @@ function makeDeps(overrides: Partial<PetCardServiceDeps> = {}) {
     markRead: jest.fn(async () => {}),
     clear: jest.fn(async () => ({ conversationId: "c2", previousConversationKept: false })),
     openInMain: jest.fn(async () => {}),
+    answerShortcutOffer: jest.fn(async () => {}),
     pickerOptions: jest.fn(async () => ({ characters: [] })),
     choosePet: jest.fn(async () => "c3"),
     holdPane: jest.fn((id: string) => held.push(id)),
@@ -288,6 +290,16 @@ describe("createPetCardService", () => {
       ok: true,
       value: { characters: [] },
     })
+  })
+
+  it("records the answer to the shortcut offer once per request", async () => {
+    const { deps } = makeDeps()
+    const service = createPetCardService(deps)
+    const answer = req({ kind: "answerShortcutOffer", take: true }, "offer")
+    await expect(service.handle(answer)).resolves.toEqual({ ok: true, value: { answered: true } })
+    await expect(service.handle(answer)).resolves.toEqual({ ok: true, value: { answered: true } })
+    expect(deps.answerShortcutOffer).toHaveBeenCalledTimes(1)
+    expect(deps.answerShortcutOffer).toHaveBeenCalledWith(true)
   })
 
   it("holds the pet conversation while the card's lease runs and follows it on a change", async () => {

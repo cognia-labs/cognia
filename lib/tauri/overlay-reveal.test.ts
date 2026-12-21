@@ -17,9 +17,11 @@ jest.mock("@/lib/tauri/os", () => ({ isMacPlatform: () => mockIsMac }))
 
 const revealPetWindowMock = jest.fn().mockResolvedValue(true)
 const revealIslandWindowMock = jest.fn().mockResolvedValue(true)
+const revealPetCardMock = jest.fn().mockResolvedValue(true)
 jest.mock("@/lib/tauri/overlay-windows", () => ({
   revealPetWindow: (focus: boolean) => revealPetWindowMock(focus),
   revealIslandWindow: (focus: boolean) => revealIslandWindowMock(focus),
+  revealPetCard: () => revealPetCardMock(),
 }))
 
 // Same rationale as the `@/lib/tauri/os` stub above: `@/lib/tauri/tray-panel`
@@ -94,6 +96,8 @@ beforeEach(() => {
   revealPetWindowMock.mockClear()
   revealPetWindowMock.mockResolvedValue(true)
   revealIslandWindowMock.mockClear()
+  revealPetCardMock.mockClear()
+  revealPetCardMock.mockResolvedValue(true)
   isVisibleMock.mockClear()
   isVisibleMock.mockResolvedValue(true)
   rafCallbacks.length = 0
@@ -183,6 +187,47 @@ describe("scheduleOverlayWindowReveal", () => {
     expect(revealPetWindowMock).not.toHaveBeenCalled()
     expect(showMock).not.toHaveBeenCalled()
     expect(setFocusMock).not.toHaveBeenCalled()
+  })
+
+  it("routes the macOS pet card reveal to its own native command", async () => {
+    mockIsTauri = true
+    mockIsMac = true
+    mockWindowRole = "pet-card"
+    scheduleOverlayWindowReveal()
+    await flushAsync()
+
+    expect(revealPetCardMock).toHaveBeenCalledTimes(1)
+    expect(revealPetWindowMock).not.toHaveBeenCalled()
+    expect(showMock).not.toHaveBeenCalled()
+    expect(setSizeMock).not.toHaveBeenCalled()
+  })
+
+  it("reveals the pet card through its native owner off macOS and leaves it resizable", async () => {
+    mockIsTauri = true
+    mockWindowRole = "pet-card"
+    scheduleOverlayWindowReveal()
+    flushRaf()
+    flushRaf()
+    await flushAsync()
+
+    expect(revealPetCardMock).toHaveBeenCalledTimes(1)
+    expect(showMock).not.toHaveBeenCalled()
+    expect(setSizeMock).toHaveBeenCalledTimes(2)
+    // The person resizes the card, so the nudge restores resizable(true).
+    expect(setResizableMock).toHaveBeenLastCalledWith(true)
+  })
+
+  it("skips the pet card nudge when its native owner refused the reveal", async () => {
+    mockIsTauri = true
+    mockWindowRole = "pet-card"
+    revealPetCardMock.mockResolvedValueOnce(false)
+    scheduleOverlayWindowReveal()
+    flushRaf()
+    flushRaf()
+    await flushAsync()
+
+    expect(revealPetCardMock).toHaveBeenCalledTimes(1)
+    expect(setSizeMock).not.toHaveBeenCalled()
   })
 
   it("routes the macOS tray-panel reveal to its own NSPanel command", async () => {

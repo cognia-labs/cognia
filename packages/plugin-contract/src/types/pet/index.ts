@@ -13,6 +13,7 @@ export type {
 export type { PetVisualState, PetOneShot } from "./visual-state"
 export type { PetCharacterBinding } from "./binding"
 export type { PetState } from "./state"
+export { DEFAULT_PET_CARD, type PetCardSettings } from "./settings"
 export { PET_STATE_ID } from "./state"
 export type {
   PetSkin,

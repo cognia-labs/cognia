@@ -29,12 +29,13 @@ jest.mock("./pet-renderer", () => ({
 let figureDeps: { onSnapshot: (snapshot: unknown) => void } | null = null
 const requestDnd = jest.fn()
 const openSettings = jest.fn()
-const openConversation = jest.fn()
+const openCard = jest.fn()
+const toggleCard = jest.fn()
 const bridgeDispose = jest.fn()
 jest.mock("@/lib/pet/figure/bridge", () => ({
   startFigureBridge: (deps: { onSnapshot: (snapshot: unknown) => void }) => {
     figureDeps = deps
-    return { requestDnd, openSettings, openConversation, dispose: bridgeDispose }
+    return { requestDnd, openSettings, openCard, toggleCard, dispose: bridgeDispose }
   },
 }))
 
@@ -255,12 +256,12 @@ describe("PetOverlayView", () => {
       const [dndActive, labels, actions] = showPetFigureMenu.mock.calls[0]
       expect(dndActive).toBe(false)
       expect(labels).toMatchObject({
-        conversation: "menu.conversation",
+        card: "menu.card",
         dnd: "menu.dnd",
         hide: "menu.hide",
       })
-      actions.openConversation()
-      expect(openConversation).toHaveBeenCalledTimes(1)
+      actions.openCard()
+      expect(openCard).toHaveBeenCalledTimes(1)
       actions.startDnd(1_800_000)
       expect(requestDnd).toHaveBeenCalledWith({ action: "start", durationMs: 1_800_000 })
       actions.endDnd()
@@ -345,18 +346,19 @@ describe("PetOverlayView", () => {
       expect(cancelThrow).toHaveBeenCalled()
     })
 
-    it("plays a flourish for a tap, opens the pet conversation and moves nothing", async () => {
+    it("plays a flourish for a tap, toggles the pet card and moves nothing", async () => {
       render(<PetOverlayView />)
       sendSnapshot({ look: LOOK, dndUntil: null })
       pointer("down", 80, 20)
       await flush()
       pointer("up", 80, 20)
       expect(usePetStore.getState().oneShotQueue).toHaveLength(1)
-      expect(openConversation).toHaveBeenCalledTimes(1)
+      expect(toggleCard).toHaveBeenCalledTimes(1)
+      expect(openCard).not.toHaveBeenCalled()
       expect(saveMock).not.toHaveBeenCalled()
     })
 
-    it("does not open the conversation when the figure is dragged", async () => {
+    it("does not touch the card when the figure is dragged", async () => {
       render(<PetOverlayView />)
       sendSnapshot({ look: LOOK, dndUntil: null })
       pointer("down", 10, 10)
@@ -365,7 +367,7 @@ describe("PetOverlayView", () => {
       flushRaf()
       pointer("up", 50, 40)
       await flush()
-      expect(openConversation).not.toHaveBeenCalled()
+      expect(toggleCard).not.toHaveBeenCalled()
     })
 
     it("leaves right-button presses to the menu", () => {
@@ -439,7 +441,7 @@ describe("PetOverlayView", () => {
       expect(screen.getByTestId("pet-figure-badge")).toHaveTextContent("3")
       expect(screen.getByTestId("pet-figure-bubble")).toHaveTextContent("Your build finished.")
       fireEvent.click(screen.getByTestId("pet-figure-bubble-open"))
-      expect(openConversation).toHaveBeenCalledTimes(1)
+      expect(openCard).toHaveBeenCalledTimes(1)
     })
 
     it("holds the bubble back during do not disturb and keeps the badge", () => {

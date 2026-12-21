@@ -71,6 +71,8 @@ export interface PetCardServiceDeps {
   markRead(conversationId: string, readThrough: number): Promise<void>
   clear(): Promise<PetCardClearResult | null>
   openInMain(target: PetCardOpenTarget): Promise<void>
+  /** Record the answer to the shortcut offer; `take` opens where it is set. */
+  answerShortcutOffer(take: boolean): Promise<void>
   pickerOptions(): Promise<PetCardPickerOptions>
   /** The new pet's conversation id, or null when the choice did not take. */
   choosePet(choice: PetCardPetChoice): Promise<string | null>
@@ -117,6 +119,7 @@ const MUTATING: ReadonlySet<PetCardRequest["kind"]> = new Set([
   "markRead",
   "clear",
   "choosePet",
+  "answerShortcutOffer",
 ])
 
 export function createPetCardService(deps: PetCardServiceDeps): PetCardService {
@@ -286,6 +289,9 @@ export function createPetCardService(deps: PetCardServiceDeps): PetCardService {
       case "openInMain":
         await deps.openInMain(request.target)
         return ok({ opened: true })
+      case "answerShortcutOffer":
+        await deps.answerShortcutOffer(request.take)
+        return ok({ answered: true })
       case "choosePet": {
         const conversationId = await deps.choosePet(request.choice)
         return conversationId ? ok({ conversationId }) : fail("failed")

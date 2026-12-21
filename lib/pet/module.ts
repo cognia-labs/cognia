@@ -18,9 +18,10 @@ export default defineHostModule({
     "lib/db/pet.ts",
     "lib/db/pet-media-packs.ts",
     "lib/db/pet-sprite-packs.ts",
-    // The figure window's native commands; the shared show and reveal
-    // commands are the platform's (`lib/tauri/overlay-windows.ts`).
+    // The figure and card windows' native commands; the shared show and
+    // reveal commands are the platform's (`lib/tauri/overlay-windows.ts`).
     "lib/tauri/pet-window.ts",
+    "lib/tauri/pet-card-window.ts",
   ],
   // G4 checks this equals what it imports. The pet conversation is a chat
   // session (ADR-0273 §2): it starts, renames, pins, focuses and deletes it

@@ -1,6 +1,7 @@
 // App-wide mount point for the pet (ADR-0273). Reads the pet settings, gates
 // the runtime on `enabled`, persists the account seed the figure's bones grow
-// from, registers the pet's commands, and owns the figure window's lifecycle.
+// from, registers the pet's commands, and owns the lifecycle of the figure
+// window and the pet card window.
 // The main window hosts the runtime without rendering anything. Mounted once
 // per window by the module effects host; it acts only in the main window.
 
@@ -28,8 +29,10 @@ import {
   onPetNativeStateChanged,
   openPetWindow,
   setPetClickThrough,
+  setPetShowOverFullscreen,
   setPetWindowSize,
 } from "@/lib/tauri/pet-window"
+import { destroyPetCard } from "@/lib/tauri/pet-card-window"
 import { isTauri } from "@/lib/platform/detect"
 import { usePlatform } from "@/hooks/use-platform"
 import { onPetConversationRequest, openPetConversation } from "@/lib/pet/open-conversation"
@@ -123,6 +126,7 @@ export function PetMount() {
     if (!isMainDesktopWindow) return
     return registerPetCommands({
       windowTitle: t("commands.toggleWindow"),
+      cardTitle: t("commands.toggleCard"),
       conversationTitle: t("commands.openConversation"),
       windowActionTitles: {
         "pet.toggle-click-through": t("commands.toggleClickThrough"),
@@ -157,13 +161,15 @@ export function PetMount() {
         y: desktopPet.position?.y,
         positionSpace: desktopPet.position?.space,
         clickThrough: desktopPet.clickThrough,
+        showOverFullscreen: Boolean(desktopPet.showOverFullscreen),
       })
     })
     return () => {
       cancelled = true
     }
     // `desktopPet.position` seeds the first open and must not re-trigger it —
-    // see the note above this effect.
+    // see the note above this effect; `showOverFullscreen` reaches an open
+    // figure through its own effect below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     desktopPet.clickThrough,
@@ -192,10 +198,11 @@ export function PetMount() {
     }
   }, [desktopPet.enabled, desktopPet.size, isMainDesktopWindow, petEnabled])
 
-  // Tear the figure down when the pet is switched off by ANY route, not only
-  // the switches that call `destroyPetWindow` themselves: a settings import or
-  // a sync from another device. Otherwise the always-on-top figure stayed on
-  // the desktop, frozen, with no runtime behind it. Transitions only (on → off), never a steady "off": a summon
+  // Tear the figure and the card down when the pet is switched off by ANY
+  // route, not only the switches that call `destroyPetWindow` themselves: a
+  // settings import or a sync from another device. Otherwise the always-on-top
+  // figure stayed on the desktop, frozen, with no runtime behind it, and the
+  // card had nothing left to show. Transitions only (on → off), never a steady "off": a summon
   // switches `enabled` on before it opens the window and persists
   // `desktopPet.enabled` after, and reacting to the in-between state would
   // close the window it is opening.
@@ -211,6 +218,7 @@ export function PetMount() {
       void isPetWindowOpen().then((open) => {
         if (open) void destroyPetWindow()
       })
+      void destroyPetCard()
       return
     }
     // Enabling a legacy record can replace the default-on desktop intent
@@ -222,6 +230,25 @@ export function PetMount() {
       })
     }
   }, [desktopPet.enabled, enabled, isMainDesktopWindow])
+
+  // Whether the figure stays over full-screen apps reaches an open figure live
+  // (a collection-behavior change on macOS, the watcher's rule on Windows);
+  // the first render only records what the window was opened with.
+  const appliedOverFullscreenRef = useRef(Boolean(desktopPet.showOverFullscreen))
+  useEffect(() => {
+    const show = Boolean(desktopPet.showOverFullscreen)
+    if (!isMainDesktopWindow || !petEnabled || !desktopPet.enabled) return
+    if (appliedOverFullscreenRef.current === show) return
+    appliedOverFullscreenRef.current = show
+    let cancelled = false
+    void isPetWindowOpen().then((open) => {
+      if (cancelled || !open) return
+      void setPetShowOverFullscreen(show)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [desktopPet.enabled, desktopPet.showOverFullscreen, isMainDesktopWindow, petEnabled])
 
   // Click-through has a dedicated native command that does not reveal or raise
   // the window, so it is reconciled live too.
@@ -237,11 +264,12 @@ export function PetMount() {
     }
   }, [desktopPet.clickThrough, desktopPet.enabled, isMainDesktopWindow, petEnabled])
 
-  // Tear down the native figure window immediately when locking or switching
-  // local accounts (F54). AccountGate unmounts PetMount on lock while the
-  // native "pet" window sits outside the gate; destroying it here
-  // guarantees the prior account's pet never lingers over the lock screen or
-  // into the next account's session. Guarded on `state.loaded` so isolated
+  // Tear down the native figure and card windows immediately when locking or
+  // switching local accounts (F54). AccountGate unmounts PetMount on lock
+  // while the native "pet" and "pet-card" windows sit outside the gate;
+  // destroying them here guarantees the prior account's pet and its
+  // conversation never linger over the lock screen or into the next
+  // account's session. Guarded on `state.loaded` so isolated
   // unit tests and React StrictMode remounts do not falsely tear down.
   useEffect(() => {
     if (!isMainDesktopWindow) return
@@ -251,6 +279,7 @@ export function PetMount() {
     const tearDownForAccountBoundary = () => {
       accountCutoverPending = true
       void destroyPetWindow()
+      void destroyPetCard()
     }
     const checkLockedAndTearDown = () => {
       void import("@/stores/account/account-store")

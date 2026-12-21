@@ -80,6 +80,11 @@ jest.mock("@/lib/pet/conversation", () => ({
 }))
 jest.mock("@/lib/pet/open-conversation", () => ({ requestPetConversation: jest.fn() }))
 jest.mock("@/lib/pet/settings-panes", () => ({ requestPetSettings: jest.fn() }))
+jest.mock("@/lib/pet/card/window", () => ({
+  patchPetCardSettings: jest.fn(async () => undefined),
+  petCardShortcutOfferPending: jest.fn(() => true),
+}))
+jest.mock("@/lib/tauri/overlay-windows", () => ({ showMainWindow: jest.fn(async () => true) }))
 jest.mock("@/lib/companion/desktop-message-source", () => ({
   readTranscriptTimeline: jest.fn(),
   readTranscriptTurnMessages: jest.fn(),
@@ -122,6 +127,8 @@ import {
 } from "@/lib/pet/conversation"
 import { requestPetConversation } from "@/lib/pet/open-conversation"
 import { requestPetSettings } from "@/lib/pet/settings-panes"
+import { patchPetCardSettings, petCardShortcutOfferPending } from "@/lib/pet/card/window"
+import { showMainWindow } from "@/lib/tauri/overlay-windows"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { livePetCardServiceDeps, PetCardHost } from "./pet-card-host"
 
@@ -195,6 +202,7 @@ describe("livePetCardServiceDeps", () => {
       state: null,
       approvals: [],
       liveTail: [],
+      offerShortcut: false,
     })
     expect(ensurePetConversation).not.toHaveBeenCalled()
   })
@@ -231,6 +239,10 @@ describe("livePetCardServiceDeps", () => {
     expect(snapshot.approvals.map((entry) => entry.requestId)).toEqual(["a1"])
     expect(snapshot.liveTail.map((message) => message.id)).toEqual(["u", "r"])
     expect(conversationState).toHaveBeenCalledWith("c1")
+    // The card offers its shortcut until the person answers or binds one.
+    expect(snapshot.offerShortcut).toBe(true)
+    jest.mocked(petCardShortcutOfferPending).mockReturnValueOnce(false)
+    await expect(deps().snapshot()).resolves.toMatchObject({ offerShortcut: false })
   })
 
   it("reads transcript pages through the projection paired devices read", async () => {
@@ -346,8 +358,21 @@ describe("livePetCardServiceDeps", () => {
     const live = deps()
     await live.openInMain("conversation")
     expect(requestPetConversation).toHaveBeenCalled()
+    expect(showMainWindow).not.toHaveBeenCalled()
     await live.openInMain("pet-settings")
+    expect(showMainWindow).toHaveBeenCalledTimes(1)
     expect(requestPetSettings).toHaveBeenCalledWith({ pane: "pet" })
+  })
+
+  it("records the answer to the shortcut offer and opens where the shortcut is set", async () => {
+    const live = deps()
+    await live.answerShortcutOffer(false)
+    expect(patchPetCardSettings).toHaveBeenLastCalledWith({ shortcutOffered: true })
+    expect(requestPetSettings).not.toHaveBeenCalled()
+    await live.answerShortcutOffer(true)
+    expect(patchPetCardSettings).toHaveBeenCalledTimes(2)
+    expect(showMainWindow).toHaveBeenCalledTimes(1)
+    expect(requestPetSettings).toHaveBeenCalledWith({ pane: "windows" })
   })
 
   it("lists agents to pick and chooses or creates the pet", async () => {

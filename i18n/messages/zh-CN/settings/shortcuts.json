@@ -112,6 +112,7 @@
   "petResetPosition": "桌宠：重置位置",
   "petToggleClickThrough": "桌宠：切换鼠标穿透",
   "petToggleWindow": "切换桌宠",
+  "petToggleCard": "打开或收起桌宠卡片",
   "pressKey": "按下任意键…",
   "record": "录制",
   "reservedWarning": "可能与系统的 {feature} 快捷键冲突",

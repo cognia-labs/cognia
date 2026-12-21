@@ -33,6 +33,7 @@ function frameSource() {
 }
 
 const snapshot = (overrides: Partial<PetCardSnapshot> = {}): PetCardSnapshot => ({
+  offerShortcut: false,
   pet: { id: "pet", name: "Pebble", avatarColor: "red" } as PetCardSnapshot["pet"],
   conversationId: "c1",
   dndUntil: null,
@@ -92,8 +93,9 @@ describe("usePetCardSession", () => {
       frames.emit(assistantFrame("m1", "Hello"))
       frames.emit(assistantFrame("x1", "elsewhere", "other"))
     })
-    await act(async () => answerSnapshot!({ ok: true, value: snapshot() }))
+    await act(async () => answerSnapshot!({ ok: true, value: snapshot({ offerShortcut: true }) }))
     await waitFor(() => expect(result.current.phase).toBe("ready"))
+    expect(result.current.snapshot?.offerShortcut).toBe(true)
     expect(result.current.snapshot?.conversationId).toBe("c1")
     expect(result.current.tail.map((message) => message.id)).toEqual(["u1", "m1"])
     await waitFor(() => expect(seen.some((request) => request.kind === "presence")).toBe(true))

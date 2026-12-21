@@ -10,8 +10,15 @@
 export const PET_WINDOW_COMMAND_ID = "pet.toggle-window"
 
 /**
- * Opens the pet conversation (⌘K, the tray's command list). Not offered for a
- * global chord: the pet's one chord stays the window toggle (ADR-0273 §4).
+ * Opens or collapses the pet card and focuses its composer (ADR-0273 §4). The
+ * chord the card offers to record; no default chord.
+ */
+export const PET_CARD_COMMAND_ID = "pet.toggle-card"
+
+/**
+ * Opens the pet conversation in the main window (⌘K, the tray's command
+ * list). Not offered for a global chord: talking to the pet from anywhere is
+ * the card's chord.
  */
 export const PET_CONVERSATION_COMMAND_ID = "pet.open-conversation"
 
