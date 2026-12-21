@@ -2558,6 +2558,123 @@ describe("PluginManager", () => {
         snapshotRows
       )
     })
+
+    describe("data the failed replacement migrated", () => {
+      const restoreDataTakenSince = () =>
+        jest.requireMock("@/lib/plugin/dexie/data-rollback").restoreDataTakenSince as jest.Mock
+
+      // The old 1.0.0 package was enabled; the new one is committed and starts
+      // (where its migration runs), then its activation or the finalization fails.
+      function enabledReplacementThatFails(failAt: "activation" | "finalize" = "finalize") {
+        const state = setup(true)
+        state.old.status = "enabled"
+        jest.spyOn(state.manager, "disablePlugin").mockImplementation(async () => {
+          state.store.plugins[manifest.id].status = "disabled"
+        })
+        jest.spyOn(state.manager, "unloadPlugin").mockImplementation(async () => {
+          state.store.plugins[manifest.id].status = "installed"
+        })
+        const enable = jest.spyOn(state.manager, "enablePlugin").mockImplementation(async () => {
+          state.store.plugins[manifest.id].status = "enabled"
+        })
+        if (failAt === "activation")
+          enable.mockImplementationOnce(async () => {
+            throw new Error("activation failed")
+          })
+        mockInvoke.mockImplementation(async (command) => {
+          if (command === "plugin_wasm_install_from_file") return state.result
+          if (command === "plugin_finalize_staged_update") throw new Error("finalize failed")
+          return undefined
+        })
+        restoreDataTakenSince().mockClear()
+        return { ...state, enable }
+      }
+
+      it.each(["activation", "finalize"] as const)(
+        "puts it back from this install's snapshot before the old package resumes (%s fails)",
+        async (failAt) => {
+          const { store, manager, enable } = enabledReplacementThatFails(failAt)
+          restoreDataTakenSince().mockImplementationOnce(async () => {
+            // The old package is back on disk before its data is.
+            expect(mockInvoke).toHaveBeenCalledWith("plugin_discard_staged_update", {
+              pluginId: manifest.id,
+              transactionId: "wasm-txn-1",
+            })
+            return "restored"
+          })
+          const startedBefore = Date.now()
+          await expect(
+            manager.installWasmPluginFromLocalFile("/tmp/p.zip", decision)
+          ).rejects.toThrow(new RegExp(`^Failed to install plugin: ${failAt} failed$`))
+          expect(restoreDataTakenSince()).toHaveBeenCalledTimes(1)
+          const [, pluginId, version, since] = restoreDataTakenSince().mock.calls[0]
+          expect([pluginId, version]).toEqual([manifest.id, "1.0.0"])
+          // Only snapshots this install took count, not older ones.
+          expect(since).toBeGreaterThanOrEqual(startedBefore)
+          expect(restoreDataTakenSince().mock.invocationCallOrder[0]).toBeLessThan(
+            enable.mock.invocationCallOrder.at(-1)!
+          )
+          expect(store.plugins[manifest.id]).toMatchObject({
+            status: "enabled",
+            manifest: { version: "1.0.0" },
+          })
+        }
+      )
+
+      it("keeps the old package stopped and says why when no snapshot brings the data back", async () => {
+        const { store, manager, enable } = enabledReplacementThatFails()
+        const db = jest.requireMock("@/lib/db/schema").getDb()
+        await db.pluginDexieMeta.put({
+          pluginId: manifest.id,
+          tableNames: [],
+          dexieVersion: 1,
+          appliedAt: 1,
+          appliedMigrationVersion: 2,
+        })
+        restoreDataTakenSince().mockResolvedValueOnce("unavailable")
+        try {
+          await expect(
+            manager.installWasmPluginFromLocalFile("/tmp/p.zip", decision)
+          ).rejects.toThrow(/finalize failed; data rollback: .*data was migrated to v2/)
+          // Only the replacement's own start; the 1.0.0 package would refuse the data.
+          expect(enable).toHaveBeenCalledTimes(1)
+          expect(store.plugins[manifest.id]).toMatchObject({
+            status: "error",
+            error: expect.stringContaining("data was migrated to v2"),
+            manifest: { version: "1.0.0" },
+          })
+        } finally {
+          await db.pluginDexieMeta.delete(manifest.id)
+        }
+      })
+
+      it("leaves the plugin stopped when the restore itself fails", async () => {
+        const { store, manager, enable } = enabledReplacementThatFails()
+        restoreDataTakenSince().mockRejectedValueOnce(new Error("snapshot unreadable"))
+        await expect(
+          manager.installWasmPluginFromLocalFile("/tmp/p.zip", decision)
+        ).rejects.toThrow("data rollback: snapshot unreadable")
+        expect(enable).toHaveBeenCalledTimes(1)
+        expect(store.plugins[manifest.id]).toMatchObject({
+          status: "error",
+          error: "snapshot unreadable",
+        })
+      })
+
+      it("touches no data when a fresh install fails", async () => {
+        const { manager, result } = setup()
+        mockInvoke.mockImplementation(async (command) => {
+          if (command === "plugin_wasm_install_from_file") return result
+          if (command === "plugin_finalize_staged_update") throw new Error("finalize failed")
+          return undefined
+        })
+        restoreDataTakenSince().mockClear()
+        await expect(
+          manager.installWasmPluginFromLocalFile("/tmp/p.zip", decision)
+        ).rejects.toThrow("finalize failed")
+        expect(restoreDataTakenSince()).not.toHaveBeenCalled()
+      })
+    })
   })
 
   describe("installPlugin rollback (PR1)", () => {

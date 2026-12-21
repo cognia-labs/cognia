@@ -4507,6 +4507,8 @@ export class PluginManager {
     let grantsChanged = false
     let runtimeQuiesced = false
     let resumeState: RuntimeResumeState = "stopped"
+    // Snapshots a migration takes from here on belong to this install.
+    const startedAt = Date.now()
     try {
       result = await stage()
       if (!result.transactionId)
@@ -4735,8 +4737,38 @@ export class PluginManager {
             failures.push(`permission rollback: ${String(rollbackError)}`)
           }
         }
+        // The new package may have migrated the data before it failed: the
+        // snapshot its migration took puts the data back where the restored
+        // package can read it. Without one the older package refuses the
+        // data, so it is not started and the plugin says why.
+        let dataRestored = true
+        const previousVersion = previous?.manifest.version ?? previousRow?.version
+        if (canRestore && committed && previousVersion) {
+          try {
+            await restoreDataTakenSince(() => getDb(), pluginId, previousVersion, startedAt)
+            assertPluginDataVersion(
+              pluginId,
+              Number.parseInt(previousVersion.split(".")[0], 10),
+              (await getPluginDexieMeta(pluginId))?.appliedMigrationVersion
+            )
+          } catch (rollbackError) {
+            dataRestored = false
+            const message =
+              rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
+            failures.push(`data rollback: ${message}`)
+            if (usePluginStore.getState().plugins[pluginId]) {
+              usePluginStore.setState((state) => ({
+                plugins: {
+                  ...state.plugins,
+                  [pluginId]: { ...state.plugins[pluginId], status: "error", error: message },
+                },
+              }))
+            }
+          }
+        }
         if (
           canRestore &&
+          dataRestored &&
           runtimeQuiesced &&
           previous &&
           resumeState !== "stopped" &&
