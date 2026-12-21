@@ -1,5 +1,6 @@
-import { useChatStore } from "@/stores/chat"
-import { captureChatNavigation } from "./chat-navigation-guard"
+/** @jest-environment jsdom */
+import { useChatStore } from "./chat-store"
+import { captureChatNavigation } from "./navigation-guard"
 
 describe("captureChatNavigation", () => {
   const initial = useChatStore.getState()

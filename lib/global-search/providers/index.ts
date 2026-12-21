@@ -11,72 +11,34 @@
 import { registerGlobalSearchProvider } from "../registry"
 import type { GlobalSearchProvider } from "../types"
 import { actionsProvider } from "./actions"
-import { botsProvider } from "./bots"
-import { devicesProvider } from "./devices"
 import { filesArtifactsProvider, filesCanvasProvider, filesItemsProvider } from "./files"
-import { gitBranchesProvider, gitWorktreesProvider } from "./git"
-import { sitesProvider } from "./sites"
+import {
+  headlessBuiltinGlobalSearchProviders,
+  type HeadlessBuiltinProviderOptions,
+} from "./headless"
 import { pluginActionsProvider, workbenchPanelsProvider } from "./host"
-import { inboxContactsProvider, inboxProvider } from "./inbox"
-import { issuesProvider } from "./issues"
-import { memoriesProvider, skillsProvider, templatesProvider, workflowsProvider } from "./library"
-import { createMessagesProvider, type MessagesProviderDeps } from "./messages"
 import { navigationProvider } from "./navigation"
-import { charactersProvider, teamsProvider } from "./people"
-import { piPackagesProvider } from "./pi-packages"
-import { sessionsProvider } from "./sessions"
 import { settingsProvider } from "./settings"
-import { mcpServersProvider, pluginsProvider, scheduledTasksProvider } from "./system"
-import { workspacesProvider } from "./workspaces"
 
-export interface BuiltinProviderOptions {
-  /** Streaming / dirty rows the message engine should scan ahead of the index. */
-  messages?: MessagesProviderDeps
-}
+export type BuiltinProviderOptions = HeadlessBuiltinProviderOptions
 
-/** Every built-in provider, in registration order. */
+/**
+ * Every built-in provider, composing the single-source headless entity roster
+ * with the shell/UI-only providers (`actions`, `navigation`, `settings`,
+ * `host`, and `files`).
+ */
 export function builtinGlobalSearchProviders(
   options: BuiltinProviderOptions = {}
 ): GlobalSearchProvider[] {
   return [
+    ...headlessBuiltinGlobalSearchProviders(options),
+    // Shell/UI-only providers: omitted from headless contexts because they carry
+    // callback actions, UI-only components, or `lucide-react` icon imports.
     actionsProvider,
-    sessionsProvider,
-    createMessagesProvider(options.messages),
     navigationProvider,
     settingsProvider,
     workbenchPanelsProvider,
-    charactersProvider,
-    teamsProvider,
-    workspacesProvider,
-    workflowsProvider,
-    skillsProvider,
-    memoriesProvider,
-    templatesProvider,
-    scheduledTasksProvider,
-    pluginsProvider,
     pluginActionsProvider,
-    mcpServersProvider,
-    inboxProvider,
-    inboxContactsProvider,
-    // Desktop-only in effect: the provider returns [] outside the Tauri shell,
-    // where Pi's config file and CLI do not exist.
-    piPackagesProvider,
-    issuesProvider,
-    devicesProvider,
-    // Beside devices for the same reason: both list things you manage rather
-    // than things you open, and both read cheaply from the local database.
-    botsProvider,
-    // Rows exist in every shell — the console renders over whichever local
-    // database that shell owns (ADR-0084). Only the privileged actions on
-    // `/sites` are host-gated, and the palette does not offer those.
-    sitesProvider,
-    // Squads moved to their module (`lib/squads/module.ts`) and register
-    // through `registerModuleGlobalSearchProviders` (ADR-0250 §14).
-    // Scoped to whichever repository the panel is bound to, and empty on a
-    // client that is not offered Source Control at all. Both return [] rather
-    // than fetching, so the per-keystroke cost is a store read.
-    gitBranchesProvider,
-    gitWorktreesProvider,
     // Files (ADR-0200). Empty on the phone shell, which Files does not serve.
     filesArtifactsProvider,
     filesCanvasProvider,

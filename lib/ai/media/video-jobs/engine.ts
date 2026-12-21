@@ -113,7 +113,11 @@ export interface VideoJobEngineDeps {
   maxResultBytes: number
   startVideo?: typeof experimental_startVideo
   getVideoStatus?: typeof experimental_getVideoStatus
-  createModel?: typeof createProviderVideoModel
+  createModel?: (
+    ...args: Parameters<typeof createProviderVideoModel>
+  ) =>
+    | Awaited<ReturnType<typeof createProviderVideoModel>>
+    | ReturnType<typeof createProviderVideoModel>
   newId?(now: number): string
 }
 
@@ -302,7 +306,7 @@ export function createVideoJobEngine(deps: VideoJobEngineDeps) {
       const startVideo = deps.startVideo ?? (await import("ai")).experimental_startVideo
       createModel ??= (await import("../provider-generation")).createProviderVideoModel
       started = await startVideo({
-        model: createModel(resolved, modelId, { fetch: modelFetch }),
+        model: await createModel(resolved, modelId, { fetch: modelFetch }),
         prompt: sdkPrompt,
         ...(params.aspectRatio ? { aspectRatio: params.aspectRatio } : {}),
         ...(params.resolution ? { resolution: params.resolution } : {}),
@@ -562,7 +566,7 @@ export function createVideoJobEngine(deps: VideoJobEngineDeps) {
       const getVideoStatus = deps.getVideoStatus ?? (await import("ai")).experimental_getVideoStatus
       createModel ??= (await import("../provider-generation")).createProviderVideoModel
       status = await getVideoStatus(
-        createModel(connection.resolved, row.provider.modelId, { fetch: modelFetch }),
+        await createModel(connection.resolved, row.provider.modelId, { fetch: modelFetch }),
         { operation: row.operation, maxRetries: 1 }
       )
     } catch (error) {

@@ -1,8 +1,10 @@
+import { execFileSync } from "node:child_process"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { pathToFileURL } from "node:url"
 
 import { createContext } from "./convergence/counter.mjs"
 import {
@@ -56,9 +58,89 @@ test("flags static leaks into components/, hooks/, and UI packages with import c
 test("allows type-only imports and dynamic import() boundaries", (t) => {
   const ctx = fixture(t, {
     "cli/src/serve/serve-command.ts":
-      'import type { BadgeProps } from "@/components/ui/badge"\nexport async function lazy() { return import("sonner") }\nexport type X = BadgeProps\n',
+      'import type { BadgeProps } from "@/components/ui/badge"\nexport async function lazy() { return [await import("sonner"), await import("@/i18n/messages/en.json")] }\nexport type X = BadgeProps\n',
     "components/ui/badge.tsx": "export interface BadgeProps { id: string }\n",
+    "i18n/messages/en.json": '{"hello":"world"}\n',
   })
   const report = brainClosureAudit(ctx, ["cli/src/serve/serve-command.ts"])
   assert.deepEqual(report.violations, [])
+})
+
+test("flags forbidden static JSON imports across alias, relative, and workspace package paths", (t) => {
+  const ctx = fixture(t, {
+    "cli/src/serve/serve-command.ts":
+      'import en from "@/i18n/messages/en.json"\nimport { lookup } from "@/lib/ai/providers/lookup"\nimport catalog from "@cognia/plugin-contract/contract/catalog.json"\nimport lucide from "@/lib/icons/lucide-catalog.generated.json"\nexport const leak = [en, lookup, catalog, lucide]\n',
+    "i18n/messages/en.json": '{"common":{}}\n',
+    "lib/ai/providers/lookup.ts":
+      'import caps from "./models-dev-capabilities.json"\nexport const lookup = caps\n',
+    "lib/ai/providers/models-dev-capabilities.json": "{}\n",
+    "lib/icons/lucide-catalog.generated.json": "{}\n",
+    "packages/plugin-contract/package.json": JSON.stringify({
+      name: "@cognia/plugin-contract",
+      exports: { "./*": "./src/*.ts" },
+    }),
+    "packages/plugin-contract/contract/catalog.json": "{}\n",
+  })
+  const report = brainClosureAudit(ctx, ["cli/src/serve/serve-command.ts"])
+  assert.deepEqual(report.violations.map((v) => v.target).sort(), [
+    "i18n/messages/en.json",
+    "lib/ai/providers/models-dev-capabilities.json",
+    "lib/icons/lucide-catalog.generated.json",
+    "packages/plugin-contract/contract/catalog.json",
+  ])
+  const capViolation = report.violations.find(
+    (v) => v.target === "lib/ai/providers/models-dev-capabilities.json"
+  )
+  assert.deepEqual(capViolation?.chain, [
+    "cli/src/serve/serve-command.ts",
+    "lib/ai/providers/lookup.ts",
+    "lib/ai/providers/models-dev-capabilities.json",
+  ])
+})
+
+test("normalizes dot and parent segments in @/ and @cognia/ JSON imports so rules cannot be bypassed", (t) => {
+  const ctx = fixture(t, {
+    "cli/src/serve/serve-command.ts":
+      'import a from "@/lib/../i18n/messages/en.json"\nimport b from "@/./i18n/messages/zh-CN.json"\nimport c from "@cognia/plugin-contract/src/../contract/catalog.json"\nexport const leak = [a, b, c]\n',
+    "i18n/messages/en.json": "{}\n",
+    "i18n/messages/zh-CN.json": "{}\n",
+    "packages/plugin-contract/package.json": JSON.stringify({
+      name: "@cognia/plugin-contract",
+      exports: { "./*": "./src/*.ts" },
+    }),
+    "packages/plugin-contract/contract/catalog.json": "{}\n",
+  })
+  const report = brainClosureAudit(ctx, ["cli/src/serve/serve-command.ts"])
+  assert.deepEqual(report.violations.map((v) => v.target).sort(), [
+    "i18n/messages/en.json",
+    "i18n/messages/zh-CN.json",
+    "packages/plugin-contract/contract/catalog.json",
+  ])
+})
+
+test("fails loudly when a configured Brain entry file does not exist", (t) => {
+  const ctx = fixture(t, {
+    "cli/src/serve/serve-command.ts": "export const ok = true\n",
+  })
+  const report = brainClosureAudit(ctx, [
+    "cli/src/serve/serve-command.ts",
+    "lib/headless/runtimes/missing-entry.ts",
+  ])
+  assert.equal(report.violations.length, 1)
+  assert.equal(report.violations[0].kind, "missing-entry")
+  assert.equal(report.violations[0].target, "lib/headless/runtimes/missing-entry.ts")
+})
+
+test("can be imported under node -e without process.argv[1]", () => {
+  const moduleUrl = pathToFileURL(join(import.meta.dirname, "check-brain-bundle.mjs")).href
+  const out = execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { BRAIN_ENTRIES } from ${JSON.stringify(moduleUrl)}; console.log(BRAIN_ENTRIES.length)`,
+    ],
+    { encoding: "utf8" }
+  )
+  assert.equal(out.trim(), "2")
 })

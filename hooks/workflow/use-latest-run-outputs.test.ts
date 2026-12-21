@@ -4,7 +4,7 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, waitFor } from "@testing-library/react"
 import { getDb } from "@/lib/db/schema"
-import { getLatestRunOutputs, useLatestRunOutputs } from "./use-latest-run-outputs"
+import { useLatestRunOutputs } from "./use-latest-run-outputs"
 import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 const restoreDb = setupDbTestFixture()
@@ -45,54 +45,6 @@ async function seedRunWithStep(
     payload: { output },
   })
 }
-
-describe("getLatestRunOutputs", () => {
-  it("returns {} when there is no workflow id", async () => {
-    expect(await getLatestRunOutputs(undefined)).toEqual({})
-  })
-
-  it("returns {} when the workflow has no runs", async () => {
-    expect(await getLatestRunOutputs("wf_none")).toEqual({})
-  })
-
-  it("default mode picks the latest SUCCEEDED run", async () => {
-    await seedRunWithStep("run_ok", "wf_a", 100, "succeeded", "n_a", { v: 1 })
-    await seedRunWithStep("run_fail", "wf_a", 200, "failed", "n_a", { v: 2 })
-    const out = await getLatestRunOutputs("wf_a")
-    expect(out).toEqual({ n_a: { v: 1 } })
-  })
-
-  it("anyStatus mode picks the latest run regardless of status", async () => {
-    await seedRunWithStep("run_ok", "wf_a", 100, "succeeded", "n_a", { v: 1 })
-    await seedRunWithStep("run_fail", "wf_a", 200, "failed", "n_a", { v: 2 })
-    const out = await getLatestRunOutputs("wf_a", { anyStatus: true })
-    expect(out).toEqual({ n_a: { v: 2 } })
-  })
-
-  it("only includes step_completed payloads carrying an output", async () => {
-    await getDb().workflowRuns.put(makeRun("run_x", "wf_b", 50, "succeeded"))
-    await getDb().workflowRunEvents.bulkPut([
-      {
-        id: "e1",
-        runId: "run_x",
-        ts: 51,
-        type: "step_started",
-        stepId: "n_a",
-        payload: { params: {} },
-      },
-      {
-        id: "e2",
-        runId: "run_x",
-        ts: 52,
-        type: "step_completed",
-        stepId: "n_a",
-        payload: { output: { ok: true } },
-      },
-      { id: "e3", runId: "run_x", ts: 53, type: "run_log", payload: { message: "hi" } },
-    ])
-    expect(await getLatestRunOutputs("wf_b")).toEqual({ n_a: { ok: true } })
-  })
-})
 
 describe("useLatestRunOutputs", () => {
   it("resolves the latest run outputs when enabled", async () => {

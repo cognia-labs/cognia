@@ -9,7 +9,7 @@ import { useTranslations } from "next-intl"
 import { GitCompareArrowsIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { canOfferWorkbenchReview, openEditInWorkbenchReview } from "@/lib/files/edit-review-bridge"
-import { captureChatNavigation } from "../chat-navigation-guard"
+import { captureChatNavigation } from "@/stores/chat/navigation-guard"
 
 export function WorkbenchReviewButton({
   sessionId,

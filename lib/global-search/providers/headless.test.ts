@@ -17,9 +17,9 @@ describe("headlessBuiltinGlobalSearchProviders", () => {
       "settings",
       "workbench-panel",
       "plugin-action",
-      "files-artifact",
-      "files-canvas",
-      "files-item",
+      "artifact",
+      "canvas-document",
+      "library-file",
     ]) {
       expect(kinds.has(excluded as never)).toBe(false)
     }

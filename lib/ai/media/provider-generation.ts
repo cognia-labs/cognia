@@ -1,8 +1,3 @@
-import { createFal } from "@ai-sdk/fal"
-import { createReplicate } from "@ai-sdk/replicate"
-import { createXai } from "@ai-sdk/xai"
-import { createByteDance } from "@ai-sdk/bytedance"
-import { createAlibaba } from "@ai-sdk/alibaba"
 import type { Experimental_VideoModelV4, ImageModelV4, LanguageModelV4 } from "@ai-sdk/provider"
 import { z } from "zod"
 import { getBuiltInProviderDefaultBaseURL } from "@cognia/provider-types/built-in-provider-catalog"
@@ -86,8 +81,10 @@ async function createProviderImageModel(resolved: ResolvedProvider, requestedMod
   const fetch = instrumentedMediaFetch()
 
   switch (providerId) {
-    case "xai":
+    case "xai": {
+      const { createXai } = await import("@ai-sdk/xai")
       return createXai({ ...clientSettings(resolved), baseURL, fetch }).image(modelId)
+    }
     case "togetherai": {
       const { createTogetherAI } = await import("@ai-sdk/togetherai")
       return createTogetherAI({ ...clientSettings(resolved), baseURL, fetch }).image(modelId)
@@ -100,15 +97,19 @@ async function createProviderImageModel(resolved: ResolvedProvider, requestedMod
       const { createDeepInfra } = await import("@ai-sdk/deepinfra")
       return createDeepInfra({ ...clientSettings(resolved), baseURL, fetch }).image(modelId)
     }
-    case "fal":
+    case "fal": {
+      const { createFal } = await import("@ai-sdk/fal")
       return createFal({ ...clientSettings(resolved), baseURL, fetch }).image(modelId)
-    case "replicate":
+    }
+    case "replicate": {
+      const { createReplicate } = await import("@ai-sdk/replicate")
       return createReplicate({
         apiToken: resolved.apiKey,
         headers: resolved.headers,
         baseURL,
         fetch,
       }).image(modelId)
+    }
     case "nvidia": {
       const catalogBaseURL = getBuiltInProviderDefaultBaseURL("nvidia")
       if (resolved.baseURL === catalogBaseURL) {
@@ -122,8 +123,10 @@ async function createProviderImageModel(resolved: ResolvedProvider, requestedMod
       return createOpenAI({ ...clientSettings(resolved), fetch }).image(modelId)
     }
     case "doubao":
-    case "volcengine":
+    case "volcengine": {
+      const { createByteDance } = await import("@ai-sdk/bytedance")
       return createByteDance({ ...clientSettings(resolved), fetch }).image(modelId)
+    }
     case "openai":
     case "azure":
     case "bedrock":
@@ -161,11 +164,11 @@ interface ProviderVideoModelOptions {
  * provider ships a v4 model with `doStart` / `doStatus`, which is what lets a
  * job be started now and checked from a later process.
  */
-export function createProviderVideoModel(
+export async function createProviderVideoModel(
   resolved: ResolvedProvider,
   requestedModel?: string,
   options: ProviderVideoModelOptions = {}
-): Experimental_VideoModelV4 {
+): Promise<Experimental_VideoModelV4> {
   const providerId = resolved.providerId as VideoProviderId
   const modelId = resolveVideoModel(providerId, requestedModel ?? resolved.model)
   const baseURL = normalizedSpecializedBaseURL(resolved)
@@ -189,26 +192,36 @@ export function createProviderVideoModel(
     }
     case "togetherai":
       return togetherVideoModel(resolved, modelId, mediaFetch.fetch)
-    case "xai":
+    case "xai": {
+      const { createXai } = await import("@ai-sdk/xai")
       return createXai({ ...clientSettings(resolved), baseURL, ...mediaFetch }).video(modelId)
-    case "fal":
+    }
+    case "fal": {
+      const { createFal } = await import("@ai-sdk/fal")
       return createFal({ ...clientSettings(resolved), baseURL, ...mediaFetch }).video(modelId)
-    case "replicate":
+    }
+    case "replicate": {
+      const { createReplicate } = await import("@ai-sdk/replicate")
       return createReplicate({
         apiToken: resolved.apiKey,
         headers: resolved.headers,
         baseURL,
         ...mediaFetch,
       }).video(modelId)
+    }
     case "doubao":
-    case "volcengine":
+    case "volcengine": {
+      const { createByteDance } = await import("@ai-sdk/bytedance")
       return createByteDance({ ...clientSettings(resolved), ...mediaFetch }).video(modelId)
-    case "qwen":
+    }
+    case "qwen": {
+      const { createAlibaba } = await import("@ai-sdk/alibaba")
       return createAlibaba({
         ...clientSettings(resolved),
         videoBaseURL: resolved.baseURL?.replace(/\/compatible-mode\/v1\/?$/, ""),
         ...mediaFetch,
       }).video(modelId)
+    }
   }
 }
 

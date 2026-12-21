@@ -167,7 +167,7 @@ const jsonDefaultOnlyPlugin = {
       contents: `export default ${JSON.stringify(stagedBridgePins)}`,
       loader: "js",
     }))
-    build.onLoad({ filter: /i18n[\\/]messages[\\/][^\\/]+\.json$/ }, async (args) => ({
+    build.onLoad({ filter: /i18n[\\/]messages[\\/].+\.json$/ }, async (args) => ({
       contents: `export default ${await Bun.file(args.path).text()}`,
       loader: "js",
     }))

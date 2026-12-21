@@ -1,4 +1,4 @@
-import { useChatStore } from "@/stores/chat"
+import { useChatStore } from "./chat-store"
 
 /**
  * Monotonic conversation navigation epoch incremented whenever the focused

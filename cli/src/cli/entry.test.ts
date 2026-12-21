@@ -91,6 +91,14 @@ test("serve pins the React runtime and skips the local external-agent host on pe
     await expect(mockBoot()).resolves.toBe(0)
     expect(loadReactSpy).toHaveBeenCalledTimes(1)
     expect(installExternalHostSpy).not.toHaveBeenCalled()
+
+    // Match `resolveBrainProfile` exact `"person"` matching (typos/casing are rejected by `serve`).
+    process.env.COGNIA_BRAIN_PROFILE = "Person"
+    mockOrder.length = 0
+    loadReactSpy.mockClear()
+    installExternalHostSpy.mockClear()
+    await expect(mockBoot()).resolves.toBe(0)
+    expect(installExternalHostSpy).toHaveBeenCalledTimes(1)
   } finally {
     process.argv = argv
     if (prevProfile === undefined) delete process.env.COGNIA_BRAIN_PROFILE

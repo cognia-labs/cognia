@@ -241,7 +241,7 @@ describe("provider media generation", () => {
     }
   )
 
-  it("keeps explicitly selected Google Veo on its native adapter", () => {
+  it("keeps explicitly selected Google Veo on its native adapter", async () => {
     const settings = snapshot("google", {
       google: {
         enabled: true,
@@ -250,7 +250,9 @@ describe("provider media generation", () => {
       },
     })
 
-    expect(videoModel(settings, undefined, "veo-3.1-generate-preview")).toBe("google-video-model")
+    expect(await videoModel(settings, undefined, "veo-3.1-generate-preview")).toBe(
+      "google-video-model"
+    )
 
     const googleClient = (createGoogle as jest.Mock).mock.results[0].value
     expect(googleClient.video).toHaveBeenCalledWith("veo-3.1-generate-preview")
@@ -286,7 +288,9 @@ describe("provider media generation", () => {
       ]
       for (const [providerId, config] of configs) {
         const settings = snapshot(providerId, { [providerId]: config })
-        createProviderVideoModel(resolveVideoProvider(settings), undefined, { fetch: fetchImpl })
+        await createProviderVideoModel(resolveVideoProvider(settings), undefined, {
+          fetch: fetchImpl,
+        })
       }
       const factories = [createXai, createFal, createReplicate, createByteDance, createAlibaba]
       for (const factory of factories) {
@@ -341,7 +345,7 @@ describe("provider media generation", () => {
         abortSignal: imageController.signal,
       })
     )
-    expect(videoModel(settings, undefined, "grok-imagine-video")).toBe("xai-video-model")
+    expect(await videoModel(settings, undefined, "grok-imagine-video")).toBe("xai-video-model")
   })
 
   it("constructs FAL and Replicate with their provider-specific credential names", async () => {
@@ -352,8 +356,8 @@ describe("provider media generation", () => {
       replicate: { enabled: true, apiKey: "replicate-token", defaultModel: "unused-chat-model" },
     })
 
-    videoModel(falSettings)
-    videoModel(replicateSettings)
+    await videoModel(falSettings)
+    await videoModel(replicateSettings)
 
     expect(createFal).toHaveBeenCalledWith(
       expect.objectContaining({ apiKey: "fal-key", baseURL: "https://fal.run" })
@@ -379,7 +383,7 @@ describe("provider media generation", () => {
       })
 
       await generateProviderImage({ snapshot: settings, prompt: "A clay robot" })
-      videoModel(settings)
+      await videoModel(settings)
 
       expect(createByteDance).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -405,7 +409,7 @@ describe("provider media generation", () => {
       },
     })
 
-    expect(videoModel(settings)).toBe("alibaba-video-model")
+    expect(await videoModel(settings)).toBe("alibaba-video-model")
 
     expect(createAlibaba).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -616,7 +620,7 @@ describe("HTTP media request contracts", () => {
         json({ id: "v/1", status: "failed", error: { message: "render failed" } })
       )
       .mockResolvedValueOnce(json({ id: "v/1", status: "completed" }))
-    const model = createProviderVideoModel(resolved, undefined, { fetch })
+    const model = await createProviderVideoModel(resolved, undefined, { fetch })
     const { operation } = await model.doStart!({
       ...videoOptions,
       fps: 24,
@@ -639,7 +643,7 @@ describe("HTTP media request contracts", () => {
       seed: 0,
       media: { frame_images: [{ input_image: "data:image/png;base64,AQ==", frame: "first" }] },
     })
-    const resumed = createProviderVideoModel(resolved, model.modelId, { fetch })
+    const resumed = await createProviderVideoModel(resolved, model.modelId, { fetch })
     const status = () => resumed.doStatus!({ operation: JSON.parse(JSON.stringify(operation)) })
     expect(await status()).toMatchObject({ status: "pending" })
     expect(fetch.mock.calls[1][0]).toBe("https://relay.invalid/ai/v2/videos/v%2F1")
@@ -673,7 +677,7 @@ describe("HTTP media request contracts", () => {
           ],
         })
       )
-    const model = createProviderVideoModel(resolveVideoProvider(settings()), undefined, {
+    const model = await createProviderVideoModel(resolveVideoProvider(settings()), undefined, {
       fetch: transport,
     })
     const started = await model.doStart!({
@@ -695,7 +699,7 @@ describe("HTTP media request contracts", () => {
       ],
       response_format: { type: "video", aspect_ratio: "9:16", resolution: "1080p", duration: "8s" },
     })
-    const resumed = createProviderVideoModel(
+    const resumed = await createProviderVideoModel(
       resolveVideoProvider(settings()),
       "gemini-omni-1.1-flash",
       { fetch: transport }
@@ -717,7 +721,7 @@ describe("HTTP media request contracts", () => {
       .fn()
       .mockResolvedValueOnce(json({ status: "failed", error: { message: "quota" } }))
       .mockResolvedValueOnce(json({ status: "completed", steps: [] }))
-    const model = createProviderVideoModel(resolveVideoProvider(settings()), undefined, {
+    const model = await createProviderVideoModel(resolveVideoProvider(settings()), undefined, {
       fetch: transport,
     })
     expect(await model.doStatus!({ operation: { interactionId: "v1" } })).toMatchObject({
@@ -732,7 +736,7 @@ describe("HTTP media request contracts", () => {
 
   it("refuses unsupported controls and PII before sending the Omni payload", async () => {
     const transport = jest.fn()
-    const model = createProviderVideoModel(resolveVideoProvider(settings()), undefined, {
+    const model = await createProviderVideoModel(resolveVideoProvider(settings()), undefined, {
       fetch: transport,
     })
     await expect(model.doStart!({ ...videoOptions, seed: 0 })).rejects.toThrow(/seed/)
@@ -749,7 +753,7 @@ describe("HTTP media request contracts", () => {
     const controller = new AbortController()
     controller.abort()
     const transport = jest.fn().mockRejectedValue(new DOMException("Aborted", "AbortError"))
-    const model = createProviderVideoModel(resolveVideoProvider(settings()), undefined, {
+    const model = await createProviderVideoModel(resolveVideoProvider(settings()), undefined, {
       fetch: transport,
     })
     await expect(
@@ -768,7 +772,7 @@ describe("HTTP media request contracts", () => {
       model.doStart!({ ...videoOptions, abortSignal: live.signal })
     ).rejects.toMatchObject({ name: "AbortError" })
     expect(transport.mock.calls[0][1].signal.aborted).toBe(true)
-    const failed = createProviderVideoModel(resolveVideoProvider(settings()), undefined, {
+    const failed = await createProviderVideoModel(resolveVideoProvider(settings()), undefined, {
       fetch: jest.fn().mockResolvedValue(json({}, 429)),
     })
     await expect(failed.doStart!(videoOptions)).rejects.toThrow(/HTTP 429/)

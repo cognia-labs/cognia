@@ -401,8 +401,7 @@ describe("relative paths reported by Read / Glob / Grep", () => {
     "drops a stale %s reveal after an A -> B -> A session round-trip while dock is idle",
     async (kind) => {
       const { useChatStore } = await import("@/stores/chat")
-      const { captureChatNavigation } =
-        await import("@/components/chat/message-parts/chat-navigation-guard")
+      const { captureChatNavigation } = await import("@/stores/chat/navigation-guard")
       useChatStore.setState({
         activeSessionId: "s1",
         splitSessionId: null,

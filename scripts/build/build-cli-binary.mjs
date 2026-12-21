@@ -237,14 +237,15 @@ const stubNextPlugin = {
   },
 }
 
-// Load the i18n aggregate messages as DEFAULT-ONLY JSON modules — same fix as
-// build-cli.mjs: the messages contain an `eval` top-level namespace, and
-// esbuild's json loader otherwise emits `var eval = …` named exports, a
-// strict-mode SyntaxError in ESM output (crashed `cognia-agent serve`).
+// Load i18n message JSONs (both aggregates and nested split namespaces) as
+// DEFAULT-ONLY ESM modules — same fix as build-cli.mjs: messages can contain
+// strict-mode-reserved top-level keys (`eval`, `arguments`), and esbuild's json
+// loader otherwise emits `var eval = …` named exports, a strict-mode
+// SyntaxError in ESM output (crashed `cognia-agent serve`).
 const jsonDefaultOnlyPlugin = {
   name: "json-default-only-messages",
   setup(build) {
-    build.onLoad({ filter: /i18n[\\/]messages[\\/][^\\/]+\.json$/ }, async (args) => {
+    build.onLoad({ filter: /i18n[\\/]messages[\\/].+\.json$/ }, async (args) => {
       const raw = await fs.promises.readFile(args.path, "utf8")
       return { contents: `export default ${raw}`, loader: "js" }
     })

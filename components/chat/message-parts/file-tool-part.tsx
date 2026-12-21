@@ -63,7 +63,7 @@ import {
 import { patchFilePath } from "@/lib/git/unified-patch"
 import { WorkbenchReviewButton } from "@/components/chat/message-parts/mcp-renderers/workbench-review-button"
 import { cn } from "@/lib/utils"
-import { captureChatNavigation } from "./chat-navigation-guard"
+import { captureChatNavigation } from "@/stores/chat/navigation-guard"
 
 export type FileToolKind = "read" | "write" | "edit" | "patch" | "grep" | "glob" | "ls" | "notebook"
 

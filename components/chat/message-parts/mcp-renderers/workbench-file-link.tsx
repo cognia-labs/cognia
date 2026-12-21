@@ -23,7 +23,7 @@ import {
 } from "@/lib/files/edit-review-bridge"
 import { FileTypeIcon } from "@/components/shared/file-type-icon"
 import { cn } from "@/lib/utils"
-import { captureChatNavigation } from "../chat-navigation-guard"
+import { captureChatNavigation } from "@/stores/chat/navigation-guard"
 
 export interface WorkbenchFileLinkProps {
   sessionId?: string

@@ -119,8 +119,8 @@ async function boot(): Promise<number> {
     installClosedPipeHandler(process)
 
     const isServe = process.argv[2] === "serve"
-    const isPersonBrain =
-      isServe && process.env.COGNIA_BRAIN_PROFILE?.trim().toLowerCase() === "person"
+    // Match `resolveBrainProfile` (`cli/src/serve/brain-profile.ts`) exact check.
+    const isPersonBrain = isServe && process.env.COGNIA_BRAIN_PROFILE === "person"
 
     // React's build mode is decided by whichever module evaluates it first;
     // decide it here, under the production default, for every lazy command.

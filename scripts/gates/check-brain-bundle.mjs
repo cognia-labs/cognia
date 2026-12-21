@@ -15,10 +15,106 @@
  *   node scripts/gates/check-brain-bundle.mjs [--json]
  */
 
+import { readdirSync } from "node:fs"
+import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import ts from "typescript"
 
 import { createContext, importsIn, resolveModule } from "./convergence/counter.mjs"
+
+const posix = (value) => value.replaceAll("\\", "/")
+
+function workspacePackages(ctx) {
+  if (!ctx.packages) {
+    ctx.packages = new Map()
+    if (ctx.exists("packages")) {
+      for (const dir of readdirSync(join(ctx.root, "packages"), { withFileTypes: true })) {
+        if (!dir.isDirectory() || !ctx.exists(`packages/${dir.name}/package.json`)) continue
+        const pkg = JSON.parse(ctx.read(`packages/${dir.name}/package.json`))
+        ctx.packages.set(pkg.name, { path: `packages/${dir.name}`, pkg })
+      }
+    }
+  }
+  return ctx.packages
+}
+
+function collectExportTargets(value, targets = []) {
+  if (typeof value === "string") targets.push(value)
+  else if (value && typeof value === "object") {
+    for (const child of Object.values(value)) collectExportTargets(child, targets)
+  }
+  return targets
+}
+
+/**
+ * Resolve static `.json` asset specifiers that `counter.mjs#resolveModule`
+ * skips because `SOURCE_EXT` only matches TS/JS/Rust source files.
+ */
+export function resolveStaticAsset(ctx, spec, from) {
+  const candidates = []
+  const absoluteFrom = join(ctx.root, from)
+
+  if (spec.startsWith("@/")) {
+    candidates.push(spec.slice(2))
+  } else if (spec.startsWith(".")) {
+    candidates.push(posix(relative(ctx.root, resolve(dirname(absoluteFrom), spec))))
+  } else if (spec.startsWith("@cognia/")) {
+    const [scope, pkgName, ...sub] = spec.split("/")
+    const entry = workspacePackages(ctx).get(`${scope}/${pkgName}`)
+    if (!entry || sub.length === 0) return null
+    const subpath = sub.join("/")
+    const exportKey = `./${subpath}`
+    const exportsMap = entry.pkg.exports
+    if (exportsMap && typeof exportsMap === "object") {
+      if (exportKey in exportsMap) {
+        for (const target of collectExportTargets(exportsMap[exportKey])) {
+          if (!target.includes("/dist/")) {
+            candidates.push(`${entry.path}/${target.replace(/^\.\//, "")}`)
+          }
+        }
+      }
+      for (const [pattern, targetValue] of Object.entries(exportsMap)) {
+        const star = pattern.indexOf("*")
+        if (star === -1) continue
+        const prefix = pattern.slice(0, star)
+        const suffix = pattern.slice(star + 1)
+        if (
+          exportKey.length < prefix.length + suffix.length ||
+          !exportKey.startsWith(prefix) ||
+          !exportKey.endsWith(suffix)
+        ) {
+          continue
+        }
+        const matched = exportKey.slice(prefix.length, exportKey.length - suffix.length)
+        for (const target of collectExportTargets(targetValue)) {
+          if (!target.includes("/dist/")) {
+            candidates.push(`${entry.path}/${target.replace("*", matched).replace(/^\.\//, "")}`)
+          }
+        }
+      }
+    }
+    candidates.push(`${entry.path}/${subpath}`, `${entry.path}/src/${subpath}`)
+  } else {
+    return null
+  }
+
+  for (const raw of candidates) {
+    const normalized = posix(relative(ctx.root, resolve(ctx.root, raw)))
+    if (
+      !normalized ||
+      normalized === ".." ||
+      normalized.startsWith("../") ||
+      isAbsolute(normalized)
+    ) {
+      continue
+    }
+    if (normalized.endsWith(".json") && ctx.exists(normalized)) return normalized
+    if (!normalized.endsWith(".json") && ctx.exists(`${normalized}.json`)) {
+      return `${normalized}.json`
+    }
+  }
+  return null
+}
 
 export const BRAIN_ENTRIES = ["cli/src/serve/serve-command.ts", "lib/headless/runtimes/index.ts"]
 
@@ -104,7 +200,16 @@ export function brainClosureAudit(
   const visitedAll = new Set()
 
   for (const entry of entries) {
-    if (!ctx.exists(entry)) continue
+    if (!ctx.exists(entry)) {
+      violations.push({
+        entry,
+        kind: "missing-entry",
+        target: entry,
+        reason: "Brain boot entry file does not exist",
+        chain: [entry],
+      })
+      continue
+    }
     const parent = new Map([[entry, null]])
     const queue = [entry]
     while (queue.length > 0) {
@@ -132,9 +237,27 @@ export function brainClosureAudit(
           continue
         }
         const resolved = resolveModule(ctx, edge.spec, file)
-        if (!resolved || parent.has(resolved)) continue
-        parent.set(resolved, file)
-        queue.push(resolved)
+        if (resolved) {
+          if (parent.has(resolved)) continue
+          parent.set(resolved, file)
+          queue.push(resolved)
+          continue
+        }
+        const resolvedAsset = resolveStaticAsset(ctx, edge.spec, file)
+        if (!resolvedAsset || parent.has(resolvedAsset)) continue
+        parent.set(resolvedAsset, file)
+        const assetRule = matchForbiddenPath(resolvedAsset, pathRules)
+        if (assetRule) {
+          const chain = []
+          for (let at = resolvedAsset; at !== null; at = parent.get(at)) chain.unshift(at)
+          violations.push({
+            entry,
+            kind: "path",
+            target: resolvedAsset,
+            reason: assetRule.reason,
+            chain,
+          })
+        }
       }
     }
   }
@@ -151,7 +274,7 @@ export function runBrainBundleCheck(root = process.cwd()) {
   return brainClosureAudit(ctx)
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const json = process.argv.includes("--json")
   const report = runBrainBundleCheck()
   if (json) {

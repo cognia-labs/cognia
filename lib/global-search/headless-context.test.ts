@@ -84,6 +84,25 @@ describe("buildHeadlessSearchContext", () => {
     await buildHeadlessSearchContext({})
     expect(listGlobalSearchProviders()).toHaveLength(first)
   })
+
+  it("clears the cached registration promise and retries after a transient failure", async () => {
+    const registerModuleMock = jest
+      .fn<Promise<string[]>, []>()
+      .mockRejectedValueOnce(new Error("transient module load error"))
+      .mockResolvedValueOnce([])
+
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock("./providers/module-providers", () => ({
+        registerModuleGlobalSearchProviders: () => registerModuleMock(),
+      }))
+      const { ensureBuiltinSearchProviders } = await import("./headless-context")
+      const { listGlobalSearchProviders: listIsolated } = await import("./registry")
+      await expect(ensureBuiltinSearchProviders()).rejects.toThrow("transient module load error")
+      await expect(ensureBuiltinSearchProviders()).resolves.toBeUndefined()
+      expect(registerModuleMock).toHaveBeenCalledTimes(2)
+      expect(listIsolated().length).toBeGreaterThan(15)
+    })
+  })
 })
 
 describe("WORKFLOW_SEARCHABLE_KINDS", () => {

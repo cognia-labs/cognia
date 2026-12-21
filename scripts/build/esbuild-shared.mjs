@@ -113,7 +113,7 @@ export const stubUnavailablePackagesPlugin = {
 export const jsonDefaultOnlyPlugin = {
   name: "json-default-only-messages",
   setup(build) {
-    build.onLoad({ filter: /i18n[\\/]messages[\\/][^\\/]+\.json$/ }, async (args) => {
+    build.onLoad({ filter: /i18n[\\/]messages[\\/].+\.json$/ }, async (args) => {
       const { readFile } = await import("node:fs/promises")
       const raw = await readFile(args.path, "utf8")
       return { contents: `export default ${raw}`, loader: "js" }

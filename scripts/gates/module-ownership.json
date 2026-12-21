@@ -187,7 +187,6 @@
         "components/chat/markdown-renderer.tsx",
         "components/chat/markdown/chat-markdown-response.tsx",
         "components/chat/mention-backlinks-chip.tsx",
-        "components/chat/message-parts/chat-navigation-guard.ts",
         "components/chat/message-parts/file-part-preview.tsx",
         "components/chat/message-parts/handler-badge.tsx",
         "components/chat/message-parts/kept-copy-source-badge.tsx",

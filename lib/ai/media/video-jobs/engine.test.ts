@@ -730,17 +730,21 @@ describe("A05 download claim lease and scope isolation", () => {
         warnings: [],
         response: {},
       })
+    let notifySlowDownloadStarted!: () => void
+    const slowDownloadStarted = new Promise<void>((resolve) => {
+      notifySlowDownloadStarted = resolve
+    })
     t.fetch.mockImplementationOnce(
       () =>
         new Promise<Response>((resolve) => {
           resolveSlowDownload = resolve
+          notifySlowDownloadStarted()
         })
     )
 
     // Claimant 1 starts downloading and hangs on network fetch.
     const slowPoll = t.engine.poll("vjob_1")
-    await Promise.resolve()
-    await Promise.resolve()
+    await slowDownloadStarted
     expect((await t.store.get("vjob_1"))?.status).toBe("downloading")
 
     // Reconciler recovers the interrupted job and claimant 2 claims & finishes it.

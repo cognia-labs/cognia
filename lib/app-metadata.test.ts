@@ -153,6 +153,23 @@ describe("getRuntimeVersions", () => {
     const v = await getRuntimeVersions()
     expect(v.tauri).toBeNull()
   })
+  it("falls back to the declared react dependency when dynamic import('react') fails", async () => {
+    const reactFactory = jest.fn(() => {
+      throw new Error("react omitted in headless bundle")
+    })
+    const sentinelSpec = "0.0.0-headless-fallback"
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock("react", reactFactory)
+      jest.doMock("../package.json", () => ({
+        ...pkg,
+        dependencies: { ...pkg.dependencies, react: sentinelSpec },
+      }))
+      const { getRuntimeVersions: getIsolatedRuntimeVersions } = await import("./app-metadata")
+      const v = await getIsolatedRuntimeVersions()
+      expect(reactFactory).toHaveBeenCalledTimes(1)
+      expect(v.react).toBe(sentinelSpec)
+    })
+  })
 })
 
 describe("getAppName", () => {

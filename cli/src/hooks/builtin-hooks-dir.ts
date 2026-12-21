@@ -10,8 +10,8 @@
  *
  *   - a standalone binary (Bun or pkg): the executable's directory;
  *   - a bundled `cli.mjs` / `cognia-agent.mjs` (the headless Node backend layout, the
- *     npm dist): the bundle's own directory, which is this module's directory
- *     once bundled;
+ *     npm dist): the bundle's own directory, which is either this module's
+ *     directory or its parent when code-split into `<install root>/chunks/`;
  *   - a source checkout: the repo root, when this module still sits at
  *     `<repo>/cli/src/hooks/`.
  *
@@ -58,17 +58,25 @@ export function builtinHooksDirCandidates(options: BuiltinHooksDirOptions = {}):
   const packaged = options.packaged ?? isPackaged()
   const moduleDir = options.moduleDir ?? moduleDirectory()
   const candidates: string[] = []
+  const pushUnique = (candidate: string) => {
+    if (!candidates.includes(candidate)) candidates.push(candidate)
+  }
   if (packaged) {
-    candidates.push(
-      path.join(path.dirname(options.execPath ?? process.execPath), "hooks", "builtin")
-    )
+    pushUnique(path.resolve(path.dirname(options.execPath ?? process.execPath), "hooks", "builtin"))
   }
   if (moduleDir) {
+    const resolvedModuleDir = path.resolve(moduleDir)
     const sourceSuffix = path.join("cli", "src", "hooks")
-    if (path.resolve(moduleDir).endsWith(path.sep + sourceSuffix)) {
-      candidates.push(path.resolve(moduleDir, "..", "..", "..", "hooks", "builtin"))
+    if (resolvedModuleDir.endsWith(path.sep + sourceSuffix)) {
+      pushUnique(path.resolve(resolvedModuleDir, "..", "..", "..", "hooks", "builtin"))
+    } else if (path.basename(resolvedModuleDir) === "chunks") {
+      // Code-split ESM CLI layouts (`build-cli-binary.mjs` with `splitting: true`)
+      // emit dynamic chunks under `<install root>/chunks/*.mjs` while staging
+      // built-in hooks at `<install root>/hooks/builtin/`.
+      pushUnique(path.resolve(resolvedModuleDir, "..", "hooks", "builtin"))
+      pushUnique(path.join(resolvedModuleDir, "hooks", "builtin"))
     } else {
-      candidates.push(path.join(moduleDir, "hooks", "builtin"))
+      pushUnique(path.join(resolvedModuleDir, "hooks", "builtin"))
     }
   }
   return candidates

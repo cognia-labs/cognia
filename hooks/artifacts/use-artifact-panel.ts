@@ -57,7 +57,7 @@ import {
   onArtifactPreviewRequest,
 } from "@/lib/artifacts/preview-view-request"
 import { loggers } from "@cognia/logging"
-import { captureChatNavigation } from "@/components/chat/message-parts/chat-navigation-guard"
+import { captureChatNavigation } from "@/stores/chat/navigation-guard"
 import {
   recordRightPanelAction,
   resolveRightPanelLayout,

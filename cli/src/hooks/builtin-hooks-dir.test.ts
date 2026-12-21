@@ -46,6 +46,26 @@ describe("builtinHooksDirCandidates", () => {
       path.join("/app/brain", "hooks", "builtin"),
     ])
   })
+
+  it("resolves the install root from a code-split chunks/ directory in Node layouts", () => {
+    expect(builtinHooksDirCandidates({ packaged: false, moduleDir: "/app/brain/chunks" })).toEqual([
+      path.join("/app/brain", "hooks", "builtin"),
+      path.join("/app/brain", "chunks", "hooks", "builtin"),
+    ])
+  })
+
+  it("normalizes and deduplicates relative packaged execPath and chunks/ moduleDir", () => {
+    expect(
+      builtinHooksDirCandidates({
+        packaged: true,
+        execPath: path.join("dist", "cognia-agent"),
+        moduleDir: path.join("dist", "chunks"),
+      })
+    ).toEqual([
+      path.resolve("dist", "hooks", "builtin"),
+      path.resolve("dist", "chunks", "hooks", "builtin"),
+    ])
+  })
 })
 
 describe("resolveBuiltinHooksDir", () => {
@@ -85,6 +105,17 @@ describe("resolveBuiltinHooksDir", () => {
     stubInstall(install, ["command-auth-gate.mjs"])
     const resolved = resolveBuiltinHooksDir({ packaged: false, moduleDir: install })
     expect(resolved).toEqual({ dir: null, expected: path.join(install, "hooks", "builtin") })
+  })
+
+  it("finds scripts at the install root when invoked from a code-split chunks/ module", () => {
+    const install = path.join(tmp, "brain")
+    const dir = stubInstall(install)
+    const chunksDir = path.join(install, "chunks")
+    fs.mkdirSync(chunksDir, { recursive: true })
+    expect(resolveBuiltinHooksDir({ packaged: false, moduleDir: chunksDir })).toEqual({
+      dir,
+      expected: dir,
+    })
   })
 })
 

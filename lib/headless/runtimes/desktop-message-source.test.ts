@@ -259,4 +259,65 @@ describe("desktop-message-source headless smoke", () => {
 
     await result.stop()
   })
+
+  it("cleans up message and write listeners if orchestration installation fails", async () => {
+    const unsubMessages = jest.fn()
+    const unsubWrites = jest.fn()
+    const installOrchestration = jest.fn().mockRejectedValue(new Error("orchestration boom"))
+
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock("@/lib/companion/desktop-message-source", () => ({
+        installDesktopMessageSource: jest.fn().mockResolvedValue(unsubMessages),
+      }))
+      jest.doMock("@/lib/companion/desktop-write-source", () => ({
+        installDesktopWriteSource: jest.fn().mockResolvedValue(unsubWrites),
+      }))
+      jest.doMock("@/lib/external-bridge/orchestration-ipc", () => ({
+        installOrchestrationDispatchSource: installOrchestration,
+      }))
+      const registry = await import("../registry")
+      registry.__resetHeadlessRuntimesForTesting()
+      await import("./desktop-message-source")
+      const { bootstrapHeadlessRuntimes: bootstrap } = await import("../bootstrap")
+      const { bridge } = makeBridge()
+      const result = await bootstrap(makeCtx(bridge))
+      expect(result.failed).toHaveLength(1)
+      expect(result.failed[0].name).toBe("desktop-message-source")
+      expect(result.failed[0].error).toBeInstanceOf(Error)
+      expect((result.failed[0].error as Error).message).toBe("orchestration boom")
+      expect(installOrchestration).toHaveBeenCalledTimes(1)
+      expect(unsubWrites).toHaveBeenCalledTimes(1)
+      expect(unsubMessages).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it("still unsubscribes message listeners if unsubWrites throws during failed startup", async () => {
+    const unsubMessages = jest.fn()
+    const unsubWrites = jest.fn(() => {
+      throw new Error("unsub write failed")
+    })
+
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock("@/lib/companion/desktop-message-source", () => ({
+        installDesktopMessageSource: jest.fn().mockResolvedValue(unsubMessages),
+      }))
+      jest.doMock("@/lib/companion/desktop-write-source", () => ({
+        installDesktopWriteSource: jest.fn().mockResolvedValue(unsubWrites),
+      }))
+      jest.doMock("@/lib/external-bridge/orchestration-ipc", () => ({
+        installOrchestrationDispatchSource: jest
+          .fn()
+          .mockRejectedValue(new Error("orchestration boom")),
+      }))
+      const registry = await import("../registry")
+      registry.__resetHeadlessRuntimesForTesting()
+      await import("./desktop-message-source")
+      const { bootstrapHeadlessRuntimes: bootstrap } = await import("../bootstrap")
+      const { bridge } = makeBridge()
+      const result = await bootstrap(makeCtx(bridge))
+      expect(result.failed).toHaveLength(1)
+      expect(unsubWrites).toHaveBeenCalledTimes(1)
+      expect(unsubMessages).toHaveBeenCalledTimes(1)
+    })
+  })
 })

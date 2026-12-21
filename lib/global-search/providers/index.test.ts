@@ -1,6 +1,7 @@
 import { KIND_SCOPES, type GlobalSearchKind } from "../types"
 import { __resetGlobalSearchRegistryForTesting, listGlobalSearchProviders } from "../registry"
 import { activeHostModules } from "@/lib/modules/registry"
+import { headlessBuiltinGlobalSearchProviders } from "./headless"
 import { builtinGlobalSearchProviders, registerBuiltinGlobalSearchProviders } from "./index"
 
 jest.mock("@/lib/db/characters", () => ({ listCharacters: jest.fn(async () => []) }))
@@ -52,5 +53,29 @@ describe("built-in provider roster", () => {
     expect(listGlobalSearchProviders().map((p) => p.id)).toEqual(ids)
     registerBuiltinGlobalSearchProviders()
     expect(listGlobalSearchProviders()).toHaveLength(ids.length)
+  })
+
+  it("composes the headless built-in roster and adds only documented shell/UI-only kinds", () => {
+    const all = builtinGlobalSearchProviders()
+    const headless = headlessBuiltinGlobalSearchProviders()
+    const allIds = new Set(all.map((p) => p.id))
+    for (const provider of headless) {
+      expect(allIds.has(provider.id)).toBe(true)
+    }
+    const headlessKinds = new Set(headless.map((p) => p.kind))
+    const uiOnlyKinds = all
+      .filter((p) => !headlessKinds.has(p.kind))
+      .map((p) => p.kind)
+      .sort()
+    expect(uiOnlyKinds).toEqual([
+      "action",
+      "artifact",
+      "canvas-document",
+      "library-file",
+      "navigation",
+      "plugin-action",
+      "settings",
+      "workbench-panel",
+    ])
   })
 })

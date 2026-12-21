@@ -21,30 +21,46 @@ registerHeadlessRuntime({
       bridge: ctx.bridge,
       partition: ctx.host === "person-brain",
     })
-    const unsubWrites = await installDesktopWriteSource({
-      bridge: ctx.bridge,
-      ...(ctx.host === "person-brain" ? { partition: true } : {}),
-    })
-    // A person brain is data-only: it never proxies orchestration.
+    let unsubWrites: (() => void) | undefined
     let unsubOrchestration: () => void = () => undefined
-    if (ctx.host !== "person-brain") {
-      const { installOrchestrationDispatchSource } =
-        await import("@/lib/external-bridge/orchestration-ipc")
-      unsubOrchestration = await installOrchestrationDispatchSource({
+    try {
+      unsubWrites = await installDesktopWriteSource({
         bridge: ctx.bridge,
-        onError: (error) =>
-          ctx.log(
-            "error",
-            `orchestration proxy response failed: ${
-              error instanceof Error ? error.message : String(error)
-            }`
-          ),
+        ...(ctx.host === "person-brain" ? { partition: true } : {}),
       })
+      // A person brain is data-only: it never proxies orchestration.
+      if (ctx.host !== "person-brain") {
+        const { installOrchestrationDispatchSource } =
+          await import("@/lib/external-bridge/orchestration-ipc")
+        unsubOrchestration = await installOrchestrationDispatchSource({
+          bridge: ctx.bridge,
+          onError: (error) =>
+            ctx.log(
+              "error",
+              `orchestration proxy response failed: ${
+                error instanceof Error ? error.message : String(error)
+              }`
+            ),
+        })
+      }
+    } catch (error) {
+      try {
+        unsubWrites?.()
+      } finally {
+        unsubMessages()
+      }
+      throw error
     }
     return () => {
-      unsubOrchestration()
-      unsubWrites()
-      unsubMessages()
+      try {
+        unsubOrchestration()
+      } finally {
+        try {
+          unsubWrites?.()
+        } finally {
+          unsubMessages()
+        }
+      }
     }
   },
 })

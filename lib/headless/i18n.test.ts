@@ -1,3 +1,7 @@
+import fs from "node:fs"
+import path from "node:path"
+import ts from "typescript"
+
 import {
   createMessageResolver,
   loadHeadlessRuntimeMessageResolver,
@@ -55,5 +59,60 @@ describe("headless message resolution", () => {
     expect(en(backupKey)).not.toBe(zh(backupKey))
     expect(en(issueKey)).not.toBe(issueKey)
     expect(zh(issueKey)).not.toBe(issueKey)
+  })
+
+  it("covers every resolveMessage() namespace and literal key used by lib/headless/runtimes", async () => {
+    const runtimesDir = path.join(__dirname, "runtimes")
+    const files = fs
+      .readdirSync(runtimesDir)
+      .filter((name) => name.endsWith(".ts") && !name.includes(".test."))
+
+    const allowedPrefixes = ["issues.", "settings.data."]
+    const literalKeys: string[] = []
+    let inspectedCalls = 0
+
+    for (const file of files) {
+      const fullPath = path.join(runtimesDir, file)
+      const sourceText = fs.readFileSync(fullPath, "utf8")
+      const sf = ts.createSourceFile(fullPath, sourceText, ts.ScriptTarget.Latest, true)
+      const visit = (node: ts.Node) => {
+        if (ts.isCallExpression(node)) {
+          const callee = node.expression
+          const isResolveMessage =
+            (ts.isIdentifier(callee) && callee.text === "resolveMessage") ||
+            (ts.isPropertyAccessExpression(callee) && callee.name.text === "resolveMessage")
+          if (isResolveMessage) {
+            inspectedCalls += 1
+            const firstArg = node.arguments[0]
+            expect(firstArg).toBeDefined()
+            if (ts.isStringLiteral(firstArg) || ts.isNoSubstitutionTemplateLiteral(firstArg)) {
+              expect(allowedPrefixes.some((prefix) => firstArg.text.startsWith(prefix))).toBe(true)
+              literalKeys.push(firstArg.text)
+            } else if (ts.isTemplateExpression(firstArg)) {
+              expect(allowedPrefixes.some((prefix) => firstArg.head.text.startsWith(prefix))).toBe(
+                true
+              )
+            } else {
+              throw new Error(
+                `${file}: resolveMessage() must use a statically checkable namespace prefix`
+              )
+            }
+          }
+        }
+        ts.forEachChild(node, visit)
+      }
+      visit(sf)
+    }
+
+    expect(inspectedCalls).toBeGreaterThan(0)
+    expect(literalKeys.length).toBeGreaterThan(0)
+    const [en, zh] = await Promise.all([
+      loadHeadlessRuntimeMessageResolver("en"),
+      loadHeadlessRuntimeMessageResolver("zh-CN"),
+    ])
+    for (const key of literalKeys) {
+      expect(en(key)).not.toBe(key)
+      expect(zh(key)).not.toBe(key)
+    }
   })
 })

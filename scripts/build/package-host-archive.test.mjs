@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -281,6 +281,81 @@ test("the actual signed Node layout resolves all four bridges and rejects modifi
   assert.equal(spawnSync(helper, ["--version"]).status, 0)
   writeFileSync(helper, "changed")
   assert.throws(() => bridge.resolve("codebuff"), /integrity mismatch/)
+})
+
+test("code-split ESM layout publishes byte-0 signed pins on globalThis for dynamic chunks", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cognia-host-split-signed-"))
+  const hadPrevPins = "__cogniaNativePins" in globalThis
+  const prevPins = globalThis.__cogniaNativePins
+  t.after(() => {
+    if (hadPrevPins) globalThis.__cogniaNativePins = prevPins
+    else delete globalThis.__cogniaNativePins
+    rmSync(root, { recursive: true, force: true })
+  })
+  const repo = join(import.meta.dirname, "../..")
+  const { brain, brainEntry } = hostArchiveLayout(root)
+  const sidecarDir = join(brain, "sidecar", "native-agents")
+  mkdirSync(sidecarDir, { recursive: true })
+  const helper = join(sidecarDir, "rg")
+  writeFileSync(helper, "original-helper")
+  const hash = (text) => createHash("sha256").update(text).digest("hex")
+  const manifest = {
+    schema: 1,
+    platformFiles: { "arm64-darwin": { rg: hash("original-helper") } },
+    bridges: {},
+  }
+  writeFileSync(join(sidecarDir, "pins.json"), JSON.stringify(manifest))
+  writeFileSync(join(sidecarDir, "integrity.json"), JSON.stringify(manifest))
+
+  const entrySrc = join(root, "entry.mjs")
+  const lazySrc = join(root, "lazy.mjs")
+  writeFileSync(
+    lazySrc,
+    `import pins from ${JSON.stringify(join(repo, "sidecar/native-agents/pins.json"))}\nexport const readPins = () => pins\n`
+  )
+  writeFileSync(
+    entrySrc,
+    `export async function loadPins() { const { readPins } = await import("./lazy.mjs"); return readPins() }\n`
+  )
+
+  await build({
+    entryPoints: { cli: entrySrc },
+    outdir: brain,
+    bundle: true,
+    splitting: true,
+    chunkNames: "chunks/[name]-[hash]",
+    entryNames: "[name]",
+    outExtension: { ".js": ".mjs" },
+    platform: "node",
+    format: "esm",
+    plugins: [nativeBridgePinsPlugin],
+  })
+  const emittedChunks = readdirSync(join(brain, "chunks")).filter((f) => f.endsWith(".mjs"))
+  assert.ok(emittedChunks.length > 0, "expected esbuild to emit at least one split chunk")
+
+  writeFileSync(
+    brainEntry,
+    nativeBridgePinsHeader(manifest) +
+      "globalThis.__cogniaNativePins=__cogniaNativePins;\n" +
+      readFileSync(brainEntry, "utf8")
+  )
+
+  // Simulate codesign modifying the helper binary and patching byte 0 of cli.mjs.
+  signHostArchive({
+    root,
+    nested: [helper],
+    bridgePins: manifest,
+    entitlements: "/unused",
+    run: (_tool, args) => {
+      if (args.at(-1) === helper && args.includes("--sign")) writeFileSync(helper, "signed-helper")
+      return { status: 0 }
+    },
+  })
+
+  delete globalThis.__cogniaNativePins
+  const { loadPins } = await import(`${brainEntry}?t=${Date.now()}`)
+  const loaded = await loadPins()
+  assert.equal(loaded.platformFiles["arm64-darwin"].rg, hash("signed-helper"))
 })
 
 test("finds the Mach-O files under the brain and nothing else", () => {
