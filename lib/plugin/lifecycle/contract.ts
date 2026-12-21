@@ -27,6 +27,11 @@ export type ContractEnvironment =
   | "headless-reconcile"
   /** A package change a paired device or remote caller asks a Host for (`host-package-change.ts`). */
   | "host-package-change"
+  /**
+   * Files this desktop writes as a plugin's package: "Load unpacked" and a
+   * cogpack's embedded members (`replaceLocalPluginPackage`).
+   */
+  | "local-files"
 
 /** Where a scenario makes the operation fail, if anywhere. */
 export type ReplacementFault =
@@ -91,6 +96,10 @@ export const CONTRACT_GAPS: Readonly<
   "host-package-change": {
     cancel:
       "a device's request has no cancel point once the Host accepted it; the device cancels by not committing what it staged",
+  },
+  "local-files": {
+    cancel:
+      "replaceLocalPluginPackage takes no AbortSignal; the user cancels in the review before it starts",
   },
 })
 

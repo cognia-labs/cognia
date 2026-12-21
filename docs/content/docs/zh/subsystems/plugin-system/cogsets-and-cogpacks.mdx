@@ -126,7 +126,7 @@ Cogset 处于应用状态时，`write-through.ts` 会让它保持最新：
 
 - **WASM 成员**按审核中展示的授权安装。
 - **git 成员**无法预览，因此在安装完成后立即审核其能力。
-- **内嵌成员**由宿主根据文件安装（`plugin_install_from_files`）。该命令接收审核过的成员 id，并拒绝以下情况：清单指向其他插件的树、仅大小写不同的重复路径（`plugin.json` 旁边的 `PLUGIN.JSON`）、NTFS 流、Windows 设备名，以及以点或空格结尾的名称。
+- **内嵌成员**由宿主根据文件安装（`plugin_install_from_files`）。该命令接收审核过的成员 id，并拒绝以下情况：清单指向其他插件的树、仅大小写不同的重复路径（`plugin.json` 旁边的 `PLUGIN.JSON`）、NTFS 流、Windows 设备名，以及以点或空格结尾的名称。已安装的副本按“加载未打包插件”的方式替换（`replaceLocalPluginPackage`）：正在运行或已挂起的副本先停止，再写入文件，之后在新包上回到原来的状态；只有发现登记了新版本，安装才算完成，否则要求重启。
 
 无法打开的文件会按其 `PackageFormatError` 的代码（`lib/packaging/archive-path.ts`）给出说明：签名无效、校验和不符、未声明的文件、不安全的路径等，技术细节显示在下方。
 

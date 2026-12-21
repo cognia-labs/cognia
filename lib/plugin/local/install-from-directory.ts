@@ -73,6 +73,87 @@ export interface InstallFromDirectoryOptions {
   expectedManifest?: PluginManifest
 }
 
+export interface ReplaceLocalPluginPackageInput<T> {
+  pluginId: string
+  version: string
+  /** Names the replacement in lifecycle reasons. */
+  reason: string
+  /** Recorded once the files are on disk, before discovery reads them. */
+  origin: PluginInstallOrigin
+  viaCogpack?: CogpackProvenance
+  /** A folder install's source, remembered for the watcher; any other origin forgets it. */
+  sourceDir?: string
+  /**
+   * Put the files on disk through the host. Resolves only for the reviewed
+   * plugin id; throws (leaving the old package in place) otherwise.
+   */
+  commit: () => Promise<T>
+}
+
+/**
+ * Replace a plugin's package with files the host writes from this machine,
+ * the way ADR-0258 says: stop what runs, commit, register the manifest now on
+ * disk, and bring the plugin back to the state it was in. Shared by "Load
+ * unpacked" and a cogpack's embedded members.
+ *
+ * Success means discovery registered `pluginId@version` and the runtime came
+ * back in its earlier state. A failure after the files are on disk throws
+ * `plugin_restart_required`, never a success over an old runtime.
+ */
+export async function replaceLocalPluginPackage<T>(
+  input: ReplaceLocalPluginPackageInput<T>
+): Promise<T> {
+  const { pluginId, version } = input
+  const { getPluginManager } = await import("@/lib/plugin/core/manager")
+  const manager = getPluginManager()
+  let committed = false
+  try {
+    const { result, runtime } = await replacePluginPackage(packageOwnerOf(manager), {
+      pluginId,
+      reason: input.reason,
+      commit: async () => {
+        const result = await input.commit()
+        committed = true
+        return result
+      },
+      register: async () => {
+        await recordInstallOrigin({
+          pluginId,
+          version,
+          origin: input.origin,
+          viaCogpack: input.viaCogpack,
+        })
+        if (input.sourceDir && input.origin.kind === "local" && input.origin.via === "directory")
+          recordUnpackedSource(pluginId, input.sourceDir)
+        else forgetUnpackedSource(pluginId)
+        const discovered = await manager.scanPlugins()
+        if (
+          !discovered.some(
+            (row) => row.manifest.id === pluginId && row.manifest.version === version
+          ) ||
+          manager.getPlugin(pluginId)?.manifest.version !== version
+        ) {
+          throw new Error(`Discovery did not register ${pluginId}@${version}`)
+        }
+      },
+    })
+    const installed = manager.getPlugin(pluginId)
+    if (
+      installed?.manifest.version !== version ||
+      runtimeResumeStateOf(installed.status) !== runtime
+    ) {
+      throw new Error(`The runtime did not resume ${pluginId}@${version} in state ${runtime}`)
+    }
+    return result
+  } catch (error) {
+    if (!committed) throw error
+    throw new Error(
+      `plugin_restart_required: installed ${pluginId}@${version}, but runtime verification failed: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error }
+    )
+  }
+}
+
 /**
  * Install the plugin whose `plugin.json` lives at `<sourceDir>/plugin.json`.
  * Returns the receipt on success; on failure, throws *and* dispatches a
@@ -114,63 +195,32 @@ export async function installPluginFromDirectory(
     ) {
       throw new Error("The directory no longer matches the reviewed plugin")
     }
-    const { getPluginManager } = await import("@/lib/plugin/core/manager")
-    const manager = getPluginManager()
-    let committed = false
-    try {
-      const { result, runtime } = await replacePluginPackage(packageOwnerOf(manager), {
-        pluginId,
-        reason: "load-unpacked",
-        commit: async () => {
-          const receipt = await invoke<InstallFromDirectoryReceipt>(
-            "plugin_install_from_directory",
-            {
-              sourceDir,
-              generatedFiles: options.generatedFiles,
-              expectedPluginId: pluginId,
-              expectedManifest: overlay ? undefined : manifest,
-            }
-          )
-          if (receipt.pluginId !== pluginId)
-            throw new Error(
-              `The host installed "${receipt.pluginId}" from ${sourceDir}, not the reviewed "${pluginId}"`
-            )
-          committed = true
-          return receipt
-        },
-        register: async () => {
-          const origin = options.origin ?? { kind: "local", via: "directory" }
-          await recordInstallOrigin({ pluginId, version, origin, viaCogpack: options.viaCogpack })
-          if (origin.kind === "local" && origin.via === "directory")
-            recordUnpackedSource(pluginId, sourceDir)
-          else forgetUnpackedSource(pluginId)
-          const discovered = await manager.scanPlugins()
-          if (
-            !discovered.some(
-              (row) => row.manifest.id === pluginId && row.manifest.version === version
-            ) ||
-            manager.getPlugin(pluginId)?.manifest.version !== version
-          ) {
-            throw new Error(`Discovery did not register ${pluginId}@${version}`)
+    const receipt = await replaceLocalPluginPackage({
+      pluginId,
+      version,
+      reason: "load-unpacked",
+      origin: options.origin ?? { kind: "local", via: "directory" },
+      viaCogpack: options.viaCogpack,
+      sourceDir,
+      commit: async () => {
+        const installed = await invoke<InstallFromDirectoryReceipt>(
+          "plugin_install_from_directory",
+          {
+            sourceDir,
+            generatedFiles: options.generatedFiles,
+            expectedPluginId: pluginId,
+            expectedManifest: overlay ? undefined : manifest,
           }
-        },
-      })
-      const installed = manager.getPlugin(pluginId)
-      if (
-        installed?.manifest.version !== version ||
-        runtimeResumeStateOf(installed.status) !== runtime
-      ) {
-        throw new Error(`The runtime did not resume ${pluginId}@${version} in state ${runtime}`)
-      }
-      loggers.plugin.info(`[local-install] installed ${pluginId} from ${sourceDir}`)
-      return { pluginId, warnings: result.warnings ?? [] }
-    } catch (error) {
-      if (!committed) throw error
-      throw new Error(
-        `plugin_restart_required: installed ${pluginId}@${version}, but runtime verification failed: ${error instanceof Error ? error.message : String(error)}`,
-        { cause: error }
-      )
-    }
+        )
+        if (installed.pluginId !== pluginId)
+          throw new Error(
+            `The host installed "${installed.pluginId}" from ${sourceDir}, not the reviewed "${pluginId}"`
+          )
+        return installed
+      },
+    })
+    loggers.plugin.info(`[local-install] installed ${pluginId} from ${sourceDir}`)
+    return { pluginId, warnings: receipt.warnings ?? [] }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     dispatchPluginError({

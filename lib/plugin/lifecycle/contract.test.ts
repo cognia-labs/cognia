@@ -169,6 +169,7 @@ describe("recorded gaps", () => {
         "after-commit": expect.any(String),
       },
       "host-package-change": { cancel: expect.any(String) },
+      "local-files": { cancel: expect.any(String) },
     })
   })
 
@@ -183,6 +184,7 @@ describe("recorded gaps", () => {
       "none",
     ])
     expect(scenariosFor("host-package-change").map((s) => s.fault)).not.toContain("cancel")
+    expect(scenariosFor("local-files")).toHaveLength(REPLACEMENT_SCENARIOS.length - 1)
     expect(scenariosFor("desktop-rollback").map((s) => s.fault)).toEqual([
       "none",
       "none",

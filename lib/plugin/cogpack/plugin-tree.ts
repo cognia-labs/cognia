@@ -12,7 +12,6 @@ import { localTransport } from "@/lib/tauri/transport-instance"
 
 import { decodeBase64, encodeBase64 } from "@/lib/share/encoding"
 import { dispatchPluginError } from "@/lib/plugin/error-bus"
-import { recordInstallOrigin } from "@/lib/plugin/origin/install-origin"
 import { isTauri } from "@/lib/tauri"
 import type { CogpackProvenance } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
@@ -40,8 +39,11 @@ export interface InstallEmbeddedPluginOptions {
 }
 
 /**
- * Install a plugin a cogpack embeds. Resolves to the installed plugin id; the
- * row appears through the same discovery event a "Load unpacked" raises.
+ * Install a plugin a cogpack embeds, replacing an installed copy the way
+ * "Load unpacked" does (`replaceLocalPluginPackage`): a running or suspended
+ * copy is stopped before the host writes the files, the manifest now on disk
+ * is registered, and the plugin comes back in the state it was in. It never
+ * reports success while discovery still holds the old package.
  */
 export async function installEmbeddedPlugin(
   files: ReadonlyMap<string, Uint8Array>,
@@ -52,18 +54,28 @@ export async function installEmbeddedPlugin(
     path,
     base64: encodeBase64(bytes),
   }))
+  const { pluginId, version } = options
   try {
-    const receipt = await localTransport.call<{ pluginId: string; warnings?: string[] }>(
-      "plugin_install_from_files",
-      { pluginId: options.pluginId, files: payload }
-    )
-    await recordInstallOrigin({
-      pluginId: receipt.pluginId,
-      version: options.version,
+    const { replaceLocalPluginPackage } = await import("@/lib/plugin/local/install-from-directory")
+    const receipt = await replaceLocalPluginPackage({
+      pluginId,
+      version,
+      reason: "cogpack-embedded",
       origin: { kind: "local", via: "cogpack-embedded" },
       viaCogpack: options.viaCogpack,
+      commit: async () => {
+        const installed = await localTransport.call<{ pluginId: string; warnings?: string[] }>(
+          "plugin_install_from_files",
+          { pluginId, files: payload }
+        )
+        if (installed.pluginId !== pluginId)
+          throw new Error(
+            `The host installed "${installed.pluginId}", not the reviewed "${pluginId}"`
+          )
+        return installed
+      },
     })
-    return { pluginId: receipt.pluginId, warnings: receipt.warnings ?? [] }
+    return { pluginId, warnings: receipt.warnings ?? [] }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     dispatchPluginError({

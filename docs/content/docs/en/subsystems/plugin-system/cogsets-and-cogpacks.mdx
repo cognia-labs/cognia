@@ -126,7 +126,7 @@ The pins also hold at install time. A registry member pinned by checksum is unav
 
 - **WASM members** are installed with the grant the review showed.
 - **Git members** get their capability review right after they install, since they cannot be previewed.
-- **Embedded members** are installed by the host from the files (`plugin_install_from_files`), which takes the reviewed member id and refuses a tree whose manifest is another plugin, a case-only duplicate path (`PLUGIN.JSON` beside `plugin.json`), an NTFS stream, a Windows device name, or a name ending in a dot or space.
+- **Embedded members** are installed by the host from the files (`plugin_install_from_files`), which takes the reviewed member id and refuses a tree whose manifest is another plugin, a case-only duplicate path (`PLUGIN.JSON` beside `plugin.json`), an NTFS stream, a Windows device name, or a name ending in a dot or space. An installed copy is replaced the way "Load unpacked" replaces one (`replaceLocalPluginPackage`): a running or suspended copy is stopped before the files are written and comes back in its state on the new package, and the install only counts once discovery has registered the new version; otherwise it asks for a restart.
 
 A file that cannot be opened is explained by the code of its `PackageFormatError` (`lib/packaging/archive-path.ts`): bad signature, checksum mismatch, undeclared file, unsafe path, and so on, with the technical detail underneath.
 

@@ -90,6 +90,7 @@ description: "覆盖安装、更新和回滚插件是同一个操作：替换已
 | VS Code 扩展安装 | 是 | **否**：取消即不提交已暂存的依赖图 | 是 | 是 | 旧包、数据库行、条目和来源恢复，运行时回到原状态 | `install-vscode-extension.test.ts` |
 | 无头 Host 对齐（`plugin-runtime-adapter.ts`） | 不适用：变更包的命令已经检查过 | 不适用：事件到达之前包已变更 | 是；意图为停用的插件保持停止 | 是；Host 自己的处理已应用的变更，其事件会被跳过 | 无：失败只记录日志 | `plugin-runtime-adapter.test.ts` |
 | 设备请求 Host 做的包变更（`host-package-change.ts`） | 是：暂存的更新只按审核过的 `expectedVersion` 提交，替换之前在 Rust 中再查一次；manifest 安装只认它自己的 id；GitHub 安装先暂存 | **否**：Host 接受请求之后没有取消点 | 是 | 是 | 新包保留，运行时已停止，返回 `plugin_restart_required` | `host-package-change.test.ts` |
+| 桌面端本地文件：加载未打包插件和 cogpack 内嵌成员（`replaceLocalPluginPackage`） | 是：宿主拒绝清单指向其他插件或审核后已变更的目录或文件树，也拒绝其他插件的回执 | **否**：不接收取消信号；用户在审核中取消 | 是 | 是：运行时恢复之前，发现必须登记新版本 | 写入被拒时恢复原运行时；文件变更后失败则保留新文件，运行时已停止，返回 `plugin_restart_required` | `plugin-tree.test.ts`、`install-from-directory.test.ts` |
 | 迁移到 Host 的 cogpack（`transfer-install.ts`） | 是：manifest 哈希和成员清单，外加 Host 自己的签名与策略检查 | — | 是，包括 Host 上已在运行的成员 | 是 | 无法启动的成员报告为未安装 | `transfer-install.test.ts` |
 | 配对客户端 | 用审核过的 id 和版本核对 Host 的回复（`plugin-transfer.ts`） | — | 由 Host 负责 | Host 回复之前为“已排队”，之后从 Host 读回插件行 | 由 Host 负责 | `plugin-transfer.test.ts`、`mirrored-toggle-receipt.test.ts` |
 | Capacitor 镜像 | 只读：不安装、不更新、不回滚、不卸载 | — | 不运行插件 | Host 回复之前为“已排队”，之后从 Host 读回插件行 | — | `set-plugin-enabled-for-host.test.ts`、`uninstall-plugin.test.ts` |

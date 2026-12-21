@@ -6,9 +6,12 @@
  * The CLI update (`cli/src/plugin/host.ts` `replaceDiskPlugin`), the headless
  * Host's reconcile (`cli/src/serve/plugin-runtime-adapter.ts`), the package
  * changes a paired device asks a Host for
- * (`lib/plugin/lifecycle/host-package-change.ts`) and a cogpack carried to a
- * Host (`lib/plugin/cogpack/transfer-install.ts`) all run through here, so
- * they cannot disagree about what "the state it was in" means:
+ * (`lib/plugin/lifecycle/host-package-change.ts`), a cogpack carried to a
+ * Host (`lib/plugin/cogpack/transfer-install.ts`) and files this desktop
+ * writes itself, "Load unpacked" and a cogpack's embedded members
+ * (`replaceLocalPluginPackage` in `lib/plugin/local/install-from-directory.ts`),
+ * all run through here, so they cannot disagree about what "the state it was
+ * in" means:
  *
  * - a plugin's runtime state is read before teardown and restored afterwards
  *   (`runtime-state.ts`), never replaced by a blanket enable;
