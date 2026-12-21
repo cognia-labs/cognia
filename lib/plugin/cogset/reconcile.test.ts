@@ -146,10 +146,76 @@ describe("activateCogset", () => {
           ok: false,
           reason: "config-failed",
         }),
+        // b's config did not apply: it does not start on its old values.
+        { pluginId: "b", action: "enable", ok: false, reason: "config-failed" },
         { pluginId: "c", action: "enable", ok: true },
       ])
     )
+    expect(w.installed.get("b")!.enabled).toBe(false)
+    expect(w.calls).not.toContain("enable:b")
     expect(w.installed.get("c")!.enabled).toBe(true)
+  })
+
+  it("holds back what requires a member whose config failed, and only that", async () => {
+    const w = world({
+      cogsets: [
+        cogset("s", [
+          { pluginId: "base", config: { endpoint: "NEW" } },
+          { pluginId: "addon" },
+          { pluginId: "solo" },
+        ]),
+      ],
+      installed: [
+        { id: "base", version: "1.0.0", enabled: false, manifest: {}, config: { endpoint: "OLD" } },
+        {
+          id: "addon",
+          version: "1.0.0",
+          enabled: false,
+          manifest: { dependencies: { base: "^1.0.0" } },
+        },
+        { id: "solo", version: "1.0.0", enabled: false, manifest: {} },
+      ],
+      failConfig: ["base"],
+    })
+    const result = await activateCogset("s", { deps: w.deps })
+    expect(result.applied.outcomes).toEqual(
+      expect.arrayContaining([
+        { pluginId: "base", action: "enable", ok: false, reason: "config-failed" },
+        {
+          pluginId: "addon",
+          action: "enable",
+          ok: false,
+          reason: "dependency-disabled",
+          dependencyId: "base",
+        },
+        { pluginId: "solo", action: "enable", ok: true },
+      ])
+    )
+    expect(w.calls.filter((call) => call.startsWith("enable:"))).toEqual(["enable:solo"])
+  })
+
+  it("keeps a member's target config after a failed switch, so the next switch tries it again", async () => {
+    const w = world({
+      cogsets: [
+        cogset("a", [{ pluginId: "svc", config: { endpoint: "OLD" } }]),
+        cogset("b", [{ pluginId: "svc", config: { endpoint: "NEW" } }]),
+      ],
+      installed: [
+        { id: "svc", version: "1.0.0", enabled: true, manifest: {}, config: { endpoint: "OLD" } },
+      ],
+      state: { appliedCogsetId: "a" },
+      failConfig: ["svc"],
+    })
+    await activateCogset("b", { deps: w.deps })
+    expect(w.installed.get("svc")!.config).toEqual({ endpoint: "OLD" })
+
+    await activateCogset("a", { deps: w.deps })
+    // Switching away did not overwrite b's intent with the values it never got.
+    expect(w.cogsets.get("b")!.members[0].config).toEqual({ endpoint: "NEW" })
+
+    w.calls.length = 0
+    await activateCogset("b", { deps: w.deps })
+    expect(w.calls).toContain("config:svc")
   })
 
   it("stays applied when only optional members are missing", async () => {

@@ -14,7 +14,10 @@
  *
  * Each plugin's result is recorded. A failure leaves that plugin where the
  * manager left it and marks the cogset `partial`; nothing that switched
- * successfully is rolled back, and Retry re-runs the reconciliation.
+ * successfully is rolled back, and Retry re-runs the reconciliation. A member
+ * whose config did not apply is not started on its previous values, nor is
+ * anything that requires it, and its config is not captured back into the
+ * cogset when switching away, so the next activation tries it again.
  *
  * Activations are serialized: a second request waits for the first.
  */
@@ -28,7 +31,12 @@ import type {
   CogsetStateRow,
 } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
-import { planCogsetActivation, type CogsetPlan, type InstalledPluginView } from "./plan"
+import {
+  planCogsetActivation,
+  requiredDependencyIds,
+  type CogsetPlan,
+  type InstalledPluginView,
+} from "./plan"
 
 /** The reason every cogset-driven toggle carries; the write-through ignores it. */
 export const COGSET_TOGGLE_REASON = "cogset"
@@ -129,14 +137,23 @@ async function defaultDeps(): Promise<CogsetReconcileDeps> {
   }
 }
 
-/** Members with their current non-secret config captured. */
+/**
+ * Members with their current non-secret config captured. A member whose
+ * config the cogset's last activation could not apply keeps the config the
+ * cogset asks for: what the plugin has now is the previous cogset's.
+ */
 function captureMemberConfig(
-  members: readonly CogsetMember[],
+  cogset: CogsetRow,
   installed: ReadonlyMap<string, InstalledPluginView>
 ): CogsetMember[] {
-  return members.map((member) => {
+  const unapplied = new Set(
+    (cogset.lastApplied?.outcomes ?? [])
+      .filter((outcome) => outcome.action === "config" && !outcome.ok)
+      .map((outcome) => outcome.pluginId)
+  )
+  return cogset.members.map((member) => {
     const plugin = installed.get(member.pluginId)
-    if (!plugin) return member
+    if (!plugin || unapplied.has(member.pluginId)) return member
     const config = stripSecretConfig(plugin.config, plugin.manifest)
     const { config: _previous, ...rest } = member
     return Object.keys(config).length > 0 ? { ...rest, config } : rest
@@ -161,7 +178,7 @@ async function run(
     const outgoing = await deps.getCogset(state.appliedCogsetId)
     if (outgoing) {
       const byId = new Map(installed.map((plugin) => [plugin.id, plugin]))
-      await deps.updateCogset(outgoing.id, { members: captureMemberConfig(outgoing.members, byId) })
+      await deps.updateCogset(outgoing.id, { members: captureMemberConfig(outgoing, byId) })
     }
   }
 
@@ -216,8 +233,31 @@ async function run(
     step(change.pluginId)
   }
 
-  // 4. Enable in dependency order.
+  // 4. Enable in dependency order. A member whose config did not apply stays
+  // off rather than start on another cogset's values, and so does whatever
+  // requires it; independent members carry on.
+  const manifests = new Map(installed.map((plugin) => [plugin.id, plugin.manifest]))
+  const heldBack = new Set<string>()
   for (const pluginId of plan.enable) {
+    if (configFailed.has(pluginId)) {
+      heldBack.add(pluginId)
+      outcomes.push({ pluginId, action: "enable", ok: false, reason: "config-failed" })
+      step(pluginId)
+      continue
+    }
+    const waitsOn = requiredDependencyIds(manifests.get(pluginId)).find((id) => heldBack.has(id))
+    if (waitsOn) {
+      heldBack.add(pluginId)
+      outcomes.push({
+        pluginId,
+        action: "enable",
+        ok: false,
+        reason: "dependency-disabled",
+        dependencyId: waitsOn,
+      })
+      step(pluginId)
+      continue
+    }
     const result = await deps.setEnabled(pluginId, true)
     outcomes.push(
       result.ok

@@ -58,6 +58,11 @@ export interface CogsetPlan {
 
 type Deps = Record<string, string>
 
+/** Required dependency ids a manifest declares. */
+export function requiredDependencyIds(manifest: Record<string, unknown> | undefined): string[] {
+  return manifest ? Object.keys(readDeps(manifest, "dependencies")) : []
+}
+
 function readDeps(
   manifest: Record<string, unknown>,
   key: "dependencies" | "optionalDependencies"
