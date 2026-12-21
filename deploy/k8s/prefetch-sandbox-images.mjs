@@ -1,35 +1,12 @@
 #!/usr/bin/env node
 // Operator-only, one node per invocation. No standing controller or service credentials.
-import { spawnSync } from "node:child_process"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { isDeepStrictEqual, parseArgs } from "node:util"
+import { dns, dnsLabel, kubectl, pinned } from "./sandbox-kubectl.mjs"
 
-const dnsLabel = /^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$/
 const label = /^[A-Za-z0-9](?:[-_.A-Za-z0-9]{0,61}[A-Za-z0-9])?$/
 const prefix = "cognia-prefetch-"
-
-function dns(value, field) {
-  if (!value || value.length > 253 || !value.split(".").every((part) => dnsLabel.test(part))) {
-    throw new Error("Invalid " + field)
-  }
-  return value
-}
-
-function pinned(value, field) {
-  const match = /^([^/:@]+)(?::([1-9][0-9]{0,4}))?\/([a-z0-9._/-]+)@sha256:[a-f0-9]{64}$/.exec(
-    value
-  )
-  if (
-    !match ||
-    Number(match[2]) > 65535 ||
-    match[3].length > 255 ||
-    !match[3].split("/").every((part) => /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$/.test(part))
-  )
-    throw new Error("Expected a registry/repository@sha256 digest for --" + field)
-  dns(match[1], field + " registry")
-  return value
-}
 
 function selectors(entries) {
   const labels = new Map()
@@ -127,21 +104,6 @@ export function buildJob(args) {
       template: { spec },
     },
   }
-}
-
-function kubectl(verb, path, body) {
-  const args = [verb, "--request-timeout=10s", "--raw", path]
-  if (body) args.push("-f", "-")
-  const child = spawnSync("kubectl", args, {
-    input: body && JSON.stringify(body),
-    encoding: "utf8",
-    timeout: 15000,
-    killSignal: "SIGKILL",
-    maxBuffer: 2 * 1024 * 1024,
-  })
-  if (child.error) throw child.error
-  if (child.status !== 0) throw new Error("kubectl " + verb + " failed: " + child.stderr.trim())
-  return JSON.parse(child.stdout)
 }
 
 // A lost create response must never be replayed. Server-side deadline and TTL

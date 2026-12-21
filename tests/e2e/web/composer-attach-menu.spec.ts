@@ -41,6 +41,25 @@ test.describe("web — composer attach menu capability rows", () => {
     await page.goto("/", { waitUntil: "domcontentloaded" })
   })
 
+  test("the drop target covers the composer without taking up layout space", async ({ page }) => {
+    const box = page.locator("[data-composer-layout]").filter({
+      has: page.getByTestId("composer-attach-menu"),
+    })
+    const overlay = box.getByText("Drop files or folders to attach", { exact: true }).locator("..")
+    await expect(overlay).toHaveCSS("position", "absolute")
+    const before = await box.boundingBox()
+    const files = await page.evaluateHandle(() => {
+      const data = new DataTransfer()
+      data.items.add(new File(["sample"], "sample.txt", { type: "text/plain" }))
+      return data
+    })
+    await box.dispatchEvent("dragenter", { dataTransfer: files })
+    await expect(overlay).toHaveAttribute("aria-hidden", "false")
+    expect(await box.boundingBox()).toEqual(before)
+    await box.dispatchEvent("dragleave", { dataTransfer: files })
+    await expect(overlay).toHaveAttribute("aria-hidden", "true")
+  })
+
   test("capability entries render as full-width menu rows and the web row toggles", async ({
     page,
   }) => {

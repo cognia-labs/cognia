@@ -136,8 +136,12 @@ COPY --from=manifest /out/bundle-manifest.json /opt/cognia/bundle-manifest.json
 RUN /opt/cognia/bin/cognia-sandboxd install --stage all --from /opt/cognia --to /tmp/check \
     && test -s /tmp/check/.cognia-stage-core \
     && test -s /tmp/check/.cognia-stage-glibc \
-    && test -s /tmp/check/.cognia-stage-musl \
-    && rm -rf /tmp/check
+    && test -s /tmp/check/.cognia-stage-musl
+
+# Opt-in Kubernetes image volume. Only the tree validated by the installer
+# belongs at the mount root. Preserve the default installer image below.
+FROM scratch AS image-volume
+COPY --from=assemble /tmp/check/ /
 
 FROM scratch
 COPY --from=assemble /opt/cognia /opt/cognia

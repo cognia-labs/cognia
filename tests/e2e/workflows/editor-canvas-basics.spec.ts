@@ -10,6 +10,7 @@
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
 import { resetCogniaDb } from "../helpers/db-reset"
+import { seedAndOpenWorkflow } from "../helpers/seed-workflow"
 
 test.describe("workflow editor — canvas basics", () => {
   test.beforeEach(async ({ page }) => {
@@ -21,17 +22,21 @@ test.describe("workflow editor — canvas basics", () => {
     page,
   }) => {
     await page.goto("/workflows", { waitUntil: "domcontentloaded" })
-    await expect(page.getByTestId("workflow-create")).toBeVisible()
-    await page.getByTestId("workflow-create").click()
+    const create = page.getByRole("button", { name: "New workflow", exact: true })
+    await expect(create).toBeVisible()
+    await create.click()
 
     // Dialog form: fill name + click Create.
     await page.locator("#wf-name").fill("E2E Canvas Basics")
     await page.locator("#wf-desc").fill("Created by Playwright")
-    await page.getByRole("button", { name: /create/i }).click()
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: /create/i })
+      .click()
 
-    // Router push lands on /workflows/<id>; the seeded trigger.manual node
-    // must render on the canvas.
-    await page.waitForURL(/\/workflows\/[^/]+$/)
+    await page.waitForURL(
+      (url) => url.pathname === "/workflows/editor" && !!url.searchParams.get("id")
+    )
     await expect(page.getByTestId("workflow-toolbar")).toBeVisible()
     await expect(page.getByTestId("workflow-canvas")).toBeVisible()
     await expect(page.getByTestId("wf-node-trigger.manual").first()).toBeVisible()
@@ -42,19 +47,51 @@ test.describe("workflow editor — canvas basics", () => {
     await expect(page.getByTestId("wf-node-ai.prompt").first()).toBeVisible()
   })
 
+  test("cut keeps the selected node on clipboard denial and succeeds on retry", async ({
+    page,
+  }) => {
+    await seedAndOpenWorkflow(page, "manual-ai")
+    const prompt = page.getByTestId("wf-node-ai.prompt")
+    await prompt.click()
+    await expect(page.getByTestId("workflow-inspector")).toBeVisible()
+
+    const attempts = await page.evaluateHandle(() => {
+      const writes = { count: 0 }
+      let saved = ""
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          readText: async () => saved,
+          writeText: async (value: string) => {
+            if (++writes.count === 1) {
+              throw new DOMException("Clipboard blocked", "NotAllowedError")
+            }
+            saved = value
+          },
+        },
+      })
+      return writes
+    })
+    await page.keyboard.press("Control+x")
+    await expect.poll(() => attempts.evaluate((writes) => writes.count)).toBe(1)
+    await expect(prompt).toBeVisible()
+    await page.keyboard.press("Control+x")
+    await expect(prompt).toHaveCount(0)
+    await page.keyboard.press("Control+v")
+    await expect(prompt).toBeVisible()
+  })
+
   test("selecting a node opens the inspector; deleting via inspector removes it", async ({
     page,
   }) => {
-    // Reach an editor with two nodes (trigger.manual + ai.prompt).
-    await page.evaluate(async () => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const id = await (window as any).__cogniaSeedWorkflow("manual-ai")
-      ;(window as { __seededId?: string }).__seededId = id
-    })
-    const id = await page.evaluate(() => (window as { __seededId?: string }).__seededId)
-    await page.goto(`/workflows/editor?id=${id}`)
+    await seedAndOpenWorkflow(page, "manual-ai")
     await expect(page.getByTestId("workflow-toolbar")).toBeVisible()
+    // The workbench starts on Conversation. Inspect the empty state, then
+    // switch back so selection must reveal the inspector automatically.
+    await page.getByRole("button", { name: "Open panel" }).click()
+    await page.getByRole("menuitem", { name: "Inspector" }).click()
     await expect(page.getByTestId("workflow-inspector-empty")).toBeVisible()
+    await page.getByRole("tab", { name: "Conversation" }).click()
 
     const promptNode = page.getByTestId("wf-node-ai.prompt").first()
     await promptNode.click()

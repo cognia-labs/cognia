@@ -178,3 +178,179 @@ node deploy/k8s/prefetch-sandbox-images.mjs \
   [Image pull policy](https://kubernetes.io/docs/concepts/containers/images/#image-pull-policy)
   and provider admission remain unchanged. If the Job fails, inspect namespace
   events. Do not relax isolation or run the tenant image's entrypoint to warm it.
+
+## Compare sandbox worker lifecycle updates
+
+Use the [comparison plan](../../docs/plans/2026-12-20-sandbox-kubelet-runtime.md)
+for cold starts with cached images. Keep the same RuntimeClass, admission
+limits, deny policy and supervisor proof on both arms. Report permit waits,
+actual warm claims and resource use including unclaimed Pods.
+
+### Optional preinstalled bundle
+
+Use this only for Kubernetes-only deployments whose eligible nodes support
+[image volumes](https://kubernetes.io/docs/tasks/configure-pod-container/image-volumes/)
+and execution from a **read-only** mount. Test each runtime, node pool,
+architecture and registry. Fail closed on an unsupported runtime or mount.
+The measured pair was K3s v1.35.0+k3s1 with containerd v2.1.5-k3s1 on arm64.
+A subdirectory mount on that pair exposed the entire image root. The dedicated
+build target puts just the validated installation at the root.
+
+1. Build [the bundle](../bundle/Dockerfile) with your standard reviewed pins
+   and release tag. Select `--target image-volume` for a separate artifact.
+   For example, run this from the repository root with the target architecture
+   and tag set for the deployment.
+
+   ```sh
+   docker buildx build --platform "${PLATFORM:?}" --target image-volume \
+     --build-arg BUNDLE_RELEASE_TAG="${RELEASE_TAG:?}" \
+     -f deploy/bundle/Dockerfile -t "${VOLUME_IMAGE:?}" --load .
+   ```
+
+   This target runs the regular installer during assembly and copies its
+   output including the three stage markers. Publish through the normal
+   trusted release process. Verify the release, signatures and digest, then
+   pin that artifact as the admitted bundle for this deployment. The
+   [desktop Host](../../crates/cognia-sandbox-pool/src/desktop.rs) reads
+   `COGNIA_AGENT_BUNDLE_IMAGE` as one process-wide release reference, such
+   as `registry.example/team/volume:release@sha256:…`. Align all eligible
+   Kubernetes providers before restarting the Host with the new pin. Keep
+   local Docker, E2B and workspace runtime installations on a separate Host
+   with the original installer. Retain the installer pin for rollback.
+
+2. In the Kubernetes provider settings set `imageVolumeBundleDigest` to the
+   same lowercase `sha256:…` digest. This field only selects the layout for
+   the already admitted image. It cannot redirect a pull. Leave it empty to
+   disable. Never enter a regular installer digest here. An unmatched bundle
+   still uses three init containers, or one with a matching, separately
+   verified `singleInitBundleDigest`. The same digest cannot select both.
+3. Check the admitted Pod has the exact pinned image volume mounted read-only
+   at `/cognia`, no staging init containers, a fresh writable workspace,
+   the original policy and no service account token. Verify the gate, all
+   three stage markers, supervisor identity and denial of egress before
+   scaling traffic. Standby Pods still consume the full admission budget.
+4. Drain pending work before changing pins. On pull, execution, identity,
+   latency or isolation failures, restore the installer artifact and clear
+   the image-volume pin together. Restart the Host, prime and verify on the
+   same worker.
+   There is no automatic retry with a different image or writable mount.
+
+### Check image retention before a burst
+
+Use an existing operator context with read access to Nodes and the kubelet
+proxy. Do not grant these permissions to the Host or sandbox. With kubectl
+on PATH, run this after the pull on **each** eligible worker and again
+after worker replacement, storage pressure or a rollout.
+
+```sh
+set -eu
+node deploy/k8s/sandbox-node-profile.mjs image-cache \
+  "${NODE:?set an eligible worker name}" \
+  "${SANDBOX_IMAGE:?set the full sandbox reference with digest}" \
+  "${BUNDLE_IMAGE:?set the full bundle reference with digest}"
+```
+
+Use two distinct, fully qualified digest references with the same registry
+and repository syntax as the prefetch command. Each kubectl call has a
+10-second API timeout and a 15-second process deadline, including credential
+lookup. Failures omit raw responses and node configuration.
+
+The command reads Node status, the [kubelet summary](https://kubernetes.io/docs/reference/instrumentation/node-metrics/)
+and configz in the current kubectl context. It exits nonzero if either exact
+reference is unconfirmed, the samples are unavailable, or image filesystem
+usage reaches the worker's configured [GC threshold](https://kubernetes.io/docs/concepts/architecture/garbage-collection/#container-image-lifecycle).
+Check available space on the entire mount, including other workloads and
+logs. Restore headroom for unpacking and concurrent writes, re-prime both
+pins and repeat the check before sending traffic. Leave GC enabled.
+
+Node status can lag or truncate its image inventory. Investigate an
+unconfirmed pin with the operator's local CRI inventory. A successful
+sample does not lock an image in place. Continue checking actual Pod startup
+including pulls, the read-only mount and isolation as described above.
+
+### Feed worker pressure to the sandbox Host
+
+With `prewarmSecs` enabled, `prewarmMaxPods` from 2 to 4 and
+`maxConcurrentPrepares` from 5 to 8, the Host tracks successful creation
+times and the age of unfinished fills. It can also read a local file set by
+`COGNIA_SANDBOX_PRESSURE_FILE` at Host startup. This input is optional.
+Keep the file in a trusted directory outside sandbox mounts. The sandbox
+service account needs no additional permissions.
+
+Leave the pressure file unset until you have compared empty-pool starts,
+bursts and peak Pod memory with your own workload. The
+[multi-node replay](../../docs/evidence/2026-12-21-sandbox-adaptive-create.md)
+found faster admission alongside slower cold starts and a higher burst
+memory peak. A shorter permit wait alone is insufficient for rollout.
+
+Use an operator monitor to sample the same eligible workers every second.
+On each worker, read the relevant **quota-bearing** cgroup v2 counters.
+Record `nr_periods` and `nr_throttled` from `cpu.stat`, `high` from
+`memory.events`, and the `some` total in microseconds from
+`memory.pressure`. A root cgroup without a quota may have no useful CPU
+periods. Do not sum overlapping parent and child counters. Use a stable
+identity that changes on reboot or cgroup replacement. Example snapshot
+with Unix time in milliseconds and cumulative counters follows.
+
+```json
+{
+  "atMs": 1797822600000,
+  "workers": {
+    "worker-a": { "id": "boot-a/42", "periods": 100, "throttled": 30, "high": 4, "stallUs": 55000 }
+  }
+}
+```
+
+Supply two complete snapshots 0.5 to 4 seconds apart. On the Host, run
+this after each sample with the configured provider ID. The temporary file
+must be on the same filesystem as the destination.
+
+```sh
+set -eu
+umask 077
+file=${COGNIA_SANDBOX_PRESSURE_FILE:?}
+tmp=$(mktemp "$file.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+node deploy/k8s/sandbox-node-profile.mjs pressure "${PROVIDER_ID:?}" before.json after.json >"$tmp"
+mv "$tmp" "$file"
+```
+
+The tool rejects a changing worker set, changed identities or counter resets.
+It sums CPU periods and high events and uses the largest worker stall
+percentage. Publish one provider per file. Keep monitor and Host clocks
+synchronized. Missing, malformed, future, mismatched and expired samples
+leave only local timing feedback. Stop publication for four seconds to
+withdraw the signal. For static preparation concurrency, restore the default
+four permits. Keep existing provider quotas, eviction and isolation policies.
+
+### Read-only worker diagnosis
+
+Measure the wait between init exit and sandbox creation, and between
+sandbox start and API readiness. Compare the Pod cgroup's `cpu.stat` with
+CRI operation times. [EventedPLEG](https://kubernetes.io/docs/tasks/administer-cluster/switch-to-evented-pleg/)
+is alpha on the tested release. It regressed readiness on this worker
+despite active event delivery. The image-volume path uses normal polling.
+
+Use an existing operator metrics feed or a pre-authorized admin context.
+Never grant node proxy rights to sandbox workloads. Prime one real sandbox
+first so the operation counters exist. Select `generic` for polling or
+`evented` to diagnose an existing event stream. Choose a unique run name
+each time. The verifier reads local Prometheus text files.
+
+```sh
+set -eu
+mode=generic
+run="${RUN_ID:?set a unique capture name}"
+metrics="/api/v1/nodes/${NODE:?set a dedicated worker name}/proxy/metrics"
+kubectl get --raw "$metrics" > "$run.before"
+# Run a sandbox burst on this worker, confirm identity and await cleanup.
+kubectl get --raw "$metrics" > "$run.after"
+node deploy/k8s/sandbox-node-profile.mjs "$mode" "$run.before" "$run.after"
+```
+
+Collect both samples on the same kubelet process. The strict check requires
+an error-free connection since process start and new event latency samples
+in event mode, or relists with the gate disabled in polling mode. If the
+process start timestamp changes, take a fresh pair of samples even when the
+supervisor PID appears unchanged. Counts cover node-wide CRI attempts.
+Correlate Pod UIDs with task events and measure end-to-end latency separately.

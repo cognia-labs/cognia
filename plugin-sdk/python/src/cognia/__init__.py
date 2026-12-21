@@ -97,10 +97,14 @@ from .workflow import (
     define_workflow_template,
 )
 from .appearance import (
+    AmbientEffect,
+    ComposerDecoration,
     FontContribution,
     Theme,
     ThemePack,
     Wallpaper,
+    define_ambient_effect,
+    define_composer_decoration,
     define_font_contribution,
     define_theme,
     define_theme_pack,
@@ -306,6 +310,10 @@ __all__ = [
     "define_font_contribution",
     "Wallpaper",
     "define_wallpaper",
+    "ComposerDecoration",
+    "define_composer_decoration",
+    "AmbientEffect",
+    "define_ambient_effect",
     # glance module manifest mirror + published-data check (ADR-0225 §6)
     "GlanceModule",
     "define_glance_module",

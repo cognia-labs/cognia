@@ -231,3 +231,122 @@ def define_wallpaper(
             f"{sorted(_WALLPAPER_SOURCE_KINDS)}"
         )
     return Wallpaper(id=id, name=name, source=dict(source))
+
+
+# -- composer-decoration & ambient-effect -----------------------------------
+
+_LOCAL_PARTICLE_PRESETS = frozenset({"snow", "petals", "rain", "sparks"})
+_AMBIENT_PRESETS = frozenset({"snowfall", "petals", "stardust", "rain"})
+_AMBIENT_SHAPES = frozenset({"flake", "dot", "petal", "star", "spark"})
+
+
+@dataclass(frozen=True)
+class ComposerDecoration:
+    """Declarative composer decoration contribution (mirrors ``PluginComposerDecorationContribution``)."""
+
+    id: str
+    name: str
+    corners: Optional[Dict[str, Any]] = None
+    top_rim_cap: Optional[Dict[str, Any]] = None
+    local_particles: Optional[Dict[str, Any]] = None
+    focus_glow_color: Optional[Dict[str, str]] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        out: Dict[str, Any] = {"id": self.id, "name": self.name}
+        if self.corners is not None:
+            out["corners"] = dict(self.corners)
+        if self.top_rim_cap is not None:
+            out["topRimCap"] = dict(self.top_rim_cap)
+        if self.local_particles is not None:
+            out["localParticles"] = dict(self.local_particles)
+        if self.focus_glow_color is not None:
+            out["focusGlowColor"] = dict(self.focus_glow_color)
+        return out
+
+
+def define_composer_decoration(
+    id: str,
+    name: str,
+    *,
+    corners: Optional[Mapping[str, Any]] = None,
+    top_rim_cap: Optional[Mapping[str, Any]] = None,
+    local_particles: Optional[Mapping[str, Any]] = None,
+    focus_glow_color: Optional[Mapping[str, str]] = None,
+) -> ComposerDecoration:
+    """Construct a validated ``ComposerDecoration`` contribution."""
+    _require(id, "composer decoration id")
+    _require(name, "composer decoration name")
+    if local_particles is not None:
+        preset = local_particles.get("preset")
+        if preset not in _LOCAL_PARTICLE_PRESETS:
+            raise ValueError(
+                f"unknown local particle preset {preset!r}; expected one of "
+                f"{sorted(_LOCAL_PARTICLE_PRESETS)}"
+            )
+    return ComposerDecoration(
+        id=id,
+        name=name,
+        corners=dict(corners) if corners is not None else None,
+        top_rim_cap=dict(top_rim_cap) if top_rim_cap is not None else None,
+        local_particles=dict(local_particles) if local_particles is not None else None,
+        focus_glow_color=dict(focus_glow_color) if focus_glow_color is not None else None,
+    )
+
+
+@dataclass(frozen=True)
+class AmbientEffect:
+    """Declarative full-viewport ambient effect contribution (mirrors ``PluginAmbientEffectContribution``)."""
+
+    id: str
+    name: str
+    preset: str
+    shape: Optional[str] = None
+    color: Optional[Dict[str, str]] = None
+    intensity: Optional[float] = None
+    center_column_calm: Optional[float] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        out: Dict[str, Any] = {"id": self.id, "name": self.name, "preset": self.preset}
+        if self.shape is not None:
+            out["shape"] = self.shape
+        if self.color is not None:
+            out["color"] = dict(self.color)
+        if self.intensity is not None:
+            out["intensity"] = self.intensity
+        if self.center_column_calm is not None:
+            out["centerColumnCalm"] = self.center_column_calm
+        return out
+
+
+def define_ambient_effect(
+    id: str,
+    name: str,
+    preset: str,
+    *,
+    shape: Optional[str] = None,
+    color: Optional[Mapping[str, str]] = None,
+    intensity: Optional[float] = None,
+    center_column_calm: Optional[float] = None,
+) -> AmbientEffect:
+    """Construct a validated ``AmbientEffect`` contribution."""
+    _require(id, "ambient effect id")
+    _require(name, "ambient effect name")
+    if preset not in _AMBIENT_PRESETS:
+        raise ValueError(
+            f"unknown ambient effect preset {preset!r}; expected one of "
+            f"{sorted(_AMBIENT_PRESETS)}"
+        )
+    if shape is not None and shape not in _AMBIENT_SHAPES:
+        raise ValueError(
+            f"unknown ambient effect shape {shape!r}; expected one of "
+            f"{sorted(_AMBIENT_SHAPES)}"
+        )
+    return AmbientEffect(
+        id=id,
+        name=name,
+        preset=preset,
+        shape=shape,
+        color=dict(color) if color is not None else None,
+        intensity=intensity,
+        center_column_calm=center_column_calm,
+    )

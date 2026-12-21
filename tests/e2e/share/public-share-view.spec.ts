@@ -97,6 +97,10 @@ async function databaseNames(page: Page): Promise<string[]> {
 }
 
 test.describe("public share viewer", () => {
+  // Visiting the app first installs a worker that can forward metadata reads
+  // to the public endpoint outside Playwright's page routes.
+  test.use({ serviceWorkers: "block" })
+
   test.beforeEach(async ({ page }) => {
     await prepareViewer(page)
   })
@@ -148,8 +152,15 @@ test.describe("public share viewer", () => {
     page,
   }) => {
     const { encodedKey } = await encryptedFixture()
+    let metadataReads = 0
     await page.route(`**/v1/share/${SHARE_CODE}/metadata`, async (route) => {
-      await route.fulfill({ status: 404, contentType: "application/json", body: "{}" })
+      metadataReads++
+      await route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        headers: { "access-control-allow-origin": "*" },
+        body: "{}",
+      })
     })
 
     await page.goto(`/share/view?c=${SHARE_CODE}#k=${encodedKey}`, {
@@ -159,10 +170,13 @@ test.describe("public share viewer", () => {
     await expect(
       page.getByRole("heading", { name: "This link is no longer available" })
     ).toBeVisible({ timeout: 20_000 })
+    expect(metadataReads).toBe(1)
   })
 })
 
 test.describe("opening a link in the app copy", () => {
+  test.use({ serviceWorkers: "block" })
+
   // `/share/view` is a public document with no application runtime, so it
   // offers no import. Where the app serves the origin it links to
   // `/share/import`, the app's copy of the same link, where an account can.
@@ -330,10 +344,15 @@ test.describe("anonymous visitor (no local account)", () => {
   })
 })
 
+// The static performance job enables caching for /_next/static/ in serve-out.mjs.
+// Register the benchmark only in that lane, before Playwright shards the suite.
+if (process.env.PLAYWRIGHT_PERF_CACHE === "1") {
+  test("@perf public share cold and warm visits", measurePublicShareVisits)
+}
+
 // Stub only the envelope API in the document. Playwright routing disables
 // the HTTP cache, which would turn every warm visit into another cold load.
-test("@perf public share cold and warm visits", async ({ page }, testInfo) => {
-  test.skip(process.env.PLAYWRIGHT_PERF_CACHE !== "1", "Requires cacheable static chunks")
+async function measurePublicShareVisits({ page }: { page: Page }) {
   const { envelope, encodedKey } = await encryptedFixture()
   await page.addInitScript(
     ({ path, envelope }) => {
@@ -390,7 +409,7 @@ test("@perf public share cold and warm visits", async ({ page }, testInfo) => {
       })
     )
   }
-  await testInfo.attach("public-share-visits", {
+  await test.info().attach("public-share-visits", {
     body: JSON.stringify(samples),
     contentType: "application/json",
   })
@@ -401,4 +420,4 @@ test("@perf public share cold and warm visits", async ({ page }, testInfo) => {
     expect(sample.jsCount).toBeGreaterThan(0)
     expect(sample.jsTransfer).toBeLessThan(samples[0].jsTransfer)
   }
-})
+}
