@@ -379,18 +379,34 @@ export async function listDueBotDeliveries(
     db.botEventDeliveries.where("status").anyOf(["leased", "running"]).toArray(),
   ])
   const rows = [...duePending, ...parkedRows, ...midAttemptRows]
-  const paused = new Set(
-    runnableOnly
-      ? (await db.botInstallations.toArray()).filter((row) => row.paused).map((row) => row.id)
-      : []
-  )
-  const pausedConversations = new Set(
-    runnableOnly
-      ? (await db.conversationOverrides.toArray())
-          .filter((row) => row.automationPaused)
-          .map((row) => row.conversationKey)
-      : []
-  )
+  if (rows.length === 0) return []
+  let paused = new Set<string>()
+  let pausedConversations = new Set<string>()
+  if (runnableOnly) {
+    const installationIds = [...new Set(rows.map((row) => row.installationId))]
+    const conversationKeys = [
+      ...new Set(
+        rows
+          .map((row) => row.envelope.binding?.conversationKey)
+          .filter((key): key is string => Boolean(key))
+      ),
+    ]
+    const [instRows, overrideRows] = await Promise.all([
+      installationIds.length > 0
+        ? db.botInstallations.bulkGet(installationIds)
+        : Promise.resolve([]),
+      conversationKeys.length > 0
+        ? db.conversationOverrides.where("conversationKey").anyOf(conversationKeys).toArray()
+        : Promise.resolve([]),
+    ])
+    paused = new Set<string>()
+    for (const row of instRows) {
+      if (row?.paused) paused.add(row.id)
+    }
+    pausedConversations = new Set(
+      overrideRows.filter((row) => row.automationPaused).map((row) => row.conversationKey)
+    )
+  }
   const heldKeys = new Map<string, Set<string>>()
   if (runnableOnly) {
     for (const row of rows) {
@@ -1188,13 +1204,28 @@ export async function pruneSettledBotDeliveries(now = Date.now()): Promise<numbe
     (row) => isLocallyOwned(row) && Math.max(row.receivedAt, row.retentionExtendedAt ?? 0) <= cutoff
   )
   if (staleCandidates.length > 0) {
-    const paused = new Set(
-      (await db.botInstallations.toArray()).filter((row) => row.paused).map((row) => row.id)
-    )
+    const installationIds = [...new Set(staleCandidates.map((row) => row.installationId))]
+    const conversationKeys = [
+      ...new Set(
+        staleCandidates
+          .map((row) => row.envelope.binding?.conversationKey)
+          .filter((key): key is string => Boolean(key))
+      ),
+    ]
+    const [instRows, overrideRows] = await Promise.all([
+      installationIds.length > 0
+        ? db.botInstallations.bulkGet(installationIds)
+        : Promise.resolve([]),
+      conversationKeys.length > 0
+        ? db.conversationOverrides.where("conversationKey").anyOf(conversationKeys).toArray()
+        : Promise.resolve([]),
+    ])
+    const paused = new Set<string>()
+    for (const row of instRows) {
+      if (row?.paused) paused.add(row.id)
+    }
     const pausedConversations = new Set(
-      (await db.conversationOverrides.toArray())
-        .filter((row) => row.automationPaused)
-        .map((row) => row.conversationKey)
+      overrideRows.filter((row) => row.automationPaused).map((row) => row.conversationKey)
     )
     const expired = staleCandidates.filter(
       (row) =>

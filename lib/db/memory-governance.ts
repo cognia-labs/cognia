@@ -380,11 +380,22 @@ export async function bindMemoryGovernanceOutcome(input: {
 export async function listMemoryAuditEvents(
   query: { memoryId?: string; sessionId?: string } = {}
 ): Promise<MemoryAuditEvent[]> {
-  let collection = getDb().memoryAuditEvents.toCollection()
-  if (query.memoryId) collection = collection.filter((event) => event.memoryId === query.memoryId)
-  if (query.sessionId)
-    collection = collection.filter((event) => event.sessionId === query.sessionId)
-  return (await collection.toArray()).sort((a, b) => a.createdAt - b.createdAt)
+  const table = getDb().memoryAuditEvents
+  if (query.memoryId) {
+    let collection = table
+      .where("[memoryId+createdAt]")
+      .between([query.memoryId, -Infinity], [query.memoryId, Infinity], true, true)
+    if (query.sessionId) {
+      collection = collection.filter((event) => event.sessionId === query.sessionId)
+    }
+    return collection.toArray()
+  }
+  if (query.sessionId) {
+    return (await table.where("sessionId").equals(query.sessionId).toArray()).sort(
+      (a, b) => a.createdAt - b.createdAt
+    )
+  }
+  return table.orderBy("createdAt").toArray()
 }
 
 /**
@@ -655,7 +666,7 @@ export async function claimNextMemoryJob(
   const tables = db.projectMiningRuns ? [db.memoryJobs, db.projectMiningRuns] : [db.memoryJobs]
   return db.transaction("rw", tables, async () => {
     const pausedRuns = db.projectMiningRuns
-      ? await db.projectMiningRuns.filter((run) => run.status === "paused").toArray()
+      ? await db.projectMiningRuns.where("status").equals("paused").toArray()
       : []
     const pausedRunIds = new Set(pausedRuns.map((run) => run.id))
     const isPausedBackfillJob = (job: MemoryJob) => {

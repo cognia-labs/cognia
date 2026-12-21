@@ -17,7 +17,8 @@
 // Row types co-locate with their CRUD module (or a `*-types.ts` file) and are
 // re-exported below so `@/lib/db/schema` stays the stable import surface.
 
-import Dexie, { type DBCore, type DBCoreTransaction, type Middleware, type Table } from "dexie"
+import Dexie, { type DBCore, type Middleware, type Table } from "dexie"
+import { createOrderedStoreRequestsMiddleware } from "./ordered-store-requests"
 import type { AuthConnectionRow } from "./auth-connections"
 import type { ConnectionBindingRow } from "./connection-bindings"
 import type { RemoteDocumentConnectionRow } from "./remote-document-connections"
@@ -1310,66 +1311,20 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
 
 // Encryption, clock allocation and capture all await work before issuing a
 // native write. Serialize at the DBCore boundary, below Dexie's table locks.
-// Transaction handles can create separate table wrappers, and encrypted
-// stores share the same transaction keep-alive while waiting on crypto.
 function orderedStoreRequests(encrypted: boolean): Middleware<DBCore> {
-  return {
-    stack: "dbcore",
-    name: "OrderedStoreRequests",
-    level: 5, // Outside the projection, capture, encryption and revision layers.
-    create(down) {
-      const sideTables = new Set<string>([
-        ...SIDE_TABLES,
-        "messageSyncClock",
-        "sessionList",
-        "storageLayout",
-      ])
-      // A Dexie hook runs inside its parent mutation. Its reads must see
-      // the pre-write snapshot, while independent callers await the write.
-      const zones = Dexie.Promise as unknown as {
-        readonly PSD: { orderedMutation?: DBCoreTransaction }
-        newPSD<T>(run: () => T, scope: { orderedMutation: DBCoreTransaction }): T
-      }
-      const pending = new WeakMap<DBCoreTransaction, Promise<unknown>>()
-      function afterWrite<T>(trans: DBCoreTransaction, run: () => Promise<T>) {
-        if (zones.PSD.orderedMutation === trans) return run()
-        const prior = pending.get(trans)
-        return prior ? Dexie.Promise.resolve(prior).then(run) : run()
-      }
-      return {
-        ...down,
-        table(name) {
-          const table = down.table(name)
-          if (
-            !Object.hasOwn(SYNC_REVISION_CLOCK_OF, name) &&
-            !sideTables.has(name) &&
-            !isSyncedTable(name) &&
-            !(encrypted && policyForTable(name)?.contentProtection === "encrypted-content")
-          )
-            return table
-          return {
-            ...table,
-            mutate(req) {
-              const work = afterWrite(req.trans, () =>
-                zones.newPSD(() => table.mutate(req), { orderedMutation: req.trans })
-              )
-              pending.set(req.trans, work)
-              const release = () => {
-                if (pending.get(req.trans) === work) pending.delete(req.trans)
-              }
-              work.then(release, release)
-              return work
-            },
-            get: (req) => afterWrite(req.trans, () => table.get(req)),
-            getMany: (req) => afterWrite(req.trans, () => table.getMany(req)),
-            count: (req) => afterWrite(req.trans, () => table.count(req)),
-            query: (req) => afterWrite(req.trans, () => table.query(req)),
-            openCursor: (req) => afterWrite(req.trans, () => table.openCursor(req)),
-          }
-        },
-      }
-    },
-  }
+  const sideTables = new Set<string>([
+    ...SIDE_TABLES,
+    "messageSyncClock",
+    "sessionList",
+    "storageLayout",
+  ])
+  return createOrderedStoreRequestsMiddleware(
+    (name) =>
+      Object.hasOwn(SYNC_REVISION_CLOCK_OF, name) ||
+      sideTables.has(name) ||
+      isSyncedTable(name) ||
+      (encrypted && policyForTable(name)?.contentProtection === "encrypted-content")
+  )
 }
 
 let databaseConnectionSequence = 0

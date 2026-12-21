@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import "fake-indexeddb/auto"
 import Dexie from "dexie"
+import { pluginDatabaseName } from "@/lib/runtime/plugin-database-name"
 
 import { CURRENT_SCHEMA_VERSION } from "./schema"
 import {
@@ -217,5 +218,20 @@ describe("against a real IndexedDB", () => {
 
     expect(await Dexie.exists(legacyName)).toBe(false)
     expect(await Dexie.exists(`${legacyName}-router-fusion-v1`)).toBe(false)
+  })
+
+  it("resets per-plugin sibling databases alongside the refused database", async () => {
+    const pluginSibling = pluginDatabaseName(legacyName, "cognia-meetings")
+    for (const name of [legacyName, pluginSibling]) {
+      const db = new Dexie(name)
+      db.version(1).stores({ rows: "id" })
+      await db.open()
+      db.close()
+    }
+
+    await resetLocalDatabase(legacyName)
+
+    expect(await Dexie.exists(legacyName)).toBe(false)
+    expect(await Dexie.exists(pluginSibling)).toBe(false)
   })
 })

@@ -32,6 +32,7 @@ import {
   invalidatePersistSnapshot,
   scrubDeletedMemorySourcesFromMessages,
 } from "./messages"
+import Dexie from "dexie"
 import { getDb } from "./schema"
 import { policyForTable } from "@/lib/data-governance/table-catalog"
 import { type7Percentile } from "@/lib/perf/comparison"
@@ -219,6 +220,39 @@ afterAll(dbFixture.dispose)
   },
   60000
 )
+
+it("persists a bound stream while a writer queues for both sessions and execution runs", async () => {
+  const db = getDb()
+  const { bindPersonalMessageRun } = await import("@/lib/execution/personal-marks")
+  const authority = await import("@/lib/execution/acting-authority")
+  const id = "dispatch-wait"
+  await putSession(id)
+  const run = await authority.startToolExecutionRun(id, {
+    localAuthorization: authority.LOCAL_PERSON_RUN,
+  })
+  const reply = msg("bound-reply", "assistant", "first")
+  await persistMessages(id, [reply])
+  bindPersonalMessageRun(reply.id, run.id)
+  const mark = { person: { kind: "local-person" as const }, source: "google-docs", markedAt: 10 }
+  await db.executionRuns.update(run.id, { personalMarks: [mark] })
+  let queued: Promise<unknown> | undefined
+  await persistStreamingMessages(id, [msg(reply.id, "assistant", "second")], {
+    shouldPersist() {
+      // Force the same interleaving as a dispatch during a streaming flush.
+      if (!queued && Dexie.currentTransaction?.storeNames.includes("messages")) {
+        queued = Dexie.ignoreTransaction(() =>
+          db.transaction("rw", db.sessions, db.executionRuns, async () => {
+            await db.sessions.update(id, { updatedAt: Date.now() })
+          })
+        )
+      }
+      return true
+    },
+  })
+  expect(queued).toBeDefined()
+  await queued
+  expect((await db.messages.get(reply.id))?.metadata).toMatchObject({ personalMarks: [mark] })
+}, 5000)
 
 it("binds a prepared delta to its session and does not prepare assets inside the commit", async () => {
   await putSession("prepared")

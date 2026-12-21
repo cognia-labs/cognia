@@ -233,6 +233,13 @@ export interface MessagePersistOptions {
   runtimeGeneration?: { value?: string }
 }
 
+// A bound message reads its producer and ancestors at commit. Opening a
+// separate executionRuns read while holding sessions deadlocks behind a
+// queued writer of both stores. Nested writes inherit their caller's scope.
+function messageRunStores(db: ReturnType<typeof getDb>) {
+  return Dexie.currentTransaction ? [] : [db.executionRuns]
+}
+
 function canPersist(
   options: MessagePersistOptions | undefined,
   session?: Pick<ChatSession, "engineSession">
@@ -677,6 +684,7 @@ async function replaceSessionTranscriptNow(
         transactionDb.messages,
         transactionDb.messageMediaRefs,
         transactionDb.sessions,
+        ...messageRunStores(transactionDb),
         ...(options?.deleteIds?.length ? [transactionDb.sharedRunJournals] : []),
       ],
       async () => {
@@ -1129,6 +1137,7 @@ async function commitMessageDeltaNow(
       db.messages,
       db.messageMediaRefs,
       db.sessions,
+      ...messageRunStores(db),
       ...(deleteIds.length ? [db.sharedRunJournals] : []),
     ],
     async () => {
@@ -1395,9 +1404,7 @@ async function persistStreamingMessagesNow(
   let orphanHashes: string[] = []
   const updated = await db.transaction(
     "rw",
-    db.messages,
-    db.messageMediaRefs,
-    db.sessions,
+    [db.messages, db.messageMediaRefs, db.sessions, ...messageRunStores(db)],
     async () => {
       // Read inside the transaction that it guards: this runs on every stream
       // flush, so a separate `get` was an extra round-trip per flush — and a
@@ -1694,7 +1701,7 @@ async function updateMessageMetadataNow(
   const db = getDb()
   let revision: number | null = null
   let turnKeys: string[] | undefined
-  await db.transaction("rw", db.messages, db.sessions, async () => {
+  await db.transaction("rw", [db.messages, db.sessions, ...messageRunStores(db)], async () => {
     assertSessionWritable(await db.sessions.get(sessionId), "metadata")
     const row = await db.messages.get(messageId)
     if (!row || row.sessionId !== sessionId) return

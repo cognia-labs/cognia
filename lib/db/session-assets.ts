@@ -148,6 +148,16 @@ async function availableStorageBytes(): Promise<number | undefined> {
   }
 }
 
+const SESSION_ASSET_TEXT_ENCODER = new TextEncoder()
+
+function durableSessionAssetRefs(db: ReturnType<typeof getDb>) {
+  return db.messageMediaRefs
+    .where("messageId")
+    .startsWithAnyOf([SESSION_ASSET_OWNER_PREFIX, LIBRARY_OWNER_PREFIX])
+    .filter((row) => row.sessionAsset !== undefined)
+    .toArray()
+}
+
 export function checkSessionAssetQuota(
   rows: SessionAsset[],
   quotaBytes = SESSION_ASSET_QUOTA_BYTES
@@ -163,7 +173,7 @@ export function checkSessionAssetQuota(
   let metadataBytes = 0
   for (const row of rows) {
     unique.set(row.contentHash, Math.max(unique.get(row.contentHash) ?? 0, row.byteSize))
-    metadataBytes += new TextEncoder().encode(JSON.stringify(row)).byteLength
+    metadataBytes += SESSION_ASSET_TEXT_ENCODER.encode(JSON.stringify(row)).byteLength
   }
   const bytes = [...unique.values()].reduce((sum, size) => sum + size, metadataBytes)
   if (bytes > quotaBytes) throw new SessionAssetError("session_asset_quota_exceeded")
@@ -223,7 +233,7 @@ export async function putSessionAsset(input: PutSessionAssetInput): Promise<Sess
       createdAt: existing?.createdAt ?? now,
       revision: (existing?.revision ?? 0) + 1,
     }
-    const durable = await db.messageMediaRefs.filter((row) => !!row.sessionAsset).toArray()
+    const durable = await durableSessionAssetRefs(db)
     if (getDb() !== db) throw new SessionAssetError("session_asset_scope_changed")
     checkSessionAssetQuota(
       [...ephemeral.entries()]
@@ -443,7 +453,7 @@ export async function updateSessionAssetExtraction(
       updatedAt: Date.now(),
       revision: temporary.revision + 1,
     }
-    const durable = await db.messageMediaRefs.filter((row) => !!row.sessionAsset).toArray()
+    const durable = await durableSessionAssetRefs(db)
     checkSessionAssetQuota(
       [...temporaryStore(db).entries()]
         .map(([id, row]) => withoutBlob(id === key ? updated : row))
@@ -589,7 +599,7 @@ async function registerDerivedSessionAsset(
   }
   if (temporary) {
     const rows = temporaryStore(db)
-    const durable = await db.messageMediaRefs.filter((row) => !!row.sessionAsset).toArray()
+    const durable = await durableSessionAssetRefs(db)
     checkSessionAssetQuota(
       [...rows.values()].map(withoutBlob).concat(
         durable.map((row) => row.sessionAsset!),
@@ -605,7 +615,7 @@ async function registerDerivedSessionAsset(
     if (!session) throw new SessionAssetError("session_asset_session_missing")
     assertSessionWritable(session, "send-message")
     if (await ownedRef(db, sessionId, asset.assetId)) return
-    const refs = await db.messageMediaRefs.filter((row) => !!row.sessionAsset).toArray()
+    const refs = await durableSessionAssetRefs(db)
     checkSessionAssetQuota(
       refs
         .map((row) => row.sessionAsset!)
@@ -779,7 +789,7 @@ export async function putLibraryAsset(input: PutLibraryAssetInput): Promise<Sess
     if (await db.messageMediaRefs.where("messageId").equals(key).count()) {
       throw new SessionAssetError("session_asset_identity_conflict")
     }
-    const refs = await db.messageMediaRefs.filter((row) => row.sessionAsset !== undefined).toArray()
+    const refs = await durableSessionAssetRefs(db)
     checkSessionAssetQuota(
       refs
         .map((row) => row.sessionAsset!)
@@ -789,7 +799,8 @@ export async function putLibraryAsset(input: PutLibraryAssetInput): Promise<Sess
     const hash = originalKey(contentHash)
     const held = await db.messageMedia.get(hash)
     const requiredBytes =
-      (held ? 0 : input.blob.size) + new TextEncoder().encode(JSON.stringify(asset)).byteLength
+      (held ? 0 : input.blob.size) +
+      SESSION_ASSET_TEXT_ENCODER.encode(JSON.stringify(asset)).byteLength
     if (availableBytes !== undefined && requiredBytes > availableBytes)
       throw new SessionAssetError("session_asset_quota_exceeded")
     if (!held) {

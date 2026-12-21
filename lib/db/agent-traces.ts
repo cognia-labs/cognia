@@ -76,22 +76,54 @@ export async function queryRecentTraces(limit = 50, offset = 0): Promise<AgentTr
   const scanPageSize = Math.max(100, needed * 4)
   const order: string[] = []
   const seen = new Set<string>()
-  let spanOffset = 0
+  const seenSpanIds = new Set<string>()
+  let cursorStartTime = Number.POSITIVE_INFINITY
   while (order.length < needed) {
-    const page = await db.agentTraces
-      .orderBy("startTime")
+    const page = await (
+      cursorStartTime === Number.POSITIVE_INFINITY
+        ? db.agentTraces.orderBy("startTime")
+        : db.agentTraces.where("startTime").belowOrEqual(cursorStartTime)
+    )
       .reverse()
-      .offset(spanOffset)
       .limit(scanPageSize)
       .toArray()
+    if (page.length === 0) break
     for (const row of page) {
-      if (seen.has(row.traceId)) continue
-      seen.add(row.traceId)
-      order.push(row.traceId)
-      if (order.length >= needed) break
+      if (seenSpanIds.has(row.id)) continue
+      seenSpanIds.add(row.id)
+      if (!seen.has(row.traceId)) {
+        seen.add(row.traceId)
+        order.push(row.traceId)
+        if (order.length >= needed) break
+      }
     }
-    if (page.length < scanPageSize) break
-    spanOffset += page.length
+    if (order.length >= needed || page.length < scanPageSize) break
+    const oldestStartTime = page[page.length - 1]!.startTime
+    if (oldestStartTime < cursorStartTime) {
+      cursorStartTime = oldestStartTime
+    } else {
+      // Every row in this page shared `cursorStartTime`; drain all tied rows
+      // at `oldestStartTime` once, then advance strictly below it.
+      const tied = await db.agentTraces.where("startTime").equals(oldestStartTime).toArray()
+      for (const row of tied) {
+        if (seenSpanIds.has(row.id)) continue
+        seenSpanIds.add(row.id)
+        if (!seen.has(row.traceId)) {
+          seen.add(row.traceId)
+          order.push(row.traceId)
+          if (order.length >= needed) break
+        }
+      }
+      if (order.length >= needed) break
+      const nextOlder = await db.agentTraces
+        .where("startTime")
+        .below(oldestStartTime)
+        .reverse()
+        .limit(1)
+        .toArray()
+      if (nextOlder.length === 0) break
+      cursorStartTime = nextOlder[0]!.startTime
+    }
   }
   const wanted = new Set(order.slice(safeOffset, safeOffset + safeLimit))
   if (wanted.size === 0) return []

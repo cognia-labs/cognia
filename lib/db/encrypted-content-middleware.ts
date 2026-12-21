@@ -9,12 +9,18 @@ import Dexie, {
 import {
   getActiveAccountContentCipher,
   isCachedDecryptionTable,
+  type AccountContentCipherContract,
   type EncryptedContentEnvelope,
 } from "@/lib/accounts/content-cipher"
 import { policyForTable } from "@/lib/data-governance/table-catalog"
 
 export const CONTENT_ENCRYPTION_SCHEMA_VERSION = 1
 export const ENCRYPTED_CONTENT_FIELD = "__cogniaEncryptedContent"
+
+export interface EncryptedContentMiddlewareOptions {
+  /** Override which tables encrypt at rest. Defaults to `policyForTable(name)?.contentProtection === "encrypted-content"`. */
+  shouldEncryptTable?: (tableName: string) => boolean
+}
 
 // Give projection caches a lifetime tied to the unlocked cipher without
 // exposing the cipher itself outside the encryption middleware.
@@ -35,7 +41,13 @@ type StoredEncryptedRow = Record<string, unknown> & {
   [ENCRYPTED_CONTENT_FIELD]: EncryptedContentEnvelope
 }
 
-export function createEncryptedContentMiddleware(databaseName: string): Middleware<DBCore> {
+export function createEncryptedContentMiddleware(
+  databaseName: string,
+  options?: EncryptedContentMiddlewareOptions
+): Middleware<DBCore> {
+  const shouldEncrypt =
+    options?.shouldEncryptTable ??
+    ((tableName: string) => policyForTable(tableName)?.contentProtection === "encrypted-content")
   return {
     stack: "dbcore",
     name: "AccountEncryptedContentMiddleware",
@@ -44,11 +56,39 @@ export function createEncryptedContentMiddleware(databaseName: string): Middlewa
       ...down,
       table: (tableName) => {
         const table = down.table(tableName)
-        if (policyForTable(tableName)?.contentProtection !== "encrypted-content") return table
+        if (!shouldEncrypt(tableName)) return table
         return encryptedTable(databaseName, table)
       },
     }),
   }
+}
+
+/**
+ * Decrypt a raw stored row using `cipher` and an explicit `primaryKey`.
+ *
+ * Exported for zero-reopen native IDB cursor cutover (`legacy-cutover.ts`),
+ * where rows are streamed directly from `IDBObjectStore.openCursor()` and
+ * outbound or auto-increment primary keys come from `cursor.primaryKey`.
+ */
+export async function decryptStoredRow(
+  cipher: AccountContentCipherContract,
+  tableName: string,
+  row: unknown,
+  primaryKey: unknown
+): Promise<unknown> {
+  if (!isRecord(row)) return row
+  const envelope = row[ENCRYPTED_CONTENT_FIELD]
+  if (!isEncryptedEnvelope(envelope)) return row
+  const payload = await cipher.decrypt<Record<string, unknown>>(
+    tableName,
+    primaryKey,
+    "payload",
+    CONTENT_ENCRYPTION_SCHEMA_VERSION,
+    envelope
+  )
+  const metadata = { ...row }
+  delete metadata[ENCRYPTED_CONTENT_FIELD]
+  return preserveHiddenSyncRevision(row, { ...metadata, ...payload })
 }
 
 /**
@@ -156,19 +196,9 @@ function encryptedTable(databaseName: string, table: DBCoreTable): DBCoreTable {
 
   const decryptRow = async (row: unknown, explicitKey?: unknown): Promise<unknown> => {
     if (!isRecord(row)) return row
-    const envelope = row[ENCRYPTED_CONTENT_FIELD]
-    if (!isEncryptedEnvelope(envelope)) return row
+    if (!isEncryptedEnvelope(row[ENCRYPTED_CONTENT_FIELD])) return row
     const primaryKey = explicitKey ?? table.schema.primaryKey.extractKey?.(row)
-    const payload = await cipher().decrypt<Record<string, unknown>>(
-      table.name,
-      primaryKey,
-      "payload",
-      CONTENT_ENCRYPTION_SCHEMA_VERSION,
-      envelope
-    )
-    const metadata = { ...row }
-    delete metadata[ENCRYPTED_CONTENT_FIELD]
-    return preserveHiddenSyncRevision(row, { ...metadata, ...payload })
+    return decryptStoredRow(cipher(), table.name, row, primaryKey)
   }
 
   const cachedTable = isCachedDecryptionTable(table.name)
@@ -260,10 +290,68 @@ function encryptedTable(databaseName: string, table: DBCoreTable): DBCoreTable {
       // a drain that claimed nothing, or a `modify()` whose range matched no rows
       // (Dexie still issues the latter, carrying only its criteria).
       if (request.values.length > 0) {
+        let values = request.values
+        let keys = request.keys
+        if (table.schema.primaryKey.autoIncrement) {
+          const needsKey = values.map((value, index) => {
+            const existing = keys?.[index] ?? table.schema.primaryKey.extractKey?.(value)
+            return existing === undefined || existing === null
+          })
+          if (needsKey.some(Boolean)) {
+            // Restrict reverse cursor to finite numeric keys (`RangeType.Range`)
+            // so a non-numeric key (string/Date/Array) cannot sort above numbers
+            // and reset `maxKey` to 0.
+            const lastCursor = await table.openCursor({
+              trans: request.trans,
+              query: {
+                index: table.schema.primaryKey,
+                range: {
+                  type: 2 as const,
+                  lower: 0,
+                  lowerOpen: false,
+                  upper: Number.MAX_SAFE_INTEGER,
+                  upperOpen: false,
+                },
+              },
+              reverse: true,
+              values: false,
+            })
+            let maxKey =
+              typeof lastCursor?.primaryKey === "number" &&
+              Number.isSafeInteger(lastCursor.primaryKey) &&
+              lastCursor.primaryKey >= 0
+                ? lastCursor.primaryKey
+                : 0
+            for (let index = 0; index < values.length; index += 1) {
+              const existing = keys?.[index] ?? table.schema.primaryKey.extractKey?.(values[index])
+              if (
+                typeof existing === "number" &&
+                Number.isSafeInteger(existing) &&
+                existing > maxKey
+              ) {
+                maxKey = existing
+              }
+            }
+            const keyPath = table.schema.primaryKey.keyPath
+            if (typeof keyPath === "string") {
+              values = values.map((value, index) => {
+                if (!needsKey[index] || !isRecord(value)) return value
+                const cloned = { ...value }
+                Dexie.setByKeyPath(cloned, keyPath, ++maxKey)
+                return cloned
+              })
+            } else if (keyPath === null) {
+              const nextKeys = keys ? keys.slice() : new Array(values.length)
+              for (let index = 0; index < values.length; index += 1) {
+                if (needsKey[index]) nextKeys[index] = ++maxKey
+              }
+              keys = nextKeys
+              forwarded.keys = keys
+            }
+          }
+        }
         forwarded.values = await holdTransaction(
-          Promise.all(
-            request.values.map((value, index) => encryptRow(value, request.keys?.[index]))
-          )
+          Promise.all(values.map((value, index) => encryptRow(value, keys?.[index])))
         )
       }
       return table.mutate(forwarded)

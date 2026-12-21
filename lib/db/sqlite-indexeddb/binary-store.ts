@@ -1,0 +1,326 @@
+/**
+ * Content-addressed side-file store (`<root>/binary/<sha256>`) and kernel-backed
+ * SQLite writer leases for `sqlite-indexeddb`.
+ *
+ * Compatible with `crates/cognia-companion/src/backup.rs`:
+ * - Side files live at `<root>/binary/<64-hex-sha256>` with `0600` permissions.
+ * - Cross-process fencing uses SQLite kernel locks (`BEGIN IMMEDIATE`) on
+ *   `.<store>-writer.sqlite` (`.backup-writer.sqlite`, `.binary-writer.sqlite`,
+ *   `.sqlite-writer.sqlite`), which the OS releases automatically on process exit.
+ * - Async writes (`writeBinaryAsync`) run off the event loop via `fs.promises`
+ *   so Blob writes never stall the main thread with `Atomics.wait`.
+ */
+import { createHash, randomUUID } from "node:crypto"
+import fs from "node:fs"
+import fsp from "node:fs/promises"
+import path from "node:path"
+import { DatabaseSync } from "node:sqlite"
+
+/** Binary values up to this size remain inline in the SQLite row. */
+export const INLINE_BINARY_LIMIT = 16 * 1024
+
+/** Grace period before an unreferenced side file may be garbage-collected. */
+export const BINARY_PRUNE_GRACE_MS = 60 * 60 * 1000
+
+const SHA256_HEX = /^[a-f0-9]{64}$/
+
+export type WriterLeaseStore = "sqlite" | "binary" | "backup" | `eval-${string}`
+
+export class WriterBusyError extends Error {
+  readonly code = "writer-busy" as const
+  constructor(message: string) {
+    super(message)
+    this.name = "WriterBusyError"
+  }
+}
+
+const localSharedLeases = new Map<string, { holders: number; release: () => void }>()
+
+function leaseFile(root: string, store: WriterLeaseStore): string {
+  return path.join(root, `.${store}-writer.sqlite`)
+}
+
+/**
+ * Acquire an OS kernel lock backed by a sidecar SQLite file (`BEGIN IMMEDIATE`).
+ * Released automatically by the kernel on process crash.
+ */
+export function acquireWriterLease(
+  root: string,
+  store: WriterLeaseStore,
+  opts: { shared?: boolean } = {}
+): () => void {
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 })
+  const key = path.join(fs.realpathSync(root), path.basename(leaseFile(root, store)))
+  if (opts.shared) {
+    let lease = localSharedLeases.get(key)
+    if (!lease) {
+      lease = { holders: 0, release: acquireWriterLease(root, store) }
+      localSharedLeases.set(key, lease)
+    }
+    lease.holders += 1
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      if (--lease.holders === 0) {
+        try {
+          lease.release()
+        } finally {
+          localSharedLeases.delete(key)
+        }
+      }
+    }
+  }
+  const db = new DatabaseSync(key)
+  try {
+    if (process.platform !== "win32") fs.chmodSync(key, 0o600)
+    db.exec("PRAGMA busy_timeout = 0; BEGIN IMMEDIATE;")
+  } catch (error) {
+    db.close()
+    const code = (error as { errcode?: number }).errcode
+    if (code === 5 || code === 6) {
+      throw new WriterBusyError(`${store} store has a live writer; stop it before maintenance`)
+    }
+    throw error
+  }
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    db.close()
+  }
+}
+
+export function hasLiveWriter(root: string, store: WriterLeaseStore): boolean {
+  if (!fs.existsSync(leaseFile(root, store))) return false
+  try {
+    acquireWriterLease(root, store)()
+    return false
+  } catch (error) {
+    if (error instanceof WriterBusyError) return true
+    throw error
+  }
+}
+
+type PinReader = () => ReadonlySet<string> | null
+const binaryPins = new Map<string, Set<PinReader>>()
+
+/** Protect in-flight side-file references from concurrent GC within this process. */
+export function pinBinaryReferences(root: string, read: PinReader): () => void {
+  const releaseLease = acquireWriterLease(root, "binary", { shared: true })
+  const key = fs.realpathSync(root)
+  let readers = binaryPins.get(key)
+  if (!readers) binaryPins.set(key, (readers = new Set()))
+  readers.add(read)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    readers.delete(read)
+    if (readers.size === 0) binaryPins.delete(key)
+    releaseLease()
+  }
+}
+
+function pinnedReferences(root: string): Set<string> | null {
+  const references = new Set<string>()
+  const key = fs.realpathSync(root)
+  for (const read of binaryPins.get(key) ?? []) {
+    const pins = read()
+    if (pins === null) return null
+    for (const ref of pins) references.add(ref)
+  }
+  return references
+}
+
+export function binaryDir(root: string): string {
+  return path.join(root, "binary")
+}
+
+function syncDirectorySync(dir: string): void {
+  if (process.platform === "win32") return
+  const fd = fs.openSync(dir, "r")
+  try {
+    fs.fsyncSync(fd)
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+async function syncDirectoryAsync(dir: string): Promise<void> {
+  if (process.platform === "win32") return
+  const handle = await fsp.open(dir, "r")
+  try {
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+}
+
+/** Persist `bytes` synchronously and durably, returning its 64-hex SHA-256 ref. */
+export function writeBinarySync(root: string, bytes: Uint8Array): string {
+  const release = acquireWriterLease(root, "binary", { shared: true })
+  try {
+    const reference = createHash("sha256").update(bytes).digest("hex")
+    const dir = binaryDir(root)
+    const file = path.join(dir, reference)
+    if (fs.existsSync(file) && fs.statSync(file).size === bytes.byteLength) {
+      const now = new Date()
+      fs.utimesSync(file, now, now)
+      syncDirectorySync(dir)
+      return reference
+    }
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const staging = path.join(dir, `.tmp-${randomUUID()}`)
+    const fd = fs.openSync(staging, "wx", 0o600)
+    try {
+      let written = 0
+      while (written < bytes.byteLength) {
+        written += fs.writeSync(fd, bytes, written, bytes.byteLength - written)
+      }
+      fs.fsyncSync(fd)
+    } finally {
+      fs.closeSync(fd)
+    }
+    try {
+      fs.renameSync(staging, file)
+    } catch (error) {
+      fs.rmSync(staging, { force: true })
+      throw error
+    }
+    syncDirectorySync(dir)
+    return reference
+  } finally {
+    release()
+  }
+}
+
+/**
+ * Persist `bytes` asynchronously off the event loop (`fs.promises`), returning
+ * its 64-hex SHA-256 ref. Atomic temp-file + `fsync` + `rename` + dir `fsync`.
+ */
+export async function writeBinaryAsync(root: string, bytes: Uint8Array): Promise<string> {
+  const release = acquireWriterLease(root, "binary", { shared: true })
+  try {
+    const reference = createHash("sha256").update(bytes).digest("hex")
+    const dir = binaryDir(root)
+    const file = path.join(dir, reference)
+    try {
+      const stat = await fsp.stat(file)
+      if (stat.size === bytes.byteLength) {
+        const now = new Date()
+        await fsp.utimes(file, now, now)
+        await syncDirectoryAsync(dir)
+        return reference
+      }
+    } catch {
+      // File absent — write below.
+    }
+    await fsp.mkdir(dir, { recursive: true, mode: 0o700 })
+    const staging = path.join(dir, `.tmp-${randomUUID()}`)
+    const handle = await fsp.open(staging, "wx", 0o600)
+    try {
+      let written = 0
+      while (written < bytes.byteLength) {
+        const res = await handle.write(bytes, written, bytes.byteLength - written)
+        written += res.bytesWritten
+      }
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    try {
+      await fsp.rename(staging, file)
+    } catch (error) {
+      await fsp.rm(staging, { force: true }).catch(() => {})
+      throw error
+    }
+    await syncDirectoryAsync(dir)
+    return reference
+  } finally {
+    release()
+  }
+}
+
+/** Read and integrity-verify one side file (length + SHA-256). */
+export function readBinarySync(
+  root: string,
+  reference: string,
+  byteLength: number
+): Uint8Array<ArrayBuffer> {
+  if (!SHA256_HEX.test(reference)) {
+    throw new Error("invalid durability binary reference")
+  }
+  const file = path.join(binaryDir(root), reference)
+  if (!fs.existsSync(file)) {
+    throw new Error(`durability binary ${reference} is missing`)
+  }
+  const buf = fs.readFileSync(file)
+  const bytes = new Uint8Array(new ArrayBuffer(buf.byteLength))
+  bytes.set(buf)
+  if (bytes.byteLength !== byteLength) {
+    throw new Error(`durability binary ${reference} has the wrong length`)
+  }
+  if (createHash("sha256").update(bytes).digest("hex") !== reference) {
+    throw new Error(`durability binary ${reference} does not match its content hash`)
+  }
+  return bytes
+}
+
+/** Verify that a side file exists, has the right byte length, and matches SHA-256. */
+export function verifyBinarySync(root: string, reference: string, byteLength: number): void {
+  readBinarySync(root, reference, byteLength)
+}
+
+/**
+ * Remove side files (and abandoned `.tmp-` staging files) that `keep` does not
+ * reference and whose mtime is older than `graceMs`. Fenced with `.backup-writer.sqlite`
+ * so Host backups never lose a referenced binary mid-copy.
+ */
+export function pruneBinaries(
+  root: string,
+  keep: ReadonlySet<string>,
+  now: number = Date.now(),
+  graceMs: number = BINARY_PRUNE_GRACE_MS
+): string[] {
+  const dir = binaryDir(root)
+  if (!fs.existsSync(dir)) return []
+  let releaseBackup: () => void
+  try {
+    releaseBackup = acquireWriterLease(root, "backup")
+  } catch (error) {
+    if (error instanceof WriterBusyError) return []
+    throw error
+  }
+  try {
+    let releaseBinary: () => void
+    try {
+      releaseBinary = acquireWriterLease(root, "binary", { shared: true })
+    } catch (error) {
+      if (error instanceof WriterBusyError) return []
+      throw error
+    }
+    try {
+      const pins = pinnedReferences(root)
+      if (pins === null) return []
+      const removed: string[] = []
+      for (const name of fs.readdirSync(dir)) {
+        if (keep.has(name) || pins.has(name)) continue
+        if (!SHA256_HEX.test(name) && !name.startsWith(".tmp-")) continue
+        const file = path.join(dir, name)
+        const stat = fs.statSync(file, { throwIfNoEntry: false })
+        if (!stat || now - stat.mtimeMs < graceMs) continue
+        const currentPins = pinnedReferences(root)
+        if (currentPins === null || currentPins.has(name)) continue
+        fs.rmSync(file, { force: true })
+        removed.push(name)
+      }
+      if (removed.length > 0) syncDirectorySync(dir)
+      return removed.sort()
+    } finally {
+      releaseBinary()
+    }
+  } finally {
+    releaseBackup()
+  }
+}

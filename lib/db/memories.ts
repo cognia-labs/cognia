@@ -783,9 +783,10 @@ export async function listActiveProcedural(
 
 /** Count of active memories in a scope — used by the eviction cap. */
 export async function countActive(scope: MemoryScope, characterId?: string): Promise<number> {
-  const db = getDb()
-  const scoped = await db.memories.where("[scope+status]").equals([scope, "active"]).toArray()
-  return characterId ? scoped.filter((m) => m.characterId === characterId).length : scoped.length
+  const collection = getDb().memories.where("[scope+status]").equals([scope, "active"])
+  return characterId
+    ? collection.filter((m) => m.characterId === characterId).count()
+    : collection.count()
 }
 
 /** Hard-delete a single memory (user-initiated only). */

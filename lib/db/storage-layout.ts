@@ -22,6 +22,7 @@
 import Dexie from "dexie"
 
 import { withFusionDatabase } from "@/lib/router-fusion/gate/database-name"
+import { deletePluginDatabasesForMain } from "./plugin-databases"
 
 import { CURRENT_SCHEMA_VERSION } from "./schema"
 
@@ -76,6 +77,7 @@ export interface StorageLayoutDependencies {
   databaseExists: (databaseName: string) => Promise<boolean>
   openProbe: (databaseName: string) => Dexie
   deleteDatabase: (databaseName: string) => Promise<void>
+  listDatabaseNames?: () => Promise<string[]>
 }
 
 const defaultDependencies: StorageLayoutDependencies = {
@@ -155,6 +157,16 @@ export async function resetLocalDatabase(
   databaseName: string,
   dependencies: StorageLayoutDependencies = defaultDependencies
 ): Promise<void> {
+  // Delete per-plugin sibling DBs first so the best-effort directory probe on
+  // `databaseName` can still run when `databaseName` is readable; corrupt DBs
+  // fall back safely to `listDatabaseNames()`.
+  await deletePluginDatabasesForMain(databaseName, {
+    listDatabaseNames: dependencies.listDatabaseNames,
+    databaseExists: dependencies.databaseExists,
+    openProbe: dependencies.openProbe,
+    deleteDatabase: dependencies.deleteDatabase,
+    verifyDeleted: true,
+  })
   for (const name of withFusionDatabase(databaseName)) {
     await dependencies.deleteDatabase(name)
     if (await dependencies.databaseExists(name)) {

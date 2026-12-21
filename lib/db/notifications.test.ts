@@ -10,6 +10,7 @@ import {
   findByDedupeKey,
   findByOperationKey,
   patchNotification,
+  patchNotificationsBatch,
   patchUnseenNotifications,
   listNotifications,
   getBadgeCounts,
@@ -149,6 +150,27 @@ describe("patchNotification", () => {
 
   it("is a no-op for a missing id", async () => {
     await expect(patchNotification("ghost", { count: 9 })).resolves.toBeUndefined()
+  })
+
+  it("applies a batch of per-id patches across states and ignores missing ids", async () => {
+    await putNotification(rec({ id: "a", readState: "unseen", count: 1 }))
+    await putNotification(rec({ id: "b", readState: "seen", count: 2 }))
+    await putNotification(rec({ id: "c", readState: "read", count: 3 }))
+
+    await expect(patchNotificationsBatch(new Map())).resolves.toBeUndefined()
+
+    await patchNotificationsBatch(
+      new Map<string, Partial<NotificationRecord>>([
+        ["a", { readState: "read", updatedAt: 2000 }],
+        ["b", { readState: "done", updatedAt: 2001 }],
+        ["missing", { readState: "done", updatedAt: 2002 }],
+      ])
+    )
+
+    expect(await getNotification("a")).toMatchObject({ readState: "read", updatedAt: 2000 })
+    expect(await getNotification("b")).toMatchObject({ readState: "done", updatedAt: 2001 })
+    expect(await getNotification("c")).toMatchObject({ readState: "read", count: 3 })
+    expect(await getNotification("missing")).toBeUndefined()
   })
 })
 

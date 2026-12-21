@@ -248,6 +248,8 @@ export async function enqueueHostStateIntentIfAvailable(
     if (!confirmed?.hostId || confirmed.hostGeneration < 1) return null
 
     const rows = await db.mobileOutboundQueue
+      .where("command")
+      .equals("host_state_submit")
       .filter(
         (row) =>
           row.protocol === "host-state" &&

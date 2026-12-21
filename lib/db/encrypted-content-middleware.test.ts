@@ -1,4 +1,4 @@
-import "fake-indexeddb/auto"
+import "@/lib/db/sqlite-indexeddb/auto"
 import { spawnSync } from "node:child_process"
 
 import Dexie, {
@@ -8,6 +8,8 @@ import Dexie, {
   type DBCoreTable,
 } from "dexie"
 
+import { withStrictTransactionDeactivation } from "@/lib/db/sqlite-indexeddb"
+
 import {
   AccountContentCipher,
   __resetAccountContentCipherForTesting,
@@ -16,7 +18,10 @@ import {
 import {
   activeContentCacheKey,
   createEncryptedContentMiddleware,
+  decryptStoredRow,
+  ENCRYPTED_CONTENT_FIELD,
 } from "./encrypted-content-middleware"
+import { pluginDatabaseName } from "@/lib/runtime/plugin-database-name"
 import { CogniaDB } from "./schema"
 
 const DATABASE_NAME = "cognia-account-acct_crypto"
@@ -47,7 +52,7 @@ it("settles concurrent encrypted cursor reads in the native headless runtime", (
   // Resolve workspace dependencies at their owning package, as the Host does.
   const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=commonjs"], {
     input: `
-        require("fake-indexeddb/auto");
+        require("./lib/db/sqlite-indexeddb/auto");
         const Dexie = require("dexie");
         const { AccountContentCipher, activateAccountContentCipher } = require("./lib/accounts/content-cipher");
         const { createEncryptedContentMiddleware } = require("./lib/db/encrypted-content-middleware");
@@ -928,23 +933,7 @@ it("finishes the read when the transaction can no longer be held open", async ()
  * again until its next request event.
  */
 async function withSpecTransactionActivity<T>(run: () => Promise<T>): Promise<T> {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const FDBTransaction = require("fake-indexeddb/lib/FDBTransaction") as {
-    prototype: { _start(this: { _state: string }): void }
-  }
-  const proto = FDBTransaction.prototype
-  const original = proto._start
-  proto._start = function (this: { _state: string }) {
-    original.call(this)
-    setImmediate(() => {
-      if (this._state === "active") this._state = "inactive"
-    })
-  }
-  try {
-    return await run()
-  } finally {
-    proto._start = original
-  }
+  return withStrictTransactionDeactivation(run)
 }
 
 it("iterates encrypted rows by cursor on a transaction that deactivates between tasks", async () => {
@@ -994,5 +983,93 @@ it("iterates encrypted rows by cursor on a transaction that deactivates between 
     })
   } finally {
     db.close()
+  }
+})
+
+it("supports explicit shouldEncryptTable, decryptStoredRow, and ++id auto-increment encryption on plugin DBs", async () => {
+  const mainDb = `${DATABASE_NAME}-encrypted-v1`
+  const pluginDbName = pluginDatabaseName(mainDb, "strix-security")
+  const parentCipher = await AccountContentCipher.createForTesting("acct_crypto", mainDb)
+  activateAccountContentCipher(parentCipher)
+
+  const db = new Dexie(pluginDbName)
+  db.use(
+    createEncryptedContentMiddleware(pluginDbName, {
+      shouldEncryptTable: (name) => name === "pluginDataSnapshotRows" || name.includes(":"),
+    })
+  )
+  db.version(1).stores({
+    pluginDexieMeta: "&pluginId, appliedAt",
+    pluginDataSnapshotRows: "[snapshotId+table+chunk], snapshotId",
+    "strix-security:findings": "++id, runId, severity",
+  })
+
+  try {
+    // ++id bulkPut without explicit ids allocates monotonic keys and encrypts payload.
+    const findings = db.table<
+      { id?: number; runId: string; severity: string; detail: string },
+      number
+    >("strix-security:findings")
+    await findings.bulkPut([
+      { runId: "r1", severity: "high", detail: "SQL injection in login" },
+      { runId: "r1", severity: "low", detail: "Missing header" },
+    ])
+    const addedId = await findings.add({
+      runId: "r2",
+      severity: "critical",
+      detail: "RCE in upload",
+    })
+    expect(addedId).toBe(3)
+
+    const all = await findings.orderBy("id").toArray()
+    expect(all.map((row) => [row.id, row.detail])).toEqual([
+      [1, "SQL injection in login"],
+      [2, "Missing header"],
+      [3, "RCE in upload"],
+    ])
+
+    // Snapshot chunks are encrypted too, while pluginDexieMeta stays metadata-only.
+    await db.table("pluginDexieMeta").put({ pluginId: "strix-security", appliedAt: 10 })
+    await db.table("pluginDataSnapshotRows").put({
+      snapshotId: "snap-1",
+      table: "strix-security:findings",
+      chunk: 0,
+      values: all,
+    })
+
+    // Inspect raw native IDB store bytes directly — zero plaintext leak!
+    const rawFinding = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      const tx = db.backendDB().transaction("strix-security:findings", "readonly")
+      const req = tx.objectStore("strix-security:findings").get(1)
+      req.onsuccess = () => resolve(req.result as Record<string, unknown>)
+      req.onerror = () => reject(req.error)
+    })
+    expect(rawFinding[ENCRYPTED_CONTENT_FIELD]).toBeDefined()
+    expect(JSON.stringify(rawFinding)).not.toContain("SQL injection in login")
+
+    const rawChunk = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      const tx = db.backendDB().transaction("pluginDataSnapshotRows", "readonly")
+      const req = tx
+        .objectStore("pluginDataSnapshotRows")
+        .get(["snap-1", "strix-security:findings", 0])
+      req.onsuccess = () => resolve(req.result as Record<string, unknown>)
+      req.onerror = () => reject(req.error)
+    })
+    expect(rawChunk[ENCRYPTED_CONTENT_FIELD]).toBeDefined()
+    expect(JSON.stringify(rawChunk)).not.toContain("RCE in upload")
+
+    // Exported decryptStoredRow decrypts raw native cursor rows with explicit primaryKey.
+    const siblingCipher = parentCipher.deriveSiblingCipher(pluginDbName)
+    const decrypted = (await decryptStoredRow(
+      siblingCipher,
+      "strix-security:findings",
+      rawFinding,
+      1
+    )) as { id: number; detail: string }
+    expect(decrypted).toMatchObject({ id: 1, detail: "SQL injection in login" })
+  } finally {
+    db.close()
+    await Dexie.delete(pluginDbName)
+    __resetAccountContentCipherForTesting()
   }
 })

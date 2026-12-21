@@ -1,3 +1,4 @@
+import { isCliHost, isHeadlessHost } from "@/lib/platform/detect"
 import type { AppSettings, BuiltinToolsConfig } from "@cognia/agent-config-types"
 import {
   DEFAULT_BIOMETRIC_GUARD,
@@ -440,7 +441,21 @@ export async function discardRestoredProviderSecrets(ref: ProviderSecretsRef): P
   return next
 }
 
+// The dedicated CLI Host already resolved a private local provider profile.
+// Its native chat and teammate readers must see the same selection without
+// copying secrets into Dexie, a synced profile, or a renderer.
+let cliSession: { settings: AppSettings; db: ReturnType<typeof getDb> } | undefined
+export function bindCliSessionSettings(settings: AppSettings) {
+  if (!isCliHost() || !isHeadlessHost() || cliSession) throw new Error("CLI settings unavailable")
+  const binding = { settings, db: getDb() }
+  cliSession = binding
+  return () => {
+    if (cliSession === binding) cliSession = undefined
+  }
+}
+
 export async function getSettings(scope?: SettingsScope): Promise<AppSettings> {
+  if (!scope && cliSession && cliSession.db === getDb()) return structuredClone(cliSession.settings)
   return (await readSettingsWithSecrets(scope)).settings
 }
 

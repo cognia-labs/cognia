@@ -884,3 +884,27 @@ describe("connection closed mid-operation (plugin schema bump)", () => {
     expect(Date.parse(saved.webdavSync?.lastSyncAt ?? "")).toBe(saved.updatedAt)
   })
 })
+
+it("keeps standalone CLI provider selection in memory without changing the stored profile", async () => {
+  const { bindCliSessionSettings } = await import("./settings")
+  const g = globalThis as Record<string, unknown>
+  const cli = g.__COGNIA_CLI__,
+    headless = g.__COGNIA_HEADLESS__
+  const stored = await getSettings()
+  const profile = { ...stored, defaultModel: "test-local-model" }
+  expect(() => bindCliSessionSettings(profile)).toThrow()
+  try {
+    g.__COGNIA_CLI__ = g.__COGNIA_HEADLESS__ = true
+    const stop = bindCliSessionSettings(profile)
+    try {
+      expect((await getSettings()).defaultModel).toBe("test-local-model")
+      expect(() => bindCliSessionSettings(profile)).toThrow()
+    } finally {
+      stop()
+    }
+    expect((await getSettings()).defaultModel).toBe(stored.defaultModel)
+  } finally {
+    g.__COGNIA_CLI__ = cli
+    g.__COGNIA_HEADLESS__ = headless
+  }
+})

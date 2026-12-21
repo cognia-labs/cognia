@@ -415,9 +415,11 @@ export async function interruptBackgroundTasksOnBoot(
     // Outbox facts decide here: an open entry whose host stopped is
     // interrupted — EXCEPT renderer tasks whose `execution:job:<runId>` row is
     // durably parked in `waiting` awaiting user input/authorization (ADV05/O1).
-    const candidates = (await db.backgroundTasks.toArray()).filter(
+    const baseRows = options.host
+      ? await db.backgroundTasks.where("host").equals(options.host).toArray()
+      : await db.backgroundTasks.toArray()
+    const candidates = baseRows.filter(
       (row) =>
-        (!options.host || row.host === options.host) &&
         (row.ownerLease !== undefined || !options.isLive?.(row.runId)) &&
         !(row.host === "renderer" && row.ownerLease && row.ownerLease.expiresAt > at)
     )
