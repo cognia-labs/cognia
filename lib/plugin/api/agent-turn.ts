@@ -31,7 +31,7 @@
  * than denied, with the turn's wall clock stopped while it waits.
  */
 
-import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
+import { isPermissionMode, meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import { bindPersonalMessageRun } from "@/lib/execution/personal-marks"
 import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
 import { RunAndCaptureError } from "@/lib/ai/agent/execution/capture-types"
@@ -58,6 +58,8 @@ import {
   withTranscriptRuntimeLock,
 } from "@/lib/chat/transcript/revision-events"
 import { registerCaptureResponder } from "@/lib/ai/agent/execution/hitl/approval-registry"
+import { registerAgentRunController } from "@/lib/execution/control-handlers"
+import { getExecutionClockSignal } from "@/lib/execution/execution-clock"
 import { startToolExecutionRun, finishToolExecutionRun } from "@/lib/execution/acting-authority"
 import { applySdkEvent, sdkMediaPart, type UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import { applyExternalAgentEventToParts } from "@/lib/ai/agent/external/session/event-to-parts"
@@ -325,7 +327,7 @@ async function settleCompletedOperation(completion: AgentTurnOperationCompletion
     const saved = completion.usageBooking
     await bookTurnUsage(saved.booking, saved.sendOptions, saved.usage, saved.costAuthority)
   }
-  if (completion.approvalRunId) {
+  if (completion.approvalRunId && completion.approvalRunId !== completion.executionRunId) {
     const [{ getExecutionRun }, { AgentRunEventProducer }] = await Promise.all([
       import("@/lib/db/execution-runs"),
       import("@/lib/execution/sources/agent-turn"),
@@ -344,6 +346,19 @@ export async function runPluginAgentTurn(
   const cwd = request.cwd.trim()
   if (!prompt) throw new PluginAgentTurnError("runPluginAgentTurn requires a non-empty prompt")
   if (!cwd) throw new PluginAgentTurnError("runPluginAgentTurn requires an absolute cwd")
+  if (request.permissionMode !== undefined && !isPermissionMode(request.permissionMode)) {
+    throw new PluginAgentTurnError(
+      `runPluginAgentTurn: invalid permissionMode "${String(request.permissionMode)}"`
+    )
+  }
+  if (
+    request.composition?.authority !== undefined &&
+    !isPermissionMode(request.composition.authority)
+  ) {
+    throw new PluginAgentTurnError(
+      `runPluginAgentTurn: invalid composition.authority "${String(request.composition.authority)}"`
+    )
+  }
   const source = options.grantSource
   if (!source?.id?.trim()) {
     throw new PluginAgentTurnError("runPluginAgentTurn requires a host-attributed caller identity")
@@ -463,20 +478,8 @@ export async function runPluginAgentTurn(
       // The Host execution record must exist before history-bearing preambles
       // are resolved. A Bot/plugin request cannot declare its own readers.
       let sendOptions: SendOptions = { turnId: crypto.randomUUID() }
-
-      // Nobody is watching this turn. A permission request is answered here,
-      // by parking it for a person, rather than left to whichever shell-specific
-      // listener happens to exist (desktop: silent auto-deny; headless: a
-      // five-minute hang reported as a timeout).
       const origin = source.kind === "bot" ? "bot" : "plugin"
-      const permissions = createUnattendedPermissionResponder(origin, {
-        park: createUnattendedPark({
-          origin,
-          sessionId,
-          label: options.unattendedLabel ?? `Plugin turn: ${character.name}`,
-          ...(request.signal ? { signal: request.signal } : {}),
-        }),
-      })
+      const projectId = options.usage?.projectId ?? session?.projectId
       // Claimed before the send: the desktop chat runtime ingests this session's
       // stream too, and must leave the turn to the row booked below.
       const booking = options.usage
@@ -491,6 +494,10 @@ export async function runPluginAgentTurn(
       // Own transcript ingestion just as capture already owns permission responses.
       let releaseTranscript = registerCaptureResponder(sessionId, sendOptions.turnId, false, true)
       let entry: Awaited<ReturnType<typeof startToolExecutionRun>> | undefined
+      let permissions: ReturnType<typeof createUnattendedPermissionResponder> | undefined
+      let turnController: AbortController | undefined
+      let unregisterController: (() => void) | undefined
+      let cleanupSignalForwarders: (() => void) | undefined
       const turnDb = getDb()
       let consumedGeneration = session?.engineSession?.generation
       let consumedInvalidation = session?.engineSession?.invalidated
@@ -595,7 +602,43 @@ export async function runPluginAgentTurn(
         }
         entry = await startToolExecutionRun(sessionId, {
           ...(options.parentRunId ? { parentRunId: options.parentRunId } : {}),
+          ...(projectId ? { projectId } : {}),
           title: options.unattendedLabel ?? `Plugin turn: ${character.name}`,
+        })
+        turnController = new AbortController()
+        const parentSignal = options.parentRunId
+          ? getExecutionClockSignal(options.parentRunId)
+          : undefined
+        const forwardRequestAbort = () => turnController?.abort(request.signal?.reason)
+        const forwardParentAbort = () => turnController?.abort(parentSignal?.reason)
+        if (request.signal?.aborted) forwardRequestAbort()
+        else request.signal?.addEventListener("abort", forwardRequestAbort, { once: true })
+        if (parentSignal && parentSignal !== request.signal) {
+          if (parentSignal.aborted) forwardParentAbort()
+          else parentSignal.addEventListener("abort", forwardParentAbort, { once: true })
+        }
+        cleanupSignalForwarders = () => {
+          request.signal?.removeEventListener("abort", forwardRequestAbort)
+          if (parentSignal && parentSignal !== request.signal) {
+            parentSignal.removeEventListener("abort", forwardParentAbort)
+          }
+        }
+        unregisterController = registerAgentRunController(entry.id, turnController)
+        const effectiveProjectId = entry.projectId ?? projectId
+        // Nobody is watching this turn. Park permission requests directly on
+        // `entry.id` so the session keeps one live `agent-turn` execution run
+        // with full parent lineage, project scope, and Stop-control wiring.
+        permissions = createUnattendedPermissionResponder(origin, {
+          park: createUnattendedPark({
+            origin,
+            sessionId,
+            label: options.unattendedLabel ?? `Plugin turn: ${character.name}`,
+            existingRunId: entry.id,
+            ...(options.parentRunId ? { parentRunId: options.parentRunId } : {}),
+            ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
+            signal: turnController.signal,
+            ...(request.signal ? { clockSignal: request.signal } : {}),
+          }),
         })
         sendOptions = await resolveSendOptions({
           session: session ?? null,
@@ -613,9 +656,39 @@ export async function runPluginAgentTurn(
           if (booking) claimTurnUsage(sessionId, sendOptions.turnId)
         }
         if (request.permissionMode) {
-          const { resolveRunAuthority } = await import("@/lib/execution/run-authority")
-          const ceiling = (await resolveRunAuthority({ runId: entry.id })).inheritedAuthority
-            ?.permissionMode
+          const [
+            { resolveRunAuthority },
+            { foldCapabilityGrants },
+            { appPresetCatalog },
+            { autonomyAuthorityCap },
+          ] = await Promise.all([
+            import("@/lib/execution/run-authority"),
+            import("@cognia/agent-config-types/agent-capability-grant"),
+            import("@/lib/agent/composition/app-preset-catalog"),
+            import("@cognia/agent-config-types/agent-composition"),
+          ])
+          const resolvedAuthority = await resolveRunAuthority({ runId: entry.id })
+          const presetMaxAuthority = request.composition?.presetId
+            ? appPresetCatalog().find((preset) => preset.id === request.composition?.presetId)
+                ?.maxAuthority
+            : undefined
+          const autonomyCap = request.composition?.autonomy
+            ? autonomyAuthorityCap(request.composition.autonomy)
+            : undefined
+          const explicitCaps = [
+            resolvedAuthority.inheritedAuthority?.permissionMode,
+            resolvedAuthority.authority?.permissionMode,
+            sendOptions.runAuthority?.permissionMode,
+            foldCapabilityGrants(capabilityGrants)?.permissionMode,
+            request.composition?.authority,
+            presetMaxAuthority,
+            autonomyCap,
+          ].filter((mode): mode is NonNullable<SendOptions["permissionMode"]> =>
+            isPermissionMode(mode)
+          )
+          const ceiling = explicitCaps.reduce<
+            NonNullable<SendOptions["permissionMode"]> | undefined
+          >((current, next) => (current ? meetPermissionMode(current, next) : next), undefined)
           sendOptions.permissionMode = ceiling
             ? meetPermissionMode(ceiling, request.permissionMode)
             : request.permissionMode
@@ -633,7 +706,7 @@ export async function runPluginAgentTurn(
           surface: "plugin",
           agentId: character.id,
           agentKind: "plugin-turn",
-          ...(request.signal ? { signal: request.signal } : {}),
+          signal: turnController.signal,
         })
         const effectiveSendOptions = workspaceTurn?.options ?? sendOptions
         let settledSuccess = false
@@ -662,7 +735,7 @@ export async function runPluginAgentTurn(
                   projectionError = error
                 }
               },
-              ...(request.signal ? { signal: request.signal } : {}),
+              signal: turnController.signal,
               ...(request.timeoutMs ? { timeoutMs: request.timeoutMs } : {}),
               onPermissionRequest: permissions.onPermissionRequest,
               onSdkSessionId: saveResumeId,
@@ -702,7 +775,7 @@ export async function runPluginAgentTurn(
           if (workspaceTurn && !settledSuccess) {
             const isCaptureErr = turnError instanceof RunAndCaptureError
             const isAbortOrTimeout =
-              Boolean(request.signal?.aborted) ||
+              Boolean(turnController.signal.aborted || request.signal?.aborted) ||
               (isCaptureErr && (turnError.code === "aborted" || turnError.timedOut === true))
             // R3-2 + R3-3: only confirm stop on pre-dispatch failure or genuine
             // non-aborted, non-timeout `RunAndCaptureError` (never duck-type
@@ -879,6 +952,7 @@ export async function runPluginAgentTurn(
                   await turnDb.messages.bulkGet([userMessageId, ...replyMessageIds]),
                   sessionId
                 )
+                const approvalRunId = permissions?.runId() ?? null
                 const completion: AgentTurnOperationCompletion = {
                   version: 1,
                   operationId,
@@ -888,7 +962,8 @@ export async function runPluginAgentTurn(
                   replyMessageIds,
                   ...(transcriptDigest ? { transcriptDigest } : {}),
                   executionRunId: entry?.id,
-                  approvalRunId: permissions.runId(),
+                  approvalRunId:
+                    approvalRunId && approvalRunId !== entry?.id ? approvalRunId : null,
                   ...(booking
                     ? {
                         usageBooking: {
@@ -908,8 +983,8 @@ export async function runPluginAgentTurn(
                     sessionId,
                     text: result.text,
                     ...(result.messageId ? { messageId: result.messageId } : {}),
-                    status: permissions.needsApproval() ? "needs_approval" : "completed",
-                    ...(permissions.needsApproval()
+                    status: permissions?.needsApproval() ? "needs_approval" : "completed",
+                    ...(permissions?.needsApproval()
                       ? { needsApproval: [...permissions.denials] }
                       : {}),
                   },
@@ -951,6 +1026,9 @@ export async function runPluginAgentTurn(
           })
         } else await persistReply()
         replyCommitted = true
+        // Always drain parked approval cleanups BEFORE closing `entry.id` so
+        // `expireInterrupt` never races against a terminal execution run.
+        await permissions.finish("completed")
         await finishToolExecutionRun(entry.id)
       } catch (error) {
         await resumeWrites.catch(() => undefined)
@@ -962,7 +1040,9 @@ export async function runPluginAgentTurn(
           !(await userRowIntact().catch(() => true))
         )
           cancelForChangedUserRow("during dispatch")
-        const cancelled = request.signal?.aborted || !!dispatchCancellation
+        const cancelled =
+          Boolean(turnController?.signal.aborted || request.signal?.aborted) ||
+          !!dispatchCancellation
         // The engine already holds this prompt (and any partial reply) that the
         // canonical transcript will not; the next operation rebuilds from rows.
         if (engineDispatched && !replyCommitted && getDb() === turnDb) {
@@ -991,6 +1071,10 @@ export async function runPluginAgentTurn(
             console.warn("runPluginAgentTurn: engine context invalidation failed", cleanup)
           }
         }
+        // Drain parked approval cleanups BEFORE closing `entry.id` so
+        // `expireInterrupt` commits while the run is still non-terminal.
+        if (permissions && !replyCommitted)
+          await permissions.finish(cancelled ? "cancelled" : "failed")
         if (entry && !replyCommitted)
           await finishToolExecutionRun(entry.id, cancelled ? "cancelled" : true)
         // A turn that failed or was cancelled still paid for the calls it made.
@@ -1001,11 +1085,12 @@ export async function runPluginAgentTurn(
             usageTracker?.resolve(),
             sendOptions.execution?.runtimeAdapter === "claude-agent-sdk"
           )
-        if (!replyCommitted) await permissions.finish(cancelled ? "cancelled" : "failed")
         // Transports may wrap beforeSend errors as send_failed. Preserve the
         // cancellation established at the locked logical-message boundary.
         throw dispatchCancellation ?? error
       } finally {
+        unregisterController?.()
+        cleanupSignalForwarders?.()
         releaseTranscript()
       }
       if (booking)
@@ -1015,7 +1100,6 @@ export async function runPluginAgentTurn(
           usageTracker?.resolve(result.usage),
           sendOptions.execution?.runtimeAdapter === "claude-agent-sdk"
         )
-      await permissions.finish("completed")
 
       return bindPersonalEgressOptions<PluginAgentTurnResult>(
         {

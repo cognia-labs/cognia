@@ -46,6 +46,8 @@ import {
   findArchivedWorkspace,
 } from "@/lib/workspace/archived-workspace"
 import { NEEDS_APPROVAL_STATUS } from "@/lib/ai/agent/execution/permissions/unattended-responder"
+import { UNATTENDED_PARK_TTL_MS } from "@/lib/ai/agent/execution/permissions/unattended-park"
+import { startManagedExecutionClock } from "@/lib/execution/execution-clock"
 import { expireRunInterruptFromSource } from "@/lib/execution/run-control"
 import { readBotTriggerState, writeBotTriggerState } from "@/lib/db/bot-installations"
 import { resolveBotExecutionComposition, resolveBotPolicy } from "@/lib/bot/policy/ceilings"
@@ -71,6 +73,7 @@ import {
   type BotExecutorFn,
 } from "./executors/types"
 import {
+  BotRunApprovalWaitBudgetError,
   BotRunBudgetSpentError,
   BotRunCancelledError,
   BotRunParkedError,
@@ -184,6 +187,7 @@ export async function cancelAcceptedBotDeliveries(
   operationId?: string
 ): Promise<number> {
   const db = getDb()
+  const expiredRootInterrupts: Array<{ runId: string; interruptId: string }> = []
   const rows = await db.transaction(
     "rw",
     [
@@ -236,6 +240,7 @@ export async function cancelAcceptedBotDeliveries(
                 status: "expired",
                 resolvedAt: now,
               })
+              expiredRootInterrupts.push({ runId: run.id, interruptId: interrupt.id })
               await appendRunEventInsideTransaction(
                 db,
                 run.id,
@@ -264,11 +269,16 @@ export async function cancelAcceptedBotDeliveries(
       return accepted
     }
   )
-  for (const delivery of rows) await stopBotExecution(delivery.runId ?? botRunId(delivery.id))
+  for (const delivery of rows) {
+    await stopBotExecution(delivery.runId ?? botRunId(delivery.id), expiredRootInterrupts)
+  }
   return rows.length
 }
 
-async function stopBotExecution(runId: string): Promise<void> {
+async function stopBotExecution(
+  runId: string,
+  expiredRootInterrupts: readonly { runId: string; interruptId: string }[] = []
+): Promise<void> {
   const db = getDb()
   cancelLiveBotRun(runId)
   // Admission records survive a crashed/parked parent. Do not rely on a live controller.
@@ -291,8 +301,81 @@ async function stopBotExecution(runId: string): Promise<void> {
     const { controlSquadRun } = await import("@/lib/squads/durable/durable-control")
     await controlSquadRun({ runId }, "stop")
   }
+  const [{ stopRunTree }, { flattenTree, readRunSubtree }, { announceRunApprovalResolved }] =
+    await Promise.all([
+      import("@/lib/execution/run-control"),
+      import("@/lib/execution/run-tree"),
+      import("@/lib/execution/run-approval-push"),
+    ])
+  const subtree = await readRunSubtree(runId).catch(() => undefined)
+  if (subtree) {
+    // Stop live direct children (and their subtrees) BEFORE settling rows so
+    // `stopRunTree` reaches active `agent-turn` controllers and `job` stops
+    // without re-entering the `bot` root handler.
+    for (const directChild of subtree.children) {
+      await stopRunTree(directChild.item.id, {
+        idempotencyKey: `bot-cancel-child:${runId}:${directChild.item.id}`,
+        actor: { remoteUserId: "bot:cancel" },
+      }).catch(() => undefined)
+    }
+    for (const node of flattenTree(subtree.children)) {
+      const child = node.item
+      const childInterrupts = await db.executionRunInterrupts
+        .where("runId")
+        .equals(child.id)
+        .toArray()
+      for (const interrupt of childInterrupts) {
+        if (interrupt.status !== "pending") continue
+        await expireRunInterruptFromSource(child.id, interrupt.id).catch(() => undefined)
+        await announceRunApprovalResolved({
+          interruptId: interrupt.id,
+          runId: child.id,
+          status: "expired",
+        }).catch(() => undefined)
+      }
+      const latestChild = await getExecutionRun(child.id)
+      if (
+        latestChild &&
+        !isTerminalRunStatus(latestChild.status) &&
+        latestChild.kind === "agent-turn"
+      ) {
+        await runEventJournal
+          .append(
+            child.id,
+            semanticRunEvent(
+              "run.cancelled",
+              {},
+              { ts: Date.now(), sourceEventId: `cancel:${child.id}` }
+            )
+          )
+          .catch(() => undefined)
+        await settleRun(child.id, "cancelled", Date.now())
+      }
+    }
+  }
+  const announcedInterruptIds = new Set<string>()
+  for (const expired of expiredRootInterrupts) {
+    if (expired.runId !== runId || announcedInterruptIds.has(expired.interruptId)) continue
+    announcedInterruptIds.add(expired.interruptId)
+    await announceRunApprovalResolved({
+      interruptId: expired.interruptId,
+      runId,
+      status: "expired",
+    }).catch(() => undefined)
+  }
   const interrupts = await db.executionRunInterrupts.where("runId").equals(runId).toArray()
-  for (const interrupt of interrupts) await expireRunInterruptFromSource(runId, interrupt.id)
+  for (const interrupt of interrupts) {
+    if (interrupt.status !== "pending") continue
+    await expireRunInterruptFromSource(runId, interrupt.id)
+    if (!announcedInterruptIds.has(interrupt.id)) {
+      announcedInterruptIds.add(interrupt.id)
+      await announceRunApprovalResolved({
+        interruptId: interrupt.id,
+        runId,
+        status: "expired",
+      }).catch(() => undefined)
+    }
+  }
   const run = await getExecutionRun(runId)
   if (run && !isTerminalRunStatus(run.status)) {
     await runEventJournal.append(
@@ -328,6 +411,9 @@ export type BotRunOutcome =
   | { status: "unavailable"; runId: string; error: string }
   | { status: "cancelled"; runId: string }
 
+/** Cumulative in-process approval-wait ceiling per segment (2x single park TTL). */
+export const BOT_MAX_APPROVAL_WAIT_MS = 2 * UNATTENDED_PARK_TTL_MS
+
 export interface RunBotDeliveryInput {
   delivery: BotEventDeliveryRow
   resolved: InstalledBot
@@ -338,6 +424,8 @@ export interface RunBotDeliveryInput {
   now?: () => number
   stepDeps?: BotStepDeps
   signal?: AbortSignal
+  /** Override the cumulative in-process approval-wait ceiling (ms), mainly for tests. */
+  maxApprovalWaitMs?: number
 }
 
 async function settleRun(runId: string, status: ExecutionRunStatus, ts: number): Promise<void> {
@@ -692,24 +780,37 @@ export async function runBotDelivery(input: RunBotDeliveryInput): Promise<BotRun
   input.signal?.addEventListener("abort", abort, { once: true })
   if (input.signal?.aborted) controller.abort()
   // The budget is execution time summed over every attempt and resumed
-  // segment. A parked wait does not spend it, and a run that parks does not
-  // start a fresh budget on each entry. Measured on the clock `setTimeout`
-  // runs on, not the injectable `now`.
+  // segment. A parked wait (durable `BotRunParkedError` OR in-process
+  // `createUnattendedPark`) does not spend execution time, and cumulative
+  // in-process approval waits are bounded separately by `maxApprovalWaitMs` so
+  // repeated tool prompts cannot hold runner/broker leases indefinitely.
   const budgetMs = resolved.policy.maxRunDurationMs
-  const segmentStartedAt = Date.now()
+  const maxApprovalWaitMs = input.maxApprovalWaitMs ?? BOT_MAX_APPROVAL_WAIT_MS
   const remainingMs = budgetMs ? budgetMs - (await readBotRunExecutionMs(runId)) : undefined
   // Spending the budget is the run's own outcome, not somebody's cancel: it
   // fails, so the run says why and a `bot.run.failed` subscriber hears of it.
   // Only when nothing stopped the run first, so a cancel stays a cancel.
   let budgetSpent = false
+  let approvalWaitSpent = false
   const spendBudget = () => {
     if (controller.signal.aborted) return
     budgetSpent = true
     controller.abort()
   }
+  const spendApprovalWait = () => {
+    if (controller.signal.aborted) return
+    approvalWaitSpent = true
+    controller.abort()
+  }
   if (remainingMs !== undefined && remainingMs <= 0) spendBudget()
-  const executionTimer =
-    remainingMs !== undefined && remainingMs > 0 ? setTimeout(spendBudget, remainingMs) : undefined
+  const clock = startManagedExecutionClock({
+    controller,
+    runId,
+    ...(remainingMs !== undefined && remainingMs > 0 ? { timeoutMs: remainingMs } : {}),
+    maxHoldMs: maxApprovalWaitMs,
+    onTimeout: spendBudget,
+    onHoldBudgetExhausted: spendApprovalWait,
+  })
 
   const config = await pinnedRunConfig(
     runId,
@@ -754,6 +855,7 @@ export async function runBotDelivery(input: RunBotDeliveryInput): Promise<BotRun
     composition,
     policy: resolved.policy,
     ...(input.cwd ? { cwd: input.cwd } : {}),
+    remainingExecutionMs: () => clock.remainingExecutionMs(),
   }
 
   const executor =
@@ -904,10 +1006,18 @@ export async function runBotDelivery(input: RunBotDeliveryInput): Promise<BotRun
     // attempt, or undo a cancellation already committed by the control gate.
     if (!(await stillOwnsDelivery())) return { status: "cancelled", runId }
     // Whatever the handler threw on its way out (its own cancellation error,
-    // or a park it was about to make), the run ended because its budget did.
-    const error = budgetSpent ? new BotRunBudgetSpentError(budgetMs ?? 0) : thrown
+    // an inner capture timeout firing milliseconds before the outer clock, or
+    // a park it was about to make), the run ended because its budget did.
+    const executionBudgetExhausted =
+      budgetSpent || (budgetMs !== undefined && (clock.remainingExecutionMs() ?? 1) <= 0)
+    const error = executionBudgetExhausted
+      ? new BotRunBudgetSpentError(budgetMs ?? 0)
+      : approvalWaitSpent
+        ? new BotRunApprovalWaitBudgetError(maxApprovalWaitMs)
+        : thrown
     if (
-      !budgetSpent &&
+      !executionBudgetExhausted &&
+      !approvalWaitSpent &&
       (error instanceof BotRunCancelledError ||
         controller.signal.aborted ||
         (error instanceof Error &&
@@ -957,10 +1067,14 @@ export async function runBotDelivery(input: RunBotDeliveryInput): Promise<BotRun
 
     const message = error instanceof Error ? error.message : String(error)
     const unavailable = error instanceof BotExecutorUnavailableError
-    // Neither is retried: an unavailable executor meets the same refusal, and
-    // a spent budget is summed over attempts, so a retry would have none.
+    // Neither is retried: an unavailable executor meets the same refusal, a
+    // spent execution budget is summed over attempts so a retry would have
+    // none, and an exhausted approval-wait budget needs human intervention.
     // Replay mints a fresh run, which starts with a budget of its own.
-    const final = unavailable || error instanceof BotRunBudgetSpentError
+    const final =
+      unavailable ||
+      error instanceof BotRunBudgetSpentError ||
+      error instanceof BotRunApprovalWaitBudgetError
     // The attempt's outcome, its journal entries and the event a terminal
     // failure owes commit together: a dead letter whose run still reads
     // `running`, or a failed run nobody subscribed ever hears of, are both one
@@ -1035,10 +1149,10 @@ export async function runBotDelivery(input: RunBotDeliveryInput): Promise<BotRun
     // A parked intent recorded by a cross-process host call must not outlive
     // the attempt that recorded it: a stale entry would park the next entry.
     clearPendingPark(runId)
-    if (executionTimer) clearTimeout(executionTimer)
+    clock.clear()
     input.signal?.removeEventListener("abort", abort)
     if (budgetMs) {
-      await addBotRunExecutionMs(runId, Date.now() - segmentStartedAt).catch(() => undefined)
+      await addBotRunExecutionMs(runId, clock.elapsedActiveMs()).catch(() => undefined)
     }
   }
 }

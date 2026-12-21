@@ -171,6 +171,7 @@ export async function startToolExecutionRun(
   options: {
     runId?: string
     parentRunId?: string
+    projectId?: string
     authority?: RunAuthorityV1
     /** Persisted Host ceiling of the recovered journal attempt, not run options. */
     recoveryAuthority?: RunAuthorityV1
@@ -320,6 +321,7 @@ export async function startToolExecutionRun(
               ]
         )
       }
+      const effectiveProjectId = options.projectId ?? parent?.projectId
       await db.executionRuns.add({
         id,
         sessionId,
@@ -330,6 +332,7 @@ export async function startToolExecutionRun(
         currentRevision: 0,
         startedAt: now,
         updatedAt: now,
+        ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
         ...(options.recoveryAuthority
           ? { recoveryAuthority: inheritableRunAuthority(options.recoveryAuthority) }
           : {}),
@@ -399,14 +402,21 @@ export async function finishToolExecutionRun(
     const run = await getExecutionRun(runId)
     if (!run) return
     if (isTerminalRunStatus(run.status)) return
-    await runEventJournal.append(
-      runId,
-      semanticRunEvent(
-        failed === "cancelled" ? "run.cancelled" : failed ? "run.failed" : "run.completed",
-        {},
-        { sourceEventId: `tool-entry:${runId}:finished` }
+    try {
+      await runEventJournal.append(
+        runId,
+        semanticRunEvent(
+          failed === "cancelled" ? "run.cancelled" : failed ? "run.failed" : "run.completed",
+          {},
+          { sourceEventId: `tool-entry:${runId}:finished` }
+        )
       )
-    )
+    } catch (error) {
+      // Another cancellation path (e.g. `stopBotExecutions`) may have settled
+      // this child run between the read above and the journal transaction.
+      const latest = await getExecutionRun(runId).catch(() => undefined)
+      if (!latest || !isTerminalRunStatus(latest.status)) throw error
+    }
   } finally {
     for (const [sessionId, activeRunId] of activeToolRuns) {
       if (activeRunId === runId) activeToolRuns.delete(sessionId)

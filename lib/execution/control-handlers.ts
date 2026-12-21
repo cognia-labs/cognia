@@ -39,7 +39,7 @@ import {
 } from "./run-retry-registry"
 import { currentDelegationAttempts } from "./delegation"
 import { isLiveRunStatus } from "./run-status"
-import { hasRunStop, stopRegisteredRun } from "./run-stops"
+import { hasRunStop, registerRunStop, stopRegisteredRun } from "./run-stops"
 import { notifyAgentRunResumed } from "./run-resume-listeners"
 import {
   registerHeldSteerSettler,
@@ -200,7 +200,13 @@ const securityScanControllers = new Map<string, AbortController>()
 
 export function registerAgentRunController(runId: string, controller: AbortController): () => void {
   agentControllers.set(runId, controller)
+  // Also wire into `run-stops` so `stopRunTree` can abort live agent-turn
+  // descendants even in headless/test hosts where control handlers are not installed.
+  const unregisterStop = registerRunStop(runId, (reason) => {
+    controller.abort(reason ?? "execution_run_stopped")
+  })
   return () => {
+    unregisterStop()
     if (agentControllers.get(runId) === controller) agentControllers.delete(runId)
   }
 }

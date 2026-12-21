@@ -952,13 +952,22 @@ export async function executeRunControlCommandUnlocked(
       .executionRunInterrupts.where("[runId+status]")
       .equals([run.id, "pending"])
       .toArray()
-    interrupt = command.interruptId
-      ? pendingForRun.find((row) => row.id === command.interruptId)
-      : pendingForRun
-          .filter((row) =>
-            Boolean((row.subject as { externalTaskPause?: unknown } | undefined)?.externalTaskPause)
-          )
-          .sort((a, b) => b.createdAt - a.createdAt)[0]
+    if (command.interruptId) {
+      interrupt = pendingForRun.find((row) => row.id === command.interruptId)
+      if (!interrupt) {
+        const { safeStableActivityId } = await import("./run-activity")
+        const matches = pendingForRun.filter(
+          (row) => safeStableActivityId(row.id) === command.interruptId
+        )
+        if (matches.length === 1) interrupt = matches[0]
+      }
+    } else {
+      interrupt = pendingForRun
+        .filter((row) =>
+          Boolean((row.subject as { externalTaskPause?: unknown } | undefined)?.externalTaskPause)
+        )
+        .sort((a, b) => b.createdAt - a.createdAt)[0]
+    }
     if (!interrupt) {
       return reject(command, "interrupt_not_found", run.currentRevision)
     }
@@ -1012,7 +1021,11 @@ export async function executeRunControlCommandUnlocked(
         }, INTERRUPT_CLAIM_RENEW_INTERVAL_MS)
       : undefined
   try {
-    outcome = await handler(command, { interruptClaimToken: claimToken })
+    // Forward the resolved canonical interrupt primary key to handlers:
+    // callers reading `latestSnapshot.pendingInterrupt.id` may supply a
+    // `safeStableActivityId`-hashed token when the raw id exceeds 96 chars.
+    const handlerCommand = interrupt ? { ...command, interruptId: interrupt.id } : command
+    outcome = await handler(handlerCommand, { interruptClaimToken: claimToken })
     // Stopping a run stops the tree under it. A child that refuses does not
     // undo the stop the person asked for.
     if (command.action === "stop") {

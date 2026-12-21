@@ -516,6 +516,17 @@ describe("createAgentTurnBotExecutor", () => {
     expect(run.mock.calls[0][0].timeoutMs).toBe(30_000)
   })
 
+  it("prefers remainingExecutionMs over the full maxRunDurationMs ceiling", async () => {
+    const run = jest.fn().mockResolvedValue({ sessionId: "s1", text: "" })
+    await createAgentTurnBotExecutor({ run })(
+      ctx({
+        policy: { maxRunDurationMs: 30_000 },
+        remainingExecutionMs: () => 12_500,
+      })
+    )
+    expect(run.mock.calls[0][0].timeoutMs).toBe(12_500)
+  })
+
   it("runs the turn inside a step, so a re-entry replays instead of re-sending", async () => {
     const run = jest.fn().mockResolvedValue({ text: "done", sessionId: "s1" })
     const memoized = { text: "from the first attempt", sessionId: "s0" }

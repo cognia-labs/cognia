@@ -46,8 +46,11 @@ import { SandboxRunReceipts } from "@/components/agent/external-agent/sandbox-ru
 import { RunOperationsTab } from "./run-operations-tab"
 import { RunNotificationsTab } from "./run-notifications-tab"
 import { useExecutionRunDetail } from "@/hooks/agent-runs/use-execution-run-detail"
+import { useHostProfile } from "@/hooks/use-host-profile"
 import { changeKindLabelKey, changesAreComplete } from "@/lib/execution/run-detail-model"
 import { runKindLabelKey } from "@/lib/execution/cockpit-model"
+import { safeStableActivityId } from "@/lib/execution/run-activity"
+import { dispatchInterruptApproval } from "@/lib/execution/run-control-dispatch"
 import type { RunControlActions, RunControlOutcome } from "@/hooks/agent-runs/use-agent-run-actions"
 import type { UnifiedExecutionRow } from "@/lib/execution/monitor-model"
 import {
@@ -127,11 +130,13 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
   const format = useFormatter()
   const now = useNow({ updateInterval: 60_000 })
   const t = useTranslations("agentRuns")
+  const hostProfile = useHostProfile()
   const { run, detail, interrupts, journalAvailable, isLoading, botResult, botCost } =
     useExecutionRunDetail(row.runId)
   const [outcome, setOutcome] = useState<RunControlOutcome | null>(null)
   const [lastAction, setLastAction] = useState<RunControlAction | null>(null)
   const [steerText, setSteerText] = useState("")
+  const [busyChildRunIds, setBusyChildRunIds] = useState<ReadonlySet<string>>(() => new Set())
   const controlRow = run?.latestSnapshot
     ? { ...row, allowedActions: run.latestSnapshot.allowedActions }
     : row
@@ -143,6 +148,21 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
   // Only a Squad run has consensus and delegations to show.
   const squadRun = isSquadRun(row)
 
+  const ownRunId = run?.id ?? row.runId
+  const pendingSnapshotId = run?.latestSnapshot?.pendingInterrupt?.id
+  const isOwnInterrupt = (interrupt: Pick<ExecutionRunInterrupt, "runId">) =>
+    !interrupt.runId || !ownRunId || interrupt.runId === ownRunId
+  const matchesPendingInterrupt = (interrupt: Pick<ExecutionRunInterrupt, "id" | "runId">) =>
+    Boolean(
+      pendingSnapshotId &&
+      isOwnInterrupt(interrupt) &&
+      (interrupt.id === pendingSnapshotId ||
+        safeStableActivityId(interrupt.id) === pendingSnapshotId)
+    )
+  const pendingOwnInterrupt = interrupts.find(
+    (interrupt) => interrupt.status === "pending" && matchesPendingInterrupt(interrupt)
+  )
+
   const dispatch = async (
     action: RunControlAction,
     steerMessage?: string,
@@ -153,6 +173,11 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
       ...(steerMessage ? { steerMessage } : {}),
       ...(reviewDecision ? { reviewDecision } : {}),
       ...(deliveryAnswer ? { deliveryAnswer } : {}),
+      ...((action === "approve" || action === "deny") &&
+      pendingOwnInterrupt &&
+      pendingOwnInterrupt.id !== pendingSnapshotId
+        ? { interruptId: pendingOwnInterrupt.id }
+        : {}),
       ...((action === "approve" || action === "deny") && run ? { reviewedRun: run } : {}),
     })
     setLastAction(action)
@@ -162,6 +187,35 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
     if (result.accepted && action === "steer") setSteerText("")
   }
 
+  const dispatchChildApproval = async (
+    interrupt: ExecutionRunInterrupt,
+    action: "approve" | "deny"
+  ) => {
+    setBusyChildRunIds((current) => {
+      const next = new Set(current)
+      next.add(interrupt.runId)
+      return next
+    })
+    try {
+      const result = await dispatchInterruptApproval({
+        runId: interrupt.runId,
+        interruptId: interrupt.id,
+        action,
+        surface: "cockpit",
+        hostProfile,
+      })
+      setLastAction(action)
+      setOutcome(result)
+    } finally {
+      setBusyChildRunIds((current) => {
+        if (!current.has(interrupt.runId)) return current
+        const next = new Set(current)
+        next.delete(interrupt.runId)
+        return next
+      })
+    }
+  }
+
   // The Squad review waiting on a person, if the pending interrupt is one.
   // Its typed form replaces the bare Approve / Deny buttons: the gate refuses
   // an approve that does not say how much budget, which teammates or which
@@ -169,7 +223,7 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
   const pendingReview = interrupts.find(
     (interrupt) =>
       interrupt.status === "pending" &&
-      interrupt.id === run?.latestSnapshot?.pendingInterrupt?.id &&
+      matchesPendingInterrupt(interrupt) &&
       isRenderableSquadReview(interrupt)
   )
   // A delivery decision (ADR-0264 §4) is answered approve, revise with what
@@ -177,14 +231,21 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
   // not say "revise".
   const pendingDeliveryDecision = interrupts.find(
     (interrupt): interrupt is ExecutionRunInterrupt & DeliveryDecisionFormInterrupt =>
-      isPendingDeliveryDecision(interrupt) &&
-      interrupt.id === run?.latestSnapshot?.pendingInterrupt?.id
+      isPendingDeliveryDecision(interrupt) && matchesPendingInterrupt(interrupt)
   )
   const pendingBotApproval = interrupts.find(
     (interrupt) =>
       interrupt.type === "bot_approval" &&
       interrupt.status === "pending" &&
-      interrupt.id === run?.latestSnapshot?.pendingInterrupt?.id
+      matchesPendingInterrupt(interrupt)
+  )
+  // Child `agent-turn` tool approvals parked under a Bot run: answered directly
+  // against `interrupt.runId` (never `botRunId`, whose control handler is a no-op).
+  const pendingChildToolApprovals = interrupts.filter(
+    (interrupt) =>
+      interrupt.type === "tool_approval" &&
+      interrupt.status === "pending" &&
+      Boolean(interrupt.runId && ownRunId && interrupt.runId !== ownRunId)
   )
   // A Router + Fusion delegate run parked on a person (ADR-0188). Like the
   // Squad review above, its decision is typed — what is approved is a digest
@@ -194,7 +255,7 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
     (interrupt) =>
       isFusionApprovalInterrupt(interrupt) &&
       interrupt.status === "pending" &&
-      interrupt.id === run?.latestSnapshot?.pendingInterrupt?.id
+      matchesPendingInterrupt(interrupt)
   )
   // The fusion run whose delegate review this pane shows. A `fusion` row IS
   // one. A workflow or Squad run carries one when a delegate step parked its
@@ -320,6 +381,40 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
           )}
         </section>
       )}
+
+      {pendingChildToolApprovals.map((interrupt) => {
+        const itemBusy = busyChildRunIds.has(interrupt.runId)
+        return (
+          <section
+            key={interrupt.id}
+            data-testid={`child-tool-approval-${interrupt.id}`}
+            className="space-y-2 rounded-md border p-3"
+            aria-label={t("botApproval.commandTitle")}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-medium">{interruptTitleOf(interrupt, t)}</h3>
+              {interrupt.toolName ? (
+                <Badge variant="outline" className="text-[10px]">
+                  {interrupt.toolName}
+                </Badge>
+              ) : null}
+            </div>
+            <div className="flex gap-2">
+              {(["approve", "deny"] as const).map((action) => (
+                <Button
+                  key={action}
+                  size="sm"
+                  variant={action === "deny" ? "destructive" : "outline"}
+                  disabled={itemBusy}
+                  onClick={() => void dispatchChildApproval(interrupt, action)}
+                >
+                  {t(`actions.${action}`)}
+                </Button>
+              ))}
+            </div>
+          </section>
+        )
+      })}
 
       {/* A Router + Fusion run (`kind: "fusion"`), or a workflow / Squad run
           one of whose delegate steps raised its approval here. The pane

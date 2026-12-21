@@ -1409,8 +1409,27 @@ function createAgentAPI(pluginId: string, manager: PluginManager): PluginAgentAP
           'agent.runCharacterTurn requires the "agent:control" permission — declare it in the plugin manifest.'
         )
       }
-      const { runPluginAgentTurn } = await import("../api/agent-turn")
-      return runPluginAgentTurn(request, { grantSource: { kind: "plugin", id: pluginId } })
+      // Capture Host invocation lineage synchronously before any dynamic import.
+      const hostParent = pluginChildRunOrigin(pluginId, request.signal)
+      const [{ runPluginAgentTurn }, { authorityParentRunId }, { personalOperationSources }] =
+        await Promise.all([
+          import("../api/agent-turn"),
+          import("@/lib/execution/acting-authority"),
+          import("@/lib/execution/personal-operation"),
+        ])
+      const parentRunId = await authorityParentRunId(hostParent)
+      if (
+        hostParent &&
+        (hostParent.personalEgressBlocked ||
+          (!parentRunId && personalOperationSources(hostParent)?.length))
+      ) {
+        const { assertPersonalEgress } = await import("@/lib/execution/personal-egress")
+        await assertPersonalEgress(hostParent)
+      }
+      return runPluginAgentTurn(request, {
+        grantSource: { kind: "plugin", id: pluginId },
+        ...(parentRunId ? { parentRunId } : {}),
+      })
     },
 
     runStreamed: (prompt: string, options: PluginAgentRunOptions = {}): PluginAgentRun => {

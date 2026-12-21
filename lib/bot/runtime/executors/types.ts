@@ -30,6 +30,8 @@ export interface BotExecutorContext extends BotRunContextV1 {
   policy: PluginBotPolicyV1
   /** Working directory the run resolved to, when it has one. */
   cwd?: string
+  /** Remaining active execution-time budget in ms, when bounded. */
+  remainingExecutionMs?: () => number | undefined
 }
 
 export type BotExecutorFn = (

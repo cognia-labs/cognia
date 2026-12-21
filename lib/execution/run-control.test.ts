@@ -1153,3 +1153,118 @@ describe("WP4 interrupt authority", () => {
     expect(run?.status).not.toBe("recovery_required")
   })
 })
+
+describe("hashed safeStableActivityId interrupt resolution", () => {
+  it("forwards the canonical raw interrupt.id to the handler when callers send a hashed token", async () => {
+    const { safeStableActivityId } = await import("./run-activity")
+    const longSessionId = `s_agent_turn_${"a".repeat(64)}`
+    const runId = `execution:tool:${"1".repeat(36)}`
+    const rawInterruptId = `tool-interrupt:${runId}:${"2".repeat(36)}`
+    const hashedId = safeStableActivityId(rawInterruptId)
+    expect(hashedId).not.toBe(rawInterruptId)
+    expect(hashedId).toMatch(/^opaque-/)
+
+    await createExecutionRun({
+      id: runId,
+      kind: "agent-turn",
+      sourceId: runId,
+      sessionId: longSessionId,
+      title: "Bot turn",
+      status: "running",
+      currentRevision: 0,
+      startedAt: 1,
+      updatedAt: 1,
+    })
+    await createRunInterrupt({
+      id: rawInterruptId,
+      runId,
+      type: "tool_approval",
+      status: "pending",
+      title: "Approve Bash",
+      toolName: "Bash",
+      requestDigest: "req-1",
+      createdAt: 10,
+      expiresAt: Date.now() + 60_000,
+    })
+
+    const receivedInterruptIds: Array<string | undefined> = []
+    const unregister = registerRunControlHandler("agent-turn", async (cmd) => {
+      receivedInterruptIds.push(cmd.interruptId)
+      const row = cmd.interruptId
+        ? await getDb().executionRunInterrupts.get(cmd.interruptId)
+        : undefined
+      if (!row) throw new Error("Agent permission request cannot be resumed")
+    })
+    try {
+      const current = (await getDb().executionRuns.get(runId))!
+      const result = await executeRunControlCommand(
+        {
+          runId,
+          action: "approve",
+          idempotencyKey: "cockpit:hashed-approve:1",
+          expectedRevision: current.currentRevision,
+          actor: { remoteUserId: "operator-1" },
+          interruptId: hashedId,
+        },
+        { operatorIds: ["operator-1"] }
+      )
+      expect(result.accepted).toBe(true)
+      expect(receivedInterruptIds).toEqual([rawInterruptId])
+      expect((await getDb().executionRunInterrupts.get(rawInterruptId))?.status).toBe("approved")
+    } finally {
+      unregister()
+    }
+  })
+
+  it("resolves hashed interrupt IDs on job resume commands too", async () => {
+    const { safeStableActivityId } = await import("./run-activity")
+    const runId = `execution:job:${"3".repeat(36)}`
+    const rawInterruptId = `external-task-pause:${runId}:${"4".repeat(48)}`
+    const hashedId = safeStableActivityId(rawInterruptId)
+    expect(hashedId).toMatch(/^opaque-/)
+
+    await createExecutionRun({
+      id: runId,
+      kind: "job",
+      sourceId: "job-1",
+      title: "External task",
+      status: "running",
+      currentRevision: 0,
+      startedAt: 1,
+      updatedAt: 1,
+    })
+    await createRunInterrupt({
+      id: rawInterruptId,
+      runId,
+      type: "tool_approval",
+      status: "pending",
+      title: "Continue external job",
+      subject: { externalTaskPause: { reason: "auth-required" } },
+      createdAt: 10,
+      expiresAt: Date.now() + 60_000,
+    })
+
+    const receivedInterruptIds: Array<string | undefined> = []
+    const unregister = registerRunControlHandler("job", async (cmd) => {
+      receivedInterruptIds.push(cmd.interruptId)
+    })
+    try {
+      const current = (await getDb().executionRuns.get(runId))!
+      const result = await executeRunControlCommand(
+        {
+          runId,
+          action: "resume",
+          idempotencyKey: "cockpit:hashed-job-resume:1",
+          expectedRevision: current.currentRevision,
+          actor: { remoteUserId: "operator-1" },
+          interruptId: hashedId,
+        },
+        { operatorIds: ["operator-1"] }
+      )
+      expect(result.accepted).toBe(true)
+      expect(receivedInterruptIds).toEqual([rawInterruptId])
+    } finally {
+      unregister()
+    }
+  })
+})

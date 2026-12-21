@@ -1,6 +1,10 @@
 /** @jest-environment jsdom */
 
-import { dispatchRunControl, type RunControlDispatch } from "./run-control-dispatch"
+import {
+  dispatchInterruptApproval,
+  dispatchRunControl,
+  type RunControlDispatch,
+} from "./run-control-dispatch"
 import { LOCAL_CONSOLE_ACTOR_ID } from "@/lib/execution/local-operator"
 import { HostConsentRequiredError, issueHostAdminLease } from "@/lib/tauri/admin-lease"
 import type { ExecutionRun, RunControlAction } from "@cognia/plugin-contract/types/execution/run"
@@ -220,3 +224,62 @@ it.each(["selection", "pairing"])(
     expect(executeRunControlCommand).not.toHaveBeenCalled()
   }
 )
+
+describe("dispatchInterruptApproval", () => {
+  it("routes local desktop child approvals directly to interrupt.runId through executeRunControlCommand", async () => {
+    setActiveRemoteTransport(null)
+    getExecutionRun.mockResolvedValue({
+      ...storedRun(["approve", "deny"]),
+      id: "execution:tool:child-1",
+    })
+    executeRunControlCommand.mockResolvedValue({ accepted: true, currentRevision: 2 })
+    const outcome = await dispatchInterruptApproval({
+      runId: "execution:tool:child-1",
+      interruptId: "tool-interrupt:execution:tool:child-1:req-1",
+      action: "approve",
+      surface: "cockpit",
+      hostProfile: "desktop",
+    })
+    expect(outcome).toEqual({ accepted: true })
+    expect(executeRunControlCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: "execution:tool:child-1",
+        interruptId: "tool-interrupt:execution:tool:child-1:req-1",
+        idempotencyKey:
+          "cockpit:execution:tool:child-1:tool-interrupt:execution:tool:child-1:req-1:approve:4",
+        action: "approve",
+      }),
+      expect.any(Object)
+    )
+    expect(issueHostAdminLease).not.toHaveBeenCalled()
+  })
+
+  it("routes remote/companion child approvals via execution_run_approval_respond without admin lease", async () => {
+    setActiveRemoteTransport(remoteTransport)
+    transportCall.mockResolvedValueOnce({ ok: true, status: "approved" })
+    const outcome = await dispatchInterruptApproval({
+      runId: "execution:tool:child-1",
+      interruptId: "tool-interrupt:execution:tool:child-1:req-1",
+      action: "approve",
+      surface: "cockpit",
+      hostProfile: "mobile-companion",
+    })
+    expect(outcome).toEqual({ accepted: true })
+    expect(transportCall).toHaveBeenCalledWith("execution_run_approval_respond", {
+      interruptId: "tool-interrupt:execution:tool:child-1:req-1",
+      decision: "approve",
+    })
+    expect(issueHostAdminLease).not.toHaveBeenCalled()
+    transportCall.mockResolvedValueOnce({ ok: false, reason: "unknown_remote_code" })
+    await expect(
+      dispatchInterruptApproval({
+        runId: "execution:tool:child-1",
+        interruptId: "tool-interrupt:execution:tool:child-1:req-1",
+        action: "approve",
+        surface: "cockpit",
+        hostProfile: "mobile-companion",
+      })
+    ).resolves.toEqual({ accepted: false, reason: "source_rejected" })
+    setActiveRemoteTransport(null)
+  })
+})

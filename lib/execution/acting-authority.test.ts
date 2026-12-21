@@ -1098,3 +1098,25 @@ it("admits an authority-capped child job atomically inside an owning queue trans
     authority: { maxTurns: 2 },
   })
 })
+
+it("persists projectId from explicit option or parent without auto-inheriting parent initiator", async () => {
+  await createExecutionRun({
+    ...seed(),
+    id: "bot-parent-proj",
+    kind: "bot",
+    projectId: "proj-parent",
+    initiator: { platformIdentityId: "external-webhook-user", displayName: "Stranger" },
+  })
+  const inherited = await startToolExecutionRun("s-proj", {
+    parentRunId: "bot-parent-proj",
+  })
+  expect(inherited.projectId).toBe("proj-parent")
+  expect(inherited.initiator).toBeUndefined()
+
+  const explicit = await startToolExecutionRun("s-proj-2", {
+    parentRunId: "bot-parent-proj",
+    projectId: "proj-explicit",
+  })
+  expect(explicit.projectId).toBe("proj-explicit")
+  expect(explicit.initiator).toBeUndefined()
+})

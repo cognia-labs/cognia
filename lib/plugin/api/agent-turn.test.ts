@@ -59,10 +59,15 @@ const commitMessageDelta = jest.fn(async (..._args: unknown[]) => undefined)
 const stampSessionLastMessage = jest.fn(async (..._args: unknown[]) => undefined)
 const recordSidecarConversation = jest.fn(async (..._args: unknown[]) => undefined)
 const acknowledgeTranscriptRuntime = jest.fn(async (..._args: unknown[]) => undefined)
-const startToolExecutionRun = jest.fn(async () => ({ id: "entry-run" }))
+const startToolExecutionRun = jest.fn(
+  async (_sessionId?: string, _options?: Record<string, unknown>) => ({ id: "entry-run" })
+)
+const finishToolExecutionRun = jest.fn(async () => undefined)
 jest.mock("@/lib/execution/acting-authority", () => ({
-  startToolExecutionRun: () => startToolExecutionRun(),
-  finishToolExecutionRun: jest.fn(),
+  startToolExecutionRun: (...args: unknown[]) =>
+    (startToolExecutionRun as (...a: unknown[]) => unknown)(...args),
+  finishToolExecutionRun: (...args: unknown[]) =>
+    (finishToolExecutionRun as (...a: unknown[]) => unknown)(...args),
 }))
 jest.mock("@/lib/db/messages", () => ({
   prepareMessageDelta: async (_sessionId: string, delta: unknown) => delta,
@@ -747,4 +752,100 @@ it("F1 plugin agent turn supplies its exact entry run to capture permission poli
     outboundPolicy: { unattended: true, executionRunId: "entry-run" },
     onPermissionRequest: expect.any(Function),
   })
+})
+
+it("attaches unattended park directly to entry.id with parentRunId and projectId and drains park before finishing entry", async () => {
+  const order: string[] = []
+  parkFinish.mockImplementationOnce(async () => {
+    order.push("park.finish")
+  })
+  finishToolExecutionRun.mockImplementationOnce(async () => {
+    order.push("finishToolExecutionRun")
+  })
+  await runTurn(base, {
+    grantSource: { kind: "bot", id: "acme:bot" },
+    parentRunId: "run_bot_42",
+    unattendedLabel: "Bot: Triage",
+    usage: {
+      operationId: "bot:run_bot_42:agent-turn",
+      sessionId: "bot:run_bot_42",
+      runId: "run_bot_42",
+      projectId: "proj-42",
+    },
+  })
+  expect(startToolExecutionRun).toHaveBeenCalledWith(
+    "sess-new",
+    expect.objectContaining({
+      parentRunId: "run_bot_42",
+      projectId: "proj-42",
+    })
+  )
+  expect(createUnattendedPark).toHaveBeenCalledWith(
+    expect.objectContaining({
+      origin: "bot",
+      sessionId: "sess-new",
+      existingRunId: "entry-run",
+      parentRunId: "run_bot_42",
+      projectId: "proj-42",
+    })
+  )
+  expect(order).toEqual(["park.finish", "finishToolExecutionRun"])
+})
+
+it("clamps request.permissionMode against explicit capabilityGrants and preset maxAuthority without breaking character elevation", async () => {
+  await runTurn({
+    ...base,
+    permissionMode: "bypassPermissions",
+    capabilityGrants: [{ schemaVersion: 1, source: owner, permissionMode: "plan" }],
+  })
+  let [, , sendOptions] = runAndCaptureAssistantReply.mock.calls.at(-1) as unknown[]
+  expect(sendOptions).toMatchObject({ permissionMode: "plan" })
+
+  await runTurn({
+    ...base,
+    permissionMode: "bypassPermissions",
+    composition: { presetId: "minimal" },
+  })
+  ;[, , sendOptions] = runAndCaptureAssistantReply.mock.calls.at(-1) as unknown[]
+  expect(sendOptions).toMatchObject({ permissionMode: "plan" })
+})
+
+it("rejects unrecognized runtime permissionMode and composition.authority strings before touching DB", async () => {
+  await expect(
+    runTurn({
+      ...base,
+      permissionMode: "invalid-mode" as never,
+    })
+  ).rejects.toThrow(/invalid permissionMode/)
+  await expect(
+    runTurn({
+      ...base,
+      permissionMode: "bypassPermissions",
+      composition: { presetId: "standard", authority: "invalid-authority" as never },
+    })
+  ).rejects.toThrow(/invalid composition\.authority/)
+  expect(resolveCharacterById).not.toHaveBeenCalled()
+})
+
+it("propagates parent execution clock abort even when caller omits request.signal", async () => {
+  const { startManagedExecutionClock } = await import("@/lib/execution/execution-clock")
+  const parentController = new AbortController()
+  const clock = startManagedExecutionClock({
+    controller: parentController,
+    runId: "run_bot_parent_abort",
+  })
+  try {
+    runAndCaptureAssistantReply.mockImplementationOnce(async (...args: unknown[]) => {
+      const { signal } = (args[3] ?? {}) as { signal?: AbortSignal }
+      expect(signal?.aborted).toBe(false)
+      parentController.abort("parent-cancelled")
+      expect(signal?.aborted).toBe(true)
+      throw new Error("aborted")
+    })
+    await expect(
+      runTurn(base, { grantSource: owner, parentRunId: "run_bot_parent_abort" })
+    ).rejects.toThrow("aborted")
+  } finally {
+    clock.clear()
+  }
 })

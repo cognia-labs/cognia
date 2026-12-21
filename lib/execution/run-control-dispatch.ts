@@ -98,6 +98,12 @@ export interface RunControlDispatch {
    * are hashed into, so a surface holding the interrupt row passes it here.
    */
   interruptId?: string
+  /**
+   * Include `interruptId` in the generated idempotency key so parallel
+   * `tool_approval` cards on the same child run do not collide at the same
+   * revision.
+   */
+  scopeIdempotencyToInterrupt?: boolean
   /** Required for `steer`; ignored otherwise. Never journalled. */
   steerMessage?: string
   /**
@@ -167,7 +173,9 @@ export async function dispatchRunControl(input: RunControlDispatch): Promise<Run
     const idempotencyKey =
       action === "steer"
         ? `${input.surface}:${run.id}:steer:${input.steerSequence ?? 0}`
-        : `${input.surface}:${run.id}:${action}:${run.currentRevision}`
+        : input.scopeIdempotencyToInterrupt && interruptId
+          ? `${input.surface}:${run.id}:${interruptId}:${action}:${run.currentRevision}`
+          : `${input.surface}:${run.id}:${action}:${run.currentRevision}`
 
     const command = {
       runId: run.id,
@@ -207,6 +215,85 @@ export async function dispatchRunControl(input: RunControlDispatch): Promise<Run
         ...(error.consentCode ? { consentCode: error.consentCode } : {}),
       }
     }
+    return { accepted: false, reason: "control_failed" }
+  }
+}
+
+export interface InterruptApprovalDispatch {
+  runId: string
+  interruptId: string
+  action: "approve" | "deny"
+  surface: string
+  hostProfile: HostProfile
+}
+
+const KNOWN_CONTROL_OUTCOME_REASONS: ReadonlySet<RunControlOutcomeReason> = new Set([
+  "run_not_found",
+  "forbidden",
+  "revision_conflict",
+  "unsupported",
+  "interrupt_not_found",
+  "interrupt_expired",
+  "interrupt_resolved",
+  "interrupt_stale",
+  "source_rejected",
+  "unsupported_for_kind",
+  "steer_degraded",
+  "invalid_command",
+  "already_retried",
+  "not_controllable",
+  "action_unavailable",
+  "host_consent_required",
+  "control_failed",
+])
+
+/**
+ * Answer a child `tool_approval` interrupt directly on its owning `agent-turn`
+ * run. Remote/companion shells use `execution_run_approval_respond` (ADR-0224:
+ * avoids interactive admin-lease deadlock on a headless Host and resolves the
+ * interrupt authoritatively on the Host); local desktop routes directly to
+ * `interrupt.runId` through `dispatchRunControl`.
+ */
+export async function dispatchInterruptApproval(
+  input: InterruptApprovalDispatch
+): Promise<RunControlOutcome> {
+  const initialTransport = transport
+  const initialRemote = getActiveRemoteTransport()
+  const configGeneration = getCompanionConfigGeneration()
+  const sameHost = () =>
+    transport === initialTransport &&
+    getActiveRemoteTransport() === initialRemote &&
+    getCompanionConfigGeneration() === configGeneration
+  const remoteHost =
+    input.hostProfile === "mobile-companion" ||
+    input.hostProfile === "cloud-companion" ||
+    initialRemote !== null
+  if (!remoteHost) {
+    return dispatchRunControl({
+      runId: input.runId,
+      interruptId: input.interruptId,
+      scopeIdempotencyToInterrupt: true,
+      action: input.action,
+      surface: input.surface,
+      hostProfile: input.hostProfile,
+    })
+  }
+  try {
+    if (!sameHost()) return { accepted: false, reason: "control_failed" }
+    const target = initialRemote ?? initialTransport
+    const response = (await target.call("execution_run_approval_respond", {
+      interruptId: input.interruptId,
+      decision: input.action,
+    })) as { ok?: boolean; reason?: string } | null
+    if (response?.ok === true) return { accepted: true }
+    if (response?.reason === "gone") return { accepted: false, reason: "interrupt_resolved" }
+    if (response?.reason === "invalid-payload")
+      return { accepted: false, reason: "invalid_command" }
+    const candidate = response?.reason as RunControlOutcomeReason | undefined
+    const reason =
+      candidate && KNOWN_CONTROL_OUTCOME_REASONS.has(candidate) ? candidate : "source_rejected"
+    return { accepted: false, reason }
+  } catch {
     return { accepted: false, reason: "control_failed" }
   }
 }

@@ -883,3 +883,186 @@ describe("boot replay gate (ADR-0260 §4)", () => {
     }
   })
 })
+
+describe("delivery heartbeat resilience", () => {
+  it("lets a paused active attempt finish (ADR-0174)", async () => {
+    let started!: () => void
+    let finishRun!: () => void
+    const ready = new Promise<void>((resolve) => (started = resolve))
+    const done = new Promise<void>((resolve) => (finishRun = resolve))
+    await seedInstallation(
+      jest.fn(async (ctx) => {
+        started()
+        await Promise.race([
+          done,
+          new Promise<void>((resolve) =>
+            ctx.signal.addEventListener("abort", () => resolve(), { once: true })
+          ),
+        ])
+        return { summary: "ok" }
+      })
+    )
+    await enqueueBotDelivery({ envelope: envelope(), now: NOW })
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
+    let clock = NOW
+    try {
+      const pass = drainBotDeliveries({ owner: "host", now: () => clock })
+      await ready
+      // Pausing the installation must NOT abort the active attempt.
+      await getDb().botInstallations.update("boti_1", { paused: true })
+      clock += 30_000
+      await jest.advanceTimersByTimeAsync(30_000)
+      expect((await getDb().botEventDeliveries.get("bdl_1"))?.leaseExpiresAt).toBe(clock + 120_000)
+      finishRun()
+      expect((await pass)[0].outcome.status).toBe("completed")
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("cancels without extending lease on disable and survives a transient heartbeat read error", async () => {
+    let started!: () => void
+    const ready = new Promise<void>((resolve) => (started = resolve))
+    await seedInstallation(
+      jest.fn(
+        (ctx) =>
+          new Promise((resolve) => {
+            ctx.signal.addEventListener("abort", () => resolve({ summary: "stopped" }), {
+              once: true,
+            })
+            started()
+          })
+      )
+    )
+    await enqueueBotDelivery({ envelope: envelope(), now: NOW })
+    const db = getDb()
+    const getInstSpy = jest.spyOn(db.botInstallations, "get")
+    const putDeliverySpy = jest.spyOn(db.botEventDeliveries, "put")
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
+    let clock = NOW
+    try {
+      const pass = drainBotDeliveries({ owner: "host", now: () => clock })
+      await ready
+
+      // One transient Dexie read failure must not abort the active run.
+      getInstSpy.mockRejectedValueOnce(new Error("transient read failure"))
+      clock += 30_000
+      await jest.advanceTimersByTimeAsync(30_000)
+      expect((await db.botEventDeliveries.get("bdl_1"))?.status).toBe("running")
+
+      // Disabling the installation aborts immediately without renewing the lease.
+      putDeliverySpy.mockClear()
+      await db.botInstallations.update("boti_1", { status: "disabled" })
+      clock += 30_000
+      await jest.advanceTimersByTimeAsync(30_000)
+      expect((await pass)[0].outcome.status).toBe("cancelled")
+      const renewedWrite = putDeliverySpy.mock.calls.some(
+        ([row]) =>
+          row &&
+          typeof row === "object" &&
+          (row as { leaseExpiresAt?: number }).leaseExpiresAt === clock + 120_000
+      )
+      expect(renewedWrite).toBe(false)
+    } finally {
+      putDeliverySpy.mockRestore()
+      getInstSpy.mockRestore()
+      jest.useRealTimers()
+    }
+  })
+
+  it("cancels immediately when a local Bot definition is deleted (no 60s plugin reload grace)", async () => {
+    const { createBotDefinition } = await import("@/lib/db/bot-definitions")
+    const def = await createBotDefinition({
+      name: "Local Bot",
+      executor: "agent-turn",
+      prompt: "hello",
+      character: "char-1",
+      triggers: [{ id: "manual", kind: "manual" }],
+    })
+    await getDb().botInstallations.put({
+      id: "boti_local",
+      definitionId: def.id,
+      definitionSource: "local",
+      pinnedVersion: def.version,
+      scope: { kind: "workspace", workspaceId: "ws_1" },
+      status: "enabled",
+      credentialBindings: {},
+      config: {},
+      createdAt: NOW,
+      updatedAt: NOW,
+    })
+    let started!: () => void
+    const ready = new Promise<void>((resolve) => (started = resolve))
+    const { BOT_EXECUTORS } = await import("./executors")
+    const orig = BOT_EXECUTORS["agent-turn"]
+    BOT_EXECUTORS["agent-turn"] = jest.fn(
+      (ctx) =>
+        new Promise((resolve) => {
+          ctx.signal.addEventListener("abort", () => resolve({ summary: "stopped" }), {
+            once: true,
+          })
+          started()
+        })
+    )
+    await enqueueBotDelivery({
+      envelope: envelope({
+        deliveryId: "bdl_local",
+        installationId: "boti_local",
+        triggerId: "manual",
+      }),
+      now: NOW,
+    })
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
+    let clock = NOW
+    try {
+      const pass = drainBotDeliveries({
+        owner: "host",
+        now: () => clock,
+        resolveCwd: () => "/repo",
+      })
+      await ready
+      await getDb().botDefinitions.delete(def.id)
+      clock += 30_000
+      await jest.advanceTimersByTimeAsync(30_000)
+      expect((await pass)[0].outcome.status).toBe("cancelled")
+    } finally {
+      BOT_EXECUTORS["agent-turn"] = orig
+      jest.useRealTimers()
+    }
+  })
+
+  it("tolerates a transient plugin reload miss and cancels only after the grace window", async () => {
+    let started!: () => void
+    const ready = new Promise<void>((resolve) => (started = resolve))
+    const handler = jest.fn(
+      (ctx: { signal: AbortSignal }) =>
+        new Promise<void>((resolve) => {
+          ctx.signal.addEventListener("abort", () => resolve(), { once: true })
+          started()
+        })
+    )
+    await seedInstallation(handler)
+    await enqueueBotDelivery({ envelope: envelope(), now: NOW })
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
+    let clock = NOW
+    try {
+      const pass = drainBotDeliveries({ owner: "host", now: () => clock })
+      await ready
+
+      // Simulate transient plugin reload: unregister before first 30s tick.
+      const { unregisterBotsByPlugin } = await import("@/lib/plugin/registries/bot-registry")
+      unregisterBotsByPlugin("acme")
+      clock += 30_000
+      await jest.advanceTimersByTimeAsync(30_000)
+      // Still alive inside the 60s reload grace window.
+      expect((await getDb().botEventDeliveries.get("bdl_1"))?.status).toBe("running")
+
+      // Still unregistered 60s after first miss -> cancelled without extending lease.
+      clock += 60_000
+      await jest.advanceTimersByTimeAsync(60_000)
+      expect((await pass)[0].outcome.status).toBe("cancelled")
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+})

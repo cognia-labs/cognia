@@ -2,6 +2,17 @@
 
 import "fake-indexeddb/auto"
 
+const mockAnnounceRunApprovalResolved = jest.fn(async (..._args: unknown[]) => undefined)
+jest.mock("@/lib/execution/run-approval-push", () => {
+  const actual = jest.requireActual("@/lib/execution/run-approval-push")
+  return {
+    ...actual,
+    announceRunApprovalResolved: (...args: unknown[]) => {
+      void mockAnnounceRunApprovalResolved(...args)
+      return actual.announceRunApprovalResolved(...args)
+    },
+  }
+})
 import { enqueueBotDelivery, listBotDeliveries } from "@/lib/db/bot-event-deliveries"
 import { installBot } from "@/lib/db/bot-installations"
 import {
@@ -1430,5 +1441,169 @@ it("persists the original policy ceiling before dispatch and never widens it on 
   expect((await getBotRunStep(botRunId(delivery.id), "__host:policy"))?.output).toEqual({
     requireApprovalForWrites: true,
     maxAutonomy: "confirm",
+  })
+})
+
+describe("in-process approval clock holds and descendant cancellation", () => {
+  it("pauses executionTimer and excludes held approval wait time from execution budget accounting", async () => {
+    const { holdExecutionClockFor } = await import("@/lib/execution/execution-clock")
+    const { readBotRunExecutionMs } = await import("@/lib/db/bot-run-steps")
+    const { delivery, resolved } = await seed()
+    resolved.policy.maxRunDurationMs = 80
+
+    const outcome = await runBotDelivery({
+      delivery,
+      resolved,
+      now,
+      executors: {
+        handler: async (ctx) => {
+          const hold = holdExecutionClockFor({ parentRunId: ctx.runId })
+          try {
+            // Wait longer than maxRunDurationMs while the clock is held.
+            await new Promise((resolve) => setTimeout(resolve, 140))
+          } finally {
+            hold.release()
+          }
+          expect(ctx.signal.aborted).toBe(false)
+          return { summary: "approved and done" }
+        },
+      },
+    })
+
+    expect(outcome.status).toBe("completed")
+    const used = await readBotRunExecutionMs(botRunId(delivery.id))
+    expect(used).toBeLessThan(80)
+  })
+
+  it("enforces maxApprovalWaitMs separately without misreporting BotRunBudgetSpentError(0)", async () => {
+    const { holdExecutionClockFor } = await import("@/lib/execution/execution-clock")
+    const { delivery, resolved } = await seed()
+    delete resolved.policy.maxRunDurationMs
+
+    const outcome = await runBotDelivery({
+      delivery,
+      resolved,
+      now,
+      maxApprovalWaitMs: 30,
+      executors: {
+        handler: async (ctx) => {
+          const hold = holdExecutionClockFor({ parentRunId: ctx.runId })
+          try {
+            await new Promise((resolve) => setTimeout(resolve, 120))
+          } finally {
+            hold.release()
+          }
+        },
+      },
+    })
+
+    expect(outcome).toMatchObject({
+      status: "failed",
+      error: expect.stringMatching(/approval-wait budget of 30 ms/),
+    })
+    const [row] = await listBotDeliveries({ installationId: "boti_1" })
+    expect(row.status).toBe("dismissed")
+  })
+
+  it("cancelling a Bot run stops live child agent-turn controllers, expires root and child interrupts, and broadcasts push dismissals", async () => {
+    const { registerAgentRunController } = await import("@/lib/execution/control-handlers")
+    const { createRunInterrupt } = await import("@/lib/execution/run-control")
+    mockAnnounceRunApprovalResolved.mockClear()
+    const { delivery, resolved } = await seed()
+    const rootId = botRunId(delivery.id)
+    const rootInterruptId = `bot-approval:${rootId}:publish`
+    const childId = "execution:tool:child-1"
+    const detachedChildId = "execution:tool:child-detached"
+    const childInterruptId = `tool-interrupt:${childId}:req-1`
+
+    let childController: AbortController | undefined
+    let unregisterChild: (() => void) | undefined
+    let childReady!: () => void
+    const ready = new Promise<void>((resolve) => (childReady = resolve))
+
+    const running = runBotDelivery({
+      delivery,
+      resolved,
+      now,
+      executors: {
+        handler: async (ctx) => {
+          await createRunInterrupt({
+            id: rootInterruptId,
+            runId: ctx.runId,
+            type: "bot_approval",
+            status: "pending",
+            title: "Publish?",
+            createdAt: NOW,
+            expiresAt: NOW + 60_000,
+          })
+          await getDb().executionRuns.bulkAdd([
+            {
+              id: childId,
+              parentRunId: ctx.runId,
+              kind: "agent-turn",
+              sourceId: childId,
+              sessionId: "s-child",
+              title: "Bot: Child turn",
+              status: "running",
+              currentRevision: 0,
+              startedAt: NOW,
+              updatedAt: NOW,
+            },
+            {
+              id: detachedChildId,
+              parentRunId: ctx.runId,
+              kind: "agent-turn",
+              sourceId: detachedChildId,
+              sessionId: "s-detached",
+              title: "Bot: Detached child",
+              status: "waiting",
+              currentRevision: 0,
+              startedAt: NOW,
+              updatedAt: NOW,
+            },
+          ])
+          await createRunInterrupt({
+            id: childInterruptId,
+            runId: childId,
+            type: "tool_approval",
+            status: "pending",
+            title: "Approve Bash",
+            toolName: "Bash",
+            requestDigest: "req-1",
+            createdAt: NOW,
+            expiresAt: NOW + 60_000,
+          })
+          childController = new AbortController()
+          unregisterChild = registerAgentRunController(childId, childController)
+          childReady()
+          await new Promise<void>((resolve) => {
+            ctx.signal.addEventListener("abort", () => resolve(), { once: true })
+          })
+        },
+      },
+    })
+
+    await ready
+    try {
+      expect(await cancelBotRun(rootId)).toBe(true)
+      expect(await running).toMatchObject({ status: "cancelled" })
+      expect(childController?.signal.aborted).toBe(true)
+      expect((await getDb().executionRunInterrupts.get(rootInterruptId))?.status).toBe("expired")
+      expect((await getDb().executionRunInterrupts.get(childInterruptId))?.status).toBe("expired")
+      expect((await getExecutionRun(childId))?.status).toBe("cancelled")
+      expect((await getExecutionRun(detachedChildId))?.status).toBe("cancelled")
+      expect(mockAnnounceRunApprovalResolved).toHaveBeenCalledWith({
+        interruptId: rootInterruptId,
+        runId: rootId,
+        status: "expired",
+      })
+      expect(mockAnnounceRunApprovalResolved).toHaveBeenCalledWith({
+        interruptId: childInterruptId,
+        runId: childId,
+        status: "expired",
+      })
+    } finally {
+      unregisterChild?.()
+    }
   })
 })

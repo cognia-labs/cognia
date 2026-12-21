@@ -3,6 +3,17 @@ const mockEgressTaint = jest.fn(async (..._args: unknown[]) => ({
   verified: true,
   marks: [] as unknown[],
 }))
+const mockRunPluginAgentTurn = jest.fn<Promise<unknown>, unknown[]>()
+jest.mock("../api/agent-turn", () => {
+  const actual = jest.requireActual("../api/agent-turn")
+  return {
+    ...actual,
+    runPluginAgentTurn: (...args: unknown[]) =>
+      mockRunPluginAgentTurn.getMockImplementation()
+        ? mockRunPluginAgentTurn(...args)
+        : actual.runPluginAgentTurn(...args),
+  }
+})
 jest.mock("@/lib/execution/personal-sink", () => ({
   ...jest.requireActual("@/lib/execution/personal-sink"),
   readRunPersonalTaint: (...args: unknown[]) => mockEgressTaint(...args),
@@ -471,6 +482,15 @@ function pluginTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
 beforeAll(() => preloadModulePluginApis())
 
 describe("createPluginContext", () => {
+  it("does not infer a proposal grant from a bundled ID or workflow read access", () => {
+    const id = "cognia-workflow-ai"
+    getPermissionGuard().registerPlugin(id, ["workflow:read"])
+    const context = createFullPluginContext(
+      createMockPlugin({ source: "builtin", manifest: { ...mockManifest, id } }),
+      mockManager
+    )
+    expect(() => context.workflow.stageProposal({} as never)).toThrow(/canvas:write/)
+  })
   it("constructs the plugin API without loading dialog or chat renderers", () => {
     createPluginContext(createMockPlugin(), mockManager)
     for (const renderer of [
@@ -5519,6 +5539,137 @@ describe("F2 retained plugin instance exposure", () => {
       )
       const read = await binCtx.fs.readBinary("a.bin")
       expect(Array.from(read)).toEqual([104, 101, 108, 108, 111])
+    })
+
+    it("forwards Bot parentRunId from active plugin execution context into agent.runCharacterTurn", async () => {
+      resetPermissionGuard()
+      getPermissionGuard().grant("turn-bot-plugin", "agent:control", { grantedBy: "user" })
+      const turnCtx = createFullPluginContext(
+        createMockPlugin({
+          manifest: {
+            ...mockManifest,
+            id: "turn-bot-plugin",
+            permissions: ["agent:control"],
+          },
+        }),
+        mockManager
+      )
+      mockRunPluginAgentTurn.mockReset().mockResolvedValue({
+        sessionId: "s-1",
+        text: "done",
+        status: "completed",
+      })
+      const sigA = new AbortController().signal
+      const sigB = new AbortController().signal
+      try {
+        await withPluginExecutionContext(
+          "turn-bot-plugin",
+          { executionRunId: "run_bot_parent_a" },
+          () =>
+            withPluginExecutionContext(
+              "turn-bot-plugin",
+              { executionRunId: "run_bot_parent_b" },
+              async () => {
+                await turnCtx.agent.runCharacterTurn({
+                  characterId: "char-1",
+                  prompt: "fix it",
+                  cwd: "/repo",
+                  signal: sigB,
+                })
+              },
+              sigB
+            ),
+          sigA
+        )
+        expect(mockRunPluginAgentTurn).toHaveBeenCalledWith(
+          expect.objectContaining({ characterId: "char-1", signal: sigB }),
+          {
+            grantSource: { kind: "plugin", id: "turn-bot-plugin" },
+            parentRunId: "run_bot_parent_b",
+          }
+        )
+      } finally {
+        mockRunPluginAgentTurn.mockReset()
+      }
+    })
+
+    it("preserves reserved-turn fallback and personal-egress refusal for signal-matched agent.runCharacterTurn", async () => {
+      resetPermissionGuard()
+      getPermissionGuard().grant("turn-bot-guard", "agent:control", { grantedBy: "user" })
+      const turnCtx = createFullPluginContext(
+        createMockPlugin({
+          manifest: {
+            ...mockManifest,
+            id: "turn-bot-guard",
+            permissions: ["agent:control"],
+          },
+        }),
+        mockManager
+      )
+      mockRunPluginAgentTurn.mockReset().mockResolvedValue({
+        sessionId: "s-guard",
+        text: "done",
+        status: "completed",
+      })
+      const sigReserved = new AbortController().signal
+      const sigBlocked = new AbortController().signal
+      const { getDb } = await import("@/lib/db/schema")
+      await getDb().executionRuns.put({
+        id: "run_bot_outer_parent",
+        kind: "bot",
+        sourceId: "install_guard",
+        title: "Outer Bot",
+        status: "running",
+        currentRevision: 0,
+        startedAt: 1,
+        updatedAt: 1,
+      })
+      try {
+        await withPluginExecutionContext(
+          "turn-bot-guard",
+          {
+            executionRunId: "unadmitted-reserved-turn",
+            executionRunReserved: true,
+            executionRunParentId: "run_bot_outer_parent",
+          },
+          async () => {
+            await turnCtx.agent.runCharacterTurn({
+              characterId: "char-1",
+              prompt: "work",
+              cwd: "/repo",
+              signal: sigReserved,
+            })
+          },
+          sigReserved
+        )
+        expect(mockRunPluginAgentTurn).toHaveBeenCalledWith(
+          expect.objectContaining({ signal: sigReserved }),
+          {
+            grantSource: { kind: "plugin", id: "turn-bot-guard" },
+            parentRunId: "run_bot_outer_parent",
+          }
+        )
+
+        mockRunPluginAgentTurn.mockClear()
+        await expect(
+          withPluginExecutionContext(
+            "turn-bot-guard",
+            { executionRunId: "run_bot_outer_parent", personalEgressBlocked: true },
+            async () => {
+              await turnCtx.agent.runCharacterTurn({
+                characterId: "char-1",
+                prompt: "blocked",
+                cwd: "/repo",
+                signal: sigBlocked,
+              })
+            },
+            sigBlocked
+          )
+        ).rejects.toThrow()
+        expect(mockRunPluginAgentTurn).not.toHaveBeenCalled()
+      } finally {
+        mockRunPluginAgentTurn.mockReset()
+      }
     })
   })
 })

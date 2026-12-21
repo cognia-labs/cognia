@@ -85,6 +85,19 @@ export class BotRunBudgetSpentError extends Error {
 }
 
 /**
+ * A run whose cumulative in-process approval waits reached the host's
+ * approval-wait ceiling. Kept distinct from {@link BotRunBudgetSpentError} so
+ * an unbounded `maxRunDurationMs` never reports a 0 ms execution budget.
+ */
+export class BotRunApprovalWaitBudgetError extends Error {
+  readonly code = "bot_run_approval_wait_spent"
+  constructor(readonly maxApprovalWaitMs: number) {
+    super(`The run spent its approval-wait budget of ${maxApprovalWaitMs} ms`)
+    this.name = "BotRunApprovalWaitBudgetError"
+  }
+}
+
+/**
  * Thrown when a wait cannot be answered yet and the run should leave the queue.
  *
  * The alternative was what this replaces: an in-process poll that held the

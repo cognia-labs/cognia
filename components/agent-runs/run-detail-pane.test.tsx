@@ -1,3 +1,12 @@
+const dispatchInterruptApproval = jest.fn(async () => ({ accepted: true }))
+jest.mock("@/lib/execution/run-control-dispatch", () => ({
+  ...jest.requireActual("@/lib/execution/run-control-dispatch"),
+  dispatchInterruptApproval: (...args: unknown[]) =>
+    (dispatchInterruptApproval as (...a: unknown[]) => unknown)(...args),
+}))
+jest.mock("@/hooks/use-host-profile", () => ({
+  useHostProfile: () => "desktop",
+}))
 jest.mock("./managed-desktop-results", () => ({
   ManagedDesktopResults: ({ runId, taskId }: { runId?: string; taskId?: string }) => (
     <div data-testid="managed-desktop-results">
@@ -1113,5 +1122,120 @@ describe("RunDetailPane steer outcome presentation (F06, T05)", () => {
     await user.type(input, "older host")
     await user.click(screen.getByRole("button", { name: "actions.steer" }))
     expect(screen.getByTestId("run-steer-status")).toHaveTextContent("outcome.steer_unconfirmed")
+  })
+
+  it("matches hashed safeStableActivityId snapshots and forwards the raw interruptId on approve", async () => {
+    const { safeStableActivityId } = await import("@/lib/execution/run-activity")
+    const rawId = `tool-interrupt:execution:tool:${"a".repeat(36)}:${"b".repeat(36)}`
+    const hashed = safeStableActivityId(rawId)
+    expect(hashed).toMatch(/^opaque-/)
+    detailState = {
+      ...detailState,
+      run: {
+        id: "run-1",
+        kind: "agent-turn",
+        sourceId: "s",
+        title: "Bot turn",
+        status: "waiting",
+        currentRevision: 3,
+        startedAt: 1,
+        updatedAt: 2,
+        latestSnapshot: {
+          runId: "run-1",
+          revision: 3,
+          status: "waiting",
+          elapsedMs: 1,
+          artifacts: [],
+          allowedActions: ["approve", "deny", "open_details"],
+          pendingInterrupt: { id: hashed, title: "Approval required", type: "tool_approval" },
+        },
+      } as never,
+      interrupts: [
+        {
+          id: rawId,
+          runId: "run-1",
+          type: "tool_approval",
+          title: "Approve Bash",
+          status: "pending",
+          createdAt: Date.now(),
+          expiresAt: Date.now() + 60_000,
+        } as never,
+      ],
+    }
+    const dispatch = jest.fn().mockResolvedValue({ accepted: true })
+    render(
+      <RunDetailPane
+        row={row({ allowedActions: ["approve", "deny", "open_details"] })}
+        actions={makeActions({ dispatch })}
+      />
+    )
+    await userEvent.setup().click(screen.getByRole("button", { name: "actions.approve" }))
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.anything(),
+      "approve",
+      expect.objectContaining({ interruptId: rawId })
+    )
+  })
+
+  it("renders child agent-turn tool_approval cards on a Bot run and routes decisions to interrupt.runId", async () => {
+    dispatchInterruptApproval.mockClear()
+    const childRunId = "execution:tool:child-99"
+    const childInterruptId = `tool-interrupt:${childRunId}:req-99`
+    detailState = {
+      ...detailState,
+      run: {
+        id: "run_bot_1",
+        kind: "bot",
+        sourceId: "install_1",
+        title: "Coding Bot",
+        status: "running",
+        currentRevision: 2,
+        startedAt: 1,
+        updatedAt: 2,
+        latestSnapshot: {
+          runId: "run_bot_1",
+          revision: 2,
+          status: "running",
+          elapsedMs: 1,
+          artifacts: [],
+          allowedActions: ["stop", "open_details"],
+        },
+      } as never,
+      interrupts: [
+        {
+          id: childInterruptId,
+          runId: childRunId,
+          type: "tool_approval",
+          title: "Approve Bash (workspace change)",
+          toolName: "Bash",
+          status: "pending",
+          createdAt: Date.now(),
+          expiresAt: Date.now() + 60_000,
+        } as never,
+      ],
+    }
+    const dispatch = jest.fn().mockResolvedValue({ accepted: true })
+    render(
+      <RunDetailPane
+        row={row({
+          rowId: "journal:run_bot_1",
+          runId: "run_bot_1",
+          kind: "bot",
+          allowedActions: ["stop", "open_details"],
+        })}
+        actions={makeActions({ dispatch })}
+      />
+    )
+    const card = screen.getByTestId(`child-tool-approval-${childInterruptId}`)
+    expect(within(card).getByText("Approve Bash (workspace change)")).toBeInTheDocument()
+    await userEvent.setup().click(within(card).getByRole("button", { name: "actions.approve" }))
+    expect(dispatchInterruptApproval).toHaveBeenCalledWith({
+      runId: childRunId,
+      interruptId: childInterruptId,
+      action: "approve",
+      surface: "cockpit",
+      hostProfile: "desktop",
+    })
+    expect(dispatch).not.toHaveBeenCalled()
   })
 })

@@ -7,6 +7,7 @@
  */
 
 import { BotExecutorUnavailableError, type BotExecutorFn } from "./types"
+import { parseBotDefinitionId } from "@/lib/plugin/registries/bot-registry"
 import { withPluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 
 export const runHandlerBot: BotExecutorFn = async (ctx) => {
@@ -19,11 +20,14 @@ export const runHandlerBot: BotExecutorFn = async (ctx) => {
       `Bot "${ctx.definition.id}" declares a handler its plugin did not provide`
     )
   }
+  const pluginId =
+    parseBotDefinitionId(ctx.definition.id)?.pluginId ?? ctx.definition.id.split(":")[0]
   return withPluginExecutionContext(
-    ctx.definition.id.split(":")[0],
+    pluginId,
     {
       executionRunId: ctx.runId,
     },
-    () => handler(ctx)
+    () => handler(ctx),
+    ctx.signal
   )
 }

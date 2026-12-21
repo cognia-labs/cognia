@@ -33,6 +33,7 @@ import { getBotInstallation } from "@/lib/db/bot-installations"
 import { bootReplayAllowed, whenBootReplayAllowed } from "@/lib/runtime/boot-replay"
 import type { BotEventDeliveryRow } from "@/lib/db/bot-types"
 import { awaitsBotRegistration, isRunnableBot, resolveInstalledBot } from "@/lib/bot/installed-bot"
+import { runsHere } from "@/lib/placement/ownership"
 import type { PluginBotPolicyV1 } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import { resolveBotInstallationCwd } from "./resolve-cwd"
@@ -52,6 +53,13 @@ export const BOT_RUNNER_PRUNE_INTERVAL_MS = 60 * 60_000
 
 /** How many deliveries one pass takes. Bounded so one Bot cannot starve others. */
 export const BOT_RUNNER_BATCH = 5
+
+/**
+ * How long a live heartbeat tolerates a temporarily unregistered plugin Bot
+ * (e.g. during plugin reload) before cancelling the attempt. Local definitions
+ * have no reload phase and cancel immediately if deleted.
+ */
+export const BOT_HEARTBEAT_PLUGIN_RELOAD_GRACE_MS = 60_000
 
 export interface BotDeliveryRunnerOptions {
   /** Identifies this runner's lease. One per Host. */
@@ -224,12 +232,57 @@ async function attemptDelivery(
   // during workspace resolution; skipping here would strand the live lease.
   const cancel = () => cancelLiveBotRun(botRunId(claimed.id))
   options.signal?.addEventListener("abort", cancel, { once: true })
+  let heartbeatRunning = false
+  let pluginUnregisteredSince: number | undefined
+  const abortAndStopHeartbeat = () => {
+    clearInterval(heartbeat)
+    cancel()
+  }
   const heartbeat = setInterval(() => {
+    if (heartbeatRunning) return
+    heartbeatRunning = true
     void (async () => {
+      const tickNow = now()
       const latest = await getBotInstallation(installation.id)
-      if (!latest || latest.status !== "enabled" || !(await resolveInstalledBot(latest))) cancel()
-      if (!(await renewBotDeliveryLease(claimed.id, options.owner, now()))) cancel()
-    })().catch(cancel)
+      // ADR-0174: pausing an installation lets an active attempt finish, so
+      // `latest.paused` deliberately does not cancel here. Disabled, removed,
+      // or migrated installations do cancel immediately.
+      if (!latest || latest.status !== "enabled" || !runsHere(latest.owner)) {
+        abortAndStopHeartbeat()
+        return
+      }
+      const current = await resolveInstalledBot(latest, {
+        ...(options.organizationPolicy ? { organizationPolicy: options.organizationPolicy } : {}),
+      })
+      if (!current) {
+        if (latest.definitionSource === "local") {
+          abortAndStopHeartbeat()
+          return
+        }
+        pluginUnregisteredSince ??= tickNow
+        if (tickNow - pluginUnregisteredSince >= BOT_HEARTBEAT_PLUGIN_RELOAD_GRACE_MS) {
+          abortAndStopHeartbeat()
+          return
+        }
+      } else {
+        pluginUnregisteredSince = undefined
+      }
+      if (!(await renewBotDeliveryLease(claimed.id, options.owner, tickNow))) {
+        abortAndStopHeartbeat()
+      }
+    })()
+      .catch((err: unknown) => {
+        // A transient Dexie read hiccup must not kill a healthy live run;
+        // BOT_DELIVERY_LEASE_MS (120 s) remains the hard crash backstop.
+        loggers.app.warn("bot delivery heartbeat check failed", {
+          deliveryId: claimed.id,
+          owner: options.owner,
+          error: formatErrorValue(err),
+        })
+      })
+      .finally(() => {
+        heartbeatRunning = false
+      })
   }, 30_000)
   try {
     return await runBotDelivery({

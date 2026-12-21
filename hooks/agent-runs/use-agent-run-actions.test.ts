@@ -105,6 +105,31 @@ describe("reviewed approval identity", () => {
     hostProfile = "desktop"
   })
 
+  it("forwards an explicit raw interruptId instead of the hashed snapshot pendingInterrupt id", async () => {
+    getExecutionRun.mockResolvedValue(storedRun({}, ["approve", "deny"]))
+    executeRunControlCommand.mockResolvedValue({ accepted: true, currentRevision: 8 })
+    const reviewed = storedRun({ currentRevision: 7 }, ["approve", "deny"])
+    reviewed.latestSnapshot!.pendingInterrupt = {
+      id: "opaque-deadbeef",
+      title: "Approval required",
+    }
+    const { result } = renderHook(() => useRunControlActions())
+    await act(async () => {
+      await result.current.dispatch(row(), "approve", {
+        reviewedRun: reviewed,
+        interruptId: "tool-interrupt:execution:tool:full-raw-id:req-1",
+      })
+    })
+    expect(executeRunControlCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        runId: "run-1",
+        action: "approve",
+        interruptId: "tool-interrupt:execution:tool:full-raw-id:req-1",
+      }),
+      expect.any(Object)
+    )
+  })
+
   it("rejects another run's review snapshot", async () => {
     const { result } = renderHook(() => useRunControlActions())
     let outcome

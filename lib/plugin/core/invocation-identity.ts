@@ -145,9 +145,10 @@ export function pluginExecutionContext(pluginId: string): PersonalCredentialCont
 export function withPluginExecutionContext<T>(
   pluginId: string,
   context: PersonalCredentialContext,
-  task: () => T
+  task: () => T,
+  attemptSignal?: AbortSignal
 ): T {
-  return bindPluginExecutionContext(pluginId, context, task)
+  return bindPluginExecutionContext(pluginId, context, task, undefined, attemptSignal)
 }
 
 /** Load canonical policy only at dispatch, after the Host DB runtime is ready. */
@@ -166,8 +167,21 @@ export function pluginChildRunOrigin(pluginId: string, signal?: AbortSignal) {
       (binding) => toolAttempts.get(binding) === signal
     )
     if (matches.length === 1) {
-      const { sessionId, executionRunId } = matches[0]!
-      return { sessionId, executionRunId }
+      const match = matches[0]!
+      const {
+        sessionId,
+        executionRunId,
+        executionRunParentId,
+        executionRunReserved,
+        personalEgressBlocked,
+      } = match
+      return copyPersonalOperation(match, {
+        sessionId,
+        executionRunId,
+        ...(executionRunParentId !== undefined ? { executionRunParentId } : {}),
+        ...(executionRunReserved !== undefined ? { executionRunReserved } : {}),
+        ...(personalEgressBlocked ? { personalEgressBlocked } : {}),
+      })
     }
   }
   return pluginExecutionContext(pluginId)

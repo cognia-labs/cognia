@@ -40,6 +40,8 @@ export type { RunControlOutcome, RunControlOutcomeReason }
 export interface RunControlDispatchOptions {
   /** Exact run revision and interrupt the user inspected; used only for approve/deny. */
   reviewedRun?: ExecutionRun
+  /** Raw interrupt primary key when the UI already loaded the interrupt row. */
+  interruptId?: string
   /** Required for `steer`; ignored otherwise. Never journalled. */
   steerMessage?: string
   /**
