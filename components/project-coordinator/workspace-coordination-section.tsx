@@ -14,6 +14,7 @@
  * blur or Enter; toggles and selects commit on change.
  */
 
+import { useEffect } from "react"
 import Link from "next/link"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
@@ -43,18 +44,26 @@ import {
 import { ClampedNumberInput } from "@/components/settings/common/clamped-number-input"
 import { OptionalNumberInput } from "@/components/settings/common/optional-number-input"
 import { useSettingDraft } from "@/hooks/settings/use-setting-draft"
+import { ensureRendererProjectCoordinatorHostAdapter } from "@/hooks/project-coordinator/renderer-host-adapter"
 import {
   MAX_CONCURRENT_THREADS_LIMIT,
   MAX_DAILY_THREAD_CAP,
+  MAX_REPORT_WAKES_PER_HOUR_LIMIT,
   PROJECT_GOAL_MAX_CHARS,
   resolveCoordinatorConfig,
 } from "@/lib/project-coordinator/config"
+import {
+  listAvailableThreadRuntimes,
+  parseRuntimeChoiceKey,
+  runtimeChoiceKey,
+} from "@/lib/project-coordinator/runtime-choice"
 import { updateCoordinator } from "@/lib/project-coordinator/project-access"
 import {
   disableProjectCoordination,
   enableProjectCoordination,
 } from "@/lib/project-coordinator/user-actions"
 import { resolvePreferences } from "@/lib/notifications/preferences"
+import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { useSettingsStore } from "@/stores/settings"
 
 export interface WorkspaceCoordinationSectionProps {
@@ -85,6 +94,9 @@ function withKey<V>(
 }
 
 export function WorkspaceCoordinationSection({ project }: WorkspaceCoordinationSectionProps) {
+  useEffect(() => {
+    ensureRendererProjectCoordinatorHostAdapter()
+  }, [])
   const t = useTranslations("projectCoordinator.settings")
   const config = resolveCoordinatorConfig(project)
 
@@ -249,6 +261,22 @@ function CoordinatorFields({ project }: { project: Project }) {
             data-testid="project-daily-cap"
           />
         </div>
+        <div className="flex flex-col gap-1.5 sm:col-span-2">
+          <Label htmlFor="project-report-wakes-per-hour" className="text-xs">
+            {t("maxReportWakesPerHour")}
+          </Label>
+          <ClampedNumberInput
+            id="project-report-wakes-per-hour"
+            min={1}
+            max={MAX_REPORT_WAKES_PER_HOUR_LIMIT}
+            integer
+            commitWhileTyping={false}
+            value={config.preferences.maxReportWakesPerHour}
+            onCommit={(maxReportWakesPerHour) => patchPreferences({ maxReportWakesPerHour })}
+            data-testid="project-report-wakes-per-hour"
+          />
+          <p className="text-xs text-muted-foreground">{t("maxReportWakesPerHourHint")}</p>
+        </div>
       </div>
 
       <ModelDefaultsFields project={project} />
@@ -275,18 +303,29 @@ const EFFORTS = ["default", "low", "medium", "high", "xhigh", "max"] as const
 type EffortChoice = (typeof EFFORTS)[number]
 type ModelRole = keyof NonNullable<ProjectCoordinatorConfig["model"]>
 
-/** The model and effort new coordinator and thread conversations start with. */
+/** The engine, model, and effort new coordinator and thread conversations start with. */
 function ModelDefaultsFields({ project }: { project: Project }) {
   const t = useTranslations("projectCoordinator.settings")
   const config = resolveCoordinatorConfig(project)
   const defaultModel = useSettingsStore((s) => s.settings?.defaultModel ?? "")
   const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider ?? "")
+  const externalAgents = useExternalAgentStore((s) => s.agents)
   // The same tier names the composer's effort control uses; "off" reads "Auto".
   const tLevels = useTranslations("chat.composer.effort.level")
 
+  const runtimeOptions = listAvailableThreadRuntimes(
+    Object.values(externalAgents)
+      .filter((agent) => agent?.enabled === true)
+      .map((agent) => ({
+        agentId: agent.id,
+        name: agent.name,
+        protocol: agent.protocol,
+      }))
+  )
+
   const write = (role: ModelRole, choice: ProjectCoordinatorModelChoice | undefined) => {
     const next = { ...config.model }
-    if (choice && (choice.modelId || choice.effort)) next[role] = choice
+    if (choice && (choice.runtimeRef || choice.modelId || choice.effort)) next[role] = choice
     else delete next[role]
     updateCoordinator(project.id, { model: next })
   }
@@ -299,6 +338,11 @@ function ModelDefaultsFields({ project }: { project: Project }) {
       </div>
       {(["coordinator", "threads"] as const).map((role) => {
         const choice = config.model[role]
+        const selectedRuntimeKey = runtimeChoiceKey(choice?.runtimeRef)
+        const isExternalRuntime = choice?.runtimeRef?.kind === "external"
+        const hasMissingSavedRuntime =
+          selectedRuntimeKey !== "default" &&
+          !runtimeOptions.some((option) => option.key === selectedRuntimeKey)
         return (
           <div
             key={role}
@@ -308,15 +352,59 @@ function ModelDefaultsFields({ project }: { project: Project }) {
             <span className="w-24 shrink-0 text-xs text-muted-foreground">
               {t(`models.${role}`)}
             </span>
-            <ModelSelect
-              model={choice?.modelId ?? defaultModel}
-              provider={choice?.providerId ?? defaultProvider}
-              onSelect={({ providerId, modelId }) =>
-                write(role, { ...choice, modelId, providerId })
-              }
-              placeholder={t("models.appDefault")}
-              className="h-8 min-w-0 flex-1"
-            />
+            <Select
+              value={selectedRuntimeKey}
+              onValueChange={(value) => {
+                if (value === selectedRuntimeKey) return
+                const runtimeRef = parseRuntimeChoiceKey(value)
+                if (!runtimeRef) {
+                  if (value !== "default") return
+                  const { runtimeRef: _prev, ...rest } = choice ?? {}
+                  write(role, rest)
+                  return
+                }
+                if (runtimeRef.kind === "external") {
+                  const { modelId: _m, providerId: _p, ...rest } = choice ?? {}
+                  write(role, { ...rest, runtimeRef })
+                  return
+                }
+                write(role, { ...choice, runtimeRef })
+              }}
+            >
+              <SelectTrigger
+                className="h-8 w-44"
+                aria-label={t("models.runtime", { role: t(`models.${role}`) })}
+                data-testid={`project-runtime-${role}`}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="default">{t("models.runtimeDefault")}</SelectItem>
+                {runtimeOptions.map((option) => (
+                  <SelectItem key={option.key} value={option.key}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+                {hasMissingSavedRuntime ? (
+                  <SelectItem value={selectedRuntimeKey}>{selectedRuntimeKey}</SelectItem>
+                ) : null}
+              </SelectContent>
+            </Select>
+            {isExternalRuntime ? (
+              <span className="min-w-0 flex-1 text-xs text-muted-foreground">
+                {t("models.externalManaged")}
+              </span>
+            ) : (
+              <ModelSelect
+                model={choice?.modelId ?? defaultModel}
+                provider={choice?.providerId ?? defaultProvider}
+                onSelect={({ providerId, modelId }) =>
+                  write(role, { ...choice, modelId, providerId })
+                }
+                placeholder={t("models.appDefault")}
+                className="h-8 min-w-0 flex-1"
+              />
+            )}
             <Select
               value={choice?.effort ?? "default"}
               onValueChange={(value) => {
@@ -343,14 +431,14 @@ function ModelDefaultsFields({ project }: { project: Project }) {
                 ))}
               </SelectContent>
             </Select>
-            {choice?.modelId ? (
+            {choice?.modelId || choice?.runtimeRef ? (
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
                 className="h-8"
                 onClick={() => {
-                  const { modelId: _m, providerId: _p, ...rest } = choice
+                  const { modelId: _m, providerId: _p, runtimeRef: _r, ...rest } = choice
                   write(role, rest)
                 }}
                 data-testid={`project-model-${role}-reset`}

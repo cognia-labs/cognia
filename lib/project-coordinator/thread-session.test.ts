@@ -218,3 +218,72 @@ it("persists the Host-captured coordinator parent on the child conversation", as
   )
   expect(thread.projectThread?.parentExecutionRunId).toBe("host-coordinator-run")
 })
+
+it("passes an explicit per-thread external runtimeRef without leaking builtin providerOverride", async () => {
+  const { deps, rows, startNewSession } = setup({
+    coordinator: {
+      enabled: true,
+      model: {
+        threads: {
+          modelId: "claude-sonnet-4-6",
+          providerId: "anthropic",
+          effort: "high",
+        },
+      },
+    },
+  })
+  deps.listExternalRuntimes = () => [{ agentId: "codex", name: "Codex CLI" }]
+  const thread = await createThreadSession(
+    {
+      projectId: "p1",
+      coordinatorSessionId: "coord",
+      brief,
+      runtimeRef: { kind: "external", agentId: "codex" },
+      proposedBy: "coordinator",
+    },
+    deps
+  )
+  expect(startNewSession).toHaveBeenCalledWith(
+    expect.objectContaining({
+      runtimeRef: { kind: "external", agentId: "codex" },
+    })
+  )
+  expect(startNewSession.mock.calls[0][0].model).toBeUndefined()
+  expect(rows.get(thread.id)?.providerOverride).toBeUndefined()
+  expect(rows.get(thread.id)?.effort).toBe("high")
+})
+
+it("rejects disabled external runtimes and unsupported host runtimeRefs", async () => {
+  const { deps, startNewSession } = setup()
+  deps.listExternalRuntimes = () => []
+  await expect(
+    createThreadSession(
+      {
+        projectId: "p1",
+        coordinatorSessionId: "coord",
+        brief,
+        runtimeRef: { kind: "external", agentId: "codex" },
+        proposedBy: "user",
+      },
+      deps
+    )
+  ).rejects.toMatchObject({ reason: "runtime-unavailable" })
+  await expect(
+    createThreadSession(
+      {
+        projectId: "p1",
+        coordinatorSessionId: "coord",
+        brief,
+        runtimeRef: {
+          kind: "host",
+          configId: "remote-1",
+          revision: "rev-1",
+          lifecycleGeneration: 1,
+        },
+        proposedBy: "user",
+      },
+      deps
+    )
+  ).rejects.toMatchObject({ reason: "runtime-unavailable" })
+  expect(startNewSession).not.toHaveBeenCalled()
+})

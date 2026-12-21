@@ -3,7 +3,7 @@ import type {
   Project,
   ProjectCoordinatorConfig,
 } from "@cognia/plugin-contract/types/plugin/_compat"
-import type { ChatStatus } from "@/stores/chat/chat-store"
+import type { ChatStatus } from "@cognia/plugin-contract/stores/chat/chat-store"
 import { pauseProject, resumeProject, type PauseDeps } from "./pause"
 import type { ThreadRuntimeDeps } from "./thread-runtime"
 

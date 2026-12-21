@@ -89,4 +89,25 @@ describe("buildCoordinatorContextSection", () => {
       buildCoordinatorContextSection({ coordinator: { enabled: true }, roots: [roots[0]] }, [], 1)
     ).not.toContain("Roots")
   })
+
+  it("lists enabled external runtimes and labels external threads in the digest", () => {
+    const externals = [{ agentId: "codex", name: "Codex CLI", protocol: "codex-app-server" }]
+    const section = buildCoordinatorContextSection(
+      { coordinator: { enabled: true } },
+      [
+        {
+          thread: thread("t3", {
+            runtimeRef: { kind: "external", agentId: "codex" },
+          }),
+          status: "working" as never,
+          pendingApprovals: 0,
+        },
+      ],
+      100,
+      externals
+    )
+    expect(section).toContain("Runtimes (pass runtime to spawn_thread")
+    expect(section).toContain("- external:codex: Codex CLI")
+    expect(section).toContain("- Task t3 (t3) — idle · Codex CLI")
+  })
 })

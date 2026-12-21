@@ -58,6 +58,18 @@ jest.mock("@/hooks/chat/plan-turn-settle", () => ({
   driveInSessionPlanAfterTurn: jest.fn(async () => false),
   haltInSessionPlanOnTurnFailure: jest.fn(async () => undefined),
 }))
+const settleAttachedSessionTurnMock = jest.fn((..._args: unknown[]) => Promise.resolve(false))
+jest.mock("@/lib/chat/attached-session", () => ({
+  settleAttachedSessionTurn: (...args: unknown[]) => settleAttachedSessionTurnMock(...args),
+}))
+const drainSessionPeerMessagesMock = jest.fn((..._args: unknown[]) => Promise.resolve(undefined))
+jest.mock("@/lib/chat/session-peer-messaging", () => ({
+  drainSessionPeerMessages: (...args: unknown[]) => drainSessionPeerMessagesMock(...args),
+}))
+const maybeDrainBackgroundResultsMock = jest.fn()
+jest.mock("./background-result-runtime", () => ({
+  maybeDrainBackgroundResults: (...args: unknown[]) => maybeDrainBackgroundResultsMock(...args),
+}))
 jest.mock("@/hooks/chat/agent-chat-turn-tasks", () => ({
   applyInstantTitle: jest.fn(async () => undefined),
   extractAssistantText: jest.fn(() => "ok"),
@@ -781,5 +793,198 @@ describe("the origin a Host-lane turn declares", () => {
       declared({ localAuthorization: LOCAL_PERSON_RUN, automatedTurn: "project-coordinator" })
     ).resolves.toBeUndefined()
     await expect(declared(undefined)).resolves.toBeUndefined()
+  })
+
+  it("omits client-local MCP servers on paired-host turns even when local servers carry tool restrictions", async () => {
+    ensureExternalAgentReady.mockResolvedValue({ ok: true })
+    executeOnRemoteHostAgentMock.mockReset()
+    let seenMcp: unknown = "not called"
+    executeOnRemoteHostAgentMock.mockImplementationOnce(
+      async (
+        _prompt: string,
+        options: {
+          mcpServers?: unknown
+          onDispatching?: (origin: { kind: "local" }) => void
+          onStarted?: () => void
+        }
+      ) => {
+        seenMcp = options.mcpServers
+        options.onDispatching?.({ kind: "local" })
+        options.onStarted?.()
+        return {
+          failureReason: "control_lost",
+          runId: "rer_mcp",
+          success: false,
+          sessionId: "",
+          finalResponse: "",
+          messages: [],
+          steps: [],
+          toolCalls: [],
+          duration: 1,
+          error: "stop here",
+        }
+      }
+    )
+    getRemoteHostConfigMock.mockResolvedValue(null)
+    const coalescer = {
+      commit: { call: jest.fn(), flush: jest.fn(), cancel: jest.fn() },
+      persist: { call: jest.fn(), cancel: jest.fn() },
+    }
+    const { ctx } = lane({
+      sendOptions: {
+        mcpServers: { localfs: { command: "fs-mcp", args: [] } },
+        disallowedMcpToolPatterns: { localfs: ["delete_*"] },
+      } as unknown as ExternalAgentTurnContext["sendOptions"],
+      registry: {
+        get: () => coalescer,
+        release: jest.fn(),
+      } as unknown as SessionCoalescingRegistry,
+      store: {
+        getState: () => ({
+          replaceSessionMessages: jest.fn(),
+          setSessionError: jest.fn(),
+          setSessionStatus: jest.fn(),
+          setSessionDiagnostic: jest.fn(),
+          clearApproval: jest.fn(),
+          sessions: {},
+        }),
+      } as unknown as typeof useChatStore,
+      routedExternalAgentId: "eac_1",
+      turnRuntimeRef: {
+        kind: "host",
+        configId: "eac_1",
+        revision: "eacr_1",
+        lifecycleGeneration: 1,
+        name: "Remote Pi",
+      } as unknown as ExternalAgentTurnContext["turnRuntimeRef"],
+    })
+    await runExternalAgentTurn(ctx)
+    expect(seenMcp).toEqual([])
+  })
+})
+
+describe("runExternalAgentTurn project-coordinator settle hooks", () => {
+  beforeEach(() => {
+    settleAttachedSessionTurnMock.mockClear()
+    drainSessionPeerMessagesMock.mockClear()
+    maybeDrainBackgroundResultsMock.mockClear()
+    ensureExternalAgentReady.mockResolvedValue({ ok: true })
+    getExternalAgentManagerMock.mockReturnValue({
+      getAgent: () => ({ config: { id: "codex", protocol: "codex-app-server" } }),
+      resolveConversationSessionId: () => undefined,
+      canResumeSession: jest.fn(async () => false),
+      getAgentCapabilityProfile: () => ({
+        effective: { "session.resume": { level: "native" }, mcp: { level: "unsupported" } },
+      }),
+      setSessionHostFacts: jest.fn(),
+    })
+  })
+
+  it("settles attached sessions and drains peer messages & background results on clean completion", async () => {
+    const assistantMsg: UIMessage = {
+      id: "assistant-final",
+      role: "assistant",
+      parts: [{ type: "text", text: "ok" }],
+    }
+    executeOnExternalAgentMock.mockResolvedValueOnce({
+      success: true,
+      sessionId: "ext-sess-1",
+      finalResponse: "ok",
+      messages: [],
+      steps: [],
+      toolCalls: [],
+      duration: 12,
+    })
+    const coalescer = {
+      commit: { call: jest.fn(), flush: jest.fn(), cancel: jest.fn() },
+      persist: { call: jest.fn(), cancel: jest.fn() },
+    }
+    const statusCalls: string[] = []
+    const { ctx } = lane({
+      sessionId: "thread-ext-1",
+      registry: {
+        get: () => coalescer,
+        release: jest.fn(),
+      } as unknown as SessionCoalescingRegistry,
+      store: {
+        getState: () => ({
+          replaceSessionMessages: jest.fn(),
+          setSessionError: jest.fn(),
+          setSessionStatus: (_id: string, status: string) => statusCalls.push(status),
+          setSessionDiagnostic: jest.fn(),
+          clearApproval: jest.fn(),
+          sessions: {
+            "thread-ext-1": { messages: [earlier, userRow, assistantMsg] },
+          },
+        }),
+      } as unknown as typeof useChatStore,
+      routedExternalAgentId: "codex",
+      delegation: {
+        shouldDelegate: true,
+        targetAgentId: "codex",
+        matchedRuleId: "rule-1",
+        matchedRuleName: "auto",
+        filteredPrompt: "hello",
+      } as unknown as ExternalAgentTurnContext["delegation"],
+      turnRuntimeRef: {
+        kind: "external",
+        agentId: "codex",
+      },
+    })
+
+    await runExternalAgentTurn(ctx)
+
+    expect(settleAttachedSessionTurnMock).toHaveBeenCalledWith(
+      "thread-ext-1",
+      expect.objectContaining({
+        outcome: "completed",
+        summary: "ok",
+        messageId: "assistant-final",
+      })
+    )
+    expect(statusCalls).toContain("idle")
+    expect(maybeDrainBackgroundResultsMock).toHaveBeenCalledWith("thread-ext-1", {
+      turnSettled: true,
+    })
+    expect(drainSessionPeerMessagesMock).toHaveBeenCalledWith("thread-ext-1")
+  })
+
+  it("records error outcome on attached sessions when an external turn fails", async () => {
+    executeOnExternalAgentMock.mockRejectedValueOnce(new Error("codex exited 1"))
+    const coalescer = {
+      commit: { call: jest.fn(), flush: jest.fn(), cancel: jest.fn() },
+      persist: { call: jest.fn(), cancel: jest.fn() },
+    }
+    const { ctx } = lane({
+      sessionId: "thread-ext-err",
+      registry: {
+        get: () => coalescer,
+        release: jest.fn(),
+      } as unknown as SessionCoalescingRegistry,
+      store: {
+        getState: () => ({
+          replaceSessionMessages: jest.fn(),
+          setSessionError: jest.fn(),
+          setSessionStatus: jest.fn(),
+          setSessionDiagnostic: jest.fn(),
+          clearApproval: jest.fn(),
+          sessions: { "thread-ext-err": { messages: [earlier, userRow] } },
+        }),
+      } as unknown as typeof useChatStore,
+      routedExternalAgentId: "codex",
+      delegation: undefined,
+      turnRuntimeRef: {
+        kind: "external",
+        agentId: "codex",
+      },
+    })
+
+    await runExternalAgentTurn(ctx)
+
+    expect(settleAttachedSessionTurnMock).toHaveBeenCalledWith(
+      "thread-ext-err",
+      expect.objectContaining({ outcome: "error" })
+    )
+    expect(drainSessionPeerMessagesMock).not.toHaveBeenCalled()
   })
 })

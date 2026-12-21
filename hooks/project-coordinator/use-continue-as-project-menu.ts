@@ -24,7 +24,12 @@ export function useContinueAsProjectMenu(session: ChatSession): {
     try {
       // Loaded on pick: every conversation row mounts this hook, and the action
       // reaches the chat runtime and the message store.
-      const { continueAsProject } = await import("@/lib/project-coordinator/continue-as-project")
+      const [{ ensureRendererProjectCoordinatorHostAdapter }, { continueAsProject }] =
+        await Promise.all([
+          import("@/hooks/project-coordinator/renderer-host-adapter"),
+          import("@/lib/project-coordinator/continue-as-project"),
+        ])
+      ensureRendererProjectCoordinatorHostAdapter()
       const result = await continueAsProject({
         sessionId: session.id,
         coordinatorTitle: t("coordinatorTitle"),

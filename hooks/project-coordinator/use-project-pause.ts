@@ -6,6 +6,7 @@ import { toast } from "sonner"
 import type { ProjectCoordinatorConfig } from "@cognia/plugin-contract/types/plugin/_compat"
 import { resolveCoordinatorConfig } from "@/lib/project-coordinator/config"
 import { pauseProject, resumeProject } from "@/lib/project-coordinator/pause"
+import { ensureRendererProjectCoordinatorHostAdapter } from "@/hooks/project-coordinator/renderer-host-adapter"
 import { useProjectStore } from "@/stores/project/project-store"
 
 export interface ProjectPauseControl {
@@ -27,6 +28,7 @@ export function useProjectPause(projectId: string): ProjectPauseControl {
 
   const run = useCallback(
     async (action: () => Promise<void>, failure: "pauseFailed" | "resumeFailed") => {
+      ensureRendererProjectCoordinatorHostAdapter()
       setBusy(true)
       try {
         await action()

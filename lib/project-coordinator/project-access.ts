@@ -1,8 +1,10 @@
 /**
- * Store accessor helpers for reading and updating a workspace's coordinator configuration.
+ * Host-adapter accessor helpers for reading and updating a workspace's
+ * coordinator configuration.
  *
- * Centralizes project coordinator reads, patched writes, and pause-state checks
- * through the project store so updates persist and notify all UI subscribers.
+ * Delegates reads and writes through {@link getProjectCoordinatorHostAdapter}
+ * so `lib/project-coordinator/` stays decoupled from Zustand stores and React
+ * while remaining live on the desktop renderer and headless hosts alike.
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
@@ -10,8 +12,8 @@ import type {
   Project,
   ProjectCoordinatorConfig,
 } from "@cognia/plugin-contract/types/plugin/_compat"
-import { useProjectStore } from "@/stores/project/project-store"
-import { isProjectPausedConfig, patchCoordinatorConfig } from "./config"
+import { isProjectPausedConfig } from "./config"
+import { getProjectCoordinatorHostAdapter } from "./host-adapter"
 
 /** Read/write interface for accessing a workspace's project coordinator config. */
 export interface ProjectAccess {
@@ -19,9 +21,9 @@ export interface ProjectAccess {
   updateCoordinator: (projectId: string, patch: Partial<ProjectCoordinatorConfig>) => Project
 }
 
-/** Look up a workspace project record by ID from the project store. */
+/** Look up a workspace project record by ID from the active host adapter. */
 export function getProject(projectId: string): Project | undefined {
-  return useProjectStore.getState().projects.find((project) => project.id === projectId)
+  return getProjectCoordinatorHostAdapter().getProject(projectId)
 }
 
 /** Merge `patch` into the workspace's coordinator config; throws for an unknown workspace. */
@@ -29,12 +31,7 @@ export function updateCoordinator(
   projectId: string,
   patch: Partial<ProjectCoordinatorConfig>
 ): Project {
-  const project = getProject(projectId)
-  if (!project) throw new Error(`Workspace ${projectId} was not found`)
-  useProjectStore.getState().updateProject(projectId, {
-    coordinator: patchCoordinatorConfig(project.coordinator, patch),
-  })
-  return getProject(projectId) ?? project
+  return getProjectCoordinatorHostAdapter().updateCoordinator(projectId, patch)
 }
 
 export const projectAccess: ProjectAccess = { getProject, updateCoordinator }

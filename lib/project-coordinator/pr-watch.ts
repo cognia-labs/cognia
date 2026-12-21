@@ -116,16 +116,19 @@ export async function persistThreadPr(
   const thread = await deps.getSession(binding.sessionId)
   if (!thread) return
   const current = thread.pullRequest
+  const expectedHostId =
+    binding.host && binding.host.id !== GITHUB_DOT_COM.id ? binding.host.id : undefined
   if (
     current?.url === (prUrl || undefined) &&
-    current?.number === (observation.pr.number || undefined)
+    current?.number === (observation.pr.number || undefined) &&
+    current?.hostId === expectedHostId
   )
     return
   await deps.updateSession(binding.sessionId, {
     pullRequest: {
       repo: binding.repo,
       branch: binding.branch,
-      ...(binding.host && binding.host.id !== GITHUB_DOT_COM.id ? { hostId: binding.host.id } : {}),
+      ...(expectedHostId ? { hostId: expectedHostId } : {}),
       ...(observation.pr.number ? { number: observation.pr.number } : {}),
       ...(prUrl ? { url: prUrl } : {}),
     },

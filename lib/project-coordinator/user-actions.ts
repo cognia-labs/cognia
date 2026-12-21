@@ -6,6 +6,7 @@
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
+import type { AgentRuntimeRef } from "@cognia/plugin-contract/types/agent-config/runtime-ref"
 import type { SpawnedTaskBrief } from "@/lib/tasks/spawn-task-core"
 import type { ThreadRefusal } from "./admission"
 import { ensureCoordinatorSession } from "./coordinator-session"
@@ -46,6 +47,7 @@ export async function startProposedThread(
     coordinatorSessionId: string
     brief: SpawnedTaskBrief
     rootId?: string
+    runtimeRef?: AgentRuntimeRef
   },
   deps: {
     check: typeof checkThreadCreation

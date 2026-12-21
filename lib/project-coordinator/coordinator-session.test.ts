@@ -67,6 +67,7 @@ describe("ensureCoordinatorSession", () => {
       executionLocation: "local",
       rememberChoice: false,
       activate: false,
+      runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
       model: "claude-sonnet-5",
     })
     expect(rows.get(session.id)).toMatchObject({
@@ -77,6 +78,47 @@ describe("ensureCoordinatorSession", () => {
       providerOverride: "anthropic",
     })
     expect(project().coordinator?.sessionId).toBe(session.id)
+  })
+
+  it("passes an explicit external runtimeRef without leaking builtin providerOverride", async () => {
+    const { deps, rows } = setup({
+      enabled: true,
+      model: {
+        coordinator: {
+          runtimeRef: { kind: "external", agentId: "claude-code" },
+          providerId: "anthropic",
+          effort: "high",
+        },
+      },
+    })
+    deps.listExternalRuntimes = () => [{ agentId: "claude-code", name: "Claude Code" }]
+    const session = await ensureCoordinatorSession({ projectId: "p1", title: "Coordinator" }, deps)
+    expect(deps.startNewSession).toHaveBeenCalledWith({
+      projectId: "p1",
+      title: "Coordinator",
+      executionLocation: "local",
+      rememberChoice: false,
+      activate: false,
+      runtimeRef: { kind: "external", agentId: "claude-code" },
+    })
+    expect(rows.get(session.id)?.providerOverride).toBeUndefined()
+    expect(rows.get(session.id)).toMatchObject({ effort: "high", thinkingLevel: "high" })
+  })
+
+  it("refuses to create a coordinator against a disabled external runtime", async () => {
+    const { deps } = setup({
+      enabled: true,
+      model: {
+        coordinator: {
+          runtimeRef: { kind: "external", agentId: "disabled-cli" },
+        },
+      },
+    })
+    deps.listExternalRuntimes = () => []
+    await expect(
+      ensureCoordinatorSession({ projectId: "p1", title: "Coordinator" }, deps)
+    ).rejects.toThrow(/not available or disabled/)
+    expect(deps.startNewSession).not.toHaveBeenCalled()
   })
 
   it("returns the pointed coordinator without creating another", async () => {

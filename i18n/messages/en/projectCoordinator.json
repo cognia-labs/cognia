@@ -95,7 +95,8 @@
     "start": "Start",
     "startAll": "Start all",
     "started": "Started",
-    "title": "Suggested threads"
+    "title": "Suggested threads",
+    "unsupportedRuntime": "This proposal names an unsupported thread runtime."
   },
   "threadCard": {
     "missing": "This thread no longer exists.",
@@ -155,6 +156,8 @@
     },
     "maxConcurrentThreads": "Threads running at once",
     "dailyThreadCap": "New threads per day",
+    "maxReportWakesPerHour": "Coordinator report wakes per hour",
+    "maxReportWakesPerHourHint": "Limit on how many thread reports auto-trigger a coordinator turn per rolling hour. Reports above this limit still arrive as notes.",
     "noLimit": "No limit",
     "proposeBeforeStart": "Ask before starting threads",
     "proposeBeforeStartHint": "The coordinator proposes threads and you start them.",
@@ -180,10 +183,13 @@
     },
     "memoryLink": "Open this workspace's memory",
     "models": {
-      "title": "Models",
-      "description": "What new coordinator and thread conversations start with. Each conversation can still switch.",
+      "title": "Engines & models",
+      "description": "What engine, model, and effort new coordinator and thread conversations start with. Each conversation can still switch.",
       "coordinator": "Coordinator",
       "threads": "Threads",
+      "runtime": "{role} engine",
+      "runtimeDefault": "Workspace default",
+      "externalManaged": "Managed by external agent",
       "effort": "{role} effort",
       "useDefault": "Use default",
       "appDefault": "App default"

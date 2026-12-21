@@ -698,7 +698,7 @@ export function maybeDrainSteer(
     drainedEntryIds?: readonly string[]
   ) => void | Promise<boolean>,
   awaitAdmission = false
-): void {
+): boolean {
   steerArmed.delete(sessionId)
   // The turn is over, so its lane is too. The replay below re-enters `send`,
   // which records the new turn's lane for itself.
@@ -709,7 +709,7 @@ export function maybeDrainSteer(
   // and the derived entries wait for the boundary after that turn. With no
   // person waiting it takes the derived ones, as one brief.
   const taken = takeBoundaryBatch(useChatStore.getState().sessions[sessionId]?.steerQueue ?? [])
-  if (!taken) return
+  if (!taken) return false
   const queue = taken.batch
   for (const entry of queue) useChatStore.getState().removeSteerEntry(sessionId, entry.id)
   if (taken.origin === "person") moveSteerBubbleToTail(sessionId, queue[0]!.id)
@@ -745,7 +745,7 @@ export function maybeDrainSteer(
       (accepted) => settle(accepted === true),
       () => settle(false)
     )
-    return
+    return true
   }
   // Flipped early above, but the queue is already gone: a replay the send path
   // refuses (a budget, a cap, a missing provider) would otherwise leave every
@@ -753,7 +753,7 @@ export function maybeDrainSteer(
   // refusal turns them back into failed bubbles, which keep their Put back.
   if (outcome === undefined) {
     reportQueueSettled("delivered", referenceCount)
-    return
+    return true
   }
   void Promise.resolve(outcome).then(
     (accepted) => {
@@ -765,6 +765,7 @@ export function maybeDrainSteer(
       markDrainedFailed(sessionId, drained)
     }
   )
+  return true
 }
 
 /**

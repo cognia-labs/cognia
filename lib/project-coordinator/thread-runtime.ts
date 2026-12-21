@@ -7,8 +7,7 @@
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { ChatStatus } from "@/stores/chat/chat-store"
-import { useChatStore } from "@/stores/chat"
+import type { ChatStatus } from "@cognia/plugin-contract/stores/chat/chat-store"
 import { getSession, listSessionBranches, updateSession } from "@/lib/db/sessions"
 import {
   consumeStagedPrompt,
@@ -16,9 +15,6 @@ import {
   markAttachedSessionRunning,
 } from "@/lib/chat/attached-session"
 import { cancelQueuedChatTurn } from "@/lib/execution/chat-lease"
-import { submitAutomatedChatMessage } from "@/hooks/chat/chat-send-bridge"
-import { stopChatTurn } from "@/hooks/chat/chat-control-bridge"
-import { sessionStatusOf } from "@/lib/chat/steer-runtime"
 import {
   admitThreadCreation,
   admitThreadStart,
@@ -27,12 +23,19 @@ import {
   type ThreadRefusal,
 } from "./admission"
 import { resolveCoordinatorConfig } from "./config"
+import { getProjectCoordinatorHostAdapter } from "./host-adapter"
 import { projectAccess, type ProjectAccess } from "./project-access"
+import {
+  flushThreadReports,
+  isPermanentReportDeliveryError,
+  reportThreadToCoordinator,
+  type ThreadReport,
+} from "./report"
 
 /** Background-hold owner identifier registered in the chat store for project threads. */
 export const THREAD_HOLDER_ID = "project-thread"
 
-/** Injectable session, messaging, and chat-store dependencies for thread runtime operations. */
+/** Injectable session, messaging, and host-adapter dependencies for thread runtime operations. */
 export interface ThreadRuntimeDeps extends Pick<ProjectAccess, "getProject"> {
   getSession: (id: string) => Promise<ChatSession | undefined>
   updateSession: (id: string, patch: Partial<ChatSession>) => Promise<unknown>
@@ -54,6 +57,8 @@ export interface ThreadRuntimeDeps extends Pick<ProjectAccess, "getProject"> {
   hold: (sessionId: string) => void
   release: (sessionId: string) => void
   statusOf: (sessionId: string) => ChatStatus
+  reportUndelivered?: (report: ThreadReport) => void
+  flushReports?: (coordinatorSessionId: string) => Promise<void>
   now: () => number
 }
 
@@ -64,7 +69,7 @@ export interface ThreadRuntimeDeps extends Pick<ProjectAccess, "getProject"> {
  * {@link ThreadRuntimeDeps.send}).
  */
 export function sendCoordinatorMessage(sessionId: string, text: string): Promise<boolean> | null {
-  return submitAutomatedChatMessage(sessionId, text, "project-coordinator")
+  return getProjectCoordinatorHostAdapter().submitMessage(sessionId, text)
 }
 
 export function defaultThreadRuntimeDeps(): ThreadRuntimeDeps {
@@ -77,11 +82,14 @@ export function defaultThreadRuntimeDeps(): ThreadRuntimeDeps {
     interrupt: (threadId, owner) => interruptAttachedSession(threadId, owner),
     consumeStagedPrompt: (threadId, mode) => consumeStagedPrompt(threadId, mode),
     send: sendCoordinatorMessage,
-    stopTurn: stopChatTurn,
+    stopTurn: (sessionId) => getProjectCoordinatorHostAdapter().stopTurn(sessionId),
     cancelQueued: cancelQueuedChatTurn,
-    hold: (sessionId) => useChatStore.getState().holdInBackground(sessionId, THREAD_HOLDER_ID),
+    hold: (sessionId) =>
+      getProjectCoordinatorHostAdapter().holdSession(sessionId, THREAD_HOLDER_ID),
     release: releaseThreadHold,
-    statusOf: sessionStatusOf,
+    statusOf: (sessionId) => getProjectCoordinatorHostAdapter().statusOf(sessionId),
+    reportUndelivered: (report) => reportThreadToCoordinator(report),
+    flushReports: (coordinatorSessionId) => flushThreadReports(coordinatorSessionId),
     now: Date.now,
   }
 }
@@ -333,35 +341,71 @@ export async function reopenThread(
  * slice (an ask waiting for a person keeps it; the store enforces that).
  */
 export function releaseThreadHold(threadId: string): void {
-  useChatStore.getState().releaseBackgroundHold(threadId, THREAD_HOLDER_ID)
+  getProjectCoordinatorHostAdapter().releaseSessionHold(threadId, THREAD_HOLDER_ID)
 }
 
 /**
- * Reconcile after a reload (and on resuming a paused project): deliver every
- * brief that was started but never reached the transcript — one the chat
- * refuses again stays for the next pass — and mark threads whose turn died
- * with the previous process as interrupted — a turn does not survive a
- * restart, and leaving them `running` would show work that is not happening.
+ * Reconcile after a reload (and on resuming a paused project):
+ * 1. Deliver every brief that was started but never reached the transcript;
+ * 2. Mark threads whose turn genuinely died with the previous process as interrupted;
+ * 3. Re-queue completion/error reports whose 5-second coalesce timer was lost
+ *    to a reload or crash before delivery (`lastCompletedTurnAt > lastReportAt`
+ *    with no permanent delivery error recorded).
  */
 export async function resumeProjectThreads(
   coordinatorSessionId: string,
   deps: ThreadRuntimeDeps = defaultThreadRuntimeDeps()
 ): Promise<void> {
   const threads = await deps.listThreads(coordinatorSessionId)
+  let recoveredReports = 0
   for (const thread of threads) {
-    if (thread.attachedChild?.status !== "running") continue
-    if (thread.spawnedTask?.pendingPrompt) {
-      if (thread.projectId && resolveCoordinatorConfig(deps.getProject(thread.projectId)).paused) {
-        continue
+    if (thread.attachedChild?.status === "running") {
+      if (thread.spawnedTask?.pendingPrompt) {
+        if (
+          thread.projectId &&
+          resolveCoordinatorConfig(deps.getProject(thread.projectId)).paused
+        ) {
+          continue
+        }
+        if (!claimDelivery(thread.id)) continue
+        try {
+          await deliverStagedPrompt(thread, deps)
+        } finally {
+          delivering.delete(thread.id)
+        }
+      } else if (deps.statusOf(thread.id) === "idle") {
+        await deps.interrupt(thread.id, coordinatorSessionId)
       }
-      if (!claimDelivery(thread.id)) continue
-      try {
-        await deliverStagedPrompt(thread, deps)
-      } finally {
-        delivering.delete(thread.id)
-      }
-    } else if (deps.statusOf(thread.id) === "idle") {
-      await deps.interrupt(thread.id, coordinatorSessionId)
+      continue
     }
+
+    const pt = thread.projectThread
+    if (
+      pt &&
+      pt.resolvedAt === undefined &&
+      pt.lastCompletedTurnAt !== undefined &&
+      pt.lastCompletedTurnAt > (pt.lastReportAt ?? 0) &&
+      !isPermanentReportDeliveryError(pt.lastReportError) &&
+      deps.statusOf(thread.id) === "idle" &&
+      deps.reportUndelivered
+    ) {
+      const outcome = pt.lastCompletedTurnOutcome ?? "completed"
+      const summary =
+        outcome === "error"
+          ? (pt.lastCompletedTurnError ?? "")
+          : (thread.attachedChild?.result?.summary ?? "")
+      deps.reportUndelivered({
+        threadId: thread.id,
+        coordinatorSessionId,
+        title: thread.title,
+        outcome,
+        summary,
+        ...(pt.declaredState ? { declaredState: pt.declaredState } : {}),
+      })
+      recoveredReports += 1
+    }
+  }
+  if (recoveredReports > 0) {
+    await deps.flushReports?.(coordinatorSessionId)
   }
 }

@@ -16,6 +16,7 @@ import type {
   StoredMessage,
   Skill,
 } from "@cognia/plugin-contract/types/agent-config/index"
+import type { AgentRuntimeRef } from "@cognia/plugin-contract/types/agent-config/runtime-ref"
 import type { DocumentStructure } from "@cognia/document/types"
 import type { WorkspaceRoot } from "../workspace"
 
@@ -353,6 +354,12 @@ export interface Project {
 export type ProjectThreadExecution = "auto" | "managedWorktree" | "local"
 
 export interface ProjectCoordinatorModelChoice {
+  /**
+   * Explicit execution engine/harness lane (builtin sidecar engine or locally
+   * configured external CLI harness such as Claude Code / Codex / Pi). Absent
+   * inherits the workspace or app default lane.
+   */
+  runtimeRef?: AgentRuntimeRef
   /** Absent: the app's default model, with only the effort overridden. */
   modelId?: string
   /** Provider serving `modelId`; absent means the app's default provider. */
@@ -369,6 +376,8 @@ export interface ProjectCoordinatorPreferences {
   dailyThreadCap?: number
   /** Deliver PR nudges (CI failed, review comments, conflicts) into the thread. */
   autoFixPr?: boolean
+  /** Max coordinator auto-wakes triggered by thread reports per rolling hour. */
+  maxReportWakesPerHour?: number
 }
 
 export interface ProjectCoordinatorConfig {

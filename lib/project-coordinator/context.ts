@@ -8,10 +8,9 @@
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { ContextContribution } from "@/lib/modules/manifest-types"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
-import { useChatStore } from "@/stores/chat"
-import { sessionStatusOf } from "@/lib/chat/steer-runtime"
 import { projectRoleToolsApply, resolveCoordinatorConfig } from "./config"
 import { buildCoordinatorContextSection, type DigestThreadInput } from "./digest"
+import { getProjectCoordinatorHostAdapter, type ExternalRuntimeOption } from "./host-adapter"
 import { listProjectThreads } from "./thread-runtime"
 import { updateCoordinator } from "./project-access"
 import { buildSetupRecommendationsSection, shouldOfferSetup } from "./setup-recommendations"
@@ -26,6 +25,7 @@ export interface CoordinatorStatusDeps {
   listThreads: (coordinatorSessionId: string) => Promise<ChatSession[]>
   prStatuses: (projectId: string) => Promise<ReadonlyMap<string, PrDerivedStatus>>
   threadInput: (thread: ChatSession) => Omit<DigestThreadInput, "pr">
+  listExternalRuntimes?: () => readonly ExternalRuntimeOption[]
   now: () => number
   listSchedules: (projectId: string) => Promise<ScheduledTask[]>
   markSetupOffered: (projectId: string, at: number) => void
@@ -40,11 +40,15 @@ function defaultDeps(): CoordinatorStatusDeps {
           (row) => [row.sessionId, row.derivedStatus] as const
         )
       ),
-    threadInput: (thread) => ({
-      thread,
-      status: sessionStatusOf(thread.id),
-      pendingApprovals: useChatStore.getState().sessions[thread.id]?.pendingApprovals.length ?? 0,
-    }),
+    threadInput: (thread) => {
+      const adapter = getProjectCoordinatorHostAdapter()
+      return {
+        thread,
+        status: adapter.statusOf(thread.id),
+        pendingApprovals: adapter.pendingApprovalsCount(thread.id),
+      }
+    },
+    listExternalRuntimes: () => getProjectCoordinatorHostAdapter().listExternalRuntimes(),
     now: Date.now,
     listSchedules: (projectId) => schedulerDb.getTasksByProject(projectId),
     markSetupOffered: (projectId, at) => {
@@ -68,7 +72,8 @@ export async function resolveCoordinatorTurnSection(
   const status = buildCoordinatorContextSection(
     project,
     threads.map((thread) => ({ ...deps.threadInput(thread), pr: prStatuses.get(thread.id) })),
-    deps.now()
+    deps.now(),
+    deps.listExternalRuntimes?.() ?? []
   )
   const setup = await setupSection(session.projectId, project, threads.length, deps)
   return setup ? `${status}\n\n${setup}` : status

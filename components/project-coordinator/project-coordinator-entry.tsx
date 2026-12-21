@@ -7,7 +7,7 @@
  * editor, reached from its existing "Manage" entry.
  */
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
@@ -22,6 +22,7 @@ import {
 } from "@/lib/project-coordinator/user-actions"
 import { ensureCoordinatorSession } from "@/lib/project-coordinator/coordinator-session"
 import { useProjectStore } from "@/stores/project/project-store"
+import { ensureRendererProjectCoordinatorHostAdapter } from "@/hooks/project-coordinator/renderer-host-adapter"
 import { useProjectPause } from "@/hooks/project-coordinator/use-project-pause"
 import { ProjectPausedBanner } from "./project-paused-banner"
 
@@ -30,6 +31,9 @@ export interface ProjectCoordinatorEntryProps {
 }
 
 export function ProjectCoordinatorEntry({ workspaceId }: ProjectCoordinatorEntryProps) {
+  useEffect(() => {
+    ensureRendererProjectCoordinatorHostAdapter()
+  }, [])
   const t = useTranslations("projectCoordinator.entry")
   const router = useRouter()
   const project = useProjectStore((s) => s.projects.find((p) => p.id === workspaceId))
@@ -40,6 +44,7 @@ export function ProjectCoordinatorEntry({ workspaceId }: ProjectCoordinatorEntry
 
   const openCoordinator = async (enable: boolean) => {
     if (busy) return
+    ensureRendererProjectCoordinatorHostAdapter()
     setBusy(true)
     try {
       const coordinator = enable

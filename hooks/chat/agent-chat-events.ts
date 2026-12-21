@@ -71,7 +71,7 @@ import {
 } from "@/lib/chat/sidecar-log-trail"
 import { drainProjectHistoryEvidence } from "@/lib/chat/history-evidence-registry"
 import { drainSessionPeerMessages } from "@/lib/chat/session-peer-messaging"
-import { completeAttachedSession } from "@/lib/chat/attached-session"
+import { settleAttachedSessionTurn } from "@/lib/chat/attached-session"
 import { maybeDrainBackgroundResults, onBackgroundJobSettled } from "./background-result-runtime"
 import {
   jobExitFromSettledFrame,
@@ -282,8 +282,19 @@ export function sliceMessages(sessionId: string): UIMessage[] {
  * the drain can tell a refused replay from an accepted one: the entries have
  * already left the queue, and only their bubbles can still carry them back.
  */
-export function drainSteerVia(sessionId: string, sendRef: React.MutableRefObject<SendFn | null>) {
-  maybeDrainSteer(sessionId, (payload, webSearchContext, replyTo, references) => {
+/**
+ * Tracks turns whose attached-child completion already settled inside `case "event"`
+ * (`result`) so the trailing `case "session_ended"` frame does not settle the same
+ * turn a second time and overwrite `lastCompletedTurnAt`.
+ */
+const settledAttachedByResult = new Set<string>()
+const attachedSettleKey = (sessionId: string, turnId?: string) => `${sessionId}:${turnId ?? ""}`
+
+export function drainSteerVia(
+  sessionId: string,
+  sendRef: React.MutableRefObject<SendFn | null>
+): boolean {
+  return maybeDrainSteer(sessionId, (payload, webSearchContext, replyTo, references) => {
     const send = sendRef.current
     if (!send) return Promise.resolve(false)
     return send(payload, undefined, {
@@ -642,6 +653,13 @@ export async function handleEvent(
         // detail, so this reaches the card as supporting text without becoming
         // the label — the code still decides what this failure *is*.
         const cause = lastSidecarError(sid)
+        for (const key of [...settledAttachedByResult]) {
+          if (key.startsWith(`${sid}:`)) settledAttachedByResult.delete(key)
+        }
+        await settleAttachedSessionTurn(sid, {
+          outcome: "error",
+          error: cause?.message ?? "Sidecar exited",
+        }).catch((error) => chatLog.warn("attached session sidecar-exit state failed", { error }))
         chat.setSessionDiagnostic(
           sid,
           createDiagnostic("sidecarExited", {
@@ -833,6 +851,11 @@ export async function handleEvent(
             // Permanent failure — commit + persist the final partial and drop
             // the mirror. (A retry re-issues `send`, which clears it itself.)
             sealSession(evt.sessionId)
+            settledAttachedByResult.delete(attachedSettleKey(evt.sessionId, evt.turnId))
+            await settleAttachedSessionTurn(evt.sessionId, {
+              outcome: "error",
+              error: evt.error,
+            }).catch((error) => chatLog.warn("attached session error state failed", { error }))
             useChatStore.getState().setSessionDiagnostic(
               evt.sessionId,
               routerFusionRefusal
@@ -907,6 +930,11 @@ export async function handleEvent(
           // failed (or cancelled), so nothing that waits on the work reads it
           // as done.
           sealSession(evt.sessionId)
+          settledAttachedByResult.delete(attachedSettleKey(evt.sessionId, evt.turnId))
+          await settleAttachedSessionTurn(evt.sessionId, {
+            outcome: "error",
+            error: unfinished.reason,
+          }).catch((error) => chatLog.warn("attached session unfinished state failed", { error }))
           useChatStore.getState().setSessionStatus(evt.sessionId, "idle", {
             turnOutcome: unfinished.outcome === "cancelled" ? "interrupted" : "failed",
           })
@@ -973,15 +1001,30 @@ export async function handleEvent(
             undefined,
             writeOptions
           )
+          const settleKey = attachedSettleKey(evt.sessionId, evt.turnId)
+          if (!settledAttachedByResult.delete(settleKey)) {
+            const finalAssistant = terminalMessages?.findLast((m) => m.role === "assistant")
+            const summary = finalAssistant
+              ? (extractAssistantText(finalAssistant) ?? "").trim()
+              : ""
+            await settleAttachedSessionTurn(evt.sessionId, {
+              outcome: "completed",
+              summary,
+              messageId: finalAssistant?.id,
+            }).catch((error) => chatLog.warn("attached session completion state failed", { error }))
+          }
           // Only let the verifier append its running card after this transcript is committed.
           if (isCurrentEvent()) useChatStore.getState().setSessionStatus(evt.sessionId, "idle")
         }
         // Turn settled — replay any steer the user queued mid-run. A clean end
         // always drains; an errored end drains only when an explicit
         // "interrupt & steer" armed it (a natural error keeps the queue).
+        let drainedSteer = false
         if (!evt.error || steerArmed.has(evt.sessionId)) {
           const holdTurnLease = coalescing.holdTurnLease ?? ((work: () => void) => work())
-          holdTurnLease(() => drainSteerVia(evt.sessionId, continuationRef))
+          holdTurnLease(() => {
+            drainedSteer = drainSteerVia(evt.sessionId, continuationRef)
+          })
         } else {
           // Errored end with nothing armed: the queue is deliberately preserved,
           // but no settle is coming to deliver it. Say so on the bubbles so the
@@ -989,10 +1032,11 @@ export async function handleEvent(
           markPendingSteersFailed(evt.sessionId, evt.error)
         }
         // Then deliver any settled background-run results. Steer wins: if the
-        // steer replay just started a new turn, the idle check inside defers
-        // this to the NEXT settle.
-        maybeDrainBackgroundResults(evt.sessionId, { turnSettled: true })
-        void drainSessionPeerMessages(evt.sessionId).catch(() => undefined)
+        // steer replay just started a new turn, defer these to the NEXT settle.
+        if (!drainedSteer) {
+          maybeDrainBackgroundResults(evt.sessionId, { turnSettled: true })
+          void drainSessionPeerMessages(evt.sessionId).catch(() => undefined)
+        }
       }
       if (!sealOpen) {
         // ADR-0127: a closed pane now debounces its Dexie writes too, so its
@@ -1012,6 +1056,17 @@ export async function handleEvent(
           evt.error ? "turn_error" : unfinished?.reason,
           writeOptions
         )
+        const settleKey = attachedSettleKey(evt.sessionId, evt.turnId)
+        if (!settledAttachedByResult.delete(settleKey)) {
+          const finalAssistant = terminalMessages?.findLast((m) => m.role === "assistant")
+          const summary = finalAssistant ? (extractAssistantText(finalAssistant) ?? "").trim() : ""
+          await settleAttachedSessionTurn(
+            evt.sessionId,
+            outcome === "completed"
+              ? { outcome: "completed", summary, messageId: finalAssistant?.id }
+              : { outcome: "error", error: detail }
+          ).catch((error) => chatLog.warn("attached session background settle failed", { error }))
+        }
       }
       return
     }
@@ -2205,6 +2260,25 @@ export async function handleEvent(
           } catch {
             // onPostChatReceive is best-effort observability — never block the seal.
           }
+          // Settle attached-child bookkeeping BEFORE flipping status to `idle`
+          // so `watchProjectThreadTurns` observes an already-persisted
+          // `lastCompletedTurnAt` and `session_ended` does not stamp it twice.
+          const completedBeforeIdle = await getSession(sessionId).catch(() => undefined)
+          if (completedBeforeIdle?.attachedChild) {
+            const finalAssistant = nextMessages.findLast((m) => m.role === "assistant")
+            const summary = finalAssistant
+              ? (extractAssistantText(finalAssistant) ?? "").trim()
+              : ""
+            const settled = await settleAttachedSessionTurn(sessionId, {
+              outcome: "completed",
+              summary,
+              messageId: finalAssistant?.id,
+            }).catch((error) => {
+              chatLog.warn("attached session completion state failed", { error })
+              return false
+            })
+            if (settled) settledAttachedByResult.add(attachedSettleKey(sessionId, frame.turnId))
+          }
           // Wrap the streaming→idle flip in `startTransition` so the heavy
           // commit it triggers — unmounting Streamdown, mounting react-markdown
           // + sanitize, and lazy-loading any Mermaid/Math/Diff blocks via
@@ -2220,16 +2294,6 @@ export async function handleEvent(
         const completedSession = turnFinished
           ? await getSession(sessionId).catch(() => undefined)
           : undefined
-        if (completedSession?.attachedChild) {
-          const finalAssistant = nextMessages.findLast((m) => m.role === "assistant")
-          const summary = finalAssistant ? (extractAssistantText(finalAssistant) ?? "").trim() : ""
-          if (summary) {
-            void completeAttachedSession(sessionId, {
-              summary,
-              messageId: finalAssistant?.id,
-            }).catch((error) => chatLog.warn("attached session completion state failed", { error }))
-          }
-        }
 
         // Auto-detect artifacts in the assistant turn that just sealed.
         // Honors the artifacts settings block; off by default for

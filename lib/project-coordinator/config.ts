@@ -20,6 +20,10 @@ export const DEFAULT_DAILY_THREAD_CAP = 20
 /** Upper bound the settings UI and `set_project_preference` accept. */
 export const MAX_DAILY_THREAD_CAP = 200
 export const MAX_CONCURRENT_THREADS_LIMIT = 16
+/** Default hourly limit on report-triggered coordinator wakes. */
+export const DEFAULT_MAX_REPORT_WAKES_PER_HOUR = 20
+/** Upper bound accepted for `maxReportWakesPerHour`. */
+export const MAX_REPORT_WAKES_PER_HOUR_LIMIT = 120
 /** Same budget as workspace instructions — the goal is one line, not a brief. */
 export const PROJECT_GOAL_MAX_CHARS = 500
 
@@ -29,6 +33,7 @@ export interface ResolvedCoordinatorPreferences {
   proposeBeforeStart: boolean
   dailyThreadCap: number
   autoFixPr: boolean
+  maxReportWakesPerHour: number
 }
 
 /** Fully defaulted coordinator configuration resolved from a project record. */
@@ -64,6 +69,9 @@ export function resolveCoordinatorPreferences(
     dailyThreadCap:
       clampInt(prefs?.dailyThreadCap, 1, MAX_DAILY_THREAD_CAP) ?? DEFAULT_DAILY_THREAD_CAP,
     autoFixPr: prefs?.autoFixPr === true,
+    maxReportWakesPerHour:
+      clampInt(prefs?.maxReportWakesPerHour, 1, MAX_REPORT_WAKES_PER_HOUR_LIMIT) ??
+      DEFAULT_MAX_REPORT_WAKES_PER_HOUR,
   }
 }
 

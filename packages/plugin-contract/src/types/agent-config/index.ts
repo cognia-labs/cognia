@@ -2573,8 +2573,16 @@ export interface ProjectThreadState {
   /** Set when the user, the coordinator, or the idle sweep resolves the thread. */
   resolvedAt?: number
   resolvedBy?: "user" | "coordinator" | "auto"
+  /** Last time a worker turn settled, used to recover undelivered reports after reload. */
+  lastCompletedTurnAt?: number
+  /** Outcome of the latest settled turn recorded on the thread row. */
+  lastCompletedTurnOutcome?: "completed" | "error" | "interrupted"
+  /** Bounded error text from the latest errored turn, for recovery reporting. */
+  lastCompletedTurnError?: string
   /** Last time this thread's result was delivered to the coordinator. */
   lastReportAt?: number
+  /** Error recorded when the latest report delivery attempt failed; cleared on success. */
+  lastReportError?: string
   declaredState?: ProjectThreadDeclaredState
 }
 

@@ -1,5 +1,10 @@
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
-import { useProjectStore } from "@/stores/project/project-store"
+import { patchCoordinatorConfig } from "./config"
+import {
+  __resetProjectCoordinatorHostAdapterForTesting,
+  createNoopProjectCoordinatorHostAdapter,
+  registerProjectCoordinatorHostAdapter,
+} from "./host-adapter"
 import {
   getProject,
   isProjectPaused,
@@ -26,7 +31,26 @@ function project(overrides: Partial<Project> = {}): Project {
 
 describe("project-access", () => {
   beforeEach(() => {
-    useProjectStore.setState({ projects: [project()] })
+    const projects = new Map<string, Project>([["p1", project()]])
+    registerProjectCoordinatorHostAdapter({
+      ...createNoopProjectCoordinatorHostAdapter(),
+      getProject: (id) => projects.get(id),
+      listProjects: () => [...projects.values()],
+      updateCoordinator: (id, patch) => {
+        const existing = projects.get(id)
+        if (!existing) throw new Error(`Workspace ${id} was not found`)
+        const updated: Project = {
+          ...existing,
+          coordinator: patchCoordinatorConfig(existing.coordinator, patch),
+        }
+        projects.set(id, updated)
+        return updated
+      },
+    })
+  })
+
+  afterEach(() => {
+    __resetProjectCoordinatorHostAdapterForTesting()
   })
 
   it("reads a workspace from the store", () => {

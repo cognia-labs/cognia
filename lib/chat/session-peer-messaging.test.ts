@@ -396,4 +396,40 @@ describe("lifecycle-linked sessions", () => {
     expect(afterExpiry.status).toBe("expired")
     expect(delivered).toHaveLength(0)
   })
+
+  it("delivers at most one trigger_turn peer message per drain pass", async () => {
+    const { deps, delivered, statuses } = linked()
+    statuses.set("coordinator", "streaming")
+    await sendSessionPeerMessage(
+      {
+        senderSessionId: "thread",
+        receiverSessionId: "coordinator",
+        content: "report 1",
+        intent: "trigger_turn",
+        origin: "agent",
+      },
+      deps
+    )
+    await sendSessionPeerMessage(
+      {
+        senderSessionId: "thread",
+        receiverSessionId: "coordinator",
+        content: "report 2",
+        intent: "trigger_turn",
+        origin: "agent",
+      },
+      deps
+    )
+    expect(delivered).toHaveLength(0)
+
+    statuses.set("coordinator", "idle")
+    await expect(drainSessionPeerMessages("coordinator", deps)).resolves.toBe(1)
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0].content).toBe("report 1")
+
+    // Next drain pass after the first triggered turn settles delivers report 2.
+    await expect(drainSessionPeerMessages("coordinator", deps)).resolves.toBe(1)
+    expect(delivered).toHaveLength(2)
+    expect(delivered[1].content).toBe("report 2")
+  })
 })

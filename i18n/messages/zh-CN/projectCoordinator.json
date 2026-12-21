@@ -95,7 +95,8 @@
     "start": "启动",
     "startAll": "全部启动",
     "started": "已启动",
-    "title": "建议的线程"
+    "title": "建议的线程",
+    "unsupportedRuntime": "此提议指定了不受支持的线程执行引擎。"
   },
   "threadCard": {
     "missing": "此线程已不存在。",
@@ -155,6 +156,8 @@
     },
     "maxConcurrentThreads": "同时运行的线程数",
     "dailyThreadCap": "每天新建线程数",
+    "maxReportWakesPerHour": "每小时汇报唤醒上限",
+    "maxReportWakesPerHourHint": "滚动每小时内，子线程完成汇报自动唤醒协调者回复的次数上限；超出后仍以备注形式送达。",
     "noLimit": "不限",
     "proposeBeforeStart": "启动线程前先询问",
     "proposeBeforeStartHint": "协调者只提议线程，由你来启动。",
@@ -180,10 +183,13 @@
     },
     "memoryLink": "打开此工作区的记忆",
     "models": {
-      "title": "模型",
-      "description": "新建的协调者和线程对话默认使用的模型。每个对话仍可自行切换。",
+      "title": "引擎与模型",
+      "description": "新建的协调者和线程对话默认使用的执行引擎、模型和思考强度。每个对话仍可自行切换。",
       "coordinator": "协调者",
       "threads": "线程",
+      "runtime": "{role}执行引擎",
+      "runtimeDefault": "跟随工作区默认",
+      "externalManaged": "由外部 Agent 自行管理模型",
       "effort": "{role}思考强度",
       "useDefault": "使用默认",
       "appDefault": "应用默认"

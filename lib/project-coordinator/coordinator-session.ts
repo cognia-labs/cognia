@@ -6,11 +6,14 @@
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
+import type { BuiltinEngine } from "@cognia/plugin-contract/types/agent-config/runtime-ref"
 import { getSession, listWorkspaceSessions, updateSession } from "@/lib/db/sessions"
 import { startNewSession, type NewSessionInput } from "@/lib/chat/start-session"
 import { thinkingLevelPatch } from "@/lib/ai/thinking-level"
 import { resolveCoordinatorConfig } from "./config"
+import { getProjectCoordinatorHostAdapter, type ExternalRuntimeOption } from "./host-adapter"
 import { projectAccess, type ProjectAccess } from "./project-access"
+import { resolveRoleSessionSeed, validateCoordinatorRuntimeRef } from "./runtime-choice"
 
 /** Injectable project and session store dependencies for {@link ensureCoordinatorSession}. */
 export interface CoordinatorSessionDeps extends ProjectAccess {
@@ -18,6 +21,8 @@ export interface CoordinatorSessionDeps extends ProjectAccess {
   listWorkspaceSessions: (projectId: string) => Promise<ChatSession[]>
   startNewSession: (input: NewSessionInput) => Promise<ChatSession>
   updateSession: (id: string, patch: Partial<ChatSession>) => Promise<unknown>
+  listExternalRuntimes?: () => readonly ExternalRuntimeOption[]
+  defaultBuiltinEngine?: () => BuiltinEngine
 }
 
 function defaultDeps(): CoordinatorSessionDeps {
@@ -27,6 +32,8 @@ function defaultDeps(): CoordinatorSessionDeps {
     listWorkspaceSessions,
     startNewSession,
     updateSession,
+    listExternalRuntimes: () => getProjectCoordinatorHostAdapter().listExternalRuntimes(),
+    defaultBuiltinEngine: () => getProjectCoordinatorHostAdapter().defaultBuiltinEngine(),
   }
 }
 
@@ -90,20 +97,34 @@ async function resolveOrCreateCoordinator(
     return byRole
   }
 
-  const model = config.model.coordinator
+  const seed = resolveRoleSessionSeed(
+    config.model.coordinator,
+    undefined,
+    deps.defaultBuiltinEngine?.()
+  )
+  if (seed.runtimeRef) {
+    const externals =
+      deps.listExternalRuntimes?.() ?? getProjectCoordinatorHostAdapter().listExternalRuntimes()
+    const valid = validateCoordinatorRuntimeRef(seed.runtimeRef, externals)
+    if (!valid.ok) {
+      throw new Error(valid.error)
+    }
+    seed.runtimeRef = valid.ref
+  }
   const created = await deps.startNewSession({
     projectId: input.projectId,
     title: input.title,
     executionLocation: "local",
     rememberChoice: false,
     activate: input.activate ?? false,
-    ...(model?.modelId ? { model: model.modelId } : {}),
+    ...(seed.runtimeRef ? { runtimeRef: seed.runtimeRef } : {}),
+    ...(seed.model ? { model: seed.model } : {}),
   })
   const patch: Partial<ChatSession> = {
     projectRole: "coordinator",
     titleAuto: false,
-    ...(model?.effort ? thinkingLevelPatch(model.effort) : {}),
-    ...(model?.modelId && model.providerId ? { providerOverride: model.providerId } : {}),
+    ...(seed.effort ? thinkingLevelPatch(seed.effort) : {}),
+    ...(seed.providerOverride ? { providerOverride: seed.providerOverride } : {}),
   }
   await deps.updateSession(created.id, patch)
   deps.updateCoordinator(input.projectId, { sessionId: created.id })

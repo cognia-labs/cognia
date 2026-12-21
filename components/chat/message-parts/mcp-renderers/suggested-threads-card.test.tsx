@@ -5,8 +5,12 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { ToolUIPart } from "ai"
 
 const toastInfo = jest.fn()
+const toastError = jest.fn()
 jest.mock("sonner", () => ({
-  toast: { info: (...a: unknown[]) => toastInfo(...a), error: jest.fn() },
+  toast: {
+    info: (...a: unknown[]) => toastInfo(...a),
+    error: (...a: unknown[]) => toastError(...a),
+  },
 }))
 let coordinator: unknown = { id: "coord", projectId: "p1", projectRole: "coordinator" }
 jest.mock("@/hooks/data", () => ({ useClientLiveQuery: () => coordinator }))
@@ -78,5 +82,41 @@ describe("SuggestedThreadsCard", () => {
     coordinator = { id: "x", projectId: "p1" }
     render(<SuggestedThreadsCard part={part} sessionId="x" />)
     expect(screen.getByTestId("suggested-thread-start-0")).toBeDisabled()
+  })
+
+  it("refuses proposals carrying unsupported host runtimeRefs without starting a thread", async () => {
+    toastError.mockClear()
+    ;(startProposedThread as jest.Mock).mockClear()
+    render(
+      <SuggestedThreadsCard
+        sessionId="coord"
+        part={
+          {
+            type: "tool-propose_threads",
+            state: "output-available",
+            output: {
+              ok: true,
+              proposals: [
+                {
+                  ...proposal("Remote"),
+                  runtime: "Remote Host",
+                  runtimeRef: {
+                    kind: "host",
+                    configId: "h1",
+                    revision: "r1",
+                    lifecycleGeneration: 1,
+                  },
+                },
+              ],
+            },
+          } as never
+        }
+      />
+    )
+    fireEvent.click(screen.getByTestId("suggested-thread-start-0"))
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith("This proposal names an unsupported thread runtime.")
+    })
+    expect(startProposedThread).not.toHaveBeenCalled()
   })
 })

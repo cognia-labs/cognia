@@ -6,7 +6,7 @@
  * when coordination is unpaused.
  */
 
-import type { ChatStatus } from "@/stores/chat/chat-store"
+import type { ChatStatus } from "@cognia/plugin-contract/stores/chat/chat-store"
 import { resolveCoordinatorConfig } from "./config"
 import { projectAccess, type ProjectAccess } from "./project-access"
 import {

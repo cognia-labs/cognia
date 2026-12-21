@@ -8,7 +8,8 @@
 
 import type { UIMessage } from "ai"
 import type { ChatSession, ProjectThreadDeclaredState } from "@cognia/agent-config-types"
-import type { ChatStatus } from "@/stores/chat/chat-store"
+import type { ChatStatus } from "@cognia/plugin-contract/stores/chat/chat-store"
+import type { AgentRuntimeRef } from "@cognia/plugin-contract/types/agent-config/runtime-ref"
 import type { RememberFactResult } from "@/lib/memory/write/remember-fact"
 import {
   parseSpawnTaskArgs,
@@ -22,6 +23,12 @@ import type {
 } from "@/lib/modules/manifest-types"
 import type { ThreadRefusal } from "./admission"
 import { projectRoleToolsApply } from "./config"
+import type { ExternalRuntimeOption } from "./host-adapter"
+import {
+  formatRuntimeRefLabel,
+  resolveThreadRuntimeSpec,
+  type ResolvedRuntimeSpec,
+} from "./runtime-choice"
 import type { CreateThreadInput } from "./thread-session"
 import type { StartThreadResult } from "./thread-runtime"
 import type { ParsedPreference } from "./preferences"
@@ -93,6 +100,11 @@ export function buildProjectCoordinatorManifestEntries(): ModuleToolEntry[] {
             type: "string",
             description: "Workspace root to work in; omit for the primary root.",
           },
+          runtime: {
+            type: "string",
+            description:
+              "Execution runtime for this thread: 'builtin', 'builtin:claude-agent-sdk', 'builtin:ai-sdk', or an enabled external agent id/name listed in Project status (e.g. 'codex', 'claude-code'). Omit for the project default.",
+          },
           start: { type: "boolean", default: true },
         },
       }
@@ -113,7 +125,15 @@ export function buildProjectCoordinatorManifestEntries(): ModuleToolEntry[] {
               type: "object",
               additionalProperties: false,
               required: briefRequired,
-              properties: { ...briefProperties, root_id: { type: "string" } },
+              properties: {
+                ...briefProperties,
+                root_id: { type: "string" },
+                runtime: {
+                  type: "string",
+                  description:
+                    "Optional runtime id/name (e.g. 'builtin', 'codex', 'claude-code'). Omit for the project default.",
+                },
+              },
             },
           },
         },
@@ -213,11 +233,13 @@ export interface ThreadSummary {
   title: string
   status: ChatStatus
   lifecycle: NonNullable<ChatSession["attachedChild"]>["status"] | "unknown"
+  runtime?: string
   declaredState?: ProjectThreadDeclaredState
   branch?: string
   pullRequest?: string
   resolved: boolean
   lastReport?: string
+  lastReportError?: string
 }
 
 export interface ProjectCoordinatorToolDeps {
@@ -239,6 +261,8 @@ export interface ProjectCoordinatorToolDeps {
   declareThreadState: (thread: ChatSession, state: ProjectThreadDeclaredState) => Promise<void>
   gate: (payload: unknown) => boolean
   assistantText: (message: UIMessage | undefined) => string
+  resolveRuntime?: (spec: string) => ResolvedRuntimeSpec
+  listExternalRuntimes?: () => readonly ExternalRuntimeOption[]
 }
 
 type ToolError = { ok: false; error: string }
@@ -248,13 +272,19 @@ function str(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined
 }
 
-function summarize(thread: ChatSession, status: ChatStatus): ThreadSummary {
+function summarize(
+  thread: ChatSession,
+  status: ChatStatus,
+  externals: readonly ExternalRuntimeOption[] = []
+): ThreadSummary {
   const pr = thread.pullRequest
+  const runtime = formatRuntimeRefLabel(thread.runtimeRef, externals)
   return {
     id: thread.id,
     title: thread.title,
     status,
     lifecycle: thread.attachedChild?.status ?? "unknown",
+    ...(runtime ? { runtime } : {}),
     ...(thread.projectThread?.declaredState
       ? { declaredState: thread.projectThread.declaredState }
       : {}),
@@ -263,6 +293,9 @@ function summarize(thread: ChatSession, status: ChatStatus): ThreadSummary {
     resolved: thread.projectThread?.resolvedAt !== undefined,
     ...(thread.attachedChild?.result?.summary
       ? { lastReport: thread.attachedChild.result.summary.slice(0, 600) }
+      : {}),
+    ...(thread.projectThread?.lastReportError
+      ? { lastReportError: thread.projectThread.lastReportError.slice(0, 300) }
       : {}),
   }
 }
@@ -332,12 +365,36 @@ function isError(value: unknown): value is ToolError {
 }
 
 function parseBrief(
-  args: Record<string, unknown>
-): { brief: SpawnedTaskBrief; rootId?: string } | ToolError {
+  args: Record<string, unknown>,
+  deps: Pick<ProjectCoordinatorToolDeps, "resolveRuntime" | "listExternalRuntimes">
+):
+  | {
+      brief: SpawnedTaskBrief
+      rootId?: string
+      runtimeRef?: AgentRuntimeRef
+      runtimeLabel?: string
+    }
+  | ToolError {
   const parsed = parseSpawnTaskArgs({ ...args, mode: "aside" })
   if ("error" in parsed) return fail(parsed.error)
   const rootId = str(args.root_id)
-  return { brief: parsed, ...(rootId ? { rootId } : {}) }
+  if (args.runtime === undefined) {
+    return { brief: parsed, ...(rootId ? { rootId } : {}) }
+  }
+  if (typeof args.runtime !== "string" || !args.runtime.trim()) {
+    return fail("runtime must be a non-empty string when provided")
+  }
+  const resolver =
+    deps.resolveRuntime ??
+    ((spec: string) => resolveThreadRuntimeSpec(spec, deps.listExternalRuntimes?.() ?? []))
+  const resolved = resolver(args.runtime)
+  if (!resolved.ok) return fail(resolved.error)
+  return {
+    brief: parsed,
+    ...(rootId ? { rootId } : {}),
+    runtimeRef: resolved.ref,
+    runtimeLabel: resolved.label,
+  }
 }
 
 async function visibleThreadReport(
@@ -403,7 +460,7 @@ async function runCoordinatorTool(
 
   switch (name) {
     case T.spawnThread: {
-      const parsed = parseBrief(args)
+      const parsed = parseBrief(args, deps)
       if (isError(parsed)) return parsed
       const admission = await deps.checkCreation(projectId, coordinator.id)
       if (admission.kind === "refuse") return fail(refusalText(admission.reason))
@@ -413,13 +470,20 @@ async function runCoordinatorTool(
         coordinatorSessionId: coordinator.id,
         brief: parsed.brief,
         ...(parsed.rootId ? { rootId: parsed.rootId } : {}),
+        ...(parsed.runtimeRef ? { runtimeRef: parsed.runtimeRef } : {}),
         proposedBy: "coordinator",
       })
       const start =
         args.start === false
           ? { status: "staged", reason: "created staged on request" }
           : describeStart(await deps.startThread(thread.id, "coordinator"))
-      return { ok: true, threadId: thread.id, title: thread.title, ...start }
+      return {
+        ok: true,
+        threadId: thread.id,
+        title: thread.title,
+        ...(parsed.runtimeLabel ? { runtime: parsed.runtimeLabel } : {}),
+        ...start,
+      }
     }
     case T.proposeThreads: {
       if (!Array.isArray(args.threads) || args.threads.length === 0) {
@@ -428,12 +492,19 @@ async function runCoordinatorTool(
       if (args.threads.length > MAX_PROPOSED_THREADS) {
         return fail(`propose at most ${MAX_PROPOSED_THREADS} threads at once`)
       }
-      const proposals: Array<SpawnedTaskBrief & { rootId?: string }> = []
+      const proposals: Array<
+        SpawnedTaskBrief & { rootId?: string; runtime?: string; runtimeRef?: AgentRuntimeRef }
+      > = []
       for (const [index, item] of args.threads.entries()) {
         if (typeof item !== "object" || item === null) return fail(`threads[${index}] is invalid`)
-        const parsed = parseBrief(item as Record<string, unknown>)
+        const parsed = parseBrief(item as Record<string, unknown>, deps)
         if (isError(parsed)) return fail(`threads[${index}]: ${parsed.error}`)
-        proposals.push({ ...parsed.brief, ...(parsed.rootId ? { rootId: parsed.rootId } : {}) })
+        proposals.push({
+          ...parsed.brief,
+          ...(parsed.rootId ? { rootId: parsed.rootId } : {}),
+          ...(parsed.runtimeLabel ? { runtime: parsed.runtimeLabel } : {}),
+          ...(parsed.runtimeRef ? { runtimeRef: parsed.runtimeRef } : {}),
+        })
       }
       if (!deps.gate(proposals)) return fail("Proposal blocked by the PII redaction gate")
       return {
@@ -466,11 +537,16 @@ async function runCoordinatorTool(
     }
     case T.listThreads: {
       const includeResolved = args.include_resolved === true
+      const externals = deps.listExternalRuntimes?.() ?? []
       const threads = await Promise.all(
         (await deps.listThreads(coordinator.id))
           .filter((thread) => includeResolved || thread.projectThread?.resolvedAt === undefined)
           .map((thread) =>
-            visibleThreadReport(context, thread, summarize(thread, deps.statusOf(thread.id)))
+            visibleThreadReport(
+              context,
+              thread,
+              summarize(thread, deps.statusOf(thread.id), externals)
+            )
           )
       )
       return { ok: true, threads }
@@ -478,9 +554,10 @@ async function runCoordinatorTool(
     case T.readThreadReport: {
       const thread = await requireOwnThread(coordinator.id, args.thread_id, deps)
       if (isError(thread)) return thread
+      const externals = deps.listExternalRuntimes?.() ?? []
       const base = {
         ok: true,
-        thread: summarize(thread, deps.statusOf(thread.id)),
+        thread: summarize(thread, deps.statusOf(thread.id), externals),
         result: thread.attachedChild?.result?.summary ?? null,
       }
       if (args.full !== true) return visibleThreadReport(context, thread, base)

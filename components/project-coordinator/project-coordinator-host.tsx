@@ -1,37 +1,31 @@
 "use client"
 
 /**
- * The always-mounted runtime for project coordination (ADR-0204). Renders
- * nothing. Mounted once inside `AgentChatRuntimeProvider`, so thread briefs
- * and coordinator reports go through the same `send` a person's message takes.
+ * Thin React shell mounting {@link createProjectCoordinatorHostController}
+ * inside `AgentChatRuntimeProvider` (ADR-0204).
  *
- * For every workspace with coordination on, it:
- * - watches thread turns and reports each one that ends to the coordinator;
- * - reconciles after a reload (redeliver unsent briefs, mark dead turns);
- * - keeps the coordinator live while its threads work, so reports wake it;
- * - watches each live thread's pull request (ADR-0204 PR watch);
- * - resolves threads that sat quiet for a week.
+ * Installs the renderer host adapter inside its mount effect (pure under
+ * React 19 StrictMode), creates/starts/disposes one controller per mount cycle,
+ * and feeds live project/thread snapshots into the pure TS controller.
  */
 
 import { useEffect, useMemo, useRef } from "react"
 import type { ChatSession } from "@cognia/agent-config-types"
-import { useChatStore } from "@/stores/chat"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import { useSessionRunStatusMap } from "@/hooks/chat/use-session-run-status-map"
-import { sessionStatusOf } from "@/lib/chat/steer-runtime"
+import { ensureRendererProjectCoordinatorHostAdapter } from "@/hooks/project-coordinator/renderer-host-adapter"
 import { resolveCoordinatorConfig } from "@/lib/project-coordinator/config"
-import { coordinatorNeedsHold, sweepIdleThreads } from "@/lib/project-coordinator/auto-resolve"
+import { listProjectThreads } from "@/lib/project-coordinator/thread-runtime"
 import {
-  listProjectThreads,
-  resolveThread,
-  resumeProjectThreads,
-} from "@/lib/project-coordinator/thread-runtime"
-import { watchProjectThreadTurns } from "@/lib/project-coordinator/thread-watcher"
-import { getThreadPrWatch } from "@/lib/project-coordinator/pr-watch"
+  AUTO_RESOLVE_INTERVAL_MS,
+  COORDINATOR_HOLDER_ID,
+  createProjectCoordinatorHostController,
+  type CoordinatorHostSnapshot,
+  type ProjectCoordinatorHostController,
+} from "@/lib/project-coordinator/host-controller"
 
-export const COORDINATOR_HOLDER_ID = "project-runtime"
-export const AUTO_RESOLVE_INTERVAL_MS = 60 * 60 * 1000
+export { AUTO_RESOLVE_INTERVAL_MS, COORDINATOR_HOLDER_ID }
 
 const EMPTY: Array<[string, ChatSession[]]> = []
 
@@ -70,85 +64,32 @@ export function ProjectCoordinatorHost() {
   )
   const statuses = useSessionRunStatusMap()
 
-  // The watcher is installed once; it reads the latest rows through this ref.
-  const threadsRef = useRef(new Map<string, ChatSession>())
-  useEffect(() => {
-    const next = new Map<string, ChatSession>()
-    for (const [, threads] of threadsByCoordinator ?? EMPTY) {
-      for (const thread of threads) next.set(thread.id, thread)
-    }
-    threadsRef.current = next
-  }, [threadsByCoordinator])
+  const latestSnapshot: CoordinatorHostSnapshot = useMemo(
+    () => ({
+      coordinatorIds,
+      pausedCoordinators,
+      threadsByCoordinator: threadsByCoordinator ?? EMPTY,
+      statusOf: (id) => statuses.get(id) ?? "idle",
+    }),
+    [coordinatorIds, pausedCoordinators, threadsByCoordinator, statuses]
+  )
 
-  useEffect(() => watchProjectThreadTurns((sessionId) => threadsRef.current.get(sessionId)), [])
+  const controllerRef = useRef<ProjectCoordinatorHostController | null>(null)
 
-  // Reconcile each coordinator once per mount.
-  const resumed = useRef(new Set<string>())
   useEffect(() => {
-    for (const id of coordinatorIds) {
-      if (resumed.current.has(id)) continue
-      resumed.current.add(id)
-      void resumeProjectThreads(id).catch((error) =>
-        console.warn("project thread reconciliation failed", error)
-      )
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the id list's content
-  }, [coordinatorKey])
-
-  // Keep each coordinator live exactly while its threads are active.
-  useEffect(() => {
-    const store = useChatStore.getState()
-    for (const [coordinatorId, threads] of threadsByCoordinator ?? EMPTY) {
-      const statusOf = (id: string) => statuses.get(id) ?? "idle"
-      if (coordinatorNeedsHold(threads, statusOf)) {
-        store.holdInBackground(coordinatorId, COORDINATOR_HOLDER_ID)
-      } else {
-        store.releaseBackgroundHold(coordinatorId, COORDINATOR_HOLDER_ID)
-      }
-    }
-  }, [threadsByCoordinator, statuses])
-
-  // Watch the pull requests of every live thread; a paused project's are dropped.
-  useEffect(() => {
-    const watched = (threadsByCoordinator ?? EMPTY)
-      .filter(([coordinatorId]) => !pausedCoordinators.has(coordinatorId))
-      .flatMap(([, threads]) => threads)
-    void getThreadPrWatch()
-      .sync(watched)
-      .catch((error) => console.warn("project thread PR watch sync failed", error))
-  }, [threadsByCoordinator, pausedCoordinators])
-  // Conversations outside a project whose pull request was open before a
-  // restart are watched again (ADR-0268); they leave on merge or close.
-  useEffect(() => {
-    void getThreadPrWatch()
-      .restore()
-      .catch((error) => console.warn("thread PR watch restore failed", error))
+    ensureRendererProjectCoordinatorHostAdapter()
+    const controller = createProjectCoordinatorHostController()
+    controllerRef.current = controller
+    controller.start()
     return () => {
-      void getThreadPrWatch()
-        .sync([])
-        .catch(() => undefined)
+      controller.dispose()
+      if (controllerRef.current === controller) controllerRef.current = null
     }
   }, [])
 
   useEffect(() => {
-    const sweep = () => {
-      const threads = [...threadsRef.current.values()]
-      void sweepIdleThreads(threads, {
-        statusOf: sessionStatusOf,
-        pendingApprovals: (id) =>
-          useChatStore.getState().sessions[id]?.pendingApprovals.length ?? 0,
-        resolve: (id) => resolveThread(id, "auto"),
-        now: Date.now,
-      }).catch((error) => console.warn("project thread sweep failed", error))
-    }
-    // A first pass shortly after boot, so short app sessions still sweep.
-    const first = setTimeout(sweep, 60_000)
-    const timer = setInterval(sweep, AUTO_RESOLVE_INTERVAL_MS)
-    return () => {
-      clearTimeout(first)
-      clearInterval(timer)
-    }
-  }, [])
+    controllerRef.current?.syncState(latestSnapshot)
+  }, [latestSnapshot])
 
   return null
 }

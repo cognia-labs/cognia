@@ -267,6 +267,82 @@ export async function completeAttachedSession(
   })
 }
 
+export interface SettleAttachedSessionTurnInput {
+  outcome: "completed" | "error"
+  summary?: string
+  error?: string
+  messageId?: string
+}
+
+const ATTACHED_ERROR_SUMMARY_MAX_CHARS = 1_500
+
+/**
+ * Persist terminal lifecycle bookkeeping when a turn finishes on an attached
+ * child session (both built-in sidecar and external CLI harnesses).
+ *
+ * Unlike {@link completeAttachedSession}, a tool-only completed turn with no
+ * trailing assistant prose still transitions `attachedChild.status` to
+ * `"completed"` so reload reconciliation never mis-marks finished work as
+ * `"interrupted"`. For project coordinator threads (ADR-0204), also stamps the
+ * durable `lastCompletedTurnAt` watermark in the same row update so reports
+ * interrupted before delivery can be recovered after reload.
+ */
+export async function settleAttachedSessionTurn(
+  childSessionId: string,
+  input: SettleAttachedSessionTurnInput,
+  deps: Pick<
+    AttachedSessionDeps,
+    "getSession" | "updateSession" | "now"
+  > = defaultAttachedSessionDeps()
+): Promise<boolean> {
+  const child = await deps.getSession(childSessionId)
+  if (!child?.attachedChild || child.attachedChild.status === "closed") return false
+  const settledAt = deps.now()
+  const summary = input.summary?.trim() ?? ""
+  const errorText = input.error?.trim() ?? ""
+
+  const nextAttached: AttachedChildSession =
+    input.outcome === "completed"
+      ? {
+          ...child.attachedChild,
+          status: "completed",
+          updatedAt: settledAt,
+          ...(summary
+            ? {
+                result: {
+                  summary,
+                  ...(input.messageId ? { messageId: input.messageId } : {}),
+                  completedAt: settledAt,
+                },
+              }
+            : {}),
+        }
+      : {
+          ...child.attachedChild,
+          status: "interrupted",
+          updatedAt: settledAt,
+        }
+
+  const patch: Partial<ChatSession> = { attachedChild: nextAttached }
+  if (child.projectThread) {
+    const {
+      lastCompletedTurnError: _previousError,
+      lastReportError: _previousReportError,
+      ...restThread
+    } = child.projectThread
+    patch.projectThread = {
+      ...restThread,
+      lastCompletedTurnAt: settledAt,
+      lastCompletedTurnOutcome: input.outcome,
+      ...(input.outcome === "error" && errorText
+        ? { lastCompletedTurnError: errorText.slice(0, ATTACHED_ERROR_SUMMARY_MAX_CHARS) }
+        : {}),
+    }
+  }
+  await deps.updateSession(childSessionId, patch)
+  return true
+}
+
 export async function interruptAttachedSession(
   childSessionId: string,
   ownerSessionId: string,

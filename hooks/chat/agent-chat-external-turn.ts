@@ -11,9 +11,12 @@
 import type React from "react"
 import type { EngineMode } from "@cognia/agent-contracts/engine-mode"
 import { drainSteerVia, tryAutoModeDecision } from "./agent-chat-events"
+import { maybeDrainBackgroundResults } from "./background-result-runtime"
 import { registerPairedExternalRunStop } from "./agent-chat-session-controls"
 import { assertPersonalContextReaders } from "./agent-chat-send-options"
 import { behaviorTurnStartedAt, finishBehaviorTurn } from "./agent-chat-tool-hooks"
+import { settleAttachedSessionTurn } from "@/lib/chat/attached-session"
+import { drainSessionPeerMessages } from "@/lib/chat/session-peer-messaging"
 import {
   buildPersonalAsideContext,
   chatHookCredentialContext,
@@ -209,6 +212,11 @@ export interface ExternalAgentTurnContext {
   boundWorkspaceRoot: string | undefined
   /** Reads and clears the edit's armed branch owner, which `disarmBranch` also clears. */
   takeArmedOwner: () => string | null
+  /** Settles an accepted durable work submission (e.g. external background delivery) on turn exit. */
+  settleDurableTurn?: (
+    outcome: "completed" | "failed" | "cancelled",
+    errorCode?: string
+  ) => Promise<void>
 }
 
 /**
@@ -618,6 +626,12 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
     await persistMessages(sessionId, failedList).catch((persistError: unknown) =>
       chatLog.warn("failed external turn persist failed", { error: persistError })
     )
+    await settleAttachedSessionTurn(sessionId, {
+      outcome: "error",
+      error: diagnostic.message,
+    }).catch((settleError: unknown) =>
+      chatLog.warn("attached session error state failed", { error: settleError })
+    )
     store.getState().setSessionDiagnostic(sessionId, diagnostic)
     store.getState().setSessionStatus(sessionId, "idle")
     // Follow-ups queued behind this turn cannot ride a turn that never
@@ -682,6 +696,10 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
   }
   let unregisterPairedStop: (() => void) | undefined
   let externalTurnCompleted = false
+  let durableOutcome: { outcome: "completed" | "failed" | "cancelled"; errorCode?: string } = {
+    outcome: "failed",
+    errorCode: "external_turn_failed",
+  }
   let settleExternalTurn!: () => void
   const externalTurnSettlement = new Promise<void>((resolve) => {
     settleExternalTurn = resolve
@@ -1215,9 +1233,14 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
         : {}),
     }
 
-    const { resolvedMcpServerMapToAcpConfigs } =
-      await import("@/lib/ai/agent/external/runtimes/acp/resolve-acp-mcp-servers")
-    const externalMcpServers = resolvedMcpServerMapToAcpConfigs(sendOptions.mcpServers, sendOptions)
+    // Paired-host turns run on the remote Host's own workspace/MCP surface;
+    // projecting this device's local MCP servers would fail in remote-execute
+    // or trip on local-only tool restrictions.
+    const externalMcpServers = hostSelection
+      ? []
+      : (
+          await import("@/lib/ai/agent/external/runtimes/acp/resolve-acp-mcp-servers")
+        ).resolvedMcpServerMapToAcpConfigs(sendOptions.mcpServers, sendOptions)
     let sandboxToolHostLeaseIds: string[] | undefined
     let externalContinuationContext: string | undefined
     // A Cognia binding no retained task serves starts a new task, and
@@ -1836,6 +1859,12 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
         (result.failureReason === "owner_aborted" || result.failureReason === "control_lost")
       )
         await markUnknownOutcome(result.error ?? result.failureReason)
+      await settleAttachedSessionTurn(sessionId, {
+        outcome: "error",
+        error: result?.error ?? "Turn aborted",
+      }).catch((settleError: unknown) =>
+        chatLog.warn("attached session abort state failed", { error: settleError })
+      )
       return true
     }
 
@@ -1854,8 +1883,15 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       (result.failureReason === "control_lost" ||
         (remoteRunDispatched && result.failureReason === "owner_aborted"))
     if (controlLost) {
+      durableOutcome = { outcome: "failed", errorCode: "control_lost" }
       await markUnknownOutcome(result.error ?? "control_lost")
-      store.getState().setSessionStatus(sessionId, "idle")
+      await settleAttachedSessionTurn(sessionId, {
+        outcome: "error",
+        error: result.error ?? "control_lost",
+      }).catch((settleError: unknown) =>
+        chatLog.warn("attached session error state failed", { error: settleError })
+      )
+      store.getState().setSessionStatus(sessionId, "idle", { turnOutcome: "failed" })
       await finishDirectChatExecutionRun(sessionId, "failed")
       chatTurnPerformance.finish(sessionId, "failed", {
         failure: runtimeFailureSource("external_error", result.error ?? "control_lost"),
@@ -2004,6 +2040,22 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       }
     }
     registry.release(sessionId)
+    const settledMessages = store.getState().sessions[sessionId]?.messages ?? []
+    const settledAssistant = [...settledMessages]
+      .reverse()
+      .find((message) => message.role === "assistant")
+    await settleAttachedSessionTurn(
+      sessionId,
+      incompleteReply
+        ? { outcome: "error", error: result.error ?? "Incomplete external reply" }
+        : {
+            outcome: "completed",
+            summary: extractAssistantText(settledAssistant).trim(),
+            messageId: settledAssistant?.id,
+          }
+    ).catch((settleError: unknown) =>
+      chatLog.warn("attached session completion state failed", { error: settleError })
+    )
     if (incompleteReply) {
       store.getState().setSessionDiagnostic(
         sessionId,
@@ -2037,11 +2089,21 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
     // Plugin bus: external-agent run finished (ids only).
     emitSystemBusEvent(SystemEvents.MESSAGE_RECEIVED, { sessionId })
     emitSystemBusEvent(SystemEvents.AGENT_COMPLETED, { sessionId })
+    durableOutcome = incompleteReply
+      ? { outcome: "failed", errorCode: "incomplete_reply" }
+      : { outcome: "completed" }
     externalTurnCompleted = true
   } catch (err) {
     const error = err instanceof Error ? err : new Error(String(err))
     if (gatewayController.signal.aborted) {
+      durableOutcome = { outcome: "cancelled" }
       if (remoteRunDispatched) await markUnknownOutcome(error.message)
+      await settleAttachedSessionTurn(sessionId, {
+        outcome: "error",
+        error: error.message || "Turn aborted",
+      }).catch((settleError: unknown) =>
+        chatLog.warn("attached session abort state failed", { error: settleError })
+      )
       return true
     }
     // If `startRemoteExternalTurn` was already dispatched over the wire and
@@ -2061,7 +2123,13 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       pendingCoalescer.persist.cancel()
       registry.release(sessionId)
       await markUnknownOutcome(error.message)
-      store.getState().setSessionStatus(sessionId, "idle")
+      await settleAttachedSessionTurn(sessionId, {
+        outcome: "error",
+        error: error.message,
+      }).catch((settleError: unknown) =>
+        chatLog.warn("attached session unknown-outcome state failed", { error: settleError })
+      )
+      store.getState().setSessionStatus(sessionId, "idle", { turnOutcome: "failed" })
       await finishDirectChatExecutionRun(sessionId, "failed")
       chatTurnPerformance.finish(sessionId, "failed", {
         failure: runtimeFailureSource("external_error", error.message),
@@ -2108,6 +2176,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       // closing it would orphan a live promise. Released here rather than
       // on each exit path so a throw between them cannot skip it.
       await releaseExternalDecisionSurfaces()
+      await ctx.settleDurableTurn?.(durableOutcome.outcome, durableOutcome.errorCode)
     } finally {
       settleExternalTurn()
       if (externalTurnSettlementsRef.current.get(sessionId) === externalTurnSettlement)
@@ -2138,8 +2207,14 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
         }),
     })
     // Follow-ups queued behind this turn wait for the next settle when a
-    // plan step was just dispatched; two turns must never start at once.
-    if (!dispatchedNextStep) drainSteerVia(sessionId, ownedContinuationRef)
+    // plan step or steer batch was just dispatched; two turns must never start at once.
+    if (!dispatchedNextStep) {
+      const drainedSteer = drainSteerVia(sessionId, ownedContinuationRef)
+      if (!drainedSteer) {
+        maybeDrainBackgroundResults(sessionId, { turnSettled: true })
+        void drainSessionPeerMessages(sessionId).catch(() => undefined)
+      }
+    }
   }
   if (store.getState().sessions[sessionId]?.errorDiagnostic) return rejectSend()
   return true

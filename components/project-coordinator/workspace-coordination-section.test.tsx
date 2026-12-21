@@ -51,6 +51,7 @@ jest.mock("@/stores/settings", () => ({
 }))
 
 import { useProjectStore } from "@/stores/project/project-store"
+import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import {
   disableProjectCoordination,
   enableProjectCoordination,
@@ -228,5 +229,36 @@ describe("WorkspaceCoordinationSection", () => {
     await user.click(screen.getByTestId("project-effort-threads"))
     await user.click(await screen.findByRole("option", { name: "Auto" }))
     expect(current().coordinator?.model).toEqual({})
+  })
+
+  it("lets the user pick an enabled external runtime and drops stale builtin model overrides", async () => {
+    const user = userEvent.setup()
+    useExternalAgentStore.setState({
+      agents: {
+        codex: {
+          id: "codex",
+          name: "Codex CLI",
+          protocol: "codex-app-server",
+          enabled: true,
+        } as never,
+      },
+    })
+    const { current, rerender } = mount({
+      enabled: true,
+      model: { threads: { modelId: "gpt-5", providerId: "openai", effort: "high" } },
+    })
+
+    await user.click(screen.getByTestId("project-runtime-threads"))
+    await user.click(await screen.findByRole("option", { name: "Codex CLI" }))
+    expect(current().coordinator?.model?.threads).toEqual({
+      runtimeRef: { kind: "external", agentId: "codex" },
+      effort: "high",
+    })
+
+    rerender(<WorkspaceCoordinationSection project={current()} />)
+    expect(screen.getByTestId("project-model-threads")).toHaveTextContent(
+      "Managed by external agent"
+    )
+    useExternalAgentStore.setState({ agents: {} })
   })
 })

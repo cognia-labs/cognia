@@ -1,6 +1,7 @@
 /**
  * @jest-environment jsdom
  */
+import React from "react"
 import { act, render } from "@testing-library/react"
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
@@ -123,5 +124,19 @@ describe("ProjectCoordinatorHost", () => {
     } finally {
       jest.useRealTimers()
     }
+  })
+
+  it("survives React 19 StrictMode mount/cleanup/remount without throwing or stranding holds", () => {
+    const running = { ...thread("x").attachedChild!, status: "running" as const }
+    threads = [["coord", [thread("t1", { attachedChild: running })]]]
+    const { unmount } = render(
+      <React.StrictMode>
+        <ProjectCoordinatorHost />
+      </React.StrictMode>
+    )
+    expect(useChatStore.getState().backgroundHolds.coord).toEqual([COORDINATOR_HOLDER_ID])
+    expect(prSync).toHaveBeenLastCalledWith([expect.objectContaining({ id: "t1" })])
+    unmount()
+    expect(useChatStore.getState().backgroundHolds.coord).toBeUndefined()
   })
 })

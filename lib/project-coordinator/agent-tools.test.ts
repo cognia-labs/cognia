@@ -447,3 +447,48 @@ it("captures the parent from Host tool context rather than the model's thread br
     expect.objectContaining({ parentExecutionRunId: "consumer" })
   )
 })
+
+it("resolves explicit runtime on spawn_thread and propose_threads and rejects disabled/unknown runtimes", async () => {
+  const d = deps({
+    listExternalRuntimes: () => [
+      { agentId: "codex", name: "Codex CLI", protocol: "codex-app-server" },
+    ],
+  })
+  const spawned = await runProjectCoordinatorBuiltinTool(
+    T.spawnThread,
+    { ...brief, runtime: "codex" },
+    d,
+    { sessionId: coordinator.id }
+  )
+  expect(spawned).toMatchObject({ ok: true, runtime: "Codex CLI" })
+  expect(d.createThread).toHaveBeenCalledWith(
+    expect.objectContaining({ runtimeRef: { kind: "external", agentId: "codex" } })
+  )
+
+  const proposed = await runProjectCoordinatorBuiltinTool(
+    T.proposeThreads,
+    { threads: [{ ...brief, runtime: "Codex CLI" }] },
+    d,
+    { sessionId: coordinator.id }
+  )
+  expect(proposed).toMatchObject({
+    ok: true,
+    proposals: [
+      expect.objectContaining({
+        runtime: "Codex CLI",
+        runtimeRef: { kind: "external", agentId: "codex" },
+      }),
+    ],
+  })
+
+  const bad = await runProjectCoordinatorBuiltinTool(
+    T.spawnThread,
+    { ...brief, runtime: "unknown-cli" },
+    d,
+    { sessionId: coordinator.id }
+  )
+  expect(bad).toEqual({
+    ok: false,
+    error: expect.stringContaining("external:codex"),
+  })
+})

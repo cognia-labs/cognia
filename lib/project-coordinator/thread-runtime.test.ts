@@ -3,7 +3,12 @@ import type {
   Project,
   ProjectCoordinatorConfig,
 } from "@cognia/plugin-contract/types/plugin/_compat"
-import type { ChatStatus } from "@/stores/chat/chat-store"
+import type { ChatStatus } from "@cognia/plugin-contract/stores/chat/chat-store"
+import {
+  __resetProjectCoordinatorHostAdapterForTesting,
+  createNoopProjectCoordinatorHostAdapter,
+  registerProjectCoordinatorHostAdapter,
+} from "./host-adapter"
 import {
   checkThreadCreation,
   countActiveThreads,
@@ -17,10 +22,6 @@ import {
   stopThread,
   type ThreadRuntimeDeps,
 } from "./thread-runtime"
-import {
-  __resetChatSendBridgeForTesting,
-  registerChatSendBridge,
-} from "@/hooks/chat/chat-send-bridge"
 
 const NOW = new Date(2026, 8, 29, 15).getTime()
 
@@ -359,6 +360,116 @@ describe("resumeProjectThreads", () => {
     await resumeProjectThreads("coord", deps)
     expect(deps.send).not.toHaveBeenCalled()
   })
+
+  it("recovers and flushes completed thread reports whose coalesce window was interrupted by reload", async () => {
+    const completedUndelivered = thread("done-lost", {
+      spawnedTask: { mode: "aside" },
+      projectThread: {
+        coordinatorSessionId: "coord",
+        brief: "b",
+        proposedBy: "coordinator",
+        lastCompletedTurnAt: 200,
+        lastCompletedTurnOutcome: "completed",
+      },
+      attachedChild: {
+        parentSessionId: "coord",
+        lifecycleOwnerSessionId: "coord",
+        context: { mode: "none" },
+        workspace: "independent",
+        status: "completed",
+        createdAt: 100,
+        result: { summary: "Finished refactor", completedAt: 200 },
+      },
+    })
+    const alreadyReported = thread("done-reported", {
+      spawnedTask: { mode: "aside" },
+      projectThread: {
+        coordinatorSessionId: "coord",
+        brief: "b",
+        proposedBy: "coordinator",
+        lastCompletedTurnAt: 200,
+        lastReportAt: 205,
+      },
+      attachedChild: {
+        parentSessionId: "coord",
+        lifecycleOwnerSessionId: "coord",
+        context: { mode: "none" },
+        workspace: "independent",
+        status: "completed",
+        createdAt: 100,
+        result: { summary: "Old", completedAt: 200 },
+      },
+    })
+    const permanentlyRejected = thread("done-pii", {
+      spawnedTask: { mode: "aside" },
+      projectThread: {
+        coordinatorSessionId: "coord",
+        brief: "b",
+        proposedBy: "coordinator",
+        lastCompletedTurnAt: 200,
+        lastReportError: "Error: pii",
+      },
+      attachedChild: {
+        parentSessionId: "coord",
+        lifecycleOwnerSessionId: "coord",
+        context: { mode: "none" },
+        workspace: "independent",
+        status: "completed",
+        createdAt: 100,
+      },
+    })
+    const transientlyFailed = thread("done-transient", {
+      spawnedTask: { mode: "aside" },
+      projectThread: {
+        coordinatorSessionId: "coord",
+        brief: "b",
+        proposedBy: "coordinator",
+        lastCompletedTurnAt: 200,
+        lastCompletedTurnOutcome: "completed",
+        lastReportError: "Error: database temporarily locked",
+      },
+      attachedChild: {
+        parentSessionId: "coord",
+        lifecycleOwnerSessionId: "coord",
+        context: { mode: "none" },
+        workspace: "independent",
+        status: "completed",
+        createdAt: 100,
+        result: { summary: "Recovered after lock", completedAt: 200 },
+      },
+    })
+    const { deps } = setup([
+      completedUndelivered,
+      alreadyReported,
+      permanentlyRejected,
+      transientlyFailed,
+    ])
+    const reportUndelivered = jest.fn()
+    const flushReports = jest.fn(async () => undefined)
+    deps.reportUndelivered = reportUndelivered
+    deps.flushReports = flushReports
+
+    await resumeProjectThreads("coord", deps)
+
+    expect(reportUndelivered).toHaveBeenCalledTimes(2)
+    expect(reportUndelivered).toHaveBeenCalledWith(
+      expect.objectContaining({
+        threadId: "done-lost",
+        coordinatorSessionId: "coord",
+        outcome: "completed",
+        summary: "Finished refactor",
+      })
+    )
+    expect(reportUndelivered).toHaveBeenCalledWith(
+      expect.objectContaining({
+        threadId: "done-transient",
+        coordinatorSessionId: "coord",
+        outcome: "completed",
+        summary: "Recovered after lock",
+      })
+    )
+    expect(flushReports).toHaveBeenCalledWith("coord")
+  })
 })
 
 describe("resolveThread / reopenThread", () => {
@@ -378,22 +489,16 @@ describe("resolveThread / reopenThread", () => {
 })
 
 describe("sendCoordinatorMessage", () => {
-  afterEach(() => __resetChatSendBridgeForTesting())
+  afterEach(() => __resetProjectCoordinatorHostAdapterForTesting())
 
-  it("sends as the coordinator, so the row is never the person's instruction (ADR-0239)", async () => {
-    const send = jest.fn(async (_text, _sessionId, _producer, onInputAccepted?: () => void) => {
-      onInputAccepted?.()
-      return true
-    })
-    registerChatSendBridge(send)
-    await expect(sendCoordinatorMessage("thread-1", "PR checks failed")).resolves.toBe(true)
-    expect(send).toHaveBeenCalledWith(
-      "PR checks failed",
-      "thread-1",
-      "project-coordinator",
-      expect.any(Function)
-    )
-    __resetChatSendBridgeForTesting()
+  it("submits through the registered host adapter and returns null when no adapter is mounted", async () => {
     expect(sendCoordinatorMessage("thread-1", "PR checks failed")).toBeNull()
+    const submitMessage = jest.fn(async () => true)
+    registerProjectCoordinatorHostAdapter({
+      ...createNoopProjectCoordinatorHostAdapter(),
+      submitMessage,
+    })
+    await expect(sendCoordinatorMessage("thread-1", "PR checks failed")).resolves.toBe(true)
+    expect(submitMessage).toHaveBeenCalledWith("thread-1", "PR checks failed")
   })
 })

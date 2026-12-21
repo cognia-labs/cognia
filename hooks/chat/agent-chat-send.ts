@@ -232,6 +232,7 @@ import {
 import { SystemEvents, emitSystemBusEvent } from "@/lib/plugin/messaging/message-bus"
 import { runVscodeChatTurn } from "@/lib/plugin/vscode-shim/chat-turn"
 import { isProjectRoleSessionPaused } from "@/lib/project-coordinator/project-access"
+import { ensureRendererProjectCoordinatorHostAdapter } from "@/hooks/project-coordinator/renderer-host-adapter"
 import { executeProjectEnvironment } from "@/lib/project-environment/executor"
 import { resolveEnvironmentForRun } from "@/lib/project-environment/resolve-environment"
 import { cancelRouterFusionTurn } from "@/lib/router-fusion/gate/chat-events"
@@ -432,13 +433,17 @@ export interface AgentChatSendContext {
 }
 
 /** Use the live Host launch, never a persisted SendOptions identity, as authority. */
-export async function bindDirectWindowTurn(
+export async function bindDirectToolTurn(
   sessionId: string,
   runId: string,
   options: SendOptions,
   call: AgentChatSendCallOptions | undefined,
   replay: boolean
 ): Promise<void> {
+  const providerId = options.pluginTools?.some((tool) => tool.name === "wf_read_graph")
+    ? (await import("@/lib/task-workspace/remote-workflow")).remoteWorkflowSession(sessionId)
+        ?.providerId
+    : undefined
   if (
     !options.turnId ||
     !runId ||
@@ -452,7 +457,11 @@ export async function bindDirectWindowTurn(
     call?.steerDrain ||
     call?.planStep ||
     !options.pluginTools?.some(
-      (tool) => tool.pluginId === "cognia-automation-builtin" && tool.name === "desktop_window_read"
+      (tool) =>
+        (tool.pluginId === "cognia-automation-builtin" && tool.name === "desktop_window_read") ||
+        (tool.pluginId === "cognia-dispatch-agent" && tool.name === "dispatch_agent") ||
+        (!providerId && tool.pluginId === "cognia-workflow-ai" && tool.name.startsWith("wf_")) ||
+        (!!providerId && tool.pluginId === providerId && tool.name === "wf_read_graph")
     )
   )
     return
@@ -577,9 +586,10 @@ export function pinnedLocalTurnCwd(
     | { location: string; projectRoot: string; workspaceBinding?: { kind: string } }
     | null
     | undefined,
-  hasNoToolSurface: boolean
+  hasNoToolSurface: boolean,
+  remoteWorkflow = false
 ): string | null {
-  if (hasNoToolSurface || executionContext?.location !== "local") return null
+  if (remoteWorkflow || hasNoToolSurface || executionContext?.location !== "local") return null
   if (isRemoteWorkspaceTurn(executionContext)) return null
   return executionContext.projectRoot
 }
@@ -746,6 +756,42 @@ export async function runChatSend(
   const submittedAt = callOptions?.submittedAt ?? chatTurnPerformance.now()
   const localAuthorization = localChatRunAuthorization(callOptions)
   const sessionId = callOptions?.sessionId ?? useChatStore.getState().activeSessionId
+  if (sessionId) {
+    const channel = (await import("@/lib/task-workspace/workflow-channel")).workflowRenderer(
+      sessionId
+    )
+    if (channel && channel.view.state !== "available") {
+      if (
+        !localAuthorization ||
+        opts ||
+        typeof content !== "string" ||
+        Object.entries(callOptions ?? {}).some(
+          ([k, v]) =>
+            v != null &&
+            !(k === "attachmentManifest" && Array.isArray(v) && !v.length) &&
+            ![
+              "onExecutionRunPrepared",
+              "sessionId",
+              "localAuthorization",
+              "onInputAccepted",
+              "submittedAt",
+              "compositionOverride",
+            ].includes(k)
+        )
+      )
+        return false
+      const composition = callOptions?.compositionOverride
+      if (
+        composition &&
+        (composition.orchestration !== "team" ||
+          composition.orchestrationRef !== channel.view.squadId)
+      )
+        return false
+      const accepted = await channel.turn(content)
+      if (accepted) callOptions?.onInputAccepted?.()
+      return accepted
+    }
+  }
   let inputReachedTranscript = false
   // The transcript owns the input from here: tell a caller that staged it
   // (`onInputAccepted`), once, so it retires its copy now, not at turn end.
@@ -900,10 +946,50 @@ export async function runChatSend(
   }
   if (!(await modelSelectionReady())) return false
   const sharedTarget = await getSession(sessionId)
+  const {
+    selectWorkflowWorkspace,
+    workflowSelection,
+    assertWorkflowChoice,
+    requiresWorkflowChoice,
+  } = await import("@/lib/task-workspace/workflow-selection")
+  if (
+    callOptions?.workflowWorkspaceId !== undefined ||
+    workflowSelection(sessionId) ||
+    requiresWorkflowChoice(sharedTarget)
+  ) {
+    if (
+      !localAuthorization ||
+      !sharedTarget ||
+      isRemoteWorkspaceTurn(sharedTarget.executionContext) ||
+      opts ||
+      sharedTarget.hostBinding ||
+      turnsRunOnPairedHost() ||
+      isMemberOnPartition() ||
+      sharedTarget.projectThread ||
+      sharedTarget.collaboration
+    )
+      return rejectSend("workspace_unreadable")
+    const { squadId } = resolveTurnSquad({
+      turnOverride: callOptions?.compositionOverride ?? null,
+      session: sharedTarget,
+    })
+    try {
+      if (callOptions?.workflowWorkspaceId !== undefined)
+        await selectWorkflowWorkspace(callOptions.workflowWorkspaceId, {
+          sessionId,
+          squadId: squadId ?? undefined,
+        })
+      if (!assertWorkflowChoice({ sessionId, squadId: squadId ?? undefined }))
+        return rejectSend("workspace_unreadable")
+    } catch (error) {
+      return rejectSend(error)
+    }
+  }
   // A paused project runs nothing (ADR-0204): no brief, report, nudge or
   // typed message starts a turn in its coordinator or threads until the
   // project is resumed. Refused before anything reaches the transcript;
   // the paused banner above the composer carries Resume.
+  if (sharedTarget?.projectRole) ensureRendererProjectCoordinatorHostAdapter()
   if (isProjectRoleSessionPaused(sharedTarget)) {
     store
       .getState()
@@ -1686,6 +1772,7 @@ export async function runChatSend(
   // other send pays nothing; the hand-off below re-checks with the final
   // content and options.
   const hostStateForeseen =
+    !workflowSelection(sessionId) &&
     localAuthorization !== undefined &&
     !session?.characterId?.startsWith("vscode-chat:") &&
     !isSessionAside &&
@@ -1757,8 +1844,17 @@ export async function runChatSend(
         : (callOptions?.compositionOverride ?? null),
     session,
   })
+  if (workflowSelection(sessionId)) {
+    try {
+      assertWorkflowChoice({ sessionId, squadId: earlySquad.squadId ?? undefined })
+    } catch (error) {
+      return rejectSend(error)
+    }
+  }
   const localThread = Boolean(
-    session?.projectThread?.parentExecutionRunId && !earlySquad.squadId && !hostStateForeseen
+    !earlySquad.squadId &&
+    (workflowSelection(sessionId) ||
+      (session?.projectThread?.parentExecutionRunId && !hostStateForeseen))
   )
   let finalizeAdmission: ResolveLocalRunAdmission | undefined
   const resolveTurnSendOptions = (deferred = true) =>
@@ -2655,7 +2751,9 @@ export async function runChatSend(
     }
     return rejectSend("member_send_unsupported")
   }
-  if (hostStateEligible) {
+  if (workflowSelection(sessionId) && sendOptions.routerFusionRun)
+    return rejectSend("workspace_unreadable")
+  if (hostStateEligible && !workflowSelection(sessionId)) {
     try {
       const enqueueIntent = memberOnPartition
         ? enqueueHostStateIntentWhenAvailable
@@ -3364,9 +3462,27 @@ export async function runChatSend(
     routedExternalAgentId && !hostOwnedExternalTurn
       ? externalAgentWorkspaceCaptureSupport(captureConfig)
       : { available: true as const }
+  const remoteWorkflow = (
+    await import("@/lib/task-workspace/remote-workflow")
+  ).remoteWorkflowSession(sessionId)
+  if (
+    remoteWorkflow &&
+    (sendOptions.cwd ||
+      sendOptions.additionalDirectories?.length ||
+      manualExternal ||
+      delegation ||
+      standaloneEngineTurn ||
+      sendOptions.execution?.runtimeAdapter !== "ai-sdk")
+  ) {
+    throw new Error("Remote workflow requires a rootless built-in Host turn")
+  }
   const turnUsesWorkingCopy =
-    !hasNoToolSurface && !standaloneEngineTurn && !hostOwnedExternalTurn && captureSupport.available
-  const pinnedCwd = pinnedLocalTurnCwd(executionContext, hasNoToolSurface)
+    !remoteWorkflow &&
+    !hasNoToolSurface &&
+    !standaloneEngineTurn &&
+    !hostOwnedExternalTurn &&
+    captureSupport.available
+  const pinnedCwd = pinnedLocalTurnCwd(executionContext, hasNoToolSurface, !!remoteWorkflow)
   if (pinnedCwd !== null) sendOptions = { ...sendOptions, cwd: pinnedCwd }
   // ADR-0130 cost ceiling. Evaluated BEFORE any durable acceptance so a
   // refused overrun leaves no half-open run behind. A ceiling it cannot read
@@ -3436,11 +3552,15 @@ export async function runChatSend(
   // still to come), which is why the context is frozen separately, just
   // before dispatch. Returns null when the feature is off or no runtime
   // target is active, in which case the turn proceeds exactly as before.
-  // External-agent turns use their own durable runtime. Register only the
-  // built-in path here; otherwise a long external turn would leave a chat
-  // submission with no replayable SendOptions and the outbox could race it.
+  // External-agent turns normally use their own lifecycle, except background
+  // result deliveries (ADR-0249), which need an idempotent durable receipt so
+  // the outbox batch is acknowledged once and `externalDispatch` metadata keeps
+  // the builtin sidecar outbox from ever replaying it via `sendPrompt`.
+  const acceptsExternalBackgroundTurn = Boolean(
+    routedExternalAgentId && callOptions?.backgroundDelivery
+  )
   const durableReceipt =
-    routedExternalAgentId || participantBinding
+    (routedExternalAgentId && !acceptsExternalBackgroundTurn) || participantBinding
       ? null
       : await acceptChatTurn({
           parentRunId: session?.projectThread?.parentExecutionRunId,
@@ -3712,9 +3832,8 @@ export async function runChatSend(
       })
     }
   }
-  const boundWorkspaceRoot = executionContext
-    ? resolveSessionWorkspaceRoot(executionContext)
-    : undefined
+  const boundWorkspaceRoot =
+    !remoteWorkflow && executionContext ? resolveSessionWorkspaceRoot(executionContext) : undefined
   try {
     const sharedRun = await beginSharedSessionRun(session, executionRunId, {
       messageId: callOptions?.sharedRequest?.messageId ?? userMsg.id,
@@ -4325,8 +4444,45 @@ export async function runChatSend(
   // composer reflects the send immediately; the assistant reply is
   // appended from the manager result when it lands.
   if (manualExternal || delegation) {
+    if (durableReceipt) {
+      const targetId = routedExternalAgentId ?? delegation?.targetAgentId ?? ""
+      if (targetId) {
+        await bindChatTurnContext({
+          runId: executionRunId,
+          context: {
+            ...(sendOptions.cwd ? { cwd: sendOptions.cwd } : {}),
+            ...(session?.projectId ? { projectId: session.projectId } : {}),
+            externalDispatch: {
+              kind: turnRuntimeRef?.kind === "host" ? "host" : "external",
+              targetId,
+              ...(turnRuntimeRef?.kind === "host"
+                ? { configRevision: turnRuntimeRef.revision }
+                : {}),
+              ...(sendOptions.cwd ? { workingDirectory: sendOptions.cwd } : {}),
+              automatedTurnProducer: "background-result",
+            },
+          },
+        }).catch((error) => chatLog.warn("bindChatTurnContext (external) failed", { error }))
+        await markChatTurnStarted(executionRunId).catch((error) =>
+          chatLog.warn("markChatTurnStarted (external) failed", { error })
+        )
+      }
+    }
     return runExternalAgentTurn({
       recordStartedMode,
+      ...(durableReceipt
+        ? {
+            settleDurableTurn: async (outcome, errorCode) => {
+              stopAssemblyHeartbeat()
+              await settleChatTurnForSession(sessionId, {
+                outcome,
+                ...(errorCode ? { errorCode } : {}),
+              }).catch((error) =>
+                chatLog.warn("settleChatTurnForSession (external) failed", { error })
+              )
+            },
+          }
+        : {}),
       store,
       tDiagnostics,
       tPiPackages,
@@ -4713,7 +4869,7 @@ export async function runChatSend(
         const paired = turnsRunOnPairedHost()
         const pairedMessage = turnMessage && paired ? { messageId: turnMessage } : {}
         if (!paired)
-          await bindDirectWindowTurn(sessionId, executionRunId, sendOptions, callOptions, !!opts)
+          await bindDirectToolTurn(sessionId, executionRunId, sendOptions, callOptions, !!opts)
         // Only a turn a person started here is keyboard input to the SDK;
         // automated and background-delivered turns stay unattributed.
         const personOrigin = localAuthorization ? { messageOrigin: HUMAN_MESSAGE_ORIGIN } : {}

@@ -243,6 +243,7 @@ export async function drainSessionPeerMessages(
     .sort((left, right) => left.createdAt - right.createdAt)
   let delivered = 0
   for (const row of rows) {
+    if (isBusy(deps.getStatus(receiverSessionId))) break
     if (row.expiresAt <= deps.now()) {
       await deps.transitionMessage(row.id, "expired", deps.now(), "Message expired before delivery")
       continue
@@ -261,7 +262,12 @@ export async function drainSessionPeerMessages(
       await deps.transitionMessage(row.id, "held", deps.now(), "Awaiting receiver approval")
       continue
     }
-    if ((await deliver(row, deps)).status === "delivered") delivered += 1
+    if ((await deliver(row, deps)).status === "delivered") {
+      delivered += 1
+      // A turn-triggering message claims the receiver's next turn asynchronously;
+      // defer any subsequent queued messages until that turn settles.
+      if (row.intent === "trigger_turn") break
+    }
   }
   return delivered
 }

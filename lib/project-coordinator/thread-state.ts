@@ -6,7 +6,7 @@
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { ChatStatus } from "@/stores/chat/chat-store"
+import type { ChatStatus } from "@cognia/plugin-contract/stores/chat/chat-store"
 import type { PrDerivedStatus } from "@/lib/github/pr-observe/types"
 
 /** Derived board column state for a project worker thread. */

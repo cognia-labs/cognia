@@ -3,7 +3,7 @@ import type { ChatSession } from "@cognia/agent-config-types"
 jest.mock("@/lib/git/commands", () => ({ gitPush: jest.fn(async () => undefined) }))
 
 import { gitPush } from "@/lib/git/commands"
-import { repositoryTarget } from "@/lib/policy/action-review/outbound-targets"
+import { repositoryOnHost, repositoryTarget } from "@/lib/policy/action-review/outbound-targets"
 import { GITHUB_DOT_COM, parseGithubHost, type GithubHost } from "@/lib/github/host"
 import { ThreadPrWatch, type PrWatchDeps } from "./pr-watch"
 import { availablePrActions, createThreadPr, mergeThreadPr, pushThreadBranch } from "./pr-actions"
@@ -200,18 +200,24 @@ describe("against the real watcher", () => {
   it.each([
     ["github.com", GITHUB_DOT_COM],
     ["an Enterprise server", ghes],
-  ])("merges with the client the watcher authenticated on %s", async (_label, host) => {
-    const { watch, thread, clientFor } = await watched(host)
-    await mergeThreadPr(
-      thread,
-      watch,
-      jest.fn(async () => undefined)
-    )
-    expect(clientFor(host).request).toHaveBeenCalledWith(
-      "PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge",
-      expect.objectContaining({ owner: "o", repo: "n", pull_number: 7 })
-    )
-  })
+  ])(
+    "merges with the client the watcher authenticated on %s and records the host-scoped receipt",
+    async (_label, host) => {
+      const { watch, thread, clientFor } = await watched(host)
+      const record = jest.fn(async () => undefined)
+      await mergeThreadPr(thread, watch, record)
+      expect(record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          operation: "github.mergePr",
+          targets: [repositoryOnHost("o/n", host.id)],
+        })
+      )
+      expect(clientFor(host).request).toHaveBeenCalledWith(
+        "PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge",
+        expect.objectContaining({ owner: "o", repo: "n", pull_number: 7 })
+      )
+    }
+  )
 
   it.each([
     ["github.com", GITHUB_DOT_COM],
@@ -241,5 +247,19 @@ describe("against the real watcher", () => {
         record: jest.fn(async () => undefined),
       })
     ).rejects.toThrow(/No GitHub access for o\/n/)
+  })
+
+  it("refuses to merge an untracked GHES thread using a github.com client of the same repo name", async () => {
+    const { watch, thread } = await watched(GITHUB_DOT_COM)
+    const ghesUntracked = {
+      ...thread,
+      id: "untracked-ghes",
+      pullRequest: { ...thread.pullRequest!, hostId: ghes.id },
+    }
+    const record = jest.fn(async () => undefined)
+    await expect(mergeThreadPr(ghesUntracked, watch, record)).rejects.toThrow(
+      /No GitHub access for o\/n/
+    )
+    expect(record).not.toHaveBeenCalled()
   })
 })

@@ -30,7 +30,13 @@ const mockFinishRun = jest.fn(
 )
 const mockPostReceive = jest.fn(async (..._args: unknown[]) => {})
 const mockFinishPlan = jest.fn(async (..._args: unknown[]) => {})
+const mockSettleAttached = jest.fn(async (..._args: unknown[]) => true)
 let mockPlan: AgentPlan
+
+jest.mock("@/lib/chat/attached-session", () => ({
+  ...jest.requireActual("@/lib/chat/attached-session"),
+  settleAttachedSessionTurn: (...args: unknown[]) => mockSettleAttached(...args),
+}))
 
 jest.mock("@/lib/db/plans", () => ({
   getPlan: async () => mockPlan,
@@ -510,6 +516,59 @@ it("stamps snake_case served_by onto assistant metadata.run on fallback turns", 
       requestedModelId: "gpt-5.4",
     })
   } finally {
+    registry.clear()
+  }
+})
+
+it("settles attached sessions on tool-only session_ended turns with no trailing assistant text", async () => {
+  mockSettleAttached.mockClear()
+  const { handle, registry } = setup()
+  useChatStore
+    .getState()
+    .setSessionMessages(sessionId, [{ id: "tool-only-assistant", role: "assistant", parts: [] }])
+  try {
+    await handle({
+      type: "session_ended",
+      sessionId,
+      turnId,
+    } as unknown as ClaudeEvent)
+    expect(mockSettleAttached).toHaveBeenCalledWith(
+      sessionId,
+      expect.objectContaining({
+        outcome: "completed",
+        summary: "",
+        messageId: "tool-only-assistant",
+      })
+    )
+  } finally {
+    registry.clear()
+  }
+})
+
+it("settles attached sessions once across result followed by session_ended", async () => {
+  mockSettleAttached.mockClear()
+  const sessionsMod = jest.requireMock("@/lib/db/sessions") as { getSession: jest.Mock }
+  const prevGetSession = sessionsMod.getSession
+  sessionsMod.getSession = jest.fn(async () => ({
+    id: sessionId,
+    attachedChild: { status: "running" },
+  }))
+  const { handle, registry } = setup()
+  try {
+    await handle({
+      type: "event",
+      sessionId,
+      turnId,
+      event: { type: "result", subtype: "success", is_error: false, terminal_reason: "completed" },
+    } as unknown as ClaudeEvent)
+    await handle({
+      type: "session_ended",
+      sessionId,
+      turnId,
+    } as unknown as ClaudeEvent)
+    expect(mockSettleAttached).toHaveBeenCalledTimes(1)
+  } finally {
+    sessionsMod.getSession = prevGetSession
     registry.clear()
   }
 })

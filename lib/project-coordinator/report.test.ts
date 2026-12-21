@@ -6,6 +6,7 @@ import {
   REPORT_SUMMARY_MAX_CHARS,
   REPORT_TTL_MS,
   __resetThreadReportsForTesting,
+  flushAllPendingThreadReports,
   flushThreadReports,
   renderThreadReports,
   reportThreadToCoordinator,
@@ -106,18 +107,80 @@ describe("reportThreadToCoordinator", () => {
     expect((deps.send as jest.Mock).mock.calls.at(-1)[0].intent).toBe("trigger_turn")
   })
 
-  it("keeps going when the channel refuses the report", async () => {
-    const { deps } = setup()
+  it("keeps going when the channel refuses the report, records lastReportError, and does not burn a wake slot", async () => {
+    const { deps, rows } = setup()
+    deps.maxTriggeredPerHour = () => 1
     ;(deps.send as jest.Mock).mockRejectedValueOnce(new Error("pii"))
     const warn = jest.spyOn(loggers.chat, "warn").mockImplementation(() => undefined)
     reportThreadToCoordinator(report("t1"), deps)
     await expect(flushThreadReports("coord")).resolves.toBeUndefined()
-    expect(deps.updateSession).not.toHaveBeenCalled()
+    expect(rows.get("t1")?.projectThread?.lastReportAt).toBeUndefined()
+    expect(rows.get("t1")?.projectThread?.lastReportError).toContain("Error: pii")
     expect(warn).toHaveBeenCalledWith("project thread report was not delivered", {
       coordinatorSessionId: "coord",
       error: "Error: pii",
     })
     warn.mockRestore()
+
+    // Next successful delivery still gets its trigger_turn slot and clears lastReportError.
+    reportThreadToCoordinator(report("t1", { summary: "clean summary" }), deps)
+    await flushThreadReports("coord")
+    expect((deps.send as jest.Mock).mock.calls[1][0].intent).toBe("trigger_turn")
+    expect(rows.get("t1")?.projectThread?.lastReportAt).toBe(1_000_000)
+    expect(rows.get("t1")?.projectThread?.lastReportError).toBeUndefined()
+  })
+
+  it("honours a custom hourly wake cap, discloses throttling in the note, and flushes all pending batches", async () => {
+    const { deps } = setup()
+    deps.maxTriggeredPerHour = () => 2
+    reportThreadToCoordinator(report("t1", { summary: "first" }), deps)
+    await flushAllPendingThreadReports()
+    reportThreadToCoordinator(report("t1", { summary: "second" }), deps)
+    await flushAllPendingThreadReports()
+    reportThreadToCoordinator(report("t1", { summary: "third" }), deps)
+    await flushAllPendingThreadReports()
+
+    const calls = (deps.send as jest.Mock).mock.calls.map((c) => c[0])
+    expect(calls.map((c) => c.intent)).toEqual(["trigger_turn", "trigger_turn", "note"])
+    expect(calls[2].content).toContain("auto-wake limit (2/hour) reached")
+  })
+
+  it("treats non-throwing refused and target_unavailable peer-message receipts as delivery failures", async () => {
+    const { deps, rows } = setup()
+    deps.maxTriggeredPerHour = () => 1
+    ;(deps.send as jest.Mock)
+      .mockResolvedValueOnce({
+        status: "refused",
+        statusReason: "Cross-workspace messaging refused",
+      })
+      .mockResolvedValueOnce({
+        status: "target_unavailable",
+        statusReason: "Target session is not live",
+      })
+    const warn = jest.spyOn(loggers.chat, "warn").mockImplementation(() => undefined)
+    try {
+      reportThreadToCoordinator(report("t1"), deps)
+      await flushThreadReports("coord")
+      expect(rows.get("t1")?.projectThread?.lastReportAt).toBeUndefined()
+      expect(rows.get("t1")?.projectThread?.lastReportError).toContain(
+        "Cross-workspace messaging refused"
+      )
+
+      reportThreadToCoordinator(report("t1"), deps)
+      await flushThreadReports("coord")
+      expect(rows.get("t1")?.projectThread?.lastReportAt).toBeUndefined()
+      expect(rows.get("t1")?.projectThread?.lastReportError).toContain("Target session is not live")
+
+      // Wake slot was not burned by refused/unavailable receipts.
+      ;(deps.send as jest.Mock).mockResolvedValueOnce({ status: "delivered" })
+      reportThreadToCoordinator(report("t1"), deps)
+      await flushThreadReports("coord")
+      expect((deps.send as jest.Mock).mock.calls[2][0].intent).toBe("trigger_turn")
+      expect(rows.get("t1")?.projectThread?.lastReportAt).toBe(1_000_000)
+      expect(rows.get("t1")?.projectThread?.lastReportError).toBeUndefined()
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it("sends from a thread that still exists when the first reporter was deleted", async () => {

@@ -6,7 +6,11 @@
  */
 
 import type { ProjectCoordinatorPreferences } from "@cognia/plugin-contract/types/plugin/_compat"
-import { MAX_CONCURRENT_THREADS_LIMIT, MAX_DAILY_THREAD_CAP } from "./config"
+import {
+  MAX_CONCURRENT_THREADS_LIMIT,
+  MAX_DAILY_THREAD_CAP,
+  MAX_REPORT_WAKES_PER_HOUR_LIMIT,
+} from "./config"
 import type { ProjectAccess } from "./project-access"
 
 /** Preference keys modifiable via the `set_project_preference` coordinator tool. */
@@ -15,6 +19,7 @@ export const PROJECT_PREFERENCE_KEYS = [
   "propose_before_start",
   "daily_thread_cap",
   "auto_fix_pr",
+  "max_report_wakes_per_hour",
 ] as const
 
 export type ProjectPreferenceKey = (typeof PROJECT_PREFERENCE_KEYS)[number]
@@ -49,6 +54,16 @@ export function parseProjectPreference(key: unknown, value: unknown): ParsedPref
       return n === undefined
         ? { ok: false, error: `value must be an integer 1-${MAX_DAILY_THREAD_CAP}` }
         : { ok: true, patch: { dailyThreadCap: n } }
+    }
+    case "max_report_wakes_per_hour": {
+      if (value === null) return { ok: true, patch: { maxReportWakesPerHour: undefined } }
+      const n = intIn(value, 1, MAX_REPORT_WAKES_PER_HOUR_LIMIT)
+      return n === undefined
+        ? {
+            ok: false,
+            error: `value must be an integer 1-${MAX_REPORT_WAKES_PER_HOUR_LIMIT} or null`,
+          }
+        : { ok: true, patch: { maxReportWakesPerHour: n } }
     }
     case "propose_before_start":
     case "auto_fix_pr": {

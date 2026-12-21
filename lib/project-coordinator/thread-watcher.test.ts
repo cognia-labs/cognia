@@ -1,6 +1,11 @@
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { UIMessage } from "ai"
-import { useChatStore } from "@/stores/chat"
+import {
+  __resetProjectCoordinatorHostAdapterForTesting,
+  createNoopProjectCoordinatorHostAdapter,
+  registerProjectCoordinatorHostAdapter,
+  type ThreadSliceView,
+} from "./host-adapter"
 import { settledThreadTurns, toThreadReport, watchProjectThreadTurns } from "./thread-watcher"
 
 const thread = {
@@ -56,6 +61,63 @@ describe("settledThreadTurns", () => {
       settledThreadTurns({ t1: slice("streaming") }, { t1: slice("awaiting_approval") }, threadOf)
     ).toEqual([])
   })
+
+  it("reports failed, unknown-outcome, diagnostic, and interrupted idle transitions accurately", () => {
+    const failedUser: UIMessage = {
+      id: "u1",
+      role: "user",
+      parts: [{ type: "text", text: "go" }],
+      metadata: { chatTurnOutcome: { state: "failed", revision: 1, retryable: true } },
+    }
+    const unknownUser: UIMessage = {
+      id: "u2",
+      role: "user",
+      parts: [{ type: "text", text: "go" }],
+      metadata: {
+        turnAdmission: {
+          state: "outcome_unknown",
+          runId: "rer_1",
+          detail: "transport dropped",
+          at: 1,
+        },
+      },
+    }
+    const interruptedUser: UIMessage = {
+      id: "u3",
+      role: "user",
+      parts: [{ type: "text", text: "go" }],
+      metadata: { chatTurnOutcome: { state: "interrupted", revision: 1, retryable: true } },
+    }
+
+    expect(
+      settledThreadTurns(
+        { t1: slice("streaming") },
+        {
+          t1: slice("idle", {
+            messages: [failedUser],
+            errorDiagnostic: { message: "turn limit reached" },
+          }),
+        },
+        threadOf
+      )
+    ).toEqual([{ thread, outcome: "error", summary: "turn limit reached" }])
+
+    expect(
+      settledThreadTurns(
+        { t1: slice("streaming") },
+        { t1: slice("idle", { messages: [unknownUser] }) },
+        threadOf
+      )
+    ).toEqual([{ thread, outcome: "error", summary: "transport dropped" }])
+
+    expect(
+      settledThreadTurns(
+        { t1: slice("streaming") },
+        { t1: slice("idle", { messages: [interruptedUser, assistant("partial")] }) },
+        threadOf
+      )
+    ).toEqual([{ thread, outcome: "interrupted", summary: "partial" }])
+  })
 })
 
 describe("toThreadReport", () => {
@@ -79,9 +141,29 @@ describe("toThreadReport", () => {
 })
 
 describe("watchProjectThreadTurns", () => {
-  beforeEach(() => useChatStore.getState().clear())
+  afterEach(() => __resetProjectCoordinatorHostAdapterForTesting())
 
-  it("reports and releases on settle, but not for a thread being stopped", () => {
+  it("reports and releases on settle via the registered host adapter, but not for a thread being stopped", () => {
+    const listeners = new Set<
+      (
+        next: Readonly<Record<string, ThreadSliceView>>,
+        prev: Readonly<Record<string, ThreadSliceView>>
+      ) => void
+    >()
+    let current: Record<string, ThreadSliceView> = {}
+    const emit = (next: Record<string, ThreadSliceView>) => {
+      const prev = current
+      current = next
+      for (const listener of listeners) listener(next, prev)
+    }
+    registerProjectCoordinatorHostAdapter({
+      ...createNoopProjectCoordinatorHostAdapter(),
+      subscribeSessions: (listener) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+    })
+
     const report = jest.fn()
     const release = jest.fn()
     let stopping = false
@@ -90,19 +172,16 @@ describe("watchProjectThreadTurns", () => {
       release,
       isStopping: () => stopping,
     })
-    const store = useChatStore.getState()
-    store.holdInBackground("t1", "project-thread")
-    store.setSessionStatus("t1", "streaming")
-    store.setSessionMessages("t1", [assistant("Done")])
-    store.setSessionStatus("t1", "idle")
+    emit({ t1: slice("streaming") })
+    emit({ t1: slice("idle", { messages: [assistant("Done")] }) })
     expect(report).toHaveBeenCalledWith(
       expect.objectContaining({ threadId: "t1", summary: "Done" })
     )
     expect(release).toHaveBeenCalledWith("t1")
 
     stopping = true
-    store.setSessionStatus("t1", "streaming")
-    store.setSessionStatus("t1", "idle")
+    emit({ t1: slice("streaming") })
+    emit({ t1: slice("idle") })
     expect(report).toHaveBeenCalledTimes(1)
     stop()
   })

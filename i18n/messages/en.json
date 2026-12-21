@@ -42545,20 +42545,6 @@
       "resolved": "Resolved ({count})",
       "title": "Threads"
     },
-    "continue": {
-      "coordinatorTitle": "Project coordinator",
-      "done": "This conversation is now a project thread; the coordinator is planning what remains.",
-      "doneNotSeeded": "This conversation is now a project thread. Tell the coordinator what to plan next.",
-      "failed": "Could not continue as a project: {error}",
-      "menu": "Continue as project",
-      "refused": {
-        "already-project": "This conversation is already part of a project.",
-        "busy": "Wait for the current reply to finish, then try again.",
-        "linked": "A branch or side conversation can't become a project thread.",
-        "missing": "This conversation no longer exists.",
-        "no-workspace": "Move this conversation into a workspace first."
-      }
-    },
     "entry": {
       "coordinatorTitle": "Project coordinator",
       "description": "One conversation that splits work into threads, runs them in the background, and collects their results.",
@@ -42569,15 +42555,6 @@
       "noGoal": "No goal set. Add one in workspace settings.",
       "open": "Open coordinator",
       "title": "Project coordination"
-    },
-    "pause": {
-      "bannerBody": "Paused {since}. The coordinator and its threads won't run until you resume.",
-      "bannerTitle": "Project paused",
-      "pause": "Pause",
-      "pauseFailed": "The project could not be paused: {error}",
-      "reason": "Reason: {reason}",
-      "resume": "Resume",
-      "resumeFailed": "The project could not be resumed: {error}"
     },
     "pr": {
       "addressComments": "Address comments",
@@ -42645,59 +42622,6 @@
       "stop": "Stop",
       "untitled": "Untitled thread"
     },
-    "settings": {
-      "autoFixPr": "Fix pull requests automatically",
-      "autoFixPrHint": "When a thread's pull request fails CI, gets review comments or conflicts, send the thread the fix-up request.",
-      "budget": {
-        "daily": "Daily limit (USD)",
-        "description": "Blocks new turns in this workspace once it has spent this much, until you approve one more.",
-        "monthly": "Monthly limit (USD)",
-        "title": "Spending limit"
-      },
-      "coordinatorTitle": "Project coordinator",
-      "dailyThreadCap": "New threads per day",
-      "description": "A long-lived coordinator conversation that splits this workspace's work into background threads.",
-      "enabled": "Project coordination",
-      "execution": {
-        "auto": "Own worktree in a git repository, otherwise the folder",
-        "local": "Always the workspace folder",
-        "managedWorktree": "Always an own worktree"
-      },
-      "goal": "Goal",
-      "goalHint": "Sent to the coordinator and every thread.",
-      "goalLeak": "The goal contains an email address, key or token. Remove it; this goal is sent with every turn.",
-      "goalPlaceholder": "What this project is working toward, in one line",
-      "icon": "Icon",
-      "maxConcurrentThreads": "Threads running at once",
-      "memoryLink": "Open this workspace's memory",
-      "models": {
-        "appDefault": "App default",
-        "coordinator": "Coordinator",
-        "description": "What new coordinator and thread conversations start with. Each conversation can still switch.",
-        "effort": "{role} effort",
-        "threads": "Threads",
-        "title": "Models",
-        "useDefault": "Use default"
-      },
-      "noLimit": "No limit",
-      "notifications": {
-        "enabled": "Notify me about this workspace",
-        "enabledHint": "When off, its notifications only go to the notification center.",
-        "gate": {
-          "critical": "Critical only",
-          "error": "Errors and above",
-          "inherit": "Same as my other settings",
-          "warning": "Warnings and above"
-        },
-        "osGate": "System notifications for",
-        "title": "Notifications"
-      },
-      "proposeBeforeStart": "Ask before starting threads",
-      "proposeBeforeStartHint": "The coordinator proposes threads and you start them.",
-      "threadExecution": "Where threads run",
-      "title": "Project coordination",
-      "toggleFailed": "Coordination could not be changed: {error}"
-    },
     "state": {
       "idle": "Idle",
       "landing": "Landing",
@@ -42711,37 +42635,119 @@
       "start": "Start",
       "startAll": "Start all",
       "started": "Started",
-      "title": "Suggested threads"
+      "title": "Suggested threads",
+      "unsupportedRuntime": "This proposal names an unsupported thread runtime."
     },
     "threadCard": {
       "missing": "This thread no longer exists.",
       "open": "Open thread"
     },
     "usage": {
+      "tab": "Usage",
+      "loading": "Reading usage…",
       "budget": {
-        "empty": "This workspace has no budget of its own. Set a daily or monthly limit in the workspace settings.",
-        "title": "Budget"
+        "title": "Budget",
+        "empty": "This workspace has no budget of its own. Set a daily or monthly limit in the workspace settings."
       },
-      "byModel": {
-        "title": "By model"
+      "spend": {
+        "title": "Last {days} days",
+        "empty": "No spend recorded in this workspace yet.",
+        "cost": "Cost",
+        "turns": "Turns",
+        "tokens": "Tokens"
       },
       "bySession": {
+        "title": "By conversation",
+        "untitled": "Untitled conversation",
         "role": {
           "coordinator": "coordinator",
           "thread": "thread"
-        },
-        "title": "By conversation",
-        "untitled": "Untitled conversation"
+        }
       },
-      "loading": "Reading usage…",
-      "spend": {
-        "cost": "Cost",
-        "empty": "No spend recorded in this workspace yet.",
-        "title": "Last {days} days",
-        "tokens": "Tokens",
-        "turns": "Turns"
+      "byModel": {
+        "title": "By model"
+      }
+    },
+    "pause": {
+      "bannerTitle": "Project paused",
+      "bannerBody": "Paused {since}. The coordinator and its threads won't run until you resume.",
+      "reason": "Reason: {reason}",
+      "resume": "Resume",
+      "pause": "Pause",
+      "pauseFailed": "The project could not be paused: {error}",
+      "resumeFailed": "The project could not be resumed: {error}"
+    },
+    "settings": {
+      "title": "Project coordination",
+      "description": "A long-lived coordinator conversation that splits this workspace's work into background threads.",
+      "enabled": "Project coordination",
+      "coordinatorTitle": "Project coordinator",
+      "toggleFailed": "Coordination could not be changed: {error}",
+      "goal": "Goal",
+      "goalPlaceholder": "What this project is working toward, in one line",
+      "goalHint": "Sent to the coordinator and every thread.",
+      "goalLeak": "The goal contains an email address, key or token. Remove it; this goal is sent with every turn.",
+      "icon": "Icon",
+      "threadExecution": "Where threads run",
+      "execution": {
+        "auto": "Own worktree in a git repository, otherwise the folder",
+        "managedWorktree": "Always an own worktree",
+        "local": "Always the workspace folder"
       },
-      "tab": "Usage"
+      "maxConcurrentThreads": "Threads running at once",
+      "dailyThreadCap": "New threads per day",
+      "maxReportWakesPerHour": "Coordinator report wakes per hour",
+      "maxReportWakesPerHourHint": "Limit on how many thread reports auto-trigger a coordinator turn per rolling hour. Reports above this limit still arrive as notes.",
+      "noLimit": "No limit",
+      "proposeBeforeStart": "Ask before starting threads",
+      "proposeBeforeStartHint": "The coordinator proposes threads and you start them.",
+      "autoFixPr": "Fix pull requests automatically",
+      "autoFixPrHint": "When a thread's pull request fails CI, gets review comments or conflicts, send the thread the fix-up request.",
+      "budget": {
+        "title": "Spending limit",
+        "description": "Blocks new turns in this workspace once it has spent this much, until you approve one more.",
+        "daily": "Daily limit (USD)",
+        "monthly": "Monthly limit (USD)"
+      },
+      "notifications": {
+        "title": "Notifications",
+        "enabled": "Notify me about this workspace",
+        "enabledHint": "When off, its notifications only go to the notification center.",
+        "osGate": "System notifications for",
+        "gate": {
+          "inherit": "Same as my other settings",
+          "warning": "Warnings and above",
+          "error": "Errors and above",
+          "critical": "Critical only"
+        }
+      },
+      "memoryLink": "Open this workspace's memory",
+      "models": {
+        "title": "Engines & models",
+        "description": "What engine, model, and effort new coordinator and thread conversations start with. Each conversation can still switch.",
+        "coordinator": "Coordinator",
+        "threads": "Threads",
+        "runtime": "{role} engine",
+        "runtimeDefault": "Workspace default",
+        "externalManaged": "Managed by external agent",
+        "effort": "{role} effort",
+        "useDefault": "Use default",
+        "appDefault": "App default"
+      }
+    },
+    "continue": {
+      "menu": "Continue as project",
+      "coordinatorTitle": "Project coordinator",
+      "done": "This conversation is now a project thread; the coordinator is planning what remains.",
+      "doneNotSeeded": "This conversation is now a project thread. Tell the coordinator what to plan next.",
+      "failed": "Could not continue as a project: {error}",
+      "refused": {
+        "missing": "This conversation no longer exists.",
+        "no-workspace": "Move this conversation into a workspace first.",
+        "already-project": "This conversation is already part of a project.",
+        "linked": "A branch or side conversation can't become a project thread.",
+        "busy": "Wait for the current reply to finish, then try again."
+      }
     }
   },
   "projectEditor": {

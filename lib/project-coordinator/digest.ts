@@ -6,12 +6,14 @@
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
+import type { ChatStatus } from "@cognia/plugin-contract/stores/chat/chat-store"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
-import type { ChatStatus } from "@/stores/chat/chat-store"
 import type { PrDerivedStatus } from "@/lib/github/pr-observe/types"
 import { truncateLine } from "@/lib/fleet/format"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import { resolveCoordinatorConfig } from "./config"
+import type { ExternalRuntimeOption } from "./host-adapter"
+import { formatRuntimeRefLabel, listAvailableThreadRuntimes } from "./runtime-choice"
 import { deriveThreadState, type ThreadBoardState } from "./thread-state"
 
 /** Maximum number of recent unresolved threads included in a coordinator digest. */
@@ -26,7 +28,23 @@ function preferenceLines(project: Pick<Project, "coordinator">): string[] {
     `- Propose before starting: ${preferences.proposeBeforeStart ? "yes — use propose_threads" : "no"}`,
     `- Max concurrent threads: ${preferences.maxConcurrentThreads ?? "no limit set"}`,
     `- Daily thread limit: ${preferences.dailyThreadCap}`,
+    `- Coordinator report wakes per hour: ${preferences.maxReportWakesPerHour}`,
     `- Auto-fix pull requests: ${preferences.autoFixPr ? "on" : "off"}`,
+  ]
+}
+
+/**
+ * Available runtimes, surfaced only when at least one external CLI harness is
+ * enabled so the coordinator knows which `runtime` ids it can pass to
+ * `spawn_thread` or `propose_threads`.
+ */
+function runtimeLines(externals: readonly ExternalRuntimeOption[]): string[] {
+  if (externals.length === 0) return []
+  const runtimes = listAvailableThreadRuntimes(externals)
+  return [
+    "",
+    "Runtimes (pass runtime to spawn_thread to pick a specific engine):",
+    ...runtimes.map((entry) => `- ${entry.key}: ${entry.label}`),
   ]
 }
 
@@ -60,7 +78,8 @@ export interface DigestThreadInput {
 export function buildCoordinatorContextSection(
   project: Pick<Project, "coordinator"> & Partial<Pick<Project, "roots">>,
   threads: readonly DigestThreadInput[],
-  now: number
+  now: number,
+  externals: readonly ExternalRuntimeOption[] = []
 ): string {
   const states = threads.map((input) => ({
     ...input,
@@ -81,6 +100,11 @@ export function buildCoordinatorContextSection(
     .sort((a, b) => b.thread.updatedAt - a.thread.updatedAt)
     .slice(0, DIGEST_MAX_THREADS)
     .map(({ thread, state, pr: prStatus }) => {
+      const runtimeLabel =
+        thread.runtimeRef?.kind === "external"
+          ? formatRuntimeRefLabel(thread.runtimeRef, externals)
+          : undefined
+      const runtime = runtimeLabel ? ` · ${runtimeLabel}` : ""
       const branch = thread.executionContext?.branch
         ? ` · branch ${thread.executionContext.branch}`
         : ""
@@ -88,9 +112,11 @@ export function buildCoordinatorContextSection(
         ? ` · PR ${thread.pullRequest.url}${prStatus ? ` (${prStatus})` : ""}`
         : ""
       const result = thread.attachedChild?.result?.summary
+      const reportError = thread.projectThread?.lastReportError
       return [
-        `- ${thread.title} (${thread.id}) — ${state}${branch}${pr}`,
+        `- ${thread.title} (${thread.id}) — ${state}${runtime}${branch}${pr}`,
         ...(result ? [`  last result: ${truncateLine(result, DIGEST_SUMMARY_MAX_CHARS)}`] : []),
+        ...(reportError ? [`  report delivery failed: ${truncateLine(reportError, 180)}`] : []),
       ].join("\n")
     })
 
@@ -99,6 +125,7 @@ export function buildCoordinatorContextSection(
     "Preferences:",
     ...preferenceLines(project),
     ...rootLines(project),
+    ...runtimeLines(externals),
     "",
     threads.length === 0 ? "Threads: none yet." : `Threads (${countLine}):`,
     ...recent,

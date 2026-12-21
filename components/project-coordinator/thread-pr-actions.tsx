@@ -25,6 +25,7 @@ import {
   type ThreadPrInstruction,
 } from "@/lib/project-coordinator/pr-actions"
 import { sendToThread } from "@/lib/project-coordinator/thread-runtime"
+import { ensureRendererProjectCoordinatorHostAdapter } from "@/hooks/project-coordinator/renderer-host-adapter"
 import { sendChatMessage } from "@/hooks/chat/chat-send-bridge"
 
 export interface ThreadPrActionsProps {
@@ -46,9 +47,11 @@ export async function sendThreadInstruction(
   thread: Pick<ChatSession, "id" | "projectRole">,
   text: string
 ): Promise<boolean> {
-  return thread.projectRole === "thread"
-    ? sendToThread(thread.id, text)
-    : sendChatMessage(thread.id, text)
+  if (thread.projectRole === "thread") {
+    ensureRendererProjectCoordinatorHostAdapter()
+    return sendToThread(thread.id, text)
+  }
+  return sendChatMessage(thread.id, text)
 }
 
 const INSTRUCTION_LABEL: Record<

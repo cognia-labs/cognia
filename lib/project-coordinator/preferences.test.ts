@@ -22,12 +22,21 @@ describe("parseProjectPreference", () => {
       ok: true,
       patch: { autoFixPr: false },
     })
+    expect(parseProjectPreference("max_report_wakes_per_hour", "30")).toEqual({
+      ok: true,
+      patch: { maxReportWakesPerHour: 30 },
+    })
+    expect(parseProjectPreference("max_report_wakes_per_hour", null)).toEqual({
+      ok: true,
+      patch: { maxReportWakesPerHour: undefined },
+    })
   })
 
   it("rejects out-of-range values and unknown keys", () => {
     expect(parseProjectPreference("max_concurrent_threads", 0)).toMatchObject({ ok: false })
     expect(parseProjectPreference("daily_thread_cap", 2.5)).toMatchObject({ ok: false })
     expect(parseProjectPreference("daily_thread_cap", null)).toMatchObject({ ok: false })
+    expect(parseProjectPreference("max_report_wakes_per_hour", 999)).toMatchObject({ ok: false })
     expect(parseProjectPreference("auto_fix_pr", "yes")).toMatchObject({ ok: false })
     expect(parseProjectPreference("model", "x")).toMatchObject({
       ok: false,

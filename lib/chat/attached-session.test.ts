@@ -31,6 +31,7 @@ import {
   consumeStagedPrompt,
   createAttachedSession,
   interruptAttachedSession,
+  settleAttachedSessionTurn,
   type AttachedSessionDeps,
 } from "./attached-session"
 
@@ -543,6 +544,88 @@ describe("attached session lifecycle", () => {
 
     expect(rows.get("child-1")?.attachedChild?.status).toBe("closed")
     expect(rows.get("grandchild-1")?.attachedChild?.status).toBe("closed")
+  })
+
+  it("settles attached turns cleanly even when final assistant prose is empty (tool-only turn)", async () => {
+    const { deps, rows } = setup()
+    rows.set("child-1", {
+      ...rows.get("child-1")!,
+      projectRole: "thread",
+      projectThread: {
+        coordinatorSessionId: "parent-1",
+        brief: "Run checks",
+        proposedBy: "coordinator",
+        lastReportError: "stale error",
+      },
+      attachedChild: {
+        parentSessionId: "parent-1",
+        lifecycleOwnerSessionId: "parent-1",
+        context: { mode: "none" },
+        workspace: "independent",
+        status: "running",
+        createdAt: 50,
+      },
+    })
+
+    const settled = await settleAttachedSessionTurn(
+      "child-1",
+      { outcome: "completed", summary: "   " },
+      deps
+    )
+    expect(settled).toBe(true)
+    expect(rows.get("child-1")?.attachedChild).toMatchObject({
+      status: "completed",
+      updatedAt: 100,
+    })
+    expect(rows.get("child-1")?.attachedChild?.result).toBeUndefined()
+    expect(rows.get("child-1")?.projectThread).toMatchObject({
+      lastCompletedTurnAt: 100,
+      lastCompletedTurnOutcome: "completed",
+    })
+    expect(rows.get("child-1")?.projectThread?.lastReportError).toBeUndefined()
+  })
+
+  it("records summary on completed turns and marks errored turns interrupted with error text", async () => {
+    const { deps, rows } = setup()
+    rows.set("child-1", {
+      ...rows.get("child-1")!,
+      projectRole: "thread",
+      projectThread: {
+        coordinatorSessionId: "parent-1",
+        brief: "Implement fix",
+        proposedBy: "coordinator",
+      },
+      attachedChild: {
+        parentSessionId: "parent-1",
+        lifecycleOwnerSessionId: "parent-1",
+        context: { mode: "none" },
+        workspace: "independent",
+        status: "running",
+        createdAt: 50,
+      },
+    })
+
+    await settleAttachedSessionTurn(
+      "child-1",
+      { outcome: "completed", summary: "All checks pass", messageId: "m-2" },
+      deps
+    )
+    expect(rows.get("child-1")?.attachedChild).toMatchObject({
+      status: "completed",
+      result: { summary: "All checks pass", messageId: "m-2", completedAt: 100 },
+    })
+
+    await settleAttachedSessionTurn("child-1", { outcome: "error", error: "process crashed" }, deps)
+    expect(rows.get("child-1")?.attachedChild?.status).toBe("interrupted")
+    expect(rows.get("child-1")?.projectThread).toMatchObject({
+      lastCompletedTurnOutcome: "error",
+      lastCompletedTurnError: "process crashed",
+    })
+
+    // Non-attached and closed sessions are safe no-ops.
+    expect(await settleAttachedSessionTurn("parent-1", { outcome: "completed" }, deps)).toBe(false)
+    await closeAttachedSession("child-1", "parent-1", deps)
+    expect(await settleAttachedSessionTurn("child-1", { outcome: "completed" }, deps)).toBe(false)
   })
 })
 

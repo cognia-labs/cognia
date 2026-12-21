@@ -1,8 +1,10 @@
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import {
   DEFAULT_DAILY_THREAD_CAP,
+  DEFAULT_MAX_REPORT_WAKES_PER_HOUR,
   MAX_CONCURRENT_THREADS_LIMIT,
   MAX_DAILY_THREAD_CAP,
+  MAX_REPORT_WAKES_PER_HOUR_LIMIT,
   PROJECT_GOAL_MAX_CHARS,
   isCoordinatorEnabled,
   isProjectPausedConfig,
@@ -30,6 +32,7 @@ describe("resolveCoordinatorConfig", () => {
         proposeBeforeStart: false,
         dailyThreadCap: DEFAULT_DAILY_THREAD_CAP,
         autoFixPr: false,
+        maxReportWakesPerHour: DEFAULT_MAX_REPORT_WAKES_PER_HOUR,
       },
       model: {},
     })
@@ -41,7 +44,12 @@ describe("resolveCoordinatorConfig", () => {
         enabled: true,
         goal: `  ${"g".repeat(PROJECT_GOAL_MAX_CHARS + 20)}  `,
         icon: "  🚀 ",
-        preferences: { maxConcurrentThreads: 99.7, dailyThreadCap: 10_000, autoFixPr: true },
+        preferences: {
+          maxConcurrentThreads: 99.7,
+          dailyThreadCap: 10_000,
+          autoFixPr: true,
+          maxReportWakesPerHour: 999,
+        },
       },
     })
     expect(resolved.goal).toHaveLength(PROJECT_GOAL_MAX_CHARS)
@@ -51,6 +59,7 @@ describe("resolveCoordinatorConfig", () => {
       proposeBeforeStart: false,
       dailyThreadCap: MAX_DAILY_THREAD_CAP,
       autoFixPr: true,
+      maxReportWakesPerHour: MAX_REPORT_WAKES_PER_HOUR_LIMIT,
     })
   })
 

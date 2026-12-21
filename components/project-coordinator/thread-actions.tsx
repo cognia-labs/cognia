@@ -1,10 +1,11 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { CheckIcon, PlayIcon, RotateCcwIcon, SquareIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { ensureRendererProjectCoordinatorHostAdapter } from "@/hooks/project-coordinator/renderer-host-adapter"
 import type { ThreadBoardState } from "@/lib/project-coordinator/thread-state"
 import {
   reopenThread,
@@ -44,6 +45,9 @@ function startNotice(
 }
 
 export function ThreadActions({ threadId, title, state }: ThreadActionsProps) {
+  useEffect(() => {
+    ensureRendererProjectCoordinatorHostAdapter()
+  }, [])
   const t = useTranslations("projectCoordinator.row")
   const [busy, setBusy] = useState(false)
 

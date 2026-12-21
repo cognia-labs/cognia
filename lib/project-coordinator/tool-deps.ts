@@ -10,10 +10,11 @@ import type { ProjectCoordinatorToolDeps } from "./agent-tools"
 import { getSession, updateSession } from "@/lib/db/sessions"
 import { listMessages } from "@/lib/db/messages"
 import { rememberFact } from "@/lib/memory/write/remember-fact"
-import { extractAssistantText } from "@/hooks/chat/agent-chat-turn-tasks"
-import { sessionStatusOf } from "@/lib/chat/steer-runtime"
+import { extractAssistantText } from "@/lib/chat/message-text"
+import { getProjectCoordinatorHostAdapter } from "./host-adapter"
 import { setProjectPreference } from "./preferences"
 import { projectAccess } from "./project-access"
+import { resolveThreadRuntimeSpec } from "./runtime-choice"
 import { createThreadSession } from "./thread-session"
 import {
   checkThreadCreation,
@@ -30,7 +31,7 @@ export function resolveProjectCoordinatorToolDeps(): ProjectCoordinatorToolDeps 
   return {
     getSession,
     listThreads: runtime.listThreads,
-    statusOf: sessionStatusOf,
+    statusOf: (sessionId) => getProjectCoordinatorHostAdapter().statusOf(sessionId),
     checkCreation: (projectId, coordinatorSessionId) =>
       checkThreadCreation(projectId, coordinatorSessionId, runtime),
     createThread: (input) => createThreadSession(input),
@@ -50,5 +51,14 @@ export function resolveProjectCoordinatorToolDeps(): ProjectCoordinatorToolDeps 
     },
     gate: hasNoLeakingPiiDeep,
     assistantText: extractAssistantText,
+    listExternalRuntimes: () => getProjectCoordinatorHostAdapter().listExternalRuntimes(),
+    resolveRuntime: (spec) => {
+      const adapter = getProjectCoordinatorHostAdapter()
+      return resolveThreadRuntimeSpec(
+        spec,
+        adapter.listExternalRuntimes(),
+        adapter.defaultBuiltinEngine()
+      )
+    },
   }
 }

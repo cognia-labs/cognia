@@ -13,7 +13,7 @@ import { gitPush } from "@/lib/git/commands"
 import { getThreadPrWatch, type ThreadPrWatch } from "./pr-watch"
 import { createResolveTeamRepo } from "@/lib/github/repository-access"
 import { recordHumanGithubWrite } from "@/lib/policy/action-review/human-github-write"
-import { repositoryOnHost, repositoryTarget } from "@/lib/policy/action-review/outbound-targets"
+import { repositoryOnHost } from "@/lib/policy/action-review/outbound-targets"
 
 /** Instruction action routed back to a thread as a follow-up user message. */
 export type ThreadPrInstruction = "fix-ci" | "address-comments" | "resolve-conflicts"
@@ -70,9 +70,11 @@ export async function mergeThreadPr(
   if (!pr?.number) throw new Error("This thread has no pull request to merge")
   // The watcher resolved this thread's client on the repository's own
   // deployment; the stored PR reference names the repository only.
-  const octokit = requireOctokit(watch, pr.repo, thread.id ? watch.hostOf(thread.id) : undefined)
+  const watchedHost = thread.id ? watch.hostOf(thread.id) : undefined
+  const resolvedHost = watchedHost ?? (pr.hostId ? { id: pr.hostId } : undefined)
+  const octokit = requireOctokit(watch, pr.repo, resolvedHost)
   await record({
-    targets: [repositoryTarget(pr.repo)],
+    targets: [repositoryOnHost(pr.repo, resolvedHost?.id)],
     operation: "github.mergePr",
     surface: "thread-pr",
     ...(thread.id ? { sessionId: thread.id } : {}),

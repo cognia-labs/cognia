@@ -61,9 +61,14 @@ import {
   maybeDrainBackgroundResults,
   registerBackgroundReplaySend,
 } from "./background-result-runtime"
-import { registerChatRetryBridge, registerChatSendBridge } from "./chat-send-bridge"
+import {
+  isChatTurnBusyError,
+  registerChatRetryBridge,
+  registerChatSendBridge,
+} from "./chat-send-bridge"
 
 import { registerChatApprovalBridge, registerChatStopBridge } from "./chat-control-bridge"
+import { ensureRendererProjectCoordinatorHostAdapter } from "@/hooks/project-coordinator/renderer-host-adapter"
 import { onClaudeMessage } from "@/lib/ai/agent/execution/sidecar-client"
 
 import { listMessages, persistMessages, persistStreamingMessages } from "@/lib/db/messages"
@@ -970,6 +975,7 @@ export function useAgentChat() {
   // target sessionId. It reports admission back for callers that keep a
   // staged copy until the chat takes it (a project thread's brief).
   useEffect(() => {
+    ensureRendererProjectCoordinatorHostAdapter()
     return registerChatSendBridge(
       (text, targetSessionId, automatedTurn, onInputAccepted) =>
         sendRef
@@ -979,9 +985,9 @@ export function useAgentChat() {
             ...(onInputAccepted ? { onInputAccepted } : {}),
           })
           .then(
-            (reached) => reached === true,
-            () => false
-          ) ?? Promise.resolve(false)
+            (reached) => (reached === true ? "accepted" : "refused"),
+            (error: unknown) => (isChatTurnBusyError(error) ? "busy" : "refused")
+          ) ?? Promise.resolve("refused")
     )
   }, [])
 

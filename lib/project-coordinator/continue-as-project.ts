@@ -8,18 +8,17 @@
 
 import type { UIMessage } from "ai"
 import type { ChatSession } from "@cognia/agent-config-types"
+import type { ChatStatus } from "@cognia/plugin-contract/stores/chat/chat-store"
 import { hasNoLeakingPii } from "@cognia/redact"
-import type { ChatStatus } from "@/stores/chat/chat-store"
 import { buildHandoffContext } from "@/lib/chat/handoff-context"
+import { extractAssistantText } from "@/lib/chat/message-text"
 import { listMessages } from "@/lib/db/messages"
 import {
   preparePersonalHistory,
   preparePersonalDerivedHistory,
 } from "@/lib/execution/personal-visibility"
 import { getSession, updateSession } from "@/lib/db/sessions"
-import { sessionStatusOf } from "@/lib/chat/steer-runtime"
-import { sendAutomatedChatMessage } from "@/hooks/chat/chat-send-bridge"
-import { extractAssistantText } from "@/hooks/chat/agent-chat-turn-tasks"
+import { getProjectCoordinatorHostAdapter } from "./host-adapter"
 import { enableProjectCoordination } from "./user-actions"
 import { continueAsProjectRefusal, type ContinueAsProjectRefusal } from "./continue-eligibility"
 
@@ -49,10 +48,10 @@ function defaultDeps(): ContinueAsProjectDeps {
     getSession,
     updateSession,
     listMessages,
-    statusOf: sessionStatusOf,
+    statusOf: (sessionId) => getProjectCoordinatorHostAdapter().statusOf(sessionId),
     enable: (projectId, title) => enableProjectCoordination(projectId, title),
     // A coordinator seed, never the person's own instruction (ADR-0239).
-    send: (sessionId, text) => sendAutomatedChatMessage(sessionId, text, "project-coordinator"),
+    send: (sessionId, text) => getProjectCoordinatorHostAdapter().sendMessage(sessionId, text),
     gate: hasNoLeakingPii,
     now: Date.now,
   }

@@ -7,6 +7,10 @@
  */
 
 import type { ChatSession, ProjectThreadState } from "@cognia/agent-config-types"
+import type {
+  AgentRuntimeRef,
+  BuiltinEngine,
+} from "@cognia/plugin-contract/types/agent-config/runtime-ref"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import {
   createAttachedSession,
@@ -22,7 +26,9 @@ import {
   resolveThreadExecutionLocation,
   resolveThreadRoot,
 } from "./config"
+import { getProjectCoordinatorHostAdapter, type ExternalRuntimeOption } from "./host-adapter"
 import { projectAccess, type ProjectAccess } from "./project-access"
+import { resolveRoleSessionSeed, validateCoordinatorRuntimeRef } from "./runtime-choice"
 
 /** Input parameters required to create a new project worker thread session. */
 export interface CreateThreadInput {
@@ -32,6 +38,8 @@ export interface CreateThreadInput {
   coordinatorSessionId: string
   brief: SpawnedTaskBrief
   rootId?: string
+  /** Optional explicit runtime override (e.g. from `spawn_thread(runtime=...)`). */
+  runtimeRef?: AgentRuntimeRef
   proposedBy: ProjectThreadState["proposedBy"]
 }
 
@@ -41,6 +49,8 @@ export interface ThreadSessionDeps extends Pick<ProjectAccess, "getProject"> {
   startNewSession: (input: NewSessionInput) => Promise<ChatSession>
   isGitRepo: (path: string) => Promise<boolean>
   gateBrief: (text: string) => boolean
+  listExternalRuntimes?: () => readonly ExternalRuntimeOption[]
+  defaultBuiltinEngine?: () => BuiltinEngine
   now: () => number
 }
 
@@ -51,6 +61,8 @@ function defaultDeps(): ThreadSessionDeps {
     startNewSession,
     isGitRepo: gitIsRepo,
     gateBrief: hasNoLeakingPiiDeep,
+    listExternalRuntimes: () => getProjectCoordinatorHostAdapter().listExternalRuntimes(),
+    defaultBuiltinEngine: () => getProjectCoordinatorHostAdapter().defaultBuiltinEngine(),
     now: Date.now,
   }
 }
@@ -73,10 +85,10 @@ export function threadWorktreeName(title: string, uniqueSuffix: string): string 
   return `thread/${slug || "task"}-${suffix || "0"}`
 }
 
-/** Error thrown when a project thread session cannot be created due to missing context or PII. */
+/** Error thrown when a project thread session cannot be created due to missing context, runtime, or PII. */
 export class ThreadCreationError extends Error {
   constructor(
-    readonly reason: "workspace-missing" | "coordinator-missing" | "pii",
+    readonly reason: "workspace-missing" | "coordinator-missing" | "pii" | "runtime-unavailable",
     message: string
   ) {
     super(message)
@@ -112,7 +124,20 @@ export async function createThreadSession(
   const root = resolveThreadRoot(project, input.rootId)
   const location = await resolveThreadExecutionLocation(project, root?.id, deps)
   const createdAt = deps.now()
-  const model = config.model.threads
+  const seed = resolveRoleSessionSeed(
+    config.model.threads,
+    input.runtimeRef,
+    deps.defaultBuiltinEngine?.()
+  )
+  if (seed.runtimeRef) {
+    const externals =
+      deps.listExternalRuntimes?.() ?? getProjectCoordinatorHostAdapter().listExternalRuntimes()
+    const valid = validateCoordinatorRuntimeRef(seed.runtimeRef, externals)
+    if (!valid.ok) {
+      throw new ThreadCreationError("runtime-unavailable", valid.error)
+    }
+    seed.runtimeRef = valid.ref
+  }
 
   const projectThread: ProjectThreadState = {
     ...(input.parentExecutionRunId ? { parentExecutionRunId: input.parentExecutionRunId } : {}),
@@ -133,8 +158,8 @@ export async function createThreadSession(
         projectRole: "thread",
         projectThread,
         titleAuto: false,
-        ...(model?.effort ? thinkingLevelPatch(model.effort) : {}),
-        ...(model?.modelId && model.providerId ? { providerOverride: model.providerId } : {}),
+        ...(seed.effort ? thinkingLevelPatch(seed.effort) : {}),
+        ...(seed.providerOverride ? { providerOverride: seed.providerOverride } : {}),
       },
     },
     {
@@ -154,7 +179,8 @@ export async function createThreadSession(
               }
             : {}),
           ...(root ? { rootId: root.id } : {}),
-          ...(model?.modelId ? { model: model.modelId } : {}),
+          ...(seed.runtimeRef ? { runtimeRef: seed.runtimeRef } : {}),
+          ...(seed.model ? { model: seed.model } : {}),
         }),
     }
   )
