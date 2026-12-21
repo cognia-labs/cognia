@@ -17,7 +17,8 @@
  * - a plugin that was not installed before comes up in `whenNew` (stopped
  *   unless the caller says otherwise);
  * - a commit that fails leaves every package where it was and puts back
- *   exactly what was running.
+ *   exactly what was running; a commit that cannot put a package back says
+ *   so with {@link PluginPackageUnsettledError}, and that plugin stays stopped.
  */
 
 import type { PluginGraphReservation } from "@/lib/plugin/core/lifecycle-coordinator"
@@ -42,6 +43,24 @@ export class PluginRuntimeDirtyError extends Error {
       `Plugin ${pluginId} still has live or unresolved runtime resources; a restart or cleanup is required before replacing its package`
     )
     this.name = "PluginRuntimeDirtyError"
+  }
+}
+
+/**
+ * Thrown by a commit that failed and could not put a plugin's package back.
+ * What is on disk is no longer what its runtime was running, so the runtime
+ * is left stopped instead of restored.
+ */
+export class PluginPackageUnsettledError extends Error {
+  readonly code = "plugin_package_unsettled"
+
+  constructor(
+    readonly pluginId: string,
+    detail: string,
+    options?: { cause?: unknown }
+  ) {
+    super(detail, options)
+    this.name = "PluginPackageUnsettledError"
   }
 }
 
@@ -171,7 +190,12 @@ export async function replacePluginPackages<T>(
         return request.commit()
       })
     } catch (error) {
-      const dirtyId = error instanceof PluginRuntimeDirtyError ? error.pluginId : undefined
+      // Neither a dirty runtime nor one whose package the commit left
+      // unsettled may be started again on what is now on disk.
+      const keepStoppedId =
+        error instanceof PluginRuntimeDirtyError || error instanceof PluginPackageUnsettledError
+          ? error.pluginId
+          : undefined
       const candidates = [...stoppedPriors]
       // If a member threw mid-quiesce AFTER transitioning out of its prior running
       // state (e.g. disablePlugin succeeded and unloadPlugin failed cleanly), include
@@ -185,7 +209,7 @@ export async function replacePluginPackages<T>(
       const restorable: Prior[] = []
       const probeFailures: Array<{ pluginId: string; error: unknown }> = []
       for (const prior of candidates) {
-        if (prior.pluginId === dirtyId) continue
+        if (prior.pluginId === keepStoppedId) continue
         try {
           if (!(await verifyStopped(prior.pluginId))) continue
           restorable.push(prior)

@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import {
+  PluginPackageUnsettledError,
   PluginRuntimeDirtyError,
   packageOwnerOf,
   replacePluginPackage,
@@ -213,6 +214,27 @@ describe("replacePluginPackages", () => {
     expect(o.status.clean).toBe("enabled")
     expect(o.enablePlugin).toHaveBeenCalledWith("clean", "test-restore")
     expect(o.enablePlugin).not.toHaveBeenCalledWith("stuck", "test-restore")
+  })
+
+  it("leaves stopped a plugin whose package the failed commit could not put back", async () => {
+    const o = owner({ settled: "enabled", unsettled: "enabled" })
+    const unsettled = new PluginPackageUnsettledError("unsettled", "rollback failed")
+
+    await expect(
+      replacePluginPackages(o, {
+        pluginIds: ["settled", "unsettled"],
+        commit: async () => {
+          throw unsettled
+        },
+        register: register(o),
+        reason: "test",
+      })
+    ).rejects.toBe(unsettled)
+
+    expect(o.status.settled).toBe("enabled")
+    expect(o.enablePlugin).toHaveBeenCalledWith("settled", "test-restore")
+    expect(o.enablePlugin).not.toHaveBeenCalledWith("unsettled", "test-restore")
+    expect(o.status.unsettled).not.toBe("enabled")
   })
 
   it("restores already-stopped plugins when a later member fails to quiesce (HU-03)", async () => {

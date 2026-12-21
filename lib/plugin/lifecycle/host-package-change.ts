@@ -26,6 +26,11 @@
  * A successful answer means applied: the package is on disk and the plugin is
  * back in its state. A failure after the commit answers
  * `plugin_restart_required:` with the new package kept and the plugin stopped.
+ * A GitHub install keeps its package that way only once its transaction is
+ * confirmed (`plugin_finalize_staged_update`); one that cannot be confirmed
+ * is rolled back, and one that can be neither confirmed nor rolled back
+ * answers `plugin_restart_required:` with the plugin stopped, because the
+ * Host's next start restores the previous package.
  */
 
 import { z } from "zod"
@@ -35,6 +40,7 @@ import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 import {
   packageOwnerOf,
+  PluginPackageUnsettledError,
   replacePluginPackage,
   type PackageReplacementOwner,
 } from "./replace-package"
@@ -236,12 +242,22 @@ function parse<C extends HostPackageCommand>(
   return parsed.data as z.infer<(typeof requestSchemas)[C]>
 }
 
-/** Commit natively with the runtime stopped, then bring the plugin back. */
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * Commit natively with the runtime stopped, then bring the plugin back.
+ *
+ * `commit` calls `landed` once its native change is on disk (and its
+ * runtime-changed event published) even if a later step of the commit fails;
+ * a commit that resolves has landed.
+ */
 async function replace<T>(
   owner: PackageReplacementOwner,
   deps: HostPackageChangeDeps,
   pluginId: string,
-  commit: () => Promise<T>
+  commit: (landed: () => void) => Promise<T>
 ): Promise<{ result: T; runtime: RuntimeResumeState }> {
   let cancelExpectation: (() => void) | undefined
   let committed = false
@@ -250,12 +266,17 @@ async function replace<T>(
       pluginId,
       commit: async () => {
         cancelExpectation = deps.expectRuntimeEvent?.(pluginId)
+        let landed = false
         try {
-          const result = await commit()
+          const result = await commit(() => {
+            landed = true
+          })
           committed = true
           return result
         } catch (error) {
-          cancelExpectation?.()
+          // A change that landed published its event: this Host still
+          // applies it, so the reconciler must not apply it a second time.
+          if (!landed) cancelExpectation?.()
           throw error
         }
       },
@@ -266,13 +287,17 @@ async function replace<T>(
       reason: REASON,
     })
   } catch (error) {
+    // The runtime was left stopped; a restart settles the package.
+    if (error instanceof PluginPackageUnsettledError) {
+      throw new HostPackageChangeError("plugin_restart_required", error.message, { cause: error })
+    }
     if (!committed) throw error
     // The new package stays; leave its runtime stopped and say so.
     await owner.disablePlugin(pluginId, `${REASON}-failed`).catch(() => undefined)
     await owner.unloadPlugin(pluginId).catch(() => undefined)
     throw new HostPackageChangeError(
       "plugin_restart_required",
-      `${pluginId}: the package was replaced but could not be started: ${error instanceof Error ? error.message : String(error)}`,
+      `${pluginId}: the package was replaced but could not be started: ${messageOf(error)}`,
       { cause: error }
     )
   }
@@ -301,27 +326,48 @@ async function installFromGithub(
   if (!transactionId || !pluginId || !version) {
     throw new Error("plugin_install_from_github: the Host returned an invalid staged install")
   }
-  let committed = false
-  try {
-    await replace(owner, deps, pluginId, async () => {
-      await deps.native("plugin_commit_staged_update", {
+  const transaction = { pluginId, transactionId }
+  /**
+   * Put back what the transaction replaced before the runtime is restored
+   * over it. When even that fails, the package on disk is unknown: the
+   * plugin stays stopped and the Host's next start rolls the transaction back.
+   */
+  const rollBack = async (failure: string, error: unknown): Promise<unknown> => {
+    try {
+      await deps.native("plugin_discard_staged_update", transaction)
+    } catch (discardError) {
+      return new PluginPackageUnsettledError(
         pluginId,
-        transactionId,
+        `${pluginId}: ${failure}: ${messageOf(error)}; rolling it back also failed: ${messageOf(discardError)}. The plugin stays stopped; the Host's next start restores its previous package`,
+        { cause: error }
+      )
+    }
+    return error
+  }
+  await replace(owner, deps, pluginId, async (landed) => {
+    try {
+      await deps.native("plugin_commit_staged_update", {
+        ...transaction,
         expectedVersion: version,
       })
-      committed = true
-    })
-  } catch (error) {
-    if (!committed) {
-      await deps
-        .native("plugin_discard_staged_update", { pluginId, transactionId })
-        .catch(() => undefined)
+    } catch (error) {
+      throw await rollBack(`the install of ${version} was not committed`, error)
     }
-    throw error
-  }
-  await deps
-    .native("plugin_finalize_staged_update", { pluginId, transactionId })
-    .catch(() => undefined)
+    landed()
+    // Confirmed now, with the runtime stopped: a Host change keeps its new
+    // package even when it cannot start, and left unconfirmed the Host's next
+    // start would quietly restore the previous one behind that answer.
+    try {
+      await deps.native("plugin_finalize_staged_update", transaction)
+    } catch (error) {
+      const rolledBack = await rollBack(`the install of ${version} could not be confirmed`, error)
+      if (rolledBack !== error) throw rolledBack
+      throw new Error(
+        `plugin_install_from_github: ${pluginId}@${version} could not be confirmed, so the install was rolled back: ${messageOf(error)}`,
+        { cause: error }
+      )
+    }
+  })
   return { ...staged, transactionId: null }
 }
 
@@ -342,7 +388,7 @@ export async function applyHostPackageChange(
       } catch (error) {
         throw new HostPackageChangeError(
           "plugin_change_malformed",
-          `plugin_install.payload.manifestJson: ${error instanceof Error ? error.message : String(error)}`
+          `plugin_install.payload.manifestJson: ${messageOf(error)}`
         )
       }
       if (manifest.id !== request.pluginId) {

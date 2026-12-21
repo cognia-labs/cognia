@@ -1,6 +1,9 @@
 /** @jest-environment node */
 
-import { HOST_PACKAGE_CHANGE_COMMANDS, transportCommandTimeoutMs } from "@/lib/tauri/transport-types"
+import {
+  HOST_PACKAGE_CHANGE_COMMANDS,
+  transportCommandTimeoutMs,
+} from "@/lib/tauri/transport-types"
 
 import { contractViolations, scenariosFor } from "./contract"
 import {
@@ -38,31 +41,33 @@ function host(
     staged: options.staged ?? "2.0.0",
     events: [] as string[],
   }
-  const native = jest.fn(async (command: string, args: Record<string, unknown>): Promise<unknown> => {
-    world.events.push(`native:${command}`)
-    switch (command) {
-      case "plugin_commit_staged_update":
-        if (args.expectedVersion !== world.staged) {
-          throw new Error(
-            `staged update is v${world.staged}, not the reviewed v${String(args.expectedVersion)}`
-          )
-        }
-        world.disk = world.staged
-        return { pluginId: args.pluginId, version: world.disk }
-      case "plugin_backup_restore":
-      case "plugin_install":
-        world.disk = world.staged
-        return null
-      case "plugin_install_from_github":
-        return {
-          manifest: { id: "demo", version: world.staged },
-          transactionId: TX,
-          repo: args.repo,
-        }
-      default:
-        return null
+  const native = jest.fn(
+    async (command: string, args: Record<string, unknown>): Promise<unknown> => {
+      world.events.push(`native:${command}`)
+      switch (command) {
+        case "plugin_commit_staged_update":
+          if (args.expectedVersion !== world.staged) {
+            throw new Error(
+              `staged update is v${world.staged}, not the reviewed v${String(args.expectedVersion)}`
+            )
+          }
+          world.disk = world.staged
+          return { pluginId: args.pluginId, version: world.disk }
+        case "plugin_backup_restore":
+        case "plugin_install":
+          world.disk = world.staged
+          return null
+        case "plugin_install_from_github":
+          return {
+            manifest: { id: "demo", version: world.staged },
+            transactionId: TX,
+            repo: args.repo,
+          }
+        default:
+          return null
+      }
     }
-  })
+  )
   const manager = {
     getPlugin: jest.fn(() => (world.status === undefined ? undefined : { status: world.status })),
     getPluginLifecycleState: jest.fn(async () => ({ intent: options.intent ?? "auto" })),
@@ -267,9 +272,10 @@ describe("plugin_install_from_github", () => {
       "disable",
       "unload",
       "native:plugin_commit_staged_update",
+      // Confirmed before the restart, so the package it keeps is durable.
+      "native:plugin_finalize_staged_update",
       "register",
       "enable",
-      "native:plugin_finalize_staged_update",
     ])
     expect(native).toHaveBeenNthCalledWith(1, "plugin_install_from_github", {
       repo: "owner/demo",
@@ -283,20 +289,173 @@ describe("plugin_install_from_github", () => {
     expect(result).toMatchObject({ transactionId: null, repo: "owner/demo" })
   })
 
-  it("discards what it staged when the commit is refused", async () => {
-    const { deps, native, world } = host({ status: "enabled" })
+  /**
+   * A GitHub install whose native steps fail as listed. The Host's disk
+   * follows the real transaction: a commit swaps the package, a discard puts
+   * back what was there, a finalize makes the swap durable, and only an
+   * unfinalized commit is undone when the Host starts again.
+   */
+  function githubInstall(
+    options: {
+      /** `null` installs a plugin the Host does not have yet. */
+      status?: Status | null
+      fail?: { commit?: string; finalize?: string; discard?: string }
+    } = {}
+  ) {
+    const h = host({ status: options.status === null ? undefined : (options.status ?? "enabled") })
+    const { world, native } = h
+    const before = world.disk
+    let committed = false
+    let finalized = false
     native.mockImplementation(async (command: string) => {
       world.events.push(`native:${command}`)
-      if (command === "plugin_install_from_github") {
-        return { manifest: { id: "demo", version: "2.0.0" }, transactionId: TX }
+      const failure =
+        command === "plugin_commit_staged_update"
+          ? options.fail?.commit
+          : command === "plugin_finalize_staged_update"
+            ? options.fail?.finalize
+            : command === "plugin_discard_staged_update"
+              ? options.fail?.discard
+              : undefined
+      if (failure) throw new Error(failure)
+      switch (command) {
+        case "plugin_install_from_github":
+          return { manifest: { id: "demo", version: world.staged }, transactionId: TX }
+        case "plugin_commit_staged_update":
+          world.disk = world.staged
+          committed = true
+          return null
+        case "plugin_finalize_staged_update":
+          finalized = true
+          return null
+        case "plugin_discard_staged_update":
+          world.disk = before
+          committed = false
+          return null
+        default:
+          return null
       }
-      if (command === "plugin_commit_staged_update") throw new Error("disk full")
-      return null
     })
+    /** What the disk holds once the Host restarts and recovers its transactions. */
+    const afterHostRestart = () => (committed && !finalized ? before : world.disk)
+    const install = () =>
+      applyHostPackageChange("plugin_install_from_github", { repo: "owner/demo" }, h.deps)
+    return { ...h, install, afterHostRestart }
+  }
+
+  it("discards what it staged before restoring the runtime when the commit is refused", async () => {
+    const { install, world, afterHostRestart } = githubInstall({ fail: { commit: "disk full" } })
+    await expect(install()).rejects.toThrow("disk full")
+    expect(world.events.slice(-2)).toEqual(["native:plugin_discard_staged_update", "enable"])
+    expect(world.disk).toBe("1.0.0")
+    expect(world.status).toBe("enabled")
+    expect(afterHostRestart()).toBe("1.0.0")
+  })
+
+  it("keeps a confirmed package that cannot start, as its answer says", async () => {
+    const { install, world, manager, afterHostRestart } = githubInstall()
+    manager.enablePlugin.mockImplementationOnce(async () => {
+      throw new Error("activation failed")
+    })
+    await expect(install()).rejects.toThrow(
+      /^plugin_restart_required: demo: the package was replaced but could not be started: activation failed/
+    )
+    expect(world.events).not.toContain("native:plugin_discard_staged_update")
+    expect(runtimeResumeStateOf(world.status)).toBe("stopped")
+    // The package the answer says was kept is still there after a restart.
+    expect(world.disk).toBe("2.0.0")
+    expect(afterHostRestart()).toBe("2.0.0")
+  })
+
+  it("keeps a confirmed package that cannot be registered", async () => {
+    const { install, world, register, afterHostRestart } = githubInstall()
+    register.mockImplementationOnce(async () => {
+      throw new Error("plugin_not_discovered: demo")
+    })
+    await expect(install()).rejects.toThrow(
+      /^plugin_restart_required: demo: .*plugin_not_discovered/
+    )
+    expect(runtimeResumeStateOf(world.status)).toBe("stopped")
+    expect(afterHostRestart()).toBe("2.0.0")
+  })
+
+  it("rolls the install back and restores the old runtime when it cannot be confirmed", async () => {
+    const { install, world, register, afterHostRestart } = githubInstall({
+      fail: { finalize: "marker write failed" },
+    })
+    const failure = await install().catch((error: unknown) => error)
+    expect(String(failure)).toMatch(
+      /demo@2\.0\.0 could not be confirmed, so the install was rolled back: marker write failed/
+    )
+    expect(String(failure)).not.toMatch(/plugin_restart_required/)
+    expect(world.events.slice(-3)).toEqual([
+      "native:plugin_finalize_staged_update",
+      "native:plugin_discard_staged_update",
+      "enable",
+    ])
+    expect(register).not.toHaveBeenCalled()
+    expect(world.disk).toBe("1.0.0")
+    expect(world.recorded).toBe("1.0.0")
+    expect(world.status).toBe("enabled")
+    expect(afterHostRestart()).toBe("1.0.0")
+  })
+
+  it("leaves a fresh install absent when it cannot be confirmed", async () => {
+    const h = githubInstall({ status: null, fail: { finalize: "marker write failed" } })
+    await expect(h.install()).rejects.toThrow(
+      /could not be confirmed, so the install was rolled back/
+    )
+    expect(h.world.status).toBeUndefined()
+    expect(h.world.recorded).toBeUndefined()
+    expect(h.manager.enablePlugin).not.toHaveBeenCalled()
+  })
+
+  it("leaves the plugin stopped when the install can be neither confirmed nor rolled back", async () => {
+    const { install, world, afterHostRestart } = githubInstall({
+      fail: { finalize: "marker write failed", discard: "rename failed" },
+    })
+    await expect(install()).rejects.toThrow(
+      /^plugin_restart_required: demo: the install of 2\.0\.0 could not be confirmed: marker write failed; rolling it back also failed: rename failed\. The plugin stays stopped; the Host's next start restores its previous package/
+    )
+    // The old runtime is not started on a package it was not built from.
+    expect(world.events).not.toContain("enable")
+    expect(runtimeResumeStateOf(world.status)).toBe("stopped")
+    expect(world.disk).toBe("2.0.0")
+    expect(afterHostRestart()).toBe("1.0.0")
+  })
+
+  it("leaves the plugin stopped when a refused commit cannot be rolled back", async () => {
+    const { install, world } = githubInstall({
+      fail: { commit: "rename failed", discard: "transaction dir busy" },
+    })
+    await expect(install()).rejects.toThrow(
+      /^plugin_restart_required: demo: the install of 2\.0\.0 was not committed: rename failed; rolling it back also failed: transaction dir busy/
+    )
+    expect(world.events).not.toContain("enable")
+    expect(runtimeResumeStateOf(world.status)).toBe("stopped")
+  })
+
+  it("keeps the brain's event expected once the commit landed, and withdraws it when it did not", async () => {
+    const unconfirmed = githubInstall({ fail: { finalize: "marker write failed" } })
     await expect(
-      applyHostPackageChange("plugin_install_from_github", { repo: "owner/demo" }, deps)
+      applyHostPackageChange(
+        "plugin_install_from_github",
+        { repo: "owner/demo" },
+        { ...unconfirmed.deps, expectRuntimeEvent }
+      )
+    ).rejects.toThrow(/rolled back/)
+    // The commit published its event; this Host already handled what followed.
+    expect(takeExpectedRuntimeEvent("demo")).toBe(true)
+
+    const refused = githubInstall({ fail: { commit: "disk full" } })
+    await expect(
+      applyHostPackageChange(
+        "plugin_install_from_github",
+        { repo: "owner/demo" },
+        { ...refused.deps, expectRuntimeEvent }
+      )
     ).rejects.toThrow("disk full")
-    expect(world.events.slice(-2)).toEqual(["enable", "native:plugin_discard_staged_update"])
+    expect(takeExpectedRuntimeEvent("demo")).toBe(false)
   })
 
   it("passes a staging-only request straight through", async () => {
