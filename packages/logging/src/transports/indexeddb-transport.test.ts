@@ -2,8 +2,8 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
-import { IDBFactory } from "fake-indexeddb"
+import "@/lib/db/sqlite-indexeddb/auto"
+import { installSqliteIndexedDb } from "@/lib/db/sqlite-indexeddb"
 import { IndexedDBTransport } from "./indexeddb-transport"
 import type { StructuredLogEntry } from "../types"
 
@@ -33,11 +33,7 @@ async function flushAndAwait(transport: IndexedDBTransport): Promise<void> {
 beforeEach(() => {
   // Each test gets a fresh in-memory IDB factory so connections from the
   // previous test can't block this one and rows don't bleed across cases.
-  // The transport's `init()` reads `window.indexedDB`, so we set both
-  // window AND globalThis to the new factory.
-  const factory = new IDBFactory()
-  ;(globalThis as { indexedDB: IDBFactory }).indexedDB = factory
-  ;(window as unknown as { indexedDB: IDBFactory }).indexedDB = factory
+  installSqliteIndexedDb({ mode: "memory" })
 })
 
 async function awaitInit(transport: IndexedDBTransport): Promise<void> {

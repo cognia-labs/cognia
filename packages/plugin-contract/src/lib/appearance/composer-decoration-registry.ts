@@ -49,30 +49,40 @@ function decodeNumericEntities(input: string): string {
 
 /**
  * Safe SVG / image data URL check: decodes numeric entities first (allowing
- * benign `&#39;`/`&#10;` emitted by SVG tools) and blocks scripts, event
- * handlers (including slash-separated `<svg/onload=...>`), active animation
- * attribute mutations, embeds, `@import`, and external or nested-data hrefs.
+ * benign `&#39;`/`&#10;` emitted by SVG tools) and blocks DTD/entity expansion,
+ * processing instructions (`<?xml-stylesheet`), namespace-prefixed active
+ * elements (`<x:script>`, `<x:image>`, `<use>`, `<foreignObject>`, `<animate>`,
+ * `<set>`), event handlers (including `<svg/onload=...>`), CSS comments/escapes,
+ * non-internal `url(...)` references, and any non-fragment `href`/`src`.
  */
 function isSafeSvgPayload(decoded: string): boolean {
   const normalized = decodeNumericEntities(decoded)
-  const lower = normalized.toLowerCase()
-  if (lower.includes("<script")) return false
-  if (lower.includes("<foreignobject")) return false
-  if (lower.includes("<iframe")) return false
-  if (lower.includes("<object")) return false
-  if (lower.includes("<embed")) return false
-  if (lower.includes("<use")) return false
-  if (lower.includes("<image")) return false
-  if (lower.includes("<feimage")) return false
-  if (lower.includes("<animate")) return false
-  if (lower.includes("<set")) return false
-  if (lower.includes("@import")) return false
-  if (lower.includes("javascript:")) return false
-  if (/[\s/]on[a-z]+\s*=/.test(lower)) return false
-  if (/(?:xlink:href|href|src)\s*=\s*(?:["']\s*)?(?:https?:|\/\/|data:)/i.test(normalized)) {
+  const strippedComments = normalized.replace(/\/\*[\s\S]*?\*\//g, "")
+  const lower = strippedComments.toLowerCase()
+  if (lower.includes("<!doctype") || lower.includes("<!entity")) return false
+  if (lower.includes("<?xml-stylesheet")) return false
+  if (
+    /<(?:[a-z0-9_-]+:)?(?:script|foreignobject|iframe|object|embed|use|image|feimage|animate|set|handler|listener|link)\b/i.test(
+      strippedComments
+    )
+  ) {
     return false
   }
-  if (/url\(\s*["']?\s*(?:https?:|\/\/|data:)/i.test(normalized)) return false
+  if (lower.includes("@import") || lower.includes("javascript:")) return false
+  // Reject CSS backslash escapes inside <style> blocks (e.g. `@\69 mport`, `url(\68 ttps://)`).
+  if (/<(?:[a-z0-9_-]+:)?style\b/i.test(strippedComments) && strippedComments.includes("\\")) {
+    return false
+  }
+  if (/[\s/]on[a-z]+\s*=/.test(lower)) return false
+  // Any `href` / `xlink:href` / `src` attribute must reference a local `#id` fragment only.
+  if (/(?:^|[\s/])(?:[a-z0-9_-]+:)?(?:href|src)\s*=\s*(?:["']\s*)?(?!#)/i.test(strippedComments)) {
+    return false
+  }
+  // Any CSS `url(...)` must reference a local `#id` fragment (e.g. `url(#grad)`).
+  for (const match of strippedComments.matchAll(/url\(\s*["']?([^)"']+)["']?\s*\)/gi)) {
+    const target = (match[1] ?? "").trim()
+    if (!target.startsWith("#")) return false
+  }
   return true
 }
 
@@ -145,13 +155,15 @@ function resolveMaybeAsset(
   return resolved
 }
 
-function isSafeCssColor(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.trim().length > 0 &&
-    value.length <= 120 &&
-    !/[<>{};]/.test(value)
-  )
+const SAFE_CSS_COLOR_RE =
+  /^(?:#[0-9a-f]{3,8}|(?:rgba?|hsla?|oklch|oklab|lab|lch|hwb|color)\([^();{}<>\\\r\n]+\)|[a-z]{3,20})$/i
+
+export function isSafeCssColor(value: unknown): value is string {
+  if (typeof value !== "string") return false
+  const trimmed = value.trim()
+  if (trimmed.length === 0 || trimmed.length > 120) return false
+  if (/(?:url|var|expression)\s*\(/i.test(trimmed)) return false
+  return SAFE_CSS_COLOR_RE.test(trimmed)
 }
 
 /** Built-in declarative decorations available out of the box (including Glacier Winter). */

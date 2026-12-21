@@ -2,8 +2,8 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
-import { IDBFactory } from "fake-indexeddb"
+import "@/lib/db/sqlite-indexeddb/auto"
+import { installSqliteIndexedDb } from "@/lib/db/sqlite-indexeddb"
 import {
   RemoteTransport,
   createRemoteTransport,
@@ -106,9 +106,7 @@ beforeEach(() => {
   activeFetch = undefined
   // Each test gets a fresh in-memory IDB factory (the default queue store
   // will use this if no explicit queueStore option is provided).
-  const factory = new IDBFactory()
-  ;(globalThis as { indexedDB: IDBFactory }).indexedDB = factory
-  ;(window as unknown as { indexedDB: IDBFactory }).indexedDB = factory
+  installSqliteIndexedDb({ mode: "memory" })
 
   // Online by default for predictable tests.
   Object.defineProperty(window.navigator, "onLine", {

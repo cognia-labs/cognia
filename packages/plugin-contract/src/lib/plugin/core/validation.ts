@@ -2365,6 +2365,14 @@ export function validatePluginManifest(
     validateThemePacks(m.themePacks, pushError)
   }
 
+  if (m.composerDecorations !== undefined) {
+    validateComposerDecorations(m.composerDecorations, pushError)
+  }
+
+  if (m.ambientEffects !== undefined) {
+    validateAmbientEffects(m.ambientEffects, pushError)
+  }
+
   if (m.permissions && Array.isArray(m.permissions)) {
     for (const perm of m.permissions) {
       if (!VALID_PERMISSIONS.includes(perm as PluginPermission)) {
@@ -4348,7 +4356,18 @@ function validateThemePacks(themePacks: unknown, pushError: PushDiagnostic): voi
       )
       return
     }
-    const { motionSpeed, radius } = pack.applies
+    const {
+      motionSpeed,
+      radius,
+      wallpapers,
+      wallpaperDefaults,
+      surfaceTonality,
+      componentStyles,
+      composerDecorationId,
+      ambientEffectId,
+      cursor,
+      codeTheme,
+    } = pack.applies
     if (
       motionSpeed !== undefined &&
       (typeof motionSpeed !== "number" || !VALID_THEME_PACK_MOTION_SPEEDS.includes(motionSpeed))
@@ -4365,6 +4384,332 @@ function validateThemePacks(themePacks: unknown, pushError: PushDiagnostic): voi
         `${field}.applies.radius`,
         "manifest.themePacks.applies.radius.invalid_type",
         `"${field}.applies.radius" must be a finite number (rem)`
+      )
+    }
+    if (wallpapers !== undefined) {
+      if (!isPlainObject(wallpapers)) {
+        pushError(
+          `${field}.applies.wallpapers`,
+          "manifest.themePacks.applies.wallpapers.invalid_type",
+          `"${field}.applies.wallpapers" must be an object with optional light/dark strings`
+        )
+      } else {
+        for (const v of ["light", "dark"] as const) {
+          if (wallpapers[v] !== undefined && typeof wallpapers[v] !== "string") {
+            pushError(
+              `${field}.applies.wallpapers.${v}`,
+              "manifest.themePacks.applies.wallpapers.invalid_variant",
+              `"${field}.applies.wallpapers.${v}" must be a string`
+            )
+          }
+        }
+      }
+    }
+    if (wallpaperDefaults !== undefined) {
+      if (!isPlainObject(wallpaperDefaults)) {
+        pushError(
+          `${field}.applies.wallpaperDefaults`,
+          "manifest.themePacks.applies.wallpaperDefaults.invalid_type",
+          `"${field}.applies.wallpaperDefaults" must be an object`
+        )
+      } else {
+        if (
+          wallpaperDefaults.opacity !== undefined &&
+          (typeof wallpaperDefaults.opacity !== "number" ||
+            !Number.isFinite(wallpaperDefaults.opacity) ||
+            wallpaperDefaults.opacity < 0 ||
+            wallpaperDefaults.opacity > 1)
+        ) {
+          pushError(
+            `${field}.applies.wallpaperDefaults.opacity`,
+            "manifest.themePacks.applies.wallpaperDefaults.opacity.invalid",
+            `"${field}.applies.wallpaperDefaults.opacity" must be a number in 0..1`
+          )
+        }
+        if (
+          wallpaperDefaults.blurPx !== undefined &&
+          (typeof wallpaperDefaults.blurPx !== "number" ||
+            !Number.isFinite(wallpaperDefaults.blurPx) ||
+            wallpaperDefaults.blurPx < 0 ||
+            wallpaperDefaults.blurPx > 32)
+        ) {
+          pushError(
+            `${field}.applies.wallpaperDefaults.blurPx`,
+            "manifest.themePacks.applies.wallpaperDefaults.blurPx.invalid",
+            `"${field}.applies.wallpaperDefaults.blurPx" must be a number in 0..32`
+          )
+        }
+        if (
+          wallpaperDefaults.scope !== undefined &&
+          !["all", "global", "chat", "canvas", "sidebar"].includes(String(wallpaperDefaults.scope))
+        ) {
+          pushError(
+            `${field}.applies.wallpaperDefaults.scope`,
+            "manifest.themePacks.applies.wallpaperDefaults.scope.invalid",
+            `"${field}.applies.wallpaperDefaults.scope" must be one of all/global/chat/canvas/sidebar`
+          )
+        }
+      }
+    }
+    if (
+      surfaceTonality !== undefined &&
+      !["default", "solid", "translucent", "glass", "frosted"].includes(String(surfaceTonality))
+    ) {
+      pushError(
+        `${field}.applies.surfaceTonality`,
+        "manifest.themePacks.applies.surfaceTonality.invalid",
+        `"${field}.applies.surfaceTonality" must be one of default/solid/translucent/glass/frosted`
+      )
+    }
+    if (componentStyles !== undefined && !isPlainObject(componentStyles)) {
+      pushError(
+        `${field}.applies.componentStyles`,
+        "manifest.themePacks.applies.componentStyles.invalid_type",
+        `"${field}.applies.componentStyles" must be an object`
+      )
+    }
+    for (const idField of [
+      ["composerDecorationId", composerDecorationId],
+      ["ambientEffectId", ambientEffectId],
+      ["codeTheme", codeTheme],
+    ] as const) {
+      if (
+        idField[1] !== undefined &&
+        (typeof idField[1] !== "string" || idField[1].trim() === "")
+      ) {
+        pushError(
+          `${field}.applies.${idField[0]}`,
+          `manifest.themePacks.applies.${idField[0]}.invalid_type`,
+          `"${field}.applies.${idField[0]}" must be a non-empty string`
+        )
+      }
+    }
+    if (cursor !== undefined && !isPlainObject(cursor)) {
+      pushError(
+        `${field}.applies.cursor`,
+        "manifest.themePacks.applies.cursor.invalid_type",
+        `"${field}.applies.cursor" must be an object`
+      )
+    }
+  })
+}
+
+const VALID_LOCAL_PARTICLE_PRESETS = new Set(["snow", "petals", "rain", "sparks"])
+const VALID_AMBIENT_PRESETS = new Set(["snowfall", "petals", "stardust", "rain"])
+const VALID_AMBIENT_SHAPES = new Set(["flake", "dot", "petal", "star", "spark"])
+
+function validateDecorationAssetRef(
+  value: unknown,
+  field: string,
+  pushError: PushDiagnostic
+): void {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    pushError(
+      field,
+      "manifest.composerDecorations.asset.invalid",
+      `"${field}" must be a non-empty string`
+    )
+    return
+  }
+  const trimmed = value.trim()
+  if (trimmed.startsWith("data:")) {
+    if (!/^data:image\/[a-z0-9.+-]+/i.test(trimmed)) {
+      pushError(
+        field,
+        "manifest.composerDecorations.asset.invalid_data_uri",
+        `"${field}" must be an image data URI`
+      )
+    }
+    return
+  }
+  if (
+    /^(?:https?:|\/\/|file:|blob:)/i.test(trimmed) ||
+    getPluginPathViolations(trimmed).length > 0
+  ) {
+    pushError(
+      field,
+      "manifest.composerDecorations.asset.unsafe_path",
+      `"${field}" must be a safe plugin-relative asset path or static image data URI`
+    )
+  }
+}
+
+function validateComposerDecorations(decorations: unknown, pushError: PushDiagnostic): void {
+  if (!Array.isArray(decorations)) {
+    pushError(
+      "composerDecorations",
+      "manifest.composerDecorations.invalid_type",
+      '"composerDecorations" must be an array'
+    )
+    return
+  }
+  decorations.forEach((entry: unknown, index) => {
+    const field = `composerDecorations[${index}]`
+    if (!isPlainObject(entry)) {
+      pushError(
+        field,
+        "manifest.composerDecorations.invalid_item",
+        `Composer decoration at index ${index} must be an object`
+      )
+      return
+    }
+    for (const key of ["id", "name"] as const) {
+      if (typeof entry[key] !== "string" || entry[key].trim().length === 0) {
+        pushError(
+          `${field}.${key}`,
+          `manifest.composerDecorations.${key}.missing`,
+          `Composer decoration at index ${index} is missing a non-empty "${key}"`
+        )
+      }
+    }
+    if (entry.corners !== undefined) {
+      if (!isPlainObject(entry.corners)) {
+        pushError(
+          `${field}.corners`,
+          "manifest.composerDecorations.corners.invalid_type",
+          `"${field}.corners" must be an object`
+        )
+      } else {
+        for (const cornerKey of ["topRight", "bottomLeft"] as const) {
+          const art = entry.corners[cornerKey]
+          if (art === undefined) continue
+          if (!isPlainObject(art)) {
+            pushError(
+              `${field}.corners.${cornerKey}`,
+              "manifest.composerDecorations.corners.invalid_item",
+              `"${field}.corners.${cornerKey}" must be an object`
+            )
+            continue
+          }
+          validateDecorationAssetRef(art.light, `${field}.corners.${cornerKey}.light`, pushError)
+          validateDecorationAssetRef(art.dark, `${field}.corners.${cornerKey}.dark`, pushError)
+          if (typeof art.width !== "number" || !Number.isFinite(art.width) || art.width <= 0) {
+            pushError(
+              `${field}.corners.${cornerKey}.width`,
+              "manifest.composerDecorations.corners.width.invalid",
+              `"${field}.corners.${cornerKey}.width" must be a positive number`
+            )
+          }
+          if (typeof art.height !== "number" || !Number.isFinite(art.height) || art.height <= 0) {
+            pushError(
+              `${field}.corners.${cornerKey}.height`,
+              "manifest.composerDecorations.corners.height.invalid",
+              `"${field}.corners.${cornerKey}.height" must be a positive number`
+            )
+          }
+        }
+      }
+    }
+    if (entry.topRimCap !== undefined) {
+      if (!isPlainObject(entry.topRimCap)) {
+        pushError(
+          `${field}.topRimCap`,
+          "manifest.composerDecorations.topRimCap.invalid_type",
+          `"${field}.topRimCap" must be an object`
+        )
+      } else {
+        validateDecorationAssetRef(entry.topRimCap.light, `${field}.topRimCap.light`, pushError)
+        validateDecorationAssetRef(entry.topRimCap.dark, `${field}.topRimCap.dark`, pushError)
+        if (
+          typeof entry.topRimCap.heightPx !== "number" ||
+          !Number.isFinite(entry.topRimCap.heightPx) ||
+          entry.topRimCap.heightPx <= 0
+        ) {
+          pushError(
+            `${field}.topRimCap.heightPx`,
+            "manifest.composerDecorations.topRimCap.heightPx.invalid",
+            `"${field}.topRimCap.heightPx" must be a positive number`
+          )
+        }
+      }
+    }
+    if (entry.localParticles !== undefined) {
+      if (!isPlainObject(entry.localParticles)) {
+        pushError(
+          `${field}.localParticles`,
+          "manifest.composerDecorations.localParticles.invalid_type",
+          `"${field}.localParticles" must be an object`
+        )
+      } else if (
+        typeof entry.localParticles.preset !== "string" ||
+        !VALID_LOCAL_PARTICLE_PRESETS.has(entry.localParticles.preset)
+      ) {
+        pushError(
+          `${field}.localParticles.preset`,
+          "manifest.composerDecorations.localParticles.preset.invalid",
+          `"${field}.localParticles.preset" must be one of: ${[...VALID_LOCAL_PARTICLE_PRESETS].join(", ")}`
+        )
+      }
+    }
+  })
+}
+
+function validateAmbientEffects(effects: unknown, pushError: PushDiagnostic): void {
+  if (!Array.isArray(effects)) {
+    pushError(
+      "ambientEffects",
+      "manifest.ambientEffects.invalid_type",
+      '"ambientEffects" must be an array'
+    )
+    return
+  }
+  effects.forEach((entry: unknown, index) => {
+    const field = `ambientEffects[${index}]`
+    if (!isPlainObject(entry)) {
+      pushError(
+        field,
+        "manifest.ambientEffects.invalid_item",
+        `Ambient effect at index ${index} must be an object`
+      )
+      return
+    }
+    for (const key of ["id", "name"] as const) {
+      if (typeof entry[key] !== "string" || entry[key].trim().length === 0) {
+        pushError(
+          `${field}.${key}`,
+          `manifest.ambientEffects.${key}.missing`,
+          `Ambient effect at index ${index} is missing a non-empty "${key}"`
+        )
+      }
+    }
+    if (typeof entry.preset !== "string" || !VALID_AMBIENT_PRESETS.has(entry.preset)) {
+      pushError(
+        `${field}.preset`,
+        "manifest.ambientEffects.preset.invalid",
+        `"${field}.preset" must be one of: ${[...VALID_AMBIENT_PRESETS].join(", ")}`
+      )
+    }
+    if (
+      entry.shape !== undefined &&
+      (typeof entry.shape !== "string" || !VALID_AMBIENT_SHAPES.has(entry.shape))
+    ) {
+      pushError(
+        `${field}.shape`,
+        "manifest.ambientEffects.shape.invalid",
+        `"${field}.shape" must be one of: ${[...VALID_AMBIENT_SHAPES].join(", ")}`
+      )
+    }
+    if (
+      entry.intensity !== undefined &&
+      (typeof entry.intensity !== "number" || !Number.isFinite(entry.intensity))
+    ) {
+      pushError(
+        `${field}.intensity`,
+        "manifest.ambientEffects.intensity.invalid_type",
+        `"${field}.intensity" must be a finite number`
+      )
+    }
+    if (
+      entry.centerColumnCalm !== undefined &&
+      (typeof entry.centerColumnCalm !== "number" ||
+        !Number.isFinite(entry.centerColumnCalm) ||
+        entry.centerColumnCalm < 0 ||
+        entry.centerColumnCalm > 1)
+    ) {
+      pushError(
+        `${field}.centerColumnCalm`,
+        "manifest.ambientEffects.centerColumnCalm.invalid",
+        `"${field}.centerColumnCalm" must be a number in 0..1`
       )
     }
   })

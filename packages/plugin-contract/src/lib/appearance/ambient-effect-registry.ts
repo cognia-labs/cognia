@@ -26,14 +26,7 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
 }
 
-function isSafeCssColor(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.trim().length > 0 &&
-    value.length <= 120 &&
-    !/[<>{};]/.test(value)
-  )
-}
+import { isSafeCssColor } from "./composer-decoration-registry"
 
 export const BUILTIN_AMBIENT_EFFECTS: readonly AmbientEffectDef[] = [
   {

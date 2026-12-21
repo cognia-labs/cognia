@@ -73,4 +73,20 @@ describe("ambient-effect-registry", () => {
     expect(res.registered).toEqual([])
     expect(res.rejected).toHaveLength(1)
   })
+
+  it("drops unsafe CSS color values like url(...) while preserving safe hex/rgba colors", () => {
+    const res = applyPluginAmbientEffects({
+      pluginId: "color-guard",
+      effects: [
+        {
+          id: "unsafe",
+          name: "Unsafe Color",
+          preset: "snowfall",
+          color: { light: "url(https://evil.example/px.png)", dark: "#dff2ff" },
+        },
+      ],
+    })
+    expect(res.registered).toEqual(["plugin-color-guard-unsafe"])
+    expect(getAmbientEffect("plugin-color-guard-unsafe")?.color).toBeUndefined()
+  })
 })

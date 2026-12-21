@@ -2,6 +2,7 @@ import {
   __resetComposerDecorationsForTesting,
   applyPluginComposerDecorations,
   getComposerDecoration,
+  isSafeCssColor,
   isSafeDecorationAssetSrc,
   listComposerDecorations,
   resolveComposerDecorationId,
@@ -111,10 +112,40 @@ describe("composer-decoration-registry", () => {
     ).toBe(false)
     expect(
       isSafeDecorationAssetSrc(
-        `data:image/svg+xml;charset=utf-8,${encodeURIComponent('<svg width="10" height="10"><title>Winter&#39;s Frost</title><circle r="4"/></svg>')}`,
+        `data:image/svg+xml;charset=utf-8,${encodeURIComponent('<svg xmlns:x="http://www.w3.org/2000/svg"><x:script>alert(1)</x:script></svg>')}`,
+        "p1"
+      )
+    ).toBe(false)
+    expect(
+      isSafeDecorationAssetSrc(
+        `data:image/svg+xml;charset=utf-8,${encodeURIComponent('<!DOCTYPE svg [<!ENTITY x "1">]><svg/>')}`,
+        "p1"
+      )
+    ).toBe(false)
+    expect(
+      isSafeDecorationAssetSrc(
+        `data:image/svg+xml;charset=utf-8,${encodeURIComponent('<svg><style>@/*x*/import url("https://evil.example/a.css");</style></svg>')}`,
+        "p1"
+      )
+    ).toBe(false)
+    expect(
+      isSafeDecorationAssetSrc(
+        `data:image/svg+xml;charset=utf-8,${encodeURIComponent("<svg><style>rect{fill:url(blob:https://evil.example/1)}</style></svg>")}`,
+        "p1"
+      )
+    ).toBe(false)
+    expect(
+      isSafeDecorationAssetSrc(
+        `data:image/svg+xml;charset=utf-8,${encodeURIComponent('<svg width="10" height="10"><title>Winter&#39;s Frost</title><defs><linearGradient id="g"/></defs><circle r="4" fill="url(#g)"/></svg>')}`,
         "p1"
       )
     ).toBe(true)
+
+    expect(isSafeCssColor("#58c7f3")).toBe(true)
+    expect(isSafeCssColor("rgba(88, 199, 243, 0.34)")).toBe(true)
+    expect(isSafeCssColor("oklch(0.75 0.14 220)")).toBe(true)
+    expect(isSafeCssColor("url(https://evil.example/px.png)")).toBe(false)
+    expect(isSafeCssColor("var(--secret)")).toBe(false)
 
     const res = applyPluginComposerDecorations({
       pluginId: "bad-plugin",

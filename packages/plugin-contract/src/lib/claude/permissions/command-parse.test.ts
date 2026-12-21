@@ -223,4 +223,21 @@ describe("double-quoted command substitutions", () => {
     expect(splitCommandSegments("echo '$(gh pr create)'").map((s) => s.head)).toEqual(["echo"])
     expect(splitCommandSegments('echo "(gh pr create)"').map((s) => s.head)).toEqual(["echo"])
   })
+
+  it("keeps nested quotes, separators, and escapes inside double-quoted substitutions intact", () => {
+    expect(
+      splitCommandSegments('echo "$(echo "a;b" && gh pr create --fill)"').map((s) => s.head)
+    ).toEqual(["echo", "echo", "gh"])
+    expect(
+      splitCommandSegments('echo "$(echo `echo ")"` && gh pr create --fill)"').map((s) => s.head)
+    ).toContain("gh")
+    expect(splitCommandSegments('echo "a\\" $(gh pr merge 7)"').map((s) => s.head)).toEqual([
+      "echo",
+      "gh",
+    ])
+    expect(splitCommandSegments('echo \\" && gh pr create --fill').map((s) => s.head)).toEqual([
+      "echo",
+      "gh",
+    ])
+  })
 })

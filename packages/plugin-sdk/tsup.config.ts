@@ -65,6 +65,8 @@ export default defineConfig({
   ...shared,
   entry: runtimeEntries,
   format: ["esm", "cjs"],
+  // Validate the current catalog in a fresh checkout, even before the contract package is built.
+  noExternal: [/^@cognia\/plugin-contract\/contracts\//],
   dts: false,
   sourcemap: true,
   clean: true,

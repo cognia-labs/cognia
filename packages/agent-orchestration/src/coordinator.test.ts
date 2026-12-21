@@ -92,6 +92,26 @@ describe("durable AgentTeam coordinator", () => {
       runtime: "claude",
     })
 
+  it("binds a graph-only policy to one read resource and grants no repository ownership", async () => {
+    const coordinator = make()
+    const selected = spec({ repositories: [], readOnlyResourceId: "graph" })
+    await expect(coordinator.prepareRun({ ...selected, workingDir: "/tmp" })).rejects.toThrow()
+    const runId = await coordinator.prepareRun(selected)
+    const input = {
+      runId,
+      childRunId: "child",
+      teammateId: "member",
+      taskId: "task",
+      repositoryId: "graph",
+      access: "read" as const,
+      runtime: "claude" as const,
+    }
+    await expect(coordinator.registerChild({ ...input, access: "write" })).rejects.toThrow()
+    await expect(coordinator.registerChild({ ...input, repositoryId: "primary" })).rejects.toThrow()
+    await expect(coordinator.registerChild({ ...input, fileOwnership: ["file"] })).rejects.toThrow()
+    expect((await coordinator.registerChild(input)).repositoryId).toBe("graph")
+  })
+
   const waitUntil = async (ready: () => boolean): Promise<void> => {
     for (let attempt = 0; attempt < 100; attempt += 1) {
       if (ready()) return

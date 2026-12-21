@@ -58,6 +58,8 @@ export interface DurableTeamSpec {
   projectId?: string
   /** The run's objective; also its title in the host's run journal. */
   objective: string
+  /** A read-only resource with no repository, checkout or write lease. */
+  readOnlyResourceId?: string
   /** Repository bindings; exactly one must be primary. */
   repositories?: readonly AgentTeamRepositoryBinding[]
   /** Fallback single writable primary repository when none are bound. */
@@ -155,6 +157,7 @@ export interface RecoveryOutcome {
 }
 
 interface RunPolicy {
+  readOnlyResourceId?: string
   teamId: string
   writeMode: AgentTeamWriteMode
   repositories: Map<string, AgentTeamRepositoryBinding>
@@ -510,7 +513,14 @@ export function createDurableTeamCoordinator<TConstraints = unknown>(
   }
 
   const prepareRun = async (team: DurableTeamSpec, runId = newId("team-run")): Promise<string> => {
-    const repositories = normalizeRepositories(team)
+    if (
+      team.readOnlyResourceId &&
+      (team.workingDir || team.repositories?.length || team.environmentVersionId)
+    )
+      throw new Error("A read-only resource cannot bind a repository or environment")
+    const repositories = team.readOnlyResourceId
+      ? new Map<string, AgentTeamRepositoryBinding>()
+      : normalizeRepositories(team)
     const at = now()
     const priority = team.resourcePolicy?.priority ?? 0
     const existing = await store.getRun(runId)
@@ -554,6 +564,7 @@ export function createDurableTeamCoordinator<TConstraints = unknown>(
       at,
     })
     policies.set(runId, {
+      readOnlyResourceId: team.readOnlyResourceId,
       teamId: team.id,
       writeMode: team.writeMode ?? "single-writer",
       repositories,
@@ -572,7 +583,14 @@ export function createDurableTeamCoordinator<TConstraints = unknown>(
     const run = await via.getRun(input.runId)
     if (!run) throw new Error(`Unknown durable AgentTeam run: ${input.runId}`)
     const policy = policies.get(input.runId)
-    if (policy && !policy.repositories.has(input.repositoryId)) {
+    if (policy?.readOnlyResourceId) {
+      if (
+        input.access !== "read" ||
+        input.repositoryId !== policy.readOnlyResourceId ||
+        input.fileOwnership?.length
+      )
+        throw new Error("Outside read-only resource")
+    } else if (policy && !policy.repositories.has(input.repositoryId)) {
       throw new Error(`Unknown repository for run ${input.runId}: ${input.repositoryId}`)
     }
     if (

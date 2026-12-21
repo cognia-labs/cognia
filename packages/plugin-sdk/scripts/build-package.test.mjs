@@ -4,7 +4,9 @@ import { tmpdir } from "node:os"
 import { dirname, resolve } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
+import { build } from "tsup"
 import ts from "typescript"
+import runtimeConfig, { runtimeEntries } from "../tsup.config.ts"
 import { assertDeclaredArtifacts, assertRuntimeContracts } from "./build-package.mjs"
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..")
@@ -106,6 +108,21 @@ test("declares the schema dependency exposed by portable handoff policy types", 
     readFileSync(resolve(packageRoot, "../agent/package.json"), "utf8")
   )
   assert.equal(manifest.dependencies.valibot, agentManifest.dependencies.valibot)
+})
+
+test("loads both SDK contract formats without a workspace or prebuilt contract package", async (t) => {
+  const root = fixture(t)
+  writeFileSync(resolve(root, "package.json"), JSON.stringify({ type: "module" }))
+  await build({
+    ...runtimeConfig,
+    config: false,
+    silent: true,
+    tsconfig: resolve(packageRoot, "tsconfig.json"),
+    entry: { contracts: resolve(packageRoot, runtimeEntries.contracts) },
+    outDir: resolve(root, "dist"),
+    outExtension: ({ format }) => ({ js: format === "esm" ? ".js" : ".cjs" }),
+  })
+  await assertRuntimeContracts(root)
 })
 
 test("rejects built ESM contracts whose exports disappeared despite a successful bundle", async (t) => {

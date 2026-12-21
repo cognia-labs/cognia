@@ -662,17 +662,11 @@ function tokenize(state: RedactState, kind: PiiKind, original: string): string {
   return placeholder
 }
 
-/**
- * Redact PII in `text`. The `nameHints` set lets callers seed extra names
- * known from the source-row metadata (chat exports' speaker list, email
- * "From" headers, …) so the heuristic name pass catches them too.
- *
- * Idempotent — running on already-redacted text is a no-op as long as the
- * placeholders match `<KIND_NNN>`.
- */
-export function redactText(text: string, nameHints: Iterable<string> = []): RedactionResult {
-  const state = freshState()
-
+function applySecretRedactions(
+  text: string,
+  state: RedactState,
+  options: { redactEmails?: boolean } = {}
+): string {
   // PEM blocks first: the base64 body would otherwise feed the card / key
   // passes a stream of false candidates. Redact the whole block as one token.
   let out = replaceMatches(text, pemMatches(text), (m) => tokenize(state, "PEM_KEY", m[0]))
@@ -683,7 +677,9 @@ export function redactText(text: string, nameHints: Iterable<string> = []): Reda
     const password = match[2]!
     return match[0].replace(`:${password}@`, `:${tokenize(state, "API_KEY", password)}@`)
   })
-  out = replaceMatches(out, emailMatches(out), (m) => tokenize(state, "EMAIL", m[0]))
+  if (options.redactEmails) {
+    out = replaceMatches(out, emailMatches(out), (m) => tokenize(state, "EMAIL", m[0]))
+  }
   // API keys come *before* anything else digit-heavy so a key like
   // `sk-proj-abc...123` doesn't get half-eaten by the bank-card regex.
   out = out.replace(API_KEY_PREFIX_RE, (m) => tokenize(state, "API_KEY", m))
@@ -713,6 +709,20 @@ export function redactText(text: string, nameHints: Iterable<string> = []): Reda
       full.slice(valueOffset + secret.length)
     )
   })
+  return out
+}
+
+/**
+ * Redact PII in `text`. The `nameHints` set lets callers seed extra names
+ * known from the source-row metadata (chat exports' speaker list, email
+ * "From" headers, …) so the heuristic name pass catches them too.
+ *
+ * Idempotent — running on already-redacted text is a no-op as long as the
+ * placeholders match `<KIND_NNN>`.
+ */
+export function redactText(text: string, nameHints: Iterable<string> = []): RedactionResult {
+  const state = freshState()
+  let out = applySecretRedactions(text, state, { redactEmails: true })
   // Credential paths before the digit passes so `id_rsa_2024…` segments are
   // claimed whole instead of being probed as phones / cards.
   out = out.replace(CREDENTIAL_PATH_RE, (m) => tokenize(state, "CREDENTIAL_PATH", m))
@@ -1051,48 +1061,23 @@ function scanIsClean(text: string): boolean {
 }
 
 /**
- * Redact high-risk credentials and secrets only (PEM keys, remote URL
- * passwords, recognized API key prefixes, JWTs, Bearer tokens, secret env
- * assignments, and hinted high-entropy secrets) while leaving emails, public
- * DNS IPs, and document IDs untouched. Designed for coding-agent and developer
- * automation paths that must inspect real `git log`, `package.json`, and DNS
- * configs without ever leaking credentials.
+ * Redact high-risk credentials and secrets only (PEM keys, URL passwords on
+ * every host including loopback, recognized API key prefixes, JWTs, Bearer
+ * tokens, secret env assignments, and hinted high-entropy secrets) while
+ * leaving emails, public DNS IPs, and document IDs untouched. Designed for
+ * coding-agent and developer automation paths that must inspect real `git log`,
+ * `package.json`, and DNS configs without ever leaking credentials.
  */
 export function redactSecrets(text: string): RedactionResult {
   const state = freshState()
-  let out = replaceMatches(text, pemMatches(text), (m) => tokenize(state, "PEM_KEY", m[0]))
-  out = replaceMatches(out, urlCredentialMatches(out), (match) => {
-    const password = match[2]!
-    return match[0].replace(`:${password}@`, `:${tokenize(state, "API_KEY", password)}@`)
-  })
-  out = out.replace(API_KEY_PREFIX_RE, (m) => tokenize(state, "API_KEY", m))
-  out = replaceMatches(out, jwtMatches(out), (m) => tokenize(state, "JWT", m[0]))
-  out = out.replace(BEARER_RE, (full, token: string) =>
-    isTokenLike(token) ? full.replace(token, tokenize(state, "API_KEY", token)) : full
-  )
-  out = out.replace(ENV_SECRET_RE, (full, name: string, value: string) =>
-    isRedactableEnvAssignment(name, value)
-      ? full.slice(0, full.length - value.length) +
-        tokenize(state, "API_KEY", unredactText(value, state.map))
-      : full
-  )
-  out = out.replace(API_KEY_HINT_RE, (full, secret: string) => {
-    if (!isRedactableHintedSecret(secret)) return full
-    const valueOffset = full.lastIndexOf(secret)
-    if (valueOffset < 0) return full
-    return (
-      full.slice(0, valueOffset) +
-      tokenize(state, "API_KEY", unredactText(secret, state.map)) +
-      full.slice(valueOffset + secret.length)
-    )
-  })
+  const out = applySecretRedactions(text, state)
   return { redacted: out, map: state.map }
 }
 
 /**
  * Secret-only companion to {@link hasNoLeakingPii}: returns true when no
- * credential / API key / JWT / PEM private key / remote URL password survives
- * in raw or escape-normalized `text`.
+ * credential / API key / JWT / PEM private key / URL password survives in raw
+ * or escape-normalized `text`.
  */
 export function hasNoLeakingSecrets(text: string): boolean {
   if (!scanSecretsClean(text)) return false
@@ -1100,6 +1085,18 @@ export function hasNoLeakingSecrets(text: string): boolean {
   return normalized === text || scanSecretsClean(normalized)
 }
 
+/**
+ * One string leaf of a structured payload.
+ *
+ * A base64 transport field (an image's bytes, a `data:` URL, a resource blob)
+ * is not text, and scanning its characters as text finds PII-shaped runs by
+ * chance: about one 300 KB photo in twenty tripped the gate, refusing image
+ * turns at random. Nothing real is lost by not scanning it raw, because base64
+ * hides whatever it encodes from a text detector anyway. So such a field is
+ * read for what it encodes instead: a text-like `data:` URL is decoded and
+ * scanned, binary bytes carry no text, and a bare run counts as base64 only
+ * from {@link OPAQUE_BASE64_MIN_CHARS} on, above any key or token.
+ */
 function payloadStringCleanWith(value: string, check: (text: string) => boolean): boolean {
   const dataUrl = /^data:/i.test(value) ? BASE64_DATA_URL_RE.exec(value) : null
   if (dataUrl) {
@@ -1119,48 +1116,58 @@ function payloadStringCleanWith(value: string, check: (text: string) => boolean)
   return check(value)
 }
 
-/** Deep variant of {@link hasNoLeakingSecrets} over structured payloads. */
-export function hasNoLeakingSecretsDeep(
+function isCleanDeep(
   value: unknown,
-  seen: WeakSet<object> = new WeakSet()
+  check: (text: string) => boolean,
+  seen: WeakSet<object>
 ): boolean {
   if (value === null || value === undefined) return true
-  if (typeof value === "string") return payloadStringCleanWith(value, hasNoLeakingSecrets)
+  if (typeof value === "string") return payloadStringCleanWith(value, check)
   if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
     return true
   }
   if (value instanceof Date) return true
   if (typeof value === "object") {
-    if (seen.has(value)) return false
+    if (seen.has(value)) return false // active ancestor → cycle
     seen.add(value)
     try {
       if (Array.isArray(value)) {
-        return value.every((item) => hasNoLeakingSecretsDeep(item, seen))
+        return value.every((item) => isCleanDeep(item, check, seen))
       }
       if (value instanceof Map) {
         for (const [k, v] of value) {
-          if (!hasNoLeakingSecretsDeep(k, seen) || !hasNoLeakingSecretsDeep(v, seen)) return false
+          if (!isCleanDeep(k, check, seen) || !isCleanDeep(v, check, seen)) return false
         }
         return true
       }
       if (value instanceof Set) {
         for (const item of value) {
-          if (!hasNoLeakingSecretsDeep(item, seen)) return false
+          if (!isCleanDeep(item, check, seen)) return false
         }
         return true
       }
       return Object.entries(value as Record<string, unknown>).every(
-        ([k, v]) => hasNoLeakingSecrets(k) && hasNoLeakingSecretsDeep(v, seen)
+        ([k, v]) => check(k) && isCleanDeep(v, check, seen)
       )
     } finally {
+      // Shared JSON-schema objects are aliases, not cycles; scan each occurrence.
       seen.delete(value)
     }
   }
+  // Functions, symbols, and other exotic types: stringify-and-scan fallback.
   try {
-    return hasNoLeakingSecrets(String(value))
+    return check(String(value))
   } catch {
     return false
   }
+}
+
+/** Deep variant of {@link hasNoLeakingSecrets} over structured payloads. */
+export function hasNoLeakingSecretsDeep(
+  value: unknown,
+  seen: WeakSet<object> = new WeakSet()
+): boolean {
+  return isCleanDeep(value, hasNoLeakingSecrets, seen)
 }
 
 /** `data:<mime>[;params];base64,<payload>`, the whole string. */
@@ -1201,37 +1208,6 @@ function decodeBase64Text(payload: string): string | undefined {
 }
 
 /**
- * One string leaf of a structured payload.
- *
- * A base64 transport field (an image's bytes, a `data:` URL, a resource blob)
- * is not text, and scanning its characters as text finds PII-shaped runs by
- * chance: about one 300 KB photo in twenty tripped the gate, refusing image
- * turns at random. Nothing real is lost by not scanning it raw, because base64
- * hides whatever it encodes from a text detector anyway. So such a field is
- * read for what it encodes instead: a text-like `data:` URL is decoded and
- * scanned, binary bytes carry no text, and a bare run counts as base64 only
- * from {@link OPAQUE_BASE64_MIN_CHARS} on, above any key or token.
- */
-function payloadStringIsClean(value: string): boolean {
-  const dataUrl = /^data:/i.test(value) ? BASE64_DATA_URL_RE.exec(value) : null
-  if (dataUrl) {
-    const [, mediaType = "", params = "", payload = ""] = dataUrl
-    if (!hasNoLeakingPii(params)) return false
-    if (!isTextLikeMediaType(mediaType)) return true
-    const decoded = decodeBase64Text(payload)
-    return decoded !== undefined && hasNoLeakingPii(decoded)
-  }
-  if (
-    value.length >= OPAQUE_BASE64_MIN_CHARS &&
-    value.length % 4 === 0 &&
-    BARE_BASE64_RE.test(value)
-  ) {
-    return true
-  }
-  return hasNoLeakingPii(value)
-}
-
-/**
  * Deep variant of {@link hasNoLeakingPii}: recursively scans every string
  * leaf of a value so object- and array-shaped payloads can't smuggle PII
  * past the gate. Primitives other than strings are inherently safe; a value
@@ -1245,45 +1221,7 @@ export function hasNoLeakingPiiDeep(
   value: unknown,
   seen: WeakSet<object> = new WeakSet()
 ): boolean {
-  if (value === null || value === undefined) return true
-  if (typeof value === "string") return payloadStringIsClean(value)
-  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
-    return true
-  }
-  if (value instanceof Date) return true
-  if (typeof value === "object") {
-    if (seen.has(value)) return false // active ancestor → cycle
-    seen.add(value)
-    try {
-      if (Array.isArray(value)) {
-        return value.every((item) => hasNoLeakingPiiDeep(item, seen))
-      }
-      if (value instanceof Map) {
-        for (const [k, v] of value) {
-          if (!hasNoLeakingPiiDeep(k, seen) || !hasNoLeakingPiiDeep(v, seen)) return false
-        }
-        return true
-      }
-      if (value instanceof Set) {
-        for (const item of value) {
-          if (!hasNoLeakingPiiDeep(item, seen)) return false
-        }
-        return true
-      }
-      return Object.entries(value as Record<string, unknown>).every(
-        ([k, v]) => hasNoLeakingPii(k) && hasNoLeakingPiiDeep(v, seen)
-      )
-    } finally {
-      // Shared JSON-schema objects are aliases, not cycles; scan each occurrence.
-      seen.delete(value)
-    }
-  }
-  // Functions, symbols, and other exotic types: stringify-and-scan fallback.
-  try {
-    return hasNoLeakingPii(String(value))
-  } catch {
-    return false
-  }
+  return isCleanDeep(value, hasNoLeakingPii, seen)
 }
 
 export { createCredentialEchoMask } from "./credential-echo"
