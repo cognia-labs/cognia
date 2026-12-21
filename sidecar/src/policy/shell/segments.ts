@@ -13,7 +13,6 @@ export function splitTopLevel(command: string): string[] {
   let cur = ""
   let inSingle = false
   let inDouble = false
-  let inBacktick = false
   let depth = 0
   const flush = () => {
     if (cur.trim()) out.push(cur.trim())
@@ -28,13 +27,38 @@ export function splitTopLevel(command: string): string[] {
       continue
     }
     if (inDouble) {
+      if (c === "\\" && i + 1 < command.length) {
+        cur += c + next
+        i++
+        continue
+      }
+      if (c === '"') {
+        inDouble = false
+        cur += c
+        continue
+      }
+      if (c === "$" && next === "(") {
+        const close = matchParen(command, i + 1)
+        if (close !== -1) {
+          cur += command.slice(i, close + 1)
+          i = close
+          continue
+        }
+      }
+      if (c === "`") {
+        const end = findClosingBacktick(command, i + 1)
+        if (end !== -1) {
+          cur += command.slice(i, end + 1)
+          i = end
+          continue
+        }
+      }
       cur += c
-      if (c === '"') inDouble = false
       continue
     }
-    if (inBacktick) {
-      cur += c
-      if (c === "`") inBacktick = false
+    if (c === "\\" && i + 1 < command.length) {
+      cur += c + next
+      i++
       continue
     }
     if (c === "'") {
@@ -48,9 +72,22 @@ export function splitTopLevel(command: string): string[] {
       continue
     }
     if (c === "`") {
-      inBacktick = true
+      const end = findClosingBacktick(command, i + 1)
+      if (end !== -1) {
+        cur += command.slice(i, end + 1)
+        i = end
+        continue
+      }
       cur += c
       continue
+    }
+    if (c === "$" && next === "(") {
+      const close = matchParen(command, i + 1)
+      if (close !== -1) {
+        cur += command.slice(i, close + 1)
+        i = close
+        continue
+      }
     }
     if (c === "(") {
       depth++
@@ -106,6 +143,11 @@ export function matchParen(text: string, openIdx: number): number {
         inDouble = false
         continue
       }
+      if (c === "`") {
+        const end = findClosingBacktick(text, i + 1)
+        if (end !== -1) i = end
+        continue
+      }
       if (c === "$" && text[i + 1] === "(") {
         const nested = matchParen(text, i + 1)
         if (nested !== -1) i = nested
@@ -124,6 +166,11 @@ export function matchParen(text: string, openIdx: number): number {
       inDouble = true
       continue
     }
+    if (c === "`") {
+      const end = findClosingBacktick(text, i + 1)
+      if (end !== -1) i = end
+      continue
+    }
     if (c === "(") depth++
     else if (c === ")") {
       depth--
@@ -140,6 +187,24 @@ function findClosingBacktick(text: string, fromIdx: number): number {
       continue
     }
     if (text[i] === "`") return i
+  }
+  return -1
+}
+
+/** Consume a `` `...` `` or `$(...)` span at `i`, pushing its body into `inner`. Returns end index or -1. */
+function consumeSubstitution(text: string, i: number, inner: string[]): number {
+  const c = text[i]
+  if (c === "`") {
+    const end = findClosingBacktick(text, i + 1)
+    if (end === -1) return -1
+    inner.push(text.slice(i + 1, end))
+    return end
+  }
+  if (c === "$" && text[i + 1] === "(") {
+    const close = matchParen(text, i + 1)
+    if (close === -1) return -1
+    inner.push(text.slice(i + 2, close))
+    return close
   }
   return -1
 }
@@ -176,25 +241,9 @@ export function extractSubstitutions(text: string): { inner: string[]; stripped:
         stripped += c
         continue
       }
-      if (c === "`") {
-        const end = findClosingBacktick(text, i + 1)
-        if (end === -1) {
-          stripped += c
-          continue
-        }
-        inner.push(text.slice(i + 1, end))
-        i = end
-        stripped += " "
-        continue
-      }
-      if (c === "$" && text[i + 1] === "(") {
-        const close = matchParen(text, i + 1)
-        if (close === -1) {
-          stripped += c
-          continue
-        }
-        inner.push(text.slice(i + 2, close))
-        i = close
+      const subEnd = consumeSubstitution(text, i, inner)
+      if (subEnd !== -1) {
+        i = subEnd
         stripped += " "
         continue
       }
@@ -216,25 +265,9 @@ export function extractSubstitutions(text: string): { inner: string[]; stripped:
       stripped += c
       continue
     }
-    if (c === "`") {
-      const end = findClosingBacktick(text, i + 1)
-      if (end === -1) {
-        stripped += c
-        continue
-      }
-      inner.push(text.slice(i + 1, end))
-      i = end
-      stripped += " "
-      continue
-    }
-    if (c === "$" && text[i + 1] === "(") {
-      const close = matchParen(text, i + 1)
-      if (close === -1) {
-        stripped += c
-        continue
-      }
-      inner.push(text.slice(i + 2, close))
-      i = close
+    const subEnd = consumeSubstitution(text, i, inner)
+    if (subEnd !== -1) {
+      i = subEnd
       stripped += " "
       continue
     }

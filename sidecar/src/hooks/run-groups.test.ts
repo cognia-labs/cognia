@@ -1,8 +1,6 @@
 import type { HookAudit } from "./kernel/types.ts"
-import type { AddressInfo } from "node:net"
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import http from "node:http"
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
@@ -286,43 +284,39 @@ test("async handlers still receive the event payload on stdin", async () => {
 
 test("runGroups: canonical http handler executes like the legacy webhook alias", async () => {
   let calls = 0
-  const server = http.createServer((_req, res) => {
+  const fakeFetch = (async () => {
     calls += 1
-    res.writeHead(204)
-    res.end()
-  })
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
-  const { port } = server.address() as AddressInfo
-  try {
-    const dec = await runGroups(
-      [{ hooks: [{ type: "http", url: `http://127.0.0.1:${port}/hook` }] }],
-      "",
-      "{}"
-    )
-    assert.equal(dec.block, undefined)
-    assert.equal(calls, 1)
-  } finally {
-    server.close()
-  }
+    return new Response(null, { status: 204 })
+  }) as typeof fetch
+  const dec = await runGroups(
+    // A public IP literal: the runner resolves a name before any transport, injected or not.
+    [{ hooks: [{ type: "http", url: "https://93.184.215.14/hook" }] }],
+    "",
+    "{}",
+    undefined,
+    undefined,
+    { fetch: fakeFetch }
+  )
+  assert.equal(dec.block, undefined)
+  assert.equal(calls, 1)
 })
 
 test("runGroups: executes the canonical http handler spelling", async () => {
-  const server = http.createServer((_req, res) => {
-    res.writeHead(200, { "content-type": "application/json" })
-    res.end(JSON.stringify({ additionalContext: "from-http" }))
-  })
-  await new Promise<void>((resolve) => server.listen(0, resolve))
-  const port = (server.address() as AddressInfo).port
-  try {
-    const decision = await runGroups(
-      [{ hooks: [{ type: "http", url: `http://127.0.0.1:${port}/hook` }] }],
-      "",
-      JSON.stringify({ hook_event_name: "Stop" })
-    )
-    assert.equal(decision.additionalContext, "from-http")
-  } finally {
-    await new Promise((resolve) => server.close(resolve))
-  }
+  const fakeFetch = (async () =>
+    new Response(JSON.stringify({ additionalContext: "from-http" }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })) as typeof fetch
+  const decision = await runGroups(
+    // A public IP literal: the runner resolves a name before any transport, injected or not.
+    [{ hooks: [{ type: "http", url: "https://93.184.215.14/hook" }] }],
+    "",
+    JSON.stringify({ hook_event_name: "Stop" }),
+    undefined,
+    undefined,
+    { fetch: fakeFetch }
+  )
+  assert.equal(decision.additionalContext, "from-http")
 })
 
 test("runGroups: matcher filters, block short-circuits later handlers", async () => {

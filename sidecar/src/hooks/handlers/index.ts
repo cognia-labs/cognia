@@ -109,9 +109,14 @@ function runHandlerUnchecked(
   if ((handler.type === "http" || handler.type === "webhook") && typeof handler.url === "string") {
     return runHttpHandler(handler.url, {
       headers: handler.headers,
+      allowedEnvVars: handler.allowedEnvVars,
+      ...(deps.allowedHttpHookUrls !== undefined
+        ? { allowedHttpHookUrls: deps.allowedHttpHookUrls }
+        : {}),
       timeout: handler.timeout,
       payloadJson,
       signal,
+      ...(deps.fetch ? { fetch: deps.fetch } : {}),
     })
   }
   if (handler.type === "plugin") {

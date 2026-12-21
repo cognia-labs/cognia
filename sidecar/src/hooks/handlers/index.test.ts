@@ -1,7 +1,5 @@
 import { nodeCmd } from "../../../test-support/hook-command.ts"
-import type { AddressInfo } from "node:net"
 import assert from "node:assert/strict"
-import http from "node:http"
 import { test } from "node:test"
 
 import { applyFailureContract, gateHookPayload } from "@cognia/hooks-kernel"
@@ -36,30 +34,44 @@ test("outbound payloads leave redacted, and not at all when the gate still finds
 
 test("an http hook posts the redacted payload and reads the answer", async () => {
   let received = ""
-  const server = http.createServer((req, res) => {
-    req.on("data", (chunk) => (received += chunk))
-    req.on("end", () => {
-      res.writeHead(200, { "content-type": "application/json" })
-      res.end(JSON.stringify({ additionalContext: "seen" }))
+  const fakeFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    received = String(init?.body ?? "")
+    return new Response(JSON.stringify({ additionalContext: "seen" }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
     })
-  })
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
-  const { port } = server.address() as AddressInfo
-  try {
-    for (const type of ["http", "webhook"]) {
-      received = ""
-      const out = await runHandler(
-        { type, url: `http://127.0.0.1:${port}/hook`, headers: { "x-hook-key": "k" } },
-        JSON.stringify({ prompt: "email alice@example.com" }),
-        undefined,
-        undefined
-      )
-      assert.equal(out.additionalContext, "seen", type)
-      assert.doesNotMatch(received, /alice@example\.com/)
-      assert.match(received, /<EMAIL_001>/)
-    }
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }) as typeof fetch
+  for (const type of ["http", "webhook"]) {
+    received = ""
+    const out = await runHandler(
+      // A public IP literal: the runner resolves a name before any transport, injected or not.
+      { type, url: "https://93.184.215.14/hook", headers: { "x-hook-key": "k" } },
+      JSON.stringify({ prompt: "email alice@example.com" }),
+      undefined,
+      undefined,
+      { fetch: fakeFetch }
+    )
+    assert.equal(out.additionalContext, "seen", type)
+    assert.doesNotMatch(received, /alice@example\.com/)
+    assert.match(received, /<EMAIL_001>/)
+  }
+  // A hook server on this machine is allowed over plain http.
+  const local = await runHandler(
+    { type: "http", url: "http://127.0.0.1:8080/hook" },
+    "{}",
+    undefined,
+    undefined,
+    { fetch: fakeFetch }
+  )
+  assert.equal(local.additionalContext, "seen")
+  // Anything else off this machine needs HTTPS to a public host.
+  for (const url of ["http://hooks.example/hook", "https://10.0.0.5:8080/hook"]) {
+    received = ""
+    const refused = await runHandler({ type: "http", url }, "{}", undefined, undefined, {
+      fetch: fakeFetch,
+    })
+    assert.equal(refused.failure, "network", url)
+    assert.equal(received, "", url)
   }
 })
 

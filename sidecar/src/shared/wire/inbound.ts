@@ -227,8 +227,16 @@ export interface SendOptions {
    */
   hooks?: Record<
     string,
-    { matcher?: string; agents?: string; source?: HookSource; hooks?: Record<string, unknown>[] }[]
+    {
+      matcher?: string
+      agents?: string
+      toolKinds?: string
+      source?: HookSource
+      hooks?: Record<string, unknown>[]
+    }[]
   >
+  /** Merged `allowedHttpHookUrls` allowlist injected by the Host from managed/user settings. */
+  allowedHttpHookUrls?: string[]
   [key: string]: unknown
 }
 export type Prompt = string | unknown[]

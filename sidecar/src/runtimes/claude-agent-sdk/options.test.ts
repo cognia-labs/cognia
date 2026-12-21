@@ -1128,3 +1128,67 @@ test("an untrusted folder keeps its settings unloaded and its hooks the Host's",
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+test("an engine mode retains Cognia plugin handlers and warns on Cognia-only extensions handed to CLI", () => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "cognia-engine-mode-")))
+  try {
+    const captured = captureClaudeRuntime(
+      {
+        toolSurface: "full",
+        cwd: root,
+        trustedWorkspaceRoots: [root],
+        settingSources: ["project", "local"],
+        engineMode: "enhanced",
+        hooks: {
+          PreToolUse: [
+            {
+              source: "project",
+              toolKinds: "execute",
+              agents: "chat",
+              hooks: [
+                { type: "command", command: "true", failClosed: true },
+                { type: "plugin", pluginId: "sec", hookId: "onPreToolUse" },
+                { type: "mcp_tool", server: "policy", tool: "check" },
+              ],
+            },
+          ],
+          Stop: [
+            {
+              source: "local",
+              hooks: [{ type: "http", url: "https://example.com/hook" }],
+            },
+          ],
+        },
+      },
+      () => ({
+        async *[Symbol.asyncIterator]() {},
+        interrupt() {},
+        close() {},
+      })
+    )
+    captured.session.closeInput()
+    // The plugin handler stays on Cognia's side because Claude Code CLI cannot execute it
+    // (PreToolUse has both the retained settings callback and the mandatory guard callback).
+    assert.ok((captured.options.hooks?.PreToolUse?.length ?? 0) >= 2)
+    // The http-only local group is handed to CLI, with explicit drift warnings for both layers.
+    assert.equal(captured.options.hooks?.Stop, undefined)
+    const warnings = captured.events
+      .filter((event) => event.type === "sdk_option_warning")
+      .map((event) => String(event.message))
+    assert.ok(
+      warnings.some(
+        (w) => w.includes("native project settings on PreToolUse") && w.includes("toolKinds")
+      ),
+      `expected PreToolUse drift warning, got: ${JSON.stringify(warnings)}`
+    )
+    assert.ok(
+      warnings.some(
+        (w) =>
+          w.includes("native local settings on Stop") && w.includes("Cognia PII/SSRF HTTP gate")
+      ),
+      `expected Stop HTTP gate warning, got: ${JSON.stringify(warnings)}`
+    )
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

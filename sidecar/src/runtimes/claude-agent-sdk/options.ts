@@ -532,34 +532,40 @@ export function buildAnthropicOptions({
             },
           })
         : undefined,
-      buildAgentHooks(hooksWithoutNativeLayers(sendOptions.hooks, nativeLayers), {
-        emit: (frame) => emit({ ...frame }),
-        emitAudit: (frame) => emit({ ...frame }),
-        log,
-        sessionId,
-        cwd: sendOptions.cwd,
-        provider: "claude",
-        // Which agent this turn belongs to, for the `agents` group selector.
-        // The SDK cannot supply it (cognia never launches with `--agent`), so
-        // the renderer names the turn and it rides in on sendOptions.
-        agentKind: sendOptions.agentKind,
-        agentRef: sendOptions.agentRef,
-        // Session's plugin-tools manifest: resolves `mcp__cognia-plugin-tools__*`
-        // names back to their pluginId for the `tool_provenance` payload field.
-        pluginTools: sendOptions.pluginTools,
-        // Per-server `declared_by` locators for `mcp` tool_provenance — same
-        // keys as the `mcpServers` wire map.
-        mcpDeclaredBy: sendOptions.mcpDeclaredBy,
-        executeNativeHandler: executeNativeHook,
-        personalEgressFenced: () => personalEgressState(sendOptions).fenced,
-        beginPersonalEgress: (unproven, toolUseId) =>
-          beginPersonalEgressOperation(sendOptions, unproven, toolUseId),
-        pendingPluginHookCalls,
-        newId: () => randomUUID(),
-        // A folder revoked mid-turn stops its project and local hooks at the
-        // next dispatch (D08); a hook already running finishes.
-        ...(trustGate ? { projectContentAllowed: () => trustGate.projectContentAllowed() } : {}),
-      }),
+      buildAgentHooks(
+        hooksWithoutNativeLayers(sendOptions.hooks, nativeLayers, nativeSettingWarnings),
+        {
+          emit: (frame) => emit({ ...frame }),
+          emitAudit: (frame) => emit({ ...frame }),
+          log,
+          sessionId,
+          cwd: sendOptions.cwd,
+          provider: "claude",
+          // Which agent this turn belongs to, for the `agents` group selector.
+          // The SDK cannot supply it (cognia never launches with `--agent`), so
+          // the renderer names the turn and it rides in on sendOptions.
+          agentKind: sendOptions.agentKind,
+          agentRef: sendOptions.agentRef,
+          // Session's plugin-tools manifest: resolves `mcp__cognia-plugin-tools__*`
+          // names back to their pluginId for the `tool_provenance` payload field.
+          pluginTools: sendOptions.pluginTools,
+          // Per-server `declared_by` locators for `mcp` tool_provenance — same
+          // keys as the `mcpServers` wire map.
+          mcpDeclaredBy: sendOptions.mcpDeclaredBy,
+          ...(sendOptions.allowedHttpHookUrls !== undefined
+            ? { allowedHttpHookUrls: sendOptions.allowedHttpHookUrls }
+            : {}),
+          executeNativeHandler: executeNativeHook,
+          personalEgressFenced: () => personalEgressState(sendOptions).fenced,
+          beginPersonalEgress: (unproven, toolUseId) =>
+            beginPersonalEgressOperation(sendOptions, unproven, toolUseId),
+          pendingPluginHookCalls,
+          newId: () => randomUUID(),
+          // A folder revoked mid-turn stops its project and local hooks at the
+          // next dispatch (D08); a hook already running finishes.
+          ...(trustGate ? { projectContentAllowed: () => trustGate.projectContentAllowed() } : {}),
+        }
+      ),
       buildProfileToolHooks({
         sendOptions,
         pluginToolNameAliases,

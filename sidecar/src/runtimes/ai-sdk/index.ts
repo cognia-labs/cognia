@@ -591,6 +591,9 @@ export function dispatchAiSdk({
     agentRef: sendOptions.agentRef,
     pluginTools: sendOptions.pluginTools,
     mcpDeclaredBy: sendOptions.mcpDeclaredBy,
+    ...(sendOptions.allowedHttpHookUrls !== undefined
+      ? { allowedHttpHookUrls: sendOptions.allowedHttpHookUrls }
+      : {}),
     emit: (frame) => emit({ ...frame }),
     emitAudit: (frame) => emit({ ...frame }),
     log,

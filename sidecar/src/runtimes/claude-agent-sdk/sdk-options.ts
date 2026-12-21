@@ -563,21 +563,86 @@ export function nativeSettingSources(
  * The Host's settings hooks without the groups from `layers`, which Claude
  * Code loads and runs itself, so no hook runs twice. A group with no `source`
  * stays: nothing says the CLI loaded it.
+ *
+ * Two Cognia-specific safeguards apply when handing a layer to the CLI:
+ *  1. Cognia-only handler types (`plugin` and `mcp_tool`) cannot run inside
+ *     Claude Code CLI, so they stay on the Host/Sidecar side and never silently
+ *     vanish in `enhanced` or `pure` Engine Modes.
+ *  2. Groups handed to the CLI that carry Cognia-only semantics (`agents`,
+ *     `toolKinds`, `failClosed`, or `http`/`webhook` outbound handlers subject
+ *     to Cognia's PII/SSRF gate) emit one deduplicated warning per layer when
+ *     `warnings` is supplied so callers see semantic drift without spam.
  */
-export function hooksWithoutNativeLayers<T extends { source?: unknown }>(
+export function hooksWithoutNativeLayers<
+  T extends {
+    source?: unknown
+    origin?: unknown
+    agents?: unknown
+    toolKinds?: unknown
+    hooks?: readonly (Record<string, unknown> | null)[]
+  },
+>(
   hooks: Record<string, T[]> | undefined,
-  layers: readonly string[]
+  layers: readonly string[],
+  warnings?: string[]
 ): Record<string, T[]> | undefined {
   if (!hooks || layers.length === 0) return hooks
   const kept: Record<string, T[]> = {}
+  const driftBySource = new Map<string, { events: Set<string>; extensions: Set<string> }>()
   for (const [event, groups] of Object.entries(hooks)) {
     if (!Array.isArray(groups)) continue
-    const remaining = groups.filter(
-      (group) => !(typeof group?.source === "string" && layers.includes(group.source))
-    )
+    const remaining: T[] = []
+    for (const group of groups) {
+      const source = typeof group?.source === "string" ? group.source : undefined
+      // Cognia's config.json shares the user/project source labels with
+      // Claude settings. Older Hosts sent only the source, without a path.
+      const nativeFile =
+        typeof group?.origin !== "string" ||
+        !group.origin ||
+        /(?:^|[\\/])settings(?:\.local)?\.json$/i.test(group.origin)
+      if (!source || !layers.includes(source) || !nativeFile) {
+        remaining.push(group)
+        continue
+      }
+      const handlers = Array.isArray(group.hooks) ? group.hooks : []
+      const hostOnlyHandlers = handlers.filter(
+        (h) => h && (h.type === "plugin" || h.type === "mcp_tool")
+      )
+      const nativeHandlers = handlers.filter(
+        (h) => !(h && (h.type === "plugin" || h.type === "mcp_tool"))
+      )
+      if (hostOnlyHandlers.length > 0) {
+        remaining.push({ ...group, hooks: hostOnlyHandlers })
+      }
+      if (warnings && nativeHandlers.length > 0) {
+        const extensions: string[] = []
+        if (typeof group.agents === "string" && group.agents.trim()) extensions.push("agents")
+        if (typeof group.toolKinds === "string" && group.toolKinds.trim())
+          extensions.push("toolKinds")
+        if (nativeHandlers.some((h) => h?.failClosed === true)) extensions.push("failClosed")
+        if (nativeHandlers.some((h) => h?.type === "http" || h?.type === "webhook"))
+          extensions.push("Cognia PII/SSRF HTTP gate")
+        if (extensions.length > 0) {
+          let entry = driftBySource.get(source)
+          if (!entry) {
+            entry = { events: new Set(), extensions: new Set() }
+            driftBySource.set(source, entry)
+          }
+          entry.events.add(event)
+          for (const ext of extensions) entry.extensions.add(ext)
+        }
+      }
+    }
     if (remaining.length > 0) kept[event] = remaining
   }
-  return kept
+  if (warnings) {
+    for (const [source, { events, extensions }] of driftBySource) {
+      warnings.push(
+        `engineMode native ${source} settings on ${[...events].join(", ")} run directly in Claude Code CLI, which does not enforce Cognia hook extensions (${[...extensions].join(", ")})`
+      )
+    }
+  }
+  return Object.keys(kept).length > 0 ? kept : undefined
 }
 
 /**

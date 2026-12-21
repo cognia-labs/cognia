@@ -126,6 +126,10 @@ export interface HookDeps {
   emitAudit?: (frame: HookEnvelope) => void
   onAudit?: (audit: HookAudit) => void
   log?: (level: string, message: string) => void
+  /** Merged `allowedHttpHookUrls` allowlist from managed/user settings. */
+  allowedHttpHookUrls?: readonly string[]
+  /** Injectable HTTP fetch implementation (used in unit tests). */
+  fetch?: typeof fetch
 }
 export interface HookEnvelope {
   type: "event"

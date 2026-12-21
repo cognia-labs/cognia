@@ -98,6 +98,7 @@ export type ToolHostSettingsHooksFactory = (lease: {
     pluginTools?: unknown
     mcpDeclaredBy?: Record<string, string>
     agentRef?: string
+    allowedHttpHookUrls?: string[]
   }
   /** One-way canonical audit on the lease that owns this tool call. */
   emitAudit?: (audit: Record<string, unknown>) => void

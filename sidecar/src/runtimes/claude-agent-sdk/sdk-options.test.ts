@@ -897,6 +897,30 @@ test("the Host's hooks from layers Claude Code loads itself are left to it", () 
   assert.equal(hooksWithoutNativeLayers(undefined, ["user"]), undefined)
 })
 
+test("native settings retain Cognia config hooks from the same user and project layers", () => {
+  const hooks = [{ type: "command", command: "guard", failClosed: true }]
+  const cognia = [
+    { source: "user", origin: "/home/me/.cognia/config.json", hooks },
+    { source: "user", origin: "C:\\custom-home\\config.json", hooks },
+    { source: "project", origin: "/work/.cognia/config.json", hooks },
+  ]
+  const native = [
+    { source: "user", origin: "/home/me/.claude/settings.json" },
+    { source: "project", origin: "C:\\work\\.claude\\settings.json" },
+    { source: "local", origin: "/work/.claude/settings.local.json" },
+  ].map((group) => ({ ...group, hooks: [{ type: "command", command: "native" }] }))
+  const warnings: string[] = []
+  assert.deepEqual(
+    hooksWithoutNativeLayers(
+      { PreToolUse: [...cognia, ...native] },
+      ["user", "project", "local"],
+      warnings
+    ),
+    { PreToolUse: cognia }
+  )
+  assert.deepEqual(warnings, [])
+})
+
 test("newer SDK sandbox options (allowNewRepositories, allowLocalPorts, credential masking) validate cleanly", () => {
   const result = apply(
     {

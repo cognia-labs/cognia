@@ -642,6 +642,9 @@ export function toolHostSettingsHooks(
       agentRef: sendOptions.agentRef,
       pluginTools: Array.isArray(sendOptions.pluginTools) ? sendOptions.pluginTools : undefined,
       mcpDeclaredBy: sendOptions.mcpDeclaredBy,
+      ...(Array.isArray(sendOptions.allowedHttpHookUrls)
+        ? { allowedHttpHookUrls: sendOptions.allowedHttpHookUrls }
+        : {}),
       emitAudit: emitAudit ? ({ event }) => emitAudit(canonicalHookAudit(event)) : undefined,
       permissionMode: () =>
         typeof sendOptions.permissionMode === "string" ? sendOptions.permissionMode : undefined,

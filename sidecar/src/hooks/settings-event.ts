@@ -179,6 +179,9 @@ export async function runSettingsHookEvent(
     executeNativeHandler: deps?.executeNativeHandler,
     personalEgressFenced: deps?.personalEgressFenced,
     beginPersonalEgress: deps?.beginPersonalEgress,
+    ...(deps?.allowedHttpHookUrls !== undefined
+      ? { allowedHttpHookUrls: deps.allowedHttpHookUrls }
+      : {}),
     onAudit: deps.emitAudit ? onAudit : undefined,
   })
   flush()
