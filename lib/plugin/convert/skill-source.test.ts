@@ -178,6 +178,10 @@ describe("skill execution portability", () => {
     const built = buildSkill(`---\nname: vendor\n${field}\n---\nBody.`)
     expect(built.blockers.join(" ")).toContain(field.split(":")[0])
   })
+  it("keeps an inline context, which is how a plugin skill runs anyway", () => {
+    const built = buildSkill("---\nname: vendor\ncontext: inline\n---\nBody.")
+    expect(built.blockers).toEqual([])
+  })
   it.each([
     "Inspect !`git status`",
     "Analyze $ARGUMENTS",

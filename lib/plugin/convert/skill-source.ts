@@ -75,6 +75,24 @@ export const UNSUPPORTED_SKILL_EXECUTION_FIELDS = [
   "trigger",
 ] as const
 
+type ParsedSkill = ReturnType<typeof parseSkillMarkdown>["draft"]
+
+/**
+ * Whether a parsed skill asks for execution a plugin skill cannot carry.
+ * Decided on the parsed semantics, not the raw key: the parser lifts
+ * `context` and `agent` out of the frontmatter extensions into their own
+ * fields. `context: inline` is how every plugin skill already runs; a
+ * forked context or a named agent is not expressible in `PluginSkillDef`.
+ */
+function requestsExecution(
+  draft: ParsedSkill,
+  field: (typeof UNSUPPORTED_SKILL_EXECUTION_FIELDS)[number]
+): boolean {
+  if (field === "context") return draft.context === "fork"
+  if (field === "agent") return draft.agent !== undefined
+  return Object.hasOwn(draft.frontmatterExtensions ?? {}, field)
+}
+
 export interface BuiltSkill {
   skill: PluginSkillDef
   /** True when the generated source reads from disk (desktop-only). */
@@ -110,7 +128,7 @@ export function buildSkill(
   }
   const allWarnings = [...warnings]
   const blockers = UNSUPPORTED_SKILL_EXECUTION_FIELDS.filter((field) =>
-    Object.hasOwn(draft.frontmatterExtensions ?? {}, field)
+    requestsExecution(draft, field)
   ).map(
     (field) =>
       `Skill "${id}" requires unsupported execution field "${field}"; preserving its text does not implement its behavior.`
