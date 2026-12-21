@@ -1015,23 +1015,19 @@ pub async fn plugin_python_host_response_for_state(
     result: Option<Value>,
     error: Option<String>,
 ) -> Result<()> {
-    let host = state
-        .host_for_generation(plugin_id, generation)?
-        .ok_or_else(|| {
-            // A demoted host cannot be answered: the interpreter that issued
-            // the request is gone, and respawning would not restore its
-            // pending future.
-            PluginError::InvalidArgument(format!(
-                "python host for {plugin_id} is no longer running; \
-                 host request {request_id} cannot be answered"
-            ))
-        })?;
     let outcome = if ok {
         Ok(result.unwrap_or(Value::Null))
     } else {
         Err(error.unwrap_or_else(|| "host call failed".into()))
     };
-    host.respond_to_host_request(request_id, outcome).await
+    // Routed by the request itself, not by the registry: the host that asked
+    // may still be importing (unpublished) or running `on_shutdown` (already
+    // removed). A demoted or exited host cannot be answered: respawning would
+    // not restore the interpreter's pending future.
+    state
+        .reply_routes
+        .answer(plugin_id, generation, request_id, outcome)
+        .await
 }
 
 /// Install `uv` with the probed interpreter's own pip.
@@ -1382,6 +1378,7 @@ async fn load_inner(
             sandboxed,
             plugin_path: Some(plugin_path_buf),
             allow_network,
+            reply_routes: std::sync::Arc::clone(&state.reply_routes),
         },
     )
     .await?;
@@ -4285,5 +4282,225 @@ def current():
                 "each fanout call must have reached the host: {entry}"
             );
         }
+    }
+
+    /// A runtime whose stand-in renderer answers every `fs.getDataDir` host
+    /// call with `data_dir`, through the real response command.
+    fn answering_runtime(
+        tmp: &TempDir,
+        data_dir: &std::path::Path,
+    ) -> Option<std::sync::Arc<PythonRuntimeState>> {
+        let interp = super::super::discover::discover_interpreter(None)?;
+        let state = std::sync::Arc::new(py_state(tmp));
+        let weak = std::sync::Arc::downgrade(&state);
+        let answer = json!(data_dir.to_string_lossy());
+        *state.host_request_sink.write() = Some(std::sync::Arc::new(move |request| {
+            let Some(state) = weak.upgrade() else { return };
+            let answer = answer.clone();
+            tokio::spawn(async move {
+                plugin_python_host_response_for_state(
+                    &state,
+                    &request.plugin_id,
+                    &request.generation,
+                    request.request_id,
+                    true,
+                    Some(answer),
+                    None,
+                )
+                .await
+                .expect("the asking host must be answerable");
+            });
+        }));
+        apply_initialize(&state, Some(interp)).unwrap();
+        Some(state)
+    }
+
+    fn write_plugin(tmp: &TempDir, plugin_id: &str, source: &str) -> String {
+        let dir = tmp.path().join("fixtures").join(plugin_id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("main.py"), source).unwrap();
+        dir.to_string_lossy().into_owned()
+    }
+
+    /// R01: `on_startup` asks the host for its data directory while
+    /// `import_main` is still running, before the host is published. The
+    /// answer must reach it, on first load and on a lazy respawn.
+    #[tokio::test]
+    async fn host_calls_made_during_import_are_answered() {
+        let tmp = TempDir::new().unwrap();
+        let data = tmp.path().join("data");
+        let Some(state) = answering_runtime(&tmp, &data) else {
+            eprintln!("skipping startup host-call test: no python interpreter found");
+            return;
+        };
+        let plugins = plugins_state(&tmp);
+        grant_execute(&plugins, "startup-rpc");
+        let path = write_plugin(
+            &tmp,
+            "startup-rpc",
+            "import cognia\n\
+             SEEN = []\n\
+             async def on_startup():\n    SEEN.append(await cognia.ctx.fs.getDataDir())\n\
+             @cognia.tool\nasync def seen():\n    return SEEN\n",
+        );
+        let settings = PythonHostSettings {
+            call_timeout_ms: Some(5_000),
+            ..Default::default()
+        };
+        let started = Instant::now();
+        load_inner(
+            &state,
+            &plugins,
+            "startup-rpc".into(),
+            path,
+            "main.py".into(),
+            None,
+            settings,
+        )
+        .await
+        .expect("load must not wait out the import timeout");
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "import blocked on an unanswerable host call: {:?}",
+            started.elapsed()
+        );
+        let seen = call_tool_inner(
+            &state,
+            &plugins,
+            "startup-rpc".into(),
+            "seen".into(),
+            json!({}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(seen, json!([data.to_string_lossy()]));
+
+        // Demote, then call: the respawn re-runs import_main (and on_startup)
+        // while the entry is still lazy.
+        assert!(state.stop_plugin_host("startup-rpc").await);
+        let seen = call_tool_inner(
+            &state,
+            &plugins,
+            "startup-rpc".into(),
+            "seen".into(),
+            json!({}),
+        )
+        .await
+        .expect("lazy respawn must not wait out the import timeout");
+        assert_eq!(seen, json!([data.to_string_lossy()]));
+        unload_inner(&state, "startup-rpc").await.unwrap();
+        assert_eq!(state.reply_routes.pending(), 0);
+    }
+
+    /// R02: `on_shutdown` makes a host call during unload. The host is
+    /// already unpublished, yet the answer must arrive and `on_shutdown`
+    /// must finish before the process is stopped.
+    #[tokio::test]
+    async fn on_shutdown_host_calls_are_answered_during_unload() {
+        let tmp = TempDir::new().unwrap();
+        let data = tmp.path().join("data");
+        fs::create_dir_all(&data).unwrap();
+        let Some(state) = answering_runtime(&tmp, &data) else {
+            eprintln!("skipping shutdown host-call test: no python interpreter found");
+            return;
+        };
+        let plugins = plugins_state(&tmp);
+        grant_execute(&plugins, "shutdown-rpc");
+        let path = write_plugin(
+            &tmp,
+            "shutdown-rpc",
+            "import cognia, os\n\
+             async def on_shutdown():\n\
+             \x20   data = await cognia.ctx.fs.getDataDir()\n\
+             \x20   with open(os.path.join(data, 'released'), 'w') as f:\n\
+             \x20       f.write('ok')\n",
+        );
+        load_inner(
+            &state,
+            &plugins,
+            "shutdown-rpc".into(),
+            path,
+            "main.py".into(),
+            None,
+            PythonHostSettings::default(),
+        )
+        .await
+        .unwrap();
+        unload_inner(&state, "shutdown-rpc").await.unwrap();
+        assert_eq!(
+            fs::read_to_string(data.join("released")).ok().as_deref(),
+            Some("ok"),
+            "on_shutdown never got its host answer"
+        );
+    }
+
+    /// R03: one deadline covers the whole graceful stop. A tool holding the
+    /// only call slot can neither delay `on_shutdown` nor stretch unload
+    /// past the grace period.
+    #[tokio::test]
+    async fn shutdown_does_not_queue_behind_a_busy_call_slot() {
+        let tmp = TempDir::new().unwrap();
+        let data = tmp.path().join("data");
+        fs::create_dir_all(&data).unwrap();
+        let Some(state) = answering_runtime(&tmp, &data) else {
+            eprintln!("skipping busy-slot shutdown test: no python interpreter found");
+            return;
+        };
+        let plugins = plugins_state(&tmp);
+        grant_execute(&plugins, "busy-slot");
+        let path = write_plugin(
+            &tmp,
+            "busy-slot",
+            "import cognia, asyncio, os\n\
+             @cognia.tool\nasync def slow():\n    await asyncio.sleep(30)\n    return 'done'\n\
+             async def on_shutdown():\n\
+             \x20   data = await cognia.ctx.fs.getDataDir()\n\
+             \x20   open(os.path.join(data, 'stopped'), 'w').close()\n",
+        );
+        let settings = PythonHostSettings {
+            max_concurrent_calls: Some(1),
+            call_timeout_ms: Some(60_000),
+            ..Default::default()
+        };
+        load_inner(
+            &state,
+            &plugins,
+            "busy-slot".into(),
+            path,
+            "main.py".into(),
+            None,
+            settings,
+        )
+        .await
+        .unwrap();
+        let slow = {
+            let state = std::sync::Arc::clone(&state);
+            let plugins = plugins_state(&tmp);
+            grant_execute(&plugins, "busy-slot");
+            tokio::spawn(async move {
+                call_tool_inner(
+                    &state,
+                    &plugins,
+                    "busy-slot".into(),
+                    "slow".into(),
+                    json!({}),
+                )
+                .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let started = Instant::now();
+        unload_inner(&state, "busy-slot").await.unwrap();
+        assert!(
+            started.elapsed() < super::super::protocol::SHUTDOWN_GRACE + Duration::from_millis(700),
+            "unload exceeded the shutdown grace: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            data.join("stopped").exists(),
+            "on_shutdown waited behind the busy call slot"
+        );
+        let slow = slow.await.unwrap();
+        assert!(slow.is_err(), "the in-flight call fails with the host");
     }
 }

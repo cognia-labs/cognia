@@ -26,6 +26,9 @@ use tokio::sync::{oneshot, Mutex, OwnedSemaphorePermit, Semaphore};
 const MAX_STDOUT_LINE_BYTES: usize = 16 * 1024 * 1024; // 16 MiB cap per NDJSON frame
 const MAX_STDERR_LINE_BYTES: usize = 64 * 1024; // 64 KiB cap per log line
 const OUTBOUND_PERMIT_TTL: Duration = Duration::from_secs(65);
+/// One deadline for the whole graceful stop: sending `shutdown`, the plugin's
+/// `on_shutdown` (including the host calls it makes) and reading the reply.
+pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 /// Read a single `\n`-terminated line up to `max_bytes`, discarding any excess
 /// bytes until `\n` or EOF so an unbounded line cannot OOM the host process.
@@ -131,6 +134,117 @@ pub struct HostOptions {
     pub plugin_path: Option<PathBuf>,
     /// Whether the plugin has a `network:*` grant; sandbox defaults to `Off`.
     pub allow_network: bool,
+    /// Where answers to this host's `host_request` frames are routed. The
+    /// runtime shares one table across every host it spawns.
+    pub reply_routes: Arc<HostReplyRoutes>,
+}
+
+/// Routes an answer to the exact host process that asked.
+///
+/// A `host_request` frame leaves Rust with a runtime-unique wire id instead of
+/// the plugin's own id, and the answer finds its process through this table.
+/// The plugin registry is not consulted: a host that is still running
+/// `import_main` (not yet published) or already running `on_shutdown`
+/// (already unpublished) must be answerable, and a lazily respawned process
+/// that reuses its generation must never receive an answer meant for its
+/// predecessor, whose plugin-assigned ids overlap with its own.
+#[derive(Default)]
+pub struct HostReplyRoutes {
+    next_wire_id: AtomicU64,
+    routes: parking_lot::Mutex<HashMap<u64, HostReplyRoute>>,
+}
+
+struct HostReplyRoute {
+    plugin_id: String,
+    generation: String,
+    /// The id the plugin assigned, which its `host_response` must carry.
+    local_id: u64,
+    host: Weak<PluginHost>,
+}
+
+impl HostReplyRoutes {
+    fn register(
+        &self,
+        plugin_id: &str,
+        generation: &str,
+        local_id: u64,
+        host: Weak<PluginHost>,
+    ) -> u64 {
+        let wire_id = self.next_wire_id.fetch_add(1, Ordering::Relaxed) + 1;
+        self.routes.lock().insert(
+            wire_id,
+            HostReplyRoute {
+                plugin_id: plugin_id.to_string(),
+                generation: generation.to_string(),
+                local_id,
+                host,
+            },
+        );
+        wire_id
+    }
+
+    /// Drop every route of a host whose process ended: nothing can answer
+    /// them any more.
+    fn forget_host(&self, host: &Weak<PluginHost>) {
+        self.routes
+            .lock()
+            .retain(|_, route| !Weak::ptr_eq(&route.host, host));
+    }
+
+    /// Number of requests still waiting for an answer (tests).
+    #[cfg(test)]
+    pub(crate) fn pending(&self) -> usize {
+        self.routes.lock().len()
+    }
+
+    /// Deliver the answer to wire request `wire_id`. The route is consumed
+    /// only when plugin id and generation match, so a forged or misrouted
+    /// answer cannot cancel the real one.
+    pub async fn answer(
+        &self,
+        plugin_id: &str,
+        generation: &str,
+        wire_id: u64,
+        outcome: std::result::Result<Value, String>,
+    ) -> Result<()> {
+        let route = {
+            let mut routes = self.routes.lock();
+            match routes.get(&wire_id) {
+                None => {
+                    return Err(PluginError::NotFound(format!(
+                        "no pending host request {wire_id} for python plugin {plugin_id}"
+                    )))
+                }
+                Some(route) if route.plugin_id != plugin_id || route.generation != generation => {
+                    return Err(PluginError::InvalidArgument(format!(
+                        "stale python plugin generation for {plugin_id}"
+                    )))
+                }
+                Some(_) => routes.remove(&wire_id).expect("route checked above"),
+            }
+        };
+        let host = route
+            .host
+            .upgrade()
+            .filter(|host| !host.is_exited())
+            .ok_or_else(|| {
+                PluginError::InvalidArgument(format!(
+                    "python host for {plugin_id} is no longer running; \
+                     host request {wire_id} cannot be answered"
+                ))
+            })?;
+        host.respond_to_host_request(route.local_id, outcome).await
+    }
+}
+
+/// How a host stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShutdownOutcome {
+    /// `on_shutdown` finished and the host said goodbye.
+    Graceful,
+    /// The grace period ran out or the shutdown request failed; the process
+    /// was terminated with the reason given.
+    Forced(String),
 }
 
 /// Build the launcher scope for a sandboxed Python host. Pure (no I/O) so the
@@ -432,16 +546,16 @@ pub fn classify_frame(value: Value) -> Frame {
     Frame::Malformed(value)
 }
 
-struct HostInner {
-    child: Option<Child>,
-    stdin: Option<ChildStdin>,
-}
-
 /// A live Python host subprocess for one plugin.
 pub struct PluginHost {
     plugin_id: String,
+    generation: String,
     pid: Option<u32>,
-    inner: Mutex<HostInner>,
+    /// The process handle has its own lock so `kill` never queues behind a
+    /// writer blocked on a full stdin pipe.
+    child: Mutex<Option<Child>>,
+    stdin: Mutex<Option<ChildStdin>>,
+    sink: Option<EventSink>,
     next_id: AtomicU64,
     pending: PendingMap,
     /// Back-pressure: bounds in-flight requests per host.
@@ -501,6 +615,7 @@ impl PluginHost {
             sandboxed,
             plugin_path,
             allow_network,
+            reply_routes,
         } = options;
         let (program, args) = interpreter
             .argv_prefix
@@ -551,11 +666,11 @@ impl PluginHost {
 
         let host = Arc::new(Self {
             plugin_id: plugin_id.to_string(),
+            generation: generation.clone(),
             pid,
-            inner: Mutex::new(HostInner {
-                child: Some(child),
-                stdin: Some(stdin),
-            }),
+            child: Mutex::new(Some(child)),
+            stdin: Mutex::new(Some(stdin)),
+            sink: sink.clone(),
             next_id: AtomicU64::new(1),
             pending: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             semaphore: Semaphore::new(
@@ -586,6 +701,7 @@ impl PluginHost {
             let outbound_permits = Arc::clone(&host.outbound_permits);
             let exited = Arc::clone(&host.exited);
             let weak_host = Arc::downgrade(&host);
+            let reply_routes = Arc::clone(&reply_routes);
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stdout);
                 loop {
@@ -629,6 +745,7 @@ impl PluginHost {
                                                 sink: host_request_sink.clone(),
                                                 gate: Arc::clone(&outbound_gate),
                                                 permits: Arc::clone(&outbound_permits),
+                                                routes: Arc::clone(&reply_routes),
                                                 plugin_id: plugin_id.clone(),
                                                 generation: generation.clone(),
                                             },
@@ -674,6 +791,7 @@ impl PluginHost {
                 // Nothing will ever answer these now; releasing the permits
                 // keeps the gate from staying closed on a dead host.
                 outbound_permits.lock().clear();
+                reply_routes.forget_host(&weak_host);
             });
         }
 
@@ -711,9 +829,8 @@ impl PluginHost {
 
     /// Write one NDJSON frame to the child's stdin.
     async fn write_line(&self, line: &str) -> Result<()> {
-        let mut guard = self.inner.lock().await;
+        let mut guard = self.stdin.lock().await;
         let stdin = guard
-            .stdin
             .as_mut()
             .ok_or_else(|| PluginError::PythonHost("python host is not running".into()))?;
         let write = async {
@@ -796,28 +913,77 @@ impl PluginHost {
         now_epoch_ms().saturating_sub(self.last_activity.load(Ordering::Relaxed))
     }
 
-    /// Graceful termination: best-effort `shutdown` RPC (runs the plugin's
-    /// `on_shutdown` convention) with a short deadline, then a hard kill.
-    /// The timeout path inside [`Self::request`] already kills the host, so
-    /// the trailing kill is an idempotent backstop.
-    pub async fn shutdown(&self) {
-        let _ = self
-            .request("shutdown", json!({}), Duration::from_secs(2))
-            .await;
+    /// Graceful termination, then a hard kill. [`SHUTDOWN_GRACE`] bounds the
+    /// whole exchange: writing the `shutdown` frame, the plugin's
+    /// `on_shutdown` and its reply. The frame skips the call gate, so a busy
+    /// tool cannot use up the grace period before `on_shutdown` starts. A
+    /// forced stop is logged and reported on the plugin's log surface.
+    pub async fn shutdown(&self) -> ShutdownOutcome {
+        let outcome = match tokio::time::timeout(
+            SHUTDOWN_GRACE,
+            self.exchange("shutdown", json!({})),
+        )
+        .await
+        {
+            Ok(Ok(_)) => ShutdownOutcome::Graceful,
+            Ok(Err(error)) => ShutdownOutcome::Forced(error.to_string()),
+            Err(_) => ShutdownOutcome::Forced(format!(
+                "on_shutdown did not finish within {}s",
+                SHUTDOWN_GRACE.as_secs()
+            )),
+        };
         self.kill().await;
+        if let ShutdownOutcome::Forced(reason) = &outcome {
+            let line = format!("python host terminated without a clean shutdown: {reason}");
+            log::warn!("[python.{}] {line}", self.plugin_id);
+            if let Some(sink) = &self.sink {
+                sink(PythonEvent {
+                    plugin_id: self.plugin_id.clone(),
+                    generation: self.generation.clone(),
+                    kind: "log".into(),
+                    call_id: None,
+                    data: json!({ "line": line }),
+                });
+            }
+        }
+        outcome
     }
 
-    /// Terminate the subprocess and reap it cleanly. Idempotent.
+    /// Write one control request and await its reply, outside the call gate
+    /// and without a deadline of its own: the caller bounds it.
+    async fn exchange(&self, method: &str, params: Value) -> Result<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().insert(id, tx);
+        let line = serde_json::to_string(&json!({
+            "id": id,
+            "method": method,
+            "params": params,
+        }))?;
+        if let Err(error) = self.write_line(&line).await {
+            self.pending.lock().remove(&id);
+            return Err(error);
+        }
+        match rx.await {
+            Ok(Ok(result)) => Ok(result),
+            Ok(Err(message)) => Err(PluginError::PythonHost(message)),
+            Err(_) => Err(PluginError::PythonHost("python host exited".into())),
+        }
+    }
+
+    /// Terminate the subprocess and reap it cleanly. Idempotent. Takes the
+    /// process handle first: a writer blocked on a full pipe holds the stdin
+    /// lock until the dead child turns its write into an error.
     pub async fn kill(&self) {
         self.exited.store(true, Ordering::Release);
-        let mut guard = self.inner.lock().await;
-        guard.stdin = None;
-        if let Some(mut child) = guard.child.take() {
+        let child = self.child.lock().await.take();
+        if let Some(mut child) = child {
             if let Err(e) = child.kill().await {
                 log::warn!("[python.{}] kill failed: {e}", self.plugin_id);
             }
             let _ = child.wait().await;
         }
+        self.stdin.lock().await.take();
     }
 
     /// Liveness probe: protocol-level ping with the control timeout.
@@ -836,6 +1002,7 @@ struct RouteHostRequest {
     sink: Option<HostRequestSink>,
     gate: Arc<Semaphore>,
     permits: Arc<parking_lot::Mutex<HashMap<u64, OwnedSemaphorePermit>>>,
+    routes: Arc<HostReplyRoutes>,
     plugin_id: String,
     generation: String,
 }
@@ -865,6 +1032,7 @@ fn route_host_request(route: RouteHostRequest, id: u64, method: String, params: 
             sink,
             gate,
             permits,
+            routes,
             plugin_id,
             generation,
         } = route;
@@ -899,11 +1067,12 @@ fn route_host_request(route: RouteHostRequest, id: u64, method: String, params: 
                 );
             }
         });
-        log::debug!("[python.{plugin_id}] host request {id}: {method}");
+        let wire_id = routes.register(&plugin_id, &generation, id, host);
+        log::debug!("[python.{plugin_id}] host request {id} (wire {wire_id}): {method}");
         sink(PythonHostRequest {
             plugin_id,
             generation,
-            request_id: id,
+            request_id: wire_id,
             method,
             params,
         });
@@ -1685,5 +1854,122 @@ for line in sys.stdin:
         // The host survived and still answers.
         assert!(host.ping().await);
         host.kill().await;
+    }
+
+    /// R03: `kill` must not queue behind a writer blocked on a full stdin
+    /// pipe (the child stopped reading).
+    #[tokio::test]
+    async fn kill_does_not_wait_for_a_blocked_writer() {
+        let Some(interp) = interpreter_or_skip("kill_does_not_wait_for_a_blocked_writer") else {
+            return;
+        };
+        let tmp = tempfile::TempDir::new().unwrap();
+        let deaf = tmp.path().join("deaf.py");
+        std::fs::write(&deaf, "import time\ntime.sleep(120)\n").unwrap();
+        let host = PluginHost::spawn("t-deaf", &interp, &deaf, HostOptions::default())
+            .await
+            .unwrap();
+        let writer = {
+            let host = Arc::clone(&host);
+            tokio::spawn(async move {
+                let pad = "x".repeat(4 * 1024 * 1024);
+                host.request("ping", json!({ "pad": pad }), CALL_TIMEOUT)
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::timeout(Duration::from_secs(5), host.kill())
+            .await
+            .expect("kill waited for the blocked writer");
+        let written = tokio::time::timeout(Duration::from_secs(5), writer)
+            .await
+            .expect("the blocked writer is released once the child is gone")
+            .unwrap();
+        assert!(written.is_err());
+    }
+
+    /// A forced stop is reported, and reaches the plugin's log surface.
+    #[tokio::test]
+    async fn shutdown_reports_a_forced_stop() {
+        let Some(interp) = interpreter_or_skip("shutdown_reports_a_forced_stop") else {
+            return;
+        };
+        let tmp = tempfile::TempDir::new().unwrap();
+        let silent = tmp.path().join("silent.py");
+        std::fs::write(&silent, "import sys\nfor line in sys.stdin:\n    pass\n").unwrap();
+        let (sink, events) = collector();
+        let host = PluginHost::spawn(
+            "t-forced",
+            &interp,
+            &silent,
+            HostOptions {
+                sink: Some(sink),
+                generation: "gen-forced".into(),
+                ..HostOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        let started = std::time::Instant::now();
+        let outcome = host.shutdown().await;
+        assert!(started.elapsed() < SHUTDOWN_GRACE + Duration::from_millis(700));
+        assert!(matches!(outcome, ShutdownOutcome::Forced(_)), "{outcome:?}");
+        assert!(host.is_exited());
+        assert!(events.lock().iter().any(|event| event.kind == "log"
+            && event.generation == "gen-forced"
+            && event.data["line"]
+                .as_str()
+                .is_some_and(|line| line.contains("without a clean shutdown"))));
+    }
+
+    /// Answers are routed per request: a wrong generation or plugin cannot
+    /// consume the route, and an exited host is reported, not hung on.
+    #[tokio::test]
+    async fn reply_routes_bind_answers_to_the_asking_process() {
+        let Some(interp) = interpreter_or_skip("reply_routes_bind_answers_to_the_asking_process")
+        else {
+            return;
+        };
+        let script = host_script();
+        let routes = Arc::new(HostReplyRoutes::default());
+        let host = PluginHost::spawn(
+            "t-routes",
+            &interp,
+            &script.path,
+            HostOptions {
+                generation: "gen-a".into(),
+                reply_routes: Arc::clone(&routes),
+                ..HostOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        let wire = routes.register("t-routes", "gen-a", 7, Arc::downgrade(&host));
+        let wrong_generation = routes
+            .answer("t-routes", "gen-b", wire, Ok(Value::Null))
+            .await
+            .unwrap_err();
+        assert!(matches!(wrong_generation, PluginError::InvalidArgument(_)));
+        let wrong_plugin = routes
+            .answer("other", "gen-a", wire, Ok(Value::Null))
+            .await
+            .unwrap_err();
+        assert!(matches!(wrong_plugin, PluginError::InvalidArgument(_)));
+        assert_eq!(
+            routes.pending(),
+            1,
+            "a mismatched answer must not consume the route"
+        );
+        host.kill().await;
+        let gone = routes
+            .answer("t-routes", "gen-a", wire, Ok(Value::Null))
+            .await
+            .unwrap_err();
+        assert!(gone.to_string().contains("no longer running"), "{gone}");
+        let unknown = routes
+            .answer("t-routes", "gen-a", wire, Ok(Value::Null))
+            .await
+            .unwrap_err();
+        assert!(matches!(unknown, PluginError::NotFound(_)));
     }
 }

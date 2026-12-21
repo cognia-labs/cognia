@@ -64,8 +64,9 @@ pub struct PythonHostRequest {
     /// stale generation is rejected, so a respawned host can never be answered
     /// with a reply meant for its predecessor.
     pub generation: String,
-    /// Plugin-assigned id. Its namespace is independent of the host-assigned
-    /// request ids: the two travel in opposite directions.
+    /// Runtime-unique wire id. Rust swaps the plugin's own id for it so the
+    /// answer reaches exactly the process that asked (see
+    /// [`super::protocol::HostReplyRoutes`]); echo it back unchanged.
     pub request_id: u64,
     /// `<namespace>.<method>` — e.g. `agent.run`, `storage.get`.
     pub method: String,

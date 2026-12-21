@@ -136,7 +136,6 @@ _CONFIG_LISTENERS = []  # cognia.on_config_changed(fn) subscribers, fired on pus
 #: `progress` / `chunk` frames must stay correlated to the right one. Copied
 #: into worker threads by `_to_worker`.
 _CURRENT_CALL_ID = contextvars.ContextVar("cognia_current_call_id", default=None)
-_SHUTDOWN = False
 
 #: Set once the asyncio loop is running; worker threads reach the loop through
 #: it to schedule host calls (`cognia.ctx.run_sync`).
@@ -931,11 +930,9 @@ async def _handle_push_config(params):
 
 
 async def _handle_shutdown(params):
-    global _SHUTDOWN
     shutdown = _lifecycle_fn("on_shutdown")
     if shutdown is not None:
         await _invoke(shutdown)
-    _SHUTDOWN = True
     return "bye"
 
 
@@ -1100,8 +1097,18 @@ async def _main_async():
     global _LOOP
     _LOOP = asyncio.get_running_loop()
     tasks = set()
+    shutdown_task = None
     while True:
-        raw = await _read_line(_LOOP)
+        read = asyncio.ensure_future(_read_line(_LOOP))
+        if shutdown_task is not None:
+            # Keep reading while on_shutdown runs: the host calls it makes are
+            # answered by host_response frames on this same stdin. Stop once
+            # its "bye" is written; the host kills the process next, which
+            # also releases the reader thread parked on the abandoned read.
+            await asyncio.wait({read, shutdown_task}, return_when=asyncio.FIRST_COMPLETED)
+            if shutdown_task.done():
+                break
+        raw = await read
         if raw == "":
             break  # EOF — host closed stdin
         line = raw.strip()
@@ -1115,15 +1122,15 @@ async def _main_async():
         if kind == "host_response":
             _resolve_host_response(frame)
             continue
+        if shutdown_task is not None:
+            _respond({"id": frame["id"], "ok": False, "error": "python host is shutting down"})
+            continue
         task = asyncio.ensure_future(_serve(frame))
         tasks.add(task)
         task.add_done_callback(tasks.discard)
         if frame.get("method") == "shutdown":
-            # Await this one inline so the "bye" reply is flushed before the
-            # loop stops, then stop reading. Concurrency means _SHUTDOWN can
-            # no longer be observed from here the way the serial loop did.
-            await task
-            break
+            # No new work from here on; replies keep flowing until "bye".
+            shutdown_task = task
     if tasks:
         # Let in-flight replies flush before the interpreter tears down.
         await asyncio.wait(tasks, timeout=5)

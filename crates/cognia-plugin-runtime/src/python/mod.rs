@@ -35,7 +35,7 @@ use serde_json::Value;
 
 use discover::Interpreter;
 use events::{EventSink, HostRequestSink};
-use protocol::{HostOptions, PluginHost, CALL_TIMEOUT, CONTROL_TIMEOUT};
+use protocol::{HostOptions, HostReplyRoutes, PluginHost, CALL_TIMEOUT, CONTROL_TIMEOUT};
 
 use crate::{PluginError, Result};
 
@@ -136,6 +136,9 @@ pub struct PythonRuntimeState {
     /// Plugin -> host RPC sink, set alongside `event_sink`. `None` refuses
     /// every `ctx.*` call with a clear error rather than hanging the plugin.
     pub host_request_sink: RwLock<Option<HostRequestSink>>,
+    /// Answers to `host_request` frames, routed to the process that asked
+    /// whether or not it is published in `hosts` (starting, shutting down).
+    pub reply_routes: Arc<HostReplyRoutes>,
     /// Per-plugin locks serialize lazy materialization so concurrent first-calls
     /// for one plugin spawn one subprocess without blocking other plugins.
     materialize_locks: parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -153,6 +156,7 @@ impl PythonRuntimeState {
             counters: PythonCounters::default(),
             event_sink: RwLock::new(None),
             host_request_sink: RwLock::new(None),
+            reply_routes: Arc::new(HostReplyRoutes::default()),
             materialize_locks: parking_lot::Mutex::new(HashMap::new()),
             sweep_started: AtomicBool::new(false),
             preparations: readiness::Preparations::default(),
@@ -392,6 +396,7 @@ impl PythonRuntimeState {
                 sandboxed: spec.sandboxed,
                 plugin_path: spec.plugin_path.clone(),
                 allow_network: spec.allow_network,
+                reply_routes: Arc::clone(&self.reply_routes),
             },
         )
         .await?;
