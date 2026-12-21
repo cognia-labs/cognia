@@ -20,7 +20,9 @@ import {
   type PluginTelemetryDelta,
 } from "@/lib/db/plugin-telemetry"
 import { addLatencyBuckets, emptyLatencyBuckets, latencyPercentile } from "./latency"
-import { HOUR_MS, getPluginTelemetryRecorder } from "./recorder"
+import { HOUR_MS, TELEMETRY_RETENTION_DAYS, getPluginTelemetryRecorder } from "./recorder"
+
+export { TELEMETRY_RETENTION_DAYS }
 
 export type PluginTelemetryRange = "24h" | "7d" | "30d"
 
@@ -44,8 +46,12 @@ export interface PluginTelemetryTotals {
   p90: number | null
   p95: number | null
   p99: number | null
-  /** Calls in the window of the same length right before this one. */
-  previousCalls: number
+  /**
+   * Calls in the window of the same length right before this one; `null` when
+   * that window reaches past what telemetry keeps ({@link TELEMETRY_RETENTION_DAYS}),
+   * so its calls are no longer known and no comparison can be made.
+   */
+  previousCalls: number | null
 }
 
 export interface PluginTelemetryByName {
@@ -199,7 +205,8 @@ export function summarizePluginTelemetry(
       p90: latencyPercentile(histogram, 0.9),
       p95: latencyPercentile(histogram, 0.95),
       p99: latencyPercentile(histogram, 0.99),
-      previousCalls,
+      previousCalls:
+        previousStart >= now - TELEMETRY_RETENTION_DAYS * 24 * HOUR_MS ? previousCalls : null,
     },
     byName: Array.from(byName.values())
       .map((entry) => ({

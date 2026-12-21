@@ -9,7 +9,12 @@ import {
   summarizePluginUsage,
   telemetryWindow,
 } from "./query"
-import { HOUR_MS, __resetPluginTelemetryForTesting, getPluginTelemetryRecorder } from "./recorder"
+import {
+  HOUR_MS,
+  TELEMETRY_RETENTION_DAYS,
+  __resetPluginTelemetryForTesting,
+  getPluginTelemetryRecorder,
+} from "./recorder"
 
 jest.mock("@/lib/db/plugin-telemetry", () => ({
   listPluginTelemetryRows: jest.fn(async () => []),
@@ -147,6 +152,43 @@ describe("summarizePluginTelemetry", () => {
       previousCalls: 0,
     })
     expect(summary.byName).toEqual([])
+  })
+})
+
+describe("the window before (U07)", () => {
+  const now = new Date(2026, 11, 18, 14, 25).getTime()
+  const DAY = 24 * HOUR_MS
+
+  // One call a day for the 60 days before `now`, then the 30-day prune.
+  const daily = Array.from({ length: 60 }, (_, day) => record(floorDay(now - (day + 1) * DAY)))
+  function floorDay(at: number): number {
+    const date = new Date(at)
+    date.setHours(12, 0, 0, 0)
+    return date.getTime()
+  }
+  const pruned = daily.filter((row) => row.hourStart >= now - TELEMETRY_RETENTION_DAYS * DAY)
+
+  it.each([
+    ["24h", 1],
+    ["7d", 7],
+  ] as const)(
+    "compares %s with the window before, which telemetry still keeps",
+    (range, expected) => {
+      expect(summarizePluginTelemetry("p", range, daily, now).totals.previousCalls).toBe(expected)
+      expect(summarizePluginTelemetry("p", range, pruned, now).totals.previousCalls).toBe(expected)
+    }
+  )
+
+  it("does not call the 30 days before the last 30 zero once they are pruned", () => {
+    // The window ends today, which had no call yet: the 29 days before it count.
+    expect(summarizePluginTelemetry("p", "30d", daily, now).totals).toMatchObject({
+      calls: 29,
+      previousCalls: null,
+    })
+    expect(summarizePluginTelemetry("p", "30d", pruned, now).totals).toMatchObject({
+      calls: 29,
+      previousCalls: null,
+    })
   })
 })
 

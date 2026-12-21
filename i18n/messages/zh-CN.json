@@ -40529,6 +40529,7 @@
         "calls": "调用次数",
         "deltaNew": "新增",
         "deltaTitle": "前 {range}：{count, plural, =0 {无调用} other {# 次调用}}",
+        "deltaUnavailable": "前 {range} 无数据：用量只保留 {days} 天",
         "failures": "{count, plural, =0 {无失败} other {# 次失败}}",
         "latency": "P95 延迟",
         "latencyP50": "P50 {value}",

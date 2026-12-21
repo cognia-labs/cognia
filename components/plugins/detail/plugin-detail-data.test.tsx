@@ -142,6 +142,23 @@ describe("PluginDetailData", () => {
     expect(mockTelemetry).toHaveBeenLastCalledWith("alpha", "7d")
   })
 
+  it.each([
+    [3, 'kpi.deltaTitle:{"count":3,"range":"range.day"}'],
+    [null, 'kpi.deltaUnavailable:{"range":"range.day","days":30}'],
+  ])("titles the calls with the window before: %s (U07)", (previousCalls, title) => {
+    mockPlugin = makeRow({})
+    mockTelemetry.mockReturnValue({
+      loading: false,
+      summary: {
+        series: [{ start: 0, calls: 4, failures: 0 }],
+        totals: { calls: 4, failures: 0, successRate: 1, previousCalls },
+        byName: [],
+      },
+    })
+    render(<PluginDetailData pluginId="alpha" />)
+    expect(screen.getByText("kpi.calls").closest("span")).toHaveAttribute("title", title)
+  })
+
   it("keeps remote plugin calls distinct from local telemetry", () => {
     mockPlugin = makeRow({})
     mockMirrored.mockReturnValue(true)

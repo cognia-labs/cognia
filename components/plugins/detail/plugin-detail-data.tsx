@@ -38,7 +38,11 @@ import {
 import { Button } from "@/components/ui/button"
 import { usePluginTelemetry } from "@/hooks/plugins/use-plugin-telemetry"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
-import { PLUGIN_TELEMETRY_RANGES, type PluginTelemetryRange } from "@/lib/plugin/telemetry/query"
+import {
+  PLUGIN_TELEMETRY_RANGES,
+  TELEMETRY_RETENTION_DAYS,
+  type PluginTelemetryRange,
+} from "@/lib/plugin/telemetry/query"
 import { PluginUsageRing, successRateTone } from "./plugin-usage-ring"
 import { Skeleton } from "@/components/ui/skeleton"
 import { usePluginRow } from "@/hooks/plugins"
@@ -244,7 +248,14 @@ function Telemetry({ pluginId }: { pluginId: string }) {
           <>
             <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
               <span
-                title={t("kpi.deltaTitle", { count: totals.previousCalls, range: labels[range] })}
+                title={
+                  totals.previousCalls === null
+                    ? t("kpi.deltaUnavailable", {
+                        range: labels[range],
+                        days: TELEMETRY_RETENTION_DAYS,
+                      })
+                    : t("kpi.deltaTitle", { count: totals.previousCalls, range: labels[range] })
+                }
               >
                 {t("kpi.calls")} <strong>{format.number(totals.calls)}</strong>
               </span>

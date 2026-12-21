@@ -33,6 +33,7 @@
     "calls": "Calls",
     "deltaNew": "New",
     "deltaTitle": "{count, plural, =0 {No calls} one {# call} other {# calls}} in the previous {range}",
+    "deltaUnavailable": "No data for the previous {range}: usage is kept for {days} days",
     "failures": "{count, plural, =0 {No failures} one {# failure} other {# failures}}",
     "latency": "P95 latency",
     "latencyP50": "P50 {value}",
