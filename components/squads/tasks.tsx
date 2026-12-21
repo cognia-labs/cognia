@@ -58,24 +58,9 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { gatherTeamTwins } from "@/lib/squads/teammate/twin-context"
 import { rankAssigneesForTask } from "@/lib/squads/teammate/twin-expertise-hints"
 import type { TeamTwinSummary } from "@/lib/squads/team-run-context"
+import { priorityAccent } from "./priority-accent"
 
 const log = createLogger("agentTeams.tasks")
-
-/** Left-border accent color keyed to task priority. */
-function priorityAccent(priority?: string): string {
-  switch (priority) {
-    case "critical":
-      return "border-l-red-500"
-    case "high":
-      return "border-l-amber-500"
-    case "low":
-      return "border-l-blue-500"
-    case "background":
-      return "border-l-slate-400"
-    default:
-      return "border-l-border"
-  }
-}
 
 const PRIORITIES: ReadonlyArray<{ value: string; labelKey: string }> = [
   { value: "critical", labelKey: "critical" },

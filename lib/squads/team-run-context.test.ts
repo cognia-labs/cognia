@@ -63,8 +63,15 @@ describe("TeamRunContext registry", () => {
     const first = fakeCtx("one")
     registerTeamRunContext(first)
     expect(getTeamRunContextForTeam("team-1")).toBe(first)
-    registerTeamRunContext(fakeCtx("two"))
+    const second = fakeCtx("two")
+    const releaseReservation = jest.fn()
+    second.storeWriter.claimTaskForDispatch = () => ({ ok: true, releaseReservation })
+    registerTeamRunContext(second)
     expect(getTeamRunContextForTeam("team-1")).toBeUndefined()
+    unregisterTeamRunContext("one")
+    const current = getTeamRunContextForTeam("team-1")
+    const claim = current?.storeWriter.claimTaskForDispatch?.("team-1", "t")
+    expect(claim?.releaseReservation).toBe(releaseReservation)
   })
 
   it("uses the Host plan root for adapted team prompts and the real source root for summaries", async () => {

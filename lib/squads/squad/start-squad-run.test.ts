@@ -664,6 +664,23 @@ describe("mintSquadRunId", () => {
 describe("startSquadRun: a conversation in an SSH workspace (ADR-0082, 2026-12-17)", () => {
   const BINDING = { kind: "ssh" as const, profileId: "ssh-1", remoteRoot: "/srv/app" }
 
+  it("never falls back to a local checkout for a lost graph lease or an untrusted selection", async () => {
+    const h = harness()
+    const cwd = jest.fn(async () => "/local")
+    h.deps.resolveSessionCwd = cwd
+    h.deps.resolveRemoteWorkspace = async () => null
+    for (const extra of [
+      { session: { ...session(), workflowSelectionRequired: true } },
+      { session: session(), workflowWorkspaceId: "external" },
+    ])
+      expect(await start(h, extra)).toMatchObject({
+        started: false,
+        reason: "workspace_unreadable",
+      })
+    expect(cwd).not.toHaveBeenCalled()
+    expect(h.runCalls).toHaveLength(0)
+  })
+
   it("judges readiness for the folder, freezes it with the run, and runs there", async () => {
     const h = harness()
     const read = jest.fn(async () => BINDING)

@@ -27,6 +27,7 @@ import type { AgentExecutionEnvironment } from "@/lib/ai/agent/execution/local-t
 import type { DurableChildControl, DurableTeamCoordinator } from "./durable-runtime"
 import { isStoredChildReplaySafe } from "@cognia/agent-orchestration/coordinator"
 import { tokenize } from "@/lib/terminal/completion/tokenize"
+import { sleepUnlessAborted } from "@/lib/network/http-retry"
 
 export interface BeginDurableDispatchInput {
   coordinator: DurableTeamCoordinator
@@ -37,6 +38,8 @@ export interface BeginDurableDispatchInput {
   access: "read" | "write"
   taskKind?: "general" | "code" | "ui"
   repositoryId: string
+  /** A live scheduler may wait for an operator resume until its step is cancelled. */
+  signal?: AbortSignal
   fileOwnership?: string[]
   runtime?: string
   executorRegistry?: import("@cognia/plugin-contract/types/agent/agent-team-runtime").AgentTeamChildRun["executorRegistry"]
@@ -83,6 +86,47 @@ function redactedJson(value: unknown): string {
 
 class DispatchControlConflictError extends Error {}
 
+class DispatchStoppedError extends DispatchControlConflictError {
+  readonly name = "AbortError"
+  readonly retryable = false
+}
+
+type DispatchRun = Awaited<ReturnType<DurableTeamCoordinator["store"]["getRun"]>>
+
+function pausedForOperator(run: DispatchRun): boolean {
+  return (
+    (run?.status === "pausing" || run?.status === "paused") &&
+    run.stop?.state !== "requested" &&
+    run.stop?.state !== "unconfirmed"
+  )
+}
+
+/** The controller can run in another process. Re-read the durable decision outside
+ * any write transaction so pause, resume and stop can all make progress. */
+export async function waitForSquadDispatch(
+  store: DurableTeamCoordinator["store"],
+  runId: string,
+  signal: AbortSignal
+): Promise<void> {
+  for (;;) {
+    signal.throwIfAborted()
+    const run = await store.getRun(runId)
+    signal.throwIfAborted()
+    if (!pausedForOperator(run)) {
+      if (
+        run?.status === "cancelled" ||
+        run?.status === "terminated" ||
+        run?.stop?.state === "requested"
+      )
+        throw new DispatchStoppedError("Squad stopped before dispatch")
+      const plan = planDispatchAttempt(undefined, run)
+      if (plan.kind === "conflict") throw new DispatchControlConflictError(plan.reason)
+      return
+    }
+    await sleepUnlessAborted(250, signal)
+  }
+}
+
 export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
   const now = input.now ?? Date.now
   let childRunId = id()
@@ -91,11 +135,13 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
   let previousFailures = 0
   let dispatchEpoch = 0
   let admissionRefusal: string | undefined
-  const startedAt = now()
+  let startedAt = now()
   const store = input.coordinator.store
   try {
-    await store.atomically(async (tx) => {
+    const register = async (tx: typeof store) => {
       const run = await tx.getRun(input.runId)
+      input.signal?.throwIfAborted()
+      if (input.signal && pausedForOperator(run)) return input.signal
       const plan = planDispatchAttempt(
         await tx.findLatestChild(input.runId, input.taskId, input.teammateId),
         run
@@ -165,10 +211,18 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
           tx
         )
       }
-    })
+    }
+    // Pause can race the board claim and teammate preparation. It consumes
+    // neither a child attempt nor a workflow retry.
+    for (;;) {
+      const paused = await store.atomically(register)
+      if (!paused) break
+      await waitForSquadDispatch(store, input.runId, paused)
+      startedAt = now()
+    }
     if (admissionRefusal) throw new DispatchControlConflictError(admissionRefusal)
   } catch (error) {
-    if (error instanceof DispatchControlConflictError) throw error
+    if (error instanceof DispatchControlConflictError || input.signal?.aborted) throw error
     const parking = await Promise.allSettled([
       (async () => {
         const child = await store.getChild(childRunId)

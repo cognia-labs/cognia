@@ -82,6 +82,7 @@ export type SquadPlanApprovalDelegate = (
 
 export interface StartSquadRunInput {
   localAuthorization?: LocalPersonRun
+  workflowWorkspaceId?: string
   squadId: string
   /** Seeded as the Squad's objective. A blank goal leaves the existing one. */
   goal: string
@@ -241,7 +242,8 @@ export interface StartSquadRunDeps {
   evaluateReadiness?: (
     team: AgentTeam,
     teammates: readonly AgentTeammate[],
-    remoteWorkspace?: SessionSshWorkspaceBinding
+    remoteWorkspace?: SessionSshWorkspaceBinding,
+    workflowWorkspace?: import("@/lib/task-workspace/remote-workflow").WorkflowSquadRef
   ) => Promise<SquadReadiness>
   /** The team's open run, if any. */
   findLiveRun?: (teamId: string) => Promise<{ id: string } | undefined>
@@ -268,6 +270,7 @@ export interface StartSquadRunDeps {
     planApprovalDelegate?: SquadPlanApprovalDelegate
     requirePlanApprovalFloor?: boolean
     permissionCeiling?: AgentPermissionCeiling
+    workflowWorkspace?: import("@/lib/task-workspace/remote-workflow").WorkflowSquadRef
     sessionWorkingDir?: string
     entryPersona?: { id: string; name: string; systemPrompt: string }
     knowledgeAccess?: KnowledgeReadingAccess
@@ -301,13 +304,15 @@ async function defaultLoadStore(): Promise<SquadStoreLike> {
 async function defaultEvaluateReadiness(
   team: AgentTeam,
   teammates: readonly AgentTeammate[],
-  remoteWorkspace?: SessionSshWorkspaceBinding
+  remoteWorkspace?: SessionSshWorkspaceBinding,
+  workflowWorkspace?: import("@/lib/task-workspace/remote-workflow").WorkflowSquadRef
 ): Promise<SquadReadiness> {
   const { evaluateSquadReadiness } = await import("@/lib/squads/squad-readiness")
   return evaluateSquadReadiness({
     team,
     teammates,
     ...(remoteWorkspace ? { remoteWorkspace: { binding: remoteWorkspace } } : {}),
+    ...(workflowWorkspace ? { workflowWorkspace } : {}),
   })
 }
 
@@ -358,6 +363,7 @@ async function defaultRunLifecycle(
     ...(input.planApprovalDelegate ? { planApprovalDelegate: input.planApprovalDelegate } : {}),
     ...(input.requirePlanApprovalFloor ? { requirePlanApprovalFloor: true } : {}),
     ...(input.permissionCeiling ? { permissionCeiling: input.permissionCeiling } : {}),
+    ...(input.workflowWorkspace ? { workflowWorkspace: input.workflowWorkspace } : {}),
     ...(input.sessionWorkingDir ? { sessionWorkingDir: input.sessionWorkingDir } : {}),
     ...(input.entryPersona ? { entryPersona: input.entryPersona } : {}),
     ...(input.knowledgeAccess ? { knowledgeAccess: input.knowledgeAccess } : {}),
@@ -478,14 +484,70 @@ export async function startSquadRun(
     }
   }
 
+  let workflowWorkspace: import("@/lib/task-workspace/remote-workflow").WorkflowSquadRef | undefined
+  try {
+    const { assertWorkflowChoice, selectWorkflowWorkspace, requiresWorkflowChoice } =
+      await import("@/lib/task-workspace/workflow-selection")
+    const { requireWorkflowSquad } = await import("@/lib/task-workspace/remote-workflow")
+    const frozen = input.executionConstraints
+    const sessionId = frozen?.sessionId ?? input.session?.id
+    if (input.workflowWorkspaceId !== undefined) {
+      if (
+        !sessionId ||
+        frozen ||
+        remoteWorkspace ||
+        input.localAuthorization !==
+          (await import("@/lib/execution/acting-authority")).LOCAL_PERSON_RUN
+      )
+        throw new Error("A workflow selection requires a local user")
+      await selectWorkflowWorkspace(input.workflowWorkspaceId, { sessionId, squadId })
+    }
+    const lease = sessionId ? assertWorkflowChoice({ sessionId, squadId }) : undefined
+    if (requiresWorkflowChoice(input.session) && !lease)
+      throw new Error("Workflow selection required")
+    if (frozen && "workflowWorkspace" in frozen) {
+      workflowWorkspace = frozen.workflowWorkspace as typeof workflowWorkspace
+      if (
+        !workflowWorkspace ||
+        workflowWorkspace.sessionId !== sessionId ||
+        workflowWorkspace.squadId !== squadId
+      )
+        throw new Error("Invalid workflow selection")
+      requireWorkflowSquad(workflowWorkspace)
+    } else if (lease && sessionId) {
+      if (
+        frozen ||
+        input.localAuthorization !==
+          (await import("@/lib/execution/acting-authority")).LOCAL_PERSON_RUN
+      )
+        throw new Error("Missing workflow authority")
+      workflowWorkspace = { sessionId, squadId, key: lease.proposalKey }
+      requireWorkflowSquad(workflowWorkspace)
+    }
+    if (
+      workflowWorkspace &&
+      (remoteWorkspace ||
+        input.delivery ||
+        input.session?.projectThread ||
+        input.session?.collaboration ||
+        squad.config?.repositories?.length ||
+        squad.config?.environmentRef)
+    )
+      throw new Error("Incompatible Squad workspace")
+  } catch {
+    return { started: false, reason: "workspace_unreadable", ...named }
+  }
+
   // 1. Readiness. Blocked Squads stay visible and editable. They do not run.
   const teammates = (store.getTeammates(squadId) as AgentTeammate[] | undefined) ?? []
   let readiness: SquadReadiness
   try {
     const evaluate = deps.evaluateReadiness ?? defaultEvaluateReadiness
-    readiness = remoteWorkspace
-      ? await evaluate(squad, teammates, remoteWorkspace)
-      : await evaluate(squad, teammates)
+    readiness = workflowWorkspace
+      ? await evaluate(squad, teammates, undefined, workflowWorkspace)
+      : remoteWorkspace
+        ? await evaluate(squad, teammates, remoteWorkspace)
+        : await evaluate(squad, teammates)
   } catch {
     return { started: false, reason: "dispatch_error", ...named }
   }
@@ -526,7 +588,7 @@ export async function startSquadRun(
   // lifecycle prefers this only when the Squad has not named its own
   // repositories. A conversation in an SSH workspace has no local directory.
   const sessionWorkingDir =
-    input.session && !remoteWorkspace
+    input.session && !remoteWorkspace && !workflowWorkspace
       ? await (deps.resolveSessionCwd ?? defaultResolveSessionCwd)(input.session).catch(() => null)
       : null
 
@@ -589,6 +651,7 @@ export async function startSquadRun(
         teamConfig: delivery?.ok ? delivery.teamConfig : ownTeamConfig,
         ...(input.session ? { sessionId: input.session.id } : {}),
         ...(sessionWorkingDir ? { sessionWorkingDir } : {}),
+        ...(workflowWorkspace ? { workflowWorkspace } : {}),
         // The app-side `SshSquadFrozenConstraints` field (validated on read).
         ...(remoteWorkspace ? { remoteWorkspace } : {}),
         ...(entryPersona ? { entryPersona } : {}),
@@ -710,6 +773,7 @@ export async function startSquadRun(
         teamId: squadId,
         runId,
         ...executionConstraints,
+        ...(workflowWorkspace ? { workflowWorkspace } : {}),
         ...(remoteWorkspace ? { remoteWorkspace } : {}),
         ...(input.planApprovalDelegate ? { planApprovalDelegate: input.planApprovalDelegate } : {}),
         ...(input.executionOrigin ? { executionOrigin: input.executionOrigin } : {}),

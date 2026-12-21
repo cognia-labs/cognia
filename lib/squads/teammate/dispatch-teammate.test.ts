@@ -617,6 +617,33 @@ beforeEach(() => {
   __resetFusionScopesForTesting()
 })
 
+describe("dispatchTeammate — workflow workspace", () => {
+  it.each([
+    { access: "write" as const },
+    { access: "read" as const, repositoryId: "primary" },
+    { access: "read" as const, fileOwnership: ["workflow.json"] },
+  ])(
+    "rejects repository access %j before admitting a child or opening a workspace",
+    async (request) => {
+      isTauriMock.mockReturnValue(true)
+      const { ctx } = makeCtx(makeTeammate())
+      await expect(
+        dispatchTeammate(
+          {
+            ...ctx,
+            workflowWorkspace: { sessionId: "parent", squadId: ctx.teamId, key: "graph" },
+          },
+          { taskId: "t1", prompt: "work", ...request }
+        )
+      ).rejects.toThrow("Workflow teammates cannot request repository ownership")
+      expect(beginDurableDispatchMock).not.toHaveBeenCalled()
+      expect(openRegistryWorkspaceMock).not.toHaveBeenCalled()
+      expect(runAndCaptureMock).not.toHaveBeenCalled()
+      expect(executeAgentMock).not.toHaveBeenCalled()
+    }
+  )
+})
+
 describe("dispatchTeammate — text-only fallback", () => {
   it.each([
     ["stdio", false, "acp", undefined, true],
@@ -983,10 +1010,13 @@ describe("dispatchTeammate — durable execution environment", () => {
   it("does not write task status when admission rejects before acquiring an epoch", async () => {
     beginDurableDispatchMock.mockRejectedValue(new Error("Child already has an active dispatch"))
     const { ctx, storeWriter } = makeCtx(makeTeammate())
+    const updateTask = jest.fn()
+    ctx.storeWriter.updateTask = updateTask
     await expect(
       dispatchTeammate(ctx, { taskId: "t1", prompt: "work", recordToStore: true })
     ).rejects.toThrow("Child already has an active dispatch")
     expect(storeWriter.setTaskStatus).not.toHaveBeenCalled()
+    expect(updateTask).not.toHaveBeenCalled()
   })
   it("does not fail a newer completed task after stale-epoch rejection", async () => {
     const projectIfCurrent = jest.fn(async (_project: () => void) => false)

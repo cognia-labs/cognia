@@ -185,6 +185,16 @@ export interface RunTeamLifecycleDeps {
   executionOrigin?: import("@/types/execution/origin").ExecutionOrigin
   knowledgeAccess?: import("@/lib/knowledge-base/runtime/progressive-reading").KnowledgeReadingAccess
   /**
+   * The remote workflow workspace admission this Squad run works in: the
+   * parent session, the Squad, and the proposal key it was admitted under.
+   * Checked against the live remote-workflow session before the run starts and
+   * again when the durable coordinator prepares it; the run then works in the
+   * workflow graph and drops the Squad's `config.workingDir`. It cannot be
+   * combined with `remoteWorkspace`, `sessionWorkingDir`, configured
+   * repositories or an environment ref; such a run ends early as failed.
+   */
+  workflowWorkspace?: import("@/lib/task-workspace/remote-workflow").WorkflowSquadRef
+  /**
    * The conversation's resolved working directory (ADR-0144), when the surface
    * that started this run has one.
    *
@@ -460,18 +470,32 @@ export async function runTeamLifecycle(
     // primary-repository path, and both dispatch paths). A local clone: the
     // store still holds what the Squad was configured with, because the
     // conversation's directory belongs to this run, not to the Squad.
-    const team: AgentTeam = deps.remoteWorkspace
-      ? (await import("./workspace/ssh-workspace-controller")).sshSquadTeamView(
-          storedTeam,
-          deps.remoteWorkspace
-        )
-      : deps.sessionWorkingDir &&
-          !(storedTeam.config.repositories && storedTeam.config.repositories.length > 0)
-        ? {
-            ...storedTeam,
-            config: { ...storedTeam.config, workingDir: deps.sessionWorkingDir },
-          }
-        : storedTeam
+    if (deps.workflowWorkspace) {
+      const { requireWorkflowSquad } = await import("@/lib/task-workspace/remote-workflow")
+      requireWorkflowSquad(deps.workflowWorkspace)
+      if (
+        deps.workflowWorkspace.squadId !== teamId ||
+        deps.remoteWorkspace ||
+        deps.sessionWorkingDir ||
+        storedTeam.config.repositories?.length ||
+        storedTeam.config.environmentRef
+      )
+        return await finishEarlyExit("failed", "Incompatible Squad workspace")
+    }
+    const team: AgentTeam = deps.workflowWorkspace
+      ? { ...storedTeam, config: { ...storedTeam.config, workingDir: undefined } }
+      : deps.remoteWorkspace
+        ? (await import("./workspace/ssh-workspace-controller")).sshSquadTeamView(
+            storedTeam,
+            deps.remoteWorkspace
+          )
+        : deps.sessionWorkingDir &&
+            !(storedTeam.config.repositories && storedTeam.config.repositories.length > 0)
+          ? {
+              ...storedTeam,
+              config: { ...storedTeam.config, workingDir: deps.sessionWorkingDir },
+            }
+          : storedTeam
     const allMembers = deps.storeReader.getTeammates(teamId)
     const workers = allMembers.filter((m) => m.role === "teammate")
     if (workers.length === 0) {
@@ -616,100 +640,107 @@ export async function runTeamLifecycle(
     {
       try {
         const { getDurableTeamCoordinator } = await import("./durable/durable-runtime")
-        await getDurableTeamCoordinator().prepareRun(team, runId)
-        if (!team.config.environmentRef) {
-          throw new Error("missing_environment_ref")
-        }
-        const [{ getProjectEnvironmentVersion }, { createLocalTauriExecutionEnvironment }] =
-          await Promise.all([
-            import("@/lib/db/project-environments"),
-            import("@/lib/ai/agent/execution/local-tauri-environment"),
-          ])
-        const profile = await getProjectEnvironmentVersion(team.config.environmentRef.versionId)
-        if (!profile || profile.environmentId !== team.config.environmentRef.environmentId) {
-          throw new Error("environment_not_found")
-        }
-        const primary = team.config.repositories?.find(
-          (repository) => repository.role === "primary"
-        )
-        const repositoryPath = primary?.path ?? team.config.workingDir
-        if (!repositoryPath) throw new Error("missing_primary_repository")
-        // Capability truth comes from the host adapter, never from the team's
-        // requested policy. Unsupported sandbox/network guarantees therefore
-        // fail closed instead of being treated as capabilities by declaration.
-        if (!workspaceController) {
-          throw new Error("workspace_controller_unavailable")
-        }
-        const setupAdapter = createLocalTauriExecutionEnvironment()
-        const controller = workspaceController
-        const remote = sshController
-        const adapter = createLocalTauriExecutionEnvironment({
-          // A member worktree on an SSH host has no OS sandbox or network
-          // policy this desktop can enforce: a profile that requires either
-          // fails admission (`environment_unenforceable`).
-          ...(remote ? { sandboxSupported: false, networkPolicySupported: false } : {}),
-          // Admission validates and freezes the profile; setup itself runs only
-          // after the Registry alias exists, never against the live checkout.
-          executeSetup: async () => ({ success: true }),
-          openWorkspace: async (input) => {
-            const repositoryId =
-              configuredRoots.find((root) => root.sourceRoot === input.repositoryPath)
-                ?.logicalRootId ??
-              primary?.id ??
-              "primary"
-            const lease = await controller.openDispatch({
-              taskId: input.taskId,
-              teammateId: input.teammateId,
-              repositoryId,
-              childRunId: input.childRunId,
-            })
-            try {
-              if (remote) await remote.runSetup(input.profile.profile, lease.primaryAlias)
-              else
-                await setupAdapter.prepare(input.profile.profile, lease.primaryAlias, {
-                  executionRunId: `execution:team:${input.runId}`,
-                })
-            } catch (error) {
-              try {
-                await lease.abort()
-              } catch (cleanupError) {
-                throw new AggregateError(
-                  [error, cleanupError],
-                  "Workspace setup and lease cleanup failed",
-                  { cause: error }
-                )
-              }
-              throw error
-            }
-            return {
-              executionRoot: lease.primaryAlias,
-              additionalAliases: [...lease.additionalAliases],
-              workspaceRunId: lease.run.runId,
-              ...(lease.branch ? { branch: lease.branch } : {}),
-              settle: lease.settle,
-            }
-          },
-        })
-        const prepared = await adapter.prepare(profile, repositoryPath)
-        durableEnvironment = {
-          adapter,
-          profile: Object.freeze(structuredClone(profile)),
-          preparedByRepository: new Map([[primary?.id ?? "primary", prepared]]),
-        }
-        if (remote) {
-          // Recovery on the host: worktrees of runs that ended without their
-          // cleanup go, the remote queue finishes what a drop interrupted, and
-          // the tasks this run already completed come back as candidates.
-          // Hygiene, not admission: only a host that went away stops the run.
-          const { sshSquadWaitReason } = await import("./workspace/ssh-workspace-controller")
-          await remote.prune().catch((error: unknown) => {
-            if (sshSquadWaitReason(error)) throw error
-          })
-          const { listAgentTeamChildRuns } = await import("@/lib/db/agent-team-runtime")
-          await remote.recover(
-            await listAgentTeamChildRuns(runId),
-            (teammateId) => allMembers.find((member) => member.id === teammateId)?.name
+        const coordinator = getDurableTeamCoordinator()
+        if (deps.workflowWorkspace) {
+          await coordinator.prepareRun(team, runId, "workflow-graph")
+          const { requireWorkflowSquad } = await import("@/lib/task-workspace/remote-workflow")
+          await requireWorkflowSquad(deps.workflowWorkspace).check()
+        } else {
+          await coordinator.prepareRun(team, runId)
+          if (!team.config.environmentRef) {
+            throw new Error("missing_environment_ref")
+          }
+          const [{ getProjectEnvironmentVersion }, { createLocalTauriExecutionEnvironment }] =
+            await Promise.all([
+              import("@/lib/db/project-environments"),
+              import("@/lib/ai/agent/execution/local-tauri-environment"),
+            ])
+          const profile = await getProjectEnvironmentVersion(team.config.environmentRef.versionId)
+          if (!profile || profile.environmentId !== team.config.environmentRef.environmentId) {
+            throw new Error("environment_not_found")
+          }
+          const primary = team.config.repositories?.find(
+            (repository) => repository.role === "primary"
           )
+          const repositoryPath = primary?.path ?? team.config.workingDir
+          if (!repositoryPath) throw new Error("missing_primary_repository")
+          // Capability truth comes from the host adapter, never from the team's
+          // requested policy. Unsupported sandbox/network guarantees therefore
+          // fail closed instead of being treated as capabilities by declaration.
+          if (!workspaceController) {
+            throw new Error("workspace_controller_unavailable")
+          }
+          const setupAdapter = createLocalTauriExecutionEnvironment()
+          const controller = workspaceController
+          const remote = sshController
+          const adapter = createLocalTauriExecutionEnvironment({
+            // A member worktree on an SSH host has no OS sandbox or network
+            // policy this desktop can enforce: a profile that requires either
+            // fails admission (`environment_unenforceable`).
+            ...(remote ? { sandboxSupported: false, networkPolicySupported: false } : {}),
+            // Admission validates and freezes the profile; setup itself runs only
+            // after the Registry alias exists, never against the live checkout.
+            executeSetup: async () => ({ success: true }),
+            openWorkspace: async (input) => {
+              const repositoryId =
+                configuredRoots.find((root) => root.sourceRoot === input.repositoryPath)
+                  ?.logicalRootId ??
+                primary?.id ??
+                "primary"
+              const lease = await controller.openDispatch({
+                taskId: input.taskId,
+                teammateId: input.teammateId,
+                repositoryId,
+                childRunId: input.childRunId,
+              })
+              try {
+                if (remote) await remote.runSetup(input.profile.profile, lease.primaryAlias)
+                else
+                  await setupAdapter.prepare(input.profile.profile, lease.primaryAlias, {
+                    executionRunId: `execution:team:${input.runId}`,
+                  })
+              } catch (error) {
+                try {
+                  await lease.abort()
+                } catch (cleanupError) {
+                  throw new AggregateError(
+                    [error, cleanupError],
+                    "Workspace setup and lease cleanup failed",
+                    { cause: error }
+                  )
+                }
+                throw error
+              }
+              return {
+                executionRoot: lease.primaryAlias,
+                additionalAliases: [...lease.additionalAliases],
+                workspaceRunId: lease.run.runId,
+                ...(lease.branch ? { branch: lease.branch } : {}),
+                settle: lease.settle,
+              }
+            },
+          })
+          const prepared = await adapter.prepare(profile, repositoryPath)
+          durableEnvironment = {
+            adapter,
+            profile: Object.freeze(structuredClone(profile)),
+            preparedByRepository: new Map([[primary?.id ?? "primary", prepared]]),
+          }
+          if (remote) {
+            // Recovery on the host: worktrees of runs that ended without their
+            // cleanup go, the remote queue finishes what a drop interrupted, and
+            // the tasks this run already completed come back as candidates.
+            // Hygiene, not admission: only a host that went away stops the run.
+            const { sshSquadWaitReason } = await import("./workspace/ssh-workspace-controller")
+            await remote.prune().catch((error: unknown) => {
+              if (sshSquadWaitReason(error)) throw error
+            })
+            const { listAgentTeamChildRuns } = await import("@/lib/db/agent-team-runtime")
+            await remote.recover(
+              await listAgentTeamChildRuns(runId),
+              (teammateId) => allMembers.find((member) => member.id === teammateId)?.name
+            )
+          }
         }
       } catch (error) {
         // A host that does not answer, cannot be vouched for, or a folder that
@@ -1337,6 +1368,7 @@ export async function runTeamLifecycle(
     // getTeamRunContext(runId); registering before synthesis lets the planner
     // dispatch a teammate to author the pattern composition.
     registerTeamRunContext({
+      ...(deps.workflowWorkspace ? { workflowWorkspace: deps.workflowWorkspace } : {}),
       runId,
       teamId,
       ...(deps.traceId ? { traceId: deps.traceId } : {}),

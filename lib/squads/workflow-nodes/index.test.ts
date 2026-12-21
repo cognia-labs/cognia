@@ -180,6 +180,68 @@ describe("workflow dispatch retry admission", () => {
   beforeEach(fixture.restore)
   afterAll(fixture.dispose)
 
+  it.each(["upstream", "teammate"])(
+    "releases a scheduler reservation when a stop races %s preparation",
+    async (stage) => {
+      await retryStore.createRun({
+        ...contractRun({ status: "running" }),
+        executionConstraints: undefined,
+      })
+      const releaseReservation = jest.fn()
+      getTeamRunContext.mockReturnValue({
+        runId: "run-1",
+        teamId: "team-1",
+        team: { id: "team-1" },
+        storeWriter: { claimTaskForDispatch: () => ({ ok: true, releaseReservation }) },
+      })
+      const interrupted = stage === "upstream" ? readDependencyResults : dispatchTeammate
+      interrupted.mockRejectedValueOnce(new DOMException("Stopping", "AbortError"))
+      await expect(dispatchTeamTask(ctx({ teamId: "team-1", taskId: "t1" }))).rejects.toMatchObject(
+        {
+          name: "AbortError",
+        }
+      )
+      expect(releaseReservation).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it.each(["resume", "stop"] as const)(
+    "defers the board claim while paused and handles %s without retrying",
+    async (action) => {
+      await retryStore.createRun({
+        ...contractRun({ status: "paused" }),
+        executionConstraints: undefined,
+      })
+      const claimTaskForDispatch = jest.fn(() => ({ ok: true }))
+      getTeamRunContext.mockReturnValue({
+        runId: "run-1",
+        teamId: "team-1",
+        team: { id: "team-1" },
+        storeWriter: { claimTaskForDispatch },
+      })
+      dispatchTeammate.mockResolvedValue({ text: "done", teammateId: "mate", teammateName: "Mate" })
+      const controller = new AbortController()
+      const pending = dispatchTeamTask({
+        ...ctx({ teamId: "team-1", taskId: "t1" }),
+        signal: controller.signal,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(claimTaskForDispatch).not.toHaveBeenCalled()
+      expect(dispatchTeammate).not.toHaveBeenCalled()
+      if (action === "stop") {
+        controller.abort()
+        await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+        expect(claimTaskForDispatch).not.toHaveBeenCalled()
+        expect(dispatchTeammate).not.toHaveBeenCalled()
+      } else {
+        await retryStore.updateRun("run-1", { status: "running" })
+        await pending
+        expect(claimTaskForDispatch).toHaveBeenCalledTimes(1)
+        expect(dispatchTeammate).toHaveBeenCalledTimes(1)
+      }
+    }
+  )
+
   it.each(["completed", "failed", "cancelled", "terminated"] as const)(
     "leaves a terminal durable %s run alone",
     async (status) => {

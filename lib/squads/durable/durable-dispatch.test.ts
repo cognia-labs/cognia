@@ -6,6 +6,7 @@ import type { ProjectEnvironmentVersion } from "@cognia/plugin-contract/types/pr
 import { createLocalTauriExecutionEnvironment } from "@/lib/ai/agent/execution/local-tauri-environment"
 import { createDurableTeamCoordinator } from "./durable-runtime"
 import { beginDurableDispatch } from "./durable-dispatch"
+import { controlDurableRun } from "./durable-control"
 import { createExecutionRun } from "@/lib/db/execution-runs"
 import { createRunInterrupt } from "@/lib/execution/run-control"
 import { WorkerDetachedError, WorkerRpcPool } from "../workers/worker-rpc-pool"
@@ -86,6 +87,48 @@ describe("durable dispatch bridge", () => {
     if (start) await dispatch.startLocalExecution()
     return { coordinator, input, dispatch }
   }
+
+  it.each(["resume", "stop", "abort"] as const)(
+    "waits outside the transaction when pause wins before the first child, then handles %s",
+    async (action) => {
+      const coordinator = createDurableTeamCoordinator()
+      const runId = "paused-before-admission"
+      await coordinator.prepareRun(team, runId)
+      await controlDurableRun(runId, "pause", { coordinator })
+      const controller = new AbortController()
+      const pending = beginDurableDispatch({
+        coordinator,
+        team,
+        runId,
+        teammateId: "mate",
+        taskId: "task",
+        access: "read",
+        repositoryId: "primary",
+        signal: controller.signal,
+      })
+      const settled = jest.fn()
+      void pending.then(settled, settled)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(settled).not.toHaveBeenCalled()
+      expect(await runtimeDb.listAgentTeamChildRuns(runId)).toEqual([])
+      if (action === "abort") controller.abort()
+      else await controlDurableRun(runId, action, { coordinator })
+      if (action === "resume") {
+        const dispatch = await pending
+        expect(await runtimeDb.listAgentTeamChildRuns(runId)).toMatchObject([
+          { id: dispatch.childRunId, attempt: 1 },
+        ])
+        await dispatch.run(async () => "result")
+        dispatch.dispose()
+      } else {
+        await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+        expect(await runtimeDb.listAgentTeamChildRuns(runId)).toEqual([])
+        expect((await coordinator.store.getRun(runId))?.status).toBe(
+          action === "stop" ? "cancelled" : "paused"
+        )
+      }
+    }
+  )
 
   it.each([
     "grant_revoked",

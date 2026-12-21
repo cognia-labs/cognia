@@ -175,6 +175,7 @@ export interface SquadReadinessDeps {
 }
 
 export interface EvaluateSquadReadinessInput {
+  workflowWorkspace?: import("@/lib/task-workspace/remote-workflow").WorkflowSquadRef
   team: Pick<AgentTeam, "id" | "config">
   /** The roster. Omit to skip the teammate rules (a definition-only check). */
   teammates?: readonly (Pick<AgentTeammate, "role"> &
@@ -365,7 +366,19 @@ export async function evaluateSquadReadiness(
   const primaries = (config.repositories ?? []).filter(
     (repository) => repository.role === "primary"
   )
-  if (remote) {
+  const graph = input.workflowWorkspace
+  if (graph) {
+    const { requireWorkflowSquad } = await import("@/lib/task-workspace/remote-workflow")
+    if (
+      graph.squadId !== input.team.id ||
+      remote ||
+      config.repositories?.length ||
+      config.environmentRef
+    )
+      throw new Error("Incompatible workflow workspace")
+    await requireWorkflowSquad(graph).check()
+  }
+  if (remote || graph) {
     // The folder on the host is the run's one repository.
     if ((config.repositories?.length ?? 0) > 1) {
       blockers.push({
@@ -413,7 +426,7 @@ export async function evaluateSquadReadiness(
 
   const ref = config.environmentRef
   if (!ref) {
-    blockers.push({ code: "missing_environment_ref", action: "configure_environment" })
+    if (!graph) blockers.push({ code: "missing_environment_ref", action: "configure_environment" })
   } else {
     const version = await (deps.getEnvironmentVersion ?? defaultGetEnvironmentVersion)(
       ref.versionId
@@ -470,6 +483,7 @@ export async function evaluateSquadReadiness(
       })
     )
   } else if (
+    !graph &&
     !(await (deps.workspaceControllerAvailable ?? defaultWorkspaceControllerAvailable)())
   ) {
     blockers.push({ code: "workspace_controller_unavailable", action: "open_on_host" })

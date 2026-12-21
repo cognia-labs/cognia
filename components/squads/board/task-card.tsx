@@ -40,22 +40,7 @@ import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import type { DependencyLockInfo } from "@/lib/squads/board-model"
 import type { AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
 import { TaskComments } from "../task-comments"
-
-/** Left-border accent color keyed to task priority (matches the list view). */
-function priorityAccent(priority?: string): string {
-  switch (priority) {
-    case "critical":
-      return "border-l-red-500"
-    case "high":
-      return "border-l-amber-500"
-    case "low":
-      return "border-l-blue-500"
-    case "background":
-      return "border-l-slate-400"
-    default:
-      return "border-l-border"
-  }
-}
+import { priorityAccent } from "../priority-accent"
 
 export interface TaskBoardCardProps {
   task: AgentTeamTask

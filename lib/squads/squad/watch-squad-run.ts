@@ -42,13 +42,23 @@ export interface WatchSquadRunInput {
 export function watchSquadRunSettlement(input: WatchSquadRunInput): () => void {
   let disposed = false
   let checking: Promise<void> | null = null
+  let interval: ReturnType<typeof setInterval> | null = null
   const onError = input.onError ?? (() => undefined)
 
   const dispose = () => {
     if (disposed) return
     disposed = true
-    clearInterval(interval)
+    if (interval !== null) {
+      clearInterval(interval)
+      interval = null
+    }
     unsubscribe?.()
+  }
+
+  const startPoll = () => {
+    if (disposed || interval !== null) return
+    interval = setInterval(() => void check(), input.pollIntervalMs ?? POLL_INTERVAL_MS)
+    interval.unref?.()
   }
 
   const check = (): Promise<void> => {
@@ -82,15 +92,24 @@ export function watchSquadRunSettlement(input: WatchSquadRunInput): () => void {
       const subscription = Dexie.liveQuery(async () => {
         const run = await getDb().executionRuns.get(input.executionRunId)
         return run ? `${run.status}:${run.currentRevision}` : ""
-      }).subscribe({ next: () => void check(), error: onError })
+      }).subscribe({
+        next: () => void check(),
+        error: (error) => {
+          startPoll()
+          onError(error)
+        },
+      })
       unsubscribe = () => subscription.unsubscribe()
     } catch (error) {
       onError(error)
     }
   }
 
-  const interval = setInterval(() => void check(), input.pollIntervalMs ?? POLL_INTERVAL_MS)
-  interval.unref?.()
+  // Only run periodic polling when liveQuery is disabled/failed or the caller
+  // explicitly requested a polling interval.
+  if (!unsubscribe || input.pollIntervalMs !== undefined) {
+    startPoll()
+  }
   // The run may already be over — a very short Squad run can settle before the
   // caller gets here.
   void check()

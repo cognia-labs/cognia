@@ -236,7 +236,13 @@ export async function dispatchTeamTask(ctx: StepExecutionContext): Promise<StepE
   // a task cancelled mid-run (or already claimed by another actor) must never
   // execute, while claiming transitions pending -> in_progress (`runtime-owned`).
   const schedulerClaimId = `scheduler:${ctx.runId}:${taskId}`
+  let releaseReservation: (() => void) | undefined
   if (teamCtx.storeWriter.claimTaskForDispatch) {
+    const [{ getDurableTeamCoordinator }, { waitForSquadDispatch }] = await Promise.all([
+      import("../durable/durable-runtime"),
+      import("../durable/durable-dispatch"),
+    ])
+    await waitForSquadDispatch(getDurableTeamCoordinator().store, teamCtx.runId, ctx.signal)
     const claim = teamCtx.storeWriter.claimTaskForDispatch(teamId, taskId, {
       claimantId: schedulerClaimId,
       allowSameClaimant: true,
@@ -253,59 +259,67 @@ export async function dispatchTeamTask(ctx: StepExecutionContext): Promise<StepE
         `action.team.task.dispatch: task "${taskId}" unavailable (${claim.reason})`
       )
     }
+    releaseReservation = claim.releaseReservation
   } else if (teamCtx.storeWriter.getTaskStatus?.(teamId, taskId) === "cancelled") {
     teamCtx.cancelledTaskIds?.add(taskId)
     return { output: { cancelled: true, taskId } }
   }
 
-  const upstream = await readDependencyResultsForRun(teamCtx, depIds)
-  // One snapshot for the step (ADR-0236): the upstream heading and the
-  // teammate prompt (built later, inside the claim callback) read the same
-  // revision set.
-  const promptSnapshot = await loadPromptOverrideSnapshot().catch(() => null)
-  const promptContext = teamPromptContext(teamCtx.team)
-  const upstreamBlock =
-    upstream.length > 0
-      ? [
-          resolvePrompt(TEAMMATE_UPSTREAM_RESULTS_PROMPT, {
-            context: promptContext,
-            snapshot: promptSnapshot,
-          }).text,
-          ...upstream.map(
-            (u) =>
-              `### ${u.taskTitle ?? u.taskId}${u.writerName ? ` (by ${u.writerName})` : ""}\n${u.value}`
-          ),
-          "",
-        ].join("\n\n")
-      : ""
-
   const access = params.access === "read" ? "read" : "write"
   const taskKind =
     params.taskKind === "ui" || params.taskKind === "general" ? params.taskKind : "code"
-  const result = await dispatchTeammate(teamCtx, {
-    taskId,
-    // Persona-aware prompt built from the teammate the pool actually claims,
-    // prefixed with any upstream dependency results.
-    prompt: (teammate) => {
-      const base = buildTeammatePrompt(teamCtx.team, teammate, task, { snapshot: promptSnapshot })
-      return upstreamBlock ? `${upstreamBlock}\n${base}` : base
-    },
-    signal: ctx.signal,
-    validateOutput: true,
-    recordToStore: true,
-    access,
-    taskKind,
-    ...(typeof params.repositoryId === "string" ? { repositoryId: params.repositoryId } : {}),
-    ...(Array.isArray(params.fileOwnership)
-      ? {
-          fileOwnership: params.fileOwnership.filter(
-            (path): path is string => typeof path === "string" && path.length > 0
-          ),
-        }
-      : {}),
-    // Skill-aware claim: prefer the teammate the task was assigned to.
-    ...(params.assignedTo ? { preferTeammateId: params.assignedTo } : {}),
-  })
+  let result: Awaited<ReturnType<typeof dispatchTeammate>>
+  try {
+    const upstream = await readDependencyResultsForRun(teamCtx, depIds)
+    // One snapshot for the step (ADR-0236): the upstream heading and the
+    // teammate prompt (built later, inside the claim callback) read the same
+    // revision set.
+    const promptSnapshot = await loadPromptOverrideSnapshot().catch(() => null)
+    const promptContext = teamPromptContext(teamCtx.team)
+    const upstreamBlock =
+      upstream.length > 0
+        ? [
+            resolvePrompt(TEAMMATE_UPSTREAM_RESULTS_PROMPT, {
+              context: promptContext,
+              snapshot: promptSnapshot,
+            }).text,
+            ...upstream.map(
+              (u) =>
+                `### ${u.taskTitle ?? u.taskId}${u.writerName ? ` (by ${u.writerName})` : ""}\n${u.value}`
+            ),
+            "",
+          ].join("\n\n")
+        : ""
+
+    ctx.signal.throwIfAborted()
+    result = await dispatchTeammate(teamCtx, {
+      taskId,
+      // Persona-aware prompt built from the teammate the pool actually claims,
+      // prefixed with any upstream dependency results.
+      prompt: (teammate) => {
+        const base = buildTeammatePrompt(teamCtx.team, teammate, task, { snapshot: promptSnapshot })
+        return upstreamBlock ? `${upstreamBlock}\n${base}` : base
+      },
+      signal: ctx.signal,
+      validateOutput: true,
+      recordToStore: true,
+      access,
+      taskKind,
+      ...(typeof params.repositoryId === "string" ? { repositoryId: params.repositoryId } : {}),
+      ...(Array.isArray(params.fileOwnership)
+        ? {
+            fileOwnership: params.fileOwnership.filter(
+              (path): path is string => typeof path === "string" && path.length > 0
+            ),
+          }
+        : {}),
+      // Skill-aware claim: prefer the teammate the task was assigned to.
+      ...(params.assignedTo ? { preferTeammateId: params.assignedTo } : {}),
+    })
+  } catch (error) {
+    releaseReservation?.()
+    throw error
+  }
 
   // Blackboard write: publish this task's result under `task:<taskId>` so
   // downstream teammates can read it. PII-gated + best-effort — a blackboard

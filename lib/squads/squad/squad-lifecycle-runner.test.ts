@@ -156,6 +156,32 @@ beforeEach(() => {
 })
 
 describe("runSquadLifecycle", () => {
+  it("releases only a scheduler reservation still owned by that dispatch", async () => {
+    useAgentTeamStore.setState({
+      teams: { t1: makeTeam({ taskIds: ["a", "b", "c"] }) },
+      tasks: { a: makeTask("a"), b: makeTask("b"), c: makeTask("c") },
+    })
+    configureAgentTeamRuntime({ runLeadPlanning: jest.fn(), notifierDeps: {} })
+    await runSquadLifecycle(
+      { teamId: "t1", runId: "run-1" },
+      {
+        run: async (teamId, { storeWriter }) => {
+          const claims = ["a", "b", "c"].map((id) =>
+            storeWriter.claimTaskForDispatch!(teamId, id, { claimantId: `scheduler:run-1:${id}` })
+          )
+          storeWriter.updateTask!("b", { claimedBy: "mate" })
+          storeWriter.setTaskStatus("c", "cancelled")
+          for (const claim of claims) claim.releaseReservation?.()
+          return { runId: "run-1", status: "cancelled" }
+        },
+      }
+    )
+    const { tasks } = useAgentTeamStore.getState()
+    expect(tasks.a).toMatchObject({ status: "pending", claimedBy: undefined, startedAt: undefined })
+    expect(tasks.b).toMatchObject({ status: "in_progress", claimedBy: "mate" })
+    expect(tasks.c.status).toBe("cancelled")
+  })
+
   it.each(["pausing", "paused", "sleeping", "needs_input"])(
     "keeps %s authoritative when the lifecycle returns cancellation",
     async (status) => {

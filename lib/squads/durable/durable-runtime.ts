@@ -289,8 +289,8 @@ export function createDurableTeamCoordinator(options: DurableTeamCoordinatorOpti
   return {
     ...coordinator,
     /** Prepare a durable run of an app team (see `durableTeamSpec`). */
-    prepareRun: (team: AgentTeam, runId?: string) =>
-      coordinator.prepareRun(durableTeamSpec(team), runId),
+    prepareRun: (team: AgentTeam, runId?: string, readOnlyResourceId?: string) =>
+      coordinator.prepareRun({ ...durableTeamSpec(team), readOnlyResourceId }, runId),
   }
 }
 
@@ -298,7 +298,7 @@ export type DurableTeamCoordinator = Omit<
   Coordinator<AgentTeamExecutionConstraints>,
   "prepareRun"
 > & {
-  prepareRun(team: AgentTeam, runId?: string): Promise<string>
+  prepareRun(team: AgentTeam, runId?: string, readOnlyResourceId?: string): Promise<string>
 }
 
 let sharedCoordinator: DurableTeamCoordinator | undefined

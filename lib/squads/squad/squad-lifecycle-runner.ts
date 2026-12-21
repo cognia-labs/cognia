@@ -112,8 +112,35 @@ function bindSquadStoreWriter(): RunTeamLifecycleDeps["storeWriter"] {
       const row = useAgentTeamStore.getState().tasks[taskId]
       return row && row.teamId === teamId ? row.status : undefined
     },
-    claimTaskForDispatch: (teamId, taskId, options) =>
-      useAgentTeamStore.getState().claimTaskForDispatch(teamId, taskId, options),
+    claimTaskForDispatch: (teamId, taskId, options) => {
+      const state = useAgentTeamStore.getState()
+      const previous = state.tasks[taskId]
+      const claim = state.claimTaskForDispatch(teamId, taskId, options)
+      if (!claim.ok || !options?.claimantId) return claim
+      return {
+        ...claim,
+        releaseReservation() {
+          const live = useAgentTeamStore.getState()
+          const task = live.tasks[taskId]
+          if (
+            task?.teamId !== teamId ||
+            task.status !== "in_progress" ||
+            task.claimedBy !== options.claimantId ||
+            task.startedAt !== claim.task.startedAt
+          )
+            return
+          // Only reverse the claim's own fields. Preserve concurrent edits.
+          live.updateTask(taskId, {
+            status: previous.status,
+            claimedBy: previous.claimedBy,
+            startedAt: previous.startedAt,
+            completedAt: previous.completedAt,
+            actualDuration: previous.actualDuration,
+            error: previous.error,
+          })
+        },
+      }
+    },
     setFinalResult: (teamId: string, result: string | undefined) =>
       useAgentTeamStore.getState().updateTeam(teamId, { finalResult: result }),
     addTask: (input) => useAgentTeamStore.getState().createTask(input),
@@ -306,6 +333,7 @@ export interface RunSquadLifecycleInput {
   planApprovalDelegate?: RunTeamLifecycleDeps["planApprovalDelegate"]
   requirePlanApprovalFloor?: boolean
   permissionCeiling?: AgentPermissionCeiling
+  workflowWorkspace?: import("@/lib/task-workspace/remote-workflow").WorkflowSquadRef
   sessionWorkingDir?: string
   /** Persona to enter the Squad as, resolved by the caller. */
   entryPersona?: { id: string; name: string; systemPrompt: string }
@@ -386,6 +414,28 @@ export async function runSquadLifecycle(
     // not a binding parks the run rather than resuming it locally.
     const { readFrozenRemoteWorkspace } = await import("../workspace/ssh-workspace-controller")
     const remoteWorkspace = readFrozenRemoteWorkspace(frozen)
+    const workflowWorkspace =
+      "workflowWorkspace" in frozen
+        ? (frozen.workflowWorkspace as typeof input.workflowWorkspace)
+        : undefined
+    if ("workflowWorkspace" in frozen || input.workflowWorkspace) {
+      try {
+        if (
+          !workflowWorkspace ||
+          remoteWorkspace ||
+          frozen.sessionWorkingDir ||
+          workflowWorkspace.sessionId !== frozen.sessionId ||
+          workflowWorkspace.squadId !== input.teamId
+        )
+          throw new Error("Invalid frozen workflow selection")
+        ;(await import("@/lib/task-workspace/remote-workflow")).requireWorkflowSquad(
+          workflowWorkspace
+        )
+      } catch {
+        await parkSquadRecovery(input.runId, input.teamId, "missing_execution_constraints")
+        return { runId: input.runId, status: "failed", reason: "missing_execution_constraints" }
+      }
+    }
     if (remoteWorkspace === "invalid") {
       await parkSquadRecovery(input.runId, input.teamId, "missing_execution_constraints")
       return { runId: input.runId, status: "failed", reason: "missing_execution_constraints" }
@@ -397,6 +447,7 @@ export async function runSquadLifecycle(
       permissionCeiling: frozen.permissionCeiling,
       requirePlanApprovalFloor: frozen.requirePlanApprovalFloor,
       sessionId: frozen.sessionId,
+      workflowWorkspace,
       sessionWorkingDir: frozen.sessionWorkingDir,
       entryPersona: frozen.entryPersona,
       ultracode: frozen.ultracode,
@@ -497,6 +548,7 @@ export async function runSquadLifecycle(
       ...(input.planApprovalDelegate ? { planApprovalDelegate: input.planApprovalDelegate } : {}),
       ...(input.requirePlanApprovalFloor ? { requirePlanApprovalFloor: true } : {}),
       ...(input.permissionCeiling ? { parentPermissionCeiling: input.permissionCeiling } : {}),
+      ...(input.workflowWorkspace ? { workflowWorkspace: input.workflowWorkspace } : {}),
       ...(input.sessionWorkingDir ? { sessionWorkingDir: input.sessionWorkingDir } : {}),
       ...(input.knowledgeAccess ? { knowledgeAccess: input.knowledgeAccess } : {}),
       ...(input.triggerChainDepth ? { triggerChainDepth: input.triggerChainDepth } : {}),

@@ -9,8 +9,9 @@
  * subscribes via `useSyncExternalStore` and re-renders the relative time.
  */
 
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react"
+import { useCallback, useState, useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
+import { useVisibilityAwareInterval } from "@/hooks/ui/use-visibility-aware-interval"
 import { ShieldCheckIcon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -60,10 +61,9 @@ export function useSettingsSaveTracker(): SettingsSaveTracker {
   // Hold "now" in state (seeded lazily so render stays pure) and let the
   // interval advance it every 5s so "Ns ago" ticks up without a new save.
   const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 5000)
-    return () => clearInterval(id)
-  }, [])
+  useVisibilityAwareInterval(() => setNow(Date.now()), saved !== null ? 5000 : null, {
+    fireOnVisible: true,
+  })
   return {
     lastSavedAt: saved,
     secondsSince: saved === null ? null : Math.max(0, Math.round((now - saved) / 1000)),

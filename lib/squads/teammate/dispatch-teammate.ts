@@ -362,7 +362,10 @@ async function runToolEnabled(
   // A member of a run in a lightweight SSH workspace works in its worktree on
   // the host: the session carries that binding and no local directory, so it
   // gets the `ssh_workspace_*` tools and none of the local ones.
-  const cwd = remoteWorkspace ? undefined : (cwdOverride ?? teamCtx.team.config?.workingDir)
+  const cwd =
+    remoteWorkspace || teamCtx.workflowWorkspace
+      ? undefined
+      : (cwdOverride ?? teamCtx.team.config?.workingDir)
   const character = teammateToCharacter({
     team: teamCtx.team,
     teammate,
@@ -422,6 +425,7 @@ async function runToolEnabled(
   let releaseLiveControl: (() => void) | undefined
   const { startToolExecutionRun, finishToolExecutionRun } =
     await import("@/lib/execution/acting-authority")
+  let releaseWorkflow: (() => Promise<void>) | undefined
   let execution: Awaited<ReturnType<typeof startToolExecutionRun>> | undefined
   let executionFailed = true
   const executorStops: Promise<void>[] = []
@@ -431,11 +435,22 @@ async function runToolEnabled(
         ? { parentRunId: teamCtx.personalExecutionRunId ?? `execution:team:${teamCtx.runId}` }
         : {}),
     })
+    if (teamCtx.workflowWorkspace) {
+      const { bindRemoteWorkflowChild } = await import("@/lib/task-workspace/remote-workflow")
+      releaseWorkflow = await bindRemoteWorkflowChild(
+        teamCtx.workflowWorkspace.sessionId,
+        `execution:team:${teamCtx.runId}`,
+        session.id,
+        execution.id,
+        teamCtx.workflowWorkspace
+      )
+    }
     const appSettings =
       (await settingsDb.getSettings().catch(() => undefined)) ??
       useSettingsStore.getState().settings
     const sessionRow = (await sessionsDb.getSession(session.id)) ?? session
     const sendOptions = await buildOpts.resolveSendOptions({
+      ...(teamCtx.workflowWorkspace ? { engine: "ai-sdk" as const } : {}),
       personalCredentialContext: { sessionId: session.id, executionRunId: execution.id },
       session: sessionRow,
       character,
@@ -500,6 +515,14 @@ async function runToolEnabled(
     }
     const { enforceRunAuthorityOnSendOptions } = await import("@/lib/execution/run-authority")
     await enforceRunAuthorityOnSendOptions(execution.id, sendOptions)
+    if (
+      teamCtx.workflowWorkspace &&
+      (sendOptions.cwd ||
+        sendOptions.additionalDirectories?.length ||
+        sendOptions.execution?.runtimeAdapter !== "ai-sdk" ||
+        !sendOptions.pluginTools?.some((t) => t.name === "wf_read_graph"))
+    )
+      throw new Error("Squad workflow requires a rootless reader")
     // `preferCheap` with no model to move to: the reasoning ladder is the other
     // large cost lever, and dropping it is the only downshift still available
     // when the user has no cheap lane configured. Previously `preferCheap` was
@@ -624,6 +647,9 @@ async function runToolEnabled(
                   },
                 }
               : {}),
+            ...(teamCtx.workflowWorkspace
+              ? { outboundPolicy: { executionRunId: execution.id, unattended: true } }
+              : {}),
             execution: {
               kind: "team",
               label: `Team ${session.id.slice(0, 8)}`,
@@ -747,7 +773,11 @@ async function runToolEnabled(
     clearResolvedPermissionCeiling(session.id)
     clearTeamDispatchContext(session.id)
     try {
-      if (execution) await finishToolExecutionRun(execution.id, executionFailed)
+      try {
+        await releaseWorkflow?.()
+      } finally {
+        if (execution) await finishToolExecutionRun(execution.id, executionFailed)
+      }
     } finally {
       // The dispatch owns this cascade; do not outlive its database scope.
       await sessionsDb.deleteSession(session.id).catch(() => undefined)
@@ -1312,10 +1342,6 @@ export async function dispatchTeammate(
         retryable: false,
       })
     }
-    teamCtx.storeWriter.updateTask?.(args.taskId, {
-      status: "in_progress",
-      claimedBy: teammate.id,
-    })
   }
   if (requiresSandbox)
     teammate = { ...teammate, config: { ...teammate.config, sandboxEnabled: true } }
@@ -1565,6 +1591,13 @@ export async function dispatchTeammate(
     if (executionTarget.mode !== "colocate") await assertRemoteDispatchAvailable()
     let externalAgentId: string | null = null
     const wantsExternal = runtime !== "claude" || resolvedCaps.externalAgentPresetIds.length > 0
+    if (
+      teamCtx.workflowWorkspace &&
+      (wantsExternal ||
+        executionTarget.mode !== "colocate" ||
+        (teammate.config?.fusionAction && teammate.config.fusionAction !== "auto"))
+    )
+      throw new Error("Unsupported workflow teammate runtime")
     if (teammate.config?.cogniaModel && !wantsExternal) {
       const failure = new Error(
         "A Cognia gateway model binding requires an external teammate runtime"
@@ -1807,6 +1840,8 @@ export async function dispatchTeammate(
     // directory, and a Router + Fusion member answers with a fusion run that
     // has no remote workspace: neither can follow it there, so both refuse
     // (readiness names them before a run starts).
+    if (teamCtx.workflowWorkspace && channel !== "sidecar")
+      throw new Error("Workflow teammate requires the sidecar")
     if (teamCtx.remoteWorkspace) {
       const { SshSquadMemberUnsupportedError } =
         await import("../workspace/ssh-workspace-controller")
@@ -1839,10 +1874,17 @@ export async function dispatchTeammate(
         dedupeKey: `text-fallback:${teamCtx.runId}:${teammate.id}`,
       })
     }
-    const durableRepositoryId =
-      args.repositoryId ??
-      teamCtx.team.config?.repositories?.find((repository) => repository.role === "primary")?.id ??
-      "primary"
+    if (
+      teamCtx.workflowWorkspace &&
+      (args.repositoryId || args.fileOwnership?.length || args.access === "write")
+    )
+      throw new Error("Workflow teammates cannot request repository ownership")
+    const durableRepositoryId = teamCtx.workflowWorkspace
+      ? "workflow-graph"
+      : (args.repositoryId ??
+        teamCtx.team.config?.repositories?.find((repository) => repository.role === "primary")
+          ?.id ??
+        "primary")
     const durableRepository = teamCtx.team.config?.repositories?.find(
       (repository) => repository.id === durableRepositoryId
     )
@@ -1857,11 +1899,12 @@ export async function dispatchTeammate(
       ])
       return beginDurableDispatch({
         coordinator: getDurableTeamCoordinator(),
+        signal: combinedSignal,
         team: teamCtx.team,
         runId: teamCtx.runId,
         teammateId: teammate.id,
         taskId: args.taskId,
-        access: args.access ?? "write",
+        access: teamCtx.workflowWorkspace ? "read" : (args.access ?? "write"),
         ...(args.taskKind ? { taskKind: args.taskKind } : {}),
         repositoryId: durableRepositoryId,
         ...(args.fileOwnership ? { fileOwnership: args.fileOwnership } : {}),
@@ -1873,6 +1916,19 @@ export async function dispatchTeammate(
       })
     })()
 
+    // Keep the scheduler's ownership until durable admission succeeds. A pause
+    // or refusal before then must not strand a task under a teammate's id.
+    if (args.recordToStore) {
+      if (teamCtx.storeWriter.getTaskStatus?.(teamCtx.teamId, args.taskId) === "cancelled") {
+        throw Object.assign(new Error(`dispatchTeammate: task "${args.taskId}" was cancelled`), {
+          retryable: false,
+        })
+      }
+      teamCtx.storeWriter.updateTask?.(args.taskId, {
+        status: "in_progress",
+        claimedBy: teammate.id,
+      })
+    }
     if (durableDispatch?.signal)
       combinedSignal = AbortSignal.any([combinedSignal, durableDispatch.signal])
 
