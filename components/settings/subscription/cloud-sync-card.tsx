@@ -61,16 +61,24 @@ export function CloudSyncCard() {
   const [expanded, setExpanded] = useState(false)
 
   useEffect(() => {
+    let cancelled = false
     void (async () => {
       const settings = await getSettings()
+      if (cancelled) return
       setEnabled(settings.webdavSync?.subscriptionSyncEnabled ?? false)
       setLastSyncAt(settings.webdavSync?.subscriptionLastSyncAt)
       // Connection complete = url + username + keyring password present;
       // the data-sync toggle does not gate the subscription pipeline.
-      setConnectionReady(Boolean(await resolveWebDavConfig({ requireEnabled: false })))
+      const cfg = await resolveWebDavConfig({ requireEnabled: false })
+      if (cancelled) return
+      setConnectionReady(Boolean(cfg))
       await loadPersistedSubscriptionSyncPassphrase()
+      if (cancelled) return
       setUnlocked(hasSubscriptionSyncPassphrase())
     })()
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   const onToggle = async (next: boolean) => {

@@ -489,27 +489,45 @@ function EditorForm({
                 }
               />
             </Field>
-            <Field
-              id={fieldId("single-init-bundle-digest")}
-              label={t("kubernetes.singleInitBundleDigest")}
-              hint={t("kubernetes.singleInitBundleDigestHint")}
-              problem={problemFor("kubernetes.singleInitBundleDigest")}
-              className="sm:col-span-2"
-            >
-              <Input
-                id={fieldId("single-init-bundle-digest")}
-                aria-describedby={fieldId("single-init-bundle-digest-detail")}
-                aria-invalid={!!problemFor("kubernetes.singleInitBundleDigest")}
-                value={draft.kubernetes.singleInitBundleDigest}
-                spellCheck={false}
-                autoCapitalize="none"
-                onChange={(event) =>
-                  editK8s("kubernetes.singleInitBundleDigest", {
-                    singleInitBundleDigest: event.target.value,
-                  })
-                }
-              />
-            </Field>
+            {(
+              [
+                {
+                  key: "singleInitBundleDigest",
+                  id: "single-init-bundle-digest",
+                  label: t("kubernetes.singleInitBundleDigest"),
+                  hint: t("kubernetes.singleInitBundleDigestHint"),
+                },
+                {
+                  key: "imageVolumeBundleDigest",
+                  id: "image-volume-bundle-digest",
+                  label: t("kubernetes.imageVolumeBundleDigest"),
+                  hint: t("kubernetes.imageVolumeBundleDigestHint"),
+                },
+              ] as const
+            ).map(({ key, id, label, hint }) => {
+              const field = `kubernetes.${key}` as const
+              const problem = problemFor(field)
+              return (
+                <Field
+                  key={key}
+                  id={fieldId(id)}
+                  label={label}
+                  hint={hint}
+                  problem={problem}
+                  className="sm:col-span-2"
+                >
+                  <Input
+                    id={fieldId(id)}
+                    aria-describedby={fieldId(`${id}-detail`)}
+                    aria-invalid={!!problem}
+                    value={draft.kubernetes[key]}
+                    spellCheck={false}
+                    autoCapitalize="none"
+                    onChange={(event) => editK8s(field, { [key]: event.target.value })}
+                  />
+                </Field>
+              )
+            })}
           </>
         )}
       </div>

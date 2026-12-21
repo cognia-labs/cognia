@@ -10,6 +10,7 @@
  * definitions, and only the entries the user ticks are published.
  */
 
+import { readFileText } from "@/lib/utils/common-helpers"
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { toast } from "sonner"
 import { DownloadIcon, FileUpIcon } from "lucide-react"
@@ -147,15 +148,6 @@ function ExportPane() {
       </Button>
     </div>
   )
-}
-
-function readFileText(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onerror = () => reject(reader.error ?? new Error("unreadable"))
-    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "")
-    reader.readAsText(file)
-  })
 }
 
 function subscribeActiveDb(listener: () => void): () => void {

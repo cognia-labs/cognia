@@ -9,6 +9,7 @@
  *   - Plugin: registered through the unified registry by plugin manifests.
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { TerminalSquareIcon, PencilIcon, PlayIcon, PlusIcon, Trash2Icon } from "lucide-react"
@@ -196,11 +197,9 @@ export function SlashCommandsSection() {
   const tryInComposer = async (name: string) => {
     const text = `/${name} `
     try {
-      if (typeof navigator !== "undefined" && navigator.clipboard) {
-        await navigator.clipboard.writeText(text)
-        toast.success(t("copiedToClipboard", { name }))
-        return
-      }
+      await writeTextToClipboardOrThrow(text)
+      toast.success(t("copiedToClipboard", { name }))
+      return
     } catch (e) {
       log.warn("clipboard_write_failed", { error: String(e) })
     }

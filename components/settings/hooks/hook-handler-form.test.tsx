@@ -125,6 +125,25 @@ describe("HookHandlerForm", () => {
     expect(onChange).toHaveBeenCalledWith({ type: "command", command: "x", async: undefined })
   })
 
+  it.each([{ failClosed: true }, { onFailure: "block" }] as const)(
+    "restores %j after switching a command back to synchronous execution",
+    (policy) => {
+      const value = { type: "command" as const, command: "guard", ...policy }
+      const onChange = jest.fn()
+      const form = (handler: HookHandler) => (
+        <HookHandlerForm value={handler} onChange={onChange} onRemove={jest.fn()} />
+      )
+      const { rerender } = render(form(value))
+      fireEvent.click(screen.getByRole("checkbox", { name: "asyncLabel" }))
+      const detached = onChange.mock.calls[0][0]
+      expect(structuredClone(detached)).toEqual({ type: "command", command: "guard", async: true })
+      rerender(form(detached))
+      expect(screen.getByRole("checkbox", { name: "failClosedLabel" })).toBeDisabled()
+      fireEvent.click(screen.getByRole("checkbox", { name: "asyncLabel" }))
+      expect(onChange.mock.calls[1][0]).toEqual(value)
+    }
+  )
+
   it("an honoured async flag is not flagged inert", () => {
     render(
       <HookHandlerForm
@@ -510,5 +529,72 @@ describe("plugin handler", () => {
 
   it("starts empty when the type is selected", () => {
     expect(emptyHandlerForType("plugin")).toEqual({ type: "plugin", pluginId: "", hookId: "" })
+  })
+})
+
+describe("if condition, onFailure, and allowedEnvVars", () => {
+  it("edits the handler if condition and clears it when emptied", () => {
+    const onChange = jest.fn()
+    render(
+      <HookHandlerForm
+        value={{ type: "command", command: "guard.sh" }}
+        onChange={onChange}
+        onRemove={() => {}}
+      />
+    )
+    fireEvent.change(screen.getByTestId("handler-if"), { target: { value: "Bash(git push*)" } })
+    expect(onChange).toHaveBeenCalledWith({
+      type: "command",
+      command: "guard.sh",
+      if: "Bash(git push*)",
+    })
+  })
+
+  it("treats onFailure: block as checked and clears both failClosed and onFailure when unchecked", () => {
+    const onChange = jest.fn()
+    render(
+      <HookHandlerForm
+        value={{ type: "command", command: "guard.sh", onFailure: "block" }}
+        onChange={onChange}
+        onRemove={() => {}}
+      />
+    )
+    const box = screen.getByRole("checkbox", { name: "failClosedLabel" })
+    expect(box).toHaveAttribute("data-state", "checked")
+    fireEvent.click(box)
+    expect(onChange).toHaveBeenCalledWith({ type: "command", command: "guard.sh" })
+  })
+
+  it("edits allowedEnvVars on http handlers preserving trailing delimiter while typing and validates names & if syntax", () => {
+    const onChange = jest.fn()
+    render(
+      <HookHandlerForm
+        value={{ type: "http", url: "https://hooks.example/x", headers: {} }}
+        onChange={onChange}
+        onRemove={() => {}}
+      />
+    )
+    fireEvent.change(screen.getByTestId("handler-allowed-env-vars"), {
+      target: { value: "HOOK_TOKEN, " },
+    })
+    const emitted = onChange.mock.calls[0][0]
+    expect(emitted).toMatchObject({
+      type: "http",
+      url: "https://hooks.example/x",
+      headers: {},
+      allowedEnvVars: ["HOOK_TOKEN"],
+    })
+
+    expect(
+      validateHandler({
+        type: "http",
+        url: "https://hooks.example/x",
+        allowedEnvVars: ["123BAD"],
+      })
+    ).toBe("allowedEnvVarsInvalid")
+    expect(validateHandler({ type: "command", command: "x", if: "Bash(unclosed" })).toBe(
+      "ifInvalid"
+    )
+    expect(validateHandler({ type: "command", command: "x", if: "Bash(git push*)" })).toBeNull()
   })
 })

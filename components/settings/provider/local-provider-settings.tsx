@@ -26,7 +26,6 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { TooltipProvider } from "@/components/ui/tooltip"
 import { useSettingsStore } from "@/stores/settings"
 import { useDraftField } from "@/hooks/settings/use-draft-field"
 import { useHostProfile } from "@/hooks/use-host-profile"
@@ -247,7 +246,7 @@ export function LocalProviderSettings({ providerId }: LocalProviderSettingsProps
   }, [persistDiscoveredModels, providerId, serviceOptions, setProviderConfig, t])
 
   return (
-    <TooltipProvider>
+    <>
       <div className="space-y-6" data-testid="local-provider-settings">
         {managesThisDevice ? (
           <ProviderHostNotice kind="mobile-local" />
@@ -337,7 +336,7 @@ export function LocalProviderSettings({ providerId }: LocalProviderSettingsProps
           />
         </DialogContent>
       </Dialog>
-    </TooltipProvider>
+    </>
   )
 }
 

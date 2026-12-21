@@ -8,6 +8,7 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { useTranslations } from "next-intl"
+import { useCopy } from "@/hooks/ui/use-copy"
 import {
   Server,
   RefreshCw,
@@ -37,7 +38,7 @@ import {
 } from "@/components/ui/select"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Badge } from "@/components/ui/badge"
 import { Separator } from "@/components/ui/separator"
 import { useSettingsStore } from "@/stores"
@@ -78,7 +79,6 @@ export function CLIProxyAPISettings({ className }: CLIProxyAPISettingsProps) {
 
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false)
   const [isModelsOpen, setIsModelsOpen] = useState(false)
-  const [copiedUrl, setCopiedUrl] = useState(false)
 
   const host = cliProxyAPISettings.host || "localhost"
   const port = cliProxyAPISettings.port || 8317
@@ -177,12 +177,15 @@ export function CLIProxyAPISettings({ className }: CLIProxyAPISettingsProps) {
     })
   }, [host, port, updateCLIProxyAPISettings])
 
+  const { copied: copiedUrl, copy: copyApiUrl } = useCopy({
+    resetMs: 2000,
+    scope: "settings.provider",
+  })
+
   const handleCopyAPIUrl = useCallback(() => {
     const url = getAPIURL(host, port)
-    navigator.clipboard.writeText(url)
-    setCopiedUrl(true)
-    setTimeout(() => setCopiedUrl(false), 2000)
-  }, [host, port])
+    void copyApiUrl(url)
+  }, [copyApiUrl, host, port])
 
   // Auto-test when the connection INPUTS change (key / host / port / enabled).
   // The handler is read through a ref: it depends on the settings object,
@@ -255,25 +258,23 @@ export function CLIProxyAPISettings({ className }: CLIProxyAPISettingsProps) {
                   <code className="text-xs bg-muted px-1.5 py-0.5 rounded">
                     {host}:{port}
                   </code>
-                  <TooltipProvider>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-6 w-6"
-                          onClick={handleCopyAPIUrl}
-                        >
-                          {copiedUrl ? (
-                            <Check className="h-3 w-3 text-green-500" />
-                          ) : (
-                            <Copy className="h-3 w-3" />
-                          )}
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>{copiedUrl ? t("copied") : t("copyApiUrl")}</TooltipContent>
-                    </Tooltip>
-                  </TooltipProvider>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-6 w-6"
+                        onClick={handleCopyAPIUrl}
+                      >
+                        {copiedUrl ? (
+                          <Check className="h-3 w-3 text-green-500" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>{copiedUrl ? t("copied") : t("copyApiUrl")}</TooltipContent>
+                  </Tooltip>
                 </div>
               </div>
               {connectionLatency && (

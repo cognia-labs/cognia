@@ -41,6 +41,7 @@
  * a newer one started, or after the profile changed, is dropped.
  */
 
+import { hostOf } from "@/lib/utils/common-helpers"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { CloudIcon, LogInIcon } from "lucide-react"
@@ -167,14 +168,6 @@ async function resolveOrgName(
     return (await getOrg(orgId))?.displayName ?? null
   } catch {
     return null
-  }
-}
-
-function hostOf(baseUrl: string): string {
-  try {
-    return new URL(baseUrl).host
-  } catch {
-    return baseUrl
   }
 }
 

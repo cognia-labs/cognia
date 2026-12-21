@@ -3,7 +3,10 @@
  */
 
 import React from "react"
-import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
+import { act, render as rtlRender, screen, fireEvent, waitFor } from "@testing-library/react"
+import { TooltipProvider } from "@/components/ui/tooltip"
+const render = (ui: Parameters<typeof rtlRender>[0], options?: Parameters<typeof rtlRender>[1]) =>
+  rtlRender(ui, { wrapper: TooltipProvider, ...options })
 import { CLIProxyAPISettings } from "./cliproxyapi-settings"
 import { useSettingsStore } from "@/stores"
 import * as cliproxyapi from "@cognia/provider-core/providers/cliproxyapi"

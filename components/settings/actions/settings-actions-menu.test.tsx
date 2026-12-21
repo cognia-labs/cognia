@@ -13,15 +13,13 @@ const saveMock = jest.fn().mockResolvedValue(undefined)
 const resetMock = jest.fn().mockResolvedValue(undefined)
 const mockSettings = { id: "singleton", theme: "dark", language: "en", apiKey: "secret" }
 
-jest.mock("@/stores/settings", () => ({
-  useSettingsStore: <T,>(
-    selector: (s: {
-      settings: typeof mockSettings
-      save: typeof saveMock
-      resetSettings: typeof resetMock
-    }) => T
-  ) => selector({ settings: mockSettings, save: saveMock, resetSettings: resetMock }),
-}))
+jest.mock("@/stores/settings", () => {
+  const getState = () => ({ settings: mockSettings, save: saveMock, resetSettings: resetMock })
+  const useSettingsStore = <T,>(selector: (s: ReturnType<typeof getState>) => T) =>
+    selector(getState())
+  useSettingsStore.getState = getState
+  return { useSettingsStore }
+})
 
 const downloadFileMock = jest.fn()
 jest.mock("@/lib/files/download", () => ({

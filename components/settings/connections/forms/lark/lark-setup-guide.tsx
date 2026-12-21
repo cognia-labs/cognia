@@ -1,5 +1,6 @@
 "use client"
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useId, useState } from "react"
 import { useTranslations } from "next-intl"
 import { CopyIcon, ExternalLinkIcon } from "lucide-react"
@@ -16,7 +17,6 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
 import { openUrl } from "@/lib/native/opener"
 import { writeClipboardText } from "@/lib/tauri/clipboard"
-import { writeText as writeMobileClipboardText } from "@/lib/capacitor/clipboard"
 import { detectPlatform } from "@/lib/platform/detect"
 
 const BASE_SCOPES = [
@@ -91,16 +91,8 @@ export function LarkSetupGuide({
     try {
       const platform = detectPlatform()
       const text = scopes.join("\n")
-      // Preserve explicit mobile failures; the generic writer can resolve without a backend.
       if (platform === "mobile") {
-        const result = await writeMobileClipboardText(text)
-        if (result.kind !== "ok") {
-          if (!navigator.clipboard?.writeText) {
-            toast.error(t("copyFailed"))
-            return
-          }
-          await navigator.clipboard.writeText(text)
-        }
+        await writeTextToClipboardOrThrow(text)
       } else {
         if (platform === "web" && !navigator.clipboard?.writeText) {
           toast.error(t("copyFailed"))

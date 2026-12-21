@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useReducer, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { CopyIcon, HistoryIcon, MonitorSmartphoneIcon, PuzzleIcon } from "lucide-react"
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useTranslations } from "next-intl"
 
 import { encodeBrowserEnrollmentPayload } from "@cognia/companion-client"
@@ -74,7 +75,7 @@ const defaultLoadListener = () =>
 const defaultCreateEnrollment = () =>
   transport.call<BrowserEnrollmentIssue>("companion_create_browser_enrollment", {})
 
-const defaultCopy = (text: string) => navigator.clipboard.writeText(text)
+const defaultCopy = (text: string) => writeTextToClipboardOrThrow(text)
 
 /**
  * Pair the Cognia browser extension with this Host.

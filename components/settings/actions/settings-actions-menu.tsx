@@ -63,7 +63,6 @@ const IMPORT_ERROR_KEYS = new Set([
 
 export function SettingsActionsMenu() {
   const t = useTranslations("settings.actions")
-  const settings = useSettingsStore((s) => s.settings)
   const save = useSettingsStore((s) => s.save)
   const resetSettings = useSettingsStore((s) => s.resetSettings)
 
@@ -72,6 +71,7 @@ export function SettingsActionsMenu() {
   const [changedOpen, setChangedOpen] = useState(false)
 
   const handleExport = () => {
+    const settings = useSettingsStore.getState().settings
     if (!settings) return
     const profile = exportSettingsProfile(settings, new Date().toISOString())
     const stamp = new Date().toISOString().split("T")[0]
@@ -228,7 +228,9 @@ export function SettingsActionsMenu() {
         </AlertDialogContent>
       </AlertDialog>
 
-      <ChangedSettingsDialog open={changedOpen} onOpenChange={setChangedOpen} />
+      {changedOpen ? (
+        <ChangedSettingsDialog open={changedOpen} onOpenChange={setChangedOpen} />
+      ) : null}
     </>
   )
 }

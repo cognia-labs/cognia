@@ -6,6 +6,7 @@
  * https://openrouter.ai/docs/guides/overview/auth/provisioning-api-keys
  */
 
+import { copyTextToClipboard } from "@/hooks/ui/use-copy"
 import { useState, useEffect, useCallback, useMemo } from "react"
 import { useTranslations } from "next-intl"
 import {
@@ -199,7 +200,8 @@ export function OpenRouterKeyManagement({ className }: OpenRouterKeyManagementPr
   }
 
   const copyToClipboard = async (text: string, id: string) => {
-    await navigator.clipboard.writeText(text)
+    const ok = await copyTextToClipboard(text, { scope: "settings.provider" })
+    if (!ok) return
     setCopiedKeyId(id)
     setTimeout(() => setCopiedKeyId(null), 2000)
   }

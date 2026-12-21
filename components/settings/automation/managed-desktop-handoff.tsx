@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useId, useRef, useState } from "react"
+import { useVisibilityAwareInterval } from "@/hooks/ui/use-visibility-aware-interval"
 import { useTranslations } from "next-intl"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { Button } from "@/components/ui/button"
@@ -277,11 +278,9 @@ function HandoffForm({ target, config }: Props) {
     )
   }, [stableTarget, config.id, attach])
 
-  useEffect(() => {
-    if (!proposal) return
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [proposal])
+  useVisibilityAwareInterval(() => setNow(Date.now()), proposal ? 1000 : null, {
+    fireOnVisible: true,
+  })
 
   useEffect(() => {
     const consume = () => {

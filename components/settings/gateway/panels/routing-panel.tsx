@@ -16,6 +16,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react"
+import { useVisibilityAwareInterval } from "@/hooks/ui/use-visibility-aware-interval"
 import { useTranslations } from "next-intl"
 import {
   CheckCircle2Icon,
@@ -1050,11 +1051,9 @@ function CooldownCountdown({ untilMs, onElapsed }: { untilMs: number; onElapsed:
   const [now, setNow] = useState(() => Date.now())
   const elapsed = untilMs - now <= 0
 
-  useEffect(() => {
-    if (elapsed) return
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [elapsed])
+  useVisibilityAwareInterval(() => setNow(Date.now()), elapsed ? null : 1000, {
+    fireOnVisible: true,
+  })
 
   useEffect(() => {
     if (elapsed) onElapsed()

@@ -48,9 +48,13 @@ import { ProviderTabOpencode } from "./provider-tab-opencode"
 import { ClaudeAccountPanel } from "./panels/claude-account-panel"
 import { SubscriptionNav } from "./components/subscription-nav"
 import { AccountCenter } from "./account-center"
+import dynamic from "next/dynamic"
 import { SubscriptionOverviewTab } from "./tabs/overview-tab"
 import { SubscriptionSettingsTab } from "./tabs/settings-tab"
-import { SubscriptionUsageTab } from "./tabs/usage-tab"
+const SubscriptionUsageTab = dynamic(
+  () => import("./tabs/usage-tab").then((m) => m.SubscriptionUsageTab),
+  { ssr: false }
+)
 import {
   buildSubscriptionNavGroups,
   resolveSubscriptionPanel,

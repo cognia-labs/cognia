@@ -36,6 +36,8 @@
 // off disk arrived from somewhere too, and a permission mode is not something a
 // file gets to raise.
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
+import { readFileText } from "@/lib/utils/common-helpers"
 import { Surface } from "@/components/surface/surface"
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useRouter } from "next/navigation"
@@ -150,14 +152,6 @@ async function resolveWorkspaceRoot(): Promise<string | null> {
  * for a decade. It is also the one jsdom implements, so the import path is
  * exercised by a test rather than only in a browser.
  */
-function readFileText(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onerror = () => reject(reader.error ?? new Error("unreadable"))
-    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "")
-    reader.readAsText(file)
-  })
-}
 
 /** "plan mode · claude-opus-4-6" — the suggestion a launch spec carries, in one line. */
 function launchSpecSummary(spec: ChatTemplateLaunchSpec | undefined): string | null {
@@ -383,7 +377,7 @@ export function ChatTemplatesSection({ mobile = false }: ChatTemplatesSectionPro
         }
       )
       try {
-        await navigator.clipboard.writeText(rendered.text)
+        await writeTextToClipboardOrThrow(rendered.text)
         toast.success(t("copied"))
       } catch {
         toast.error(t("copyFailed"))

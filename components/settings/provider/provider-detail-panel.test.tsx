@@ -2,7 +2,10 @@
  * @jest-environment jsdom
  */
 import React from "react"
-import { render, screen, fireEvent } from "@testing-library/react"
+import { render as rtlRender, screen, fireEvent } from "@testing-library/react"
+import { TooltipProvider } from "@/components/ui/tooltip"
+const render = (ui: Parameters<typeof rtlRender>[0], options?: Parameters<typeof rtlRender>[1]) =>
+  rtlRender(ui, { wrapper: TooltipProvider, ...options })
 import { ProviderDetailPanel } from "./provider-detail-panel"
 
 jest.mock("next-intl", () => ({

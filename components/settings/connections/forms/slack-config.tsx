@@ -9,6 +9,7 @@
  * the same primitive used by `lark-config.tsx`.
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { CheckCircle2Icon, LoaderIcon, XCircleIcon } from "lucide-react"
@@ -288,7 +289,7 @@ export function SlackConfigDialog({ open, onOpenChange, row, onCreated }: SlackC
 
   const handleCopyWebhookUrl = async (url: string) => {
     try {
-      await navigator.clipboard.writeText(url)
+      await writeTextToClipboardOrThrow(url)
       toast.success(t("webhookUrlCopied"))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))

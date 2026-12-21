@@ -61,8 +61,8 @@ export function ChangedSettingsDialog({
   const [busy, setBusy] = useState(false)
 
   const groups = useMemo(
-    () => (settings ? groupChangedBySection(diffFromDefaults(settings)) : []),
-    [settings]
+    () => (open && settings ? groupChangedBySection(diffFromDefaults(settings)) : []),
+    [open, settings]
   )
   const totalCount = groups.reduce((sum, g) => sum + g.items.length, 0)
 

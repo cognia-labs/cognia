@@ -18,6 +18,7 @@
  * install guide for this OS.
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
@@ -159,11 +160,26 @@ export function TunnelTab({ defaultLocalUrl = DEFAULT_LOCAL_URL }: TunnelTabProp
         }
       }
     }
-    void refresh()
-    const id = setInterval(() => void refresh(), 3000)
+    let inFlight = false
+    const runRefresh = async () => {
+      if (inFlight || (typeof document !== "undefined" && document.hidden)) return
+      inFlight = true
+      try {
+        await refresh()
+      } finally {
+        inFlight = false
+      }
+    }
+    void runRefresh()
+    const id = setInterval(() => void runRefresh(), 3000)
+    const onVisibility = () => {
+      if (!document.hidden) void runRefresh()
+    }
+    document.addEventListener("visibilitychange", onVisibility)
     return () => {
       cancelled = true
       clearInterval(id)
+      document.removeEventListener("visibilitychange", onVisibility)
     }
   }, [defaultLocalUrl, desktop])
 
@@ -226,7 +242,7 @@ export function TunnelTab({ defaultLocalUrl = DEFAULT_LOCAL_URL }: TunnelTabProp
 
   const copyText = async (text: string, successKey = "copied") => {
     try {
-      await navigator.clipboard.writeText(text)
+      await writeTextToClipboardOrThrow(text)
       toast.success(t(successKey))
     } catch {
       toast.error(t("copyFailed"))

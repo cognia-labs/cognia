@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
+import { useVisibilityAwareInterval } from "@/hooks/ui/use-visibility-aware-interval"
 import { useTranslations } from "next-intl"
 import { useRouter } from "next/navigation"
 import { TunnelTab } from "./tunnel-tab"
@@ -98,19 +99,29 @@ export function OverviewTab() {
   useEffect(() => {
     if (!desktop) return
     let mounted = true
+    let inFlight = false
     const poll = async () => {
+      if (inFlight || (typeof document !== "undefined" && document.hidden)) return
+      inFlight = true
       try {
         const h = await connectorsHealth()
         if (mounted) setHealth(h)
       } catch {
         // non-fatal — server may not be started yet
+      } finally {
+        inFlight = false
       }
     }
     void poll()
     const id = setInterval(() => void poll(), POLL_INTERVAL_MS)
+    const onVisibility = () => {
+      if (!document.hidden) void poll()
+    }
+    document.addEventListener("visibilitychange", onVisibility)
     return () => {
       mounted = false
       clearInterval(id)
+      document.removeEventListener("visibilitychange", onVisibility)
     }
   }, [desktop])
 
@@ -118,10 +129,9 @@ export function OverviewTab() {
   // live query while the runtime keeps writing them, so a dead runtime would
   // otherwise leave the last "running" snapshot on screen forever.
   const [nowTick, setNowTick] = useState(() => Date.now())
-  useEffect(() => {
-    const id = setInterval(() => setNowTick(Date.now()), POLL_INTERVAL_MS)
-    return () => clearInterval(id)
-  }, [])
+  useVisibilityAwareInterval(() => setNowTick(Date.now()), POLL_INTERVAL_MS, {
+    fireOnVisible: true,
+  })
 
   const adapters = useLiveQuery<AdapterInstanceRow[]>(
     () =>

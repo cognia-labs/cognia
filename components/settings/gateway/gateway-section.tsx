@@ -8,6 +8,7 @@
  * visible across all nine panels while individual panels own their domain UI.
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useTranslations } from "next-intl"
@@ -333,7 +334,7 @@ export function GatewaySection() {
 
   const onCopyEndpoint = useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(endpoint)
+      await writeTextToClipboardOrThrow(endpoint)
       setCopiedEndpoint(true)
       toast.success(t("copied"))
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current)

@@ -13,6 +13,7 @@
  * their override row sets its own `slaResponseMinutes` / `escalation`.
  */
 
+import { parsePositiveInt as parseSlaMinutes } from "@/lib/utils/common-helpers"
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
@@ -43,13 +44,7 @@ function fromRow(row: AdapterInstanceRow | undefined): SlaEscalationDraft {
   }
 }
 
-/** Parse the SLA-minutes text buffer into a positive integer, or undefined. */
-export function parseSlaMinutes(buffer: string): number | undefined {
-  const trimmed = buffer.trim()
-  if (!trimmed) return undefined
-  const n = Number(trimmed)
-  return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined
-}
+export { parseSlaMinutes }
 
 export function SlaEscalationDefaults({ adapterId }: { adapterId: string }) {
   const row = useLiveQuery(

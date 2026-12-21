@@ -74,6 +74,7 @@ describe("RemoteSandboxProviderEditor", () => {
     expect(screen.queryByLabelText(t.kubernetes.maxConcurrentPrepares)).not.toBeInTheDocument()
     expect(screen.queryByLabelText(t.kubernetes.prewarmMaxPods)).not.toBeInTheDocument()
     expect(screen.queryByLabelText(t.kubernetes.singleInitBundleDigest)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(t.kubernetes.imageVolumeBundleDigest)).not.toBeInTheDocument()
     fireEvent.change(field, { target: { value: "3" } })
     fireEvent.change(screen.getByLabelText(t.maxConcurrent), { target: { value: "2" } })
     fireEvent.click(saveButton())
@@ -203,6 +204,29 @@ describe("RemoteSandboxProviderEditor", () => {
       prewarmSecs: "",
       prewarmMaxPods: "",
     })
+  })
+
+  it("requires a distinct verified pin to mount an installed image", async () => {
+    const { save } = renderEditor({
+      existing: cluster,
+      existingIds: ["cluster"],
+      storedSecretIds: ["remote-sandbox:cluster"],
+    })
+    const field = screen.getByRole("textbox", { name: t.kubernetes.imageVolumeBundleDigest })
+    expect(field).toHaveValue("")
+    expect(field).toHaveAccessibleDescription(t.kubernetes.imageVolumeBundleDigestHint)
+    const installer = screen.getByRole("textbox", { name: t.kubernetes.singleInitBundleDigest })
+    const digest = "sha256:" + "a".repeat(64)
+    fireEvent.change(installer, { target: { value: digest } })
+    fireEvent.change(field, { target: { value: digest } })
+    fireEvent.click(saveButton())
+    expect(field).toHaveAccessibleDescription(t.problem.bundle_digest_conflict)
+    expect(save).not.toHaveBeenCalled()
+    fireEvent.change(installer, { target: { value: "" } })
+    await act(async () => {
+      fireEvent.click(saveButton())
+    })
+    expect(save.mock.calls[0]?.[0].kubernetes.imageVolumeBundleDigest).toBe(digest)
   })
 
   it("says a NetworkPolicy allowlist is recorded and not enforced", () => {

@@ -31,7 +31,7 @@ import {
   Filter,
   Bot,
 } from "lucide-react"
-import * as Icons from "lucide-react"
+import { lucideIcons } from "@/lib/icons/lucide-catalog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
@@ -109,8 +109,7 @@ type FilterCategory = CustomModeCategory | "all"
 // =============================================================================
 
 function ModeIcon({ name, className }: { name: string; className?: string }) {
-  const IconComponent =
-    (Icons[name as keyof typeof Icons] as React.ComponentType<{ className?: string }>) || Bot
+  const IconComponent = lucideIcons[name] ?? Bot
   return <IconComponent className={className} />
 }
 

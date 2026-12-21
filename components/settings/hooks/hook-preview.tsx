@@ -4,7 +4,11 @@ import { useDeferredValue, useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { ChevronDownIcon } from "lucide-react"
 import { HOOK_MATCH_FIELDS, hookMatchTarget } from "@cognia/hooks-kernel/events"
-import { resolveAgentIdentity, usesSdkModelMatcher } from "@cognia/hooks-kernel/matcher"
+import {
+  ifConditionMatches,
+  resolveAgentIdentity,
+  usesSdkModelMatcher,
+} from "@cognia/hooks-kernel/matcher"
 import { groupExclusion } from "@cognia/hooks-kernel/run-groups"
 import { withToolKind } from "@cognia/hooks-kernel/tool-kind"
 import type { HookInput } from "@cognia/hooks-kernel/types"
@@ -37,7 +41,11 @@ function Simulation({ event, preview }: { event: HookEvent; preview: HookPreview
     const field = HOOK_MATCH_FIELDS[event]
     return JSON.stringify(
       {
-        ...(field ? { [field]: field === "tool_name" ? "Bash" : "" } : {}),
+        ...(field === "tool_name"
+          ? { tool_name: "Bash", tool_input: { command: "" } }
+          : field
+            ? { [field]: "" }
+            : {}),
         agent_kind: "chat",
       },
       null,
@@ -73,17 +81,20 @@ function Simulation({ event, preview }: { event: HookEvent; preview: HookPreview
       ) : (
         <ul className="max-h-72 divide-y overflow-y-auto" aria-live="polite">
           {preview.entries.map((entry) => {
-            const excluded = groupExclusion(
-              {
-                matcher: entry.matcher ?? undefined,
-                agents: entry.agents ?? undefined,
-                toolKinds: entry.toolKinds ?? undefined,
-              },
-              event,
-              target,
-              identity,
-              input.tool_kind
-            )
+            const toolName = typeof input.tool_name === "string" ? input.tool_name : undefined
+            const excluded =
+              groupExclusion(
+                {
+                  matcher: entry.matcher ?? undefined,
+                  agents: entry.agents ?? undefined,
+                  toolKinds: entry.toolKinds ?? undefined,
+                },
+                event,
+                target,
+                identity,
+                input.tool_kind
+              ) ??
+              (entry.if && !ifConditionMatches(entry.if, toolName, input.tool_input) ? "if" : null)
             const state =
               excluded ??
               (entry.handlerType === "builtin-unavailable"
@@ -100,6 +111,10 @@ function Simulation({ event, preview }: { event: HookEvent; preview: HookPreview
                   {state === "sdkModelMatcher" && (
                     <code className="break-all">{entry.matcher}</code>
                   )}
+                  {entry.if ? (
+                    // i18n-exempt: `if:` is the hook config field name, identical in every language
+                    <code className="break-all">if: {entry.if}</code>
+                  ) : null}
                   <code>{entry.handlerType}</code>
                   {entry.detached ? (
                     <span>{t("detached")}</span>

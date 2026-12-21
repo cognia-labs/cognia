@@ -32,6 +32,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Surface } from "@/components/surface/surface"
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import type { ConnectorIngress } from "@/hooks/use-connector-ingress"
 
 /** Copy a URL or token to the clipboard and surface the outcome via toast. */
@@ -41,7 +42,7 @@ export async function copyTextWithToast(
   fallbackErrorMessage?: string
 ): Promise<void> {
   try {
-    await navigator.clipboard.writeText(text)
+    await writeTextToClipboardOrThrow(text)
     toast.success(successMessage)
   } catch (err) {
     toast.error(fallbackErrorMessage ?? (err instanceof Error ? err.message : String(err)))

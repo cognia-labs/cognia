@@ -37,11 +37,19 @@ const DEFAULT_HANDLER_TYPES = knownHookRuntimeCapabilities("claude").handlerType
 // Symbol keys cannot collide with settings fields and never enter the JSON file.
 const inputText = Symbol("inputText")
 const headerRows = Symbol("headerRows")
+const allowedEnvVarsText = Symbol("allowedEnvVarsText")
+const syncPolicy = Symbol("syncPolicy")
 type HeaderRow = [string, string]
 type HandlerDraft = HookHandler & {
+  if?: string
+  onFailure?: "continue" | "block"
   [inputText]?: string
   [headerRows]?: HeaderRow[]
+  [allowedEnvVarsText]?: string
+  [syncPolicy]?: { failClosed?: boolean; onFailure?: "block" }
 }
+
+const VALID_ENV_VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 export function hasUnparsedFields(value: HandlerDraft): boolean {
   return (
@@ -116,8 +124,11 @@ export function HookHandlerForm({
   const inputId = useId()
   const asyncId = useId()
   const policyId = useId()
+  const ifId = useId()
+  const allowedEnvId = useId()
   const maxSeconds = timeoutCap(value)
   const canFailClosed = userScope && !(value.type === "command" && value.async)
+  const blocksOnFailure = value.failClosed === true || value.onFailure === "block"
   const handlerType = value.type === "webhook" ? "http" : value.type
   const supported = supportedHandlerTypes.includes(handlerType)
 
@@ -225,9 +236,23 @@ export function HookHandlerForm({
             <Checkbox
               id={asyncId}
               checked={value.async === true}
-              onCheckedChange={(checked) =>
-                onChange({ ...value, async: checked === true ? true : undefined })
-              }
+              onCheckedChange={(checked) => {
+                const next: HandlerDraft = { ...value, async: checked === true ? true : undefined }
+                if (checked === true) {
+                  if (value.failClosed !== undefined || value.onFailure === "block") {
+                    next[syncPolicy] = {
+                      ...(value.failClosed !== undefined ? { failClosed: value.failClosed } : {}),
+                      ...(value.onFailure === "block" ? { onFailure: value.onFailure } : {}),
+                    }
+                  }
+                  delete next.failClosed
+                  if (next.onFailure === "block") delete next.onFailure
+                } else if (value[syncPolicy]) {
+                  Object.assign(next, value[syncPolicy])
+                  delete next[syncPolicy]
+                }
+                onChange(next)
+              }}
               data-testid="handler-async"
             />
             <div className="space-y-0.5">
@@ -272,6 +297,36 @@ export function HookHandlerForm({
               onChange(next)
             }}
           />
+          <div className="space-y-1">
+            <Label htmlFor={allowedEnvId} className="text-xs">
+              {t("allowedEnvVarsLabel")}
+            </Label>
+            <Input
+              id={allowedEnvId}
+              value={
+                value[allowedEnvVarsText] ??
+                (Array.isArray(value.allowedEnvVars) ? value.allowedEnvVars.join(", ") : "")
+              }
+              onChange={(e) => {
+                const raw = e.target.value
+                const vars = raw
+                  .split(/[,\s]+/)
+                  .map((item) => item.trim())
+                  .filter(Boolean)
+                const next: HandlerDraft = {
+                  ...value,
+                  allowedEnvVars: vars.length > 0 ? vars : undefined,
+                  [allowedEnvVarsText]: raw,
+                }
+                onChange(next)
+              }}
+              aria-invalid={error === "allowedEnvVarsInvalid"}
+              placeholder={t("allowedEnvVarsPlaceholder")}
+              className="font-mono text-xs"
+              data-testid="handler-allowed-env-vars"
+            />
+            <p className="text-[0.6875rem] text-muted-foreground">{t("allowedEnvVarsHint")}</p>
+          </div>
         </>
       ) : value.type === "mcp_tool" ? (
         <>
@@ -369,14 +424,40 @@ export function HookHandlerForm({
         </p>
       ) : null}
 
+      <div className="space-y-1">
+        <Label htmlFor={ifId} className="text-xs">
+          {t("ifLabel")}
+        </Label>
+        <Input
+          id={ifId}
+          value={typeof value.if === "string" ? value.if : ""}
+          onChange={(e) => {
+            const raw = e.target.value
+            onChange({ ...value, if: raw.trim() === "" ? undefined : raw })
+          }}
+          aria-invalid={error === "ifInvalid"}
+          placeholder={t("ifPlaceholder")}
+          className="font-mono text-xs"
+          data-testid="handler-if"
+        />
+        <p className="text-[0.6875rem] text-muted-foreground">{t("ifHint")}</p>
+      </div>
+
       <div className="flex items-start gap-2">
         <Checkbox
           id={policyId}
-          checked={value.failClosed === true}
+          checked={canFailClosed && blocksOnFailure}
           disabled={!canFailClosed}
-          onCheckedChange={(checked) =>
-            onChange({ ...value, failClosed: checked === true ? true : undefined })
-          }
+          onCheckedChange={(checked) => {
+            const next = { ...value }
+            if (checked === true) {
+              next.failClosed = true
+            } else {
+              delete next.failClosed
+              if (next.onFailure === "block") delete next.onFailure
+            }
+            onChange(next)
+          }}
         />
         <div className="space-y-0.5">
           <Label htmlFor={policyId} className="text-xs font-normal">
@@ -430,6 +511,8 @@ export function validateHandler(
   | "urlRequired"
   | "urlInvalid"
   | "headersInvalid"
+  | "allowedEnvVarsInvalid"
+  | "ifInvalid"
   | "inputInvalid"
   | "timeoutInvalid"
   | "serverRequired"
@@ -438,6 +521,17 @@ export function validateHandler(
   | "pluginIdRequired"
   | "hookIdRequired"
   | null {
+  if (h.if !== undefined) {
+    if (typeof h.if !== "string") return "ifInvalid"
+    const trimmedIf = h.if.trim()
+    if (trimmedIf.length > 0) {
+      const open = trimmedIf.indexOf("(")
+      if (open !== -1 && (open === 0 || !trimmedIf.endsWith(")"))) {
+        return "ifInvalid"
+      }
+      if (open === -1 && trimmedIf.includes(")")) return "ifInvalid"
+    }
+  }
   const limit = timeoutCap(h)
   if (
     h.timeout !== undefined &&
@@ -485,6 +579,14 @@ export function validateHandler(
     if (names.has(name) || !/^[\w!#$%&'*+.^`|~-]+$/.test(name) || /[\r\n\0]/.test(value))
       return "headersInvalid"
     names.add(name)
+  }
+  if (h.allowedEnvVars !== undefined) {
+    if (
+      !Array.isArray(h.allowedEnvVars) ||
+      !h.allowedEnvVars.every((v) => typeof v === "string" && VALID_ENV_VAR_NAME.test(v))
+    ) {
+      return "allowedEnvVarsInvalid"
+    }
   }
   return null
 }

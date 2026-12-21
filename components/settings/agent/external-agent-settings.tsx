@@ -20,6 +20,7 @@
  */
 
 import { Surface } from "@/components/surface/surface"
+import { useShallow } from "zustand/react/shallow"
 import { TerminalAgentPanel } from "@/components/agent/external-agent/terminal-agent-panel"
 import Link from "next/link"
 import {
@@ -213,9 +214,9 @@ export function ExternalAgentSettings() {
   const paneRef = useRef<HTMLDivElement>(null)
   const density = listDensityForWidth(useElementWidth(paneRef), 720)
 
-  // Store — the full subscription is deliberate: connection status and the
-  // runtime validity snapshots change without touching the agent records, and
-  // every readiness projection here must re-render on either.
+  // Subscribe only to the slices this settings pane reads (agents, connection
+  // status, validity, failures, global settings) — excluding volatile runtime
+  // slices like `runningAgents` and `terminals`.
   const {
     getAllAgents,
     getAgent,
@@ -233,7 +234,29 @@ export function ExternalAgentSettings() {
     agentFailures,
     railGroupBy,
     setRailGroupBy,
-  } = useExternalAgentStore()
+  } = useExternalAgentStore(
+    useShallow((s) => ({
+      agents: s.agents,
+      connectionStatus: s.connectionStatus,
+      agentValidity: s.agentValidity,
+      getAllAgents: s.getAllAgents,
+      getAgent: s.getAgent,
+      getConnectionStatus: s.getConnectionStatus,
+      getAgentValidity: s.getAgentValidity,
+      recordAgentFailure: s.recordAgentFailure,
+      defaultPermissionMode: s.defaultPermissionMode,
+      setDefaultPermissionMode: s.setDefaultPermissionMode,
+      autoConnectOnStartup: s.autoConnectOnStartup,
+      setAutoConnectOnStartup: s.setAutoConnectOnStartup,
+      showConnectionNotifications: s.showConnectionNotifications,
+      setShowConnectionNotifications: s.setShowConnectionNotifications,
+      chatFailurePolicy: s.chatFailurePolicy,
+      setChatFailurePolicy: s.setChatFailurePolicy,
+      agentFailures: s.agentFailures,
+      railGroupBy: s.railGroupBy,
+      setRailGroupBy: s.setRailGroupBy,
+    }))
+  )
   const delegationRules = useExternalAgentStore(selectDelegationRules)
 
   // Hook for connection management

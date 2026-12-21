@@ -111,7 +111,7 @@ export function SeasonalEffectsCard({ value, onChange }: SeasonalEffectsCardProp
                 onValueChange={(next) =>
                   patch({
                     composerDecorationId: next === NONE_VALUE ? null : next,
-                    hideComposerSnow: false,
+                    ...(next !== NONE_VALUE ? { hideComposerSnow: false } : {}),
                   })
                 }
               >
@@ -138,7 +138,6 @@ export function SeasonalEffectsCard({ value, onChange }: SeasonalEffectsCardProp
                 onValueChange={(next) =>
                   patch({
                     ambientEffectId: next === NONE_VALUE ? null : next,
-                    hideComposerSnow: false,
                   })
                 }
               >

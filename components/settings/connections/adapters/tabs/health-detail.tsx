@@ -10,7 +10,8 @@
  * lifecycle registry.
  */
 
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react"
+import { useCallback, useState, useSyncExternalStore } from "react"
+import { useVisibilityAwareInterval } from "@/hooks/ui/use-visibility-aware-interval"
 import { useTranslations } from "next-intl"
 import {
   ActivityIcon,
@@ -95,10 +96,7 @@ export function HealthDetail({ adapterId }: HealthDetailProps) {
   const connectorExecutions = executionSnapshot.filter((leg) => leg.kind === "connector")
   const connectorRunning = connectorExecutions.filter((leg) => leg.state === "running").length
   const connectorWaiting = connectorExecutions.filter((leg) => leg.state === "queued").length
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(id)
-  }, [])
+  useVisibilityAwareInterval(() => setNow(Date.now()), 1000, { fireOnVisible: true })
 
   const {
     current,

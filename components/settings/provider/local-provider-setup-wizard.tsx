@@ -7,6 +7,7 @@
  * for setting up local inference engines.
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useState, useCallback } from "react"
 import { useTranslations } from "next-intl"
 import {
@@ -90,7 +91,7 @@ export function LocalProviderSetupWizard({
   // Copy command to clipboard
   const copyCommand = useCallback(async (command: string) => {
     try {
-      await navigator.clipboard.writeText(command)
+      await writeTextToClipboardOrThrow(command)
       setCopiedCommand(command)
       setTimeout(() => setCopiedCommand(null), 2000)
     } catch {

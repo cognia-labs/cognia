@@ -77,8 +77,10 @@ export function WebDavSyncCard() {
   const [certificateOverrideSupported, setCertificateOverrideSupported] = useState(false)
 
   useEffect(() => {
+    let cancelled = false
     void (async () => {
       const settings = await getSettings()
+      if (cancelled) return
       setSupported(isWebDavSupported())
       setCertificateOverrideSupported(isWebDavCertificateOverrideSupported())
       const cfg = settings.webdavSync
@@ -90,20 +92,27 @@ export function WebDavSyncCard() {
       setAllowInvalidCertificates(cfg?.allowInvalidCertificates ?? false)
       setLastSyncAt(cfg?.lastSyncAt)
       setRemember(cfg?.rememberPassphrase ?? false)
-      setPasswordSaved(await hasWebDavPassword())
+      const saved = await hasWebDavPassword()
+      if (cancelled) return
+      setPasswordSaved(saved)
       // Hydrate the opt-in persisted passphrase so the card shows "unlocked"
       // right after a restart instead of demanding a re-type.
       await loadPersistedSyncPassphrase()
+      if (cancelled) return
       setUnlocked(hasSyncPassphrase())
       // Which device produced the newest successful WebDAV upload.
       try {
         const rows = await listBackupHistory({ successOnly: true, limit: 20 })
+        if (cancelled) return
         const lastWebDav = rows.find((r) => r.encryption === "passphrase" && r.deviceLabel)
         setLastSyncDevice(lastWebDav?.deviceLabel)
       } catch {
         // History unavailable — cosmetic only.
       }
     })()
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   const onToggleRemember = async (next: boolean) => {

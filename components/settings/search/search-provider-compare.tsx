@@ -1,5 +1,6 @@
 "use client"
 
+import { safeHttpUrl } from "@/lib/utils/common-helpers"
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import {
@@ -47,17 +48,6 @@ interface ColumnState {
   provider: SearchProviderType | null
   result: SearchResponse | null
   error: string | null
-}
-
-function safeHttpUrl(raw: string | undefined): string | null {
-  if (!raw) return null
-  try {
-    const parsed = new URL(raw)
-    if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed.href
-    return null
-  } catch {
-    return null
-  }
 }
 
 export function SearchProviderCompare() {

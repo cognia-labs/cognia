@@ -19,7 +19,7 @@ import { useState, useEffect, useCallback, useRef } from "react"
 import { LogIn, Loader2, Check, AlertCircle, Unlink } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import {
   buildNativeOAuthRedirectUri,
   buildOAuthUrl,
@@ -349,75 +349,69 @@ export function OAuthLoginButton({
   // Show re-login prompt if token is expired
   if (isConnected && isExpired) {
     return (
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              variant="outline"
-              size={size}
-              onClick={handleLogin}
-              disabled={isLoading}
-              className={cn("border-amber-500 text-amber-600 hover:bg-amber-50", className)}
-            >
-              <AlertCircle className="h-4 w-4 mr-1 text-amber-500" />
-              {t("oauthExpired")}
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{t("oauthExpiredHint")}</TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            variant="outline"
+            size={size}
+            onClick={handleLogin}
+            disabled={isLoading}
+            className={cn("border-amber-500 text-amber-600 hover:bg-amber-50", className)}
+          >
+            <AlertCircle className="h-4 w-4 mr-1 text-amber-500" />
+            {t("oauthExpired")}
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{t("oauthExpiredHint")}</TooltipContent>
+      </Tooltip>
     )
   }
 
   if (isConnected) {
     return (
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button variant="ghost" size={size} onClick={handleDisconnect} className={className}>
-              {isExpiringSoon ? (
-                <AlertCircle className="h-4 w-4 mr-1 text-amber-500" />
-              ) : (
-                <Check className="h-4 w-4 mr-1 text-green-500" />
-              )}
-              {t("oauthConnected")}
-              <Unlink className="h-3 w-3 ml-1 opacity-50" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>
-            {isExpiringSoon ? t("oauthExpiringSoonHint") : t("oauthDisconnectHint")}
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button variant="ghost" size={size} onClick={handleDisconnect} className={className}>
+            {isExpiringSoon ? (
+              <AlertCircle className="h-4 w-4 mr-1 text-amber-500" />
+            ) : (
+              <Check className="h-4 w-4 mr-1 text-green-500" />
+            )}
+            {t("oauthConnected")}
+            <Unlink className="h-3 w-3 ml-1 opacity-50" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>
+          {isExpiringSoon ? t("oauthExpiringSoonHint") : t("oauthDisconnectHint")}
+        </TooltipContent>
+      </Tooltip>
     )
   }
 
   return (
     <div className="flex flex-col items-start gap-1.5">
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              variant={variant}
-              size={size}
-              onClick={handleLogin}
-              disabled={isLoading}
-              className={className}
-              data-testid="oauth-button"
-            >
-              {isLoading ? (
-                <Loader2 className="h-4 w-4 mr-1 animate-spin" />
-              ) : error ? (
-                <AlertCircle className="h-4 w-4 mr-1 text-destructive" />
-              ) : (
-                <LogIn className="h-4 w-4 mr-1" />
-              )}
-              {t("oauthLogin")}
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{t("oauthLoginHint", { provider: provider.name })}</TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            variant={variant}
+            size={size}
+            onClick={handleLogin}
+            disabled={isLoading}
+            className={className}
+            data-testid="oauth-button"
+          >
+            {isLoading ? (
+              <Loader2 className="h-4 w-4 mr-1 animate-spin" />
+            ) : error ? (
+              <AlertCircle className="h-4 w-4 mr-1 text-destructive" />
+            ) : (
+              <LogIn className="h-4 w-4 mr-1" />
+            )}
+            {t("oauthLogin")}
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{t("oauthLoginHint", { provider: provider.name })}</TooltipContent>
+      </Tooltip>
       {/* Failures used to live only in the hover tooltip, so a denied consent
           or a failed exchange looked like nothing happened. */}
       {error ? (

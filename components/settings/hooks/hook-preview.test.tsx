@@ -121,3 +121,41 @@ it("retries a failed read and drops a previous folder's entries when the target 
   expect(screen.queryByText("hk_1")).toBeNull()
   expect(await screen.findByText("empty")).toBeVisible()
 })
+
+it("evaluates handler-level if permission rules against tool_input in preview simulation", async () => {
+  jest.mocked(readHookPreview).mockResolvedValue({
+    ...snapshot,
+    entries: [
+      {
+        ...snapshot.entries[0]!,
+        agents: null,
+        toolKinds: null,
+        matcher: "Bash",
+        if: "Bash(git push*)",
+      },
+    ],
+  })
+  render(<HookPreviewPanel event="PreToolUse" />)
+  fireEvent.click(screen.getByRole("button", { name: "title" }))
+  const sample = await screen.findByRole("textbox", { name: "sample" })
+  fireEvent.change(sample, {
+    target: {
+      value: JSON.stringify({
+        tool_name: "Bash",
+        tool_input: { command: "git status" },
+        agent_kind: "chat",
+      }),
+    },
+  })
+  expect(await screen.findByText("if")).toBeVisible()
+  fireEvent.change(sample, {
+    target: {
+      value: JSON.stringify({
+        tool_name: "Bash",
+        tool_input: { command: "git push origin main" },
+        agent_kind: "chat",
+      }),
+    },
+  })
+  expect(await screen.findByText("match")).toBeVisible()
+})

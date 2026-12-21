@@ -133,16 +133,19 @@ export function LarkPrincipals({ adapterId }: LarkPrincipalsProps) {
       const owner = await readSignedInOwner(getActiveRuntimeAccountId())
       const matching = new Set<string>()
       if (owner) {
-        for (const entry of requestKey.split(",").filter(Boolean)) {
-          const [id, tenantKey, unionId] = entry.split("|")
-          if (
-            await bindRequestMatchesOwner(
+        const entries = requestKey.split(",").filter(Boolean)
+        const matched = await Promise.all(
+          entries.map(async (entry) => {
+            const [id, tenantKey, unionId] = entry.split("|")
+            const hit = await bindRequestMatchesOwner(
               { tenantKey: tenantKey || undefined, unionId: unionId || undefined },
               owner
             )
-          ) {
-            matching.add(id)
-          }
+            return hit ? id : null
+          })
+        )
+        for (const id of matched) {
+          if (id) matching.add(id)
         }
       }
       return { owner, matching }

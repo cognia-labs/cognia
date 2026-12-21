@@ -27,6 +27,7 @@
  * 5. Island overlay — the Dynamic-Island-style status window (+ display picker).
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { Badge } from "@/components/ui/badge"
@@ -480,7 +481,7 @@ export function FleetSection() {
       return
     }
     try {
-      await navigator.clipboard.writeText(JSON.stringify(dump, null, 2))
+      await writeTextToClipboardOrThrow(JSON.stringify(dump, null, 2))
       toast.success(t("island.diagnostics.copied"))
     } catch (err) {
       log.warn("copying island diagnostics failed", { err })

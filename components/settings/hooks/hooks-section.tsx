@@ -141,6 +141,13 @@ function editableGroups(value: unknown): value is HookGroup[] {
     return group.hooks.every((item: unknown) => {
       const handler = asRecord(item)
       if (!handler || typeof handler.type !== "string") return false
+      if (handler.if !== undefined && typeof handler.if !== "string") return false
+      if (
+        handler.onFailure !== undefined &&
+        handler.onFailure !== "continue" &&
+        handler.onFailure !== "block"
+      )
+        return false
       switch (handler.type) {
         case "command":
           return textFields(handler, ["command"])
@@ -159,7 +166,10 @@ function editableGroups(value: unknown): value is HookGroup[] {
             (handler.headers === undefined ||
               (headers !== undefined &&
                 !Array.isArray(headers) &&
-                Object.values(headers).every((value) => typeof value === "string")))
+                Object.values(headers).every((value) => typeof value === "string"))) &&
+            (handler.allowedEnvVars === undefined ||
+              (Array.isArray(handler.allowedEnvVars) &&
+                handler.allowedEnvVars.every((value) => typeof value === "string")))
           )
         }
         default:

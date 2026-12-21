@@ -40,6 +40,7 @@ import { Switch } from "@/components/ui/switch"
 import { useSettingsStore } from "@/stores/settings"
 import { ensureBootCapability } from "@/lib/boot/capabilities"
 import { withBuiltinPresets, saveImage, deleteImage, makeWallpaper } from "@/lib/appearance"
+import { resolveEffectiveWallpaperId } from "@/lib/appearance/presets"
 import { intakeWallpaperFile } from "@/lib/appearance/wallpaper-intake"
 import {
   BG_VARS,
@@ -259,7 +260,12 @@ export function WallpaperTab() {
     () => new Set(pluginWallpapers.map((w) => w.id)),
     [pluginWallpapers]
   )
-  const activeWallpaper = gallery.find((w) => w.id === background.activeId) ?? null
+  const activeVariant: "light" | "dark" | undefined =
+    resolvedTheme === "light" ? "light" : resolvedTheme === "dark" ? "dark" : undefined
+  const effectiveActiveId =
+    resolveEffectiveWallpaperId({ ...background, enabled: true }, activeVariant) ??
+    background.activeId
+  const activeWallpaper = gallery.find((w) => w.id === effectiveActiveId) ?? null
   // Nothing selected means nothing to tune — every adjustment below is inert.
   const hasActive = activeWallpaper !== null
 
@@ -481,7 +487,7 @@ export function WallpaperTab() {
           style={{ gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))" }}
         >
           {gallery.map((wp) => {
-            const isActive = background.activeId === wp.id
+            const isActive = effectiveActiveId === wp.id
             const card = (
               <WallpaperCard
                 wallpaper={wp}

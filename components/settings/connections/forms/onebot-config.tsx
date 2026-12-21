@@ -11,6 +11,7 @@
  * Quiet-Hours + Mute controls.
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
 import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
@@ -312,7 +313,7 @@ export function OneBotConfigDialog({
   const handleCopyEndpoint = async () => {
     if (!wsEndpoint) return
     try {
-      await navigator.clipboard.writeText(wsEndpoint)
+      await writeTextToClipboardOrThrow(wsEndpoint)
       toast.success(t("endpointCopied"))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))

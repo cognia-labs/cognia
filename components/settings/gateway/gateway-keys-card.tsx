@@ -8,6 +8,7 @@
  * preset templates, a key health summary strip, and status/name filtering.
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react"
 import { useFormatter, useNow, useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
@@ -398,7 +399,7 @@ export function GatewayKeysCard({
           return
         }
         const payload = asExport ? `export COGNIA_GATEWAY_KEY=${shellQuote(secret)}` : secret
-        await navigator.clipboard.writeText(payload)
+        await writeTextToClipboardOrThrow(payload)
         toast.success(t("keyCopied"))
       })
     } catch (e) {

@@ -11,6 +11,7 @@
 //     `user_code` + `verification_uri` so the user can complete sign-in
 //     in their browser.
 
+import { copyTextToClipboard } from "@/hooks/ui/use-copy"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
@@ -548,9 +549,7 @@ function OAuthPanel({ onCompleted }: { onCompleted: (response: TokenResponse) =>
               size="sm"
               variant="ghost"
               onClick={() => {
-                if (typeof navigator !== "undefined" && navigator.clipboard) {
-                  void navigator.clipboard.writeText(device.user_code)
-                }
+                void copyTextToClipboard(device.user_code)
               }}
               className="h-6 px-2"
             >

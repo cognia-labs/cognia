@@ -238,6 +238,8 @@ const externalStoreState = {
   // Delegation-rules section (Thread B): empty rules + no enabled agents map.
   delegationRules: [] as unknown[],
   agents: {} as Record<string, unknown>,
+  connectionStatus: {} as Record<string, unknown>,
+  agentValidity: {} as Record<string, unknown>,
   addDelegationRule: jest.fn(),
   updateDelegationRule: jest.fn(),
   removeDelegationRule: jest.fn(),

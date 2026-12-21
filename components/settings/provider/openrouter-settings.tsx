@@ -39,7 +39,7 @@ import {
 } from "@/components/ui/select"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Badge } from "@/components/ui/badge"
 import { Separator } from "@/components/ui/separator"
 import { useSettingsStore } from "@/stores"
@@ -420,21 +420,19 @@ export function OpenRouterSettings({ className }: OpenRouterSettingsProps) {
                         </p>
                       </div>
                       <div className="flex items-center gap-2">
-                        <TooltipProvider>
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Switch
-                                checked={key.alwaysUse}
-                                onCheckedChange={(checked) =>
-                                  updateByokKey(key.id, { alwaysUse: checked })
-                                }
-                              />
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              <p>{t("openrouterSettings.alwaysUseHint")}</p>
-                            </TooltipContent>
-                          </Tooltip>
-                        </TooltipProvider>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Switch
+                              checked={key.alwaysUse}
+                              onCheckedChange={(checked) =>
+                                updateByokKey(key.id, { alwaysUse: checked })
+                              }
+                            />
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            <p>{t("openrouterSettings.alwaysUseHint")}</p>
+                          </TooltipContent>
+                        </Tooltip>
                         <Switch
                           checked={key.enabled}
                           onCheckedChange={(checked) => updateByokKey(key.id, { enabled: checked })}

@@ -13,6 +13,7 @@
  * panel says out loud rather than papering over with a plausible-looking path.
  */
 
+import { copyTextToClipboard } from "@/hooks/ui/use-copy"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { CopyIcon } from "lucide-react"
@@ -133,8 +134,8 @@ export function BridgeSetupPanel({ settings }: BridgeSetupPanelProps) {
   }, [variant, settings.httpPort, settings.bearerToken, sidecar, t])
 
   const onCopy = useCallback(async () => {
-    await navigator.clipboard.writeText(snippet)
-    toast.success(t("setup.toastCopied"))
+    const ok = await copyTextToClipboard(snippet, { scope: "external-bridge" })
+    if (ok) toast.success(t("setup.toastCopied"))
   }, [snippet, t])
 
   return (

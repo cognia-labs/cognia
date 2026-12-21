@@ -17,6 +17,7 @@
  *    document is hidden.
  */
 
+import { copyTextToClipboard } from "@/hooks/ui/use-copy"
 import { useCallback, useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { BanIcon, CircleIcon, CopyIcon, KeyRoundIcon, RefreshCwIcon } from "lucide-react"
@@ -351,8 +352,8 @@ export function BridgeServerPanel({ settings, onChange }: BridgeServerPanelProps
     const credential = hostManaged ? oneTimeCredential : settings.bearerToken
     if (!credential) return
     await revealSecret(async () => {
-      await navigator.clipboard.writeText(credential)
-      toast.success(t("server.toastTokenCopied"))
+      const ok = await copyTextToClipboard(credential, { scope: "external-bridge" })
+      if (ok) toast.success(t("server.toastTokenCopied"))
     })
   }, [hostManaged, oneTimeCredential, settings.bearerToken, revealSecret, t])
 
