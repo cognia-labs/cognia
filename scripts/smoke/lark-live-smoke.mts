@@ -26,7 +26,7 @@
  * and webhook ingress. Verify those via `pnpm tauri dev`.
  */
 
-import "fake-indexeddb/auto"
+import "../../lib/db/sqlite-indexeddb/auto"
 
 // ── Minimal browser-global stubs (Dexie needs indexedDB only; some modules
 // touch localStorage defensively) ────────────────────────────────────────────

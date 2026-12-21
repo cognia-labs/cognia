@@ -976,3 +976,14 @@ it("static Git has Cargo for the pinned Git release's Rust core", () => {
   const script = readFileSync(new URL("../../deploy/bundle/build-static-git.sh", import.meta.url), "utf8")
   assert.doesNotMatch(script, /NO_RUST=/)
 })
+
+it("the opt-in image volume contains only the installed root and leaves the default image intact", () => {
+  const source = readFileSync(new URL("../../deploy/bundle/Dockerfile", import.meta.url), "utf8")
+  const stage = source.split("FROM scratch AS image-volume")[1]?.split("FROM scratch")[0]
+  assert.equal(stage?.trim(), "COPY --from=assemble /tmp/check/ /")
+  assert.doesNotMatch(source, /rm -rf \/tmp\/check/)
+  for (const name of ["core", "glibc", "musl"]) {
+    assert.ok(source.includes("test -s /tmp/check/.cognia-stage-" + name))
+  }
+  assert.match(source, /FROM scratch\nCOPY --from=assemble \/opt\/cognia \/opt\/cognia/)
+})

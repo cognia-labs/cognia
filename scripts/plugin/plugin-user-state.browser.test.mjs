@@ -14,7 +14,12 @@ const entry = `
   import {runPluginMigrations} from './lib/plugin/dexie/migration-runner';
   const db=new Dexie('plugin-state-proof');
   const retained=['plugins','pluginPermissions','wasmGrantRecords','approvedBinaries'];
-  db.version(1).stores({pluginDexieMeta:'&pluginId','proof:items':'&id',plugins:'&id',pluginPermissions:'&id',wasmGrantRecords:'&id',approvedBinaries:'&id'});
+  db.version(1).stores({
+    pluginDexieMeta:'&pluginId','proof:items':'&id',plugins:'&id',pluginPermissions:'&id',
+    wasmGrantRecords:'&id',approvedBinaries:'&id',
+    pluginDataSnapshots:'&id, pluginId',
+    pluginDataSnapshotRows:'[snapshotId+table+chunk], snapshotId',
+  });
   globalThis.ready=db.open();
   globalThis.seed=async()=>{
     await ready;
@@ -31,6 +36,10 @@ const entry = `
     result.seed=localStorage.getItem('cognia.bundledPluginSeed');return result;
   };
   globalThis.data=async()=>({row:await db.table('proof:items').get('existing'),meta:await db.table('pluginDexieMeta').get('proof')});
+  globalThis.backups=async()=>({
+    records:await db.table('pluginDataSnapshots').toArray(),
+    chunks:await db.table('pluginDataSnapshotRows').toArray(),
+  });
   globalThis.migrate=async(version,mode)=>{
     await ready;
     try {
@@ -66,6 +75,14 @@ for (const [engine, browserType] of [
         format: "iife",
         platform: "browser",
         define: { "process.env": "{}" },
+        // Use the same manager logger re-exported by the Host. The background
+        // migration binds real callbacks, but has no account or execution run.
+        alias: { "@/lib/plugin/core/logger": "@cognia/plugin-contract/lib/plugin/core/logger" },
+        external: [
+          "@/lib/db/schema",
+          "@/lib/execution/acting-authority",
+          "@/lib/execution/personal-egress",
+        ],
       })
       const server = http.createServer((request, response) => {
         response.setHeader(
@@ -105,8 +122,16 @@ for (const [engine, browserType] of [
       })
       assert.equal((await page.evaluate(() => data())).row.count, 1)
       assert.equal((await page.evaluate(() => data())).meta.appliedMigrationVersion, 1)
+      assert.deepEqual(await page.evaluate(() => backups()), { records: [], chunks: [] })
       assert.deepEqual(await page.evaluate(() => migrate(2)), { success: true })
       assert.deepEqual(await page.evaluate(() => migrate(2)), { success: true })
+      const saved = await page.evaluate(() => backups())
+      assert.equal(saved.records.length, 1)
+      assert.equal(saved.records[0].dataVersion, 1)
+      assert.equal(saved.records[0].migratedTo, 2)
+      assert.equal(saved.chunks.length, 1)
+      assert.equal(saved.chunks[0].snapshotId, saved.records[0].id)
+      assert.deepEqual(saved.chunks[0].values, [{ id: "existing", count: 1 }])
       await page.evaluate(() => {
         globalThis.pendingMigration = migrate(3, "interrupt")
       })
@@ -118,6 +143,7 @@ for (const [engine, browserType] of [
       page = await open()
       assert.equal((await page.evaluate(() => data())).row.count, 2)
       assert.equal((await page.evaluate(() => data())).meta.appliedMigrationVersion, 2)
+      assert.deepEqual(await page.evaluate(() => backups()), saved)
       assert.deepEqual(await page.evaluate(() => snapshot()), expected)
       const downgrade = await page.evaluate(() => migrate(1))
       assert.equal(downgrade.success, false)

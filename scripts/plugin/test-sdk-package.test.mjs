@@ -16,6 +16,10 @@ test("tests packed ESM, CJS, declarations, contents, and monorepo independence",
   assert.match(script, /contract\/catalog\.json/)
   assert.match(script, /JSON\.stringify\(catalog\.contractVersion\)/)
   assert.match(script, /JSON\.stringify\(catalog\.protocol\.gatewayClientVersion\)/)
-  assert.match(script, /@ts-expect-error subpath declarations must preserve real argument types/)
+  assert.match(
+    script,
+    /@ts-expect-error [^\n]+\n\s*'const invalidPetView: PluginPetView = \{ enabled: "yes"/
+  )
+  assert.match(script, /@ts-expect-error [^\n]+\n\s*'registerPluginI18n\("test"\)/)
   assert.match(script, /packed SDK must not contain host-linked source/)
 })

@@ -30,7 +30,7 @@
  * permissions land".
  */
 
-import "fake-indexeddb/auto"
+import "../../lib/db/sqlite-indexeddb/auto"
 
 // getDb() refuses to run "on the server"; this harness IS the client.
 if (typeof (globalThis as Record<string, unknown>).window === "undefined") {

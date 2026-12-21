@@ -220,5 +220,80 @@
     "module": "node:os",
     "reason": "Native external-agent helper, built and packaged separately; renderer value imports are forbidden.",
     "nodeOnly": true
+  },
+  {
+    "file": "lib/db/sqlite-indexeddb/binary-store.ts",
+    "module": "node:crypto",
+    "reason": "Node-only SQLite IndexedDB engine for headless brain, CLI, and Jest; never imported by browser static-export pages."
+  },
+  {
+    "file": "lib/db/sqlite-indexeddb/binary-store.ts",
+    "module": "node:fs",
+    "reason": "Node-only SQLite IndexedDB engine for headless brain, CLI, and Jest; never imported by browser static-export pages."
+  },
+  {
+    "file": "lib/db/sqlite-indexeddb/binary-store.ts",
+    "module": "node:fs/promises",
+    "reason": "Node-only SQLite IndexedDB engine for headless brain, CLI, and Jest; never imported by browser static-export pages."
+  },
+  {
+    "file": "lib/db/sqlite-indexeddb/binary-store.ts",
+    "module": "node:path",
+    "reason": "Node-only SQLite IndexedDB engine for headless brain, CLI, and Jest; never imported by browser static-export pages."
+  },
+  {
+    "file": "lib/db/sqlite-indexeddb/binary-store.ts",
+    "module": "node:sqlite",
+    "reason": "Node-only SQLite IndexedDB engine for headless brain, CLI, and Jest; never imported by browser static-export pages."
+  },
+  {
+    "file": "lib/db/sqlite-indexeddb/idb-factory.ts",
+    "module": "node:crypto",
+    "reason": "Node-only SQLite IndexedDB engine for headless brain, CLI, and Jest; never imported by browser static-export pages."
+  },
+  {
+    "file": "lib/db/sqlite-indexeddb/idb-factory.ts",
+    "module": "node:fs",
+    "reason": "Node-only SQLite IndexedDB engine for headless brain, CLI, and Jest; never imported by browser static-export pages."
+  },
+  {
+    "file": "lib/db/sqlite-indexeddb/idb-factory.ts",
+    "module": "node:path",
+    "reason": "Node-only SQLite IndexedDB engine for headless brain, CLI, and Jest; never imported by browser static-export pages."
+  },
+  {
+    "file": "lib/db/sqlite-indexeddb/idb-factory.ts",
+    "module": "node:sqlite",
+    "reason": "Node-only SQLite IndexedDB engine for headless brain, CLI, and Jest; never imported by browser static-export pages."
+  },
+  {
+    "file": "lib/db/sqlite-indexeddb/key-codec.ts",
+    "module": "node:util",
+    "reason": "Node-only SQLite IndexedDB engine for headless brain, CLI, and Jest; never imported by browser static-export pages."
+  },
+  {
+    "file": "lib/db/sqlite-indexeddb/sqlite-backend.ts",
+    "module": "node:fs",
+    "reason": "Node-only SQLite IndexedDB engine for headless brain, CLI, and Jest; never imported by browser static-export pages."
+  },
+  {
+    "file": "lib/db/sqlite-indexeddb/sqlite-backend.ts",
+    "module": "node:path",
+    "reason": "Node-only SQLite IndexedDB engine for headless brain, CLI, and Jest; never imported by browser static-export pages."
+  },
+  {
+    "file": "lib/db/sqlite-indexeddb/sqlite-backend.ts",
+    "module": "node:sqlite",
+    "reason": "Node-only SQLite IndexedDB engine for headless brain, CLI, and Jest; never imported by browser static-export pages."
+  },
+  {
+    "file": "lib/db/sqlite-indexeddb/value-codec.ts",
+    "module": "node:buffer",
+    "reason": "Node-only SQLite IndexedDB engine for headless brain, CLI, and Jest; never imported by browser static-export pages."
+  },
+  {
+    "file": "lib/db/sqlite-indexeddb/value-codec.ts",
+    "module": "node:util",
+    "reason": "Node-only SQLite IndexedDB engine for headless brain, CLI, and Jest; never imported by browser static-export pages."
   }
 ]

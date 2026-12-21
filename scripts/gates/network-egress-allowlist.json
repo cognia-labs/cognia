@@ -55,6 +55,12 @@
       "note": "Fallback client in the gateway server process, which reads the proxy from its environment."
     },
     {
+      "file": "crates/cognia-hooks/src/webhook.rs",
+      "kind": "no-proxy",
+      "reason": "loopback",
+      "note": "POSTs to a hook server on this machine only (localhost or a loopback literal, with localhost pinned to loopback addresses); a proxy would dial loopback from its own host. Public hooks keep send_pinned_public."
+    },
+    {
       "file": "crates/cognia-net/src/proxy_config/detect.rs",
       "kind": "no-proxy",
       "reason": "loopback",
