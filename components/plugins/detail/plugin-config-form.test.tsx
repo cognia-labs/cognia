@@ -146,6 +146,66 @@ beforeEach(() => {
   importPluginEntryMock.mockClear()
 })
 
+describe("useConfigSchemaForm.markSaved", () => {
+  const secretSchema = {
+    type: "object",
+    properties: {
+      apiKey: { type: "string", secret: true },
+      region: { type: "string", default: "eu" },
+    },
+  }
+  // The editor's `saved` prop follows the config the save wrote.
+  const renderForm = (initial: Record<string, unknown>) =>
+    renderHook(({ persisted }) => useConfigSchemaForm(secretSchema, persisted), {
+      initialProps: { persisted: initial },
+    })
+
+  it("lets a saved secret leave the draft though it is stored as a reference", () => {
+    const { result, rerender } = renderForm({ region: "eu" })
+    act(() => result.current.setField("apiKey", "sk-typed"))
+    const submitted = result.current.values
+    const stored = { apiKey: "$KEYCHAIN", region: "eu" }
+    act(() => result.current.markSaved(submitted, stored))
+    rerender({ persisted: stored })
+    expect(result.current.dirty).toBe(false)
+    expect(result.current.values.apiKey).toBe("$KEYCHAIN")
+  })
+
+  it("settles the same way when the saved config arrives before the save resolves", () => {
+    const { result, rerender } = renderForm({ region: "eu" })
+    act(() => result.current.setField("apiKey", "sk-typed"))
+    const submitted = result.current.values
+    const stored = { apiKey: "$KEYCHAIN", region: "eu" }
+    rerender({ persisted: stored })
+    expect(result.current.dirty).toBe(true)
+    act(() => result.current.markSaved(submitted, stored))
+    expect(result.current.dirty).toBe(false)
+    expect(JSON.stringify(result.current.values)).not.toContain("sk-typed")
+  })
+
+  it("settles a rotated secret whose stored reference does not change", () => {
+    const saved = { apiKey: "$KEYCHAIN", region: "eu" }
+    const { result } = renderForm(saved)
+    act(() => result.current.setField("apiKey", "sk-rotated"))
+    const submitted = result.current.values
+    act(() => result.current.markSaved(submitted, { ...saved }))
+    expect(result.current.dirty).toBe(false)
+    expect(JSON.stringify(result.current.values)).not.toContain("sk-rotated")
+  })
+
+  it("keeps an edit made while the save was running", () => {
+    const { result, rerender } = renderForm({ region: "eu" })
+    act(() => result.current.setField("apiKey", "sk-typed"))
+    const submitted = result.current.values
+    act(() => result.current.setField("region", "us"))
+    const stored = { apiKey: "$KEYCHAIN", region: "eu" }
+    act(() => result.current.markSaved(submitted, stored))
+    rerender({ persisted: stored })
+    expect(result.current.dirtyKeys).toEqual(["region"])
+    expect(result.current.values).toMatchObject({ apiKey: "$KEYCHAIN", region: "us" })
+  })
+})
+
 describe("PluginConfigFormContent", () => {
   it("renders one field per declared schema property", async () => {
     await renderForm()

@@ -477,6 +477,13 @@ export interface ConfigSchemaFormState {
   replaceValues: (next: Record<string, unknown>) => void
   /** Forget the edit of one top-level key; it follows the saved value again. */
   discardField: (key: string) => void
+  /**
+   * A save of `submitted` landed and the plugin now has `savedConfig`. Edits
+   * the save carried stop counting as edits even when the stored value is
+   * not what was typed (a secret is stored as `$KEYCHAIN`, so the typed text
+   * leaves the draft); edits made while the save ran are kept.
+   */
+  markSaved: (submitted: Record<string, unknown>, savedConfig: Record<string, unknown>) => void
 }
 
 interface DraftState {
@@ -593,6 +600,17 @@ export function useConfigSchemaForm(
       }),
     []
   )
+  const markSaved = useCallback(
+    (submitted: Record<string, unknown>, savedConfig: Record<string, unknown>) =>
+      setState((previous) => {
+        const base = seedValues(schema.fields, savedConfig)
+        const editedSince = new Set(
+          [...previous.touched].filter((key) => !sameValue(previous.values[key], submitted[key]))
+        )
+        return rebaseDraft({ ...previous, touched: editedSince }, base, JSON.stringify(base))
+      }),
+    [schema.fields]
+  )
   return {
     schema,
     values,
@@ -604,6 +622,7 @@ export function useConfigSchemaForm(
     reset,
     replaceValues,
     discardField,
+    markSaved,
   }
 }
 
@@ -808,6 +827,17 @@ function SchemaConfigBody({
 }
 
 /** The secret fields of `scopes`' global config, for a workspace draft. */
+/** The config a scope's draft starts from, or null when the scope has none. */
+function savedConfigFor(
+  scope: PluginConfigScope,
+  scopes: PluginConfigScopes
+): Record<string, unknown> | null {
+  if (scope === "global") return scopes.global.config
+  const workspace = scopes.workspace
+  const bound = isBoundWorkspaceScope(workspace) ? workspace : null
+  return bound?.member ? { ...bound.config, ...pickSecrets(scopes) } : null
+}
+
 function pickSecrets(scopes: PluginConfigScopes): Record<string, unknown> {
   const global = scopes.global.config
   return Object.fromEntries(
@@ -882,12 +912,7 @@ function ScopedConfigEditor({
   const writesThroughTo = writesThroughId
     ? (cogsets.find((cogset) => cogset.id === writesThroughId)?.name ?? writesThroughId)
     : null
-  const saved =
-    scope === "global"
-      ? scopes.global.config
-      : bound?.member
-        ? { ...bound.config, ...pickSecrets(scopes) }
-        : null
+  const saved = savedConfigFor(scope, scopes)
 
   const toolbar = ({ scopeLocked, formLocked, viewDisabled }: ToolbarState) => (
     <>
@@ -994,7 +1019,10 @@ function ConfigDraftEditor({
   const handleSave = async () => {
     if (hasErrors || !jsonValid || readOnly) return
     try {
-      const next = await config.save(scope, values)
+      const submitted = values
+      const next = await config.save(scope, submitted)
+      const nextSaved = savedConfigFor(scope, next)
+      if (nextSaved) form.markSaved(submitted, nextSaved)
       const recordedOn = scope === "global" && next.global.writesThroughTo ? writesThroughTo : null
       toast.success(
         t("saved", { name: displayName }),
