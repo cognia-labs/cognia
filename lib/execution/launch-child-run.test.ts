@@ -8,10 +8,16 @@ jest.mock("@/lib/ai/agent/agent-executor", () => ({
 
 const externalExecuteMock = jest.fn()
 const externalCancelMock = jest.fn(async () => undefined)
+const externalGetAgentMock = jest.fn(
+  (_id: string): { config?: { protocol: string; autoApprovePatterns?: string[] } } | undefined => ({
+    config: { protocol: "codex-app-server" },
+  })
+)
 jest.mock("@/lib/ai/agent/external/manager", () => ({
   getExternalAgentManager: () => ({
     execute: externalExecuteMock,
     cancel: externalCancelMock,
+    getAgent: (id: string) => externalGetAgentMock(id),
   }),
 }))
 
@@ -476,15 +482,107 @@ describe("launchChildRun: a caller's own agent engine", () => {
 })
 
 describe("launchChildRun: external", () => {
-  it("refuses a grant the external harness would ignore, before writing anything", async () => {
+  beforeEach(() => {
+    externalGetAgentMock.mockReset()
+    externalGetAgentMock.mockReturnValue({ config: { protocol: "codex-app-server" } })
+  })
+
+  it("refuses unhonourable grant sub-fields before writing anything", async () => {
     const result = await launchChildRun({
       target: { kind: "external", agentId: "codex", prompt: "p" },
-      grants: [grant({ tools: { deny: ["Bash"] } })],
+      grants: [grant({ tools: { add: ["Bash"] }, provider: "openai" })],
       title: "t",
       childId: "ext-1",
     })
-    expect(result).toEqual({ started: false, reason: "grant_not_honoured", detail: "tools" })
+    expect(result).toEqual({
+      started: false,
+      reason: "grant_not_honoured",
+      detail: "provider,tools.add",
+    })
     expect(await getExecutionRun(childJobExecutionRunId("ext-1"))).toBeUndefined()
+  })
+
+  it("refuses protocol-unsupported narrowing grants and authority fail-closed before writing anything", async () => {
+    externalGetAgentMock.mockReturnValue({ config: { protocol: "a2a" } })
+    const a2aProfile = await launchChildRun({
+      target: { kind: "external", agentId: "remote-a2a", prompt: "p" },
+      grants: [grant({ permissionProfile: { workspace: "ask" } })],
+      title: "t",
+      childId: "ext-a2a",
+    })
+    expect(a2aProfile).toMatchObject({ started: false, reason: "unsupported_authority" })
+    expect(await getExecutionRun(childJobExecutionRunId("ext-a2a"))).toBeUndefined()
+
+    externalGetAgentMock.mockReturnValue({ config: { protocol: "acp" } })
+    const acpDeny = await launchChildRun({
+      target: { kind: "external", agentId: "acp-agent", prompt: "p" },
+      authority: { schemaVersion: 1, tools: { deny: ["Bash"] } },
+      title: "t",
+      childId: "ext-acp",
+    })
+    expect(acpDeny).toMatchObject({ started: false, reason: "unsupported_authority" })
+    expect(await getExecutionRun(childJobExecutionRunId("ext-acp"))).toBeUndefined()
+
+    externalGetAgentMock.mockReturnValue(undefined)
+    const missing = await launchChildRun({
+      target: { kind: "external", agentId: "unregistered", prompt: "p" },
+      authority: { schemaVersion: 1, permissionMode: "plan" },
+      title: "t",
+      childId: "ext-missing",
+    })
+    expect(missing).toMatchObject({ started: false, reason: "unsupported_authority" })
+    expect(await getExecutionRun(childJobExecutionRunId("ext-missing"))).toBeUndefined()
+  })
+
+  it("enforces protocol-supported grants, authority, and budget on the external child itself", async () => {
+    externalGetAgentMock.mockReturnValue({ config: { protocol: "codex-app-server" } })
+    externalExecuteMock.mockResolvedValue({ success: true, finalResponse: "safe" })
+    const launched = started(
+      await launchChildRun({
+        target: {
+          kind: "external",
+          agentId: "codex",
+          prompt: "audit",
+          systemPrompt: "base",
+        },
+        authority: { schemaVersion: 1, maxTurns: 4 },
+        grants: [
+          grant({
+            instructions: ["extra rule"],
+            model: "o3",
+            effort: "high",
+            permissionMode: "default",
+            permissionProfile: { workspace: "ask" },
+            tools: { deny: ["Bash"] },
+            maxBudgetUsd: 1.5,
+          }),
+        ],
+        title: "t",
+        childId: "ext-enforced",
+      })
+    )
+    await expect(launched.outcome).resolves.toEqual({ status: "completed", text: "safe" })
+    expect(externalExecuteMock).toHaveBeenCalledWith(
+      "codex",
+      "audit",
+      expect.objectContaining({
+        systemPrompt: "base\n\nextra rule",
+        model: "o3",
+        reasoningEffort: "high",
+        maxSteps: 4,
+        nativePolicy: { tools: { deny: ["Bash"] } },
+        onPermissionRequest: expect.any(Function),
+      })
+    )
+    const stored = await getExecutionRun(launched.executionRunId)
+    expect(stored?.authority).toMatchObject({
+      permissionMode: "default",
+      permissionProfile: { workspace: "ask" },
+      tools: { deny: ["Bash"] },
+      maxTurns: 4,
+    })
+    expect(stored?.recoveryAuthority).toMatchObject({ maxTurns: 4, tools: { deny: ["Bash"] } })
+    expect(stored?.runLedger?.limits).toMatchObject({ costUsd: 1.5 })
   })
 
   it("places the agent, runs it in the working directory and returns its answer", async () => {
@@ -784,6 +882,103 @@ describe("launchChildRun: squad", () => {
     await expect(launched.outcome).resolves.toEqual({ status: "cancelled" })
     expect(stop).toHaveBeenCalled()
     expect(await getDb().executionRuns.where("kind").equals("job").count()).toBe(0)
+  })
+
+  it("forwards authority and honoured grants to squad-launch while refusing unhonourable grant fields", async () => {
+    await seedParent()
+    const outcome = deferred<ChildRunOutcome>()
+    const start = jest.fn(async (_input: SquadLaunchInput): Promise<SquadLaunchResult> => ({
+      started: true,
+      executionRunId: "execution:team:run_team_auth",
+      squadRunId: "run_team_auth",
+      outcome: outcome.promise,
+      stop: jest.fn(),
+    }))
+    ports.set("squad-launch", { start })
+
+    await expect(
+      launchChildRun({
+        target: { kind: "squad", squadId: "s2", brief: "", origin: "delegation" },
+        grants: [grant({ model: "claude-opus-4", tools: { add: ["Bash"] } })],
+        title: "t",
+      })
+    ).resolves.toEqual({
+      started: false,
+      reason: "grant_not_honoured",
+      detail: "model,tools.add",
+    })
+    expect(start).not.toHaveBeenCalled()
+
+    const launched = started(
+      await launchChildRun({
+        parentRunId: PARENT_ID,
+        authority: { schemaVersion: 1, maxTurns: 6 },
+        grants: [
+          grant({
+            instructions: ["stay read-only"],
+            effort: "medium",
+            permissionMode: "plan",
+            tools: { deny: ["Write"] },
+            maxBudgetUsd: 2.5,
+          }),
+        ],
+        target: { kind: "squad", squadId: "s2", brief: "review", origin: "delegation" },
+        title: "t",
+      })
+    )
+    expect(start).toHaveBeenCalledWith({
+      squadId: "s2",
+      brief: "review",
+      origin: "delegation",
+      launchedByRunId: PARENT_ID,
+      authority: expect.objectContaining({
+        permissionMode: "plan",
+        tools: { deny: ["Write"] },
+        maxTurns: 6,
+      }),
+      grantInstructions: ["stay read-only"],
+      grantEffort: "medium",
+      maxBudgetUsd: 2.5,
+    })
+    outcome.resolve({ status: "completed", text: "ok" })
+    await expect(launched.outcome).resolves.toEqual({ status: "completed", text: "ok" })
+  })
+
+  it("pins input.authority on agent children both as a narrowing grant and as immutable inherited authority", async () => {
+    executeAgentMock.mockResolvedValueOnce({ text: "done" })
+    const launched = started(
+      await launchChildRun({
+        authority: {
+          schemaVersion: 1,
+          permissionMode: "plan",
+          tools: { deny: ["Bash"] },
+          maxTurns: 3,
+        },
+        target: { kind: "agent", prompt: "inspect" },
+        title: "inspect",
+        childId: "agent-auth",
+      })
+    )
+    await expect(launched.outcome).resolves.toEqual({ status: "completed", text: "done" })
+    expect(executeAgentMock).toHaveBeenCalledWith(
+      "inspect",
+      expect.objectContaining({
+        capabilityGrants: [
+          expect.objectContaining({
+            permissionMode: "plan",
+            tools: { deny: ["Bash"] },
+            maxTurns: 3,
+          }),
+        ],
+      })
+    )
+    const { resolveRunAuthority } = await import("./run-authority")
+    const resolved = await resolveRunAuthority({ runId: launched.executionRunId })
+    expect(resolved.inheritedAuthority).toMatchObject({
+      permissionMode: "plan",
+      tools: { deny: ["Bash"] },
+      maxTurns: 3,
+    })
   })
 })
 

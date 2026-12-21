@@ -192,11 +192,51 @@ describe("createHostDeliveryLane", () => {
       databaseName: () => "cognia-acct-1",
     })
 
-  it("reaches a conversation the Host keeps on the built-in runtime", async () => {
+  it("reaches a conversation the Host keeps on builtin, external, or host-owned external runtimes", async () => {
     await expect(lane().isReachable("chat-1")).resolves.toBe(true)
     await expect(lane().isReachable("gone")).resolves.toBe(false)
     await expect(lane().isReachable("archived")).resolves.toBe(false)
     await expect(lane({ builtin: false }).isReachable("chat-1")).resolves.toBe(false)
+
+    const externalLane = createHostDeliveryLane({
+      getSession: async (id) => ({ id }) as ChatSession,
+      resolveRuntime: async (session) =>
+        session.id === "ext-ok"
+          ? { kind: "external", agentId: "codex-1" }
+          : session.id === "host-ok"
+            ? { kind: "host", configId: "eac_1", revision: "r1", lifecycleGeneration: 1 }
+            : { kind: "unreachable", reason: "missing" },
+      hasOpenTurn: async () => false,
+      send,
+      databaseName: () => "cognia-acct-1",
+    })
+    await expect(externalLane.isReachable("ext-ok")).resolves.toBe(true)
+    await expect(externalLane.isReachable("host-ok")).resolves.toBe(true)
+    await expect(externalLane.isReachable("gone-ext")).resolves.toBe(false)
+  })
+
+  it("dispatches external automated turns through dispatchExternal instead of builtin sidecar dispatch", async () => {
+    const dispatchExternal = jest.fn(async () => undefined)
+    const { deps } = turnDeps({
+      isBuiltinRuntime: undefined,
+      resolveRuntime: async () => ({
+        kind: "external",
+        agentId: "codex-1",
+        externalSessionId: "ext-s1",
+      }),
+      dispatchExternal,
+    })
+    await expect(runHostAutomatedTurn(input, deps)).resolves.toBe(true)
+    await flush()
+    expect(dispatchExternal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        session: SESSION,
+        target: { kind: "external", agentId: "codex-1", externalSessionId: "ext-s1" },
+        text: input.text,
+        receipt: RECEIPT,
+      })
+    )
+    expect(deps.dispatch).not.toHaveBeenCalled()
   })
 
   it("is idle only while no turn of the conversation is open in the ledger", async () => {

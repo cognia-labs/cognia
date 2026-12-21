@@ -10,6 +10,8 @@
 // there, rather than the launcher writing a row first.
 
 import type { StartedChildEngine } from "@/types/execution/child-run"
+import type { AgentEffortLevel } from "@cognia/plugin-contract/types/agent-config/agent-modes"
+import type { RunAuthorityV1 } from "@cognia/plugin-contract/types/execution/run"
 
 export interface SquadLaunchInput {
   squadId: string
@@ -22,6 +24,14 @@ export interface SquadLaunchInput {
   /** The conversation the parent belongs to, when it has one. */
   sessionId?: string
   ultracode?: boolean
+  /** Host-resolved run authority to enforce on the Squad run and every teammate under it. */
+  authority?: RunAuthorityV1
+  /** Prompt fragments from capability grants, frozen onto the run and appended to teammate prompts. */
+  grantInstructions?: readonly string[]
+  /** Default reasoning effort from capability grants, frozen onto the run. */
+  grantEffort?: AgentEffortLevel
+  /** Per-run USD ceiling from capability grants, declared on the Squad run's budget ledger. */
+  maxBudgetUsd?: number
 }
 
 export type SquadLaunchResult =

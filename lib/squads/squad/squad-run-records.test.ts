@@ -778,4 +778,45 @@ describe("squadIdForTeamRun", () => {
     const stored = await getDb().executionRuns.get(executionRun.id)
     expect(stored?.initiator).toEqual({ remoteUserId: "ou-im-starter" })
   })
+
+  it("persists explicit seed.authority narrowed against parent authority on ExecutionRun", async () => {
+    await getDb().executionRuns.add({
+      id: "execution:job:parent-auth",
+      kind: "job",
+      sourceId: "parent-auth",
+      title: "parent",
+      status: "running",
+      currentRevision: 0,
+      startedAt: 1,
+      updatedAt: 1,
+      authority: {
+        schemaVersion: 1,
+        caps: "explicit-v1",
+        permissionMode: "acceptEdits",
+        maxTurns: 10,
+      },
+    })
+    const { executionRun } = await createSquadRunRecords({
+      ...seed,
+      runId: "child-auth-run",
+      launchedByRunId: "execution:job:parent-auth",
+      authority: {
+        schemaVersion: 1,
+        permissionMode: "plan",
+        tools: { deny: ["Write"] },
+        maxTurns: 4,
+      },
+    })
+    expect(executionRun.authority).toMatchObject({
+      permissionMode: "plan",
+      tools: { deny: ["Write"] },
+      maxTurns: 4,
+    })
+    const stored = await getDb().executionRuns.get(executionRun.id)
+    expect(stored?.authority).toMatchObject({
+      permissionMode: "plan",
+      tools: { deny: ["Write"] },
+      maxTurns: 4,
+    })
+  })
 })

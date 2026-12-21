@@ -1702,4 +1702,72 @@ describe("F09 durable teammate messaging & opt-in atomic task self-claim", () =>
       reused: true,
     })
   })
+
+  it("uses caller.taskId as sourceTaskId and exposes team_delegation_status / team_collect_delegation", async () => {
+    const delegateMock = jest.fn(() => ({ id: "del-42", status: "active" }))
+    const getStatusMock = jest.fn(async () => [
+      {
+        id: "del-42",
+        targetType: "sub_agent",
+        targetId: "codex",
+        status: "completed",
+        reason: "review",
+        hasResult: true,
+        executionRunId: "execution:job:ext-42",
+        createdAt: "2026-12-21T00:00:00.000Z",
+      },
+    ])
+    const collectMock = jest.fn(async () => ({
+      found: true as const,
+      id: "del-42",
+      status: "completed",
+      result: "Looks good!",
+      executionRunId: "execution:job:ext-42",
+    }))
+    const customDeps = {
+      ...(await defaultTeamToolDeps()),
+      verifyCaller: async () => ({ ok: true as const }),
+      delegate: delegateMock,
+      getDelegationStatus: getStatusMock,
+      collectDelegation: collectMock,
+    }
+    const richCaller = {
+      teamId: "team-1",
+      teammateId: "tm-a",
+      teammateName: "Reviewer",
+      runId: "run-99",
+      taskId: "task-real-7",
+    }
+
+    const msg = await runTeamTool(
+      TEAM_TOOL_NAMES.delegate,
+      { target: "external", targetAgentId: "codex", prompt: "review", reason: "review" },
+      richCaller,
+      customDeps
+    )
+    expect(String(msg)).toContain("del-42")
+    expect(delegateMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceTaskId: "task-real-7",
+        metadata: { sourceTeammateId: "tm-a", sourceRunId: "run-99" },
+      }),
+      undefined
+    )
+
+    const status = await runTeamTool(
+      TEAM_TOOL_NAMES.delegationStatus,
+      { delegationId: "del-42" },
+      richCaller,
+      customDeps
+    )
+    expect(status).toEqual([expect.objectContaining({ id: "del-42", hasResult: true })])
+
+    const collected = await runTeamTool(
+      TEAM_TOOL_NAMES.collectDelegation,
+      { delegationId: "del-42" },
+      richCaller,
+      customDeps
+    )
+    expect(collected).toMatchObject({ found: true, id: "del-42", result: "Looks good!" })
+  })
 })

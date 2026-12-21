@@ -61,10 +61,12 @@ jest.mock("@/lib/db/work-submissions", () => ({
   },
 }))
 jest.mock("@/lib/db/schema", () => ({ getDb: () => ({ name: "cognia-acct-1" }) }))
-jest.mock("@/lib/agent/session-runtime-choice", () => ({
-  sessionRuntimeRef: () => ({ kind: "builtin", engine: "claude-agent-sdk" }),
+const resolveHostSessionRuntimeMock = jest.fn(async () => ({ kind: "builtin" as const }))
+jest.mock("./host-session-runtime", () => ({
+  resolveHostSessionRuntime: (...args: unknown[]) => resolveHostSessionRuntimeMock(...(args as [])),
 }))
 
+import { emitHostExternalTurnEnded } from "@/lib/ai/agent/external/session/external-turn-events"
 import { start } from "./runtime-brain"
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -138,6 +140,14 @@ it("records an in-process shell's end from its settled frame", async () => {
     expect.objectContaining({ runId: "shell-job:job-7", kind: "shell-job", sessionId: "chat-1" })
   )
   expect(maybeDrainBackgroundResults).not.toHaveBeenCalled()
+})
+
+it("drains a conversation when a Host external-harness turn ends", async () => {
+  const stop = await start()
+  emitHostExternalTurnEnded("chat-ext")
+  await flush()
+  expect(maybeDrainBackgroundResults).toHaveBeenCalledWith("chat-ext", { turnSettled: true })
+  stop()
 })
 
 it("ignores frames after it stopped", async () => {

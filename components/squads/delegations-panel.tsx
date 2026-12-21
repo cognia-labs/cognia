@@ -159,6 +159,24 @@ export function DelegationsPanel({ teamId }: DelegationsPanelProps = {}) {
                   </p>
                 ) : null}
                 {row.error ? <p className="text-[10px] text-destructive">{row.error}</p> : null}
+                {row.runStatus === "waiting" ? (
+                  <p className="text-[10px] text-muted-foreground" data-testid="delegation-waiting">
+                    {t("waitingHint")}
+                  </p>
+                ) : null}
+                {row.status === "completed" && row.result?.trim() ? (
+                  <details
+                    className="rounded bg-muted/50 px-2 py-1"
+                    data-testid="delegation-result"
+                  >
+                    <summary className="cursor-pointer text-[10px] font-medium text-muted-foreground">
+                      {t("resultLabel")}
+                    </summary>
+                    <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[10px]">
+                      {row.result}
+                    </pre>
+                  </details>
+                ) : null}
                 {isPending(row.status) ? (
                   <div className="flex justify-end gap-2">
                     {row.status === "awaiting_approval" ? (

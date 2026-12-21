@@ -407,7 +407,7 @@ export async function sendPrompt(
       options?.expectedRuntimeSessionId &&
       !mcpRuntimeConfigurationMatches(sessionId, options)
     ) {
-      const { prepareTranscriptRuntimeSend } = await import("@/hooks/chat/agent-chat-send-options")
+      const { prepareTranscriptRuntimeSend } = await import("@/lib/chat/transcript/runtime-send")
       options = await prepareTranscriptRuntimeSend(sessionId, options, {
         currentMessageId: delivery.messageId,
         executionRunId: personalExecutionRunId,
@@ -427,7 +427,7 @@ export async function sendPrompt(
       await assertPersonalVisibilityDigest(sessionId, options, false, personalExecutionRunId)
       return sendPromptToTransport(sessionId, prompt, options, delivery)
     }
-    const { prepareTranscriptRuntimeSend } = await import("@/hooks/chat/agent-chat-send-options")
+    const { prepareTranscriptRuntimeSend } = await import("@/lib/chat/transcript/runtime-send")
     const prepared = await prepareTranscriptRuntimeSend(sessionId, options ?? {}, {
       currentMessageId: delivery?.messageId,
       executionRunId: personalExecutionRunId,

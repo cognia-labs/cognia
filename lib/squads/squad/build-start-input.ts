@@ -29,8 +29,12 @@ import type { KnowledgeReadingAccess } from "@cognia/plugin-contract/lib/knowled
 
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
+import type { AgentEffortLevel } from "@cognia/plugin-contract/types/agent-config/agent-modes"
 import type { AgentTeamExecutionConstraints } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
-import type { ExecutionRunInitiator } from "@cognia/plugin-contract/types/execution/run"
+import type {
+  ExecutionRunInitiator,
+  RunAuthorityV1,
+} from "@cognia/plugin-contract/types/execution/run"
 import type { ExecutionOrigin } from "@/types/execution/origin"
 import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
 import type { SquadPlanApprovalDelegate, StartSquadRunInput } from "./start-squad-run"
@@ -130,6 +134,10 @@ export type SquadStartSurface =
       origin: string
       launchedByRunId?: string
       sessionId?: string
+      authority?: RunAuthorityV1
+      grantInstructions?: readonly string[]
+      grantEffort?: AgentEffortLevel
+      maxBudgetUsd?: number
     }
 
 export interface SquadStartRequest {
@@ -270,6 +278,12 @@ function surfaceInput(
         // Another run asked for it: the acting identity is the parent's.
         triggeredFrom: { source: "api" },
         ...(surface.launchedByRunId ? { launchedByRunId: surface.launchedByRunId } : {}),
+        ...(surface.authority ? { authority: surface.authority } : {}),
+        ...(surface.grantInstructions?.length
+          ? { grantInstructions: [...surface.grantInstructions] }
+          : {}),
+        ...(surface.grantEffort ? { grantEffort: surface.grantEffort } : {}),
+        ...(surface.maxBudgetUsd !== undefined ? { maxBudgetUsd: surface.maxBudgetUsd } : {}),
         ...sessionStub(surface.sessionId),
       }
   }

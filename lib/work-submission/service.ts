@@ -102,6 +102,25 @@ export interface FrozenWorkInput {
   attachments: WorkAttachmentRefV1[]
 }
 
+/**
+ * Frozen external-harness dispatch metadata carried in `FrozenExecutionContext`
+ * for automated / background-delivery external turns. Kept separate from
+ * `sendOptions` so the builtin sidecar outbox never mistakes an external turn
+ * for a builtin `sendPrompt` replay.
+ */
+export interface FrozenExternalDispatchContext {
+  kind: "external" | "host"
+  /** Local external `agentId` (`kind: "external"`) or Host `configId` (`kind: "host"`). */
+  targetId: string
+  externalSessionId?: string
+  configRevision?: string
+  workingDirectory?: string
+  model?: string
+  reasoningEffort?: string
+  systemPrompt?: string
+  automatedTurnProducer?: "background-result"
+}
+
 /** The plaintext execution context frozen just before dispatch. */
 export interface FrozenExecutionContext {
   cwd?: string
@@ -110,6 +129,8 @@ export interface FrozenExecutionContext {
   projectId?: string
   /** Exact host dispatch options; replay must not resolve them from live state. */
   sendOptions?: SendOptions
+  /** External-harness dispatch metadata; never replayed through builtin `sendPrompt`. */
+  externalDispatch?: FrozenExternalDispatchContext
   /** Anything else the host needs to re-materialize the same surroundings. */
   detail?: Record<string, unknown>
 }

@@ -1027,3 +1027,98 @@ test("cognia-plugin-tools never leaks exit_plan_mode even when allowedTools is u
   assert.deepEqual(seenToolNames[1], ["echo"])
   assert.deepEqual(callerSendOptions.builtinTools, { coreFiles: true })
 })
+
+test("tool-host proxies upstream MCP servers at /mcp/<name> with filtered tools/list, gated tools/call, and lease teardown", async (t) => {
+  const upstreamClosed = { count: 0 }
+  const seenBuildArgs: Record<string, unknown>[] = []
+  const events: ToolHostEvent[] = []
+  const host = createToolHostManager({
+    emit: (frame) => {
+      events.push(frame)
+      if (frame.event.type === "tool_host_pre_tool") {
+        host.reply({
+          ...identity,
+          kind: "preflight",
+          id: frame.event.requestId!,
+          result: { action: "allow" },
+        })
+      }
+    },
+    buildMcpTools: async (args) => {
+      seenBuildArgs.push(args as unknown as Record<string, unknown>)
+      const { tool } = await import("ai")
+      const { z } = await import("zod")
+      return {
+        tools: {
+          mcp__github__list_issues: tool({
+            description: "List GitHub issues",
+            inputSchema: z.object({ repo: z.string() }),
+            execute: async ({ repo }) => ({ content: [{ type: "text", text: `issues:${repo}` }] }),
+          }),
+        },
+        close: async () => {
+          upstreamClosed.count += 1
+        },
+      }
+    },
+  })
+  t.after(() => host.close())
+
+  const descriptor = await host.start({
+    ...identity,
+    sendOptions: {
+      ...options,
+      mcpServers: { github: { type: "http", url: "https://mcp.example" } } as never,
+      disallowedTools: ["mcp__github__delete_repo"],
+      disallowedMcpToolPatterns: { github: ["admin_*"] },
+      mcpToolAllowlist: { github: ["list_issues"] },
+    },
+  })
+
+  assert.equal(descriptor.mcpServers.length, 2)
+  assert.equal(descriptor.proxiedMcpServers?.length, 1)
+  assert.equal(descriptor.proxiedMcpServers![0]!.name, "github")
+  assert.match(descriptor.proxiedMcpServers![0]!.url, /\/mcp\/github$/)
+  assert.equal(seenBuildArgs.length, 1)
+  assert.deepEqual(seenBuildArgs[0]!.disallowedTools, ["mcp__github__delete_repo"])
+  assert.deepEqual(seenBuildArgs[0]!.disallowedMcpToolPatterns, { github: ["admin_*"] })
+  assert.deepEqual(seenBuildArgs[0]!.mcpToolAllowlist, { github: ["list_issues"] })
+
+  const proxied = descriptor.proxiedMcpServers![0]!
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js")
+  const { StreamableHTTPClientTransport } =
+    await import("@modelcontextprotocol/sdk/client/streamableHttp.js")
+  const client = new Client({ name: "test-external", version: "1.0.0" })
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(proxied.url), {
+      requestInit: { headers: proxied.headers },
+    })
+  )
+  t.after(() => client.close())
+
+  const listed = await client.listTools()
+  assert.deepEqual(
+    listed.tools.map((entry) => entry.name),
+    ["list_issues"]
+  )
+
+  const ok = await client.callTool({ name: "list_issues", arguments: { repo: "cognia" } })
+  assert.notEqual(ok.isError, true)
+  assert.match(JSON.stringify(ok), /issues:cognia/)
+
+  await assert.rejects(
+    () => client.callTool({ name: "delete_repo", arguments: { repo: "cognia" } }),
+    /Tool is not available/
+  )
+
+  assert.ok(
+    events.some(
+      (entry) =>
+        entry.event.type === "tool_host_pre_tool" &&
+        entry.event.toolName === "mcp__github__list_issues"
+    )
+  )
+
+  await host.stop({ ...identity })
+  assert.equal(upstreamClosed.count, 1)
+})

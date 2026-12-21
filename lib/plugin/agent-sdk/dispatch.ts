@@ -583,122 +583,210 @@ async function runExternalSubagent(
   const toolsDisabled = options.toolsEnabled === false || def.tools?.length === 0
   let mcpServers: import("@cognia/plugin-contract/types/agent/external-agent").AcpMcpServerConfig[] =
     []
+  let subagentToolHost:
+    import("@/lib/ai/agent/external/session/renderer-tool-host").RendererToolHost | undefined
   if (!toolsDisabled && def.mcpServerIds && def.mcpServerIds.length > 0) {
-    const { resolveAcpMcpServers } =
-      await import("@/lib/ai/agent/external/runtimes/acp/resolve-acp-mcp-servers")
-    mcpServers = await resolveAcpMcpServers(def.mcpServerIds)
-  }
-
-  const { deriveExternalSessionPermission } =
-    await import("@/lib/ai/agent/external/policy/permission-cascade")
-  const childAllowedTools = options.toolsEnabled === false ? [] : def.tools
-  const ceilingMcpServers: NonNullable<
-    import("@cognia/plugin-contract/types/agent/permission-ceiling").AgentPermissionCeiling["mcpServers"]
-  > = mcpServers.map((server) => ({ ...server }))
-  const childCeiling: import("@cognia/plugin-contract/types/agent/permission-ceiling").AgentPermissionCeiling =
-    {
-      ...(childAllowedTools !== undefined ? { allowedTools: childAllowedTools } : {}),
-      ...(def.disallowedTools?.length ? { disallowedTools: def.disallowedTools } : {}),
-      ...(toolsDisabled
-        ? { mcpServers: [] }
-        : def.mcpServerIds !== undefined
-          ? { mcpServers: ceilingMcpServers }
-          : {}),
-    }
-  const merged = deriveExternalSessionPermission(options._permissionCeiling ?? {}, childCeiling)
-  if (merged.mcpServers !== undefined) {
-    const allowedMcpNames = new Set(merged.mcpServers.map((server) => server.name))
-    mcpServers = mcpServers.filter((server) => allowedMcpNames.has(server.name))
-  }
-  const hasPermissionCeiling = Object.keys(merged).length > 0
-  const remainingTimeoutMs =
-    typeof options._deadlineMs === "number"
-      ? Math.max(1, options._deadlineMs - Date.now())
-      : undefined
-
-  // Live progress: translate the external protocol stream into the same
-  // CaptureStreamEvent shape the subagent runtime store already renders, so an
-  // external subagent lights up `SubagentPart`'s live progress like a built-in.
-  const { pipeExternalEventsToCapture } =
-    await import("@/lib/ai/agent/external/session/external-event-progress")
-  const onEvent = options._onEvent ? pipeExternalEventsToCapture(options._onEvent) : undefined
-
-  // An always-on Host starts the subagent in its project's runtime
-  // environment (ADR-0224); a refusal stops it before it starts.
-  const { placeDispatchedAgent } = await import("@/lib/sandbox/host-agent-placement")
-  await placeDispatchedAgent(agentId, options.cwd, manager)
-
-  const effectiveBinding =
-    cogniaModel === undefined && pinned
-      ? manager.getAgent(agentId)?.config.cogniaModel
-      : cogniaModel
-  const modelRoles = effectiveBinding
-    ? mergeModelRoleLayers(
-        normalizeAgentModelRoleOverrides(options.modelRoles) ?? undefined,
-        normalizeAgentModelRoleOverrides(def.modelRoles) ?? undefined
+    const [
+      { resolveAcpMcpServers, resolveProxyableMcpServerMap },
+      { buildDeclaredCapabilityProfile },
+    ] = await Promise.all([
+      import("@/lib/ai/agent/external/runtimes/acp/resolve-acp-mcp-servers"),
+      import("@/lib/ai/agent/external/capability/capability-profile"),
+    ])
+    const agentConfig = manager.getAgent?.(agentId)?.config
+    const profile =
+      manager.getAgentCapabilityProfile?.(agentId) ??
+      (agentConfig ? buildDeclaredCapabilityProfile({ protocol: agentConfig.protocol }) : undefined)
+    const mcpLevel = profile?.effective.mcp.level
+    const ceilingDisallowed = [
+      ...(def.disallowedTools ?? []),
+      ...(options._permissionCeiling?.disallowedTools ?? []),
+    ]
+    if (mcpLevel === "native" || mcpLevel === "equivalent") {
+      const proxyable = await resolveProxyableMcpServerMap(def.mcpServerIds)
+      const serverNames = Object.keys(proxyable.servers)
+      const extraDisallowed = ceilingDisallowed.filter((tool) =>
+        serverNames.some((name) => tool === `mcp__${name}` || tool.startsWith(`mcp__${name}__`))
       )
-    : undefined
-  const result = await manager.execute(
-    agentId,
-    prompt,
-    bindPersonalEgressOptions(
-      {
-        // A preset names an executable, not another saved agent's model/account.
-        // A pinned config IS the saved agent, so without an explicit override its
-        // own gateway binding (or native mode) applies.
-        ...(cogniaModel !== undefined ? { cogniaModel } : pinned ? {} : { cogniaModel: null }),
-        ...(modelRoles ? { modelRoles } : {}),
-        ...(def.prompt ? { systemPrompt: def.prompt } : {}),
-        // Honor the subagent's declared model on the external CLI too (the sidecar
-        // path already threads `def.model`). Best-effort per the manager.
-        ...(def.model ? { model: def.model } : {}),
-        ...(merged.permissionMode ? { permissionMode: merged.permissionMode } : {}),
-        ...(merged.allowedTools !== undefined ? { allowedTools: merged.allowedTools } : {}),
-        ...(hasPermissionCeiling ? { permissionCeiling: merged } : {}),
-        ...(typeof def.maxTurns === "number"
-          ? { maxSteps: def.maxTurns, maxTurnsCeiling: def.maxTurns }
-          : {}),
-        ...(def.effort ? { reasoningEffort: def.effort } : {}),
-        ...(remainingTimeoutMs !== undefined ? { timeout: remainingTimeoutMs } : {}),
-        ...(mcpServers.length > 0 ? { context: { custom: { mcpServers } } } : {}),
-        ...(options.cwd ? { workingDirectory: options.cwd } : {}),
-        ...(options.abortSignal ? { signal: options.abortSignal } : {}),
-        ...(onEvent ? { onEvent } : {}),
-        ...(options._canUseTool
-          ? {
-              onPermissionRequest: async (
-                request: import("@cognia/plugin-contract/types/agent/external-agent").AcpPermissionRequest
-              ) => {
-                const decision = await options._canUseTool!(
-                  request.toolInfo.name,
-                  request.rawInput ?? {},
-                  { signal: options.abortSignal }
-                )
-                const granted = decision.behavior === "allow"
-                const selected = request.options?.find((option) =>
-                  granted
-                    ? option.kind === "allow_once" || option.kind === "allow_always"
-                    : option.kind === "reject_once" || option.kind === "reject_always"
-                )
-                return {
-                  requestId: request.requestId ?? request.id,
-                  granted,
-                  ...(selected ? { optionId: selected.optionId } : {}),
-                  ...(decision.behavior === "deny" ? { reason: decision.message } : {}),
-                  scope: "once" as const,
+      const combinedDisallowed = [
+        ...new Set([...(proxyable.restrictions.disallowedTools ?? []), ...extraDisallowed]),
+      ]
+      const needsProxy =
+        (proxyable.hasRestrictions || extraDisallowed.length > 0) && serverNames.length > 0
+      if (needsProxy) {
+        const { createRendererToolHost } =
+          await import("@/lib/ai/agent/external/session/renderer-tool-host")
+        const host = createRendererToolHost(
+          options._sessionId ?? `subagent:${options._runId ?? agentId}`
+        )
+        try {
+          const started = await host.start({
+            agentId,
+            sendOptions: {
+              ...(options.cwd ? { cwd: options.cwd } : {}),
+              mcpServers: proxyable.servers,
+              ...(combinedDisallowed.length > 0 ? { disallowedTools: combinedDisallowed } : {}),
+              ...(proxyable.restrictions.disallowedMcpToolPatterns
+                ? {
+                    disallowedMcpToolPatterns: proxyable.restrictions
+                      .disallowedMcpToolPatterns as Record<string, string[]>,
+                  }
+                : {}),
+              ...(proxyable.restrictions.toolPermissionRules
+                ? {
+                    toolPermissionRules: proxyable.restrictions.toolPermissionRules.filter(
+                      (rule): rule is { tool: string; decision: "ask" | "deny" } =>
+                        "decision" in rule && (rule.decision === "ask" || rule.decision === "deny")
+                    ),
+                  }
+                : {}),
+            },
+            signal: options.abortSignal,
+            ...(options._canUseTool
+              ? {
+                  onPermissionRequest: async (request, signal) => {
+                    const decision = await options._canUseTool!(
+                      request.toolName,
+                      (request.input ?? {}) as Record<string, unknown>,
+                      { signal }
+                    )
+                    return decision.behavior === "allow"
+                      ? { decision: "allow" as const }
+                      : { decision: "deny" as const, message: decision.message }
+                  },
                 }
-              },
+              : {}),
+          })
+          subagentToolHost = host
+          mcpServers = [...(started.proxiedMcpServers ?? [])]
+        } catch (err) {
+          await host.close().catch(() => undefined)
+          throw err
+        }
+      } else {
+        mcpServers = await resolveAcpMcpServers(def.mcpServerIds)
+      }
+    } else {
+      mcpServers = await resolveAcpMcpServers(def.mcpServerIds)
+    }
+  }
+
+  let result: import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentResult
+  let merged!: import("@cognia/plugin-contract/types/agent/permission-ceiling").AgentPermissionCeiling
+  try {
+    const { deriveExternalSessionPermission } =
+      await import("@/lib/ai/agent/external/policy/permission-cascade")
+    const childAllowedTools = options.toolsEnabled === false ? [] : def.tools
+    const ceilingMcpServers: NonNullable<
+      import("@cognia/plugin-contract/types/agent/permission-ceiling").AgentPermissionCeiling["mcpServers"]
+    > = mcpServers.map((server) => ({ ...server }))
+    const childCeiling: import("@cognia/plugin-contract/types/agent/permission-ceiling").AgentPermissionCeiling =
+      {
+        ...(childAllowedTools !== undefined ? { allowedTools: childAllowedTools } : {}),
+        ...(def.disallowedTools?.length ? { disallowedTools: def.disallowedTools } : {}),
+        ...(toolsDisabled
+          ? { mcpServers: [] }
+          : def.mcpServerIds !== undefined
+            ? { mcpServers: ceilingMcpServers }
+            : {}),
+      }
+    merged = deriveExternalSessionPermission(options._permissionCeiling ?? {}, childCeiling)
+    if (merged.mcpServers !== undefined) {
+      const allowedMcpNames = new Set(merged.mcpServers.map((server) => server.name))
+      mcpServers = mcpServers.filter((server) => allowedMcpNames.has(server.name))
+    }
+    const hasPermissionCeiling = Object.keys(merged).length > 0
+    const remainingTimeoutMs =
+      typeof options._deadlineMs === "number"
+        ? Math.max(1, options._deadlineMs - Date.now())
+        : undefined
+
+    // Live progress: translate the external protocol stream into the same
+    // CaptureStreamEvent shape the subagent runtime store already renders, so an
+    // external subagent lights up `SubagentPart`'s live progress like a built-in.
+    const { pipeExternalEventsToCapture } =
+      await import("@/lib/ai/agent/external/session/external-event-progress")
+    const onEvent = options._onEvent ? pipeExternalEventsToCapture(options._onEvent) : undefined
+
+    // An always-on Host starts the subagent in its project's runtime
+    // environment (ADR-0224); a refusal stops it before it starts.
+    const { placeDispatchedAgent } = await import("@/lib/sandbox/host-agent-placement")
+    await placeDispatchedAgent(agentId, options.cwd, manager)
+
+    const effectiveBinding =
+      cogniaModel === undefined && pinned
+        ? manager.getAgent(agentId)?.config.cogniaModel
+        : cogniaModel
+    const modelRoles = effectiveBinding
+      ? mergeModelRoleLayers(
+          normalizeAgentModelRoleOverrides(options.modelRoles) ?? undefined,
+          normalizeAgentModelRoleOverrides(def.modelRoles) ?? undefined
+        )
+      : undefined
+    result = await manager.execute(
+      agentId,
+      prompt,
+      bindPersonalEgressOptions(
+        {
+          // A preset names an executable, not another saved agent's model/account.
+          // A pinned config IS the saved agent, so without an explicit override its
+          // own gateway binding (or native mode) applies.
+          ...(cogniaModel !== undefined ? { cogniaModel } : pinned ? {} : { cogniaModel: null }),
+          ...(modelRoles ? { modelRoles } : {}),
+          ...(def.prompt ? { systemPrompt: def.prompt } : {}),
+          // Honor the subagent's declared model on the external CLI too (the sidecar
+          // path already threads `def.model`). Best-effort per the manager.
+          ...(def.model ? { model: def.model } : {}),
+          ...(merged.permissionMode ? { permissionMode: merged.permissionMode } : {}),
+          ...(merged.allowedTools !== undefined ? { allowedTools: merged.allowedTools } : {}),
+          ...(hasPermissionCeiling ? { permissionCeiling: merged } : {}),
+          ...(typeof def.maxTurns === "number"
+            ? { maxSteps: def.maxTurns, maxTurnsCeiling: def.maxTurns }
+            : {}),
+          ...(def.effort ? { reasoningEffort: def.effort } : {}),
+          ...(remainingTimeoutMs !== undefined ? { timeout: remainingTimeoutMs } : {}),
+          ...(mcpServers.length > 0 ? { context: { custom: { mcpServers } } } : {}),
+          ...(options.cwd ? { workingDirectory: options.cwd } : {}),
+          ...(options.abortSignal ? { signal: options.abortSignal } : {}),
+          ...(onEvent ? { onEvent } : {}),
+          ...(options._canUseTool
+            ? {
+                onPermissionRequest: async (
+                  request: import("@cognia/plugin-contract/types/agent/external-agent").AcpPermissionRequest
+                ) => {
+                  const decision = await options._canUseTool!(
+                    request.toolInfo.name,
+                    request.rawInput ?? {},
+                    { signal: options.abortSignal }
+                  )
+                  const granted = decision.behavior === "allow"
+                  const selected = request.options?.find((option) =>
+                    granted
+                      ? option.kind === "allow_once" || option.kind === "allow_always"
+                      : option.kind === "reject_once" || option.kind === "reject_always"
+                  )
+                  return {
+                    requestId: request.requestId ?? request.id,
+                    granted,
+                    ...(selected ? { optionId: selected.optionId } : {}),
+                    ...(decision.behavior === "deny" ? { reason: decision.message } : {}),
+                    scope: "once" as const,
+                  }
+                },
+              }
+            : {}),
+        },
+        options._runId
+          ? {
+              executionRunId: `execution:job:${options._runId}`,
+              ...(options._sessionId ? { sessionId: options._sessionId } : {}),
             }
-          : {}),
-      },
-      options._runId
-        ? {
-            executionRunId: `execution:job:${options._runId}`,
-            ...(options._sessionId ? { sessionId: options._sessionId } : {}),
-          }
-        : {}
+          : {}
+      )
     )
-  )
+  } finally {
+    await subagentToolHost?.close().catch(() => undefined)
+  }
 
   if (!result.success) {
     throw new Error(

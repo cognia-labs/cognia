@@ -134,4 +134,30 @@ describe("squad-launch port", () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(controlSquadRunMock).toHaveBeenCalledWith({ runId: "run_team_child" }, "stop")
   })
+
+  it("forwards authority, grantInstructions, grantEffort, and maxBudgetUsd to startSquadRun", async () => {
+    startSquadRunMock.mockResolvedValue(launched)
+    awaitSettlementMock.mockResolvedValueOnce("completed")
+    readReportMock.mockResolvedValueOnce({ text: "done" })
+    await port.start({
+      squadId: "squad-2",
+      brief: "audit",
+      origin: "delegation",
+      launchedByRunId: "execution:job:parent",
+      authority: { schemaVersion: 1, permissionMode: "plan", maxTurns: 5 },
+      grantInstructions: ["do not mutate"],
+      grantEffort: "high",
+      maxBudgetUsd: 3,
+    })
+    expect(startSquadRunMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        squadId: "squad-2",
+        launchedByRunId: "execution:job:parent",
+        authority: { schemaVersion: 1, permissionMode: "plan", maxTurns: 5 },
+        grantInstructions: ["do not mutate"],
+        grantEffort: "high",
+        maxBudgetUsd: 3,
+      })
+    )
+  })
 })

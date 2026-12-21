@@ -31,7 +31,11 @@
 
 import type { ChatSession } from "@cognia/agent-config-types"
 
-import type { ExecutionRunInitiator } from "@cognia/plugin-contract/types/execution/run"
+import type {
+  ExecutionRunInitiator,
+  RunAuthorityV1,
+} from "@cognia/plugin-contract/types/execution/run"
+import type { AgentEffortLevel } from "@cognia/plugin-contract/types/agent-config/agent-modes"
 import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
 import type { ExecutionOrigin } from "@/types/execution/origin"
 import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
@@ -129,6 +133,14 @@ export interface StartSquadRunInput {
    * this is ignored when `parentRunId` is set.
    */
   launchedByRunId?: string
+  /** Explicit run authority narrowing requested for this Squad run (ADR-0243). */
+  authority?: RunAuthorityV1
+  /** Prompt fragments from capability grants, frozen onto the run. */
+  grantInstructions?: readonly string[]
+  /** Default reasoning effort from capability grants, frozen onto the run. */
+  grantEffort?: AgentEffortLevel
+  /** Per-run USD ceiling from capability grants, declared on the run's ledger. */
+  maxBudgetUsd?: number
   /** Frozen authority supplied by the governed replacement path. */
   executionConstraints?: AgentTeamExecutionConstraints
   /**
@@ -211,7 +223,9 @@ export interface SquadRunRecordsSeed {
   environmentVersionId?: string
   executionConstraints?: AgentTeamExecutionConstraints
   parentRunId?: string
+  authorityParentRunId?: string
   launchedByRunId?: string
+  authority?: RunAuthorityV1
   startedAt: number
 }
 
@@ -261,6 +275,8 @@ export interface StartSquadRunDeps {
     colocateTeammates?: true
     remoteWorkspace?: SessionSshWorkspaceBinding
     executionOrigin?: ExecutionOrigin
+    grantInstructions?: readonly string[]
+    grantEffort?: AgentEffortLevel
   }) => Promise<unknown>
   loadCharacter?: (
     characterId: string
@@ -349,6 +365,8 @@ async function defaultRunLifecycle(
     ...(input.colocateTeammates ? { colocateTeammates: true as const } : {}),
     ...(input.remoteWorkspace ? { remoteWorkspace: input.remoteWorkspace } : {}),
     ...(input.executionOrigin ? { executionOrigin: input.executionOrigin } : {}),
+    ...(input.grantInstructions?.length ? { grantInstructions: [...input.grantInstructions] } : {}),
+    ...(input.grantEffort ? { grantEffort: input.grantEffort } : {}),
   })
 }
 
@@ -516,9 +534,30 @@ export async function startSquadRun(
   let executionRunId: string
   let duplicate = false
   let replacedRunId: string | undefined
+  const authorityCeiling: AgentPermissionCeiling = input.authority
+    ? {
+        ...(input.authority.permissionMode
+          ? {
+              permissionMode:
+                input.authority.permissionMode === "auto"
+                  ? "acceptEdits"
+                  : input.authority.permissionMode,
+            }
+          : {}),
+        ...(input.authority.tools?.allow !== undefined
+          ? { allowedTools: [...input.authority.tools.allow] }
+          : {}),
+        ...(input.authority.tools?.deny?.length
+          ? { disallowedTools: [...input.authority.tools.deny] }
+          : {}),
+      }
+    : {}
   const permissionCeiling = deriveExternalSessionPermission(
-    input.permissionCeiling ?? {},
-    teamPermissionCeiling(squad.config)
+    authorityCeiling,
+    deriveExternalSessionPermission(
+      input.permissionCeiling ?? {},
+      teamPermissionCeiling(squad.config)
+    )
   )
   // Unspecified host settings may change between launches; freeze an asking
   // mode instead of inheriting a future unattended permission escalation.
@@ -560,6 +599,10 @@ export async function startSquadRun(
             : {}),
         ...(input.knowledgeAccess ? { knowledgeAccess: input.knowledgeAccess } : {}),
         ...(input.triggerChainDepth ? { triggerChainDepth: input.triggerChainDepth } : {}),
+        ...(input.grantInstructions?.length
+          ? { grantInstructions: [...input.grantInstructions] }
+          : {}),
+        ...(input.grantEffort ? { grantEffort: input.grantEffort } : {}),
       }
     )
   ) as AgentTeamExecutionConstraints
@@ -593,6 +636,7 @@ export async function startSquadRun(
           ? { launchedByRunId: input.launchedByRunId }
           : {}),
       ...(input.authorityParentRunId ? { authorityParentRunId: input.authorityParentRunId } : {}),
+      ...(input.authority ? { authority: input.authority } : {}),
       startedAt: now(),
     })
     executionRunId = records.executionRunId
@@ -633,6 +677,17 @@ export async function startSquadRun(
     }
   }
 
+  let releaseBudget: (() => Promise<unknown>) | undefined
+  if (input.maxBudgetUsd !== undefined) {
+    try {
+      const { declareRunBudget } = await import("@/lib/execution/run-ledger")
+      releaseBudget = await declareRunBudget(executionRunId, { costUsd: input.maxBudgetUsd })
+    } catch {
+      await (deps.parkFailedLaunch ?? defaultParkFailedLaunch)(runId, "budget_declaration_failed")
+      return { started: false, runId, executionRunId, reason: "dispatch_error", ...named }
+    }
+  }
+
   // The connector binding follows the records, before the lifecycle: a runner
   // only projects onto a binding it can already see.
   if (input.bindConnectorRun && input.session) {
@@ -662,6 +717,7 @@ export async function startSquadRun(
     )
     .catch(() => (deps.parkFailedLaunch ?? defaultParkFailedLaunch)(runId, "launch_failed"))
     .catch(() => undefined)
+    .finally(() => releaseBudget?.().catch(() => undefined))
 
   return { started: true, runId, executionRunId, ...named }
 }

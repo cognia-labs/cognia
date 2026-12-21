@@ -428,10 +428,17 @@ describe("runTeamDelegate", () => {
     )
   })
 
-  it("surfaces a failed delegation as a non-retryable step failure", async () => {
+  it("surfaces a failed or cancelled delegation as a non-retryable step failure", async () => {
     delegateToBackgroundMock.mockReturnValue(settled("failed", { error: "agent died" }))
     await expect(
       runTeamDelegate(makeCtx({ teamId: "team_1", target: "background", prompt: "p" }))
+    ).rejects.toMatchObject({ retryable: false })
+
+    delegateToExternalMock.mockReturnValue(settled("cancelled", { error: "Cancelled." }))
+    await expect(
+      runTeamDelegate(
+        makeCtx({ teamId: "team_1", target: "external", targetAgentId: "a2a-1", prompt: "p" })
+      )
     ).rejects.toMatchObject({ retryable: false })
   })
 })

@@ -365,3 +365,82 @@ it("parks stale frozen transcript replay instead of dispatching current history"
   })
   expect(mockAbortRouterFusionSend).toHaveBeenCalled()
 })
+
+it("never replays an externalDispatch submission through builtin sendPrompt", async () => {
+  const { sealWorkSubmissionPayload } = await import("./crypto")
+  const { executionContextDigest, workInputDigest } = await import("./service")
+  const input = {
+    content: "[background task update] done",
+    visibleMessageIds: ["m1"],
+    attachments: [],
+  }
+  const context = {
+    cwd: "/repo",
+    externalDispatch: {
+      kind: "external" as const,
+      targetId: "codex-1",
+      externalSessionId: "ext-sess-1",
+      automatedTurnProducer: "background-result" as const,
+    },
+  }
+  const submissionId = "work:ext-delivery-1"
+  const [inputEnvelope, contextEnvelope] = await Promise.all([
+    sealWorkSubmissionPayload(
+      JSON.stringify(input),
+      { accountId: "acct-1", submissionId, kind: "input-batch" },
+      { loadKey }
+    ),
+    sealWorkSubmissionPayload(
+      JSON.stringify(context),
+      { accountId: "acct-1", submissionId, kind: "context-bundle" },
+      { loadKey }
+    ),
+  ])
+  const row = {
+    id: submissionId,
+    accountId: "acct-1",
+    runtimeTargetId: "local",
+    sourceKind: "chat" as const,
+    sessionId: "session-ext",
+    runId: "ext-delivery-1",
+    turnId: "ext-delivery-1",
+    idempotencyKey: "chat:session-ext:ext-delivery-1",
+    inputBatchId: "batch-ext",
+    contextBundleId: "context-ext",
+    dispatchState: "claimed" as const,
+    attemptCount: 1,
+    createdAt: 1,
+    updatedAt: 1,
+    policy: "wait" as const,
+  }
+  await getDb().workSubmissions.put(row as never)
+  await getDb().workInputBatches.put({
+    id: "batch-ext",
+    submissionId,
+    digest: workInputDigest(input),
+    envelope: inputEnvelope,
+    createdAt: 1,
+    expiresAt: Date.now() + 60_000,
+  } as never)
+  await getDb().executionContextBundles.put({
+    id: "context-ext",
+    submissionId,
+    digest: executionContextDigest(context),
+    envelope: contextEnvelope,
+    createdAt: 1,
+    expiresAt: Date.now() + 60_000,
+  } as never)
+
+  await expect(createStoredChatDispatch({ loadKey })(row as never)).resolves.toEqual({
+    status: "recovery_required",
+    errorCode: "external_turn_recovery_required",
+  })
+  expect(mockSendPrompt).not.toHaveBeenCalled()
+
+  const dispatchExternal = jest.fn(async () => ({ status: "dispatched" as const }))
+  await expect(
+    createStoredChatDispatch({ loadKey, dispatchExternal })(row as never)
+  ).resolves.toEqual({ status: "dispatched" })
+  expect(dispatchExternal).toHaveBeenCalledWith(row, input, context.externalDispatch)
+  expect(mockSendPrompt).not.toHaveBeenCalled()
+})

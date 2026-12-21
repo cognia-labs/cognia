@@ -446,7 +446,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 282
+export const CURRENT_SCHEMA_VERSION = 283
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -1183,6 +1183,10 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   // PII gate, so a restart can still approve them
   // (`lib/db/squad-parked-delegations.ts`, `lib/squads/delegation-orchestrator.ts`).
   squadParkedDelegations: "&id",
+  // v283 — Durable Squad delegation records & redacted results across reloads
+  // and A2A waiting recovery (`lib/db/squad-delegations.ts`).
+  squadDelegations:
+    "&id, sourceTeamId, [sourceTeamId+updatedAt], executionRunId, status, updatedAt",
   // v261 — a usage row's change revision (`syncRevision`, stamped by the sync
   // revision middleware from the `sessionUsage` clock), so a paired pull sees
   // a late row or a corrected one however old its `at`.
@@ -2008,6 +2012,8 @@ export class CogniaDB extends Dexie {
     import("./squad-parked-delegations").SquadParkedDelegationRow,
     string
   >
+  // v283 — Durable Squad delegation records & redacted results.
+  squadDelegations!: Table<import("./squad-delegations").SquadDelegationRow, string>
 
   messageSyncClock!: Table<MessageSyncClock, MessageSyncClock["id"]>
 

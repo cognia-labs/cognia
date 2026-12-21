@@ -34,12 +34,12 @@ export function isRunApprovalType(type: string): type is RunApprovalType {
 }
 
 /** Where the phone opens the approvals card for each origin. */
-export type RunApprovalOrigin = "bot" | "scheduler" | "plugin" | "agent-team"
+export type RunApprovalOrigin = "bot" | "scheduler" | "plugin" | "agent-team" | "background-wake"
 
 export function runApprovalHref(origin: RunApprovalOrigin): string {
   return origin === "scheduler"
     ? RUN_APPROVAL_HREFS.scheduler
-    : origin === "agent-team"
+    : origin === "agent-team" || origin === "background-wake"
       ? RUN_APPROVAL_HREFS.agentRuns
       : RUN_APPROVAL_HREFS.bots
 }

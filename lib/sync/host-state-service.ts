@@ -520,11 +520,13 @@ export function createAgentRpcHostStateDispatcher(
           } else {
             const [
               { getSession },
-              { buildSendOptions, prepareTranscriptRuntimeSend },
+              { buildSendOptions },
+              { prepareTranscriptRuntimeSend },
               { sendPrompt },
             ] = await Promise.all([
               import("@/lib/db/sessions"),
               import("@/hooks/chat/agent-chat-send-options"),
+              import("@/lib/chat/transcript/runtime-send"),
               import("@/lib/ai/agent/execution/sidecar-client"),
             ])
             const session = await getSession(sessionId)

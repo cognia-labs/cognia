@@ -305,6 +305,43 @@ it("retains inherited Pi allows through the permission translator for MCP projec
   expect(enforced?.permissionCeiling?.allowedTools).toEqual(["Read"])
 })
 
+it("honours human approval from an UnattendedPark inside externalAuthorityOptions", async () => {
+  const park = {
+    park: jest.fn(async () => ({
+      kind: "approved" as const,
+      decision: { decision: "allow" as const },
+    })),
+    finish: jest.fn(async () => undefined),
+    runId: () => "run-parked",
+  }
+  const translated = externalAuthorityOptions(
+    { schemaVersion: 1, permissionProfile: { workspace: "ask" } },
+    {},
+    { protocol: "codex-app-server" },
+    {},
+    { park }
+  )
+  const decision = await translated.onPermissionRequest?.({
+    id: "req-1",
+    requestId: "req-1",
+    sessionId: "sess-1",
+    toolCallId: "tc-1",
+    toolInfo: { name: "Bash" },
+    rawInput: { command: "pnpm test" },
+    options: [
+      { optionId: "opt-allow", name: "Allow", kind: "allow_once" },
+      { optionId: "opt-deny", name: "Deny", kind: "reject_once" },
+    ],
+  } as never)
+  expect(park.park).toHaveBeenCalledTimes(1)
+  expect(decision).toEqual({
+    requestId: "req-1",
+    granted: true,
+    optionId: "opt-allow",
+    scope: "once",
+  })
+})
+
 describe("externalMeteredUsage", () => {
   it("meters tokens with the cache split unless the prompt already counts it", () => {
     expect(

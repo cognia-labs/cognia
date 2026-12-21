@@ -36,8 +36,10 @@ import type {
 } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import {
   isTerminalRunStatus,
+  meetRunAuthority,
   type ExecutionRun,
   type ExecutionRunInitiator,
+  type RunAuthorityV1,
 } from "@cognia/plugin-contract/types/execution/run"
 
 export interface SquadRunSeed {
@@ -64,6 +66,8 @@ export interface SquadRunSeed {
    * row's parent, without replacing anything. Ignored beside `parentRunId`.
    */
   launchedByRunId?: string
+  /** Explicit run authority narrowing requested for this Squad run. */
+  authority?: RunAuthorityV1
   startedAt: number
 }
 
@@ -277,9 +281,13 @@ export async function createSquadRunRecords(seed: SquadRunSeed): Promise<SquadRu
           startedAt: seed.startedAt,
           updatedAt: seed.startedAt,
         }
+        const requestedAuthority =
+          executionRun.authority && seed.authority
+            ? meetRunAuthority(executionRun.authority, seed.authority)
+            : (seed.authority ?? executionRun.authority)
         const inherited = await resolveRunAuthority({
           parentRunId,
-          requested: executionRun.authority,
+          ...(requestedAuthority ? { requested: requestedAuthority } : {}),
         })
         executionRun = {
           ...executionRun,

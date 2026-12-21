@@ -2351,7 +2351,7 @@ async function captureBoundHostExternalReply(
               async () => {
                 const prepared = cap.currentMessageId
                   ? await (
-                      await import("@/hooks/chat/agent-chat-send-options")
+                      await import("@/lib/chat/transcript/runtime-send")
                     ).prepareTranscriptRuntimeSend(sessionId, options ?? {}, {
                       currentMessageId: cap.currentMessageId,
                       executionRunId:

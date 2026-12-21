@@ -40,6 +40,7 @@ import { isHeadlessHost } from "@/lib/platform/detect"
 import type {
   AcpConfigOption,
   AcpElicitationResponse,
+  AcpMcpServerConfig,
   AcpPermissionOption,
   AcpPermissionResponse,
   ExternalAgentCogniaModelBinding,
@@ -47,6 +48,7 @@ import type {
   ExternalAgentEvent,
   ExternalAgentImageContent,
   ExternalAgentImageWithheldReason,
+  ExternalAgentResult,
   ExternalAgentTokenUsage,
 } from "@cognia/plugin-contract/types/agent/external-agent"
 import type {
@@ -64,6 +66,7 @@ import type { ExecutionOrigin } from "@/types/execution/origin"
 import { admitExternalAgentRun, releaseExternalAgentRun } from "../../policy/run-admission"
 import type { RunAdmissionRefusal } from "../../policy/run-admission"
 import { pickPermissionOptionId } from "../../session/chat-decision-bridge"
+import { emitHostExternalTurnEnded } from "../../session/external-turn-events"
 import {
   reportableConfigOptions,
   type ExternalAgentModelSurface,
@@ -558,6 +561,27 @@ export interface RemoteRunDeps {
     environmentKind?: "managed" | "permanent"
     worktreeName?: string
   }>
+  /**
+   * Optional Host-local Cognia MCP Tool Host lease for a remote external turn
+   * (D4 + 雷 7): exposes `cognia-tools`, `cognia-plugin-tools`, and proxied
+   * Host workspace MCP servers (`/mcp/<name>`) without requiring a client
+   * reverse tunnel.
+   */
+  startHostToolHost?: (input: {
+    run: ActiveRun
+    agentId: string
+    config: ExternalAgentConfig
+    workingDirectory?: string
+    signal: AbortSignal
+    askPermission: (
+      request: import("@cognia/agent-config-types").PermissionRequestEvent,
+      signal: AbortSignal
+    ) => Promise<import("@/lib/ai/agent/execution/capture-types").CapturePermissionDecision>
+  }) => Promise<{
+    mcpServers: AcpMcpServerConfig[]
+    sandboxToolHostLeaseId?: string
+    close: () => Promise<void>
+  } | null>
   /** Host-local capture authority, independent of a renderer's selected remote Host. */
   openWorkspace: (input: {
     runId: string
@@ -670,7 +694,7 @@ export interface ExternalRunManager extends Partial<
       signal?: AbortSignal
     },
     onExecutorStopped?: () => void
-  ): Promise<unknown>
+  ): Promise<ExternalAgentResult>
   respondToPermission(
     agentId: string,
     sessionId: string,
@@ -701,6 +725,88 @@ export interface ExternalRunManager extends Partial<
     | { status: "ok"; data: AcpConfigOption[] }
     | { status: "unsupported" }
     | { status: "error"; error: Error }
+}
+
+async function defaultStartHostToolHost(input: {
+  run: ActiveRun
+  agentId: string
+  config: ExternalAgentConfig
+  workingDirectory?: string
+  signal: AbortSignal
+  askPermission: (
+    request: import("@cognia/agent-config-types").PermissionRequestEvent,
+    signal: AbortSignal
+  ) => Promise<import("@/lib/ai/agent/execution/capture-types").CapturePermissionDecision>
+}): Promise<{
+  mcpServers: AcpMcpServerConfig[]
+  sandboxToolHostLeaseId?: string
+  close: () => Promise<void>
+} | null> {
+  const { isTauri } = await import("@/lib/tauri")
+  if (!isHeadlessHost() && !isTauri()) return null
+  const [
+    { buildDeclaredCapabilityProfile },
+    { deduplicateExternalBridgeBuiltins },
+    { createRendererToolHost },
+    { getSession },
+    { getSettings },
+    { resolveSendOptions },
+  ] = await Promise.all([
+    import("../../capability/capability-profile"),
+    import("../../capability/bridge-dedup"),
+    import("../../session/renderer-tool-host"),
+    import("@/lib/db/sessions"),
+    import("@/lib/db/settings"),
+    import("@/lib/claude/build-options"),
+  ])
+  const profile = buildDeclaredCapabilityProfile({ protocol: input.config.protocol })
+  const mcpLevel = profile.effective.mcp.level
+  if (mcpLevel !== "native" && mcpLevel !== "equivalent") return null
+
+  const [session, appSettings] = await Promise.all([
+    getSession(input.run.chatSessionId).catch(() => undefined),
+    getSettings().catch(() => undefined),
+  ])
+  const resolved = await resolveSendOptions({
+    session: session ?? null,
+    appSettings: appSettings ?? undefined,
+    externalRuntimeId: input.agentId,
+    personalCredentialContext: {
+      sessionId: input.run.chatSessionId,
+      executionRunId: input.run.runId,
+      externalEngine: true,
+    },
+    ...(input.workingDirectory ? { cwdOverride: input.workingDirectory } : {}),
+  })
+  const bridgedSendOptions = {
+    ...resolved,
+    ...(input.workingDirectory ? { cwd: input.workingDirectory } : {}),
+    builtinTools: deduplicateExternalBridgeBuiltins(
+      resolved.builtinTools,
+      profile,
+      appSettings?.externalAgentBridgeFullBuiltins === true
+    ),
+  }
+  const host = createRendererToolHost(input.run.chatSessionId)
+  try {
+    const started = await host.start({
+      agentId: input.agentId,
+      deferSandbox: true,
+      sendOptions: bridgedSendOptions,
+      signal: input.signal,
+      onPermissionRequest: input.askPermission,
+    })
+    return {
+      mcpServers: [...started.mcpServers, ...(started.proxiedMcpServers ?? [])],
+      ...(started.sandboxToolHostLeaseId
+        ? { sandboxToolHostLeaseId: started.sandboxToolHostLeaseId }
+        : {}),
+      close: () => host.close(),
+    }
+  } catch {
+    await host.close().catch(() => undefined)
+    return null
+  }
 }
 
 const defaultDeps: RemoteRunDeps = {
@@ -745,6 +851,7 @@ const defaultDeps: RemoteRunDeps = {
   },
   placeRun: defaultPlaceRemoteRun,
   prepareExecution: defaultPrepareRemoteExecution,
+  startHostToolHost: defaultStartHostToolHost,
   openWorkspace: async (input) => {
     const { openHostTaskWorkspaceTurn } = await import("@/lib/task-workspace/host-turn")
     return openHostTaskWorkspaceTurn({
@@ -1456,6 +1563,7 @@ async function settle(
       runs.delete(run.runId)
     }
     await deps.release(run.runId)
+    emitHostExternalTurnEnded(run.chatSessionId)
   }
   return finalTerminal
 }
@@ -1546,6 +1654,14 @@ function releaseDecisionsForRun(runId: string, _reason: "abandoned"): void {
     if (decision.runId !== runId) continue
     if (decision.timer) clearTimeout(decision.timer)
     decisions.delete(id)
+    if (decision.reply) {
+      decision.reply({
+        requestId: decision.responseRequestId,
+        granted: false,
+        optionId: pickPermissionOptionId("deny", decision.options),
+        reason: "Run ended",
+      })
+    }
   }
 }
 
@@ -2018,6 +2134,78 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
       controller.signal.throwIfAborted()
       const images =
         staged.length > 0 ? await deliverableRunImages(run, manager, request, staged) : []
+      let hostToolLease: {
+        mcpServers: AcpMcpServerConfig[]
+        sandboxToolHostLeaseId?: string
+        close: () => Promise<void>
+      } | null = null
+      if (deps.startHostToolHost) {
+        const askPermission = (
+          permissionEvent: import("@cognia/agent-config-types").PermissionRequestEvent,
+          permSignal: AbortSignal
+        ): Promise<import("@/lib/ai/agent/execution/capture-types").CapturePermissionDecision> =>
+          new Promise((resolve) => {
+            if (permSignal.aborted || run.settled) {
+              resolve({ decision: "deny", message: "Turn cancelled" })
+              return
+            }
+            const reqId = permissionEvent.requestId
+            const extEvent: ExternalAgentEvent = {
+              type: "permission_request",
+              sessionId: run.externalSessionId ?? run.chatSessionId,
+              timestamp: new Date(deps.now()),
+              request: {
+                id: reqId,
+                requestId: reqId,
+                sessionId: run.externalSessionId ?? run.chatSessionId,
+                toolCallId: permissionEvent.toolUseID ?? reqId,
+                title: permissionEvent.toolName,
+                toolInfo: {
+                  id: permissionEvent.toolUseID ?? reqId,
+                  name: permissionEvent.toolName,
+                },
+                rawInput: (permissionEvent.input ?? {}) as Record<string, unknown>,
+                options: [
+                  { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+                  { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+                ],
+              },
+            }
+            registerDecision(run, extEvent)
+            const decId = remoteDecisionId(run.runId, reqId)
+            const entry = decisions.get(decId)
+            if (!entry) {
+              resolve({ decision: "deny", message: "Approval registration unavailable" })
+              return
+            }
+            const onAbort = () => {
+              const dropped = forget(decId)
+              if (dropped) resolve({ decision: "deny", message: "Tool call aborted" })
+            }
+            permSignal.addEventListener("abort", onAbort, { once: true })
+            entry.reply = (response) => {
+              permSignal.removeEventListener("abort", onAbort)
+              resolve(
+                response.granted
+                  ? { decision: "allow" }
+                  : { decision: "deny", message: response.reason ?? "Permission denied" }
+              )
+            }
+            void emit(run, extEvent).catch(() => {
+              void expireDecision(decId)
+            })
+          })
+        hostToolLease = await deps
+          .startHostToolHost({
+            run,
+            agentId,
+            config: record.config as unknown as ExternalAgentConfig,
+            workingDirectory: run.workspace?.workingDirectory ?? placed.workingDirectory,
+            signal: controller.signal,
+            askPermission,
+          })
+          .catch(() => null)
+      }
       // R2-P1 #3: initialize `executorStop` only right before dispatching the
       // executor so pre-dispatch throws/aborts do not stall or mark StopUnproven.
       let confirmExecutorStop!: () => void
@@ -2025,91 +2213,87 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
         confirmExecutorStop = resolve
       })
       run.confirmExecutorStop = confirmExecutorStop
-      const result = await manager.execute(
-        agentId,
-        request.prompt,
-        bindPersonalEgressOptions(
-          {
-            sessionId: request.resetExternalSession ? undefined : request.externalSessionId,
-            ...(request.resetExternalSession === true ? { resetExternalSession: true } : {}),
-            ...((run.workspace?.workingDirectory ?? placed.workingDirectory)
-              ? { workingDirectory: run.workspace?.workingDirectory ?? placed.workingDirectory }
-              : {}),
-            ...(images.length > 0 ? { attachments: images } : {}),
-            // Omitted rather than passed as undefined so the manager's own
-            // `if (options?.model)` gate reads the same on both lanes: an absent
-            // model means "inherit the agent's own selection", and writing an
-            // empty one would switch a session onto nothing.
-            ...(request.model ? { model: request.model } : {}),
-            ...(request.reasoningEffort ? { reasoningEffort: request.reasoningEffort } : {}),
-            ...(request.systemPrompt !== undefined ? { systemPrompt: request.systemPrompt } : {}),
-            ...(request.allowedTools !== undefined ? { allowedTools: request.allowedTools } : {}),
-            // `!== undefined`, not truthiness: `null` is the explicit "native"
-            // instruction and must reach the manager, while an absent key leaves
-            // the Host configuration's own binding in force.
-            ...(request.cogniaModel !== undefined ? { cogniaModel: request.cogniaModel } : {}),
-            // The device that asked. A gateway task started for it is bound to it,
-            // so a different device cannot resume or rebind the same task.
-            context: {
-              custom: {
-                chatSessionId: request.chatSessionId,
-                deliveryOriginRunRef: request.runId,
-                ...(request.callerDeviceId ? { callerDeviceId: request.callerDeviceId } : {}),
+      let result: ExternalAgentResult
+      try {
+        result = await manager.execute(
+          agentId,
+          request.prompt,
+          bindPersonalEgressOptions(
+            {
+              sessionId: request.resetExternalSession ? undefined : request.externalSessionId,
+              ...(request.resetExternalSession === true ? { resetExternalSession: true } : {}),
+              ...((run.workspace?.workingDirectory ?? placed.workingDirectory)
+                ? { workingDirectory: run.workspace?.workingDirectory ?? placed.workingDirectory }
+                : {}),
+              ...(images.length > 0 ? { attachments: images } : {}),
+              ...(request.model ? { model: request.model } : {}),
+              ...(request.reasoningEffort ? { reasoningEffort: request.reasoningEffort } : {}),
+              ...(request.systemPrompt !== undefined ? { systemPrompt: request.systemPrompt } : {}),
+              ...(request.allowedTools !== undefined ? { allowedTools: request.allowedTools } : {}),
+              ...(request.cogniaModel !== undefined ? { cogniaModel: request.cogniaModel } : {}),
+              context: {
+                custom: {
+                  chatSessionId: request.chatSessionId,
+                  deliveryOriginRunRef: request.runId,
+                  ...(request.callerDeviceId ? { callerDeviceId: request.callerDeviceId } : {}),
+                  ...(hostToolLease?.mcpServers.length
+                    ? { mcpServers: hostToolLease.mcpServers }
+                    : {}),
+                  ...(hostToolLease?.sandboxToolHostLeaseId
+                    ? { sandboxToolHostLeaseIds: [hostToolLease.sandboxToolHostLeaseId] }
+                    : {}),
+                },
+              },
+              signal: controller.signal,
+              onEvent: (event) => {
+                if (run.settled) return
+                if (event.sessionId) {
+                  run.externalSessionId = event.sessionId
+                  bindSessionOwner(manager, agentId, event.sessionId, {
+                    chatSessionId: request.chatSessionId,
+                    deviceId: request.callerDeviceId,
+                    revision: request.stamp.revision,
+                  })
+                }
+                if (
+                  event.type === "permission_request" ||
+                  event.type === "elicitation_request" ||
+                  (event.type === "async_questions" && Boolean(event.requestId))
+                ) {
+                  registerDecision(run, event)
+                } else if (event.type === "permission_response" && event.response?.requestId) {
+                  forget(remoteDecisionId(run.runId, event.response.requestId))
+                } else if (event.type === "elicitation_complete" && event.elicitationId) {
+                  forget(remoteDecisionId(run.runId, event.elicitationId))
+                }
+                let chunk: string | undefined
+                if (event.type === "message_delta" && event.delta.type === "text") {
+                  chunk = event.delta.text
+                } else if (
+                  (event.type === "content_block_start" || event.type === "content_block_delta") &&
+                  event.role !== "user" &&
+                  event.channel !== "thought" &&
+                  event.block.type === "text"
+                ) {
+                  chunk = event.block.text
+                }
+                if (chunk) {
+                  const previous = run.finalResponse ?? ""
+                  const remaining = SESSION_RESPONSE_CHARS - previous.length
+                  if (chunk.length > remaining) run.finalResponseTruncated = true
+                  if (remaining > 0) run.finalResponse = previous + chunk.slice(0, remaining)
+                }
+                void emit(run, event).catch(() => undefined)
               },
             },
-            signal: controller.signal,
-            onEvent: (event) => {
-              if (run.settled) return
-              if (event.sessionId) {
-                run.externalSessionId = event.sessionId
-                bindSessionOwner(manager, agentId, event.sessionId, {
-                  chatSessionId: request.chatSessionId,
-                  deviceId: request.callerDeviceId,
-                  revision: request.stamp.revision,
-                })
-              }
-              if (
-                event.type === "permission_request" ||
-                event.type === "elicitation_request" ||
-                (event.type === "async_questions" && Boolean(event.requestId))
-              ) {
-                registerDecision(run, event)
-              } else if (event.type === "permission_response" && event.response?.requestId) {
-                forget(remoteDecisionId(run.runId, event.response.requestId))
-              } else if (event.type === "elicitation_complete" && event.elicitationId) {
-                forget(remoteDecisionId(run.runId, event.elicitationId))
-              }
-              // Keep only visible assistant text for recovery after a mid-turn
-              // failure or cancellation, matching the chat parts projection.
-              let chunk: string | undefined
-              if (event.type === "message_delta" && event.delta.type === "text") {
-                chunk = event.delta.text
-              } else if (
-                (event.type === "content_block_start" || event.type === "content_block_delta") &&
-                event.role !== "user" &&
-                event.channel !== "thought" &&
-                event.block.type === "text"
-              ) {
-                chunk = event.block.text
-              }
-              if (chunk) {
-                const previous = run.finalResponse ?? ""
-                const remaining = SESSION_RESPONSE_CHARS - previous.length
-                if (chunk.length > remaining) run.finalResponseTruncated = true
-                if (remaining > 0) run.finalResponse = previous + chunk.slice(0, remaining)
-              }
-              // A dropped frame is a hole the client can see (its `seq` gap) and
-              // recover from; a crashed host is neither.
-              void emit(run, event).catch(() => undefined)
-            },
-          },
-          personalRun.context
-        ),
-        // R2-P0 #1: pass `onExecutorStopped` as the 4th positional argument to
-        // `ExternalAgentManager.execute`, not inside `options`.
-        () => run.confirmExecutorStop?.()
-      )
-      const completedSessionId = (result as { sessionId?: string } | null)?.sessionId
+            personalRun.context
+          ),
+          () => run.confirmExecutorStop?.()
+        )
+      } finally {
+        await hostToolLease?.close().catch(() => undefined)
+      }
+      const completedSessionId = result?.sessionId
       if (completedSessionId) {
         run.externalSessionId = completedSessionId
         bindSessionOwner(manager, agentId, completedSessionId, {
@@ -2120,9 +2304,9 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
       }
       // The manager's settled figure rides the terminal frame, so a client that
       // lost a usage frame still books what the turn cost.
-      const settledUsage = (result as { tokenUsage?: ExternalAgentTokenUsage } | null)?.tokenUsage
+      const settledUsage = result?.tokenUsage
       if (settledUsage) run.tokenUsage = settledUsage
-      const settledFinalResponse = (result as { finalResponse?: string } | null)?.finalResponse
+      const settledFinalResponse = result?.finalResponse
       if (typeof settledFinalResponse === "string" && settledFinalResponse.length > 0) {
         run.finalResponse = settledFinalResponse.slice(0, SESSION_RESPONSE_CHARS)
         if (settledFinalResponse.length > SESSION_RESPONSE_CHARS) run.finalResponseTruncated = true
@@ -2132,17 +2316,16 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
       // The manager reports a turn the agent could not run (not connected,
       // refused, crashed mid-turn) as a result, not a throw. Settling that as
       // completed handed the client an empty reply and no error at all.
-      const verdict = result as { success?: boolean; error?: string; errorCode?: string } | null
       if (controller.signal.aborted) {
         await settle(run, "cancelled")
         return
       }
       run.confirmExecutorStop?.()
-      if (verdict && verdict.success === false) {
+      if (result?.success === false) {
         await settle(
           run,
           "failed",
-          verdict.error?.trim() || verdict.errorCode || "The agent could not run this turn."
+          result.error?.trim() || result.errorCode || "The agent could not run this turn."
         )
         return
       }

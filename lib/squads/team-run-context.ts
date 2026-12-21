@@ -45,6 +45,8 @@ export interface TeamStoreWriter {
     ok: boolean
     reason?: "not_found" | "cancelled" | "already_terminal" | "already_active"
     status?: TeamTaskStatus
+    /** Undo a scheduler reservation only while it has not passed to a teammate. */
+    releaseReservation?: () => void
   }
   /**
    * Set the team's `finalResult` to the run that just ended's own report (an
@@ -94,6 +96,7 @@ export interface TeamTwinSummary {
 }
 
 export interface TeamRunContext {
+  readonly workflowWorkspace?: import("@/lib/task-workspace/remote-workflow").WorkflowSquadRef
   /** Host-owned root when this context adapts another runtime, such as a plan. */
   readonly personalExecutionRunId?: string
   readonly knowledgeAccess?: import("@/lib/knowledge-base/runtime/progressive-reading").KnowledgeReadingAccess
@@ -161,6 +164,10 @@ export interface TeamRunContext {
   readonly triggeredFrom?: import("@cognia/plugin-contract/types/workflow/visual").WorkflowTriggeredFrom
   /** IM parent ceiling; teammate and Team policies may only narrow it. */
   readonly parentPermissionCeiling?: import("@cognia/plugin-contract/types/agent/permission-ceiling").AgentPermissionCeiling
+  /** Prompt fragments granted to this Squad run via `launchChildRun` (ADR-0198). */
+  readonly grantInstructions?: readonly string[]
+  /** Default reasoning effort granted to this Squad run via `launchChildRun` (ADR-0198). */
+  readonly grantEffort?: import("@cognia/plugin-contract/types/agent-config/agent-modes").AgentEffortLevel
   /**
    * Every teammate runs on this Host, over any host its binding names: the
    * run works in a delivery's worktree, which exists here only (ADR-0264 §5).

@@ -17,10 +17,11 @@ export default defineHostModule({
     "app/(app)/agent-teams/",
     "components/settings/agent/agent-team-templates-section",
     "components/settings/squads/",
+    "lib/db/squad-delegations.ts",
     "lib/db/squad-parked-delegations.ts",
   ],
-  // Delegations parked for an approval, kept across a restart (schema v259).
-  tables: ["squadParkedDelegations"],
+  // Delegations persisted across reloads (v283) and parked for approval (v259).
+  tables: ["squadDelegations", "squadParkedDelegations"],
   // What the Squad screens build on (G4 checks this equals what they import).
   dependsOn: [
     "agent",
@@ -152,6 +153,8 @@ export default defineHostModule({
       team_request_consensus: { consent: "default", effect: "write", cancellable: false },
       team_vote: { consent: "default", effect: "write", cancellable: false },
       team_delegate: { consent: "default", effect: "write", cancellable: false },
+      team_delegation_status: { consent: "default", effect: "read", cancellable: false },
+      team_collect_delegation: { consent: "default", effect: "read", cancellable: false },
       team_list_members: { consent: "default", effect: "read", cancellable: false },
       task_add_comment: { consent: "default", effect: "write", cancellable: false },
       task_get: { consent: "default", effect: "read", cancellable: false },

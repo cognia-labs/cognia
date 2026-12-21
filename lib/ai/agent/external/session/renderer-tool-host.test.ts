@@ -951,4 +951,87 @@ describe("live local MCP credential provenance", () => {
     expect(isTrustedLocalMcpCredential(candidate)).toBe(false)
     await host.close()
   })
+
+  it("rejects a proxied endpoint without headers before registering any credentials", async () => {
+    const { host, call } = setup()
+    call.mockResolvedValueOnce({
+      ...descriptor,
+      proxiedMcpServers: [
+        { name: "github", transport: "http", url: "http://127.0.0.1:4100/mcp/github" },
+      ],
+    })
+    await expect(host.start({ agentId: candidate.agentId, sendOptions })).rejects.toThrow(
+      "invalid endpoint"
+    )
+    expect(isTrustedLocalMcpCredential(candidate)).toBe(false)
+    await host.close()
+  })
+
+  it("parses proxiedMcpServers separately from built-in tool-host servers while trusting their loopback bearer token", async () => {
+    const { host, call } = setup()
+    const proxiedUrl = "http://127.0.0.1:4100/mcp/github"
+    call.mockResolvedValueOnce({
+      ...descriptor,
+      proxiedMcpServers: [
+        {
+          name: "github",
+          transport: "http",
+          url: proxiedUrl,
+          headers: { Authorization: "Bearer fixture" },
+        },
+      ],
+    })
+    const started = await host.start({ agentId: candidate.agentId, sendOptions })
+    expect(started.proxiedMcpServers).toEqual([
+      {
+        type: "http",
+        name: "github",
+        url: proxiedUrl,
+        headers: [{ name: "Authorization", value: "Bearer fixture" }],
+      },
+    ])
+    // ADR-0243 3C: proxied third-party MCP servers must NOT be classified as built-in tool-host servers.
+    expect(isToolHostMcpServer(started.proxiedMcpServers![0]!)).toBe(false)
+    // ACP outbound PII gate: the ephemeral loopback bearer token IS a trusted local credential.
+    expect(
+      isTrustedLocalMcpCredential({
+        agentId: candidate.agentId,
+        server: { type: "http", name: "github", url: proxiedUrl },
+        header: { name: "Authorization", value: "Bearer fixture" },
+      })
+    ).toBe(true)
+    await host.close()
+  })
+
+  it("forwards workspace MCP servers and restriction policies in sandbox mode (Q4)", async () => {
+    const { host, call } = setup()
+    call.mockResolvedValueOnce({
+      ...descriptor,
+      sandboxToolHostLeaseId: "f268714a-4659-4b2e-b35a-c749c54e852e",
+    })
+    await host.start({
+      agentId: candidate.agentId,
+      deferSandbox: true,
+      sendOptions: {
+        ...sendOptions,
+        sandboxRuntimeRef: { kind: "container", id: "c1" } as never,
+        mcpServers: { localfs: { command: "fs-mcp", args: [] } },
+        disallowedMcpToolPatterns: { localfs: ["delete_*"] },
+        mcpToolAllowlist: { localfs: ["read"] },
+        toolPermissionRules: [{ tool: "mcp__localfs__write", decision: "ask" }],
+      },
+    })
+    expect(call).toHaveBeenCalledWith(
+      "tool-host-start",
+      expect.objectContaining({
+        sendOptions: expect.objectContaining({
+          mcpServers: { localfs: { command: "fs-mcp", args: [] } },
+          disallowedMcpToolPatterns: { localfs: ["delete_*"] },
+          mcpToolAllowlist: { localfs: ["read"] },
+          toolPermissionRules: [{ tool: "mcp__localfs__write", decision: "ask" }],
+        }),
+      })
+    )
+    await host.close()
+  })
 })

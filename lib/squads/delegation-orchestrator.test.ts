@@ -99,8 +99,36 @@ const launchMock = jest.fn(async (input: LaunchChildRunInput) => {
   if (autoOutcome) settle(autoOutcome)
   return { started: true, childId, executionRunId, outcome }
 })
+const parkedSettlementListeners = new Set<
+  (event: {
+    executionRunId: string
+    childId: string
+    outcome: Exclude<ChildRunOutcome, { status: "waiting" }>
+  }) => void | Promise<void>
+>()
+async function fireParkedExternalSettlement(event: {
+  executionRunId: string
+  childId: string
+  outcome: Exclude<ChildRunOutcome, { status: "waiting" }>
+}): Promise<void> {
+  for (const listener of [...parkedSettlementListeners]) {
+    await listener(event)
+  }
+}
 jest.mock("@/lib/execution/launch-child-run", () => ({
   launchChildRun: (input: LaunchChildRunInput) => launchMock(input),
+  onParkedExternalJobSettled: (
+    listener: (event: {
+      executionRunId: string
+      childId: string
+      outcome: Exclude<ChildRunOutcome, { status: "waiting" }>
+    }) => void | Promise<void>
+  ) => {
+    parkedSettlementListeners.add(listener)
+    return () => {
+      parkedSettlementListeners.delete(listener)
+    }
+  },
 }))
 // The one tree stop: it stops a launched fake child as its kind's handler
 // would (its outcome settles `cancelled`), unless a test says it missed.
@@ -119,6 +147,7 @@ import type { LaunchChildRunInput } from "@/lib/execution/launch-child-run"
 import type { ChildRunOutcome } from "@/types/execution/child-run"
 import {
   __resetPendingDelegationRunsForTesting,
+  __setDelegationWorkspaceAcquirerForTesting,
   approveDelegation,
   DELEGATION_RUN_LOST,
   DELEGATION_TAKEN_ELSEWHERE,
@@ -187,6 +216,7 @@ function simulateRestart(): void {
 beforeEach(async () => {
   await flush()
   await getDb().squadParkedDelegations.clear()
+  await getDb().squadDelegations.clear()
   mockLeakCheck.mockReset().mockReturnValue(undefined)
 })
 
@@ -612,7 +642,10 @@ describe("delegation-orchestrator", () => {
       expect(delegation.status).toBe("awaiting_approval")
       expect(launchMock).not.toHaveBeenCalled()
       approveDelegation(delegation.id)
-      await flush()
+      await eventually(
+        () => useAgentTeamStore.getState().delegations[delegation.id].status,
+        (status) => status === "completed"
+      )
       expect(lastLaunch().input.target).toMatchObject({
         kind: "external",
         agentId: "claude-code",
@@ -655,7 +688,10 @@ describe("delegation-orchestrator", () => {
       approveDelegation(delegation.id)
       const after = approveDelegation(delegation.id)
       expect(after?.status).toBe("active")
-      await flush()
+      await eventually(
+        () => launchMock.mock.calls.length,
+        (count) => count === 1
+      )
       expect(launchMock).toHaveBeenCalledTimes(1)
     })
   })
@@ -1478,5 +1514,259 @@ describe("parked delegations survive a restart (F03)", () => {
       result: DELEGATION_TAKEN_ELSEWHERE,
     })
     expect(launchMock).not.toHaveBeenCalled()
+  })
+})
+
+describe("4C delegation isolation, waiting settlement, and durable persistence", () => {
+  beforeEach(() => {
+    useAgentTeamStore.getState().reset()
+    __resetPendingDelegationRunsForTesting()
+    parkedSettlementListeners.clear()
+    dispatchOnTeamDelegationStart.mockReset()
+    dispatchOnTeamDelegationComplete.mockReset()
+    isInQuietHoursMock.mockReturnValue(false)
+    resetLauncher()
+  })
+
+  it("resolves primary workingDirectory from config.repositories when workingDir is absent", async () => {
+    const team = useAgentTeamStore.getState().createTeam({ name: "MultiRepo", task: "t" })
+    useAgentTeamStore.setState((s) => ({
+      teams: {
+        ...s.teams,
+        [team.id]: {
+          ...s.teams[team.id],
+          config: {
+            ...s.teams[team.id].config,
+            workingDir: undefined,
+            repositories: [
+              { id: "secondary", role: "secondary", path: "/repo-b", writable: true },
+              { id: "primary", role: "primary", path: "/repo-a", writable: true },
+            ],
+          } as never,
+        },
+      },
+    }))
+    autoOutcome = { status: "completed", text: "ok" }
+    await delegateToExternal({
+      sourceTeamId: team.id,
+      sourceTaskId: "task-1",
+      targetAgentId: "codex",
+      prompt: "audit",
+      reason: "check",
+    }).completionPromise
+
+    expect(lastLaunch().input.target).toMatchObject({
+      kind: "external",
+      workingDirectory: "/repo-a",
+    })
+  })
+
+  it("allocates an isolated worktree through the live Squad run workspaceController and settles it", async () => {
+    const { registerActiveSquadRunWorkspace, __resetActiveSquadRunWorkspacesForTesting } =
+      await import("./squad/active-run-registry")
+    const team = useAgentTeamStore.getState().createTeam({ name: "LiveIso", task: "t" })
+    useAgentTeamStore.setState((s) => ({
+      teams: {
+        ...s.teams,
+        [team.id]: {
+          ...s.teams[team.id],
+          config: { ...s.teams[team.id].config, workingDir: "/main-repo" },
+        },
+      },
+    }))
+    const leaseSettle = jest.fn(async () => [])
+    const leaseAbort = jest.fn(async () => [])
+    const recordDispatchResult = jest.fn()
+    const unregister = registerActiveSquadRunWorkspace({
+      runId: "run_live_1",
+      teamId: team.id,
+      workspaceController: {
+        openDispatch: jest.fn(async () => ({
+          bundleTurnId: "bt-1",
+          primaryAlias: "/worktrees/del-iso",
+          additionalAliases: [],
+          run: { runId: "r1" },
+          settle: leaseSettle,
+          abort: leaseAbort,
+        })),
+        recordDispatchResult,
+        recordChildResult: jest.fn(),
+        getDispatchSourceRoot: () => "/main-repo",
+        getDispatchExecutionRoot: () => "/worktrees/del-iso",
+        reconcile: jest.fn(),
+      } as never,
+    })
+    try {
+      autoOutcome = { status: "completed", text: "patched cleanly" }
+      const settled = await delegateToExternal({
+        sourceTeamId: team.id,
+        sourceTaskId: "task-1",
+        targetAgentId: "codex",
+        prompt: "patch",
+        reason: "fix",
+        metadata: { sourceRunId: "run_live_1", sourceTeammateId: "tm-1" },
+      }).completionPromise
+
+      expect(settled.status).toBe("completed")
+      expect(lastLaunch().input.target).toMatchObject({
+        kind: "external",
+        workingDirectory: "/worktrees/del-iso",
+      })
+      expect(leaseSettle).toHaveBeenCalledWith("ready")
+      expect(recordDispatchResult).toHaveBeenCalledWith("bt-1", {
+        ok: true,
+        output: "patched cleanly",
+      })
+      expect(leaseAbort).not.toHaveBeenCalled()
+    } finally {
+      unregister()
+      __resetActiveSquadRunWorkspacesForTesting()
+    }
+  })
+
+  it("narrows non-git standalone external delegations to read-only plan mode unless allowUnisolatedDir is set (Q3)", async () => {
+    const team = useAgentTeamStore.getState().createTeam({ name: "Docs", task: "t" })
+    useAgentTeamStore.setState((s) => ({
+      teams: {
+        ...s.teams,
+        [team.id]: {
+          ...s.teams[team.id],
+          config: { ...s.teams[team.id].config, workingDir: "/plain-notes" },
+        },
+      },
+    }))
+    __setDelegationWorkspaceAcquirerForTesting(async () => {
+      throw new Error("not a git repository")
+    })
+    autoOutcome = { status: "completed", text: "summarized" }
+    await delegateToExternal({
+      sourceTeamId: team.id,
+      sourceTaskId: "task-docs",
+      targetAgentId: "codex",
+      prompt: "summarize",
+      reason: "read docs",
+    }).completionPromise
+
+    expect(lastLaunch().input.authority).toEqual({
+      schemaVersion: 1,
+      permissionMode: "plan",
+    })
+    expect(lastLaunch().input.target).toMatchObject({
+      workingDirectory: "/plain-notes",
+    })
+  })
+
+  it("keeps completionPromise pending on A2A waiting until parked settlement arrives, preserving result and releasing worktree", async () => {
+    const team = useAgentTeamStore.getState().createTeam({ name: "A2A", task: "t" })
+    const task = useAgentTeamStore.getState().createTask({
+      teamId: team.id,
+      title: "Verify auth",
+      description: "d",
+    })
+    useAgentTeamStore.setState((s) => ({
+      teams: {
+        ...s.teams,
+        [team.id]: {
+          ...s.teams[team.id],
+          config: { ...s.teams[team.id].config, workingDir: "/a2a-repo" },
+        },
+      },
+    }))
+    const leaseSettle = jest.fn(async () => undefined)
+    const leaseAbort = jest.fn(async () => undefined)
+    __setDelegationWorkspaceAcquirerForTesting(async () => ({
+      workingDirectory: "/wt/a2a-1",
+      settle: leaseSettle,
+      abort: leaseAbort,
+    }))
+    autoOutcome = {
+      status: "waiting",
+      waiting: { reason: "input-required", taskId: "remote-1", agentId: "a2a-1" },
+    }
+    const { delegation, completionPromise } = delegateToExternal({
+      sourceTeamId: team.id,
+      sourceTaskId: task.id,
+      targetAgentId: "a2a-1",
+      prompt: "need confirmation",
+      reason: "external review",
+    })
+
+    await eventually(
+      () => children.length,
+      (n) => n === 1
+    )
+    await flush()
+    // Must NOT resolve prematurely as `active`!
+    expect(await isPending(completionPromise)).toBe(true)
+    expect(leaseSettle).not.toHaveBeenCalled()
+    expect(dispatchOnTeamDelegationComplete).not.toHaveBeenCalled()
+
+    const execRunId = children[0]!.executionRunId
+    await fireParkedExternalSettlement({
+      executionRunId: execRunId,
+      childId: "child-1",
+      outcome: { status: "completed", text: "confirmed and approved" },
+    })
+
+    const settled = await completionPromise
+    expect(settled.status).toBe("completed")
+    expect(settled.result).toBe("confirmed and approved")
+    expect(leaseSettle).toHaveBeenCalledWith(true, "confirmed and approved")
+    expect(dispatchOnTeamDelegationComplete).toHaveBeenCalledWith({
+      delegationId: delegation.id,
+      status: "completed",
+    })
+    // Durable task comment was written back to the board task!
+    const comments = useAgentTeamStore.getState().tasks[task.id]?.comments ?? []
+    expect(comments.some((c) => c.text.includes("confirmed and approved"))).toBe(true)
+  })
+
+  it("unblocks quiet-hours deferred whenDelegationSettles after A2A waiting settles", async () => {
+    isInQuietHoursMock.mockReturnValue(true)
+    const team = useAgentTeamStore.getState().createTeam({ name: "QuietA2A", task: "t" })
+    useAgentTeamStore.setState((s) => ({
+      teams: {
+        ...s.teams,
+        [team.id]: {
+          ...s.teams[team.id],
+          config: {
+            ...s.teams[team.id].config,
+            governancePolicy: {
+              delivery: { quietHours: { from: "22:00", to: "08:00", tz: "UTC" } },
+            } as never,
+          },
+        },
+      },
+    }))
+    autoOutcome = {
+      status: "waiting",
+      waiting: { reason: "auth-required", taskId: "auth-1", agentId: "a2a-1" },
+    }
+    const { delegation, completionPromise } = delegateToExternal({
+      sourceTeamId: team.id,
+      sourceTaskId: "task-q",
+      targetAgentId: "a2a-1",
+      prompt: "run",
+      reason: "deferred a2a",
+    })
+    expect(delegation.status).toBe("awaiting_approval")
+    approveDelegation(delegation.id)
+    await eventually(
+      () => children.length,
+      (n) => n === 1
+    )
+    await flush()
+    expect(await isPending(completionPromise)).toBe(true)
+
+    await fireParkedExternalSettlement({
+      executionRunId: children[0]!.executionRunId,
+      childId: "child-1",
+      outcome: { status: "completed", text: "after auth" },
+    })
+
+    await expect(completionPromise).resolves.toMatchObject({
+      status: "completed",
+      result: "after auth",
+    })
   })
 })

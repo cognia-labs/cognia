@@ -11,6 +11,10 @@ import type { AiSdkToolSendOptions } from "../../tools/adapters/ai-sdk.ts"
 import type { PendingApproval } from "../../policy/permission/approval.ts"
 import type { PluginToolResponse } from "../../tools/plugin/proxy.ts"
 import type { HostRpcCaller } from "../../tools/state/host-background-shells.ts"
+import type { HostRpcClient } from "../../platform/host-rpc.ts"
+import type { McpToolsOptions } from "../client/types.ts"
+import { buildAiSdkMcpTools } from "../client/tools.ts"
+import { createToolPermissionGate } from "../../policy/permission/ai-sdk-gate.ts"
 import {
   composeToolOutputReview,
   type ToolHostSettingsHooksFactory,
@@ -50,6 +54,8 @@ interface Lease {
   generation: number
   token: string
   tools: Record<string, Record<string, Tool>>
+  proxiedTools: Record<string, Record<string, Tool>>
+  closeProxiedMcp?: () => Promise<void>
   approvals: Map<string, PendingApproval>
   plugins: PendingMap
   reviews: PendingMap
@@ -86,7 +92,13 @@ export interface ToolHostInput {
   id?: string
   result?: HostResponse
   sendOptions?: AiSdkToolSendOptions &
-    ToolSessionSendOptions & { toolResultReviewEnabled?: boolean }
+    ToolSessionSendOptions & {
+      toolResultReviewEnabled?: boolean
+      mcpServers?: McpToolsOptions["mcpServers"]
+      mcpToolAllowlist?: Record<string, readonly string[]>
+      disallowedMcpToolPatterns?: Record<string, readonly string[]>
+      toolPermissionRules?: ReadonlyArray<{ tool: string; decision: string }>
+    }
 }
 /** Public descriptor exposing the broker socket path and session token for an external agent. */
 export interface ToolHostDescriptor {
@@ -95,6 +107,13 @@ export interface ToolHostDescriptor {
   generation: number
   catalogFingerprint: string
   mcpServers: { name: string; transport: string; url: string; headers: { Authorization: string } }[]
+  /** Upstream Cognia-managed MCP servers proxied through `/mcp/<name>` with policy filtering. */
+  proxiedMcpServers?: {
+    name: string
+    transport: string
+    url: string
+    headers: { Authorization: string }
+  }[]
 }
 /** Dependencies required to construct a tool-host manager. */
 export interface ToolHostOptions {
@@ -104,6 +123,7 @@ export interface ToolHostOptions {
   leaseTtlMs?: number
   reviewTimeoutMs?: number
   buildTools?: typeof buildAiSdkTools
+  buildMcpTools?: typeof buildAiSdkMcpTools
   /**
    * The settings hooks a lease's tools pass (ADR-0040, D12): built by the host
    * layer from the hooks the Host put on the lease's send options. Absent, or
@@ -160,6 +180,28 @@ async function validateArguments(definition: Tool, args: unknown, schemas: AjvJs
   return args
 }
 
+function safeDecodeSegment(segment: string): string | undefined {
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    return undefined
+  }
+}
+
+function stripServerToolPrefix(
+  serverName: string,
+  namespacedTools: Record<string, Tool>
+): Record<string, Tool> {
+  const prefix = `mcp__${serverName}__`
+  const bare: Record<string, Tool> = {}
+  for (const [key, definition] of Object.entries(namespacedTools)) {
+    if (key.startsWith(prefix)) {
+      bare[key.slice(prefix.length)] = definition
+    }
+  }
+  return bare
+}
+
 /** Create a manager that spawns, tracks, and disposes per-session MCP tool hosts. */
 export function createToolHostManager({
   emit,
@@ -168,6 +210,7 @@ export function createToolHostManager({
   leaseTtlMs = 300_000,
   reviewTimeoutMs = 30_000,
   buildTools = buildAiSdkTools,
+  buildMcpTools = buildAiSdkMcpTools,
   settingsHooks,
 }: ToolHostOptions) {
   const leases = new Map<string, Lease>()
@@ -267,6 +310,9 @@ export function createToolHostManager({
       }
       await Promise.allSettled([lease.ready])
       await Promise.allSettled([...lease.connections].map((connection) => connection.close()))
+      const closeMcp = lease.closeProxiedMcp
+      lease.closeProxiedMcp = undefined
+      if (closeMcp) await closeMcp().catch(() => {})
       lease.server.closeAllConnections()
       await new Promise<void>((resolve) => lease.server.close(() => resolve()))
       await lease.toolSession?.dispose()
@@ -281,7 +327,21 @@ export function createToolHostManager({
   }
 
   async function handleHttp(lease: Lease, req: http.IncomingMessage, res: http.ServerResponse) {
-    const endpoint = SERVERS.find((name) => req.url === `/${name}`)
+    let pathname: string
+    try {
+      pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname
+    } catch {
+      res.writeHead(400).end()
+      return
+    }
+    const builtinEndpoint = SERVERS.find((name) => pathname === `/${name}`)
+    const proxiedCandidate =
+      !builtinEndpoint && pathname.startsWith("/mcp/")
+        ? safeDecodeSegment(pathname.slice(5))
+        : undefined
+    const isProxied =
+      proxiedCandidate !== undefined && Object.hasOwn(lease.proxiedTools, proxiedCandidate)
+    const endpoint = builtinEndpoint ?? (isProxied ? proxiedCandidate : undefined)
     if (
       !endpoint ||
       (req.headers.host !== lease.host &&
@@ -330,15 +390,17 @@ export function createToolHostManager({
       lease.connections.delete(server)
       void server.close()
     })
+    const currentToolMap = () =>
+      builtinEndpoint ? (lease.tools[builtinEndpoint] ?? {}) : (lease.proxiedTools[endpoint] ?? {})
     server.setRequestHandler(ListToolsRequestSchema, () => ({
-      tools: Object.entries(lease.tools[endpoint] ?? {}).map(([name, definition]) => ({
+      tools: Object.entries(currentToolMap()).map(([name, definition]) => ({
         name,
         description: definition.description ?? "",
         inputSchema: asSchema(definition.inputSchema).jsonSchema,
       })),
     }))
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-      const definition = lease.tools[endpoint]?.[request.params.name]
+      const definition = currentToolMap()[request.params.name]
       if (lease.paused || lease.closing) throw new Error("Cognia tool host is paused")
       if (!definition) throw new Error("Tool is not available in this Cognia session")
       lease.executionAdmitted = true
@@ -477,6 +539,7 @@ export function createToolHostManager({
         generation: 0,
         token: randomBytes(32).toString("base64url"),
         tools: {},
+        proxiedTools: {},
         approvals: new Map(),
         plugins: new Map(),
         reviews: new Map(),
@@ -709,18 +772,84 @@ export function createToolHostManager({
           sendOptions: { ...sendOptions, builtinTools: undefined, planTools: false },
         }),
       }
+      const priorCloseProxied = active.closeProxiedMcp
+      active.closeProxiedMcp = undefined
+      if (priorCloseProxied) await priorCloseProxied().catch(() => {})
+      active.proxiedTools = {}
+      const upstreamEntries =
+        sendOptions.mcpServers && typeof sendOptions.mcpServers === "object"
+          ? Object.entries(sendOptions.mcpServers).filter(
+              ([name]) => !SERVERS.includes(name as (typeof SERVERS)[number])
+            )
+          : []
+      if (upstreamEntries.length > 0) {
+        const upstreamMap = Object.fromEntries(upstreamEntries) as NonNullable<
+          McpToolsOptions["mcpServers"]
+        >
+        const mcpGate = createToolPermissionGate({
+          emit: common.emit,
+          sessionId: active.owner,
+          pendingApprovals: active.approvals,
+          sendOptions,
+          hostRpc: (hostRpc ?? undefined) as HostRpcClient | undefined,
+          lifecycleHooks,
+        })
+        const mcp = await buildMcpTools({
+          contentSafety: sendOptions.contentSafety,
+          mcpServers: upstreamMap,
+          gate: async (toolName, toolInput, signal) =>
+            (await mcpGate(toolName, toolInput, signal)) as Record<string, unknown>,
+          ...(review ? { reviewToolOutput: review } : {}),
+          allowedTools: Array.isArray(sendOptions.allowedTools)
+            ? (sendOptions.allowedTools as string[])
+            : undefined,
+          disallowedTools: Array.isArray(sendOptions.disallowedTools)
+            ? (sendOptions.disallowedTools as string[])
+            : undefined,
+          mcpToolAllowlist: sendOptions.mcpToolAllowlist as Record<string, string[]> | undefined,
+          disallowedMcpToolPatterns: sendOptions.disallowedMcpToolPatterns as
+            Record<string, string[]> | undefined,
+          onServerToolsChanged: (serverName, refreshed) => {
+            if (active.closing || active.generation !== generation) return
+            if (!Object.hasOwn(active.proxiedTools, serverName)) return
+            active.proxiedTools[serverName] = stripServerToolPrefix(
+              serverName,
+              refreshed as Record<string, Tool>
+            )
+          },
+          log,
+        })
+        active.closeProxiedMcp = mcp.close
+        for (const [serverName] of upstreamEntries) {
+          active.proxiedTools[serverName] = stripServerToolPrefix(
+            serverName,
+            mcp.tools as Record<string, Tool>
+          )
+        }
+      }
       active.paused = false
       touch(lease)
-      const catalog = SERVERS.map((server) =>
-        Object.entries(active.tools[server]!).map(([name, definition]) => ({
-          name,
-          description: definition.description,
-          inputSchema: asSchema(definition.inputSchema).jsonSchema,
-        }))
-      )
+      const proxiedNames = Object.keys(active.proxiedTools)
+      const catalog = [
+        ...SERVERS.map((server) =>
+          Object.entries(active.tools[server]!).map(([name, definition]) => ({
+            name,
+            description: definition.description,
+            inputSchema: asSchema(definition.inputSchema).jsonSchema,
+          }))
+        ),
+        ...proxiedNames.map((server) =>
+          Object.entries(active.proxiedTools[server]!).map(([name, definition]) => ({
+            name,
+            description: definition.description,
+            inputSchema: asSchema(definition.inputSchema).jsonSchema,
+          }))
+        ),
+      ]
       if (!hasNoLeakingPiiDeep(catalog))
         throw new Error("Tool catalog blocked by the PII redaction gate")
       const catalogFingerprint = createHash("sha256").update(JSON.stringify(catalog)).digest("hex")
+      const authorityHost = active.bridge?.host ?? active.host
       return {
         ...(active.pendingBridge ? { sandboxToolHostLeaseId: active.pendingBridge.bridgeId } : {}),
         leaseId: active.id,
@@ -729,9 +858,19 @@ export function createToolHostManager({
         mcpServers: SERVERS.map((name) => ({
           name,
           transport: "http",
-          url: `http://${active.bridge?.host ?? active.host}/${name}`,
+          url: `http://${authorityHost}/${name}`,
           headers: { Authorization: `Bearer ${active.token}` },
         })),
+        ...(proxiedNames.length > 0
+          ? {
+              proxiedMcpServers: proxiedNames.map((name) => ({
+                name,
+                transport: "http",
+                url: `http://${authorityHost}/mcp/${encodeURIComponent(name)}`,
+                headers: { Authorization: `Bearer ${active.token}` },
+              })),
+            }
+          : {}),
       }
     } catch (error) {
       await destroy(active, false)

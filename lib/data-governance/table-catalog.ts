@@ -408,6 +408,7 @@ export const CORE_TABLE_NAMES = [
   "skillRecordings",
   "skillResources",
   "skills",
+  "squadDelegations",
   "squadParkedDelegations",
   "storageLayout",
   "subscriptionBalance",
@@ -1272,6 +1273,7 @@ const USER_CONTENT_TABLES = new Set<CoreTableName>([
   "agentTeamTasks",
   // A delegation parked for an approval keeps the work it hands over: the
   // prompt and system prompt, redacted, but still the user's instructions.
+  "squadDelegations",
   "squadParkedDelegations",
   "sessionList",
   "sessions",

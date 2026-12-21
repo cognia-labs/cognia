@@ -74,7 +74,7 @@ jest.mock("@/lib/db/sessions", () => ({
     return value
   },
 }))
-jest.mock("@/hooks/chat/agent-chat-send-options", () => ({
+jest.mock("@/lib/chat/transcript/runtime-send", () => ({
   prepareTranscriptRuntimeSend: (...args: unknown[]) => mockPrepareTranscriptRuntimeSend(...args),
 }))
 jest.mock("@/lib/chat/transcript/revision-events", () => ({

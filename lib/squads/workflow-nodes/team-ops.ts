@@ -361,11 +361,11 @@ export async function runTeamDelegate(ctx: StepExecutionContext): Promise<StepEx
       ? await settledOrAborted(launched.completionPromise, ctx.signal)
       : launched.delegation
 
-  // A delegation the orchestrator itself settled as failed is a step failure
-  // (visible to errorPolicy) rather than a silently-successful output.
+  // A delegation the orchestrator itself settled as failed/timed out/cancelled
+  // is a step failure (visible to errorPolicy) rather than a silently-successful output.
   if (
     params.awaitCompletion !== false &&
-    (record.status === "failed" || record.status === "timeout")
+    (record.status === "failed" || record.status === "timeout" || record.status === "cancelled")
   ) {
     const error = await visibleTeamNodeOutput(ctx, teamId, {
       error: `action.team.delegate: delegation ${record.id} ${record.status}${record.error ? ` — ${record.error}` : ""}`,

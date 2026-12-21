@@ -1233,14 +1233,13 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
         : {}),
     }
 
-    // Paired-host turns run on the remote Host's own workspace/MCP surface;
-    // projecting this device's local MCP servers would fail in remote-execute
-    // or trip on local-only tool restrictions.
-    const externalMcpServers = hostSelection
-      ? []
-      : (
-          await import("@/lib/ai/agent/external/runtimes/acp/resolve-acp-mcp-servers")
-        ).resolvedMcpServerMapToAcpConfigs(sendOptions.mcpServers, sendOptions)
+    // Paired-host turns run on the remote Host's own workspace/MCP surface.
+    // Local HTTP-MCP-capable turns proxy all Cognia-managed upstream MCP
+    // servers through `RendererToolHost` (`/mcp/<name>`) so per-tool deny,
+    // glob, allowlist and ask rules are enforced without exposing secrets;
+    // only non-tool-host turns fall back to direct ACP forwarding (fail-closed).
+    const externalMcpServers: import("@cognia/plugin-contract/types/agent/external-agent").AcpMcpServerConfig[] =
+      []
     let sandboxToolHostLeaseIds: string[] | undefined
     let externalContinuationContext: string | undefined
     // A Cognia binding no retained task serves starts a new task, and
@@ -1448,6 +1447,19 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
           },
         })
         if (hosted.sandboxToolHostLeaseId) sandboxToolHostLeaseIds = [hosted.sandboxToolHostLeaseId]
+        // Upstream Cognia-managed MCP servers proxied via `/mcp/<name>`.
+        // Fall back to fail-closed direct projection only when a legacy/mock
+        // tool host omitted `proxiedMcpServers` while `sendOptions.mcpServers`
+        // was populated.
+        if (hosted.proxiedMcpServers !== undefined) {
+          externalMcpServers.push(...hosted.proxiedMcpServers)
+        } else if (sendOptions.mcpServers && Object.keys(sendOptions.mcpServers).length > 0) {
+          const { resolvedMcpServerMapToAcpConfigs } =
+            await import("@/lib/ai/agent/external/runtimes/acp/resolve-acp-mcp-servers")
+          externalMcpServers.push(
+            ...resolvedMcpServerMapToAcpConfigs(sendOptions.mcpServers, sendOptions)
+          )
+        }
         const launchContextSignature = JSON.stringify({
           catalog: hosted.catalogFingerprint,
           servers: [...hosted.mcpServers, ...externalMcpServers],
@@ -1484,6 +1496,12 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
         })
         hostedServerNames = hosted.mcpServers.map((server) => server.name)
         externalMcpServers.unshift(...hosted.mcpServers)
+      } else if (sendOptions.mcpServers && Object.keys(sendOptions.mcpServers).length > 0) {
+        const { resolvedMcpServerMapToAcpConfigs } =
+          await import("@/lib/ai/agent/external/runtimes/acp/resolve-acp-mcp-servers")
+        externalMcpServers.push(
+          ...resolvedMcpServerMapToAcpConfigs(sendOptions.mcpServers, sendOptions)
+        )
       }
     }
     const turnComposition = sessionComposition(session)

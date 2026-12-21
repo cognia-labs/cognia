@@ -31,6 +31,8 @@ import type { UIMessage } from "ai"
 import type { ChatSession, ClaudeEvent, SendOptions } from "@cognia/agent-config-types"
 import type { WorkReceiptV1 } from "@cognia/agent-config-types/work-submission"
 import type { BackgroundDeliveryLane, BackgroundReplaySend } from "./result-delivery"
+import type { HostSessionRuntimeResolution } from "./host-session-runtime"
+import type { HostExternalTarget } from "./host-external-turn"
 
 /** How long a drain after a turn waits for the turn's submission to settle. */
 export const HOST_IDLE_WAIT_MS = 15_000
@@ -38,8 +40,12 @@ const HOST_IDLE_POLL_MS = 250
 
 export interface HostAutomatedTurnDeps {
   getSession: (sessionId: string) => Promise<ChatSession | undefined>
-  /** Whether the session's turns run on the built-in runtime here. */
-  isBuiltinRuntime: (session: ChatSession) => boolean
+  /** Legacy/test seam: whether the session's turns run on the built-in runtime here. */
+  isBuiltinRuntime?: (session: ChatSession) => boolean
+  /** Resolve which runtime owns automated wakes for this session on this Host. */
+  resolveRuntime?: (
+    session: ChatSession
+  ) => Promise<HostSessionRuntimeResolution> | HostSessionRuntimeResolution
   /** The open submission for this delivery, when one was already accepted. */
   existingSubmission: (runId: string) => Promise<{ sessionId?: string } | undefined>
   /** The visible transcript, oldest first: what the accepted turn names. */
@@ -60,8 +66,8 @@ export interface HostAutomatedTurnDeps {
   ) => Promise<string>
   buildOptions: (session: ChatSession, text: string, executionRunId: string) => Promise<SendOptions>
   /**
-   * Prepare and send under the transcript lock, binding the frozen context
-   * and the tool-call run first.
+   * Prepare and send a builtin turn under the transcript lock, binding the
+   * frozen context and the tool-call run first.
    */
   dispatch: (
     sessionId: string,
@@ -69,12 +75,20 @@ export interface HostAutomatedTurnDeps {
     options: SendOptions,
     turn: { messageId: string; receipt: WorkReceiptV1; commandId: string }
   ) => Promise<void>
+  /** Dispatch an external or Host-mounted external automated turn. */
+  dispatchExternal?: (input: {
+    session: ChatSession
+    target: HostExternalTarget
+    text: string
+    messageId: string
+    receipt: WorkReceiptV1
+    options: SendOptions
+  }) => Promise<void>
   onError: (error: unknown) => void
 }
 
 const TURN_DEP_KEYS: readonly (keyof HostAutomatedTurnDeps)[] = [
   "getSession",
-  "isBuiltinRuntime",
   "existingSubmission",
   "listMessageIds",
   "accept",
@@ -88,6 +102,19 @@ const TURN_DEP_KEYS: readonly (keyof HostAutomatedTurnDeps)[] = [
   "dispatch",
   "onError",
 ]
+
+async function resolveSessionRuntime(
+  deps: Pick<HostAutomatedTurnDeps, "resolveRuntime" | "isBuiltinRuntime">,
+  session: ChatSession
+): Promise<HostSessionRuntimeResolution> {
+  if (deps.resolveRuntime) return deps.resolveRuntime(session)
+  if (deps.isBuiltinRuntime) {
+    return deps.isBuiltinRuntime(session)
+      ? { kind: "builtin" }
+      : { kind: "unreachable", reason: "non_builtin" }
+  }
+  return { kind: "builtin" }
+}
 
 /**
  * Take one automated turn carrying `text` into `sessionId` on this Host.
@@ -104,12 +131,20 @@ export async function runHostAutomatedTurn(
   },
   overrides: Partial<HostAutomatedTurnDeps> = {}
 ): Promise<boolean> {
-  const deps = TURN_DEP_KEYS.every((key) => overrides[key] !== undefined)
-    ? (overrides as HostAutomatedTurnDeps)
-    : { ...(await defaultTurnDeps()), ...overrides }
+  const hasRuntimeResolver =
+    overrides.resolveRuntime !== undefined || overrides.isBuiltinRuntime !== undefined
+  const deps =
+    hasRuntimeResolver && TURN_DEP_KEYS.every((key) => overrides[key] !== undefined)
+      ? (overrides as HostAutomatedTurnDeps)
+      : { ...(await defaultTurnDeps()), ...overrides }
   const { sessionId, text, deliveryId } = input
   const session = await deps.getSession(sessionId)
-  if (!session || !deps.isBuiltinRuntime(session)) return false
+  if (!session) return false
+  const runtime = await resolveSessionRuntime(
+    overrides.resolveRuntime || overrides.isBuiltinRuntime ? overrides : deps,
+    session
+  )
+  if (runtime.kind === "unreachable") return false
   // The run and the user row share the delivery id, as a window's delivery
   // does: a second attempt finds the first one's receipt.
   const runId = deliveryId
@@ -144,15 +179,22 @@ export async function runHostAutomatedTurn(
   if (!receipt) return false
 
   // Accepted: from here the work outbox owns a turn that fails to start.
-  void startAcceptedTurn(deps, session, text, row.id, receipt, input.personalRunIds ?? []).catch(
-    deps.onError
-  )
+  void startAcceptedTurn(
+    deps,
+    session,
+    runtime,
+    text,
+    row.id,
+    receipt,
+    input.personalRunIds ?? []
+  ).catch(deps.onError)
   return true
 }
 
 async function startAcceptedTurn(
   deps: HostAutomatedTurnDeps,
   session: ChatSession,
+  runtime: Exclude<HostSessionRuntimeResolution, { kind: "unreachable" }>,
   text: string,
   messageId: string,
   receipt: WorkReceiptV1,
@@ -166,6 +208,29 @@ async function startAcceptedTurn(
     const options = await deps.buildOptions(session, visibleText, receipt.runId)
     if ((await deps.prepareText(session.id, text, receipt.runId, sourceRunIds)) !== visibleText)
       throw new Error("Personal history visibility changed before background dispatch")
+    if (runtime.kind === "external" || runtime.kind === "host") {
+      if (!deps.dispatchExternal) {
+        const { runHostExternalAutomatedTurn } = await import("./host-external-turn")
+        await runHostExternalAutomatedTurn({
+          session,
+          target: runtime,
+          text: visibleText,
+          messageId,
+          receipt,
+          options,
+        })
+      } else {
+        await deps.dispatchExternal({
+          session,
+          target: runtime,
+          text: visibleText,
+          messageId,
+          receipt,
+          options,
+        })
+      }
+      return
+    }
     await deps.dispatch(session.id, visibleText, options, {
       messageId,
       receipt,
@@ -183,7 +248,8 @@ async function defaultTurnDeps(): Promise<HostAutomatedTurnDeps> {
     { getSession },
     { listMessages, commitMessageDelta },
     { getDb },
-    { sessionRuntimeRef },
+    { resolveHostSessionRuntime },
+    { runHostExternalAutomatedTurn },
     { startWorkSubmissionLeaseHeartbeat },
     { bindPersonalMessageRun },
     { bindToolCallRun },
@@ -192,14 +258,16 @@ async function defaultTurnDeps(): Promise<HostAutomatedTurnDeps> {
     import("@/lib/db/sessions"),
     import("@/lib/db/messages"),
     import("@/lib/db/schema"),
-    import("@/lib/agent/session-runtime-choice"),
+    import("./host-session-runtime"),
+    import("./host-external-turn"),
     import("@/lib/work-submission/lease-heartbeat"),
     import("@/lib/execution/personal-marks"),
     import("@/lib/execution/acting-authority"),
   ])
   return {
     getSession,
-    isBuiltinRuntime: (session) => sessionRuntimeRef(session).kind === "builtin",
+    resolveRuntime: resolveHostSessionRuntime,
+    dispatchExternal: runHostExternalAutomatedTurn,
     existingSubmission: (runId) => getDb().workSubmissions.get(chatAdapter.chatSubmissionId(runId)),
     listMessageIds: async (sessionId) =>
       (await listMessages(sessionId)).map((message) => message.id),
@@ -228,7 +296,7 @@ async function defaultTurnDeps(): Promise<HostAutomatedTurnDeps> {
     dispatch: async (sessionId, text, options, turn) => {
       const [{ prepareTranscriptRuntimeSend }, { withTranscriptRuntimeLock }, { sendPrompt }] =
         await Promise.all([
-          import("@/hooks/chat/agent-chat-send-options"),
+          import("@/lib/chat/transcript/runtime-send"),
           import("@/lib/chat/transcript/revision-events"),
           import("@/lib/ai/agent/execution/sidecar-client"),
         ])
@@ -258,7 +326,12 @@ async function defaultTurnDeps(): Promise<HostAutomatedTurnDeps> {
 
 export interface HostDeliveryLaneDeps {
   getSession: (sessionId: string) => Promise<ChatSession | undefined>
-  isBuiltinRuntime: (session: ChatSession) => boolean
+  /** Legacy/test seam for builtin-only lane reachability. */
+  isBuiltinRuntime?: (session: ChatSession) => boolean
+  /** Preferred runtime resolver (supports builtin, local external, and Host-hosted external configs). */
+  resolveRuntime?: (
+    session: ChatSession
+  ) => Promise<HostSessionRuntimeResolution> | HostSessionRuntimeResolution
   /** Whether a turn of the session is open in the work ledger. */
   hasOpenTurn: (sessionId: string) => Promise<boolean>
   send: BackgroundReplaySend
@@ -273,7 +346,8 @@ export function createHostDeliveryLane(deps: HostDeliveryLaneDeps): BackgroundDe
       const session = await deps.getSession(sessionId)
       // An archived conversation is not woken; its results wait for a reader.
       if (!session || session.archivedAt !== undefined) return false
-      return deps.isBuiltinRuntime(session)
+      const runtime = await resolveSessionRuntime(deps, session)
+      return runtime.kind !== "unreachable"
     },
     isIdle: async (sessionId) => !(await deps.hasOpenTurn(sessionId)),
     send: deps.send,

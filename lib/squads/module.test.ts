@@ -13,6 +13,7 @@ describe("squads module manifest", () => {
       "app/(app)/agent-teams/",
       "components/settings/agent/agent-team-templates-section",
       "components/settings/squads/",
+      "lib/db/squad-delegations.ts",
       "lib/db/squad-parked-delegations.ts",
     ])
   })
@@ -92,6 +93,8 @@ describe("squads module manifest", () => {
     )
     const teamReads = new Set<string>([
       TEAM_TOOL_NAMES.readMemory,
+      TEAM_TOOL_NAMES.delegationStatus,
+      TEAM_TOOL_NAMES.collectDelegation,
       TEAM_TOOL_NAMES.listMembers,
       TEAM_TOOL_NAMES.getTask,
       TEAM_TOOL_NAMES.listTasks,

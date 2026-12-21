@@ -113,6 +113,7 @@ function setup(
   over: {
     admitRefusal?: unknown
     mountThrows?: boolean
+    startHostToolHost?: RemoteRunDeps["startHostToolHost"]
   } = {}
 ) {
   const frames: RemoteRunFrame[] = []
@@ -167,6 +168,7 @@ function setup(
   restore?.()
   __resetRemoteRunStateForTests()
   restore = __setRemoteRunDepsForTests({
+    startHostToolHost: over.startHostToolHost,
     beginPersonalRun: async () => ({ context: {}, finish: async () => undefined }),
     admit: async (runId, stamp) =>
       over.admitRefusal
@@ -3353,5 +3355,82 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
       state: "failed",
       finalResponse: "partial answer",
     })
+  })
+
+  it("mounts Host-local MCP Tool Host servers onto manager.execute, routes permission asks, and closes on settle", async () => {
+    const closeToolHost = jest.fn(async () => undefined)
+    let askHostPermission:
+      | ((
+          request: { requestId: string; toolName: string; input?: unknown },
+          signal: AbortSignal
+        ) => Promise<{ decision: string }>)
+      | undefined
+    setup({
+      startHostToolHost: async (input) => {
+        askHostPermission = input.askPermission as typeof askHostPermission
+        return {
+          mcpServers: [
+            {
+              type: "http",
+              name: "cognia-plugin-tools",
+              url: "http://127.0.0.1:4100/cognia-plugin-tools",
+              headers: [{ name: "Authorization", value: "Bearer host-tok" }],
+            },
+            {
+              type: "http",
+              name: "github",
+              url: "http://127.0.0.1:4100/mcp/github",
+              headers: [{ name: "Authorization", value: "Bearer host-tok" }],
+            },
+          ],
+          close: closeToolHost,
+        }
+      },
+    })
+    const started = await startRemoteExternalRun({
+      runId: "host-mcp-run",
+      chatSessionId: "chat-host-mcp",
+      stamp: STAMP,
+      prompt: "use github",
+      callerDeviceId: "device-a",
+    })
+    expect(started).toMatchObject({ started: true })
+    await flush()
+    await flush()
+
+    expect(h.manager.executed[0]).toMatchObject({
+      context: {
+        custom: {
+          mcpServers: expect.arrayContaining([
+            expect.objectContaining({ name: "cognia-plugin-tools" }),
+            expect.objectContaining({ name: "github" }),
+          ]),
+        },
+      },
+    })
+
+    const decisionPromise = askHostPermission!(
+      { requestId: "th-req-1", toolName: "mcp__github__create_pr", input: { title: "fix" } },
+      new AbortController().signal
+    )
+    await flush()
+    expect(
+      h.frames.find((frame) => frame.event.type === "permission_request")?.event
+    ).toMatchObject({
+      request: {
+        title: "mcp__github__create_pr",
+        toolInfo: { id: "th-req-1", name: "mcp__github__create_pr" },
+      },
+    })
+    await resolveRemoteDecision({
+      decisionId: remoteDecisionId("host-mcp-run", "th-req-1"),
+      decision: "allow",
+      callerDeviceId: "device-a",
+    })
+    await expect(decisionPromise).resolves.toEqual({ decision: "allow" })
+
+    h.finish({ success: true, finalResponse: "done", sessionId: "ext-mcp" })
+    await flush()
+    expect(closeToolHost).toHaveBeenCalledTimes(1)
   })
 })

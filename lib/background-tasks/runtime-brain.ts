@@ -25,7 +25,8 @@ export async function start(): Promise<() => void> {
     { getSession },
     { listWorkSubmissions },
     { getDb },
-    { sessionRuntimeRef },
+    { resolveHostSessionRuntime },
+    { onHostExternalTurnEnded },
   ] = await Promise.all([
     import("./result-delivery"),
     import("./host-delivery-lane"),
@@ -38,7 +39,8 @@ export async function start(): Promise<() => void> {
     import("@/lib/db/sessions"),
     import("@/lib/db/work-submissions"),
     import("@/lib/db/schema"),
-    import("@/lib/agent/session-runtime-choice"),
+    import("./host-session-runtime"),
+    import("@/lib/ai/agent/external/session/external-turn-events"),
   ])
 
   const hasOpenTurn = async (sessionId: string) =>
@@ -53,7 +55,7 @@ export async function start(): Promise<() => void> {
   const unregisterLane = delivery.registerBackgroundDeliveryLane(
     createHostDeliveryLane({
       getSession,
-      isBuiltinRuntime: (session) => sessionRuntimeRef(session).kind === "builtin",
+      resolveRuntime: resolveHostSessionRuntime,
       hasOpenTurn,
       databaseName: () => getDb().name,
       send: (text, sessionId, deliveryId, personalRunIds) =>
@@ -76,6 +78,18 @@ export async function start(): Promise<() => void> {
   })
 
   let stopped = false
+  const scheduleDrain = (sessionId: string) => {
+    afterTurnSettles(
+      sessionId,
+      () => {
+        if (!stopped) delivery.maybeDrainBackgroundResults(sessionId, { turnSettled: true })
+      },
+      { hasOpenTurn }
+    )
+  }
+  const unlistenExternal = onHostExternalTurnEnded((sessionId) => {
+    if (!stopped) scheduleDrain(sessionId)
+  })
   const unlistenFrames = await onClaudeMessage((event: ClaudeEvent) => {
     if (stopped) return
     // An in-process background shell ended (a sidecar with no supervisor).
@@ -86,18 +100,12 @@ export async function start(): Promise<() => void> {
       return
     }
     if (!isTurnEndFrame(event)) return
-    const sessionId = event.sessionId
-    afterTurnSettles(
-      sessionId,
-      () => {
-        if (!stopped) delivery.maybeDrainBackgroundResults(sessionId, { turnSettled: true })
-      },
-      { hasOpenTurn }
-    )
+    scheduleDrain(event.sessionId)
   })
 
   return () => {
     stopped = true
+    unlistenExternal()
     unlistenFrames()
     consumer.stop()
     unregisterLane()

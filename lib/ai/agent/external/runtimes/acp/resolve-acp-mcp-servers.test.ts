@@ -2,6 +2,7 @@ import {
   mcpServerToAcpConfig,
   resolveAcpMcpServers,
   resolvedMcpServerMapToAcpConfigs,
+  resolveProxyableMcpServerMap,
 } from "./resolve-acp-mcp-servers"
 import type { McpServer } from "@cognia/agent-config-types"
 import { buildMcpServerMap, listEnabledMcpServers } from "@/lib/db/mcp-servers"
@@ -265,6 +266,7 @@ describe("resolvedMcpServerMapToAcpConfigs", () => {
     }
     for (const restrictions of [
       { mcpToolAllowlist: { search: ["query"] } },
+      { disallowedMcpToolPatterns: { search: ["delete_*"] } },
       { disallowedTools: ["Bash", "mcp__search__drop"] },
       { toolPermissionRules: [{ tool: "mcp__search__send" }] },
     ]) {
@@ -273,7 +275,10 @@ describe("resolvedMcpServerMapToAcpConfigs", () => {
       )
     }
     expect(
-      resolvedMcpServerMapToAcpConfigs(servers, { disallowedTools: ["mcp__searchy__x", "Bash"] })
+      resolvedMcpServerMapToAcpConfigs(servers, {
+        disallowedTools: ["mcp__searchy__x", "Bash"],
+        disallowedMcpToolPatterns: { search: [], other: ["drop_*"] },
+      })
     ).toHaveLength(2)
   })
 })
@@ -286,5 +291,35 @@ it("requires the external-engine refusal policy on the canonical MCP map builder
   expect(await resolveAcpMcpServers(["p"])).toEqual([])
   expect(mockBuildMap).toHaveBeenLastCalledWith(expect.any(Array), {
     credentialContext: { externalEngine: true },
+  })
+})
+
+describe("resolveProxyableMcpServerMap", () => {
+  it("preserves tool restrictions for Host tool-host proxying instead of throwing", async () => {
+    mockList.mockResolvedValue([
+      server({
+        id: "gh",
+        name: "github",
+        transport: "http",
+        config: { url: "https://mcp.github.example" },
+        disallowedTools: ["delete_repo"],
+        disallowedToolPatterns: ["admin_*"],
+        toolPermissionRules: [{ name: "create_pr", decision: "ask" }],
+      }),
+    ])
+    mockBuildMap.mockResolvedValue({
+      github: { type: "http", url: "https://mcp.github.example" } as never,
+    })
+
+    const resolved = await resolveProxyableMcpServerMap(["gh"])
+    expect(resolved.hasRestrictions).toBe(true)
+    expect(resolved.servers).toEqual({
+      github: { type: "http", url: "https://mcp.github.example" },
+    })
+    expect(resolved.restrictions).toEqual({
+      disallowedTools: ["mcp__github__delete_repo"],
+      disallowedMcpToolPatterns: { github: ["admin_*"] },
+      toolPermissionRules: [{ tool: "mcp__github__create_pr", decision: "ask" }],
+    })
   })
 })

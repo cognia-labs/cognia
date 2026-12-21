@@ -240,4 +240,25 @@ describe("DelegationsPanel team scoping", () => {
     // one that runs.
     expect(namedTeamIds).toEqual([undefined])
   })
+
+  it("renders completed delegation results and waiting guidance", async () => {
+    childRuns.set("execution:job:wait_1", { id: "execution:job:wait_1", status: "waiting" })
+    mockDelegations = [
+      makeDelegation({
+        id: "done-1",
+        status: "completed",
+        reason: "Audit PR",
+        result: "All checks passed cleanly.",
+      }),
+      makeDelegation({
+        id: "wait-1",
+        status: "active",
+        reason: "A2A approval",
+        metadata: { executionRunId: "execution:job:wait_1" },
+      }),
+    ]
+    render(<DelegationsPanel teamId="team-1" />)
+    expect(screen.getByTestId("delegation-result")).toHaveTextContent("All checks passed cleanly.")
+    expect(await screen.findByTestId("delegation-waiting")).toHaveTextContent("waitingHint")
+  })
 })

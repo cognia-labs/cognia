@@ -1503,7 +1503,12 @@ export const createAgentTeamActionsSlice = (
         updatedAt: new Date(),
       }
       if (result !== undefined) updates.result = result
-      if (status === "completed" || status === "failed" || status === "cancelled") {
+      if (
+        status === "completed" ||
+        status === "failed" ||
+        status === "cancelled" ||
+        status === "timeout"
+      ) {
         updates.completedAt = new Date()
       }
       return {

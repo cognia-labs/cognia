@@ -19,6 +19,30 @@ import type { MeteredUsage } from "@/lib/execution/run-budget-rail"
 import { adaptPermissionMode } from "./permission-modes"
 import { isCogniaProjectedTool } from "./tool-preapproval"
 import { createUnattendedPermissionResponder } from "@/lib/ai/agent/execution/permissions/unattended-responder"
+import type { UnattendedPark } from "@/lib/ai/agent/execution/permissions/unattended-park"
+import { pickPermissionOptionId } from "../session/chat-decision-bridge"
+
+/** True when `authority` declares at least one cap beyond envelope metadata. */
+export function hasRunAuthorityCaps(authority: RunAuthorityV1 | undefined): boolean {
+  return Boolean(
+    authority && Object.keys(authority).some((key) => !["schemaVersion", "caps"].includes(key))
+  )
+}
+
+/** Resolve MCP server ids referenced by `authority.mcpServers.only` into names. */
+export async function resolveExternalAuthorityMcpNames(
+  authority: RunAuthorityV1 | undefined
+): Promise<Record<string, string>> {
+  const ids = authority?.mcpServers?.only
+  if (!ids?.length) return {}
+  let servers: Array<{ id: string; name: string } | undefined> = []
+  try {
+    servers = await (await import("@/lib/db/schema")).getDb().mcpServers.bulkGet(ids)
+  } catch {
+    throw new RunAuthorityError("authority_unavailable", "MCP server identities unavailable")
+  }
+  return Object.fromEntries(servers.flatMap((server) => (server ? [[server.id, server.name]] : [])))
+}
 
 /** Shipped protocols with a stream of native tool/assistant execution steps. */
 const COUNTABLE = new Set<ExternalAgentProtocol>([
@@ -40,7 +64,8 @@ export function externalAuthorityOptions(
   authority: RunAuthorityV1,
   options: PermissionBoundExternalExecutionOptions = {},
   engine: Pick<ExternalAgentConfig, "protocol" | "autoApprovePatterns"> = { protocol: "custom" },
-  serverNamesById: Readonly<Record<string, string>> = {}
+  serverNamesById: Readonly<Record<string, string>> = {},
+  extras: { park?: UnattendedPark } = {}
 ): PermissionBoundExternalExecutionOptions {
   const servers = authority.mcpServers?.only?.map((id) => serverNamesById[id] ?? id)
   const protocol = engine.protocol
@@ -130,7 +155,9 @@ export function externalAuthorityOptions(
   const custom = options.context?.custom
   const suppliedServers = custom?.mcpServers
   const responder = authority.permissionProfile
-    ? createUnattendedPermissionResponder(`external ${protocol}`)
+    ? createUnattendedPermissionResponder(`external ${protocol}`, {
+        ...(extras.park ? { park: extras.park } : {}),
+      })
     : undefined
   return {
     ...options,
@@ -165,7 +192,7 @@ export function externalAuthorityOptions(
           },
         }
       : {}),
-    ...(responder
+    ...(responder && !options.onPermissionRequest
       ? {
           onPermissionRequest: async (request) => {
             const id = request.requestId ?? request.id
@@ -177,7 +204,22 @@ export function externalAuthorityOptions(
               toolName: request.toolInfo?.name ?? request.title ?? "unknown",
               input: request.rawInput ?? {},
             })
-            return { requestId: id, granted: false, reason: decision.message }
+            if (decision.decision === "allow") {
+              const optionId = pickPermissionOptionId("allow", request.options)
+              return {
+                requestId: id,
+                granted: true,
+                ...(optionId ? { optionId } : {}),
+                scope: "once" as const,
+              }
+            }
+            const optionId = pickPermissionOptionId("deny", request.options)
+            return {
+              requestId: id,
+              granted: false,
+              ...(optionId ? { optionId } : {}),
+              reason: decision.message,
+            }
           },
         }
       : {}),
@@ -278,30 +320,14 @@ export async function enforceExternalRunAuthority(
   const runId = externalRunAuthorityId(context)
   if (!runId) return options
   const resolved = await resolveRunAuthority({ runId })
-  if (
-    !resolved.inheritedAuthority ||
-    !Object.keys(resolved.inheritedAuthority).some(
-      (key) => !["schemaVersion", "caps"].includes(key)
-    )
-  )
-    return options
-  const ids = resolved.inheritedAuthority.mcpServers?.only
-  let servers: Array<{ id: string; name: string } | undefined> = []
-  try {
-    if (ids?.length)
-      servers = await (await import("@/lib/db/schema")).getDb().mcpServers.bulkGet(ids)
-  } catch {
-    throw new RunAuthorityError("authority_unavailable", "MCP server identities unavailable")
-  }
-  const namesById = Object.fromEntries(
-    servers.flatMap((server) => (server ? [[server.id, server.name]] : []))
-  )
+  if (!hasRunAuthorityCaps(resolved.inheritedAuthority)) return options
+  const namesById = await resolveExternalAuthorityMcpNames(resolved.inheritedAuthority)
   const translated = externalAuthorityOptions(
-    resolved.inheritedAuthority,
+    resolved.inheritedAuthority!,
     options,
     engine,
     namesById
   )
-  await persistRunAuthority(runId, resolved.authority ?? resolved.inheritedAuthority)
+  await persistRunAuthority(runId, resolved.authority ?? resolved.inheritedAuthority!)
   return translated
 }

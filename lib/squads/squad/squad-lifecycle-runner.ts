@@ -326,6 +326,10 @@ export interface RunSquadLifecycleInput {
    * frozen authority, so a recovery restored from it is derived.
    */
   executionOrigin?: ExecutionOrigin
+  /** Prompt fragments from capability grants frozen onto this Squad run. */
+  grantInstructions?: readonly string[]
+  /** Default reasoning effort from capability grants frozen onto this Squad run. */
+  grantEffort?: import("@cognia/plugin-contract/types/agent-config/agent-modes").AgentEffortLevel
 }
 
 export interface RunSquadLifecycleDeps {
@@ -400,6 +404,21 @@ export async function runSquadLifecycle(
       triggerChainDepth: frozen.triggerChainDepth,
       colocateTeammates: frozen.colocateTeammates,
       remoteWorkspace: remoteWorkspace ?? undefined,
+      grantInstructions: Array.isArray(
+        (frozen as unknown as { grantInstructions?: unknown }).grantInstructions
+      )
+        ? (frozen as unknown as { grantInstructions: unknown[] }).grantInstructions.filter(
+            (item): item is string => typeof item === "string" && item.length > 0
+          )
+        : undefined,
+      grantEffort:
+        typeof (frozen as unknown as { grantEffort?: unknown }).grantEffort === "string"
+          ? (
+              frozen as unknown as {
+                grantEffort: import("@cognia/plugin-contract/types/agent-config/agent-modes").AgentEffortLevel
+              }
+            ).grantEffort
+          : undefined,
     }
   }
   const { teamId, runId } = input
@@ -484,6 +503,10 @@ export async function runSquadLifecycle(
       ...(input.colocateTeammates ? { colocateTeammates: true as const } : {}),
       ...(input.remoteWorkspace ? { remoteWorkspace: input.remoteWorkspace } : {}),
       ...(input.executionOrigin ? { executionOrigin: input.executionOrigin } : {}),
+      ...(input.grantInstructions?.length
+        ? { grantInstructions: [...input.grantInstructions] }
+        : {}),
+      ...(input.grantEffort ? { grantEffort: input.grantEffort } : {}),
       traceId: input.traceId ?? rootSpan.traceId,
       // Manual "Run with ultracode" forces orchestration, an explicit normal run
       // turns it off, omitted lets the team's autoMode decide.

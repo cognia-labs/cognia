@@ -44,14 +44,23 @@
 
 import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
 import { emitFinishedSpan } from "@cognia/agent-trace/emitter"
-import type { AgentCapabilityGrantV1 } from "@cognia/agent-config-types/agent-capability-grant"
+import {
+  foldCapabilityGrants,
+  type AgentCapabilityGrantV1,
+} from "@cognia/agent-config-types/agent-capability-grant"
+import type { AgentEffortLevel } from "@cognia/plugin-contract/types/agent-config/agent-modes"
 import type { SpanSurface } from "@cognia/plugin-contract/types/agent-trace/span"
 import type {
   ChildRunOutcome,
   ChildRunWaitingState,
   StartedChildEngine,
 } from "@/types/execution/child-run"
-import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
+import {
+  meetRunAuthority,
+  type ExecutionRun,
+  type RunAuthorityV1,
+  type ActingIdentityV1,
+} from "@cognia/plugin-contract/types/execution/run"
 import { getDb } from "@/lib/db/schema"
 import type { BackgroundAgentKind } from "@/lib/ai/agent/background-agent-manager"
 import { getExecutionRun, appendRunObservation } from "@/lib/db/execution-runs"
@@ -60,7 +69,6 @@ import { finishToolExecutionRun, startToolExecutionRun } from "./acting-authorit
 import { registerRunStop, type RunStop } from "./run-stops"
 import { CHILD_RUN_LAUNCHER_MARK, holdChildRunOwnership } from "./child-run-ownership"
 import { resolveRunAuthority, RunAuthorityError, type RunAuthorityRefusal } from "./run-authority"
-import type { RunAuthorityV1, ActingIdentityV1 } from "@cognia/plugin-contract/types/execution/run"
 
 /** Registers the child in the Job Center, where a person can see and cancel it. */
 export interface ChildRunBackgroundRegistration {
@@ -213,28 +221,164 @@ export function grantFieldsSet(grant: AgentCapabilityGrantV1): GrantField[] {
   )
 }
 
-/**
- * What each engine applies. `executeAgent` resolves grants through
- * `resolveSendOptions` like any other run, and a twin answers through it. An
- * external agent runs its own harness, and a Squad run is governed by its own
- * team configuration and frozen execution constraints, so neither applies any;
- * nor does a caller's own engine.
- */
-const HONOURED_GRANT_FIELDS: Record<ChildRunTargetKind, "all" | readonly GrantField[]> = {
-  agent: "all",
-  twin: "all",
-  external: [],
-  squad: [],
+interface ResolvedChildGrantPlan {
+  authority?: RunAuthorityV1
+  instructions?: string[]
+  model?: string
+  effort?: AgentEffortLevel
+  maxBudgetUsd?: number
 }
 
-function unhonouredGrantFields(
+function intersectLists(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined
+): string[] | undefined {
+  if (!a) return b ? [...b] : undefined
+  if (!b) return [...a]
+  const keep = new Set(b)
+  return a.filter((id) => keep.has(id))
+}
+
+function hasAuthorityCaps(authority: RunAuthorityV1 | undefined): boolean {
+  return Boolean(
+    authority && Object.keys(authority).some((key) => !["schemaVersion", "caps"].includes(key))
+  )
+}
+
+/**
+ * Compile ADR-0198 capability grants for `target`.
+ *
+ *   - `agent` / `twin`: passed straight to `executeAgent` → `resolveSendOptions`
+ *     which honours every field.
+ *   - Caller-driven `engine`: applies no grant; any non-empty grant refuses.
+ *   - `external` / `squad`: narrowing sub-fields compile into `RunAuthorityV1`
+ *     (for protocol-level fail-closed validation against the target engine),
+ *     additive/selection fields that the engine can honour (`instructions`,
+ *     `effort`, `maxBudgetUsd`, plus `model` on `external`) are extracted, and
+ *     any unhonourable field or sub-field (`provider`, `tools.add`,
+ *     `mcpServers.add`, unanchored `remove`, `knowledgeBases.add`, `model` on
+ *     `squad`) fails closed before anything is written.
+ */
+function resolveChildGrants(
   target: ChildRunTarget,
   grants: readonly AgentCapabilityGrantV1[]
-): GrantField[] {
-  const honoured = "engine" in target ? [] : HONOURED_GRANT_FIELDS[target.kind]
-  if (honoured === "all") return []
-  const set = new Set(grants.flatMap(grantFieldsSet))
-  return [...set].filter((field) => !honoured.includes(field))
+): { ok: true; plan: ResolvedChildGrantPlan } | { ok: false; unhonoured: string[] } {
+  if ("engine" in target) {
+    const set = [...new Set(grants.flatMap(grantFieldsSet))]
+    return set.length > 0 ? { ok: false, unhonoured: set } : { ok: true, plan: {} }
+  }
+  if (target.kind === "agent" || target.kind === "twin") {
+    return { ok: true, plan: {} }
+  }
+  const folded = foldCapabilityGrants(grants)
+  if (!folded) return { ok: true, plan: {} }
+
+  const unhonoured: string[] = []
+  if (folded.provider !== undefined) unhonoured.push("provider")
+  if (target.kind === "squad" && folded.model !== undefined) unhonoured.push("model")
+  if (
+    folded.knowledgeBases !== undefined &&
+    Object.values(folded.knowledgeBases).some((v) => v !== undefined)
+  ) {
+    unhonoured.push("knowledgeBases")
+  }
+  if (folded.tools?.add?.length) unhonoured.push("tools.add")
+  for (const key of Object.keys(folded.tools ?? {})) {
+    if (key !== "add" && key !== "deny" && key !== "restrictTo") unhonoured.push(`tools.${key}`)
+  }
+  if (folded.mcpServers?.add?.length) unhonoured.push("mcpServers.add")
+  if (folded.mcpServers?.remove?.length && folded.mcpServers.only === undefined) {
+    unhonoured.push("mcpServers.remove")
+  }
+  for (const key of Object.keys(folded.mcpServers ?? {})) {
+    if (key !== "add" && key !== "remove" && key !== "only") unhonoured.push(`mcpServers.${key}`)
+  }
+  const skillOnlyBase = intersectLists(folded.skills?.only, folded.skills?.restrictTo)
+  if (folded.skills?.add?.length) unhonoured.push("skills.add")
+  if (folded.skills?.remove?.length && skillOnlyBase === undefined) {
+    unhonoured.push("skills.remove")
+  }
+  for (const key of Object.keys(folded.skills ?? {})) {
+    if (key !== "add" && key !== "remove" && key !== "only" && key !== "restrictTo") {
+      unhonoured.push(`skills.${key}`)
+    }
+  }
+  for (const key of Object.keys(folded.subagents ?? {})) {
+    if (key !== "only") unhonoured.push(`subagents.${key}`)
+  }
+  if (unhonoured.length > 0) return { ok: false, unhonoured }
+
+  const mcpRemoved = new Set(folded.mcpServers?.remove ?? [])
+  const mcpOnly =
+    folded.mcpServers?.only !== undefined
+      ? folded.mcpServers.only.filter((id) => !mcpRemoved.has(id))
+      : undefined
+  const skillRemoved = new Set(folded.skills?.remove ?? [])
+  const skillOnly =
+    skillOnlyBase !== undefined ? skillOnlyBase.filter((id) => !skillRemoved.has(id)) : undefined
+  const toolsNarrow =
+    folded.tools && (folded.tools.restrictTo !== undefined || (folded.tools.deny?.length ?? 0) > 0)
+      ? {
+          ...(folded.tools.restrictTo !== undefined ? { allow: [...folded.tools.restrictTo] } : {}),
+          ...(folded.tools.deny?.length ? { deny: [...folded.tools.deny] } : {}),
+        }
+      : undefined
+
+  const authorityCandidate: RunAuthorityV1 = {
+    schemaVersion: 1,
+    ...(folded.permissionMode ? { permissionMode: folded.permissionMode } : {}),
+    ...(folded.permissionProfile ? { permissionProfile: folded.permissionProfile } : {}),
+    ...(toolsNarrow ? { tools: toolsNarrow } : {}),
+    ...(mcpOnly !== undefined ? { mcpServers: { only: mcpOnly } } : {}),
+    ...(skillOnly !== undefined ? { skills: { only: skillOnly } } : {}),
+    ...(folded.subagents?.only !== undefined
+      ? { subagents: { only: [...folded.subagents.only] } }
+      : {}),
+    ...(folded.maxTurns !== undefined ? { maxTurns: folded.maxTurns } : {}),
+  }
+  const plan: ResolvedChildGrantPlan = {
+    ...(hasAuthorityCaps(authorityCandidate) ? { authority: authorityCandidate } : {}),
+    ...(folded.instructions?.length ? { instructions: [...folded.instructions] } : {}),
+    ...(target.kind === "external" && folded.model ? { model: folded.model } : {}),
+    ...(folded.effort ? { effort: folded.effort } : {}),
+    ...(folded.maxBudgetUsd !== undefined ? { maxBudgetUsd: folded.maxBudgetUsd } : {}),
+  }
+  return { ok: true, plan }
+}
+
+/** Express a `RunAuthorityV1` narrowing request as a narrowing capability grant for `resolveSendOptions`. */
+function authorityToNarrowingGrant(
+  authority: RunAuthorityV1 | undefined
+): AgentCapabilityGrantV1 | undefined {
+  if (!hasAuthorityCaps(authority) || !authority) return undefined
+  const grant: AgentCapabilityGrantV1 = {
+    schemaVersion: 1,
+    source: { kind: "subagent", id: "launch-authority" },
+    ...(authority.permissionMode ? { permissionMode: authority.permissionMode } : {}),
+    ...(authority.permissionProfile ? { permissionProfile: authority.permissionProfile } : {}),
+    ...(authority.maxTurns !== undefined ? { maxTurns: authority.maxTurns } : {}),
+    ...(authority.mcpServers?.only !== undefined
+      ? { mcpServers: { only: [...authority.mcpServers.only] } }
+      : {}),
+    ...(authority.skills?.only !== undefined
+      ? { skills: { only: [...authority.skills.only] } }
+      : {}),
+    ...(authority.subagents?.only !== undefined
+      ? { subagents: { only: [...authority.subagents.only] } }
+      : {}),
+    ...(authority.tools &&
+    (authority.tools.allow !== undefined || (authority.tools.deny?.length ?? 0) > 0)
+      ? {
+          tools: {
+            ...(authority.tools.allow !== undefined
+              ? { restrictTo: [...authority.tools.allow] }
+              : {}),
+            ...(authority.tools.deny?.length ? { deny: [...authority.tools.deny] } : {}),
+          },
+        }
+      : {}),
+  }
+  return grantFieldsSet(grant).length > 0 ? grant : undefined
 }
 
 const SPAN_PROVIDER: Record<ChildRunTargetKind, string> = {
@@ -310,7 +454,9 @@ export function startAgentEngine(input: {
  */
 function startExternalEngine(
   target: Extract<ChildRunTarget, { kind: "external" }>,
-  personalContext: { sessionId?: string; executionRunId: string }
+  personalContext: { sessionId?: string; executionRunId: string },
+  grantPlan: ResolvedChildGrantPlan = {},
+  effectiveAuthority?: RunAuthorityV1
 ): StartedChildEngine {
   const controller = new AbortController()
   let timedOut = false
@@ -320,26 +466,73 @@ function startExternalEngine(
   }, target.timeoutMs ?? DEFAULT_EXTERNAL_TIMEOUT_MS)
   const stopped = () => controller.signal.aborted && !timedOut
   const outcome = (async (): Promise<ChildRunOutcome> => {
+    let releaseBudget: (() => Promise<unknown>) | undefined
     try {
       const [{ getExternalAgentManager }, { placeDispatchedAgent }] = await Promise.all([
         import("@/lib/ai/agent/external/manager"),
         import("@/lib/sandbox/host-agent-placement"),
       ])
+      const manager = getExternalAgentManager()
+      if (grantPlan.maxBudgetUsd !== undefined) {
+        const { declareRunBudget } = await import("@/lib/execution/run-ledger")
+        releaseBudget = await declareRunBudget(
+          personalContext.executionRunId,
+          { costUsd: grantPlan.maxBudgetUsd },
+          { signal: controller.signal }
+        )
+      }
       // An always-on Host starts the agent in its project's runtime
       // environment (ADR-0224); a refusal fails the child.
-      await placeDispatchedAgent(target.agentId, target.workingDirectory, getExternalAgentManager())
+      await placeDispatchedAgent(target.agentId, target.workingDirectory, manager)
       if (stopped()) return { status: "cancelled", error: "Cancelled." }
-      const result = await getExternalAgentManager().execute(
+      const combinedSystemPrompt = [target.systemPrompt, ...(grantPlan.instructions ?? [])]
+        .filter((part): part is string => Boolean(part && part.trim()))
+        .join("\n\n")
+      let execOptions: import("@/lib/ai/agent/external/policy/permission-ceiling").PermissionBoundExternalExecutionOptions =
+        {
+          ...(combinedSystemPrompt ? { systemPrompt: combinedSystemPrompt } : {}),
+          ...(target.workingDirectory ? { workingDirectory: target.workingDirectory } : {}),
+          ...(grantPlan.model ? { model: grantPlan.model } : {}),
+          ...(grantPlan.effort ? { reasoningEffort: grantPlan.effort } : {}),
+          signal: controller.signal,
+        }
+      if (hasAuthorityCaps(effectiveAuthority) && effectiveAuthority) {
+        const { externalAuthorityOptions, resolveExternalAuthorityMcpNames } =
+          await import("@/lib/ai/agent/external/policy/run-authority")
+        const instanceConfig =
+          typeof (manager as { getAgent?: (id: string) => { config?: unknown } | undefined })
+            .getAgent === "function"
+            ? (
+                manager as {
+                  getAgent: (id: string) =>
+                    | {
+                        config?: Pick<
+                          import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentConfig,
+                          "protocol" | "autoApprovePatterns"
+                        >
+                      }
+                    | undefined
+                }
+              ).getAgent(target.agentId)?.config
+            : undefined
+        if (typeof (manager as { getAgent?: unknown }).getAgent === "function" && !instanceConfig) {
+          throw new RunAuthorityError(
+            "unsupported_authority",
+            `external agent "${target.agentId}" is not registered`
+          )
+        }
+        const namesById = await resolveExternalAuthorityMcpNames(effectiveAuthority)
+        execOptions = externalAuthorityOptions(
+          effectiveAuthority,
+          execOptions,
+          instanceConfig ?? { protocol: "custom" },
+          namesById
+        )
+      }
+      const result = await manager.execute(
         target.agentId,
         target.prompt,
-        bindPersonalEgressOptions(
-          {
-            ...(target.systemPrompt ? { systemPrompt: target.systemPrompt } : {}),
-            ...(target.workingDirectory ? { workingDirectory: target.workingDirectory } : {}),
-            signal: controller.signal,
-          },
-          personalContext
-        )
+        bindPersonalEgressOptions(execOptions, personalContext)
       )
       if (stopped()) return { status: "cancelled", error: "Cancelled." }
       if (!result.success) {
@@ -366,6 +559,7 @@ function startExternalEngine(
       return { status: "failed", error: errorText(error), ...(timedOut ? { timedOut: true } : {}) }
     } finally {
       clearTimeout(deadline)
+      await releaseBudget?.().catch(() => undefined)
     }
   })()
   return { outcome, stop: (reason) => controller.abort(new Error(reason ?? "stopped")) }
@@ -374,7 +568,8 @@ function startExternalEngine(
 async function startJobEngine(
   target: Exclude<ChildRunTarget, { kind: "squad" }>,
   grants: readonly AgentCapabilityGrantV1[],
-  personalContext: { sessionId?: string; executionRunId: string }
+  personalContext: { sessionId?: string; executionRunId: string },
+  extras: { grantPlan?: ResolvedChildGrantPlan; authority?: RunAuthorityV1 } = {}
 ): Promise<StartedChildEngine | { refused: LaunchChildRunRefusal; detail?: string }> {
   switch (target.kind) {
     case "agent":
@@ -396,7 +591,7 @@ async function startJobEngine(
         grants,
       })
     case "external":
-      return startExternalEngine(target, personalContext)
+      return startExternalEngine(target, personalContext, extras.grantPlan, extras.authority)
     case "twin": {
       const port = await loadPort("twin-answer")
       if (!port) return { refused: "engine_unavailable", detail: "twin-answer" }
@@ -501,12 +696,22 @@ function emitDispatchSpan(input: {
  */
 export async function launchChildRun(input: LaunchChildRunInput): Promise<LaunchChildRunResult> {
   const launchedAt = Date.now()
-  const grants = input.grants ?? []
-  const unhonoured = unhonouredGrantFields(input.target, grants)
-  if (unhonoured.length > 0) {
-    return { started: false, reason: "grant_not_honoured", detail: unhonoured.join(",") }
+  let grants = input.grants ?? []
+  const grantResolution = resolveChildGrants(input.target, grants)
+  if (!grantResolution.ok) {
+    return {
+      started: false,
+      reason: "grant_not_honoured",
+      detail: grantResolution.unhonoured.join(","),
+    }
   }
+  const grantPlan = grantResolution.plan
   if (input.signal?.aborted) return { started: false, reason: "cancelled" }
+
+  const requestedAuthority =
+    input.authority && grantPlan.authority
+      ? meetRunAuthority(input.authority, grantPlan.authority)
+      : (input.authority ?? grantPlan.authority)
 
   const parentId = input.delegationRunId ?? input.parentRunId
   let resolved: Awaited<ReturnType<typeof resolveRunAuthority>>
@@ -529,7 +734,7 @@ export async function launchChildRun(input: LaunchChildRunInput): Promise<Launch
       ...(existing
         ? { runId: existing.id }
         : { parentRunId: missingRecoveryParent ? undefined : parentId }),
-      ...(!existing ? { requested: input.authority } : {}),
+      ...(!existing && requestedAuthority ? { requested: requestedAuthority } : {}),
       ...(!existing && recoveryAuthority ? { recoveryAuthority } : {}),
       actingIdentity: input.actingIdentity,
     })
@@ -540,6 +745,48 @@ export async function launchChildRun(input: LaunchChildRunInput): Promise<Launch
       ...(error instanceof RunAuthorityError && error.reason === "parent_not_found" && parentId
         ? { detail: parentId }
         : {}),
+    }
+  }
+  // Pre-validate protocol-level external authority BEFORE writing any journal row
+  // so unsupported caps fail closed without leaving an orphaned child run.
+  if (input.target.kind === "external" && hasAuthorityCaps(resolved.authority)) {
+    try {
+      const [
+        { getExternalAgentManager },
+        { externalAuthorityOptions, resolveExternalAuthorityMcpNames },
+      ] = await Promise.all([
+        import("@/lib/ai/agent/external/manager"),
+        import("@/lib/ai/agent/external/policy/run-authority"),
+      ])
+      const manager = getExternalAgentManager() as {
+        getAgent?: (id: string) =>
+          | {
+              config?: Pick<
+                import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentConfig,
+                "protocol" | "autoApprovePatterns"
+              >
+            }
+          | undefined
+      }
+      const engineConfig =
+        typeof manager.getAgent === "function"
+          ? manager.getAgent(input.target.agentId)?.config
+          : { protocol: "custom" as const }
+      if (!engineConfig) {
+        return {
+          started: false,
+          reason: "unsupported_authority",
+          detail: `external agent "${input.target.agentId}" is not registered`,
+        }
+      }
+      const namesById = await resolveExternalAuthorityMcpNames(resolved.authority)
+      externalAuthorityOptions(resolved.authority!, {}, engineConfig, namesById)
+    } catch (error) {
+      return {
+        started: false,
+        reason: error instanceof RunAuthorityError ? error.reason : "unsupported_authority",
+        detail: errorText(error),
+      }
     }
   }
   const sessionId = input.sessionId ?? parent?.sessionId
@@ -559,6 +806,10 @@ export async function launchChildRun(input: LaunchChildRunInput): Promise<Launch
       // projects its progress there, which the parent's thread did not ask for.
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       ...(target.ultracode !== undefined ? { ultracode: target.ultracode } : {}),
+      ...(hasAuthorityCaps(resolved.authority) ? { authority: resolved.authority } : {}),
+      ...(grantPlan.instructions?.length ? { grantInstructions: grantPlan.instructions } : {}),
+      ...(grantPlan.effort ? { grantEffort: grantPlan.effort } : {}),
+      ...(grantPlan.maxBudgetUsd !== undefined ? { maxBudgetUsd: grantPlan.maxBudgetUsd } : {}),
     })
     if (!launched.started) {
       return { started: false, reason: "engine_refused", detail: launched.reason }
@@ -597,12 +848,19 @@ export async function launchChildRun(input: LaunchChildRunInput): Promise<Launch
   // Claimed before the row exists and released after it is settled, so a
   // reconciliation in any webview tells a live child from an orphan.
   const releaseOwnership = await holdChildRunOwnership(executionRunId)
+  const pinnedAuthorityRaw =
+    recoveryAuthority && requestedAuthority
+      ? meetRunAuthority(recoveryAuthority, requestedAuthority)
+      : (recoveryAuthority ?? requestedAuthority)
+  const pinnedAuthority: RunAuthorityV1 | undefined = pinnedAuthorityRaw
+    ? { ...pinnedAuthorityRaw, caps: "explicit-v1" as const }
+    : undefined
   try {
     await startToolExecutionRun(sessionId, {
       runId: executionRunId,
       ...(parent ? { parentRunId: parent.id } : {}),
       ...(resolved.authority ? { authority: resolved.authority } : {}),
-      ...(recoveryAuthority ? { recoveryAuthority } : {}),
+      ...(pinnedAuthority ? { recoveryAuthority: pinnedAuthority } : {}),
       title: input.title,
       launchedBy: CHILD_RUN_LAUNCHER_MARK,
     })
@@ -643,10 +901,17 @@ export async function launchChildRun(input: LaunchChildRunInput): Promise<Launch
           prompt: background.prompt,
         })
       }
-      const started = await startJobEngine(target, grants, {
-        ...(sessionId ? { sessionId } : {}),
-        executionRunId,
-      })
+      const authorityGrant = authorityToNarrowingGrant(pinnedAuthority)
+      if (authorityGrant) grants = [...grants, authorityGrant]
+      const started = await startJobEngine(
+        target,
+        grants,
+        {
+          ...(sessionId ? { sessionId } : {}),
+          executionRunId,
+        },
+        { grantPlan, authority: resolved.authority }
+      )
       engine =
         "refused" in started
           ? settledEngine({
@@ -728,6 +993,42 @@ export async function launchChildRun(input: LaunchChildRunInput): Promise<Launch
 }
 
 const parkedExternalStopDisposers = new Map<string, () => void>()
+
+export interface ParkedExternalJobSettlementEvent {
+  executionRunId: string
+  childId: string
+  outcome: Exclude<ChildRunOutcome, { status: "waiting" }>
+}
+
+const parkedExternalSettlementListeners = new Set<
+  (event: ParkedExternalJobSettlementEvent) => void | Promise<void>
+>()
+
+/**
+ * Subscribe to terminal settlements of parked external/A2A child jobs
+ * (triggered when Run Control continues or cancels a `waiting` job).
+ * Returns an unsubscribe callback.
+ */
+export function onParkedExternalJobSettled(
+  listener: (event: ParkedExternalJobSettlementEvent) => void | Promise<void>
+): () => void {
+  parkedExternalSettlementListeners.add(listener)
+  return () => {
+    parkedExternalSettlementListeners.delete(listener)
+  }
+}
+
+async function notifyParkedExternalJobSettled(
+  event: ParkedExternalJobSettlementEvent
+): Promise<void> {
+  for (const listener of [...parkedExternalSettlementListeners]) {
+    try {
+      await listener(event)
+    } catch {
+      // A failing observer never prevents settlement of the parked run.
+    }
+  }
+}
 
 function childIdFromJobExecutionRunId(executionRunId: string): string {
   const prefix = "execution:job:"
@@ -925,6 +1226,11 @@ export async function cancelParkedExternalJob(
       error: "Cancelled.",
       interrupted: true,
     })
+    await notifyParkedExternalJobSettled({
+      executionRunId,
+      childId,
+      outcome: { status: "cancelled", error: "Cancelled." },
+    })
   }
 
   if (!options.deferRunSettlement) {
@@ -975,19 +1281,42 @@ export async function continueParkedExternalJob(
       }
     }
   }
+  let continueOptions: import("@/lib/ai/agent/external/policy/permission-ceiling").PermissionBoundExternalExecutionOptions =
+    {
+      ...(pause.externalSessionId ? { sessionId: pause.externalSessionId } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+    }
+  try {
+    const storedRun = await getExecutionRun(executionRunId)
+    if (hasAuthorityCaps(storedRun?.authority) && storedRun?.authority) {
+      const { externalAuthorityOptions, resolveExternalAuthorityMcpNames } =
+        await import("@/lib/ai/agent/external/policy/run-authority")
+      const instance = manager.getAgent?.(pause.agentId) as
+        | {
+            config?: Pick<
+              import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentConfig,
+              "protocol" | "autoApprovePatterns"
+            >
+          }
+        | undefined
+      const namesById = await resolveExternalAuthorityMcpNames(storedRun.authority)
+      continueOptions = externalAuthorityOptions(
+        storedRun.authority,
+        continueOptions,
+        instance?.config ?? { protocol: "custom" },
+        namesById
+      )
+    }
+  } catch (error) {
+    if (error instanceof RunAuthorityError) throw error
+  }
   const result = await manager.execute(
     pause.agentId,
     options.input,
-    bindPersonalEgressOptions(
-      {
-        ...(pause.externalSessionId ? { sessionId: pause.externalSessionId } : {}),
-        ...(options.signal ? { signal: options.signal } : {}),
-      },
-      {
-        executionRunId,
-        ...(options.sessionId ? { sessionId: options.sessionId } : {}),
-      }
-    )
+    bindPersonalEgressOptions(continueOptions, {
+      executionRunId,
+      ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+    })
   )
 
   const childId = childIdFromJobExecutionRunId(executionRunId)
@@ -1040,6 +1369,11 @@ export async function continueParkedExternalJob(
       status: outcome.status === "completed" ? "done" : "error",
       ...(outcome.text !== undefined ? { resultText: outcome.text } : {}),
       ...(outcome.error !== undefined ? { error: outcome.error } : {}),
+    })
+    await notifyParkedExternalJobSettled({
+      executionRunId,
+      childId,
+      outcome,
     })
   }
 

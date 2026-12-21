@@ -138,9 +138,93 @@ export async function resolveAcpMcpServers(
   return out
 }
 
+export interface ProxyableMcpServerMap {
+  servers: Record<string, McpServerWireConfig>
+  restrictions: ResolvedMcpRestrictions
+  hasRestrictions: boolean
+}
+
+/**
+ * Resolve the given MCP-server ids into a credential-resolved wire map plus
+ * their per-tool restrictions for Host-side `tool-host.ts` proxying (雷 7).
+ * Unlike {@link resolveAcpMcpServers}, restricted servers are NOT rejected here
+ * because the Host sidecar proxy enforces `tools/list` filtering and
+ * `tools/call` policy/approval gates while keeping upstream secrets inside the
+ * Host process.
+ */
+export async function resolveProxyableMcpServerMap(
+  ids: string[],
+  options: ResolveAcpMcpServersOptions = {}
+): Promise<ProxyableMcpServerMap> {
+  if (!ids || ids.length === 0) {
+    return { servers: {}, restrictions: {}, hasRestrictions: false }
+  }
+  const listServers =
+    options.listServers ?? (await import("@/lib/db/mcp-servers")).listEnabledMcpServers
+  const live = await listServers(options.scope)
+  const wanted = new Set(ids)
+  const chosen: McpServer[] = []
+  const seen = new Set<string>()
+  for (const server of live) {
+    if (!wanted.has(server.id) && !wanted.has(server.name)) continue
+    if (seen.has(server.name)) continue
+    seen.add(server.name)
+    chosen.push(server)
+  }
+  if (chosen.length === 0) {
+    return { servers: {}, restrictions: {}, hasRestrictions: false }
+  }
+  const buildServerMap =
+    options.buildServerMap ?? (await import("@/lib/mcp/run-server-map")).buildRunMcpServerMap
+  const servers = await buildServerMap(chosen, { credentialContext: { externalEngine: true } })
+  const disallowedTools: string[] = []
+  const disallowedMcpToolPatterns: Record<string, string[]> = {}
+  const toolPermissionRules: Array<{ tool: string; decision: string }> = []
+  let hasRestrictions = false
+  for (const server of chosen) {
+    if (!Object.hasOwn(servers, server.name)) continue
+    const denied = normalizeToolRuleList(server.disallowedTools)
+    if (denied.length > 0) {
+      hasRestrictions = true
+      for (const tool of denied) {
+        disallowedTools.push(
+          tool.startsWith(`mcp__${server.name}__`) ? tool : `mcp__${server.name}__${tool}`
+        )
+      }
+    }
+    const patterns = normalizeToolRuleList(server.disallowedToolPatterns)
+    if (patterns.length > 0) {
+      hasRestrictions = true
+      disallowedMcpToolPatterns[server.name] = patterns
+    }
+    const rules = normalizeToolPermissionRules(server.toolPermissionRules)
+    if (rules.length > 0) {
+      hasRestrictions = true
+      for (const rule of rules) {
+        toolPermissionRules.push({
+          tool: rule.name.startsWith(`mcp__${server.name}__`)
+            ? rule.name
+            : `mcp__${server.name}__${rule.name}`,
+          decision: rule.decision,
+        })
+      }
+    }
+  }
+  return {
+    servers,
+    restrictions: {
+      ...(disallowedTools.length > 0 ? { disallowedTools } : {}),
+      ...(Object.keys(disallowedMcpToolPatterns).length > 0 ? { disallowedMcpToolPatterns } : {}),
+      ...(toolPermissionRules.length > 0 ? { toolPermissionRules } : {}),
+    },
+    hasRestrictions,
+  }
+}
+
 /** The per-tool restrictions a turn's SendOptions carry for its MCP servers. */
 export interface ResolvedMcpRestrictions {
   disallowedTools?: readonly string[]
+  disallowedMcpToolPatterns?: Record<string, readonly string[]>
   toolPermissionRules?: ReadonlyArray<{ tool: string }>
   mcpToolAllowlist?: Record<string, readonly string[]>
 }
@@ -152,6 +236,7 @@ function restrictedServerNames(names: string[], restrictions: ResolvedMcpRestric
   return names.filter(
     (name) =>
       Object.hasOwn(restrictions.mcpToolAllowlist ?? {}, name) ||
+      (restrictions.disallowedMcpToolPatterns?.[name]?.length ?? 0) > 0 ||
       (restrictions.disallowedTools ?? []).some((tool) => governed(tool, name)) ||
       (restrictions.toolPermissionRules ?? []).some((rule) => governed(rule.tool, name))
   )

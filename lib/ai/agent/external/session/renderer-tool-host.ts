@@ -87,6 +87,8 @@ export interface RendererToolHost {
   isCurrentHost(): boolean
   start(options: RendererToolHostStartOptions): Promise<{
     mcpServers: AcpMcpServerConfig[]
+    /** Upstream Cognia-managed MCP servers proxied through `/mcp/<name>` (separate from built-in tool-host servers for ADR-0243 3C). */
+    proxiedMcpServers?: AcpMcpServerConfig[]
     catalogFingerprint: string
     sandboxToolHostLeaseId?: string
   }>
@@ -103,10 +105,54 @@ interface Dependencies {
   randomUUID: () => string
 }
 
+function parseEndpoint(value: unknown, kind: "builtin" | "proxied"): Required<AcpMcpServerHttp> {
+  const server = value as {
+    name?: string
+    transport?: string
+    url?: string
+    headers?: Record<string, string>
+  }
+  let url: URL
+  try {
+    url = new URL(server.url ?? "")
+  } catch {
+    throw new Error("Cognia tool host returned an invalid endpoint")
+  }
+  const name = server.name ?? ""
+  const nameValid =
+    kind === "builtin"
+      ? TOOL_HOST_SERVER_NAMES.has(name)
+      : name.length > 0 &&
+        !TOOL_HOST_SERVER_NAMES.has(name) &&
+        url.pathname === `/mcp/${encodeURIComponent(name)}`
+  if (
+    server.transport !== "http" ||
+    !nameValid ||
+    url.protocol !== "http:" ||
+    url.hostname !== "127.0.0.1" ||
+    url.username ||
+    url.password ||
+    !server.headers ||
+    Object.values(server.headers).some((header) => typeof header !== "string")
+  ) {
+    throw new Error("Cognia tool host returned an invalid endpoint")
+  }
+  return {
+    type: "http" as const,
+    name,
+    url: url.href,
+    headers: Object.entries(server.headers).map(([headerName, headerValue]) => ({
+      name: headerName,
+      value: headerValue,
+    })),
+  }
+}
+
 function serverConfigs(value: unknown, leaseId: string, deferredSandbox: boolean) {
   const result = value as {
     leaseId?: string
     mcpServers?: unknown[]
+    proxiedMcpServers?: unknown[]
     generation?: number
     catalogFingerprint?: string
     sandboxToolHostLeaseId?: unknown
@@ -114,6 +160,7 @@ function serverConfigs(value: unknown, leaseId: string, deferredSandbox: boolean
   if (
     result?.leaseId !== leaseId ||
     !Array.isArray(result.mcpServers) ||
+    (result.proxiedMcpServers !== undefined && !Array.isArray(result.proxiedMcpServers)) ||
     !Number.isSafeInteger(result.generation) ||
     result.generation! < 1 ||
     typeof result.catalogFingerprint !== "string" ||
@@ -130,40 +177,14 @@ function serverConfigs(value: unknown, leaseId: string, deferredSandbox: boolean
       ))
   )
     throw new Error("Cognia tool host returned an invalid sandbox plugin lease; update the Host")
-  const mcpServers = result.mcpServers.map((value) => {
-    const server = value as {
-      name?: string
-      transport?: string
-      url?: string
-      headers?: Record<string, string>
-    }
-    let url: URL
-    try {
-      url = new URL(server.url ?? "")
-    } catch {
-      throw new Error("Cognia tool host returned an invalid endpoint")
-    }
-    if (
-      server.transport !== "http" ||
-      !TOOL_HOST_SERVER_NAMES.has(server.name ?? "") ||
-      url.protocol !== "http:" ||
-      url.hostname !== "127.0.0.1" ||
-      url.username ||
-      url.password ||
-      !server.headers ||
-      Object.values(server.headers).some((header) => typeof header !== "string")
-    ) {
-      throw new Error("Cognia tool host returned an invalid endpoint")
-    }
-    return {
-      type: "http" as const,
-      name: server.name!,
-      url: url.href,
-      headers: Object.entries(server.headers).map(([name, value]) => ({ name, value })),
-    }
-  })
+  const mcpServers = result.mcpServers.map((entry) => parseEndpoint(entry, "builtin"))
+  const proxiedMcpServers =
+    result.proxiedMcpServers !== undefined
+      ? result.proxiedMcpServers.map((entry) => parseEndpoint(entry, "proxied"))
+      : undefined
   return {
     mcpServers,
+    ...(proxiedMcpServers !== undefined ? { proxiedMcpServers } : {}),
     generation: result.generation!,
     catalogFingerprint: result.catalogFingerprint,
     ...(typeof sandboxToolHostLeaseId === "string" ? { sandboxToolHostLeaseId } : {}),
@@ -507,9 +528,10 @@ export function createRendererToolHost(
             ...identity,
             ...(sandbox ? { sandboxAgentId: options.agentId } : {}),
             ...(deferredSandbox ? { deferSandbox: true } : {}),
-            // Remote plugin tools execute through the renderer's existing
-            // permission/PII gate. Host builtins stay with the native agent;
-            // forwarding their cwd/sandbox options would create another exec path.
+            // Remote/sandbox plugin tools and trusted workspace MCP proxies
+            // execute through the Host's existing permission/PII gate. Host
+            // builtins stay with the native agent; forwarding their cwd/sandbox
+            // options would create another exec path.
             sendOptions:
               remote || sandbox
                 ? {
@@ -520,18 +542,40 @@ export function createRendererToolHost(
                     allowedTools: options.sendOptions.allowedTools,
                     disallowedTools: options.sendOptions.disallowedTools,
                     toolResultReviewEnabled: options.sendOptions.toolResultReviewEnabled,
+                    ...(options.sendOptions.contentSafety
+                      ? { contentSafety: options.sendOptions.contentSafety }
+                      : {}),
+                    ...(options.sendOptions.mcpServers
+                      ? { mcpServers: options.sendOptions.mcpServers }
+                      : {}),
+                    ...(options.sendOptions.mcpToolAllowlist
+                      ? { mcpToolAllowlist: options.sendOptions.mcpToolAllowlist }
+                      : {}),
+                    ...(options.sendOptions.disallowedMcpToolPatterns
+                      ? {
+                          disallowedMcpToolPatterns: options.sendOptions.disallowedMcpToolPatterns,
+                        }
+                      : {}),
+                    ...(options.sendOptions.toolPermissionRules
+                      ? { toolPermissionRules: options.sendOptions.toolPermissionRules }
+                      : {}),
                   }
                 : options.sendOptions,
           })
           opened = true
-          const { mcpServers, generation, catalogFingerprint, sandboxToolHostLeaseId } =
-            serverConfigs(response, leaseId, deferredSandbox)
+          const {
+            mcpServers,
+            proxiedMcpServers,
+            generation,
+            catalogFingerprint,
+            sandboxToolHostLeaseId,
+          } = serverConfigs(response, leaseId, deferredSandbox)
           turn.generation = generation
           if (closed || options.signal?.aborted || controller.signal.aborted)
             throw new DOMException("Cognia tool host start aborted", "AbortError")
           assertTarget()
           if (!remote && !sandbox && !sandboxToolHostLeaseId && options.agentId) {
-            for (const server of mcpServers) {
+            for (const server of [...mcpServers, ...(proxiedMcpServers ?? [])]) {
               if (server.type !== "http") continue
               for (const header of server.headers) {
                 if (header.name !== "Authorization") continue
@@ -558,6 +602,7 @@ export function createRendererToolHost(
           }, 60_000)
           return {
             mcpServers,
+            ...(proxiedMcpServers !== undefined ? { proxiedMcpServers } : {}),
             catalogFingerprint,
             ...(sandboxToolHostLeaseId ? { sandboxToolHostLeaseId } : {}),
           }

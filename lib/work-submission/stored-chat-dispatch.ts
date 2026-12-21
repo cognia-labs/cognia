@@ -19,11 +19,18 @@ import {
   executionContextDigest,
   workInputDigest,
   type FrozenExecutionContext,
+  type FrozenExternalDispatchContext,
   type FrozenWorkInput,
 } from "./service"
 
 interface StoredChatDispatchDeps extends WorkSubmissionCryptoDeps {
   getBundle?: typeof getWorkSubmissionBundle
+  /** Optional external-harness replay handler (e.g. HostExternalTurnRunner on Host Brain). */
+  dispatchExternal?: (
+    row: WorkSubmissionRow,
+    input: FrozenWorkInput,
+    external: FrozenExternalDispatchContext
+  ) => Promise<WorkDispatchOutcome>
   /** Test seam for the Router + Fusion replay step. */
   prepareRouterFusionSend?: typeof prepareRouterFusionSend
   /** Test seams for the legacy cost ceiling a bypassed replay must pass (ADR-0188). */
@@ -48,7 +55,15 @@ function parseFrozenContext(value: string): FrozenExecutionContext | null {
   const parsed: unknown = JSON.parse(value)
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null
   const context = parsed as FrozenExecutionContext
-  if (!context.sendOptions || typeof context.sendOptions !== "object") return null
+  const hasBuiltin = Boolean(context.sendOptions && typeof context.sendOptions === "object")
+  const hasExternal = Boolean(
+    context.externalDispatch &&
+    typeof context.externalDispatch === "object" &&
+    (context.externalDispatch.kind === "external" || context.externalDispatch.kind === "host") &&
+    typeof context.externalDispatch.targetId === "string" &&
+    context.externalDispatch.targetId.length > 0
+  )
+  if (!hasBuiltin && !hasExternal) return null
   return context
 }
 
@@ -106,6 +121,16 @@ export function createStoredChatDispatch(
     // screenshot" without it.
     if (hostStateUploadRefs(input.attachments).length > 0) {
       return recoveryRequired("frozen_input_attachments_unavailable")
+    }
+
+    // External-harness turns never replay through the builtin sidecar. When a
+    // Host-side external dispatcher is provided (pre-dispatch crash recovery),
+    // hand it off there; otherwise park for human recovery.
+    if (context.externalDispatch) {
+      if (deps.dispatchExternal) {
+        return deps.dispatchExternal(row, input, context.externalDispatch)
+      }
+      return recoveryRequired("external_turn_recovery_required")
     }
 
     // Router + Fusion (ADR-0188): the frozen stamp names a run that ended with

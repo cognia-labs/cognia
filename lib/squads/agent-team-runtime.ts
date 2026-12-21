@@ -46,6 +46,7 @@ import {
   getTeamRunContext,
   type TeamStoreWriter,
 } from "./team-run-context"
+import { registerActiveSquadRunWorkspace } from "./squad/active-run-registry"
 import { synthesizeTeamWorkflow } from "./synthesize-workflow"
 import { resolveEffectiveSquadBudget } from "./gates/budget-guard"
 import { applyGateBehavior, resolveGatePolicy, type TeamRunOrigin } from "./gates/gate-policy"
@@ -171,6 +172,10 @@ export interface RunTeamLifecycleDeps {
   traceId?: string
   /** Parent IM ceiling inherited by every teammate dispatch in this run. */
   parentPermissionCeiling?: import("@cognia/plugin-contract/types/agent/permission-ceiling").AgentPermissionCeiling
+  /** Grant-contributed instructions frozen onto this Squad run. */
+  grantInstructions?: readonly string[]
+  /** Grant-contributed default effort frozen onto this Squad run. */
+  grantEffort?: import("@cognia/plugin-contract/types/agent-config/agent-modes").AgentEffortLevel
   /**
    * Every teammate dispatch stays on this Host, over any host its binding
    * names (a delivery's run, ADR-0264 §5).
@@ -1363,6 +1368,8 @@ export async function runTeamLifecycle(
       ...(deps.parentPermissionCeiling
         ? { parentPermissionCeiling: deps.parentPermissionCeiling }
         : {}),
+      ...(deps.grantInstructions?.length ? { grantInstructions: [...deps.grantInstructions] } : {}),
+      ...(deps.grantEffort ? { grantEffort: deps.grantEffort } : {}),
       ...(deps.colocateTeammates ? { colocateTeammates: true as const } : {}),
       ...(deps.executionOrigin ? { executionOrigin: deps.executionOrigin } : {}),
       storeWriter: deps.storeWriter,
@@ -1387,6 +1394,12 @@ export async function runTeamLifecycle(
         : {}),
       cancelledTaskIds,
       blockedByCancelledTaskIds,
+    })
+    const unregisterActiveWorkspace = registerActiveSquadRunWorkspace({
+      runId,
+      teamId,
+      ...(durableEnvironment ? { durableEnvironment } : {}),
+      ...(workspaceController ? { workspaceController } : {}),
     })
 
     // ── Synthesize the VisualWorkflow (ultracode patterns vs. flat task DAG) ──
@@ -1766,6 +1779,7 @@ export async function runTeamLifecycle(
       }
       // Cancel any pending resume timer so it can't fire after the run ends.
       rateLimitResume?.dispose()
+      unregisterActiveWorkspace()
       unregisterTeamRunContext(runId)
       if (settlementError) throw settlementError
       // Pending reviews are durable interrupts. A paused run keeps them for

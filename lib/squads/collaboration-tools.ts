@@ -72,6 +72,8 @@ export const TEAM_TOOL_NAMES = {
   requestConsensus: "team_request_consensus",
   vote: "team_vote",
   delegate: "team_delegate",
+  delegationStatus: "team_delegation_status",
+  collectDelegation: "team_collect_delegation",
   listMembers: "team_list_members",
   addTaskComment: "task_add_comment",
   getTask: "task_get",
@@ -95,6 +97,10 @@ export interface TeamToolCaller {
   teammateId: string
   teammateName: string
   runId?: string
+  /** Task-board task id being executed by this teammate turn. */
+  taskId?: string
+  /** Isolated worktree / execution root assigned to this teammate turn. */
+  executionRoot?: string
   /** Exact Host execution, correlated with this tool call by agent-tool-dispatch. */
   executionRunId?: string
   /**
@@ -201,9 +207,43 @@ export interface TeamToolDeps {
       /** Employee Digital Twin id (required for `twin`). */
       twinId?: string
       ultracode?: boolean
+      metadata?: Record<string, unknown>
     },
     executionRunId?: string
   ) => { id: string; status: string }
+  getDelegationStatus?: (
+    teamId: string,
+    delegationId?: string
+  ) => Promise<
+    Array<{
+      id: string
+      targetType: string
+      targetId?: string
+      status: string
+      runStatus?: string
+      reason: string
+      hasResult: boolean
+      error?: string
+      executionRunId?: string
+      createdAt: string
+      completedAt?: string
+    }>
+  >
+  collectDelegation?: (
+    teamId: string,
+    delegationId: string
+  ) => Promise<
+    | {
+        found: true
+        id: string
+        status: string
+        runStatus?: string
+        result?: string
+        error?: string
+        executionRunId?: string
+      }
+    | { found: false }
+  >
   listMembers: (teamId: string) => Array<{ id: string; name: string; role: string }>
   /** Recent team messages (epoch-ms `createdAt`), windowed by the default impl. */
   recentMessages: (teamId: string) => RecentMessage[]
@@ -376,6 +416,27 @@ const DELEGATE_SCHEMA = {
   required: ["target", "reason"],
 } as const
 
+const DELEGATION_STATUS_SCHEMA = {
+  type: "object",
+  properties: {
+    delegationId: {
+      type: "string",
+      description: "Optional delegation id. Omit to list every delegation in this Squad.",
+    },
+  },
+} as const
+
+const COLLECT_DELEGATION_SCHEMA = {
+  type: "object",
+  properties: {
+    delegationId: {
+      type: "string",
+      description: "The delegation id returned by team_delegate.",
+    },
+  },
+  required: ["delegationId"],
+} as const
+
 const LIST_MEMBERS_SCHEMA = { type: "object", properties: {} } as const
 
 const ADD_TASK_COMMENT_SCHEMA = {
@@ -541,6 +602,16 @@ export function buildTeamToolEntries(opts: BuildTeamToolEntriesOptions = {}): Mo
       TEAM_TOOL_NAMES.delegate,
       "Delegate a sub-task to a background agent, an external agent, or another team.",
       DELEGATE_SCHEMA as unknown as Record<string, unknown>
+    ),
+    entry(
+      TEAM_TOOL_NAMES.delegationStatus,
+      "Check the status (including waiting/running/settled) of one delegation or all delegations in this Squad.",
+      DELEGATION_STATUS_SCHEMA as unknown as Record<string, unknown>
+    ),
+    entry(
+      TEAM_TOOL_NAMES.collectDelegation,
+      "Collect the full result (or current waiting/error state) of a delegation started with team_delegate.",
+      COLLECT_DELEGATION_SCHEMA as unknown as Record<string, unknown>
     ),
     entry(
       TEAM_TOOL_NAMES.listMembers,
@@ -884,6 +955,7 @@ export async function defaultTeamToolDeps(): Promise<TeamToolDeps> {
             prompt: input.prompt ?? input.reason,
             ...(input.systemPrompt ? { systemPrompt: input.systemPrompt } : {}),
             reason: input.reason,
+            ...(input.metadata ? { metadata: input.metadata } : {}),
           },
           { executionRunId }
         )
@@ -896,6 +968,7 @@ export async function defaultTeamToolDeps(): Promise<TeamToolDeps> {
           targetTeamId: input.targetTeamId ?? "",
           reason: input.reason,
           ...(input.ultracode !== undefined ? { ultracode: input.ultracode } : {}),
+          ...(input.metadata ? { metadata: input.metadata } : {}),
         })
         return { id: rec.id, status: rec.status }
       }
@@ -908,6 +981,7 @@ export async function defaultTeamToolDeps(): Promise<TeamToolDeps> {
             prompt: input.prompt ?? input.reason,
             ...(input.systemPrompt ? { systemPrompt: input.systemPrompt } : {}),
             reason: input.reason,
+            ...(input.metadata ? { metadata: input.metadata } : {}),
           },
           { executionRunId }
         )
@@ -920,10 +994,145 @@ export async function defaultTeamToolDeps(): Promise<TeamToolDeps> {
           prompt: input.prompt ?? input.reason,
           ...(input.systemPrompt ? { systemPrompt: input.systemPrompt } : {}),
           reason: input.reason,
+          ...(input.metadata ? { metadata: input.metadata } : {}),
         },
         { executionRunId }
       )
       return { id: rec.id, status: rec.status }
+    },
+    getDelegationStatus: async (teamId, delegationId) => {
+      const [
+        { delegationExecutionRunId, projectDelegation },
+        { getExecutionRun },
+        { listSquadDelegations },
+        { getDb },
+      ] = await Promise.all([
+        import("./delegation-view"),
+        import("@/lib/db/execution-runs"),
+        import("@/lib/db/squad-delegations"),
+        import("@/lib/db/schema"),
+      ])
+      const byId = new Map<
+        string,
+        import("@cognia/plugin-contract/types/agent/agent-team").TeamDelegationRecord
+      >()
+      try {
+        for (const row of await listSquadDelegations(getDb(), teamId)) {
+          if (delegationId && row.id !== delegationId) continue
+          byId.set(row.id, {
+            id: row.id,
+            sourceTeamId: row.sourceTeamId,
+            sourceTaskId: row.sourceTaskId,
+            targetType: row.targetType,
+            ...(row.targetId ? { targetId: row.targetId } : {}),
+            status: row.status,
+            reason: row.reason,
+            manual: row.manual,
+            ...(row.result !== undefined ? { result: row.result } : {}),
+            ...(row.error !== undefined ? { error: row.error } : {}),
+            createdAt: new Date(row.createdAt),
+            updatedAt: new Date(row.updatedAt),
+            ...(row.completedAt !== undefined ? { completedAt: new Date(row.completedAt) } : {}),
+            metadata: {
+              ...(row.metadata ?? {}),
+              ...(row.executionRunId ? { executionRunId: row.executionRunId } : {}),
+            },
+          })
+        }
+      } catch {
+        // Dexie may be unavailable in pure store tests.
+      }
+      for (const record of Object.values(useAgentTeamStore.getState().delegations)) {
+        if (record.sourceTeamId !== teamId) continue
+        if (delegationId && record.id !== delegationId) continue
+        byId.set(record.id, record)
+      }
+      const records = [...byId.values()]
+      return Promise.all(
+        records.map(async (record) => {
+          const runId = delegationExecutionRunId(record)
+          const run = runId ? await getExecutionRun(runId).catch(() => undefined) : undefined
+          const view = projectDelegation(record, run)
+          return {
+            id: view.id,
+            targetType: view.targetType,
+            ...(view.targetId ? { targetId: view.targetId } : {}),
+            status: view.status,
+            ...(view.runStatus ? { runStatus: view.runStatus } : {}),
+            reason: view.reason,
+            hasResult: Boolean(view.result?.trim()),
+            ...(view.error ? { error: view.error } : {}),
+            ...(runId ? { executionRunId: runId } : {}),
+            createdAt:
+              view.createdAt instanceof Date
+                ? view.createdAt.toISOString()
+                : String(view.createdAt),
+            ...(view.completedAt
+              ? {
+                  completedAt:
+                    view.completedAt instanceof Date
+                      ? view.completedAt.toISOString()
+                      : String(view.completedAt),
+                }
+              : {}),
+          }
+        })
+      )
+    },
+    collectDelegation: async (teamId, delegationId) => {
+      const [
+        { delegationExecutionRunId, projectDelegation },
+        { getExecutionRun },
+        { getSquadDelegation },
+        { getDb },
+      ] = await Promise.all([
+        import("./delegation-view"),
+        import("@/lib/db/execution-runs"),
+        import("@/lib/db/squad-delegations"),
+        import("@/lib/db/schema"),
+      ])
+      let record = useAgentTeamStore.getState().delegations[delegationId]
+      if (!record) {
+        try {
+          const row = await getSquadDelegation(getDb(), delegationId)
+          if (row && row.sourceTeamId === teamId) {
+            record = {
+              id: row.id,
+              sourceTeamId: row.sourceTeamId,
+              sourceTaskId: row.sourceTaskId,
+              targetType: row.targetType,
+              ...(row.targetId ? { targetId: row.targetId } : {}),
+              status: row.status,
+              reason: row.reason,
+              manual: row.manual,
+              ...(row.result !== undefined ? { result: row.result } : {}),
+              ...(row.error !== undefined ? { error: row.error } : {}),
+              createdAt: new Date(row.createdAt),
+              updatedAt: new Date(row.updatedAt),
+              ...(row.completedAt !== undefined ? { completedAt: new Date(row.completedAt) } : {}),
+              metadata: {
+                ...(row.metadata ?? {}),
+                ...(row.executionRunId ? { executionRunId: row.executionRunId } : {}),
+              },
+            }
+          }
+        } catch {
+          // Dexie may be unavailable in pure store tests.
+        }
+      }
+      if (!record || record.sourceTeamId !== teamId) return { found: false }
+      const runId = delegationExecutionRunId(record)
+      const run = runId ? await getExecutionRun(runId).catch(() => undefined) : undefined
+      const view = projectDelegation(record, run)
+      return {
+        found: true,
+        id: view.id,
+        status: view.status,
+        ...(view.runStatus ? { runStatus: view.runStatus } : {}),
+        ...(view.result !== undefined ? { result: view.result } : {}),
+        ...(view.error ? { error: view.error } : {}),
+        ...(runId ? { executionRunId: runId } : {}),
+      }
     },
     listMembers: (teamId) =>
       Object.values(useAgentTeamStore.getState().teammates)
@@ -1233,7 +1442,7 @@ export async function runTeamTool(
           {
             target,
             sourceTeamId: caller.teamId,
-            sourceTaskId: caller.runId ?? `adhoc:${caller.teammateId}`,
+            sourceTaskId: caller.taskId ?? caller.runId ?? `adhoc:${caller.teammateId}`,
             reason,
             ...(typeof args.prompt === "string" ? { prompt: args.prompt } : {}),
             ...(typeof args.systemPrompt === "string" ? { systemPrompt: args.systemPrompt } : {}),
@@ -1243,10 +1452,28 @@ export async function runTeamTool(
             ...(typeof args.targetTeamId === "string" ? { targetTeamId: args.targetTeamId } : {}),
             ...(typeof args.twinId === "string" ? { twinId: args.twinId } : {}),
             ...(typeof args.ultracode === "boolean" ? { ultracode: args.ultracode } : {}),
+            metadata: {
+              sourceTeammateId: caller.teammateId,
+              ...(caller.runId ? { sourceRunId: caller.runId } : {}),
+            },
           },
           caller.executionRunId
         )
-        return `Delegated to ${target} (id=${rec.id}, status=${rec.status}).`
+        return `Delegated to ${target} (id=${rec.id}, status=${rec.status}). Use team_delegation_status or team_collect_delegation to inspect or collect the result.`
+      }
+      case TEAM_TOOL_NAMES.delegationStatus: {
+        if (!d.getDelegationStatus) return "Error: team_delegation_status is unavailable."
+        const delegationId = asString(args.delegationId).trim() || undefined
+        const rows = await d.getDelegationStatus(caller.teamId, delegationId)
+        return await visibleTeamToolResult(caller, rows)
+      }
+      case TEAM_TOOL_NAMES.collectDelegation: {
+        const delegationId = asString(args.delegationId).trim()
+        if (!delegationId) return "Error: team_collect_delegation requires a `delegationId`."
+        if (!d.collectDelegation) return "Error: team_collect_delegation is unavailable."
+        const collected = await d.collectDelegation(caller.teamId, delegationId)
+        if (!collected.found) return `Error: delegation ${delegationId} not found.`
+        return await visibleTeamToolResult(caller, collected)
       }
       case TEAM_TOOL_NAMES.proposeDecision: {
         if (!caller.runId) return "Error: team_propose_decision requires a durable run context."

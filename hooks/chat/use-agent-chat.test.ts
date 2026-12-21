@@ -13599,6 +13599,62 @@ describe("durable background result admission", () => {
     expect(sendPromptMock).not.toHaveBeenCalled()
     expect(acceptChatTurnMock).not.toHaveBeenCalled()
   })
+
+  it("delivers background results to an external-harness session with externalDispatch acceptance and settlement", async () => {
+    useAgentRuntimeStore.setState({ runtimeRef: { kind: "external", agentId: "ext-1" } })
+    const { makeUserMessage } = jest.requireMock("@/lib/chat/sdk-message-adapter") as {
+      makeUserMessage: jest.Mock
+    }
+    makeUserMessage.mockImplementationOnce((content: string, id: string) => ({
+      id,
+      role: "user",
+      parts: [{ type: "text", text: content }],
+    }))
+    acceptChatTurnMock.mockResolvedValue({
+      submissionId: "work:bg-ext-1",
+      runId: "bg-ext-1",
+      turnId: "bg-ext-1",
+    })
+    executeOnExternalAgentMock.mockResolvedValueOnce({
+      success: true,
+      sessionId: "native-ext-1",
+      finalResponse: "acknowledged background result",
+      messages: [],
+      steps: [],
+      toolCalls: [],
+      duration: 5,
+    })
+    const onAccepted = jest.fn()
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    await act(async () => {
+      await result.current.send("[background task update] job finished", undefined, {
+        backgroundDelivery: { id: "bg-ext-1", onAccepted },
+        throwOnError: true,
+      })
+    })
+    expect(acceptChatTurnMock).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: "bg-ext-1", messageId: "bg-ext-1" })
+    )
+    expect(bindChatTurnContextMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: "bg-ext-1",
+        context: expect.objectContaining({
+          externalDispatch: expect.objectContaining({
+            kind: "external",
+            targetId: "ext-1",
+            automatedTurnProducer: "background-result",
+          }),
+        }),
+      })
+    )
+    expect(onAccepted).toHaveBeenCalledTimes(1)
+    expect(executeOnExternalAgentMock).toHaveBeenCalledTimes(1)
+    expect(sendPromptMock).not.toHaveBeenCalled()
+    expect(settleChatTurnForSessionMock).toHaveBeenCalledWith("sess-1", {
+      outcome: "completed",
+    })
+  })
   it("recognizes a Fusion ledger receipt on redelivery without starting another run", async () => {
     fusionDeliveryReceiptMock.mockResolvedValue({ sessionId: "sess-1", runId: "background-fusion" })
     const onAccepted = jest.fn()

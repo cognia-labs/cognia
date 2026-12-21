@@ -31,6 +31,12 @@ export const port: SquadLaunchPort = {
           origin: input.origin,
           ...(input.launchedByRunId ? { launchedByRunId: input.launchedByRunId } : {}),
           ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+          ...(input.authority ? { authority: input.authority } : {}),
+          ...(input.grantInstructions?.length
+            ? { grantInstructions: [...input.grantInstructions] }
+            : {}),
+          ...(input.grantEffort ? { grantEffort: input.grantEffort } : {}),
+          ...(input.maxBudgetUsd !== undefined ? { maxBudgetUsd: input.maxBudgetUsd } : {}),
         },
       })
     )

@@ -111,6 +111,13 @@ it("indexes sync deletions by stable page key and runs by revision", () => {
   expect(CURRENT_SCHEMA.executionRuns).toContain("[syncRevision+id]")
 })
 
+it("v283 adds durable squadDelegations indexed by team and executionRunId", () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(283)
+  expect(CURRENT_SCHEMA.squadDelegations).toBe(
+    "&id, sourceTeamId, [sourceTeamId+updatedAt], executionRunId, status, updatedAt"
+  )
+})
+
 it("v282 drops the pet's nurture tables, keeps its skins and adds the state row", async () => {
   expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(282)
   for (const table of [

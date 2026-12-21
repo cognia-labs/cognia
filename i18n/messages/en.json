@@ -4093,6 +4093,7 @@
       "description": "Work handed off to background agents, external agents, or other Squads.",
       "empty": "No delegations in this Squad.",
       "restoredRedacted": "Restored after a restart. Personal details in its instructions were replaced with placeholders, and it runs with those once approved.",
+      "resultLabel": "Result",
       "runStatus": {
         "paused": "Paused",
         "queued": "Queued",
@@ -4109,7 +4110,8 @@
         "timeout": "Timed out"
       },
       "target": "Target: {type} ({id})",
-      "title": "Delegations"
+      "title": "Delegations",
+      "waitingHint": "Waiting for user input or authorization in Runs before this delegation can finish."
     },
     "delete": "Delete",
     "deleteConfirm": "Permanently delete \"{name}\"?",

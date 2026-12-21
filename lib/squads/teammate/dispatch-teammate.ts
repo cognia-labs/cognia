@@ -356,7 +356,8 @@ async function runToolEnabled(
   processOrigin?: { childRunId: string; dispatchEpoch: number },
   additionalRoots: readonly string[] = [],
   remoteWorkspace?: SessionSshWorkspaceBinding,
-  member?: MemberTurnParams
+  member?: MemberTurnParams,
+  taskId?: string
 ): Promise<TeammateTurnOutcome> {
   // A member of a run in a lightweight SSH workspace works in its worktree on
   // the host: the session carries that binding and no local directory, so it
@@ -415,6 +416,8 @@ async function runToolEnabled(
     teammateId: teammate.id,
     teammateName: teammate.name,
     runId: teamCtx.runId,
+    ...(taskId ? { taskId } : {}),
+    ...(cwd ? { executionRoot: cwd } : {}),
   })
   let releaseLiveControl: (() => void) | undefined
   const { startToolExecutionRun, finishToolExecutionRun } =
@@ -777,7 +780,8 @@ async function runExternalBacked(
   onVisibilityPrepared?: (digest: string) => void,
   additionalRoots: readonly string[] = [],
   /** The member's reasoning effort; dropped while the run's budget asks for cheap. */
-  reasoningEffort?: string
+  reasoningEffort?: string,
+  taskId?: string
 ): Promise<TeammateTurnOutcome> {
   const [
     { getExternalAgentManager },
@@ -856,13 +860,30 @@ async function runExternalBacked(
   }
 
   // Forward the teammate's explicitly-resolved MCP servers into the external
-  // agent's ACP session so it can call the same tools a built-in teammate would
-  // (the external CLI keeps its own MCP config in addition to these). They are
-  // selected against the team's workspace, not whichever one is on screen.
-  const mcpServers = await resolveAcpMcpServers(
-    resolvedCaps.mcpServerIds,
-    teamCtx.team.projectId ? { scope: { projectId: teamCtx.team.projectId } } : {}
-  )
+  // agent's session, and when MCP is supported + teamCollaboration is enabled
+  // (or an assigned MCP server carries per-tool restrictions), mount a Host
+  // local MCP Tool Host so external teammates (Codex / Pi / OpenCode) can use
+  // both `team_*` collaboration tools and policy-filtered upstream MCP servers.
+  const mcpScope = teamCtx.team.projectId ? { scope: { projectId: teamCtx.team.projectId } } : {}
+  const appSettings = useSettingsStore.getState().settings
+  const wantsTeamTools = appSettings?.selfInvokeTools?.teamCollaboration === true
+  const { buildDeclaredCapabilityProfile } =
+    await import("@/lib/ai/agent/external/capability/capability-profile")
+  const agentProtocol = manager.getAgent?.(agentId)?.config?.protocol
+  const agentProfile =
+    manager.getAgentCapabilityProfile?.(agentId) ??
+    (agentProtocol ? buildDeclaredCapabilityProfile({ protocol: agentProtocol }) : undefined)
+  const extMcpLevel = agentProfile?.effective?.mcp?.level
+  const supportsToolHost = extMcpLevel === "native" || extMcpLevel === "equivalent"
+
+  let mcpServers: import("@cognia/plugin-contract/types/agent/external-agent").AcpMcpServerConfig[] =
+    []
+  let effectiveSystemPrompt = systemPrompt
+  let externalToolHost:
+    import("@/lib/ai/agent/external/session/renderer-tool-host").RendererToolHost | undefined
+  let teamDispatchSessionId: string | undefined
+  let toolHostPark:
+    import("@/lib/ai/agent/execution/permissions/unattended-park").UnattendedPark | undefined
 
   let observedSessionId: string | undefined
   const liveControl: { release?: () => void } = {}
@@ -893,6 +914,138 @@ async function runExternalBacked(
     teamCtx.executionOrigin === "person" ? holdPersonSpawn(agentId) : undefined
   let executionFailed = true
   try {
+    if (supportsToolHost) {
+      const { resolveProxyableMcpServerMap } =
+        await import("@/lib/ai/agent/external/runtimes/acp/resolve-acp-mcp-servers")
+      const proxyable =
+        resolvedCaps.mcpServerIds.length > 0
+          ? await resolveProxyableMcpServerMap(resolvedCaps.mcpServerIds, mcpScope)
+          : { servers: {}, restrictions: {}, hasRestrictions: false }
+      const serverNames = Object.keys(proxyable.servers)
+      const ceilingMcpDisallowed = (merged.disallowedTools ?? []).filter((tool) =>
+        serverNames.some((name) => tool === `mcp__${name}` || tool.startsWith(`mcp__${name}__`))
+      )
+      const combinedDisallowed = [
+        ...new Set([...(proxyable.restrictions.disallowedTools ?? []), ...ceilingMcpDisallowed]),
+      ]
+      const hasEffectiveRestrictions = proxyable.hasRestrictions || ceilingMcpDisallowed.length > 0
+      const needsProxyHost = wantsTeamTools || (hasEffectiveRestrictions && serverNames.length > 0)
+      if (needsProxyHost) {
+        const [
+          { createRendererToolHost },
+          { registerTeamDispatchContext, clearTeamDispatchContext },
+          { teamToolFamily },
+          { createUnattendedPark, UNATTENDED_PARK_TTL_MS },
+          { createUnattendedPermissionResponder },
+        ] = await Promise.all([
+          import("@/lib/ai/agent/external/session/renderer-tool-host"),
+          import("@/lib/ai/agent/execution/delegation/dispatch-context-registry"),
+          import("@/lib/squads/collaboration-tools"),
+          import("@/lib/ai/agent/execution/permissions/unattended-park"),
+          import("@/lib/ai/agent/execution/permissions/unattended-responder"),
+        ])
+        const dispatchSessionId = `team:${teamCtx.runId}:${teammate.id}:${taskId ?? "turn"}`
+        let pluginTools: Array<{
+          name: string
+          description: string
+          jsonSchema: Record<string, unknown>
+          pluginId: string
+        }> = []
+        if (wantsTeamTools) {
+          teamDispatchSessionId = dispatchSessionId
+          registerTeamDispatchContext(dispatchSessionId, {
+            teamId: teamCtx.teamId,
+            teammateId: teammate.id,
+            teammateName: teammate.name,
+            runId: teamCtx.runId,
+            ...(taskId ? { taskId } : {}),
+            ...(cwdOverride ? { executionRoot: cwdOverride } : {}),
+          })
+          const surfaced = await teamToolFamily.surface({
+            session: { id: dispatchSessionId, kind: "team" } as never,
+            settings: appSettings,
+            agent: teammate.config?.twinId
+              ? ({ twinId: teammate.config.twinId } as never)
+              : undefined,
+          } as never)
+          if (surfaced?.tools?.length) {
+            pluginTools = surfaced.tools.map((t) => ({
+              name: t.name,
+              description: t.description,
+              jsonSchema: t.jsonSchema as Record<string, unknown>,
+              pluginId: "cognia-squads-builtin",
+            }))
+            if (surfaced.instructions) {
+              effectiveSystemPrompt = [effectiveSystemPrompt, surfaced.instructions]
+                .filter(Boolean)
+                .join("\n\n")
+            }
+          }
+        }
+        const park = createUnattendedPark({
+          origin: "agent-team",
+          sessionId: dispatchSessionId,
+          label: `${teamCtx.team.name} · ${teammate.name}`,
+          ...(teamCtx.team.projectId ? { projectId: teamCtx.team.projectId } : {}),
+          parentRunId: entry.id,
+          ttlMs: UNATTENDED_PARK_TTL_MS,
+          signal,
+        })
+        const responder = createUnattendedPermissionResponder("external teammate", { park })
+        const host = createRendererToolHost(dispatchSessionId)
+        try {
+          const started = await host.start({
+            agentId,
+            sendOptions: {
+              ...((cwdOverride ?? teamCtx.team.config?.workingDir)
+                ? { cwd: cwdOverride ?? teamCtx.team.config?.workingDir }
+                : {}),
+              ...(merged.permissionMode ? { permissionMode: merged.permissionMode } : {}),
+              ...(pluginTools.length > 0 ? { pluginTools } : {}),
+              ...(serverNames.length > 0 ? { mcpServers: proxyable.servers } : {}),
+              ...(combinedDisallowed.length > 0 ? { disallowedTools: combinedDisallowed } : {}),
+              ...(proxyable.restrictions.disallowedMcpToolPatterns
+                ? {
+                    disallowedMcpToolPatterns: proxyable.restrictions
+                      .disallowedMcpToolPatterns as Record<string, string[]>,
+                  }
+                : {}),
+              ...(proxyable.restrictions.toolPermissionRules
+                ? {
+                    toolPermissionRules: proxyable.restrictions.toolPermissionRules.filter(
+                      (rule): rule is { tool: string; decision: "ask" | "deny" } =>
+                        "decision" in rule && (rule.decision === "ask" || rule.decision === "deny")
+                    ),
+                  }
+                : {}),
+            },
+            signal,
+            onPermissionRequest: async (request) => responder.onPermissionRequest(request),
+          })
+          toolHostPark = park
+          externalToolHost = host
+          const hostedBuiltins =
+            pluginTools.length > 0
+              ? started.mcpServers.filter((s) => s.name === "cognia-plugin-tools")
+              : []
+          mcpServers = [...hostedBuiltins, ...(started.proxiedMcpServers ?? [])]
+        } catch (err) {
+          await park.finish("failed").catch(() => undefined)
+          await host.close().catch(() => undefined)
+          if (teamDispatchSessionId) {
+            clearTeamDispatchContext(teamDispatchSessionId)
+            teamDispatchSessionId = undefined
+          }
+          if (hasEffectiveRestrictions) throw err
+          mcpServers = await resolveAcpMcpServers(resolvedCaps.mcpServerIds, mcpScope)
+        }
+      } else {
+        mcpServers = await resolveAcpMcpServers(resolvedCaps.mcpServerIds, mcpScope)
+      }
+    } else {
+      mcpServers = await resolveAcpMcpServers(resolvedCaps.mcpServerIds, mcpScope)
+    }
+
     // Placement and process creation are both after canonical child admission.
     const { placeDispatchedAgent } = await import("@/lib/sandbox/host-agent-placement")
     await placeDispatchedAgent(agentId, cwdOverride ?? teamCtx.team.config?.workingDir, manager)
@@ -900,7 +1053,7 @@ async function runExternalBacked(
     const visible = await visibleTeamTurn(
       teamCtx,
       prompt,
-      systemPrompt,
+      effectiveSystemPrompt,
       `teammate-external:${teammate.id}`
     )
     if (
@@ -1035,6 +1188,17 @@ async function runExternalBacked(
     }
   } finally {
     releasePersonHold?.()
+    if (toolHostPark) {
+      await toolHostPark.finish(executionFailed ? "failed" : "completed").catch(() => undefined)
+    }
+    if (externalToolHost) {
+      await externalToolHost.close().catch(() => undefined)
+    }
+    if (teamDispatchSessionId) {
+      const { clearTeamDispatchContext } =
+        await import("@/lib/ai/agent/execution/delegation/dispatch-context-registry")
+      clearTeamDispatchContext(teamDispatchSessionId)
+    }
     try {
       await sessionWrite
       liveControl.release?.()
@@ -1319,18 +1483,22 @@ export async function dispatchTeammate(
       }
     }
 
-    const systemPrompt = teammateSystemPrompt({
+    const baseSystemPrompt = teammateSystemPrompt({
       team: teamCtx.team,
       teammate,
       baseAgent,
       override: args.systemPrompt,
     })
+    const systemPrompt =
+      teamCtx.grantInstructions && teamCtx.grantInstructions.length > 0
+        ? [baseSystemPrompt, ...teamCtx.grantInstructions].filter(Boolean).join("\n\n")
+        : baseSystemPrompt
 
     const { modelHint, preferCheap } = teamCtx.modelPref.get()
     // The member's provider/model pair, effort, permission cap and
     // temperature, resolved once and applied by whichever rail runs the turn.
     // Under budget pressure the cheap lane wins over the member's own effort.
-    const memberEffort = preferCheap ? undefined : teammate.config?.effort
+    const memberEffort = preferCheap ? undefined : (teammate.config?.effort ?? teamCtx.grantEffort)
     const memberPermission = teammate.config?.permissionMode
     const hasCatalogData = (s: AppSettings | null | undefined): boolean =>
       Boolean(
@@ -2609,7 +2777,8 @@ export async function dispatchTeammate(
             runtimeVisibilityDigest = digest
           },
           taskWorkspaceAdditionalRoots,
-          memberEffort
+          memberEffort,
+          args.taskId
         )
       }
       // A tool call is a side effect the turn cannot take back: once one ran, a
@@ -2726,7 +2895,8 @@ export async function dispatchTeammate(
               : undefined,
             taskWorkspaceAdditionalRoots,
             memberRemoteWorkspace,
-            member
+            member,
+            args.taskId
           )
         }
 
