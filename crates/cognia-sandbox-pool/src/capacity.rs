@@ -326,6 +326,37 @@ pub struct LedgerView {
     pub waiting_derived: usize,
 }
 
+pub(crate) enum FillWait {
+    Skip,
+    Roomy { held: u64 },
+    LastSlot,
+    Full,
+}
+
+impl LedgerView {
+    /// Number of equal-size blanks that fit after protecting foreground work.
+    /// Before the first sample, require room for a positive unit in each budget.
+    pub(crate) fn spare_slots(&self, size: Option<Resources>) -> u64 {
+        if self.waiting_person != 0 || self.waiting_derived != 0 {
+            return 0;
+        }
+        Dimension::ALL
+            .into_iter()
+            .filter_map(|d| {
+                let unit = size.map_or(1, |request| request.get(d));
+                let available = self.budget.limit(d)?.saturating_sub(self.held.get(d));
+                let reserve = self.reserved.get(d).max(unit);
+                // Even a zero-cost dimension must respect the existing reserve.
+                if available < reserve {
+                    return Some(0);
+                }
+                (available - reserve).checked_div(unit)
+            })
+            .min()
+            .unwrap_or(u64::MAX)
+    }
+}
+
 struct Held {
     request: Resources,
     owner: String,
@@ -581,6 +612,13 @@ impl std::fmt::Debug for Lease {
 }
 
 impl Lease {
+    #[cfg(test)]
+    pub(crate) fn owner(&self) -> String {
+        self.inner.shared.state.lock().leases[self.op_id()]
+            .owner
+            .clone()
+    }
+
     pub fn op_id(&self) -> &str {
         &self.inner.op_id
     }
@@ -700,6 +738,23 @@ impl CapacityLedger {
         self.charge_locked(&mut state, op_id, request, owner)
     }
 
+    /// Decide from one snapshot whether a matching blank is worth waiting for.
+    /// Derived starts can be blocked before a person uses the last reserve.
+    pub(crate) fn fill_wait(&self, request: Resources, origin: Origin) -> FillWait {
+        let state = self.shared.state.lock();
+        if !state.queue.is_empty() {
+            FillWait::Skip
+        } else if state.blocking(&request, origin).is_some() {
+            FillWait::Full
+        } else if state.view().spare_slots(Some(request)) == 0 {
+            FillWait::LastSlot
+        } else {
+            FillWait::Roomy {
+                held: state.held.instances,
+            }
+        }
+    }
+
     pub(crate) fn has_waiters_or_blocked_demand(
         &self,
         demand: Option<(&Resources, Origin)>,
@@ -754,18 +809,12 @@ impl CapacityLedger {
     /// under the same lock as the charge so simultaneous starts cannot race it.
     pub(crate) fn try_spare(&self, op_id: &str, request: Resources, owner: &str) -> Option<Lease> {
         let mut state = self.shared.state.lock();
-        if !state.queue.is_empty() || state.leases.contains_key(op_id) {
+        // The queue includes granted waiters that have not resumed yet.
+        if !state.queue.is_empty()
+            || state.leases.contains_key(op_id)
+            || state.view().spare_slots(Some(request)) == 0
+        {
             return None;
-        }
-        for d in Dimension::ALL {
-            let Some(limit) = state.budget.limit(d) else {
-                continue;
-            };
-            let available = limit.saturating_sub(state.held.get(d));
-            let headroom = request.get(d).max(state.reserve(d));
-            if available < headroom || available - headroom < request.get(d) {
-                return None;
-            }
         }
         Some(self.charge_locked(&mut state, op_id, request, owner))
     }
@@ -912,6 +961,49 @@ mod tests {
     use super::*;
 
     const LONG: Duration = Duration::from_secs(3600);
+
+    #[test]
+    fn queue_and_tightest_budget_bound_lending_even_before_the_first_sample() {
+        let mut view = LedgerView {
+            budget: crate::capacity::Budget {
+                cpu_millis: Some(600),
+                memory_mib: Some(1024),
+                instances: Some(17),
+                ..Default::default()
+            },
+            held: Resources::default(),
+            reserved: Resources::default(),
+            waiting_person: 0,
+            waiting_derived: 0,
+        };
+        let size = Some(Resources {
+            instances: 1,
+            cpu_millis: 150,
+            memory_mib: 128,
+            ..Default::default()
+        });
+        assert_eq!(view.spare_slots(size), 3);
+        view.held.cpu_millis = 600;
+        assert_eq!(view.spare_slots(None), 0);
+        view.held.cpu_millis = 0;
+        view.held.memory_mib = 1024;
+        assert_eq!(view.spare_slots(None), 0);
+        view.held.memory_mib = 512;
+        view.reserved.memory_mib = 384;
+        assert_eq!(view.spare_slots(size), 1);
+        // A zero-cost dimension can still have a protected foreground reserve.
+        view.budget.volume_mib = Some(50);
+        view.held.volume_mib = 48;
+        view.reserved.volume_mib = 10;
+        assert_eq!(view.spare_slots(size), 0);
+        view.held.volume_mib = 40;
+        assert_eq!(view.spare_slots(size), 1);
+        view.waiting_person = 1;
+        assert_eq!(view.spare_slots(size), 0);
+        view.waiting_person = 0;
+        view.waiting_derived = 1;
+        assert_eq!(view.spare_slots(size), 0);
+    }
 
     #[test]
     fn spare_keeps_a_foreground_slot_and_the_larger_reserved_share() {
@@ -1065,16 +1157,21 @@ mod tests {
     async fn a_full_ledger_queues_and_a_dropped_lease_admits_the_next() {
         let ledger = CapacityLedger::new(budget(2000, 4096, 10), Resources::default());
         let first = take(&ledger, start("a", size(2000, 1024), Origin::Derived, "o")).await;
+        let wait = || ledger.fill_wait(size(1000, 1024), Origin::Derived);
+        assert!(matches!(wait(), FillWait::Full));
         let waiting = spawn_acquire(&ledger, start("b", size(1000, 1024), Origin::Derived, "o"));
         settle().await;
         assert!(!waiting.is_finished());
         assert_eq!(ledger.view().waiting_derived, 1);
 
+        assert!(matches!(wait(), FillWait::Skip));
         drop(first);
+        assert!(matches!(wait(), FillWait::Skip));
         let second = waiting.await.unwrap().unwrap();
         assert_eq!(second.op_id(), "b");
         assert_eq!(ledger.view().held, size(1000, 1024));
         drop(second);
+        assert!(matches!(wait(), FillWait::Roomy { held: 0 }));
         assert_eq!(ledger.view().held, Resources::default());
     }
 
@@ -1082,6 +1179,14 @@ mod tests {
     async fn derived_work_never_takes_the_share_reserved_for_a_person() {
         let ledger = CapacityLedger::new(budget(4000, 8192, 10), size(2000, 4096));
         let derived = take(&ledger, start("d1", size(2000, 4096), Origin::Derived, "o")).await;
+        assert!(matches!(
+            ledger.fill_wait(size(1000, 1024), Origin::Derived),
+            FillWait::Full
+        ));
+        assert!(matches!(
+            ledger.fill_wait(size(1000, 1024), Origin::Person),
+            FillWait::LastSlot
+        ));
         let blocked = spawn_acquire(&ledger, start("d2", size(1000, 1024), Origin::Derived, "o"));
         settle().await;
         assert!(

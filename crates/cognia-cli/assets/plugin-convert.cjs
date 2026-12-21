@@ -4617,6 +4617,42 @@ function dropInvalidDrafts(drafts) {
     return true;
   });
 }
+function asConfigRoot(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  return value;
+}
+function parseMcpConfigMap(value, opts = {}) {
+  const root = asConfigRoot(value);
+  const mapKey = opts.key ?? "mcpServers";
+  const rawMap = root?.[mapKey];
+  if (!rawMap || typeof rawMap !== "object") return [];
+  const out = [];
+  for (const [name, raw] of Object.entries(rawMap)) {
+    const norm = normalizeMcpEntry(raw, {
+      urlKey: opts.urlKey,
+      forceTransport: opts.forceTransport
+    });
+    if (!norm) continue;
+    out.push({ name, transport: norm.transport, config: norm.config });
+  }
+  return dropInvalidDrafts(out);
+}
+function projectMcpConfigMap(existing, servers, managedNames, opts = {}) {
+  const root = asConfigRoot(existing) ?? {};
+  const mapKey = opts.key ?? "mcpServers";
+  const managedSet = managedNames ?? new Set(servers.map((s) => s.name));
+  const next = /* @__PURE__ */ Object.create(null);
+  const existingMap = root[mapKey];
+  if (existingMap && typeof existingMap === "object") {
+    for (const [name, value] of Object.entries(existingMap)) {
+      if (!managedSet.has(name)) next[name] = value;
+    }
+  }
+  for (const server of servers) {
+    next[server.name] = opts.emitEntry ? opts.emitEntry(server) : denormalizeMcpEntry(server.transport, server.config, opts);
+  }
+  return { ...root, [mapKey]: next };
+}
 
 // lib/mcp/config-adapters/claude-code.ts
 function asRoot(value) {
@@ -4654,20 +4690,10 @@ function parse4(value) {
   return dropInvalidDrafts(Array.from(seen.values()));
 }
 function project(existing, servers, managedNames) {
-  const root = asRoot(existing) ?? {};
-  const managedSet = managedNames ?? new Set(servers.map((s) => s.name));
-  const next = {};
-  if (root.mcpServers && typeof root.mcpServers === "object") {
-    for (const [name, value] of Object.entries(root.mcpServers)) {
-      if (!managedSet.has(name)) next[name] = value;
-    }
-  }
-  for (const server of servers) {
-    next[server.name] = denormalizeMcpEntry(server.transport, server.config, {
-      typeKey: "type"
-    });
-  }
-  return { ...root, mcpServers: next };
+  return projectMcpConfigMap(existing, servers, managedNames);
+}
+function parseProjected(value) {
+  return parseMcpConfigMap(value);
 }
 var CLAUDE_CODE_AGENT = {
   id: "claude-code",
@@ -4676,43 +4702,23 @@ var CLAUDE_CODE_AGENT = {
   writable: true,
   format: "json",
   parse: parse4,
+  parseProjected,
   project
 };
 
 // lib/mcp/config-adapters/claude-desktop.ts
-function asRoot2(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  return value;
-}
 function parse5(value) {
-  const root = asRoot2(value);
-  if (!root?.mcpServers || typeof root.mcpServers !== "object") return [];
-  const out = [];
-  for (const [name, raw] of Object.entries(root.mcpServers)) {
-    const norm = normalizeMcpEntry(raw, { forceTransport: "stdio" });
-    if (!norm) continue;
-    out.push({ name, transport: norm.transport, config: norm.config });
-  }
-  return dropInvalidDrafts(out);
+  return parseMcpConfigMap(value, { forceTransport: "stdio" });
 }
 function project2(existing, servers, managedNames) {
-  const root = asRoot2(existing) ?? {};
-  const managedSet = managedNames ?? new Set(servers.map((s) => s.name));
-  const next = {};
-  if (root.mcpServers && typeof root.mcpServers === "object") {
-    for (const [name, value] of Object.entries(root.mcpServers)) {
-      if (!managedSet.has(name)) next[name] = value;
-    }
-  }
   for (const server of servers) {
     if (server.transport !== "stdio") {
-      continue;
+      throw new TypeError(
+        `Claude Desktop only supports stdio MCP servers (${server.name} uses ${server.transport})`
+      );
     }
-    next[server.name] = denormalizeMcpEntry(server.transport, server.config, {
-      typeKey: null
-    });
   }
-  return { ...root, mcpServers: next };
+  return projectMcpConfigMap(existing, servers, managedNames, { typeKey: null });
 }
 var CLAUDE_DESKTOP_AGENT = {
   id: "claude-desktop",
@@ -4725,20 +4731,8 @@ var CLAUDE_DESKTOP_AGENT = {
 };
 
 // lib/mcp/config-adapters/cline.ts
-function asRoot3(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  return value;
-}
 function parse6(value) {
-  const root = asRoot3(value);
-  if (!root?.mcpServers || typeof root.mcpServers !== "object") return [];
-  const out = [];
-  for (const [name, raw] of Object.entries(root.mcpServers)) {
-    const norm = normalizeMcpEntry(raw);
-    if (!norm) continue;
-    out.push({ name, transport: norm.transport, config: norm.config });
-  }
-  return dropInvalidDrafts(out);
+  return parseMcpConfigMap(value);
 }
 function project3() {
   throw new Error(
@@ -4756,44 +4750,69 @@ var CLINE_AGENT = {
 };
 
 // lib/mcp/config-adapters/codex.ts
-function asRoot4(value) {
+function asRoot2(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value;
 }
 function pickServerMap(root) {
   const a = root.mcp_servers;
-  if (a && typeof a === "object") return a;
+  if (a && typeof a === "object" && !Array.isArray(a)) return a;
   const b = root["mcp.servers"];
-  if (b && typeof b === "object") return b;
+  if (b && typeof b === "object" && !Array.isArray(b)) return b;
+  const c = root.mcp?.servers;
+  if (c && typeof c === "object" && !Array.isArray(c)) return c;
   return {};
 }
 function parse7(value) {
-  const root = asRoot4(value);
+  const root = asRoot2(value);
   if (!root) return [];
   const map = pickServerMap(root);
   const out = [];
   for (const [name, raw] of Object.entries(map)) {
     const norm = normalizeMcpEntry(raw);
     if (!norm) continue;
-    out.push({ name, transport: norm.transport, config: norm.config });
+    const cfg = { ...norm.config };
+    if (cfg.http_headers && typeof cfg.http_headers === "object" && !Array.isArray(cfg.http_headers)) {
+      const existing = cfg.headers && typeof cfg.headers === "object" && !Array.isArray(cfg.headers) ? cfg.headers : {};
+      cfg.headers = { ...cfg.http_headers, ...existing };
+      delete cfg.http_headers;
+    }
+    out.push({ name, transport: norm.transport, config: cfg });
   }
   return dropInvalidDrafts(out);
 }
 function project4(existing, servers, managedNames) {
-  const root = asRoot4(existing) ?? {};
-  const managedSet = managedNames ?? new Set(servers.map((s) => s.name));
-  const merged = { ...pickServerMap(root) };
-  delete root["mcp.servers"];
-  for (const name of managedSet) delete merged[name];
   for (const server of servers) {
     if (server.transport === "sse") {
-      continue;
+      throw new TypeError(
+        `Codex CLI does not support SSE MCP servers (${server.name}); use streamable HTTP or stdio`
+      );
     }
-    merged[server.name] = denormalizeMcpEntry(server.transport, server.config, {
+  }
+  const root = asRoot2(existing) ?? {};
+  const managedSet = managedNames ?? new Set(servers.map((s) => s.name));
+  const merged = Object.assign(/* @__PURE__ */ Object.create(null), pickServerMap(root));
+  const nextRoot = { ...root };
+  delete nextRoot["mcp.servers"];
+  if (nextRoot.mcp && typeof nextRoot.mcp === "object" && "servers" in nextRoot.mcp) {
+    const restMcp = { ...nextRoot.mcp };
+    delete restMcp.servers;
+    if (Object.keys(restMcp).length > 0) nextRoot.mcp = restMcp;
+    else delete nextRoot.mcp;
+  }
+  for (const name of managedSet) delete merged[name];
+  for (const server of servers) {
+    const entry = denormalizeMcpEntry(server.transport, server.config, {
       typeKey: null
     });
+    if (entry.headers && typeof entry.headers === "object" && !Array.isArray(entry.headers)) {
+      const existing2 = entry.http_headers && typeof entry.http_headers === "object" && !Array.isArray(entry.http_headers) ? entry.http_headers : {};
+      entry.http_headers = { ...existing2, ...entry.headers };
+      delete entry.headers;
+    }
+    merged[server.name] = entry;
   }
-  return { ...root, mcp_servers: merged };
+  return { ...nextRoot, mcp_servers: merged };
 }
 var CODEX_AGENT = {
   id: "codex",
@@ -4806,36 +4825,11 @@ var CODEX_AGENT = {
 };
 
 // lib/mcp/config-adapters/cognia.ts
-function asRoot5(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  return value;
-}
 function parse8(value) {
-  const root = asRoot5(value);
-  if (!root?.mcpServers || typeof root.mcpServers !== "object") return [];
-  const out = [];
-  for (const [name, raw] of Object.entries(root.mcpServers)) {
-    const norm = normalizeMcpEntry(raw);
-    if (!norm) continue;
-    out.push({ name, transport: norm.transport, config: norm.config });
-  }
-  return dropInvalidDrafts(out);
+  return parseMcpConfigMap(value);
 }
 function project5(existing, servers, managedNames) {
-  const root = asRoot5(existing) ?? {};
-  const managedSet = managedNames ?? new Set(servers.map((s) => s.name));
-  const next = {};
-  if (root.mcpServers && typeof root.mcpServers === "object") {
-    for (const [name, value] of Object.entries(root.mcpServers)) {
-      if (!managedSet.has(name)) next[name] = value;
-    }
-  }
-  for (const server of servers) {
-    next[server.name] = denormalizeMcpEntry(server.transport, server.config, {
-      typeKey: "type"
-    });
-  }
-  return { ...root, mcpServers: next };
+  return projectMcpConfigMap(existing, servers, managedNames);
 }
 var COGNIA_AGENT = {
   id: "cognia",
@@ -4848,36 +4842,11 @@ var COGNIA_AGENT = {
 };
 
 // lib/mcp/config-adapters/cursor.ts
-function asRoot6(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  return value;
-}
 function parse9(value) {
-  const root = asRoot6(value);
-  if (!root?.mcpServers || typeof root.mcpServers !== "object") return [];
-  const out = [];
-  for (const [name, raw] of Object.entries(root.mcpServers)) {
-    const norm = normalizeMcpEntry(raw);
-    if (!norm) continue;
-    out.push({ name, transport: norm.transport, config: norm.config });
-  }
-  return dropInvalidDrafts(out);
+  return parseMcpConfigMap(value);
 }
 function project6(existing, servers, managedNames) {
-  const root = asRoot6(existing) ?? {};
-  const managedSet = managedNames ?? new Set(servers.map((s) => s.name));
-  const next = {};
-  if (root.mcpServers && typeof root.mcpServers === "object") {
-    for (const [name, value] of Object.entries(root.mcpServers)) {
-      if (!managedSet.has(name)) next[name] = value;
-    }
-  }
-  for (const server of servers) {
-    next[server.name] = denormalizeMcpEntry(server.transport, server.config, {
-      typeKey: "type"
-    });
-  }
-  return { ...root, mcpServers: next };
+  return projectMcpConfigMap(existing, servers, managedNames);
 }
 var CURSOR_AGENT = {
   id: "cursor",
@@ -4890,12 +4859,12 @@ var CURSOR_AGENT = {
 };
 
 // lib/mcp/config-adapters/gemini.ts
-function asRoot7(value) {
+function asRoot3(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value;
 }
 function parse10(value) {
-  const root = asRoot7(value);
+  const root = asRoot3(value);
   if (!root?.mcpServers || typeof root.mcpServers !== "object") return [];
   const out = [];
   for (const [name, raw] of Object.entries(root.mcpServers)) {
@@ -4931,18 +4900,7 @@ function emit(server) {
   return cfg;
 }
 function project7(existing, servers, managedNames) {
-  const root = asRoot7(existing) ?? {};
-  const managedSet = managedNames ?? new Set(servers.map((s) => s.name));
-  const next = {};
-  if (root.mcpServers && typeof root.mcpServers === "object") {
-    for (const [name, value] of Object.entries(root.mcpServers)) {
-      if (!managedSet.has(name)) next[name] = value;
-    }
-  }
-  for (const server of servers) {
-    next[server.name] = emit(server);
-  }
-  return { ...root, mcpServers: next };
+  return projectMcpConfigMap(existing, servers, managedNames, { emitEntry: emit });
 }
 var GEMINI_AGENT = {
   id: "gemini",
@@ -4956,12 +4914,12 @@ var GEMINI_AGENT = {
 
 // lib/mcp/config-adapters/kiro.ts
 var KIRO_ONLY_KEYS = ["disabled", "autoApprove", "disabledTools"];
-function asRoot8(value) {
+function asRoot4(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value;
 }
 function parse11(value) {
-  const root = asRoot8(value);
+  const root = asRoot4(value);
   if (!root?.mcpServers || typeof root.mcpServers !== "object") return [];
   const out = [];
   for (const [name, raw] of Object.entries(root.mcpServers)) {
@@ -4975,9 +4933,9 @@ function parse11(value) {
   return dropInvalidDrafts(out);
 }
 function project8(existing, servers, managedNames) {
-  const root = asRoot8(existing) ?? {};
+  const root = asRoot4(existing) ?? {};
   const managedSet = managedNames ?? new Set(servers.map((s) => s.name));
-  const next = {};
+  const next = /* @__PURE__ */ Object.create(null);
   if (root.mcpServers && typeof root.mcpServers === "object") {
     for (const [name, value] of Object.entries(root.mcpServers)) {
       if (!managedSet.has(name)) next[name] = value;
@@ -5010,83 +4968,134 @@ var KIRO_AGENT = {
 };
 
 // lib/mcp/config-adapters/opencode.ts
-function asRoot9(value) {
+var V2_MCP_RESERVED_KEYS = /* @__PURE__ */ new Set(["servers", "timeout"]);
+function asRoot5(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value;
 }
+function asRecord(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  return value;
+}
+function parseEntry(name, raw) {
+  const entry = asRecord(raw);
+  if (!entry) return null;
+  if (entry.type === "remote" || typeof entry.url === "string") {
+    if (typeof entry.url !== "string") return null;
+    const config2 = { url: entry.url };
+    if (entry.headers && typeof entry.headers === "object") config2.headers = entry.headers;
+    return { name, transport: "http", config: config2 };
+  }
+  const command = entry.command;
+  if (!Array.isArray(command) || command.length === 0) return null;
+  const [bin, ...args] = command.filter((c) => typeof c === "string");
+  if (!bin) return null;
+  const config = { command: bin };
+  if (args.length > 0) config.args = args;
+  if (entry.environment && typeof entry.environment === "object") {
+    config.env = entry.environment;
+  }
+  return { name, transport: "stdio", config };
+}
 function parse12(value) {
-  const root = asRoot9(value);
-  if (!root?.mcp || typeof root.mcp !== "object") return [];
+  const root = asRoot5(value);
+  const mcp = asRecord(root?.mcp);
+  if (!mcp) return [];
   const out = [];
-  for (const [name, raw] of Object.entries(root.mcp)) {
-    if (!raw || typeof raw !== "object") continue;
-    const entry = raw;
-    if (entry.type === "remote" || typeof entry.url === "string") {
-      if (typeof entry.url !== "string") continue;
-      const config2 = { url: entry.url };
-      if (entry.headers && typeof entry.headers === "object") config2.headers = entry.headers;
-      out.push({ name, transport: "http", config: config2 });
-      continue;
+  const seen = /* @__PURE__ */ new Set();
+  const v2Servers = asRecord(mcp.servers);
+  if (v2Servers) {
+    for (const [name, raw] of Object.entries(v2Servers)) {
+      const draft = parseEntry(name, raw);
+      if (draft) {
+        seen.add(name);
+        out.push(draft);
+      }
     }
-    const command = entry.command;
-    if (!Array.isArray(command) || command.length === 0) continue;
-    const [bin, ...args] = command.filter((c) => typeof c === "string");
-    if (!bin) continue;
-    const config = { command: bin };
-    if (args.length > 0) config.args = args;
-    if (entry.environment && typeof entry.environment === "object") {
-      config.env = entry.environment;
-    }
-    out.push({ name, transport: "stdio", config });
+  }
+  for (const [name, raw] of Object.entries(mcp)) {
+    if (V2_MCP_RESERVED_KEYS.has(name) || seen.has(name)) continue;
+    const draft = parseEntry(name, raw);
+    if (draft) out.push(draft);
   }
   return dropInvalidDrafts(out);
 }
+function isLegacyFlatV1Config(root) {
+  const mcp = asRecord(root.mcp);
+  if (!mcp) return false;
+  if ("servers" in mcp || "timeout" in mcp) return false;
+  if ("agents" in root || "providers" in root || "permissions" in root || "plugins" in root || "commands" in root || "snapshots" in root) {
+    return false;
+  }
+  return Object.keys(mcp).some((key) => !V2_MCP_RESERVED_KEYS.has(key));
+}
+function encodeServer(server, v2) {
+  const config = server.config;
+  const enabled = server.enabled !== false;
+  const toggle = v2 ? { disabled: !enabled } : { enabled };
+  if (server.transport === "stdio") {
+    const bin = typeof config.command === "string" ? config.command : "";
+    const args = Array.isArray(config.args) ? config.args.filter((a) => typeof a === "string") : [];
+    const entry2 = {
+      type: "local",
+      command: [bin, ...args],
+      ...toggle
+    };
+    const env = config.env;
+    if (env && typeof env === "object" && Object.keys(env).length > 0) {
+      entry2.environment = env;
+    }
+    return entry2;
+  }
+  const entry = {
+    type: "remote",
+    url: typeof config.url === "string" ? config.url : "",
+    ...toggle
+  };
+  const headers = config.headers;
+  if (headers && typeof headers === "object" && Object.keys(headers).length > 0) {
+    entry.headers = headers;
+  }
+  return entry;
+}
 function project9(existing, servers, managedNames) {
-  const root = asRoot9(existing) ?? {};
+  const root = asRoot5(existing) ?? {};
   const managedSet = managedNames ?? new Set(servers.map((s) => s.name));
-  const next = {};
-  if (root.mcp && typeof root.mcp === "object") {
-    for (const [name, value] of Object.entries(root.mcp)) {
-      if (!managedSet.has(name)) next[name] = value;
+  const existingMcp = asRecord(root.mcp);
+  if (isLegacyFlatV1Config(root)) {
+    const next = /* @__PURE__ */ Object.create(null);
+    if (existingMcp) {
+      for (const [name, value] of Object.entries(existingMcp)) {
+        if (!managedSet.has(name)) next[name] = value;
+      }
+    }
+    for (const server of servers) {
+      next[server.name] = encodeServer(server, false);
+    }
+    return { ...root, mcp: next };
+  }
+  const nextServers = /* @__PURE__ */ Object.create(null);
+  const existingServers = asRecord(existingMcp?.servers);
+  if (existingServers) {
+    for (const [name, value] of Object.entries(existingServers)) {
+      if (!managedSet.has(name)) nextServers[name] = value;
     }
   }
   for (const server of servers) {
-    const config = server.config;
-    const enabled = server.enabled !== false;
-    if (server.transport === "stdio") {
-      const bin = typeof config.command === "string" ? config.command : "";
-      const args = Array.isArray(config.args) ? config.args.filter((a) => typeof a === "string") : [];
-      const entry2 = {
-        type: "local",
-        command: [bin, ...args],
-        enabled
-      };
-      const env = config.env;
-      if (env && typeof env === "object" && Object.keys(env).length > 0) {
-        entry2.environment = env;
-      }
-      next[server.name] = entry2;
-      continue;
-    }
-    const entry = {
-      type: "remote",
-      url: typeof config.url === "string" ? config.url : "",
-      enabled
-    };
-    const headers = config.headers;
-    if (headers && typeof headers === "object" && Object.keys(headers).length > 0) {
-      entry.headers = headers;
-    }
-    next[server.name] = entry;
+    nextServers[server.name] = encodeServer(server, true);
   }
-  return { ...root, mcp: next };
+  const nextMcp = {
+    ...existingMcp ?? {},
+    servers: nextServers
+  };
+  return { ...root, mcp: nextMcp };
 }
 var OPENCODE_AGENT = {
   id: "opencode",
   displayName: "opencode",
-  description: "~/.config/opencode/opencode.json \u2014 `mcp` key, command is one array",
+  description: "~/.config/opencode/opencode.json(c) \u2014 `mcp.servers` (V2) / `mcp` (V1)",
   writable: true,
-  format: "json",
+  format: "jsonc",
   parse: parse12,
   project: project9
 };
@@ -5094,7 +5103,7 @@ var OPENCODE_AGENT = {
 // lib/mcp/config-adapters/pi-mcp-adapter.ts
 var SERVERS_KEY = "mcpServers";
 var SERVERS_KEY_ALT = "mcp-servers";
-function asRoot10(value) {
+function asRoot6(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value;
 }
@@ -5111,7 +5120,7 @@ function serversOf(root) {
   return raw;
 }
 function parse13(value) {
-  const servers = serversOf(asRoot10(value));
+  const servers = serversOf(asRoot6(value));
   if (!servers) return [];
   const out = [];
   for (const [name, raw] of Object.entries(servers)) {
@@ -5124,6 +5133,25 @@ function parse13(value) {
   }
   return dropInvalidDrafts(out);
 }
+var COGNIA_OWNED_TRANSPORT_KEYS = /* @__PURE__ */ new Set([
+  "command",
+  "args",
+  "env",
+  "cwd",
+  "url",
+  "headers",
+  "type",
+  "transport",
+  "httpTransport"
+]);
+function preservedPiServerFields(existing) {
+  if (!existing || typeof existing !== "object" || Array.isArray(existing)) return {};
+  const kept = /* @__PURE__ */ Object.create(null);
+  for (const [key, value] of Object.entries(existing)) {
+    if (!COGNIA_OWNED_TRANSPORT_KEYS.has(key)) kept[key] = value;
+  }
+  return kept;
+}
 function project10(existing, servers, managedNames) {
   const unsupported = servers.find((server) => server.transport === "sse");
   if (unsupported) {
@@ -5131,10 +5159,10 @@ function project10(existing, servers, managedNames) {
       `Native Pi MCP does not support SSE server "${unsupported.name}"; use a streamable HTTP endpoint.`
     );
   }
-  const root = asRoot10(existing) ?? {};
-  const current = serversOf(asRoot10(existing)) ?? {};
+  const root = asRoot6(existing) ?? {};
+  const current = serversOf(asRoot6(existing)) ?? {};
   const managedSet = managedNames ?? new Set(servers.map((s) => s.name));
-  const next = {};
+  const next = /* @__PURE__ */ Object.create(null);
   for (const [name, value] of Object.entries(current)) {
     if (!managedSet.has(name)) next[name] = value;
   }
@@ -5143,7 +5171,7 @@ function project10(existing, servers, managedNames) {
     delete entry.httpTransport;
     delete entry.type;
     delete entry.transport;
-    next[server.name] = entry;
+    next[server.name] = { ...preservedPiServerFields(current[server.name]), ...entry };
   }
   const result = { ...root, [SERVERS_KEY]: next };
   delete result[SERVERS_KEY_ALT];
@@ -5160,20 +5188,8 @@ var PI_MCP_ADAPTER_AGENT = {
 };
 
 // lib/mcp/config-adapters/roo-code.ts
-function asRoot11(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  return value;
-}
 function parse14(value) {
-  const root = asRoot11(value);
-  if (!root?.mcpServers || typeof root.mcpServers !== "object") return [];
-  const out = [];
-  for (const [name, raw] of Object.entries(root.mcpServers)) {
-    const norm = normalizeMcpEntry(raw);
-    if (!norm) continue;
-    out.push({ name, transport: norm.transport, config: norm.config });
-  }
-  return dropInvalidDrafts(out);
+  return parseMcpConfigMap(value);
 }
 function project11() {
   throw new Error(
@@ -5191,36 +5207,11 @@ var ROO_CODE_AGENT = {
 };
 
 // lib/mcp/config-adapters/vscode.ts
-function asRoot12(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  return value;
-}
 function parse15(value) {
-  const root = asRoot12(value);
-  if (!root?.servers || typeof root.servers !== "object") return [];
-  const out = [];
-  for (const [name, raw] of Object.entries(root.servers)) {
-    const norm = normalizeMcpEntry(raw);
-    if (!norm) continue;
-    out.push({ name, transport: norm.transport, config: norm.config });
-  }
-  return dropInvalidDrafts(out);
+  return parseMcpConfigMap(value, { key: "servers" });
 }
 function project12(existing, servers, managedNames) {
-  const root = asRoot12(existing) ?? {};
-  const managedSet = managedNames ?? new Set(servers.map((s) => s.name));
-  const next = {};
-  if (root.servers && typeof root.servers === "object") {
-    for (const [name, value] of Object.entries(root.servers)) {
-      if (!managedSet.has(name)) next[name] = value;
-    }
-  }
-  for (const server of servers) {
-    next[server.name] = denormalizeMcpEntry(server.transport, server.config, {
-      typeKey: "type"
-    });
-  }
-  return { ...root, servers: next };
+  return projectMcpConfigMap(existing, servers, managedNames, { key: "servers" });
 }
 var VSCODE_AGENT = {
   id: "vscode",
@@ -5233,39 +5224,14 @@ var VSCODE_AGENT = {
 };
 
 // lib/mcp/config-adapters/windsurf.ts
-function asRoot13(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  return value;
-}
 function parse16(value) {
-  const root = asRoot13(value);
-  if (!root?.mcpServers || typeof root.mcpServers !== "object") return [];
-  const out = [];
-  for (const [name, raw] of Object.entries(root.mcpServers)) {
-    const norm = normalizeMcpEntry(raw, { urlKey: "serverUrl" });
-    if (!norm) continue;
-    out.push({ name, transport: norm.transport, config: norm.config });
-  }
-  return dropInvalidDrafts(out);
+  return parseMcpConfigMap(value, { urlKey: "serverUrl" });
 }
 function project13(existing, servers, managedNames) {
-  const root = asRoot13(existing) ?? {};
-  const managedSet = managedNames ?? new Set(servers.map((s) => s.name));
-  const next = {};
-  if (root.mcpServers && typeof root.mcpServers === "object") {
-    for (const [name, value] of Object.entries(root.mcpServers)) {
-      if (!managedSet.has(name)) next[name] = value;
-    }
-  }
-  for (const server of servers) {
-    next[server.name] = denormalizeMcpEntry(server.transport, server.config, {
-      // Windsurf doesn't use a `type` discriminator at all; transport is
-      // inferred from `command` vs `serverUrl`.
-      typeKey: null,
-      urlKey: "serverUrl"
-    });
-  }
-  return { ...root, mcpServers: next };
+  return projectMcpConfigMap(existing, servers, managedNames, {
+    typeKey: null,
+    urlKey: "serverUrl"
+  });
 }
 var WINDSURF_AGENT = {
   id: "windsurf",
@@ -5279,7 +5245,7 @@ var WINDSURF_AGENT = {
 
 // lib/mcp/config-adapters/zed.ts
 var ZED_ONLY_KEYS = ["enabled", "remote"];
-function asRoot14(value) {
+function asRoot7(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value;
 }
@@ -5287,7 +5253,7 @@ function isExtensionEntry(entry) {
   return "settings" in entry && !("command" in entry) && !("url" in entry);
 }
 function parse17(value) {
-  const root = asRoot14(value);
+  const root = asRoot7(value);
   if (!root?.context_servers || typeof root.context_servers !== "object") return [];
   const out = [];
   for (const [name, raw] of Object.entries(root.context_servers)) {
@@ -5302,9 +5268,9 @@ function parse17(value) {
   return dropInvalidDrafts(out);
 }
 function project14(existing, servers, managedNames) {
-  const root = asRoot14(existing) ?? {};
+  const root = asRoot7(existing) ?? {};
   const managedSet = managedNames ?? new Set(servers.map((s) => s.name));
-  const next = {};
+  const next = /* @__PURE__ */ Object.create(null);
   if (root.context_servers && typeof root.context_servers === "object") {
     for (const [name, value] of Object.entries(root.context_servers)) {
       const isExtension = !!value && typeof value === "object" && isExtensionEntry(value);
@@ -5312,7 +5278,7 @@ function project14(existing, servers, managedNames) {
     }
   }
   for (const server of servers) {
-    if (next[server.name] !== void 0) continue;
+    if (Object.hasOwn(next, server.name)) continue;
     next[server.name] = {
       // Zed has a first-class `enabled` flag, so honour the server's own
       // toggle instead of projecting a disabled server as live.
@@ -6174,7 +6140,7 @@ function sanitizeMcpConfig(transport, config) {
   const takenTokens = /* @__PURE__ */ new Set();
   const env = next.env;
   if (env && typeof env === "object" && !Array.isArray(env)) {
-    const blanked = {};
+    const blanked = /* @__PURE__ */ Object.create(null);
     for (const key of Object.keys(env)) {
       const secret = looksSecret(key);
       blanked[key] = "";
@@ -7269,23 +7235,45 @@ function parseMarkdownAgent(id, content) {
   if (disabled === true || disabled === "true") def.disabled = true;
   const color = normalizeAgentColor(data.color);
   if (color) def.color = color;
-  const unsupportedFields = [
-    "memory",
-    "background",
-    "isolation",
-    "hooks",
-    "mcpServers",
-    "permissionMode",
-    "temperature",
-    "mode",
-    "permission"
-  ].filter((key) => {
-    const value = data[key];
-    if (value === void 0 || value === null || value === false) return false;
-    if (typeof value === "string") return value.trim().length > 0;
-    if (Array.isArray(value)) return value.length > 0;
-    return true;
-  });
+  const memory = typeof data.memory === "string" ? data.memory.trim() : "";
+  if (memory === "user" || memory === "project" || memory === "local") def.memory = memory;
+  if (data.background === true || data.background === "true") def.background = true;
+  const omitClaudeMd = data.omitClaudeMd ?? data["omit-claude-md"];
+  if (omitClaudeMd === true || omitClaudeMd === "true") def.omitClaudeMd = true;
+  const permMode = typeof (data.permissionMode ?? data["permission-mode"]) === "string" ? String(data.permissionMode ?? data["permission-mode"]).trim() : "";
+  if (permMode === "default" || permMode === "acceptEdits" || permMode === "bypassPermissions" || permMode === "plan" || permMode === "dontAsk" || permMode === "auto") {
+    def.permissionMode = permMode;
+  }
+  const initialPrompt = data.initialPrompt ?? data["initial-prompt"];
+  if (typeof initialPrompt === "string" && initialPrompt.trim()) {
+    def.initialPrompt = initialPrompt.trim();
+  }
+  if (typeof data.observer === "string" && data.observer.trim()) {
+    def.observer = data.observer.trim();
+  }
+  const observerMessage = data.observerMessage ?? data["observer-message"];
+  if (typeof observerMessage === "string" && observerMessage.trim()) {
+    def.observerMessage = observerMessage.trim();
+  }
+  const rawMcpServers = data.mcpServers ?? data["mcp-servers"];
+  if (Array.isArray(rawMcpServers) && rawMcpServers.length > 0) {
+    const valid = rawMcpServers.filter(
+      (entry) => typeof entry === "string" && entry.trim().length > 0 || entry !== null && typeof entry === "object" && !Array.isArray(entry)
+    );
+    if (valid.length > 0) def.mcpServers = valid;
+  } else if (typeof rawMcpServers === "string" && rawMcpServers.trim()) {
+    const names = normalizeToolList(rawMcpServers);
+    if (names) def.mcpServers = names;
+  }
+  const unsupportedFields = ["isolation", "hooks", "temperature", "mode", "permission"].filter(
+    (key) => {
+      const value = data[key];
+      if (value === void 0 || value === null || value === false) return false;
+      if (typeof value === "string") return value.trim().length > 0;
+      if (Array.isArray(value)) return value.length > 0;
+      return true;
+    }
+  );
   const declaredName = typeof data.name === "string" ? data.name.trim() : "";
   return { id: declaredName || id, def, unsupportedFields };
 }
@@ -7357,12 +7345,10 @@ var HOOK_EVENT_SET = new Set(HOOK_EVENTS);
 // lib/ai/agent/execution/hooks/types.ts
 var DORMANT_HOOK_HANDLER_FIELDS = [
   "args",
-  "if",
   "statusMessage",
   "once",
   "asyncRewake",
-  "shell",
-  "allowedEnvVars"
+  "shell"
 ];
 
 // lib/plugin/convert/delivery.ts
@@ -7487,8 +7473,8 @@ var HOOK_DIALECTS = {
     id: "codex",
     label: "Codex",
     // The events of `hooks/codex-hook-events.json` with a Cognia equivalent
-    // (pinned by the test). `PreModelRequest`, `PostModelRequest` and
-    // `Interrupt` have no Cognia hook event and stay blocking.
+    // (pinned by the test). `PreModelRequest` and `PostModelRequest` have no
+    // Cognia hook event and stay blocking.
     events: identity([
       "SessionStart",
       "UserPromptSubmit",
@@ -7496,6 +7482,7 @@ var HOOK_DIALECTS = {
       "PostToolUse",
       "PermissionRequest",
       "Stop",
+      "Interrupt",
       "SessionEnd",
       "SubagentStart",
       "SubagentStop",
@@ -7828,6 +7815,10 @@ function canonicalHooksToDialect(args) {
         block(sink, location, `${dialect.label} cannot enforce Cognia agent selectors`);
         continue;
       }
+      if (group.toolKinds) {
+        block(sink, location, `${dialect.label} cannot enforce Cognia toolKinds selectors`);
+        continue;
+      }
       const matcher = group.matcher;
       const wildcard = matcher === void 0 || WILDCARD_MATCHERS.has(matcher.trim());
       if (!wildcard && !dialect.claudeToolNames) {
@@ -7856,8 +7847,37 @@ function canonicalHooksToDialect(args) {
           block(sink, location, dialect.commandRule.message);
           continue;
         }
+        const handlerIf = "if" in handler ? handler.if : void 0;
+        const handlerOnFailure = "onFailure" in handler ? handler.onFailure : void 0;
+        if (handlerIf && dialect.id !== "claude-code") {
+          block(
+            sink,
+            location,
+            `${dialect.label} does not evaluate Claude Code handler "if" conditions`
+          );
+          continue;
+        }
+        if (handlerOnFailure === "block" && dialect.id !== "claude-code") {
+          block(sink, location, `${dialect.label} does not enforce onFailure: "block"`);
+          continue;
+        }
+        const handlerAllowedEnvVars = "allowedEnvVars" in handler && Array.isArray(handler.allowedEnvVars) ? handler.allowedEnvVars : void 0;
+        if (handlerAllowedEnvVars?.length && dialect.id !== "claude-code") {
+          block(
+            sink,
+            location,
+            `${dialect.label} does not support Claude Code HTTP allowedEnvVars interpolation`
+          );
+          continue;
+        }
         const projected = { ...handler };
         delete projected.failClosed;
+        if (dialect.id !== "claude-code") {
+          if (projected.onFailure === "continue") delete projected.onFailure;
+          if (Array.isArray(projected.allowedEnvVars) && projected.allowedEnvVars.length === 0) {
+            delete projected.allowedEnvVars;
+          }
+        }
         if (projected.timeout !== void 0)
           projected.timeout = convertTimeout(projected.timeout, "seconds", dialect.timeoutUnit);
         handlers.push(projected);
@@ -8819,12 +8839,12 @@ function adaptSkillSemantics(files, result, target, direction, skillPaths = [...
       const manual = data["disable-model-invocation"];
       if (manual !== void 0 && typeof manual !== "boolean")
         block2(result, "skill-invocation", path, "disable-model-invocation must be a boolean");
-      if (manual === true && (target === "opencode" || target === "agent-plugins")) {
+      if (manual === true && target === "agent-plugins") {
         block2(
           result,
           "skill-invocation",
           path,
-          target === "opencode" ? "OpenCode ignores disable-model-invocation; manual-only activation cannot be preserved" : "Agent Plugins does not define a host-independent manual invocation policy"
+          "Agent Plugins does not define a host-independent manual invocation policy"
         );
       }
       if (direction === "export" && target === "devin" && typeof manual === "boolean") {
@@ -8833,8 +8853,6 @@ function adaptSkillSemantics(files, result, target, direction, skillPaths = [...
         changed = true;
       }
       const directoryName = path.split("/").at(-2);
-      if (direction === "import" && target === "opencode" && directoryName && data.name !== directoryName)
-        block2(result, "skill-name", path, "OpenCode skill names must match their directory");
       if (direction === "export") {
         if (typeof data.name !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(data.name) || data.name.length > 64)
           block2(
@@ -8909,9 +8927,22 @@ function mcpServers(documents, target, result, version) {
         );
     } else if (target !== "opencode")
       checkFields(document.value, ["$schema", "mcpServers"], document.path, result);
-    const servers = target === "opencode" ? document.value.mcp ?? {} : document.value.mcpServers ?? {};
-    if (!object(servers)) throw new Error(`${document.path} servers must be an object`);
+    const rawServers = target === "opencode" ? document.value.mcp ?? {} : document.value.mcpServers ?? {};
+    if (!object(rawServers)) throw new Error(`${document.path} servers must be an object`);
+    let servers = rawServers;
+    if (target === "opencode" && object(rawServers.servers)) {
+      servers = rawServers.servers;
+      if (rawServers.timeout !== void 0) {
+        warn2(
+          result,
+          "mcp",
+          `${document.path}.mcp.timeout`,
+          "OpenCode's global MCP timeout settings are not projected; Cognia applies its own MCP timeouts"
+        );
+      }
+    }
     for (const [name, value] of Object.entries(servers)) {
+      if (target === "opencode" && (name === "servers" || name === "timeout")) continue;
       if (!object(value)) throw new Error(`MCP server ${name} must be an object`);
       let server = { ...value };
       const location = `${document.path}.${name}`;
@@ -9006,10 +9037,37 @@ function mcpServers(documents, target, result, version) {
   return output2;
 }
 function openCodeServer(name, server, location, result) {
-  const allowed = server.type === "remote" ? ["type", "url", "enabled", "headers", "oauth", "timeout"] : ["type", "command", "cwd", "environment", "enabled", "timeout"];
+  const allowed = server.type === "remote" ? [
+    "type",
+    "url",
+    "enabled",
+    "disabled",
+    "headers",
+    "oauth",
+    "timeout",
+    "codemode",
+    "protocol",
+    "pool"
+  ] : [
+    "type",
+    "command",
+    "cwd",
+    "environment",
+    "enabled",
+    "disabled",
+    "timeout",
+    "codemode",
+    "protocol",
+    "pool"
+  ];
   checkFields(server, allowed, `mcp.${name}`, result);
-  if (server.enabled === false)
-    block2(result, "mcp", `mcp.${name}.enabled`, "Disabled-server state cannot be discarded");
+  if (server.enabled === false || server.disabled === true)
+    block2(
+      result,
+      "mcp",
+      `mcp.${name}.${server.disabled === true ? "disabled" : "enabled"}`,
+      "Disabled-server state cannot be discarded"
+    );
   if (server.timeout !== void 0 && server.timeout !== 5e3)
     warn2(
       result,
@@ -9916,7 +9974,10 @@ function projectPlatformBundle(files, target, options2 = {}) {
         const data = { description: parsed.data.description, mode: "subagent" };
         result.files.set(`.opencode/agents/${id}.md`, import_gray_matter4.default.stringify(parsed.content, data));
       }
-      save(result.files, "opencode.json", { $schema: "https://opencode.ai/config.json", mcp });
+      save(result.files, "opencode.json", {
+        $schema: "https://opencode.ai/config.json",
+        mcp: Object.keys(mcp).length ? { servers: mcp } : {}
+      });
     } else if (target === "agent-plugins" || target === "copilot") {
       save(result.files, "plugin.json", { $schema: AGENT_PLUGINS_SCHEMA, ...metadata });
       if (Object.keys(servers).length) {
@@ -11435,7 +11496,9 @@ function convertHookDocuments(args) {
             const supported = /* @__PURE__ */ new Set([
               "type",
               "timeout",
-              ...type === "command" ? ["command", "async"] : type === "http" || type === "webhook" ? ["url", "headers"] : type === "prompt" || type === "agent" ? ["prompt", "model"] : type === "mcp_tool" ? ["server", "tool", "input"] : []
+              "if",
+              "onFailure",
+              ...type === "command" ? ["command", "async"] : type === "http" || type === "webhook" ? ["url", "headers", "allowedEnvVars"] : type === "prompt" || type === "agent" ? ["prompt", "model"] : type === "mcp_tool" ? ["server", "tool", "input"] : []
             ]);
             const unknown = Object.keys(record).filter(
               (key) => !supported.has(key) && !DORMANT_HOOK_HANDLER_FIELDS.includes(key)
@@ -11449,11 +11512,13 @@ function convertHookDocuments(args) {
               });
               usable = false;
             }
-            if (record.timeout !== void 0 && (typeof record.timeout !== "number" || !Number.isFinite(record.timeout) || record.timeout <= 0) || record.async !== void 0 && typeof record.async !== "boolean") {
+            if (record.timeout !== void 0 && (typeof record.timeout !== "number" || !Number.isFinite(record.timeout) || record.timeout <= 0) || record.async !== void 0 && typeof record.async !== "boolean" || record.if !== void 0 && typeof record.if !== "string" || record.onFailure !== void 0 && record.onFailure !== "continue" && record.onFailure !== "block" || record.allowedEnvVars !== void 0 && (!Array.isArray(record.allowedEnvVars) || !record.allowedEnvVars.every(
+              (v) => typeof v === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(v)
+            ))) {
               report.blocking.push({
                 capability: "commandHooks",
                 path: document.path,
-                message: "Hook timeout must be a positive number and async must be boolean",
+                message: "Hook fields must have valid types (positive timeout, boolean async, string if, continue|block onFailure, valid env var names in allowedEnvVars)",
                 blocking: true
               });
               usable = false;

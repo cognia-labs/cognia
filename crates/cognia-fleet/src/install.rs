@@ -146,6 +146,9 @@ pub fn hook_forwarder_script(agent: &str, env_vars: &[&str]) -> String {
 # Forwards {agent} hook events to the Cognia fleet monitor.
 # Fail-open by design: every early-exit path exits 0 so a stopped Cognia
 # never blocks or slows the agent beyond the curl timeout.
+# Never re-enter from Cognia's own hook runner (Desktop/CLI/Sidecar sessions
+# reading ~/.claude/settings.json must not masquerade as standalone {agent}).
+[ -n "${{COGNIA_HOOK_RUNNER:-}}" ] && exit 0
 CFG="${{COGNIA_HOME:-$HOME/.cognia}}/agent-monitor.json"
 [ -r "$CFG" ] || exit 0
 PORT=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$CFG")
@@ -235,8 +238,21 @@ pub fn claude_hook_script_status() -> ScriptStatus {
 }
 
 fn claude_hook_script_status_at(base: &Path) -> ScriptStatus {
-    match std::fs::read_to_string(claude_hook_script_path_at(base)) {
-        Ok(contents) if contents.contains(MANAGED_MARKER) => ScriptStatus::Installed,
+    let path = claude_hook_script_path_at(base);
+    let expected = claude_hook_script(super::terminal::CAPTURED_ENV_VARS);
+    match std::fs::read_to_string(&path) {
+        Ok(contents) if contents == expected => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if std::fs::metadata(&path)
+                    .is_ok_and(|meta| meta.permissions().mode() & 0o111 == 0)
+                {
+                    return ScriptStatus::Stale;
+                }
+            }
+            ScriptStatus::Installed
+        }
         Ok(_) => ScriptStatus::Stale,
         Err(_) => ScriptStatus::Missing,
     }
@@ -309,6 +325,8 @@ mod tests {
         assert!(script.contains(r#"[ -r "$CFG" ] || exit 0"#));
         assert!(script.contains(r#") || exit 0"#));
         assert!(script.trim_end().ends_with("exit 0"));
+        // Re-entrancy guard prevents Cognia's own hook runners from masquerading as external agents.
+        assert!(script.contains(r#"[ -n "${COGNIA_HOOK_RUNNER:-}" ] && exit 0"#));
         // COGNIA_HOME override honored (matches agents::paths::cognia_home).
         assert!(script.contains(r#"CFG="${COGNIA_HOME:-$HOME/.cognia}/agent-monitor.json""#));
         // Timeout ladder: fire 0.4s, wait 25s.
@@ -451,6 +469,7 @@ mod tests {
         let mut child = std::process::Command::new("sh")
             .arg(&script)
             .arg("PreToolUse")
+            .env_remove("COGNIA_HOOK_RUNNER")
             .env("PATH", path_env)
             .env("COGNIA_HOME", tmp.path())
             .env("CAPTURE", &capture)
@@ -485,5 +504,40 @@ mod tests {
         assert_eq!(parsed["env"]["TERM_SESSION_ID"], "he said \"hi\" \\ bye");
         assert_eq!(parsed["payload"]["session_id"], "s1");
         assert_eq!(parsed["payload"]["tool_input"]["command"], "ls");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn generated_script_exits_early_when_invoked_by_cognia_hook_runner() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let script = write_claude_hook_script_at(tmp.path()).unwrap();
+        write_monitor_config_at(tmp.path(), 7890, "tok123", None).unwrap();
+
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let capture = tmp.path().join("captured.json");
+        let stub = bin.join("curl");
+        std::fs::write(&stub, "#!/bin/sh\necho called > \"$CAPTURE\"\nexit 0\n").unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let path_env = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let out = std::process::Command::new("sh")
+            .arg(&script)
+            .arg("PermissionRequest")
+            .arg("wait")
+            .env("PATH", path_env)
+            .env("COGNIA_HOME", tmp.path())
+            .env("COGNIA_HOOK_RUNNER", "1")
+            .env("CAPTURE", &capture)
+            .output()
+            .expect("spawn script");
+        assert!(out.status.success());
+        assert!(out.stdout.is_empty());
+        assert!(
+            !capture.exists(),
+            "curl must not run when COGNIA_HOOK_RUNNER is set"
+        );
     }
 }

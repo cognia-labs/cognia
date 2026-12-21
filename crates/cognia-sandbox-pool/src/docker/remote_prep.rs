@@ -862,7 +862,8 @@ impl DockerSandboxBackend {
             .as_deref()
             .map(|key| remote.standby.observe(key, remote.provisioner.as_ref()));
         let standby = if let Some(scope) = &scope {
-            self.claim_standby(scope, &mut request).await
+            self.claim_standby(scope, &mut request, ask.origin, &mut leases._prepare)
+                .await
         } else {
             None
         };
@@ -1307,8 +1308,11 @@ impl DockerSandboxBackend {
         let mut full_since: Option<std::time::Instant> = None;
         let (slot, instance) = loop {
             let slot = self.remote_lease(ask, queue, prepare).await?;
+            remote.standby.before_create(remote).await;
+            let started = tokio::time::Instant::now();
             match remote.provisioner.provision(request).await {
                 Ok(instance) => {
+                    remote.standby.record_ready(started.elapsed());
                     if let Some(since) = full_since {
                         ask.waits.record(ReceiptWait {
                             queued_ms: super::receipts::elapsed_ms(since),
@@ -1599,6 +1603,9 @@ impl DockerSandboxBackend {
                 return false;
             }
             if let Some(remote) = self.remote.as_ref() {
+                if remote.provisioner.prewarm_secs().is_some() {
+                    remote.standby.refresh_pressure(remote).await;
+                }
                 let released = remote.instances.lock().remove(instance).is_some();
                 if released && remote.provisioner.prewarm_secs().is_some() {
                     remote.standby.capacity_released();
@@ -3460,7 +3467,8 @@ mod tests {
             "namespace":"sandbox-bench","connection":"kubeconfig",
             "prewarmSecs":120,"prewarmMaxPods":cap,"podReadyTimeoutSecs":60,
             "maxConcurrentPrepares":std::env::var("COGNIA_LIVE_PREPARES").ok().map(|v| v.parse::<u8>().unwrap()),
-            "singleInitBundleDigest":std::env::var_os("COGNIA_LIVE_SINGLE_INIT").map(|_|var("COGNIA_LIVE_BUNDLE"))
+            "singleInitBundleDigest":std::env::var_os("COGNIA_LIVE_SINGLE_INIT").map(|_|var("COGNIA_LIVE_BUNDLE")),
+            "imageVolumeBundleDigest":std::env::var_os("COGNIA_LIVE_IMAGE_VOLUME").map(|_|var("COGNIA_LIVE_BUNDLE"))
         }))
         .unwrap();
         let config = driver_config();
@@ -3603,16 +3611,21 @@ mod tests {
             // request the next. This exercises foreground queueing during
             // refill, including real cancellation and UID-guarded disposal.
             let paired = std::env::var_os("COGNIA_LIVE_BACK_TO_BACK").is_some();
+            let scopes = std::env::var("COGNIA_LIVE_SCOPES")
+                .map(|s| s.parse::<usize>().unwrap())
+                .unwrap_or(1);
+            assert!((1..=width).contains(&scopes) && (paired || scopes == 1));
             let mut previous = Vec::new();
             assert!(driver.api.list_owned().await.unwrap().is_empty());
             for round in 0..count {
                 let started = Instant::now();
                 let before = remote.ledger.view().held.instances;
-                let run = || async {
+                let run = async |index: usize| {
+                    let owner = index % scopes;
                     let ask = LeaseAsk {
                         request: ask.request,
                         origin: ask.origin,
-                        owner: ask.owner.clone(),
+                        owner: format!("bench-{owner}"),
                         agent_id: ask.agent_id.clone(),
                         sink: None,
                         waits: Default::default(),
@@ -3635,7 +3648,15 @@ mod tests {
                     }
                     let scope = prewarm::scope(remote, &request, &source(), &ask, false).unwrap();
                     remote.standby.observe(&scope, remote.provisioner.as_ref());
-                    let ready = driver.claim_standby(&scope, &mut request).await;
+                    let queued = std::cell::Cell::new(None);
+                    let (ready, requeue) = prewarm::REQUEUE_WAIT
+                        .scope(queued, async {
+                            let ready = driver
+                                .claim_standby(&scope, &mut request, ask.origin, &mut permit)
+                                .await;
+                            (ready, prewarm::REQUEUE_WAIT.with(std::cell::Cell::get))
+                        })
+                        .await;
                     let hit = ready.is_some();
                     let id = match ready {
                         Some(id) => id,
@@ -3645,6 +3666,10 @@ mod tests {
                             .unwrap(),
                     };
                     let ready_ms = started.elapsed().as_millis();
+                    if hit {
+                        let instances = remote.instances.lock();
+                        assert_eq!(instances[&id]._lease.owner(), ask.owner);
+                    }
                     let key = &request.labels[RUNTIME_KEY_LABEL];
                     let health = if health_mode == Some(true) {
                         provider.release_and_probe(&id, &request).await.unwrap()
@@ -3680,7 +3705,7 @@ mod tests {
                     }
                     eprintln!(
                         "burst {}",
-                        json!({"width":width,"round":round,"admitted":admitted_ms,"capacityWait":ask.waits.summary().map_or(0, |w| w.queued_ms),"hit":hit,"ready":ready_ms,"release":release_ms,"verified":started.elapsed().as_millis(),"pod":id})
+                        json!({"width":width,"round":round,"owner":owner,"admitted":admitted_ms,"requeue":requeue.map(|d| d.as_millis()),"capacityWait":ask.waits.summary().map_or(0, |w| w.queued_ms),"hit":hit,"ready":ready_ms,"release":release_ms,"verified":started.elapsed().as_millis(),"pod":id})
                     );
                     if round + 1 < count {
                         driver.refill_standby(scope, &request, &ask);
@@ -3688,7 +3713,7 @@ mod tests {
                     drop(permit);
                     id
                 };
-                let ids = join_all((0..width).map(|_| run())).await;
+                let ids = join_all((0..width).map(|index| run(index))).await;
                 for id in &ids {
                     assert!(seen.insert(id.clone()));
                 }
@@ -3726,7 +3751,22 @@ mod tests {
                 if paired && round + 1 < count && gap_ms > 0 {
                     tokio::time::sleep(Duration::from_millis(gap_ms)).await;
                 }
-                let idle = remote.ledger.view().held;
+                // A fill charges before its Pod exists and can start during
+                // LIST. Require exact agreement across a stable snapshot.
+                let reconcile = Instant::now() + Duration::from_secs(2);
+                let idle = loop {
+                    let before_list = remote.ledger.view().held;
+                    let pods = driver.api.list_owned().await.unwrap().len() as u64;
+                    let after_list = remote.ledger.view().held;
+                    if before_list == after_list && after_list.instances == pods {
+                        break before_list;
+                    }
+                    assert!(
+                        Instant::now() < reconcile,
+                        "ledger {before_list:?} -> {after_list:?}, observed {pods} Pods"
+                    );
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                };
                 if !paired {
                     let expected = if round + 1 == count {
                         0
@@ -3735,17 +3775,18 @@ mod tests {
                     };
                     assert_eq!(idle.instances, expected as u64);
                 }
-                assert_eq!(
-                    idle.instances,
-                    driver.api.list_owned().await.unwrap().len() as u64
-                );
                 let mut mismatch = make_request();
-                assert!(driver.claim_standby("other", &mut mismatch).await.is_none());
+                assert!(driver
+                    .claim_standby("other", &mut mismatch, ask.origin, &mut None)
+                    .await
+                    .is_none());
                 eprintln!(
                     "window {}",
                     json!({"width":width,"round":round,"before":before,"held":held,"idle":idle,"refill":refill,"cleanup":cleanup_ms,"total":started.elapsed().as_millis()})
                 );
             }
+            let (delayed, limited) = remote.standby.decisions();
+            eprintln!("creation feedback: delayed={delayed} limited={limited}");
             driver.drain_standby().await.unwrap();
             assert_eq!(remote.ledger.view().held.instances, 0);
             assert!(driver.api.list_owned().await.unwrap().is_empty());
@@ -3803,12 +3844,18 @@ mod tests {
                 if warm {
                     driver.refill_standby(scope.clone(), &request, &ask);
                     assert!(remote.standby.ready().await);
-                    assert!(driver.claim_standby("other", &mut request).await.is_none());
+                    assert!(driver
+                        .claim_standby("other", &mut request, ask.origin, &mut None)
+                        .await
+                        .is_none());
                 }
                 let prep_ms = prior.elapsed().as_millis();
                 let start = Instant::now();
                 let id = if warm {
-                    driver.claim_standby(&scope, &mut request).await.unwrap()
+                    driver
+                        .claim_standby(&scope, &mut request, ask.origin, &mut None)
+                        .await
+                        .unwrap()
                 } else {
                     driver
                         .provision_instance(&request, false, &ask, &mut None)
@@ -3818,7 +3865,10 @@ mod tests {
                 let ready_ms = start.elapsed().as_millis();
                 assert!(seen.insert(id.clone()));
                 assert_eq!(remote.ledger.view().held.instances, 1);
-                assert!(driver.claim_standby(&scope, &mut request).await.is_none());
+                assert!(driver
+                    .claim_standby(&scope, &mut request, ask.origin, &mut None)
+                    .await
+                    .is_none());
                 let check = Instant::now();
                 if pair == 0 {
                     eprintln!("idle warm={warm} {}",exec(&id,"test -z \"$(ls -A /workspace)\"; cd /sys/fs/cgroup; cat memory.current cpu.stat; sleep 1; cat memory.current cpu.stat"));
@@ -3911,10 +3961,7 @@ mod tests {
         let parts = remote.backend.remote.as_ref().unwrap();
         assert!(parts.standby.ready().await);
         *remote.fake.prewarm_max_pods.lock() = 2;
-        let request = remote.fake.provisions.lock()[0].clone();
-        let mut owner = ask(&remote, "next");
-        owner.owner = "second".to_owned();
-        let scope = prewarm::scope(parts, &request, &source(), &owner, false).unwrap();
+        let (request, owner, scope) = standby_request(&remote, "second");
         remote.backend.refill_standby(scope, &request, &owner);
         assert_eq!(parts.ledger.view().held.instances, 3);
         let mut demand = ask(&remote, "large");
@@ -3926,14 +3973,27 @@ mod tests {
         remote.backend.kill_all().await.unwrap();
     }
 
+    fn standby_request(remote: &Remote, owner: &str) -> (ProvisionRequest, LeaseAsk, String) {
+        let parts = remote.backend.remote.as_ref().unwrap();
+        let request = remote.fake.provisions.lock()[0].clone();
+        let mut next = ask(remote, "next");
+        next.owner = owner.to_owned();
+        let scope = prewarm::scope(parts, &request, &source(), &next, false).unwrap();
+        (request, next, scope)
+    }
+
     async fn capped_refill(latency: Duration, count: usize) -> Remote {
+        capped_refill_with_budget(latency, count, 9).await
+    }
+
+    async fn elastic_fixture(latency: Duration, count: usize, budget: u32) -> Remote {
         let fake = FakeRemote::with("fake", |fake| {
             fake.max_concurrent_prepares = Some(8);
             fake.standby_latency = latency;
         });
         let mut env = spec(EgressTier::Off, None);
         env.container_env.clear();
-        let remote = Remote::new(fake, env.clone(), 9);
+        let remote = Remote::new(fake, env.clone(), budget);
         for index in 0..count {
             remote
                 .spawn(remote_config(&format!("run-{index}"), &env))
@@ -3942,28 +4002,228 @@ mod tests {
         }
         *remote.fake.prewarm_secs.lock() = Some(30);
         *remote.fake.prewarm_max_pods.lock() = 4;
+        remote
+    }
+
+    async fn capped_refill_with_budget(latency: Duration, count: usize, budget: u32) -> Remote {
+        let remote = elastic_fixture(latency, count, budget).await;
         let parts = remote.backend.remote.as_ref().unwrap();
-        let request = remote.fake.provisions.lock()[0].clone();
-        let owner = ask(&remote, "next");
-        let scope = prewarm::scope(parts, &request, &source(), &owner, false).unwrap();
+        let (request, owner, scope) = standby_request(&remote, "host");
         for _ in 0..4 {
             parts.standby.observe(&scope, remote.fake.as_ref());
         }
         remote.backend.refill_standby(scope, &request, &owner);
-        assert_eq!(parts.standby.count(), (8 - count).min(2));
+        assert_eq!(parts.standby.count(), (budget as usize - 1 - count).min(2));
         remote
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_success_can_start_refill_before_the_base_window_returns() {
+        for (budget, fills) in [(3, 0), (9, 1)] {
+            let fake = FakeRemote::with("fake", |fake| {
+                fake.max_concurrent_prepares = Some(8);
+                fake.standby_latency = Duration::from_secs(1);
+            });
+            *fake.prewarm_secs.lock() = Some(30);
+            *fake.prewarm_max_pods.lock() = 4;
+            let mut env = spec(EgressTier::Off, None);
+            env.container_env.clear();
+            let remote = Remote::new(fake, env.clone(), budget);
+            let driver = &remote.backend;
+            let parts = driver.remote.as_ref().unwrap();
+            let mut busy = Vec::new();
+            for _ in 0..3 {
+                busy.push(driver.preparation_slot().await);
+            }
+            remote.spawn(remote_config("first", &env)).await.unwrap();
+            let foreground =
+                tokio::time::timeout(Duration::from_millis(5), driver.preparation_slot())
+                    .await
+                    .unwrap();
+            assert_eq!(parts.standby.count(), fills);
+            assert_eq!(parts.ledger.view().held.instances, 1 + fills as u64);
+            drop(foreground);
+            drop(busy);
+            assert_eq!(parts.standby.ready().await, fills != 0);
+            remote.backend.kill_all().await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn saturated_bursts_leave_only_one_slow_fill_ahead_of_the_next_wave() {
+        let remote = capped_refill_with_budget(Duration::from_secs(2), 8, 17).await;
+        let driver = &remote.backend;
+        let parts = driver.remote.as_ref().unwrap();
+        assert!(parts.standby.ready().await);
+        let (request, owner, scope) = standby_request(&remote, "host");
+        for _ in 0..2 {
+            assert!(driver
+                .claim_standby(&scope, &mut request.clone(), Origin::Derived, &mut None)
+                .await
+                .is_some());
+        }
+        let busy = driver.preparation_slot().await;
+        driver.refill_standby(scope, &request, &owner);
+        assert_eq!(parts.standby.count(), 1);
+        drop(busy);
+        assert!(driver.destroy_instance("instance-1").await);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(parts.standby.count(), 2, "keep the base window free");
+        assert!(driver.destroy_instance("instance-2").await);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(parts.standby.count(), 4);
+        driver.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn recovery_counts_parked_permits_while_two_creates_are_busy() {
+        let remote = capped_refill_with_budget(Duration::from_secs(2), 8, 17).await;
+        let driver = &remote.backend;
+        let parts = driver.remote.as_ref().unwrap();
+        driver.adjust_preparations();
+        assert_eq!(driver.prepare_slots.available_permits(), 2);
+        assert!(driver.destroy_instance("instance-1").await);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(parts.standby.count(), 4);
+        assert_eq!(parts.ledger.view().held.instances, 11);
+        assert!(parts.standby.ready().await);
+        assert!(!parts.standby.retry_pending());
+        driver.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn foreign_blanks_are_charged_but_never_counted_as_foreground_or_claimed() {
+        let remote = elastic_fixture(Duration::from_secs(1), 7, 17).await;
+        let driver = &remote.backend;
+        let parts = driver.remote.as_ref().unwrap();
+        let (request, other, foreign) = standby_request(&remote, "other");
+        driver.refill_standby(foreign.clone(), &request, &other);
+        assert!(parts.standby.ready().await);
+        let (_, owner, scope) = standby_request(&remote, "host");
+        assert!(driver
+            .claim_standby(&scope, &mut request.clone(), Origin::Derived, &mut None)
+            .await
+            .is_none());
+        for _ in 0..4 {
+            parts.standby.observe(&scope, remote.fake.as_ref());
+        }
+        let busy = driver.preparation_slot().await;
+        driver.refill_standby(scope, &request, &owner);
+        assert_eq!(parts.standby.count(), 3);
+        assert_eq!(parts.ledger.view().held.instances, 10);
+        assert!(driver
+            .claim_standby(&foreign, &mut request.clone(), Origin::Derived, &mut None)
+            .await
+            .is_some());
+        drop(busy);
+        driver.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn saturated_refill_limits_unfinished_creates_instead_of_ready_inventory() {
+        let remote = elastic_fixture(Duration::from_secs(1), 8, 17).await;
+        let driver = &remote.backend;
+        let parts = driver.remote.as_ref().unwrap();
+        let (request, owner, scope) = standby_request(&remote, "host");
+        for _ in 0..4 {
+            parts.standby.observe(&scope, remote.fake.as_ref());
+        }
+        let busy = driver.preparation_slot().await;
+        driver.refill_standby(scope, &request, &owner);
+        assert_eq!(parts.standby.count(), 1);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert_eq!(parts.standby.count(), 2);
+        assert!(parts.standby.ready().await);
+        assert_eq!(parts.standby.count(), 2);
+        drop(busy);
+        driver.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_inflight_creates_do_not_double_on_a_capacity_release() {
+        let remote = capped_refill_with_budget(Duration::from_secs(3), 8, 17).await;
+        let driver = &remote.backend;
+        let pool = &driver.remote.as_ref().unwrap().standby;
+        tokio::time::sleep(Duration::from_millis(2600)).await;
+        assert!(driver.destroy_instance("instance-1").await);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(pool.count(), 2);
+        // Recovery must still converge after the original workers report ready.
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        assert_eq!(pool.count(), 4);
+        assert!(pool.ready().await);
+        driver.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_recovery_batch_overlaps_slow_fills_only_with_a_free_foreground_window() {
+        for busy in [false, true] {
+            let remote = capped_refill_with_budget(Duration::from_secs(2), 8, 17).await;
+            let driver = &remote.backend;
+            let parts = driver.remote.as_ref().unwrap();
+            let held = if busy {
+                Some(driver.preparation_slot().await)
+            } else {
+                None
+            };
+            assert!(driver.destroy_instance("instance-1").await);
+            tokio::time::sleep(Duration::from_millis(if busy { 300 } else { 50 })).await;
+            let expected = if busy { 2 } else { 4 };
+            assert_eq!(parts.standby.count(), expected);
+            assert_eq!(parts.ledger.view().held.instances, 7 + expected as u64);
+            if !busy {
+                let mut permits = Vec::new();
+                for _ in 0..4 {
+                    permits.push(
+                        tokio::time::timeout(Duration::from_millis(10), driver.preparation_slot())
+                            .await
+                            .unwrap(),
+                    );
+                }
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(10), driver.preparation_slot())
+                        .await
+                        .is_err()
+                );
+            }
+            drop(held);
+            if busy {
+                assert!(driver.destroy_instance("instance-2").await);
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                assert_eq!(parts.standby.count(), 4);
+                assert_eq!(parts.ledger.view().held.instances, 10);
+            }
+            driver.kill_all().await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn confirmed_release_restores_the_burst_before_the_last_foreground_exit() {
+        let remote = capped_refill_with_budget(Duration::ZERO, 8, 17).await;
+        let parts = remote.backend.remote.as_ref().unwrap();
+        assert!(parts.standby.ready().await);
+        assert_eq!(parts.standby.count(), 2);
+        assert!(remote.backend.destroy_instance("instance-1").await);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(parts.standby.ready().await);
+        assert_eq!(parts.standby.count(), 4);
+        assert_eq!(parts.ledger.view().held.instances, 11);
+        assert!(!parts.standby.retry_pending());
+        remote.backend.kill_all().await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
     async fn verifying_one_fill_does_not_reserve_the_next() {
         let remote = capped_refill(Duration::from_millis(60), 6).await;
-        let parts = remote.backend.remote.as_ref().unwrap();
-        let mut first = remote.fake.provisions.lock()[0].clone();
+        let (mut first, _, scope) = standby_request(&remote, "host");
         let mut second = first.clone();
-        let scope = prewarm::scope(parts, &first, &source(), &ask(&remote, "next"), false).unwrap();
         *remote.fake.delay_verification.lock() = true;
         {
-            let slow = remote.backend.claim_standby(&scope, &mut first);
+            let mut permit = None;
+            let slow =
+                remote
+                    .backend
+                    .claim_standby(&scope, &mut first, Origin::Derived, &mut permit);
             tokio::pin!(slow);
             tokio::select! {
                 _ = &mut slow => panic!("expected delayed verification"),
@@ -3972,20 +4232,20 @@ mod tests {
             *remote.fake.delay_verification.lock() = false;
             assert!(remote
                 .backend
-                .claim_standby(&scope, &mut second)
+                .claim_standby(&scope, &mut second, Origin::Derived, &mut None)
                 .await
                 .is_some());
         }
         // Cancellation releases the unconsumed entry for a fresh check.
         assert!(remote
             .backend
-            .claim_standby(&scope, &mut first)
+            .claim_standby(&scope, &mut first, Origin::Derived, &mut None)
             .await
             .is_some());
         assert_ne!(first.name, second.name);
         assert!(remote
             .backend
-            .claim_standby(&scope, &mut first)
+            .claim_standby(&scope, &mut first, Origin::Derived, &mut None)
             .await
             .is_none());
         remote.backend.kill_all().await.unwrap();
@@ -3995,19 +4255,17 @@ mod tests {
     async fn tight_capacity_can_claim_a_matching_fill_before_starting_another_pod() {
         let remote = capped_refill(Duration::from_millis(60), 7).await;
         let parts = remote.backend.remote.as_ref().unwrap();
-        let mut request = remote.fake.provisions.lock()[0].clone();
-        let owner = ask(&remote, "next");
-        let scope = prewarm::scope(parts, &request, &source(), &owner, false).unwrap();
+        let (mut request, _, scope) = standby_request(&remote, "host");
         let start = tokio::time::Instant::now();
         assert!(remote
             .backend
-            .claim_standby("different", &mut request)
+            .claim_standby("different", &mut request, Origin::Derived, &mut None)
             .await
             .is_none());
         assert_eq!(start.elapsed(), Duration::ZERO);
         assert!(remote
             .backend
-            .claim_standby(&scope, &mut request)
+            .claim_standby(&scope, &mut request, Origin::Derived, &mut None)
             .await
             .is_some());
         assert_eq!(parts.ledger.view().held.instances, 8);
@@ -4024,15 +4282,68 @@ mod tests {
         ] {
             let remote = capped_refill(Duration::from_millis(latency), 7).await;
             let parts = remote.backend.remote.as_ref().unwrap();
-            let mut request = remote.fake.provisions.lock()[0].clone();
-            let owner = ask(&remote, "next");
-            let scope = prewarm::scope(parts, &request, &source(), &owner, false).unwrap();
+            let (mut request, _, scope) = standby_request(&remote, "host");
             tokio::time::sleep(Duration::from_millis(age)).await;
             let start = tokio::time::Instant::now();
-            let claimed = remote.backend.claim_standby(&scope, &mut request).await;
+            let claimed = remote
+                .backend
+                .claim_standby(&scope, &mut request, Origin::Derived, &mut None)
+                .await;
             assert_eq!(claimed.is_some(), should_claim);
             assert!(start.elapsed().as_millis().abs_diff(expected_wait) <= 5);
             assert_eq!(parts.ledger.view().held.instances, 8);
+            remote.backend.kill_all().await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn last_slot_under_permit_pressure_preserves_a_matching_fill_for_the_burst() {
+        let remote = capped_refill(Duration::from_millis(1_300), 7).await;
+        let driver = &remote.backend;
+        let (mut request, _, scope) = standby_request(&remote, "host");
+        let mut busy = Vec::new();
+        for _ in 1..MAX_CONCURRENT_PREPARES {
+            busy.push(driver.preparation_slot().await);
+        }
+        assert_eq!(driver.prepare_slots.available_permits(), 0);
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let start = tokio::time::Instant::now();
+        assert!(driver
+            .claim_standby(&scope, &mut request, Origin::Derived, &mut None)
+            .await
+            .is_some());
+        assert!(start.elapsed().as_millis().abs_diff(500) <= 5);
+        assert_eq!(
+            driver.remote.as_ref().unwrap().ledger.view().held.instances,
+            8
+        );
+        drop(busy);
+        driver.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn full_quota_prefers_a_matching_fill_to_discard_and_recreate() {
+        for (latency, claimed) in [(700, true), (1_500, false)] {
+            let remote = capped_refill(Duration::from_millis(latency), 7).await;
+            let parts = remote.backend.remote.as_ref().unwrap();
+            let (mut request, owner, scope) = standby_request(&remote, "host");
+            let last = parts.ledger.charge_existing("last", owner.request, "other");
+            assert_eq!(parts.ledger.view().held.instances, 9);
+            let start = tokio::time::Instant::now();
+            let result = remote
+                .backend
+                .claim_standby(&scope, &mut request, Origin::Derived, &mut None)
+                .await;
+            assert_eq!(result.is_some(), claimed);
+            assert!(
+                start
+                    .elapsed()
+                    .as_millis()
+                    .abs_diff(latency.min(1_000) as u128)
+                    <= 5
+            );
+            assert_eq!(parts.ledger.view().held.instances, 9);
+            drop(last);
             remote.backend.kill_all().await.unwrap();
         }
     }
@@ -4042,13 +4353,11 @@ mod tests {
         for count in [2, 7] {
             let remote = capped_refill(Duration::from_secs(2), count).await;
             let parts = remote.backend.remote.as_ref().unwrap();
-            let mut request = remote.fake.provisions.lock()[0].clone();
-            let owner = ask(&remote, "next");
-            let scope = prewarm::scope(parts, &request, &source(), &owner, false).unwrap();
+            let (mut request, _, scope) = standby_request(&remote, "host");
             let start = tokio::time::Instant::now();
             assert!(remote
                 .backend
-                .claim_standby(&scope, &mut request)
+                .claim_standby(&scope, &mut request, Origin::Derived, &mut None)
                 .await
                 .is_none());
             if count == 2 {
@@ -4127,15 +4436,362 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn high_prepare_limit_recovers_if_initial_creates_outlive_release() {
-        let remote = capped_refill(Duration::from_secs(2), 2).await;
+    async fn recovery_preserves_the_base_window_until_the_full_batch_fits() {
+        let remote = capped_refill_with_budget(Duration::from_secs(2), 6, 7).await;
         let parts = remote.backend.remote.as_ref().unwrap();
-        assert!(remote.backend.destroy_instance("instance-1").await);
-        assert!(remote.backend.destroy_instance("instance-2").await);
+        for i in 1..=6 {
+            assert!(
+                remote
+                    .backend
+                    .destroy_instance(&format!("instance-{i}"))
+                    .await
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(parts.standby.count(), 2);
+        assert!(parts.standby.retry_pending());
         tokio::time::sleep(Duration::from_secs(5)).await;
         assert!(parts.standby.ready().await);
         assert_eq!(parts.standby.count(), 4);
+        assert!(!parts.standby.retry_pending());
         remote.backend.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn high_prepare_limit_recovers_if_initial_creates_outlive_release() {
+        for busy in [false, true] {
+            let remote = capped_refill(Duration::from_secs(2), 2).await;
+            let parts = remote.backend.remote.as_ref().unwrap();
+            let permit = if busy {
+                Some(remote.backend.preparation_slot().await)
+            } else {
+                None
+            };
+            assert!(remote.backend.destroy_instance("instance-1").await);
+            assert!(remote.backend.destroy_instance("instance-2").await);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            drop(permit);
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            assert!(parts.standby.ready().await);
+            assert_eq!(parts.standby.count(), 4);
+            assert!(!parts.standby.retry_pending());
+            remote.backend.kill_all().await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pool_full_of_other_scopes_does_not_unpark_permits() {
+        let remote = capped_refill_with_budget(Duration::ZERO, 1, 17).await;
+        let driver = &remote.backend;
+        let parts = driver.remote.as_ref().unwrap();
+        assert!(parts.standby.ready().await);
+        assert_eq!(parts.standby.count(), 4);
+        let mut permits = Vec::new();
+        for _ in 0..3 {
+            permits.push(driver.preparation_slot().await);
+        }
+        let (request, owner, scope) = standby_request(&remote, "other");
+        assert_eq!(driver.prepare_slots.available_permits(), 1);
+        driver.refill_standby(scope, &request, &owner);
+        assert_eq!(driver.prepare_slots.available_permits(), 1);
+        assert_eq!(parts.ledger.view().held.instances, 5);
+        drop(permits);
+        driver.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_yielded_claim_can_finish_under_memory_pressure_within_its_budget() {
+        for (latency, claimed) in [(1470, true), (1900, false)] {
+            let remote = capped_refill(Duration::from_millis(latency), 7).await;
+            let driver = &remote.backend;
+            let parts = driver.remote.as_ref().unwrap();
+            let (mut request, owner, scope) = standby_request(&remote, "host");
+            parts.standby.simulate_memory_pressure();
+            let mut busy = Vec::new();
+            for _ in 2..MAX_CONCURRENT_PREPARES {
+                busy.push(driver.preparation_slot().await);
+            }
+            let mut permit = Some(driver.preparation_slot().await);
+            assert_eq!(driver.prepare_slots.available_permits(), 0);
+            let start = tokio::time::Instant::now();
+            let id = driver
+                .claim_standby(&scope, &mut request, owner.origin, &mut permit)
+                .await;
+            assert_eq!(id.is_some(), claimed);
+            assert!(
+                start
+                    .elapsed()
+                    .as_millis()
+                    .abs_diff(latency.min(1750) as u128)
+                    <= 10
+            );
+            assert!(permit.is_some());
+            drop((permit, busy));
+            driver.kill_all().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_all_hit_wave_refreshes_pressure_before_refilling() {
+        // Leave the full foreground reserve even after four claims, so
+        // only the changing memory signal can constrain the second refill.
+        let remote = capped_refill_with_budget(Duration::from_millis(40), 1, 32).await;
+        let driver = &remote.backend;
+        let parts = driver.remote.as_ref().unwrap();
+        assert!(parts.standby.ready().await);
+        let file = tempfile::NamedTempFile::new().unwrap();
+        parts.standby.pressure_from(file.path().into());
+        let (request, owner, scope) = standby_request(&remote, "host");
+        for high in [1, 0] {
+            std::fs::write(
+                file.path(),
+                json!({
+                    "providerId":"cloud","sampledAt":unix_now(),"periods":10,
+                    "throttled":0,"memoryHigh":high,"memoryStallPct":0
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let mut permit = Some(driver.preparation_slot().await);
+            assert_eq!(parts.standby.count(), 4);
+            for _ in 0..2 {
+                assert!(driver
+                    .claim_standby(&scope, &mut request.clone(), owner.origin, &mut permit)
+                    .await
+                    .is_some());
+            }
+            driver.refill_standby(scope.clone(), &request, &owner);
+            assert_eq!(parts.standby.count(), if high == 1 { 3 } else { 4 });
+            drop(permit);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(parts.standby.ready().await);
+        }
+        driver.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reduced_recovery_window_wakes_other_scopes_after_the_last_release() {
+        for names in [["a", "b", "c", "d"], ["d", "c", "b", "a"]] {
+            let remote = elastic_fixture(Duration::from_secs(1), 8, 9).await;
+            let driver = &remote.backend;
+            let parts = driver.remote.as_ref().unwrap();
+            parts.standby.record_ready(Duration::from_secs(12));
+            let starts = names.map(|owner| standby_request(&remote, owner));
+            for (_, _, scope) in &starts {
+                parts.standby.observe(scope, remote.fake.as_ref());
+            }
+            for (request, owner, scope) in &starts {
+                driver.refill_standby(scope.clone(), request, owner);
+            }
+            for i in 1..=8 {
+                assert!(driver.destroy_instance(&format!("instance-{i}")).await);
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(parts.standby.count(), 2);
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            assert_eq!(parts.standby.count(), 4);
+            assert!(!parts.standby.retry_pending());
+            for (mut request, owner, scope) in starts {
+                let id = driver
+                    .claim_standby(&scope, &mut request, owner.origin, &mut None)
+                    .await
+                    .expect("a free worker serves another waiting scope");
+                assert_eq!(parts.instances.lock()[&id]._lease.owner(), owner.owner);
+            }
+            driver.kill_all().await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_scope_retries_share_released_slots_in_either_completion_order() {
+        for names in [["a", "b"], ["b", "a"]] {
+            let remote = elastic_fixture(Duration::from_millis(10), 8, 9).await;
+            let driver = &remote.backend;
+            let parts = driver.remote.as_ref().unwrap();
+            let starts = names.map(|owner| standby_request(&remote, owner));
+            for (_, _, scope) in &starts {
+                for _ in 0..4 {
+                    parts.standby.observe(scope, remote.fake.as_ref());
+                }
+            }
+            for (request, owner, scope) in &starts {
+                driver.refill_standby(scope.clone(), request, owner);
+            }
+            assert_eq!(parts.standby.count(), 0);
+            for i in 1..=8 {
+                assert!(driver.destroy_instance(&format!("instance-{i}")).await);
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(parts.standby.count(), 4);
+            assert!(!parts.standby.retry_pending());
+            for (request, owner, scope) in &starts {
+                for _ in 0..2 {
+                    let id = driver
+                        .claim_standby(scope, &mut request.clone(), owner.origin, &mut None)
+                        .await
+                        .expect("each busy scope gets its share");
+                    assert_eq!(parts.instances.lock()[&id]._lease.owner(), owner.owner);
+                }
+            }
+            driver.kill_all().await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_matching_fill_does_not_occupy_two_saturated_preparation_slots() {
+        let remote = capped_refill(Duration::from_millis(600), 7).await;
+        let driver = &remote.backend;
+        let (mut request, owner, scope) = standby_request(&remote, "host");
+        let mut busy = Vec::new();
+        for _ in 2..MAX_CONCURRENT_PREPARES {
+            busy.push(driver.preparation_slot().await);
+        }
+        let mut permit = Some(driver.preparation_slot().await);
+        assert_eq!(driver.prepare_slots.available_permits(), 0);
+        let next = {
+            let claim = driver.claim_standby(&scope, &mut request, owner.origin, &mut permit);
+            tokio::pin!(claim);
+            assert!(futures_util::poll!(&mut claim).is_pending());
+            let next = tokio::time::timeout(Duration::from_millis(10), driver.preparation_slot())
+                .await
+                .expect("the next start need not wait for the shared fill");
+            assert_eq!(driver.prepare_slots.available_permits(), 0);
+            assert!(claim.await.is_some());
+            next
+        };
+        assert!(permit.is_some());
+        assert_eq!(driver.prepare_slots.available_permits(), 0);
+        drop((next, permit, busy));
+        driver.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn parked_permits_do_not_delay_a_roomy_start() {
+        let remote = capped_refill(Duration::from_secs(2), 2).await;
+        let driver = &remote.backend;
+        let (mut request, owner, scope) = standby_request(&remote, "host");
+        let _busy = driver.preparation_slot().await;
+        let mut permit = Some(driver.preparation_slot().await);
+        assert_eq!(driver.prepare_slots.available_permits(), 0);
+        let start = tokio::time::Instant::now();
+        assert!(driver
+            .claim_standby(&scope, &mut request, owner.origin, &mut permit)
+            .await
+            .is_none());
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert!(permit.is_some());
+        driver.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_first_start_does_not_hide_the_second_arrival_during_refill() {
+        let remote = elastic_fixture(Duration::from_millis(500), 1, 9).await;
+        let driver = &remote.backend;
+        let pool = &driver.remote.as_ref().unwrap().standby;
+        let (request, owner, scope) = standby_request(&remote, "host");
+        assert_eq!(pool.observe(&scope, remote.fake.as_ref()), 1);
+        tokio::time::advance(Duration::from_millis(1200)).await;
+        driver.refill_standby(scope.clone(), &request, &owner);
+        assert_eq!(pool.count(), 1);
+        assert_eq!(pool.observe("other", remote.fake.as_ref()), 1);
+        assert_eq!(pool.observe(&scope, remote.fake.as_ref()), 2);
+        assert!(pool.ready().await);
+        driver.refill_standby(scope, &request, &owner);
+        assert!(pool.ready().await);
+        assert_eq!(pool.count(), 2);
+        driver.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_fifo_resume_does_not_expire_the_next_callers_blank() {
+        let remote = capped_refill(Duration::from_millis(600), 7).await;
+        let driver = &remote.backend;
+        let (mut request, owner, scope) = standby_request(&remote, "host");
+        let mut busy = Vec::new();
+        for _ in 2..MAX_CONCURRENT_PREPARES {
+            busy.push(driver.preparation_slot().await);
+        }
+        let mut permit = Some(driver.preparation_slot().await);
+        {
+            let claim = driver.claim_standby(&scope, &mut request, owner.origin, &mut permit);
+            tokio::pin!(claim);
+            assert!(futures_util::poll!(&mut claim).is_pending());
+            busy.push(driver.preparation_slot().await);
+            busy.push(driver.preparation_slot().await);
+            assert!(futures_util::poll!(&mut claim).is_pending());
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            *remote.fake.delay_verification.lock() = true;
+            busy.pop();
+            assert!(claim.await.is_none());
+        }
+        assert!(permit.is_some());
+        drop(busy);
+        *remote.fake.delay_verification.lock() = false;
+        assert!(driver
+            .claim_standby(&scope, &mut request, owner.origin, &mut permit)
+            .await
+            .is_some());
+        driver.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_or_expired_fill_wait_never_frees_the_worker_permit() {
+        for cancel in [true, false] {
+            let remote = capped_refill(Duration::from_secs(2), 7).await;
+            let driver = &remote.backend;
+            let (mut request, owner, scope) = standby_request(&remote, "host");
+            let mut busy = Vec::new();
+            for _ in 2..MAX_CONCURRENT_PREPARES {
+                busy.push(driver.preparation_slot().await);
+            }
+            let mut permit = Some(driver.preparation_slot().await);
+            let next = {
+                let claim = driver.claim_standby(&scope, &mut request, owner.origin, &mut permit);
+                tokio::pin!(claim);
+                assert!(futures_util::poll!(&mut claim).is_pending());
+                let next = driver.preparation_slot().await;
+                if !cancel {
+                    tokio::time::sleep(Duration::from_millis(1050)).await;
+                    assert!(futures_util::poll!(&mut claim).is_pending());
+                    busy.pop();
+                    assert!(claim.await.is_none());
+                }
+                next
+            };
+            if cancel {
+                drop(permit.take());
+            } else {
+                assert!(permit.is_some());
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), driver.preparation_slot())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                driver.remote.as_ref().unwrap().ledger.view().held.instances,
+                8
+            );
+            drop((busy, next, permit));
+            driver.kill_all().await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn saturated_owners_share_the_two_workers_without_duplicating_a_create() {
+        let remote = elastic_fixture(Duration::from_secs(2), 8, 17).await;
+        let driver = &remote.backend;
+        let parts = driver.remote.as_ref().unwrap();
+        let permit = driver.preparation_slot().await;
+        for (name, expected) in [("first", 1), ("first", 1), ("second", 2), ("third", 2)] {
+            let (request, owner, scope) = standby_request(&remote, name);
+            parts.standby.observe(&scope, remote.fake.as_ref());
+            driver.refill_standby(scope, &request, &owner);
+            assert_eq!(parts.standby.count(), expected);
+        }
+        assert_eq!(parts.ledger.view().held.instances, 10);
+        drop(permit);
+        driver.kill_all().await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -4144,9 +4800,7 @@ mod tests {
         let parts = remote.backend.remote.as_ref().unwrap();
         assert!(parts.standby.ready().await);
         *remote.fake.prewarm_max_pods.lock() = 4;
-        let mut request = remote.fake.provisions.lock()[0].clone();
-        let owner = ask(&remote, "next");
-        let scope = prewarm::scope(parts, &request, &source(), &owner, false).unwrap();
+        let (mut request, owner, scope) = standby_request(&remote, "host");
         for _ in 0..4 {
             parts.standby.observe(&scope, remote.fake.as_ref());
         }
@@ -4159,7 +4813,7 @@ mod tests {
         let start = tokio::time::Instant::now();
         assert!(remote
             .backend
-            .claim_standby(&scope, &mut request)
+            .claim_standby(&scope, &mut request, Origin::Derived, &mut None)
             .await
             .is_none());
         assert!(start.elapsed() <= Duration::from_secs(2));
@@ -4173,11 +4827,8 @@ mod tests {
         assert!(parts.standby.ready().await);
         *remote.fake.prewarm_max_pods.lock() = 4;
         *remote.fake.delay_standby.lock() = true;
-        let request = remote.fake.provisions.lock()[0].clone();
         for name in ["second", "third", "fourth"] {
-            let mut owner = ask(&remote, "next");
-            owner.owner = name.to_owned();
-            let scope = prewarm::scope(parts, &request, &source(), &owner, false).unwrap();
+            let (request, owner, scope) = standby_request(&remote, name);
             remote.backend.refill_standby(scope, &request, &owner);
         }
         // One ready, two in flight. Never use the last two permits for a third fill.
@@ -4228,7 +4879,7 @@ mod tests {
         let scope = prewarm::scope(parts, &request, &source(), &owner, false).unwrap();
         let recovered = remote
             .backend
-            .claim_standby(&scope, &mut request)
+            .claim_standby(&scope, &mut request, Origin::Derived, &mut None)
             .await
             .unwrap();
         assert!(remote.backend.destroy_instance(&recovered).await);
@@ -4271,29 +4922,32 @@ mod tests {
         let (remote, _) = standby_fixture(4).await;
         let parts = remote.backend.remote.as_ref().unwrap();
         assert!(parts.standby.ready().await);
-        let mut request = remote.fake.provisions.lock()[0].clone();
-        let mut owner = ask(&remote, "next");
-        let scope = prewarm::scope(parts, &request, &source(), &owner, false).unwrap();
+        let (mut request, mut owner, scope) = standby_request(&remote, "host");
         assert!(prewarm::scope(parts, &request, &source(), &owner, true).is_none());
         owner.owner = "other".into();
         let other = prewarm::scope(parts, &request, &source(), &owner, false).unwrap();
         assert_ne!(scope, other);
         assert!(remote
             .backend
-            .claim_standby(&other, &mut request)
+            .claim_standby(&other, &mut request, Origin::Derived, &mut None)
             .await
             .is_none());
         let mut changed = request.clone();
         changed.size.memory_mib += 128;
         assert!(remote
             .backend
-            .claim_standby(&scope, &mut changed)
+            .claim_standby(&scope, &mut changed, Origin::Derived, &mut None)
             .await
             .is_none());
         let mut second = request.clone();
+        let (mut first_permit, mut second_permit) = (None, None);
         let (a, b) = tokio::join!(
-            remote.backend.claim_standby(&scope, &mut request),
-            remote.backend.claim_standby(&scope, &mut second)
+            remote
+                .backend
+                .claim_standby(&scope, &mut request, Origin::Derived, &mut first_permit),
+            remote
+                .backend
+                .claim_standby(&scope, &mut second, Origin::Derived, &mut second_permit)
         );
         assert_ne!(a.is_some(), b.is_some());
         assert_eq!(parts.ledger.view().held.instances, 2);
@@ -4311,12 +4965,10 @@ mod tests {
         remote.backend.sweep_remote_instances().await;
         assert!(parts.standby.ready().await);
         assert_eq!(parts.ledger.view().held.instances, 2);
-        let mut request = remote.fake.provisions.lock()[0].clone();
-        let scope =
-            prewarm::scope(parts, &request, &source(), &ask(&remote, "next"), false).unwrap();
+        let (mut request, _, scope) = standby_request(&remote, "host");
         assert!(remote
             .backend
-            .claim_standby(&scope, &mut request)
+            .claim_standby(&scope, &mut request, Origin::Derived, &mut None)
             .await
             .is_none());
         assert!(remote.backend.drain_standby().await.is_err());

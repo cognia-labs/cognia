@@ -4,7 +4,8 @@
 //!
 //! - **Bundle injection.** The pinned bundle's own installer stages core
 //!   and both libc trees into one emptyDir at /cognia. A verified digest
-//!   runs all stages in one init container. Other bundles use three.
+//!   runs all stages in one init container. A separately pinned, preinstalled
+//!   OCI root can mount directly. Other bundles use three init containers.
 //!   The result is read-only in the user's pinned container (ADR-0183).
 //! - **Start gate.** The main container runs `cognia-sandboxd await-start`,
 //!   which waits for a root-owned marker and then becomes the supervisor
@@ -261,6 +262,10 @@ pub struct KubernetesSettings {
     /// Other pins and older bundles keep the three separate stage commands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub single_init_bundle_digest: Option<String>,
+    /// Exact digest of an installed bundle at the OCI root. Requires an
+    /// executable, read-only Kubernetes image volume on every eligible node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_volume_bundle_digest: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -422,12 +427,27 @@ fn validate_settings(settings: &KubernetesSettings) -> Result<(), String> {
     {
         return Err("maxConcurrentPrepares must be between 3 and 8".into());
     }
-    if let Some(pin) = &settings.single_init_bundle_digest {
-        if cognia_environment::image::validate_digest(pin).is_err()
-            || pin.bytes().any(|b| b.is_ascii_uppercase())
-        {
-            return Err("singleInitBundleDigest must be a lowercase SHA-256 digest".into());
+    for (field, pin) in [
+        (
+            "singleInitBundleDigest",
+            &settings.single_init_bundle_digest,
+        ),
+        (
+            "imageVolumeBundleDigest",
+            &settings.image_volume_bundle_digest,
+        ),
+    ] {
+        if pin.as_ref().is_some_and(|pin| {
+            cognia_environment::image::validate_digest(pin).is_err()
+                || pin.bytes().any(|b| b.is_ascii_uppercase())
+        }) {
+            return Err(format!("{field} must be a lowercase SHA-256 digest"));
         }
+    }
+    if settings.image_volume_bundle_digest.is_some()
+        && settings.image_volume_bundle_digest == settings.single_init_bundle_digest
+    {
+        return Err("the image volume and installer need different bundle digests".into());
     }
     if settings
         .prewarm_secs
@@ -665,6 +685,60 @@ fn install_command(stage: &[&str]) -> Vec<String> {
     command
 }
 
+// Older API servers can prune unknown volume sources and default them to
+// emptyDir. Check the admitted object before releasing the start gate.
+fn has_installed_bundle(pod: &Pod, reference: &str) -> bool {
+    let Some(spec) = &pod.spec else {
+        return false;
+    };
+    let image = spec
+        .volumes
+        .iter()
+        .flatten()
+        .find(|v| v.name == BUNDLE_VOLUME)
+        .and_then(|v| v.image.as_ref());
+    if image.and_then(|v| v.reference.as_deref()) != Some(reference) {
+        return false;
+    }
+    let Some(mounts) = spec
+        .containers
+        .iter()
+        .find(|c| c.name == SANDBOX_CONTAINER)
+        .and_then(|c| c.volume_mounts.as_ref())
+    else {
+        return false;
+    };
+    let mut found = false;
+    for mount in mounts {
+        if mount.mount_path == INJECTION_TARGET {
+            if found
+                || mount.name != BUNDLE_VOLUME
+                || mount.read_only != Some(true)
+                || mount.sub_path.is_some()
+                || mount.sub_path_expr.is_some()
+            {
+                return false;
+            }
+            found = true;
+        } else {
+            // A second mount must not mask the installer output. These are
+            // Linux paths even when the Host runs on Windows.
+            let mut parts = mount
+                .mount_path
+                .split('/')
+                .filter(|s| !matches!(*s, "" | "."));
+            if parts.clone().any(|s| s == "..")
+                || parts
+                    .next()
+                    .is_none_or(|s| s == INJECTION_TARGET.trim_start_matches('/'))
+            {
+                return false;
+            }
+        }
+    }
+    found
+}
+
 /// The instance Pod for `request`. Pure: no cluster, no I/O.
 pub fn pod_manifest(
     request: &ProvisionRequest,
@@ -736,14 +810,25 @@ pub fn pod_manifest(
             "volumeMounts": [{ "name": BUNDLE_VOLUME, "mountPath": INJECTION_TARGET }],
         })
     };
-    let stages = if settings.single_init_bundle_digest.as_ref() == Some(&request.bundle.digest) {
-        vec![init("bundle-all", &["--stage", "all"])]
+    let direct = settings.image_volume_bundle_digest.as_ref() == Some(&request.bundle.digest);
+    let stages = if direct {
+        None
+    } else if settings.single_init_bundle_digest.as_ref() == Some(&request.bundle.digest) {
+        Some(vec![init("bundle-all", &["--stage", "all"])])
     } else {
-        vec![
+        Some(vec![
             init("bundle-core", &["--stage", "core"]),
             init("bundle-glibc", &["--stage", "libc", "--libc", "glibc"]),
             init("bundle-musl", &["--stage", "libc", "--libc", "musl"]),
-        ]
+        ])
+    };
+    let bundle_volume = if direct {
+        json!({
+            "name": BUNDLE_VOLUME,
+            "image": { "reference": bundle_image, "pullPolicy": "IfNotPresent" }
+        })
+    } else {
+        json!({ "name": BUNDLE_VOLUME, "emptyDir": {} })
     };
     let mut command = vec![
         SANDBOXD.to_string(),
@@ -798,7 +883,7 @@ pub fn pod_manifest(
             ],
         }],
         "volumes": [
-            { "name": BUNDLE_VOLUME, "emptyDir": {} },
+            bundle_volume,
             { "name": WORKSPACE_VOLUME, "emptyDir": { "sizeLimit": format!("{}Mi", size.volume_mib) } },
             { "name": TMP_VOLUME, "emptyDir": { "medium": "Memory" } },
         ],
@@ -2327,21 +2412,42 @@ impl KubernetesProvider {
             "--marker".to_string(),
             START_MARKER.to_string(),
         ];
-        let outcome =
-            tokio::time::timeout(RELEASE_TIMEOUT, self.exec_status(instance, command, probe))
-                .await
-                .map_err(|_| {
-                    SandboxSpawnError::fault(
-                        "sandbox_provider_unreachable",
-                        format!("releasing the supervisor of {instance} timed out"),
-                    )
-                })?
-                .map_err(|error| {
-                    SandboxSpawnError::fault(
-                        "sandbox_provider_unreachable",
-                        format!("releasing the supervisor of {instance}: {error}"),
-                    )
-                })?;
+        Self::confirm_release(instance, || {
+            self.exec_status(instance, command.clone(), probe)
+        })
+        .await
+    }
+
+    async fn confirm_release<F>(
+        instance: &str,
+        mut release: impl FnMut() -> F,
+    ) -> Result<Option<Value>, SandboxSpawnError>
+    where
+        F: Future<Output = Result<(Option<i64>, String, Option<Value>), String>>,
+    {
+        let outcome = tokio::time::timeout(RELEASE_TIMEOUT, async {
+            // release_marker accepts an existing valid marker. Only this
+            // idempotent operation may repeat after an ambiguous exit.
+            let result = release().await?;
+            if result.0.is_none() {
+                release().await
+            } else {
+                Ok(result)
+            }
+        })
+        .await
+        .map_err(|_| {
+            SandboxSpawnError::fault(
+                "sandbox_provider_unreachable",
+                format!("releasing the supervisor of {instance} timed out"),
+            )
+        })?
+        .map_err(|error| {
+            SandboxSpawnError::fault(
+                "sandbox_provider_unreachable",
+                format!("releasing the supervisor of {instance}: {error}"),
+            )
+        })?;
         match outcome {
             (Some(0), _, health) => Ok(health),
             (code, stderr, _) => Err(SandboxSpawnError::refused(
@@ -2609,6 +2715,14 @@ impl RemoteProvisioner for KubernetesProvider {
                     format!("the API server created pod {name} without a uid"),
                 )
             })?;
+            if self.settings.image_volume_bundle_digest.as_ref() == Some(&request.bundle.digest)
+                && !has_installed_bundle(&created, &request.bundle.canonical())
+            {
+                return Err(SandboxSpawnError::refused(
+                    "sandbox_bundle_unsupported",
+                    format!("pod {name} did not retain its pinned read-only bundle image volume"),
+                ));
+            }
             applied = self
                 .apply_egress_policy(&apis, &name, uid, &request.egress)
                 .await?;
@@ -2942,6 +3056,7 @@ mod tests {
             prewarm_max_pods: None,
             max_concurrent_prepares: None,
             single_init_bundle_digest: None,
+            image_volume_bundle_digest: None,
         }
     }
 
@@ -3382,6 +3497,78 @@ mod tests {
         config.providers.providers[0].settings["singleInitBundleDigest"] = json!("latest");
         assert!(config.save(dir.path()).is_err());
         assert_eq!(DesktopRemoteSandboxes::load(dir.path()).unwrap(), loaded);
+    }
+
+    #[test]
+    fn image_volume_is_opt_in_by_exact_preinstalled_digest() {
+        let configured = |pin: &str| {
+            let mut value = serde_json::to_value(settings()).unwrap();
+            value["imageVolumeBundleDigest"] = json!(pin);
+            serde_json::from_value::<KubernetesSettings>(value).unwrap()
+        };
+        let class = Some("kata");
+        let secrets = vec!["pull".to_string()];
+        let render = |s: &KubernetesSettings| manifest_json(&request(), s, class, &secrets);
+        let mut expected = render(&settings());
+        let selected = configured(&digest('b'));
+        validate_settings(&selected).unwrap();
+        assert_eq!(render(&configured(&digest('c'))), expected);
+        expected["spec"]
+            .as_object_mut()
+            .unwrap()
+            .remove("initContainers");
+        expected["spec"]["volumes"][0] = json!({
+            "name": BUNDLE_VOLUME,
+            "image": {
+                "reference": format!("ghcr.io/cognia/agent-bundle@{}", digest('b')),
+                "pullPolicy":"IfNotPresent"
+            }
+        });
+        assert_eq!(render(&selected), expected);
+        let reference = request().bundle.canonical();
+        assert!(has_installed_bundle(
+            &pod_from(expected.clone()),
+            &reference
+        ));
+        assert!(!has_installed_bundle(&pod_from(expected.clone()), "other"));
+        for (path, allowed) in [
+            ("/cognia/bin", false),
+            ("/cognia/bin/cognia-sandboxd", false),
+            ("//./cognia//", false),
+            ("/etc/../cognia", false),
+            ("/", false),
+            ("/cognia-extra", true),
+            ("/etc/mesh", true),
+        ] {
+            let mut mutated = expected.clone();
+            mutated["spec"]["containers"][0]["volumeMounts"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({ "mountPath": path, "name": WORKSPACE_VOLUME }));
+            assert_eq!(
+                has_installed_bundle(&pod_from(mutated), &reference),
+                allowed,
+                "{path}"
+            );
+        }
+        for (key, value) in [
+            ("readOnly", json!(false)),
+            ("subPath", json!("bin")),
+            ("subPathExpr", json!("other")),
+        ] {
+            let mut mutated = expected.clone();
+            mutated["spec"]["containers"][0]["volumeMounts"][0][key] = value;
+            assert!(!has_installed_bundle(&pod_from(mutated), &reference));
+        }
+        for bad in ["", "latest", "sha256:aa", &digest('B')] {
+            assert!(validate_settings(&configured(bad)).is_err());
+        }
+        let mut conflict = selected;
+        conflict.single_init_bundle_digest = Some(digest('b'));
+        assert!(validate_settings(&conflict).is_err());
+        conflict.single_init_bundle_digest = Some(digest('c'));
+        validate_settings(&conflict).unwrap();
+        assert_eq!(render(&conflict), expected);
     }
 
     #[test]
@@ -4118,6 +4305,36 @@ mod tests {
         assert_eq!(unreadable.code, "sandbox_provider_rejected");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn only_an_unconfirmed_marker_write_can_repeat_within_the_release_deadline() {
+        for (first, second, calls, success) in [
+            (None, Some(0), 2, true),
+            (None, None, 2, false),
+            (Some(1), Some(0), 1, false),
+            (Some(0), Some(1), 1, true),
+        ] {
+            let mut codes = [first, second].into_iter();
+            let result = KubernetesProvider::confirm_release(NAME, || {
+                let status = codes.next().unwrap();
+                std::future::ready(Ok((status, String::new(), Some(json!({"ok": true})))))
+            })
+            .await;
+            assert_eq!(2 - codes.len(), calls);
+            assert_eq!(result.is_ok(), success);
+            if success {
+                assert_eq!(result.unwrap(), Some(json!({"ok": true})));
+            }
+        }
+        let start = tokio::time::Instant::now();
+        let result = KubernetesProvider::confirm_release(NAME, || async {
+            tokio::time::sleep(RELEASE_TIMEOUT * 3 / 4).await;
+            Ok((None, String::new(), None))
+        })
+        .await;
+        assert_eq!(result.unwrap_err().code, "sandbox_provider_unreachable");
+        assert_eq!(start.elapsed(), RELEASE_TIMEOUT);
+    }
+
     #[test]
     fn exec_statuses_map_to_exit_codes() {
         let success = Status {
@@ -4555,6 +4772,8 @@ users:
             pub advance_during_watch: bool,
             pub event_delay: std::time::Duration,
             pub create_error: Option<(u16, &'static str, String)>,
+            pub drop_image_source: bool,
+            pub mask_image_bin: bool,
             pub fail_everything: Option<u16>,
             pub secrets: BTreeMap<String, Value>,
             pub policies: BTreeMap<String, Value>,
@@ -4697,6 +4916,15 @@ users:
                         return status(code, reason, &message);
                     }
                     let mut pod: Value = serde_json::from_slice(&body).unwrap();
+                    if c.drop_image_source {
+                        pod["spec"]["volumes"][0] = json!({"name":"cognia-bundle","emptyDir":{}});
+                    }
+                    if c.mask_image_bin {
+                        pod["spec"]["containers"][0]["volumeMounts"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!({"name":"workspace","mountPath":"/cognia/bin"}));
+                    }
                     let name = pod["metadata"]["name"].as_str().unwrap().to_string();
                     if c.pods.contains_key(&name) {
                         return status(
@@ -5462,6 +5690,28 @@ users:
             let error = provider(&cluster).provision(&request()).await.unwrap_err();
             assert_eq!(error.code, "sandbox_provider_capacity");
             assert_eq!(cluster.lock().pod_deletes[0].2.as_deref(), Some("uid-1"));
+        }
+    }
+
+    #[tokio::test]
+    async fn image_volume_requires_the_admitted_pod_to_keep_the_pin() {
+        let mut direct = settings();
+        direct.image_volume_bundle_digest = Some(request().bundle.digest);
+        for (stripped, masked) in [(true, false), (false, true), (false, false)] {
+            let cluster = cluster();
+            cluster.lock().drop_image_source = stripped;
+            cluster.lock().mask_image_bin = masked;
+            cluster.lock().statuses = VecDeque::from([running_status()]);
+            let result = provider_with(&cluster, direct.clone())
+                .provision(&request())
+                .await;
+            if stripped || masked {
+                assert_eq!(result.unwrap_err().code, "sandbox_bundle_unsupported");
+                assert!(cluster.lock().pods.is_empty());
+                assert!(cluster.lock().policies.is_empty());
+            } else {
+                assert_eq!(result.unwrap(), NAME);
+            }
         }
     }
 

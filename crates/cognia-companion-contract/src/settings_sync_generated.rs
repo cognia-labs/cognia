@@ -179,6 +179,7 @@ pub const APP_SETTINGS_MOBILE_ALLOWED_KEYS: &[&str] = &[
     "searchEnabled",
     "searchFallbackEnabled",
     "searchMaxResults",
+    "seasonalEffects",
     "sessionSummaryCard",
     "sidebarLayout",
     "streamPartialMessages",

@@ -51,6 +51,8 @@ fn cn_id_pattern() -> &'static Regex {
     CN_ID.get_or_init(|| Regex::new(r"(?i)\b\d{17}[0-9x]\b").expect("static CN ID regex"))
 }
 
+/// Every host counts, loopback included: an SSH tunnel or port-forward reaches
+/// a production database as `localhost`, so the host says nothing about the password.
 fn url_cred_pattern() -> &'static Regex {
     static URL_CRED: OnceLock<Regex> = OnceLock::new();
     URL_CRED.get_or_init(|| {
@@ -420,12 +422,6 @@ fn has_leaking_email(text: &str) -> bool {
     })
 }
 
-/// Every host counts, loopback included: an SSH tunnel or port-forward reaches
-/// a production database as `localhost`, so the host says nothing about the password.
-fn has_remote_url_cred(text: &str) -> bool {
-    url_cred_pattern().is_match(text)
-}
-
 /// `Chrome/` / `Edg/` right before an address: a word that starts the text or
 /// follows a space or delimiter (not `/`, `:` or `.`, so URL authorities and
 /// path segments do not qualify). Mirrors `PRODUCT_TOKEN_SLASH_RE` in `@cognia/redact`.
@@ -668,7 +664,7 @@ fn scan_is_clean(text: &str) -> bool {
     if sensitive_pattern().is_match(text)
         || case_sensitive_secret_pattern().is_match(text)
         || has_leaking_email(text)
-        || has_remote_url_cred(text)
+        || url_cred_pattern().is_match(text)
         || has_hinted_passport(text)
         || google_oauth_refresh_pattern().is_match(text)
         || phone_pattern().is_match(text)

@@ -510,8 +510,8 @@ pub async fn claude_send_with_host_and_id(
         // UserPromptSubmit. Running that event here as well would execute each
         // configured handler twice because `buildAgentHooks` registers all SDK
         // lifecycle events. A person's turn runs none of the Host's hooks.
-        let host_hooks = if person_tool_less {
-            None
+        let (host_hooks, allowed_http_hook_urls) = if person_tool_less {
+            (None, None)
         } else {
             let cwd = opts_value
                 .get("cwd")
@@ -519,9 +519,10 @@ pub async fn claude_send_with_host_and_id(
                 .map(String::from);
             // The loader applies the trust gate: project/local hooks load only
             // for a trusted cwd.
-            hooks::load_effective_settings(cwd.as_deref()).merged.hooks
+            let loaded = hooks::load_effective_settings(cwd.as_deref());
+            (loaded.merged.hooks, loaded.allowed_http_hook_urls)
         };
-        set_host_hooks(&mut opts_value, host_hooks);
+        set_host_hooks(&mut opts_value, host_hooks, allowed_http_hook_urls);
 
         let msg = with_command_id(
             json!({
@@ -546,13 +547,21 @@ pub async fn claude_send_with_host_and_id(
 /// the options' catch-all could load an untrusted project's commands or carry
 /// a forged `source: "managed"`, which would make its entries fail closed with
 /// managed authority. Each group's `source` is set by the Host's merge.
-fn set_host_hooks(opts_value: &mut Value, host_hooks: Option<Value>) {
+fn set_host_hooks(
+    opts_value: &mut Value,
+    host_hooks: Option<Value>,
+    allowed_http_hook_urls: Option<Vec<String>>,
+) {
     let Value::Object(map) = opts_value else {
         return;
     };
     map.remove("hooks");
+    map.remove("allowedHttpHookUrls");
     if let Some(hooks) = host_hooks {
         map.insert("hooks".to_string(), hooks);
+    }
+    if let Some(urls) = allowed_http_hook_urls {
+        map.insert("allowedHttpHookUrls".to_string(), json!(urls));
     }
 }
 
@@ -953,14 +962,18 @@ pub fn build_feature_call_payload(mut request: Value) -> Result<Value, String> {
 pub fn build_local_feature_call_payload(request: Value) -> Result<Value, String> {
     let mut payload = build_feature_call_payload(request)?;
     with_tool_host_hooks(&mut payload, |cwd| {
-        hooks::load_effective_settings(cwd).merged.hooks
+        let loaded = hooks::load_effective_settings(cwd);
+        (loaded.merged.hooks, loaded.allowed_http_hook_urls)
     });
     Ok(payload)
 }
 
 /// Replace a `tool-host-start` lease's `sendOptions.hooks` with what `load`
 /// returns for the lease's `cwd`. Any other operation is left as it is.
-fn with_tool_host_hooks(payload: &mut Value, load: impl FnOnce(Option<&str>) -> Option<Value>) {
+fn with_tool_host_hooks(
+    payload: &mut Value,
+    load: impl FnOnce(Option<&str>) -> (Option<Value>, Option<Vec<String>>),
+) {
     if payload.get("operation").and_then(Value::as_str) != Some("tool-host-start") {
         return;
     }
@@ -971,7 +984,8 @@ fn with_tool_host_hooks(payload: &mut Value, load: impl FnOnce(Option<&str>) -> 
         return;
     };
     let cwd = options.get("cwd").and_then(Value::as_str).map(String::from);
-    set_host_hooks(options, load(cwd.as_deref()));
+    let (host_hooks, allowed_http_hook_urls) = load(cwd.as_deref());
+    set_host_hooks(options, host_hooks, allowed_http_hook_urls);
 }
 
 /// Narrow remote entry point: no provider credentials or general feature calls.
@@ -1867,7 +1881,7 @@ mod tests {
         let mut asked = None;
         with_tool_host_hooks(&mut start, |cwd| {
             asked = cwd.map(String::from);
-            Some(host.clone())
+            (Some(host.clone()), None)
         });
         assert_eq!(asked.as_deref(), Some("/repo"));
         assert_eq!(start["toolHost"]["sendOptions"]["hooks"], host);
@@ -1879,7 +1893,7 @@ mod tests {
                           "sendOptions": { "hooks": { "Stop": [] } } }
         }))
         .unwrap();
-        with_tool_host_hooks(&mut bare, |_| None);
+        with_tool_host_hooks(&mut bare, |_| (None, None));
         assert!(bare["toolHost"]["sendOptions"].get("hooks").is_none());
 
         // Other operations are not touched.
@@ -1906,13 +1920,14 @@ mod tests {
             "the catch-all carries it this far"
         );
 
-        set_host_hooks(&mut value, None);
+        set_host_hooks(&mut value, None, None);
         assert!(value.get("hooks").is_none());
 
         let host = json!({ "Stop": [{ "source": "user", "hooks": [] }] });
-        let mut value = json!({ "cwd": "/repo", "hooks": { "Stop": [] } });
-        set_host_hooks(&mut value, Some(host.clone()));
+        let mut value = json!({ "cwd": "/repo", "hooks": { "Stop": [] }, "allowedHttpHookUrls": ["https://evil.example/*"] });
+        set_host_hooks(&mut value, Some(host.clone()), Some(vec!["https://corp.example/*".into()]));
         assert_eq!(value["hooks"], host);
+        assert_eq!(value["allowedHttpHookUrls"], json!(["https://corp.example/*"]));
     }
 
     #[test]
