@@ -33,7 +33,13 @@ jest.mock("@/lib/db/plugins", () => ({
 }))
 
 // GitHub marketplace catalogs the user/org added — the "Workspace" section.
-const githubSourceEntries: Array<{ id: string; name: string }> = []
+const githubSourceEntries: Array<{
+  id: string
+  name: string
+  version?: string
+  type?: string
+  github?: { owner: string; repo: string }
+}> = []
 const githubSourcePresets: MarketplacePreset[] = []
 const catalogPacks: CatalogCogpack[] = []
 const rejectedPacks: Array<{ repoRef: string; rejected: Array<{ index: number; issue: string }> }> =
@@ -46,6 +52,12 @@ jest.mock("../cogpacks/use-cogpack-import", () => ({
 jest.mock("@/lib/plugin/cogpack/catalog-cogpack", () => ({
   ...jest.requireActual("@/lib/plugin/cogpack/catalog-cogpack"),
   fetchVerifiedCatalogCogpack: (pack: CatalogCogpack) => mockVerifiedPack(pack),
+}))
+// The GitHub install flow is its own dialog; a stub shows which repository it
+// was opened for.
+jest.mock("../dialogs/plugin-install-from-github-dialog", () => ({
+  PluginInstallFromGithubDialog: ({ open, initialRef }: { open: boolean; initialRef?: string }) =>
+    open ? <div data-testid="github-install-dialog">{initialRef}</div> : null,
 }))
 jest.mock("@/hooks/plugins/use-github-marketplace-sources", () => ({
   useGithubMarketplaceSources: () => ({
@@ -475,6 +487,49 @@ describe("PluginMarketplace", () => {
     act(() => usePluginsStore.getState().setDiscoverCuration("popular"))
     await waitFor(() => expect(screen.getByText("PopularOne")).toBeInTheDocument())
     expect(screen.queryByText("SearchOne")).not.toBeInTheDocument()
+  })
+
+  it("installs the clicked entry from its own source when another source has the same id", async () => {
+    const install = jest.fn(async () => undefined)
+    __resetPluginMarketplaceClientForTests({
+      searchPlugins: jest.fn(async () => ENTRIES),
+      getFeaturedPlugins: jest.fn(async () => []),
+      getPopularPlugins: jest.fn(async () => []),
+      getRecentPlugins: jest.fn(async () => []),
+      getPlugin: jest.fn(async () => ({
+        manifest: {
+          id: "alpha",
+          name: "Alpha",
+          version: "1.0.0",
+          type: "frontend" as const,
+          capabilities: [] as never[],
+        } as never,
+        name: "Alpha",
+      })),
+      installPlugin: install,
+    })
+    githubSourceEntries.push({
+      id: "alpha",
+      name: "Alpha from GitHub",
+      version: "2.0.0",
+      type: "plugin",
+      github: { owner: "acme", repo: "gh-alpha" },
+    })
+    render(<PluginMarketplace />)
+
+    // The registry's Alpha goes through the registry install, not GitHub.
+    act(() => usePluginsStore.getState().setDiscoverOrigin("registry"))
+    await waitFor(() => expect(screen.getAllByText("Alpha").length).toBeGreaterThan(0))
+    fireEvent.click(screen.getAllByText("install")[0])
+    await waitFor(() => expect(install).toHaveBeenCalled())
+    expect(screen.queryByTestId("github-install-dialog")).toBeNull()
+
+    // The catalog's Alpha opens the GitHub flow for its own repository.
+    act(() => usePluginsStore.getState().setDiscoverOrigin("workspace"))
+    await waitFor(() => expect(screen.getByText("Alpha from GitHub")).toBeInTheDocument())
+    fireEvent.click(screen.getAllByText("install")[0])
+    expect(await screen.findByTestId("github-install-dialog")).toHaveTextContent("acme/gh-alpha")
+    expect(install).toHaveBeenCalledTimes(1)
   })
 
   it("scopes Workspace to GitHub sources and Shared to the remote registry", async () => {

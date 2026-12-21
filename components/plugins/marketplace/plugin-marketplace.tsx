@@ -37,7 +37,11 @@ import {
   type UseGithubMarketplaceSources,
 } from "@/hooks/plugins/use-github-marketplace-sources"
 import { runPresetInstall } from "@/lib/plugin/marketplace/preset-install"
-import type { CatalogCogpack, MarketplacePreset } from "@/lib/plugin/package/github-marketplace"
+import type {
+  CatalogCogpack,
+  GithubMarketplaceEntry,
+  MarketplacePreset,
+} from "@/lib/plugin/package/github-marketplace"
 import { canUseTauriInvoke } from "@/lib/native/utils"
 import { PluginMarketplaceCard } from "./plugin-marketplace-card"
 import { PluginMarketplacePresetCard } from "./plugin-marketplace-preset-card"
@@ -391,6 +395,13 @@ export function PluginMarketplace() {
 
   const allResults =
     market.state.kind === "ready" && Array.isArray(market.state.results) ? market.state.results : []
+  /** Every entry the cognia registry answered with: search results and its lists. */
+  const registryListEntries = [
+    ...allResults,
+    ...market.featured,
+    ...market.popular,
+    ...market.recent,
+  ]
 
   /**
    * The curation axis: which of the cognia registry's lists to read.
@@ -513,7 +524,7 @@ export function PluginMarketplace() {
         <PluginDiscovery
           market={market}
           installedIds={installedIds}
-          onInstall={(id, version) => onInstallById(id, version)}
+          onInstall={installRegistryEntryById}
           onUninstall={requestUninstall}
         />
       )}
@@ -607,7 +618,7 @@ export function PluginMarketplace() {
             <div className="grid gap-3 @lg/plugin-grid:grid-cols-2 @4xl/plugin-grid:grid-cols-3">
               {visibleEntries.map((entry) => (
                 <PluginMarketplaceCard
-                  key={entry.id}
+                  key={entryKey(entry)}
                   entry={entry}
                   installed={installedIds.has(entry.id)}
                   installing={market.installingId === entry.id || installingEntryId === entry.id}
@@ -622,7 +633,7 @@ export function PluginMarketplace() {
                   unsupportedApis={unsupportedApisById.get(entry.id)}
                   unsupportedActivationEvents={unsupportedActivationById.get(entry.id)}
                   onView={() => setSelectedEntry(entry)}
-                  onInstall={(id, version) => onInstallById(id, version)}
+                  onInstall={(_id, version) => onInstallEntry(entry, version)}
                   onUninstall={(id) => requestUninstall(id, entry.name)}
                 />
               ))}
@@ -663,14 +674,14 @@ export function PluginMarketplace() {
           (market.installingId === selectedEntry.id || installingEntryId === selectedEntry.id)
         }
         onClose={() => setSelectedEntry(null)}
-        onInstall={(id, version) => onInstallById(id, version)}
+        onInstall={(_id, version) => selectedEntry && onInstallEntry(selectedEntry, version)}
         onUninstall={(id) => requestUninstall(id, selectedEntry?.name ?? id)}
       />
 
       <PluginComparisonSheet
-        entries={[...allResults, ...market.featured, ...market.popular, ...market.recent]}
+        entries={registryListEntries}
         installedIds={installedIds}
-        onInstall={(id, version) => onInstallById(id, version)}
+        onInstall={installRegistryEntryById}
       />
 
       <PluginPreInstallDialog
@@ -706,37 +717,58 @@ export function PluginMarketplace() {
     </div>
   )
 
-  function onInstallById(id: string, version?: string) {
+  /**
+   * Discovery and the comparison sheet show registry entries only, so their
+   * ids resolve within the registry's lists, never in a GitHub or Open VSX
+   * source that happens to use the same id.
+   */
+  function installRegistryEntryById(id: string, version?: string) {
+    const entry = registryListEntries.find((candidate) => candidate.id === id)
+    if (entry) {
+      runInstall(entry, version)
+      return
+    }
+    // The entry left every list between render and click (a refresh, a
+    // source removed). Nothing to install, and silence would read as a
+    // dead button.
+    toast.error(t("installEntryMissing"))
+  }
+
+  /**
+   * Install exactly the entry that was clicked. Entries from different
+   * sources can share an id (a registry plugin and a GitHub catalog entry, or
+   * two GitHub catalogs), so the entry's own source decides the flow; looking
+   * the id up again would pick whichever source was searched first.
+   */
+  function onInstallEntry(entry: PluginMarketplaceEntry, version?: string) {
     // GitHub marketplace-repo entries route through the GitHub install dialog
     // (pre-filled) rather than the registry pre-install chain.
-    const gitEntry = sources.entries.find((e) => e.id === id)
-    if (gitEntry) {
-      const g = gitEntry.github
+    if (isGithubEntry(entry)) {
+      const g = entry.github
       setGithubInstallRef(
         `${g.owner}/${g.repo}${g.ref ? `@${g.ref}` : ""}${g.subdir ? `/${g.subdir}` : ""}`
       )
       return
     }
 
-    // Open VSX entries route to their own client — same shape of early return
-    // as the GitHub branch above. The consent chain is identical; only the
-    // `{getPlugin, installPlugin}` implementation behind it differs (it
-    // resolves the dependency graph, downloads, verifies, and infers
-    // permissions from the real bundle).
-    const vscodeEntry = openVsx.entries.find((e) => e.id === id)
-    if (vscodeEntry) {
+    // Open VSX entries route to their own client. The consent chain is
+    // identical; only the `{getPlugin, installPlugin}` implementation behind
+    // it differs (it resolves the dependency graph, downloads, verifies, and
+    // infers permissions from the real bundle).
+    if (openVsx.entries.includes(entry)) {
       // Loaded on first visit to the Open VSX origin; until then an install
       // has nothing to run through.
       if (!vscodeClient) {
         toast.message(t("installerLoading"))
         return
       }
+      const id = entry.id
       setInstallingEntryId(id)
       void vscodePreInstall
-        .install(id, version, vscodeEntry.name)
+        .install(id, version, entry.name)
         .then((result) => {
           if (result.status === "installed") {
-            toast.success(t("installSucceeded", { name: vscodeEntry.name }), {
+            toast.success(t("installSucceeded", { name: entry.name }), {
               action: viewInstalled(id),
             })
           } else if (result.status === "cancelled") {
@@ -749,16 +781,19 @@ export function PluginMarketplace() {
       return
     }
 
-    const entry = [...allResults, ...market.featured, ...market.popular, ...market.recent].find(
-      (e) => e.id === id
-    )
-    if (entry) {
-      runInstall(entry, version)
-      return
-    }
-    // The entry left every list between render and click (a refresh, a
-    // source removed). Nothing to install, and silence would read as a
-    // dead button.
-    toast.error(t("installEntryMissing"))
+    runInstall(entry, version)
   }
+}
+
+function isGithubEntry(entry: PluginMarketplaceEntry): entry is GithubMarketplaceEntry {
+  return "github" in entry && typeof (entry as GithubMarketplaceEntry).github === "object"
+}
+
+/** A React key that stays unique when two sources list the same plugin id. */
+function entryKey(entry: PluginMarketplaceEntry): string {
+  if (isGithubEntry(entry)) {
+    const g = entry.github
+    return `github:${g.owner}/${g.repo}${g.subdir ? `/${g.subdir}` : ""}:${entry.id}`
+  }
+  return entry.id
 }
