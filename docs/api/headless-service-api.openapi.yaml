@@ -4927,6 +4927,7 @@ paths:
                     searchEnabled: {}
                     searchFallbackEnabled: {}
                     searchMaxResults: {}
+                    seasonalEffects: {}
                     sessionSummaryCard: {}
                     sidebarLayout: {}
                     streamPartialMessages: {}

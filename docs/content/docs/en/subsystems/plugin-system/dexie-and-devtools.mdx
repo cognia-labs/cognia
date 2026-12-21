@@ -1,6 +1,6 @@
 ---
 title: Storage & devtools
-description: Namespaced plugin IndexedDB tables in the shared CogniaDB Dexie instance, plus the developer-mode surface that watches a plugin directory, verifies each reload, and merges its runtime logs.
+description: Isolated per-(accountDb, pluginId) IndexedDB databases for plugin-declared Dexie tables, plus the developer-mode surface that watches a plugin directory, verifies each reload, and merges its runtime logs.
 ---
 
 # Storage & devtools
@@ -8,7 +8,7 @@ description: Namespaced plugin IndexedDB tables in the shared CogniaDB Dexie ins
 <Status variant="experimental" />
 
 <TLDR>
-Plugins get collision-proof IndexedDB tables in the single shared `CogniaDB` Dexie instance. Table names are stored as `<pluginId>:<tableName>` (`namespace.ts:11`), and every enable/disable that changes the table set increments the global Dexie schema version (`bridge.ts:60`). A separate developer-mode surface watches a locally-sourced plugin's directory (`file-watch.ts`), reloads it through the one verified path the CLI also uses (`plugin-dev-reload.ts`), and merges what it logs into one stream (`runtime-log-stream.ts`). The app never builds: `cognia plugin dev` does that.
+Plugins get isolated, collision-proof IndexedDB databases (`<mainDatabaseName>-plugin-<slug>-<hash16>-v1`) managed by `plugin-db-manager.ts`, completely decoupled from the 397-table static `CogniaDB`. Store names remain `<pluginId>:<tableName>` (`namespace.ts`), every plugin owns its own monotonic Dexie version plus local ADR-0258 migration ledger & snapshots, and `CogniaDB` is never closed or bumped on plugin lifecycle changes. A separate developer-mode surface watches a locally-sourced plugin's directory (`file-watch.ts`), reloads it through the one verified path the CLI also uses (`plugin-dev-reload.ts`), and merges what it logs into one stream (`runtime-log-stream.ts`). The app never builds: `cognia plugin dev` does that.
 </TLDR>
 
 <StatGrid>
@@ -28,17 +28,15 @@ The module has two halves. **Part A (Dexie)** is a production path: it gives eve
 
 ### Purpose and pipeline
 
-Plugins get namespaced IndexedDB tables inside the single shared `CogniaDB` Dexie instance so two plugins never collide. Physical table names are stored as `<pluginId>:<tableName>` (`namespace.ts:11`, `namespace.ts:22`).
+Each plugin declaring `manifest.dexie.tables` gets its own isolated sibling IndexedDB database (`<mainDatabaseName>-plugin-<slug>-<hash16>-v1`, named by `lib/runtime/plugin-database-name.ts`), keeping `CogniaDB` 100% static so plugin schema changes never close, bump, or block the core database. Physical store names inside each plugin DB remain `<pluginId>:<tableName>` alongside three internal host stores (`pluginDexieMeta`, `pluginDataSnapshots`, `pluginDataSnapshotRows`) so ADR-0258 migrations and rollbacks commit in one single-database transaction.
 
 The end-to-end pipeline:
 
 1. The manager reads `manifest.dexie`.
-2. `applyPluginTables` (`bridge.ts:32`) performs `close → version(N+1).stores(patch) → open`, bumping the schema version.
-3. The registration is recorded in the `pluginDexieMeta` core table (`meta.ts`, `bridge.ts:65`).
-4. The plugin then calls scoped operations through `ctx.dexie = createDexieAPI(...)` (`dexie-api.ts:40`), wired into the plugin context at `context.ts:216`.
-5. Optional manifest migrations run once per version bump via `runPendingMigrations` (`migration-runner.ts:34`).
-
-Wiring sites: `applyPluginTables` runs pre-`activate()` at `manager.ts:1565`; `removePluginTables` at `manager.ts:1838`; `createDexieAPI` at `context.ts:216` (only when `getDb()` is available).
+2. `applyPluginTables` (`bridge.ts`) delegates to `ensurePluginDbSchema` (`plugin-db-manager.ts`), opening or bumping **only** the plugin's sibling DB (with `AccountContentCipher.deriveSiblingCipher` encryption on `cognia-account-*` DBs) and running one-time zero-reopen lazy cutover (`legacy-cutover.ts`) if pre-isolation rows exist in `CogniaDB`.
+3. Authoritative migration/snapshot state lives in the plugin's own DB; `CogniaDB.pluginDexieMeta` mirrors a lightweight discovery directory row without bumping `CogniaDB`.
+4. The plugin accesses its tables through `ctx.dexie = createDexieAPI(() => getActivePluginDbSync(pluginId), pluginId)` (`dexie-api.ts`, wired at `context.ts`).
+5. Optional manifest migrations run atomically inside the plugin's DB via `runPluginMigrations` (`migration-runner.ts`), and uninstall with `purgeData: true` deletes the sibling DB via `Dexie.delete`.
 
 ### Namespacing
 
@@ -107,32 +105,31 @@ table<T, K = unknown>(name: string): Dexie.Table<T, K> {
 
 ### Schema-version model
 
-Two decoupled axes:
+Two fully decoupled per-plugin axes (neither touches `CogniaDB.verno`):
 
-- **Global Dexie `db.verno`** — one monotonic version for the whole `CogniaDB`. Every enable/disable that changes the table set bumps it by one (`bridge.ts:60`, `bridge.ts:94`) and persists the new value as `dexieVersion` on `PluginDexieMeta` (`lib/db/plugin-types.ts:151`). `pluginDexieMeta` is itself a core table keyed by `&pluginId, appliedAt` (`schema.ts:1052`, `schema.ts:226`).
-- **Per-plugin manifest version** — drives migrations only. `MigrationContext` carries `previousVersion` / `currentVersion`, the plugin's own manifest versions (`migration-runner.ts:15`).
-
-Dexie schema versioning (structural) and plugin migration versioning (data) are independent: one is about the physical IndexedDB schema of the shared database; the other is about transforming a single plugin's rows.
+- **Per-plugin Dexie `verno`** — starts at `1` inside `<mainDatabaseName>-plugin-<slug>-<hash16>-v1` and bumps only when that plugin's own `schemaFingerprint` changes (`plugin-db-manager.ts`). Uninstall with `retentionMode: "purge"` calls `Dexie.delete(pluginDbName)`.
+- **Per-plugin manifest version** — drives ADR-0258 data migrations and pre-migration snapshots inside the plugin's own DB (`migration-runner.ts`, `data-snapshots.ts`, `data-rollback.ts`).
 
 ### Dexie write path
 
 ```mermaid
 flowchart LR
-  P["Plugin code<br/>ctx.dexie"] --> API["createDexieAPI<br/>dexie-api.ts:40"]
-  API --> NS["toNamespacedTableName<br/>namespace.ts:22"]
-  MGR["manager enablePlugin<br/>manager.ts:1565"] --> BR["applyPluginTables<br/>bridge.ts:32"]
-  BR --> NS
-  BR --> MIG["runPendingMigrations<br/>migration-runner.ts:34"]
-  BR --> META["pluginDexieMeta<br/>meta.ts:7"]
-  BR --> IDB[("CogniaDB / IndexedDB<br/>db.verno+1 stores")]
-  API --> IDB
+  P["Plugin code<br/>ctx.dexie"] --> API["createDexieAPI<br/>dexie-api.ts"]
+  API --> NS["toNamespacedTableName<br/>namespace.ts"]
+  MGR["PluginManager<br/>manager.ts"] --> BR["applyPluginTables<br/>bridge.ts"]
+  BR --> PDM["PluginDbManager<br/>plugin-db-manager.ts"]
+  PDM --> CUT["legacy-cutover.ts<br/>readonly IDB cursor"]
+  PDM --> MIG["runPluginMigrations<br/>migration-runner.ts"]
+  PDM --> PDB[("PluginDexieDB<br/>&lt;main&gt;-plugin-&lt;slug&gt;-&lt;h16&gt;-v1")]
+  PDM -.directory.-> DIR[("CogniaDB.pluginDexieMeta<br/>static, no bump")]
+  API --> PDB
 
   classDef plugin fill:#1e3a5f,stroke:#3b82f6,color:#e0f2fe
   classDef bridge fill:#3f2d52,stroke:#a855f7,color:#f3e8ff
   classDef store fill:#1f3d2e,stroke:#22c55e,color:#dcfce7
   class P,API plugin
-  class NS,BR,MIG,MGR bridge
-  class META,IDB store
+  class NS,BR,PDM,CUT,MIG,MGR bridge
+  class PDB,DIR store
 ```
 
 ---

@@ -1,0 +1,20 @@
+# Kubernetes sandbox refill on multiple workers
+
+Date 2026-12-20. Owner is the sandbox pool. [Measurements and limitations](../evidence/2026-12-20-sandbox-multinode-refill.md).
+
+## Acceptance and priorities
+
+1. Establish attribution before changing admission. Keep the submitted wave clock running through the FIFO, the capacity ledger, the provider, supervisor release and an independent health command. Record startup with an empty node cache separately. Join application output to Pod UID and node from an independent watch. Include unsuccessful experiments.
+2. Protect admitted work. Preserve the configured preparation limit, foreground reserve, two-worker limit during active starts, per-scope ceiling, single-use identity and cancellation. Prove those invariants with paused-clock tests before comparing throughput.
+3. Recover inventory earlier. Use only a successful eligible start or a confirmed capacity release. Exercise a slow fill, a busy foreground interval longer than the coalescing period, new demand and the final available slot. Re-evaluate every resource dimension and the existing release deadline.
+4. Compare repeated pairs of 2, 4 and 8 starts, three preparation ceilings, tight CPU and memory totals, continuous traffic, a quiet gap and explicit worker throttling. Capture completion and permit percentiles, subsecond hits, unclaimed work, CPU time, memory and individual outliers. Repeat key cases in the opposite order. Require an independent egress control and negative probe for each isolation sample.
+5. Stop a rollout for isolation, quota, accounting or cleanup failures. A change that moves delay between stages needs a fresh comparison of both full response and fast hits. Do not promote a local result to a production SLO. Recheck the same traffic against the deployed digest and node classes.
+
+## Operational choices
+
+- [Kubernetes Agent Sandbox performance assessment](https://agent-sandbox.sigs.k8s.io/docs/performance-assessment/) separates refill pacing from admission and tests burst and sustained traffic. Here a confirmed release and available permits determine the batch. There is one small local pool per provider, with at most four blanks.
+- [Google SRE on overload](https://sre.google/sre-book/handling-overload/) discusses heterogeneous request costs. Use the most restrictive live dimension and keep the ledger authoritative. Do not raise a strict operator ceiling based on observed queue delay.
+- [Kubernetes image configuration](https://kubernetes.io/docs/concepts/containers/images/) describes pre-pulling images. For the optional image volume, verify the same immutable digest on every eligible worker before admitting traffic. Recheck actual read-only execution after worker replacement. Keep the original installer available for other deployments.
+- A real eviction during reverse-order verification added a preflight step. Use the [operator check](../../deploy/k8s/README.md#check-image-retention-before-a-burst) for both digests and the actual [image GC threshold](https://kubernetes.io/docs/concepts/architecture/garbage-collection/#container-image-lifecycle) on every worker. Preserve capacity for unpacking and node logs. A worker can require another pull even after priming.
+- Test the saturated case separately. If queued callers wait behind two unfinished blanks, pace speculative work to one when an entire foreground window is already resident and the next window plus refill cannot fit. Retain the deadline, then refill on actual release. Verify both the foreground permit distribution and the number of useful warm claims.
+- Keep the existing preparation ceiling unless capacity is measured. For deployments already using elastic preparation, setting the ceiling to four removes the elastic recovery behavior. Reducing the ceiling can increase foreground queueing. Disabling standby removes speculative work. Roll back the Host build to restore the previous behavior without changing limits. Drain existing single-use inventory before swapping bundles.

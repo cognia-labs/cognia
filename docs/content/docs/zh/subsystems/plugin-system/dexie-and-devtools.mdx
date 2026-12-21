@@ -1,6 +1,6 @@
 ---
 title: 存储与 devtools
-description: 在共享的 CogniaDB Dexie 实例中为插件提供命名空间化的 IndexedDB 表，以及监听插件目录、验证每次重载、合并其运行时日志的开发者模式界面。
+description: 为插件提供按 (accountDb, pluginId) 物理隔离的独立 IndexedDB 数据库，以及监听插件目录、验证每次重载、合并运行时日志的开发者模式界面。
 ---
 
 # 存储与 devtools
@@ -8,7 +8,7 @@ description: 在共享的 CogniaDB Dexie 实例中为插件提供命名空间化
 <Status variant="experimental" />
 
 <TLDR>
-插件在唯一共享的 `CogniaDB` Dexie 实例中获得不会冲突的 IndexedDB 表。表名以 `<pluginId>:<tableName>` 形式存储（`namespace.ts:11`），任何改变表集合的 enable/disable 都会递增全局 Dexie schema 版本（`bridge.ts:60`）。另有一套开发者模式界面：监听本地来源插件的目录（`file-watch.ts`），走与 CLI 相同的那一条已验证路径重载（`plugin-dev-reload.ts`），并把插件产生的日志合成一条流（`runtime-log-stream.ts`）。应用本身不执行构建。构建由 `cognia plugin dev` 完成。
+每个声明 `manifest.dexie.tables` 的插件都拥有独立的同级 IndexedDB 数据库（`<mainDatabaseName>-plugin-<slug>-<hash16>-v1`，由 `plugin-db-manager.ts` 管理），与 397 表的静态 `CogniaDB` 彻底解耦。表名仍采用 `<pluginId>:<tableName>`（`namespace.ts`），每个插件维护独立的 Dexie 版本号与本地 ADR-0258 迁移账本/快照，插件启用、更新或卸载清理再也不会关闭或推高主库 `CogniaDB`。另有一套开发者模式界面：监听本地来源插件的目录（`file-watch.ts`），走与 CLI 相同的已验证路径重载（`plugin-dev-reload.ts`），并把日志合成一条流（`runtime-log-stream.ts`）。应用本身不执行构建，构建由 `cognia plugin dev` 完成。
 </TLDR>
 
 <StatGrid>
@@ -28,17 +28,15 @@ description: 在共享的 CogniaDB Dexie 实例中为插件提供命名空间化
 
 ### 目的与流水线
 
-插件在唯一共享的 `CogniaDB` Dexie 实例内获得命名空间化的 IndexedDB 表，因此两个插件永远不会冲突。物理表名以 `<pluginId>:<tableName>` 形式存储（`namespace.ts:11`、`namespace.ts:22`）。
+每个声明 `manifest.dexie.tables` 的插件都会获得独立的同级 IndexedDB 数据库（`<mainDatabaseName>-plugin-<slug>-<hash16>-v1`，命名规则位于 `foundation` 层 `lib/runtime/plugin-database-name.ts`），从而让 `CogniaDB` 保持 100% 静态 schema，避免插件 schema 变更关闭、升版或阻塞主库。插件库内物理表名仍沿用 `<pluginId>:<tableName>`，并与三张宿主内部表（`pluginDexieMeta`、`pluginDataSnapshots`、`pluginDataSnapshotRows`）同库存放，以保证 ADR-0258 迁移与回滚的单库事务原子性。
 
 端到端流水线：
 
 1. manager 读取 `manifest.dexie`。
-2. `applyPluginTables`（`bridge.ts:32`）执行 `close → version(N+1).stores(patch) → open`，递增 schema 版本。
-3. 注册信息记录到 `pluginDexieMeta` 核心表（`meta.ts`、`bridge.ts:65`）。
-4. 随后插件通过 `ctx.dexie = createDexieAPI(...)`（`dexie-api.ts:40`）调用受限的作用域操作，该 API 在 `context.ts:216` 接入插件上下文。
-5. 可选的 manifest 迁移会在每次版本递增时通过 `runPendingMigrations`（`migration-runner.ts:34`）执行一次。
-
-接线位置：`applyPluginTables` 在 `activate()` 之前运行于 `manager.ts:1565`；`removePluginTables` 在 `manager.ts:1838`；`createDexieAPI` 在 `context.ts:216`（仅当 `getDb()` 可用时）。
+2. `applyPluginTables`（`bridge.ts`）委托 `ensurePluginDbSchema`（`plugin-db-manager.ts`）只打开或升级该插件自己的独立库（`cognia-account-*` 下通过 `AccountContentCipher.deriveSiblingCipher` 加密），并在存在旧主库残留数据时执行一次性零重开懒切流（`legacy-cutover.ts`）。
+3. 权威迁移账本与快照存储在插件独立库内；`CogniaDB.pluginDexieMeta` 仅同步一份轻量发现目录行（不触发主库 schema bump）。
+4. 插件通过 `ctx.dexie = createDexieAPI(() => getActivePluginDbSync(pluginId), pluginId)` 访问自家表（`dexie-api.ts`，接线于 `context.ts`）。
+5. 可选的 manifest 迁移在插件独立库内通过 `runPluginMigrations` 原子提交；带 `purgeData: true` 卸载时直接 `Dexie.delete` 删除整个插件库。
 
 ### 命名空间
 
@@ -107,32 +105,31 @@ table<T, K = unknown>(name: string): Dexie.Table<T, K> {
 
 ### Schema 版本模型
 
-两个解耦的轴：
+两个互相独立且仅作用于单个插件库的轴（均不触碰 `CogniaDB.verno`）：
 
-- **全局 Dexie `db.verno`** —— 整个 `CogniaDB` 一个单调递增的版本。每次改变表集合的 enable/disable 都会将其加一（`bridge.ts:60`、`bridge.ts:94`），并把新值作为 `dexieVersion` 持久化到 `PluginDexieMeta`（`lib/db/plugin-types.ts:151`）。`pluginDexieMeta` 自身是一个以 `&pluginId, appliedAt` 为键的核心表（`schema.ts:1052`、`schema.ts:226`）。
-- **每插件 manifest 版本** —— 仅驱动迁移。`MigrationContext` 携带 `previousVersion` / `currentVersion`，即插件自身的 manifest 版本（`migration-runner.ts:15`）。
-
-Dexie schema 版本（结构性）与插件迁移版本（数据性）互相独立：前者关乎共享数据库的物理 IndexedDB schema；后者关乎单个插件行的转换。
+- **单插件 Dexie `verno`** —— 在 `<mainDatabaseName>-plugin-<slug>-<hash16>-v1` 内从 `1` 起步，仅在该插件自身 `schemaFingerprint` 变化时递增（`plugin-db-manager.ts`）；`retentionMode: "purge"` 时直接 `Dexie.delete(pluginDbName)`。
+- **单插件 manifest 版本** —— 在该插件独立库内驱动 ADR-0258 数据迁移与预迁移快照（`migration-runner.ts`、`data-snapshots.ts`、`data-rollback.ts`）。
 
 ### Dexie 写入路径
 
 ```mermaid
 flowchart LR
-  P["Plugin code<br/>ctx.dexie"] --> API["createDexieAPI<br/>dexie-api.ts:40"]
-  API --> NS["toNamespacedTableName<br/>namespace.ts:22"]
-  MGR["manager enablePlugin<br/>manager.ts:1565"] --> BR["applyPluginTables<br/>bridge.ts:32"]
-  BR --> NS
-  BR --> MIG["runPendingMigrations<br/>migration-runner.ts:34"]
-  BR --> META["pluginDexieMeta<br/>meta.ts:7"]
-  BR --> IDB[("CogniaDB / IndexedDB<br/>db.verno+1 stores")]
-  API --> IDB
+  P["Plugin code<br/>ctx.dexie"] --> API["createDexieAPI<br/>dexie-api.ts"]
+  API --> NS["toNamespacedTableName<br/>namespace.ts"]
+  MGR["PluginManager<br/>manager.ts"] --> BR["applyPluginTables<br/>bridge.ts"]
+  BR --> PDM["PluginDbManager<br/>plugin-db-manager.ts"]
+  PDM --> CUT["legacy-cutover.ts<br/>readonly IDB cursor"]
+  PDM --> MIG["runPluginMigrations<br/>migration-runner.ts"]
+  PDM --> PDB[("PluginDexieDB<br/>&lt;main&gt;-plugin-&lt;slug&gt;-&lt;h16&gt;-v1")]
+  PDM -.directory.-> DIR[("CogniaDB.pluginDexieMeta<br/>static, no bump")]
+  API --> PDB
 
   classDef plugin fill:#1e3a5f,stroke:#3b82f6,color:#e0f2fe
   classDef bridge fill:#3f2d52,stroke:#a855f7,color:#f3e8ff
   classDef store fill:#1f3d2e,stroke:#22c55e,color:#dcfce7
   class P,API plugin
-  class NS,BR,MIG,MGR bridge
-  class META,IDB store
+  class NS,BR,PDM,CUT,MIG,MGR bridge
+  class PDB,DIR store
 ```
 
 ---
