@@ -9,6 +9,7 @@
  * identical to what the orchestrator actually produced.
  */
 
+import { safeStringify } from "@/lib/utils/common-helpers"
 import { useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { SearchIcon } from "lucide-react"
@@ -537,12 +538,4 @@ function JsonView({ value, emptyText }: { value: unknown; emptyText: string }) {
       {safeStringify(value)}
     </pre>
   )
-}
-
-function safeStringify(value: unknown): string {
-  try {
-    return JSON.stringify(value, null, 2)
-  } catch {
-    return String(value)
-  }
 }

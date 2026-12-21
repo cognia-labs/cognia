@@ -6,6 +6,7 @@
  * and chat/batch execution views, and handles human-in-the-loop prompts.
  */
 
+import { readFileText } from "@/lib/utils/common-helpers"
 import { Surface } from "@/components/surface/surface"
 import { NativeSelect } from "@/components/ui/native-select"
 import { useEffect, useMemo, useState } from "react"
@@ -196,15 +197,6 @@ export async function fetchWithAnonymousChallenge(
   return portalFetch(input, { ...init, headers })
 }
 
-function readFileText(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onerror = () => reject(new Error("file_read_failed"))
-    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "")
-    reader.readAsText(file)
-  })
-}
-
 function downloadBlob(blob: Blob, name: string): void {
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement("a")
@@ -366,15 +358,23 @@ export function WorkflowPortal() {
   })
   const legalBlocked = Boolean(bootstrap?.app.legal.requireConsent && !consented)
 
+  const batchJobId = batchJob?.id ?? null
+  const isBatchPolling = Boolean(
+    batchJob && !["completed", "cancelled", "failed"].includes(batchJob.status)
+  )
+
   useEffect(() => {
-    if (!bootstrap || !batchJob || ["completed", "cancelled", "failed"].includes(batchJob.status)) {
+    if (!bootstrap || !batchJobId || !isBatchPolling) {
       return
     }
     const controller = new AbortController()
+    let inFlight = false
     const poll = async () => {
+      if (inFlight || (typeof document !== "undefined" && document.hidden)) return
+      inFlight = true
       try {
         const response = await portalFetch(
-          `${apiBase}/api/apps/${encodeURIComponent(portalAppSlug)}/batches/${encodeURIComponent(batchJob.id)}`,
+          `${apiBase}/api/apps/${encodeURIComponent(portalAppSlug)}/batches/${encodeURIComponent(batchJobId)}`,
           {
             headers: { Authorization: `Bearer ${bootstrap.sessionToken}` },
             signal: controller.signal,
@@ -387,6 +387,8 @@ export function WorkflowPortal() {
         if (!controller.signal.aborted) {
           setError(caught instanceof Error ? caught.message : String(caught))
         }
+      } finally {
+        inFlight = false
       }
     }
     const timer = window.setInterval(() => void poll(), 1_000)
@@ -394,12 +396,15 @@ export function WorkflowPortal() {
       controller.abort()
       window.clearInterval(timer)
     }
-  }, [apiBase, batchJob, bootstrap, portalAppSlug, t])
+  }, [apiBase, batchJobId, bootstrap, isBatchPolling, portalAppSlug, t])
 
   useEffect(() => {
     if (!bootstrap) return
     const controller = new AbortController()
+    let inFlight = false
     const refresh = async () => {
+      if (inFlight || (typeof document !== "undefined" && document.hidden)) return
+      inFlight = true
       try {
         const response = await portalFetch(
           `${apiBase}/api/apps/${encodeURIComponent(portalAppSlug)}/human-input`,
@@ -414,6 +419,8 @@ export function WorkflowPortal() {
         if (!controller.signal.aborted) {
           setError(caught instanceof Error ? caught.message : String(caught))
         }
+      } finally {
+        inFlight = false
       }
     }
     void refresh()

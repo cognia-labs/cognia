@@ -4,6 +4,7 @@
 // comma-separated list and written as a normalized string[] (trimmed, empty
 // dropped, de-duplicated). Keyed inner body seeds state without an effect.
 
+import { parseTags } from "@/lib/utils/common-helpers"
 import { useState } from "react"
 import { toast } from "sonner"
 import { useTranslations } from "next-intl"
@@ -27,19 +28,7 @@ export interface WorkflowEditTagsDialogProps {
   onOpenChange: (open: boolean) => void
 }
 
-/** Split a comma-separated string into trimmed, de-duplicated, non-empty tags. */
-export function parseTags(input: string): string[] {
-  const seen = new Set<string>()
-  const out: string[] = []
-  for (const raw of input.split(",")) {
-    const tag = raw.trim()
-    if (tag && !seen.has(tag)) {
-      seen.add(tag)
-      out.push(tag)
-    }
-  }
-  return out
-}
+export { parseTags }
 
 export function WorkflowEditTagsDialog({
   workflow,

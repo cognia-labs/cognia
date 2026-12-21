@@ -7,6 +7,7 @@
  * validation diagnostics, body summaries, last-run metrics, and floating actions.
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import "./workflow-node.css"
 
 import { createElement, memo, useMemo } from "react"
@@ -591,7 +592,7 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent(
             if (!node) return
             const env = buildClipboardEnvelope([node], [], [node.id])
             try {
-              await navigator.clipboard.writeText(serializeClipboard(env))
+              await writeTextToClipboardOrThrow(serializeClipboard(env))
             } catch {
               /* best effort */
             }

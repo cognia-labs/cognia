@@ -12,8 +12,8 @@
 
 import { memo, useMemo, useState, useSyncExternalStore } from "react"
 import { useShallow } from "zustand/react/shallow"
-import * as LucideIcons from "lucide-react"
-import { ChevronRightIcon, SearchIcon, StarIcon, type LucideIcon } from "lucide-react"
+import { Box, ChevronRightIcon, SearchIcon, StarIcon } from "lucide-react"
+import { lucideIcons } from "@/lib/icons/lucide-catalog"
 import { useTranslations } from "next-intl"
 import { Input } from "@/components/ui/input"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -344,8 +344,7 @@ const NodeChip = memo(function NodeChip({
     field: "description",
     fallback: entry.description,
   })
-  const Icon =
-    (LucideIcons as unknown as Record<string, LucideIcon>)[entry.iconName] ?? LucideIcons.Box
+  const Icon = lucideIcons[entry.iconName] ?? Box
   const capabilityInfo = useMissingNodeCapabilities(entry)
   const isFavorite = usePalettePreferencesStore((s) => s.favoriteNodeKinds.includes(entry.kind))
   const toggleFavorite = usePalettePreferencesStore((s) => s.toggleFavorite)

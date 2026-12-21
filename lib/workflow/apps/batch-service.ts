@@ -461,16 +461,24 @@ async function refreshJob(jobId: string): Promise<WorkflowBatchJob | undefined> 
   return db.transaction("rw", [db.workflowBatchJobs, db.workflowBatchRows], async () => {
     const job = await db.workflowBatchJobs.get(jobId)
     if (!job) return undefined
-    const rows = await db.workflowBatchRows.where("jobId").equals(jobId).toArray()
-    const count = (status: WorkflowBatchRowStatus) =>
-      rows.filter((row) => row.status === status).length
+    const countStatus = (status: WorkflowBatchRowStatus) =>
+      db.workflowBatchRows.where("[jobId+status]").equals([jobId, status]).count()
+    const [queuedRows, activeRows, waitingRows, succeededRows, failedRows, cancelledRows] =
+      await Promise.all([
+        countStatus("queued"),
+        countStatus("running"),
+        countStatus("waiting"),
+        countStatus("succeeded"),
+        countStatus("failed"),
+        countStatus("cancelled"),
+      ])
     const counts = {
-      queuedRows: count("queued"),
-      activeRows: count("running"),
-      waitingRows: count("waiting"),
-      succeededRows: count("succeeded"),
-      failedRows: count("failed"),
-      cancelledRows: count("cancelled"),
+      queuedRows,
+      activeRows,
+      waitingRows,
+      succeededRows,
+      failedRows,
+      cancelledRows,
     }
     let status: WorkflowBatchJobStatus = job.status
     const now = Date.now()
@@ -478,7 +486,10 @@ async function refreshJob(jobId: string): Promise<WorkflowBatchJob | undefined> 
     if (job.status === "cancelling" && counts.activeRows + counts.waitingRows === 0)
       status = "cancelled"
     if (job.totalDeadlineAt <= now && counts.queuedRows > 0) {
-      const queued = rows.filter((row) => row.status === "queued")
+      const queued = await db.workflowBatchRows
+        .where("[jobId+status]")
+        .equals([jobId, "queued"])
+        .toArray()
       await db.workflowBatchRows.bulkPut(
         queued.map((row) => ({ ...row, status: "cancelled" as const, updatedAt: now }))
       )
@@ -510,23 +521,35 @@ async function reconcileWaitingRows(job: WorkflowBatchJob): Promise<void> {
     .where("[jobId+status]")
     .equals([job.id, "waiting"])
     .toArray()
-  for (const row of waiting) {
-    if (!row.runId) continue
-    const run = await db.workflowRuns.get(row.runId)
+  const rowsWithRun = waiting.filter((row): row is WorkflowBatchRow & { runId: string } =>
+    Boolean(row.runId)
+  )
+  if (rowsWithRun.length === 0) return
+  const runs = await db.workflowRuns.bulkGet(rowsWithRun.map((row) => row.runId))
+  const now = Date.now()
+  const updates: WorkflowBatchRow[] = []
+  for (let i = 0; i < rowsWithRun.length; i += 1) {
+    const row = rowsWithRun[i]
+    const run = runs[i]
     if (!run || ["pending", "running", "waiting", "paused"].includes(run.status)) continue
     if (run.status === "succeeded") {
-      await settleRow(row, { status: "succeeded", output: run.output })
+      updates.push({ ...row, status: "succeeded", output: run.output, updatedAt: now })
     } else if (run.status === "cancelled") {
-      await settleRow(row, { status: "cancelled" })
+      updates.push({ ...row, status: "cancelled", updatedAt: now })
     } else {
-      await settleRow(row, {
+      updates.push({
+        ...row,
         status: "failed",
         error: {
           code: "row_execution_failed",
           message: run.error?.message?.slice(0, 500) ?? "Workflow run failed",
         },
+        updatedAt: now,
       })
     }
+  }
+  if (updates.length > 0) {
+    await db.workflowBatchRows.bulkPut(updates)
   }
 }
 
@@ -579,25 +602,64 @@ async function settleExecutionResult(
   })
 }
 
+function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort)
+      resolve()
+    }, ms)
+    signal.addEventListener("abort", onAbort, { once: true })
+  })
+}
+
 async function waitForRowControlState(
   job: WorkflowBatchJob,
   row: WorkflowBatchRow,
-  runId: Promise<string>
-): Promise<"waiting" | "cancel" | "deadline"> {
-  const admittedRunId = await runId
-  while (true) {
+  runId: Promise<string>,
+  signal: AbortSignal
+): Promise<"waiting" | "cancel" | "deadline" | "aborted"> {
+  const admittedRunId = await new Promise<string | null>((resolve) => {
+    if (signal.aborted) {
+      resolve(null)
+      return
+    }
+    const onAbort = () => resolve(null)
+    signal.addEventListener("abort", onAbort, { once: true })
+    void runId.then(
+      (id) => {
+        signal.removeEventListener("abort", onAbort)
+        resolve(id)
+      },
+      () => {
+        signal.removeEventListener("abort", onAbort)
+        resolve(null)
+      }
+    )
+  })
+  if (!admittedRunId || signal.aborted) return "aborted"
+  while (!signal.aborted) {
     const [currentJob, run] = await Promise.all([
       getDb().workflowBatchJobs.get(job.id),
       getDb().workflowRuns.get(admittedRunId),
     ])
+    if (signal.aborted) return "aborted"
     if (!currentJob || currentJob.status === "cancelling") return "cancel"
     if (currentJob.totalDeadlineAt <= Date.now()) return "deadline"
     if (run?.status === "waiting" || run?.status === "paused") {
       await settleRow(row, { status: "waiting", runId: admittedRunId })
       return "waiting"
     }
-    await new Promise((resolve) => setTimeout(resolve, RUN_STATE_POLL_MS))
+    if (run && ["succeeded", "failed", "cancelled"].includes(run.status)) {
+      return "aborted"
+    }
+    await sleepWithSignal(RUN_STATE_POLL_MS, signal)
   }
+  return "aborted"
 }
 
 async function executeRow(job: WorkflowBatchJob, row: WorkflowBatchRow): Promise<void> {
@@ -609,6 +671,7 @@ async function executeRow(job: WorkflowBatchJob, row: WorkflowBatchRow): Promise
     })
     return
   }
+  const controlAbort = new AbortController()
   try {
     let admit!: (runId: string) => void
     const admitted = new Promise<string>((resolve) => {
@@ -627,10 +690,17 @@ async function executeRow(job: WorkflowBatchJob, row: WorkflowBatchRow): Promise
     })
     const outcome = await Promise.race([
       completion.then((result) => ({ kind: "completed" as const, result })),
-      waitForRowControlState(job, row, admitted).then((state) => ({ kind: state }) as const),
+      waitForRowControlState(job, row, admitted, controlAbort.signal).then(
+        (state) => ({ kind: state }) as const
+      ),
     ])
+    controlAbort.abort()
     if (outcome.kind === "completed") {
       await settleExecutionResult(job, row, outcome.result)
+      return
+    }
+    if (outcome.kind === "aborted") {
+      await settleExecutionResult(job, row, await completion)
       return
     }
     if (outcome.kind === "waiting") {
@@ -658,6 +728,7 @@ async function executeRow(job: WorkflowBatchJob, row: WorkflowBatchRow): Promise
     await cancelRowRun(job, { ...row, runId: await admitted })
     await settleRow(row, { status: "cancelled", runId: await admitted })
   } catch (error) {
+    controlAbort.abort()
     const latest = await getDb().workflowBatchJobs.get(job.id)
     await settleRow(row, {
       status: latest?.status === "cancelling" ? "cancelled" : "failed",
@@ -671,6 +742,8 @@ async function executeRow(job: WorkflowBatchJob, row: WorkflowBatchRow): Promise
             },
           }),
     })
+  } finally {
+    controlAbort.abort()
   }
 }
 
@@ -762,11 +835,11 @@ export async function exportWorkflowBatchCsv(accountId: string, jobId: string): 
 export async function pruneExpiredWorkflowBatches(now = Date.now()): Promise<number> {
   const db = getDb()
   const jobs = await db.workflowBatchJobs.where("expiresAt").belowOrEqual(now).toArray()
+  if (jobs.length === 0) return 0
+  const jobIds = jobs.map((job) => job.id)
   await db.transaction("rw", [db.workflowBatchJobs, db.workflowBatchRows], async () => {
-    for (const job of jobs) {
-      await db.workflowBatchRows.where("jobId").equals(job.id).delete()
-      await db.workflowBatchJobs.delete(job.id)
-    }
+    await db.workflowBatchRows.where("jobId").anyOf(jobIds).delete()
+    await db.workflowBatchJobs.bulkDelete(jobIds)
   })
   return jobs.length
 }

@@ -24,6 +24,7 @@ import { useShallow } from "zustand/react/shallow"
 import type { ConnectionCandidate, EditorState, EditorStore } from "@/lib/workflow/editor/store"
 import { validateConnection } from "@/lib/workflow/editor/connection-validator"
 import { useRafThrottle } from "@/hooks/workflow/use-raf-throttle"
+import { usePrefersReducedMotion } from "@/hooks/ui/use-media-query"
 import { Connection } from "@/components/ai-elements/connection"
 
 const SNAP_DISTANCE_SCREEN = 32
@@ -163,34 +164,27 @@ export function ConnectionLineGhostFactory(store: EditorStore) {
   const Ghost = memo(function ConnectionLineGhost(props: ConnectionLineComponentProps) {
     const { toX, toY } = props
     const candidate = store((s: EditorState) => s.connectionState?.candidate ?? null)
-    const animationsEnabled = store((s: EditorState) => {
-      // Mirror the workflow-node tier check so we don't import the resolver
-      // for a single boolean. `auto` resolves at render-time via matchMedia
-      // and node count, but for the ghost line we treat reduced-motion at
-      // OS level as the dominant signal.
-      if (s.performanceTier === "reduced") return false
-      if (
-        s.performanceTier === "auto" &&
-        typeof window !== "undefined" &&
-        window.matchMedia &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      ) {
-        return false
-      }
-      return true
-    })
+    const performanceTier = store((s: EditorState) => s.performanceTier)
+    const prefersReducedMotion = usePrefersReducedMotion()
+    const animationsEnabled =
+      performanceTier === "reduced"
+        ? false
+        : performanceTier === "auto" && prefersReducedMotion
+          ? false
+          : true
 
-    const cs = store((s: EditorState) => s.connectionState)
-    const nodes = store((s: EditorState) => s.nodes)
+    const hasConnectionState = store((s: EditorState) => s.connectionState !== null)
+    const targetNode = store((s: EditorState) => {
+      const candidateId = s.connectionState?.candidate?.nodeId
+      if (!candidateId) return undefined
+      return s.nodes.find((n) => n.id === candidateId)
+    })
     let endX = toX
     let endY = toY
-    if (candidate && cs) {
-      const target = nodes.find((n) => n.id === candidate.nodeId)
-      if (target) {
-        const h = target.height ?? 80
-        endX = target.position.x
-        endY = target.position.y + h / 2
-      }
+    if (candidate && hasConnectionState && targetNode) {
+      const h = targetNode.height ?? 80
+      endX = targetNode.position.x
+      endY = targetNode.position.y + h / 2
     }
     const stroke = candidate ? "oklch(var(--primary))" : "currentColor"
     return (

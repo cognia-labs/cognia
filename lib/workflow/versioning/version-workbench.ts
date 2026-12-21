@@ -74,22 +74,32 @@ export async function getWorkflowVersionDetails(
 ): Promise<WorkflowVersionDetails> {
   const db = getDb()
   const version = await ownedVersion(workflowId, versionId, localAccountId)
-  const [versions, deployments, appReleases, invocations, runs, conversations] = await Promise.all([
+  let directRuns = 0
+  let invocationDepLocks = 0
+  let runDepLocks = 0
+  const [versions, deployments, appReleases, directInvocations, conversations] = await Promise.all([
     db.workflowVersions.where("workflowId").equals(workflowId).toArray(),
     db.workflowDeployments.where("workflowId").equals(workflowId).toArray(),
     // Scan all account app releases so a parent Workflow App release locking
     // this sub-workflow version (directly or transitively) blocks deletion (ADV-04).
     db.workflowAppReleases.where("accountId").equals(localAccountId).toArray(),
-    db.workflowInvocations.toArray(),
-    db.workflowRuns.toArray(),
+    db.workflowInvocations.where("versionId").equals(versionId).count(),
     db.workflowConversations.where("accountId").equals(localAccountId).toArray(),
+    db.workflowInvocations.each((row) => {
+      if (dependencyLockContainsVersion(row.dependencyLock, versionId)) {
+        invocationDepLocks += 1
+      }
+    }),
+    db.workflowRuns.each((row) => {
+      if (row.versionId === versionId) directRuns += 1
+      if (dependencyLockContainsVersion(row.dependencyLock, versionId)) {
+        runDepLocks += 1
+      }
+    }),
   ])
-  const directInvocations = invocations.filter((row) => row.versionId === versionId).length
-  const directRuns = runs.filter((row) => row.versionId === versionId).length
   const dependencyLocks =
-    invocations.filter((row) => dependencyLockContainsVersion(row.dependencyLock, versionId))
-      .length +
-    runs.filter((row) => dependencyLockContainsVersion(row.dependencyLock, versionId)).length +
+    invocationDepLocks +
+    runDepLocks +
     appReleases.filter((row) => dependencyLockContainsVersion(row.dependencyLock, versionId)).length
   const references: WorkflowVersionReferences = {
     deployments: deployments.filter((row) => row.versionId === versionId).length,
@@ -163,8 +173,6 @@ export async function exportWorkflowVersion(
 }
 
 export async function deleteWorkflowVersion(workflowId: string, versionId: string): Promise<void> {
-  const details = await getWorkflowVersionDetails(workflowId, versionId)
-  if (!details.deletable) throw new WorkflowVersionInUseError(details.deleteBlockers)
   const db = getDb()
   await db.transaction(
     "rw",
@@ -177,8 +185,8 @@ export async function deleteWorkflowVersion(workflowId: string, versionId: strin
       db.workflowConversations,
     ],
     async () => {
-      // Re-read immediately before deletion. IndexedDB transactions serialize
-      // publication writes, while this guards a stale workbench detail panel.
+      // Single atomic check + delete inside the rw transaction avoids running
+      // the version reference scan twice (previously once outside and once inside).
       const latest = await getWorkflowVersionDetails(workflowId, versionId)
       if (!latest.deletable) throw new WorkflowVersionInUseError(latest.deleteBlockers)
       await db.workflowVersions.delete(versionId)

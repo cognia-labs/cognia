@@ -11,6 +11,7 @@
  * Phase 9 adds the runtime-state badges.
  */
 
+import { copyTextToClipboard, writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ReactFlowProvider, type ReactFlowInstance, type Viewport } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
@@ -497,7 +498,7 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
       if (!node) return
       const envelope = buildClipboardEnvelope([node], [], [node.id])
       try {
-        await navigator.clipboard.writeText(serializeClipboard(envelope))
+        await writeTextToClipboardOrThrow(serializeClipboard(envelope))
       } catch {
         /* best effort */
       }
@@ -1069,29 +1070,24 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
         if (selected.length === 0) return
         e.preventDefault()
         const env = buildClipboardEnvelope(state.nodes, state.edges, selected)
-        navigator.clipboard?.writeText(serializeClipboard(env)).catch(() => {})
+        void copyTextToClipboard(serializeClipboard(env), { scope: "workflow" })
         return
       }
       if (key === "x") {
         const selected = state.selectedNodeIds
         if (selected.length === 0) return
         e.preventDefault()
+        // The writer has a fallback even where the canvas cannot paste.
+        if (typeof navigator.clipboard?.readText !== "function") return
         const env = buildClipboardEnvelope(state.nodes, state.edges, selected)
-        navigator.clipboard
-          ?.writeText(serializeClipboard(env))
-          .then(() => state.removeNodes(selected))
-          .catch(() => state.removeNodes(selected))
+        void copyTextToClipboard(serializeClipboard(env), { scope: "workflow" }).then((copied) => {
+          if (copied) state.removeNodes(selected)
+        })
         return
       }
       if (key === "v") {
         e.preventDefault()
-        navigator.clipboard
-          ?.readText()
-          .then((text) => {
-            const env = parseClipboard(text)
-            if (env) state.pasteFromEnvelope(env)
-          })
-          .catch(() => {})
+        void ctxPaste()
         return
       }
       if (key === "d") {
@@ -1111,7 +1107,7 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [handleSave, handleUndo, handleRedo, useStore, toggleLeftPanel, toggleRightPanel])
+  }, [handleSave, handleUndo, handleRedo, useStore, toggleLeftPanel, toggleRightPanel, ctxPaste])
 
   const addManualTrigger = useCallback(() => {
     const id = useStore.getState().addNode("trigger.manual", { x: 80, y: 80 })

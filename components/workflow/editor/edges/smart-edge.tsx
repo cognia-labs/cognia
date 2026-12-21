@@ -25,6 +25,7 @@ import { useEdgeDiagnostics } from "@/lib/workflow/editor/use-diagnostics"
 import { computeSmartRoute, type HandlePosition } from "@/lib/workflow/editor/edge-routing"
 import { flagsForTier, resolveEffectiveTier } from "@/lib/workflow/editor/performance-tier"
 import { isImeComposing } from "@/lib/ui/ime"
+import { usePrefersReducedMotion } from "@/hooks/ui/use-media-query"
 
 type EdgeKind =
   | "then"
@@ -116,9 +117,9 @@ export const SmartEdge = memo(function SmartEdge(props: EdgeProps) {
     (
       s: Parameters<NonNullable<typeof store>>[0] extends (state: infer S) => unknown ? S : never
     ) => ({
-      hoveredEdgeId: s.hoveredEdgeId,
+      isHovered: s.hoveredEdgeId === id,
       setHoveredEdge: s.setHoveredEdge,
-      editingEdgeIdInline: s.editingEdgeIdInline,
+      isEditing: s.editingEdgeIdInline === id,
       setEditingEdgeIdInline: s.setEditingEdgeIdInline,
       updateEdgeData: s.updateEdgeData,
       performanceTier: s.performanceTier,
@@ -129,6 +130,7 @@ export const SmartEdge = memo(function SmartEdge(props: EdgeProps) {
     })
   )
   const storeBits = store?.(storeSelector)
+  const prefersReducedMotion = usePrefersReducedMotion()
 
   const route = useMemo(() => {
     return computeSmartRoute({
@@ -198,16 +200,13 @@ export const SmartEdge = memo(function SmartEdge(props: EdgeProps) {
       ? "warning"
       : null
 
-  const isHovered = storeBits?.hoveredEdgeId === id
-  const isEditing = storeBits?.editingEdgeIdInline === id
+  const isHovered = storeBits?.isHovered ?? false
+  const isEditing = storeBits?.isEditing ?? false
   const animations = storeBits
     ? flagsForTier(
         resolveEffectiveTier(storeBits.performanceTier, {
           nodeCount: storeBits.nodeCount,
-          prefersReducedMotion:
-            typeof window !== "undefined" && window.matchMedia
-              ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
-              : false,
+          prefersReducedMotion,
         })
       ).edgeAnimations
     : true
@@ -245,7 +244,7 @@ export const SmartEdge = memo(function SmartEdge(props: EdgeProps) {
         }}
         onMouseEnter={() => storeBits?.setHoveredEdge(id)}
         onMouseLeave={() => {
-          if (storeBits?.hoveredEdgeId === id) storeBits.setHoveredEdge(null)
+          if (isHovered) storeBits?.setHoveredEdge(null)
         }}
       />
       <EdgeLabelRenderer>

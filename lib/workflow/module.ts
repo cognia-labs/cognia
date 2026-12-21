@@ -31,6 +31,7 @@ export default defineHostModule({
     "durable",
     "git",
     "governance",
+    "icons",
     "images",
     "issues",
     "media",

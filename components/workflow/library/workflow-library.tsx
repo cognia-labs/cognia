@@ -1,5 +1,6 @@
 "use client"
 
+import { readFileText } from "@/lib/utils/common-helpers"
 import { useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import { useLiveQuery } from "dexie-react-hooks"
@@ -390,14 +391,6 @@ export function WorkflowLibrary() {
  * Read a File as UTF-8 text via FileReader — reliable across browsers, the
  * Tauri webview, and jsdom (whose Blob.text() doesn't settle under tests).
  */
-function readFileText(file: File): Promise<string> {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result ?? ""))
-    reader.onerror = () => reject(reader.error ?? new Error("read failed"))
-    reader.readAsText(file)
-  })
-}
 
 function LibrarySkeleton() {
   return (

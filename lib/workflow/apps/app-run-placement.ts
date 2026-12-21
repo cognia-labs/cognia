@@ -953,7 +953,9 @@ export async function refreshPlacedWorkflowAppRuns(
 ): Promise<void> {
   const prefix = `app:${scope.appId}:release:`
   const unsettled = await getDb()
-    .workflowInvocations.filter(
+    .workflowInvocations.where("status")
+    .anyOf(["admitted", "queued", "pending", "running", "waiting", "paused"])
+    .filter(
       (invocation) =>
         invocation.accountId === scope.localAccountId &&
         invocation.caller.startsWith(prefix) &&

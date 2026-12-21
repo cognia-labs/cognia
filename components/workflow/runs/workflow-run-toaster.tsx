@@ -17,6 +17,7 @@ import { toast } from "sonner"
 import { useTranslations } from "next-intl"
 import { useRouter } from "next/navigation"
 import { getDb } from "@/lib/db/schema"
+import Dexie from "dexie"
 import type { RunStatus, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { decideRunToast } from "@/lib/workflow/runs/run-progress-toast"
 
@@ -34,11 +35,21 @@ export function WorkflowRunToaster() {
   const runs = useLiveQuery<WorkflowRunRow[]>(async () => {
     if (typeof window === "undefined") return []
     try {
-      const rows = await getDb()
-        .workflowRuns.where("triggeredBySource")
-        .anyOf([...SURFACED_SOURCES])
-        .toArray()
-      return rows.sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0)).slice(0, RECENT_LIMIT)
+      const db = getDb()
+      const perSource = await Promise.all(
+        [...SURFACED_SOURCES].map((source) =>
+          db.workflowRuns
+            .where("[triggeredBySource+startedAt]")
+            .between([source, Dexie.minKey], [source, Dexie.maxKey])
+            .reverse()
+            .limit(RECENT_LIMIT)
+            .toArray()
+        )
+      )
+      return perSource
+        .flat()
+        .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
+        .slice(0, RECENT_LIMIT)
     } catch {
       return []
     }

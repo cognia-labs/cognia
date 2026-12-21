@@ -63,7 +63,27 @@ describe("buildWorkflowSnapshotBlock", () => {
   })
 })
 
+jest.mock("@/lib/task-workspace/remote-workflow", () => ({ remoteWorkflowSession: jest.fn() }))
 describe("workflow-editor-session port", () => {
+  it.each([false, true])(
+    "isolates remote Copilot from local snapshots and template roots (propose %s)",
+    async (propose) => {
+      const { remoteWorkflowSession } = await import("@/lib/task-workspace/remote-workflow")
+      jest
+        .mocked(remoteWorkflowSession)
+        .mockReturnValueOnce({ workflowId: "wf_42", propose } as never)
+      const setup = await port.prepare("workflow:wf_42")
+      expect(mockGetEditorStore).not.toHaveBeenCalled()
+      expect(setup.additionalDirectories).toEqual([])
+      expect(setup.allowedTools).toContain("mcp__cognia-plugin-tools__wf_read_graph")
+      expect(setup.allowedTools.includes("mcp__cognia-plugin-tools__wf_propose_batch")).toBe(
+        propose
+      )
+      expect(setup.disallowedTools).toContain("Read")
+      expect(setup.allowedTools).not.toContain("mcp__cognia-plugin-tools__wf_run_workflow")
+      expect(setup.appendSystemPrompt).toContain("wf_42")
+    }
+  )
   it("prepares the Copilot with the open graph's snapshot", async () => {
     mockGetEditorStore.mockReturnValue({ getState: () => editorState() })
     const setup = await port.prepare("workflow:wf_42")

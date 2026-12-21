@@ -239,3 +239,38 @@ it("surfaces waiting rows without blocking the whole batch and cancels active ru
     expect(row?.status).toBe("cancelled")
   })
 })
+
+it("stops control-state polling immediately once a row completes", async () => {
+  jest.mocked(executePublishedWorkflowApp).mockImplementation(async (input) => {
+    input.onAdmitted?.("run_fast")
+    await getDb().workflowRuns.put({
+      id: "run_fast",
+      workflowId: "workflow_1",
+      versionId: "version_1",
+      status: "running",
+      triggerKind: "trigger.manual",
+      startedAt: Date.now(),
+    } as never)
+    return {
+      runId: "run_fast",
+      result: { status: "succeeded", output: { done: true } },
+    } as never
+  })
+  const job = await createWorkflowBatch({
+    accountId: "acct_a",
+    appSlug: "review",
+    actor,
+    csv: "topic,priority\r\nAlpha,1",
+  })
+  await expect(runWorkflowBatch("acct_a", job.id)).resolves.toMatchObject({
+    status: "completed",
+    succeededRows: 1,
+  })
+  const getSpy = jest.spyOn(getDb().workflowBatchJobs, "get")
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(getSpy).not.toHaveBeenCalled()
+  } finally {
+    getSpy.mockRestore()
+  }
+})

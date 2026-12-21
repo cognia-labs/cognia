@@ -234,6 +234,51 @@ function buildSample(): VisualWorkflow {
   }
 }
 
+describe("WorkflowEditorCanvas — cut and paste", () => {
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard")
+
+  afterEach(() => {
+    if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard)
+    else Reflect.deleteProperty(navigator, "clipboard")
+  })
+
+  async function cutSelection(clipboard: Partial<Clipboard>) {
+    Object.defineProperty(navigator, "clipboard", { value: clipboard, configurable: true })
+    renderWithProviders(<WorkflowEditorCanvas workflow={buildSample()} />)
+    await screen.findByTestId("node-n_a")
+    fireEvent.keyDown(window, { key: "a", ctrlKey: true })
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "x", ctrlKey: true })
+    })
+  }
+
+  it("preserves the selected nodes and edge after a failed clipboard write", async () => {
+    const writeText = jest.fn().mockRejectedValue(new Error("Denied"))
+    await cutSelection({ writeText, readText: jest.fn() })
+    expect(writeText).toHaveBeenCalled()
+    expect(screen.getByTestId("node-n_a")).toBeInTheDocument()
+    expect(screen.getByTestId("node-n_b")).toBeInTheDocument()
+    expect(screen.getByTestId("edge-e_1")).toBeInTheDocument()
+  })
+
+  it("preserves the graph on a write-only clipboard", async () => {
+    await cutSelection({ writeText: jest.fn().mockResolvedValue(undefined) })
+    expect(screen.getByTestId("node-n_a")).toBeInTheDocument()
+    expect(screen.getByTestId("edge-e_1")).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: "v", ctrlKey: true })
+  })
+
+  it("cuts the graph after a successful write and restores it on paste", async () => {
+    const writeText = jest.fn().mockResolvedValue(undefined)
+    await cutSelection({ writeText, readText: async () => writeText.mock.calls[0][0] })
+    expect(screen.queryByTestId("node-n_a")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("edge-e_1")).not.toBeInTheDocument()
+    fireEvent.keyDown(window, { key: "v", ctrlKey: true })
+    await waitFor(() => expect(reactFlowPropsRef.current?.nodes).toHaveLength(2))
+    expect(reactFlowPropsRef.current?.edges).toHaveLength(1)
+  })
+})
+
 describe("WorkflowEditorCanvas — a workflow compiled from a playbook (ADR-0254)", () => {
   async function derived(): Promise<VisualWorkflow> {
     return putDerivedWorkflow({

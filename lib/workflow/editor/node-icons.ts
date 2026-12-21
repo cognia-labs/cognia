@@ -15,23 +15,22 @@
  * `getNodeIcon(kind)` and render the returned `LucideIcon` directly.
  */
 
-import * as LucideIcons from "lucide-react"
 import { Workflow as WorkflowIcon, type LucideIcon } from "lucide-react"
 
+import { getLucideIcon, resolveLucideIcon } from "@/lib/icons/lucide-catalog"
 import { nodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
 import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 
-export const FALLBACK_NODE_ICON: LucideIcon = WorkflowIcon
+export const FALLBACK_NODE_ICON: LucideIcon = getLucideIcon("Workflow") ?? WorkflowIcon
 
 /**
- * Resolve a catalog `iconName` to its component. Names are authored by hand in
- * `catalog.ts` and by plugin authors in a manifest, so a typo has to degrade
- * rather than throw.
+ * Resolve a catalog `iconName` to its component via the data-driven lucide
+ * catalog (avoiding `import * as LucideIcons from "lucide-react"` bundle bloat).
+ * Names are authored by hand in `catalog.ts` and by plugin authors in a
+ * manifest, so a typo degrades cleanly rather than throwing.
  */
 function iconFromCatalogName(name: string | undefined): LucideIcon | null {
-  if (!name) return null
-  const icon = (LucideIcons as unknown as Record<string, unknown>)[name]
-  return typeof icon === "function" || typeof icon === "object" ? (icon as LucideIcon) : null
+  return resolveLucideIcon(name)
 }
 
 export function getNodeIcon(kind: WorkflowNodeKind | undefined | null): LucideIcon {

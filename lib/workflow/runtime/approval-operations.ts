@@ -79,11 +79,19 @@ export async function listWorkflowApprovalRecords(
     // Non-Tauri or offline fallback reads local Dexie rows directly.
   }
 
-  const [approvals, riskGates] = await Promise.all([
-    db.workflowWaitpoints.where("kind").equals("approval").toArray(),
-    db.workflowWaitpoints.where("kind").equals("risk_gate").toArray(),
-  ])
-  const allRows = [...approvals, ...riskGates]
+  const targetKinds: ApprovalKind[] =
+    filter.kind && filter.kind !== "all" ? [filter.kind] : ["approval", "risk_gate"]
+  const hasSpecificStatus = Boolean(filter.status && filter.status !== "all")
+  const allRows = hasSpecificStatus
+    ? await db.workflowWaitpoints
+        .where("[kind+status]")
+        .anyOf(targetKinds.map((kind) => [kind, filter.status!]))
+        .toArray()
+    : (
+        await Promise.all(
+          targetKinds.map((kind) => db.workflowWaitpoints.where("kind").equals(kind).toArray())
+        )
+      ).flat()
 
   const uniqueWorkflowIds = [...new Set(allRows.map((row) => row.workflowId))]
   const workflowRows =

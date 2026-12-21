@@ -1,12 +1,11 @@
-import * as LucideIcons from "lucide-react"
-import { Workflow as WorkflowIcon } from "lucide-react"
+import { getLucideIcon, resolveLucideIcon } from "@/lib/icons/lucide-catalog"
 import { nodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
 import { WORKFLOW_NODE_KINDS } from "@cognia/plugin-contract/types/workflow/visual"
 import { FALLBACK_NODE_ICON, getNodeIcon } from "./node-icons"
 
 describe("node icons", () => {
   it("maps the chained-workflow trigger to the Workflow icon", () => {
-    expect(getNodeIcon("trigger.workflow.completed")).toBe(WorkflowIcon)
+    expect(getNodeIcon("trigger.workflow.completed")).toBe(getLucideIcon("Workflow"))
   })
 
   it("returns an icon component for every declared node kind (fallback included)", () => {
@@ -25,7 +24,7 @@ describe("node icons", () => {
     const mismatched: string[] = []
     for (const kind of WORKFLOW_NODE_KINDS) {
       const entry = nodeCatalogEntry(kind)
-      const paletteIcon = (LucideIcons as unknown as Record<string, unknown>)[entry.iconName]
+      const paletteIcon = resolveLucideIcon(entry.iconName)
       if (!paletteIcon) continue
       if (getNodeIcon(kind) !== paletteIcon) mismatched.push(kind)
     }

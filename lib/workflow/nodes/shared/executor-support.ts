@@ -1033,13 +1033,23 @@ export async function aggregateArray(
       return [...arr]
     case "concat":
       return arr.flatMap((x) => (Array.isArray(x) ? x : [x]))
-    case "merge-objects":
-      return arr.reduce<Record<string, unknown>>((acc, x) => {
+    case "merge-objects": {
+      const merged: Record<string, unknown> = {}
+      for (const x of arr) {
         if (x && typeof x === "object" && !Array.isArray(x)) {
-          return { ...acc, ...(x as Record<string, unknown>) }
+          const record = x as Record<string, unknown>
+          for (const key of Object.keys(record)) {
+            Object.defineProperty(merged, key, {
+              value: record[key],
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            })
+          }
         }
-        return acc
-      }, {})
+      }
+      return merged
+    }
     case "group-by": {
       const expr = params.keyExpression?.trim() ?? ""
       const out: Record<string, unknown[]> = {}

@@ -12,6 +12,7 @@ import {
   WORKFLOW_COPILOT_DISALLOWED_TOOLS,
 } from "../editor/copilot-prompts"
 import { getEditorStore } from "../editor/store-registry"
+import { remoteWorkflowSession } from "@/lib/task-workspace/remote-workflow"
 
 /** Editor conversations are minted with id `workflow:<workflowId>`. */
 const EDITOR_SESSION_PREFIX = "workflow:"
@@ -86,6 +87,29 @@ function snapshotFor(sessionId: string): string | null {
 
 export const port: WorkflowEditorSessionPort = {
   async prepare(sessionId): Promise<WorkflowEditorSessionSetup> {
+    const lease = remoteWorkflowSession(sessionId)
+    if (lease) {
+      const allowedTools = ["mcp__cognia-plugin-tools__wf_read_graph"]
+      if (lease.propose)
+        allowedTools.push(
+          "mcp__cognia-plugin-tools__wf_propose_batch",
+          "mcp__cognia-plugin-tools__wf_apply_template"
+        )
+      return {
+        systemPrompt:
+          "You are Workflow Copilot. Read the remote workflow with wf_read_graph before referring to its nodes. Never run a workflow or edit its canvas directly.",
+        appendSystemPrompt: JSON.stringify({
+          workflowId: lease.workflowId,
+          canStageProposal: lease.propose,
+        }),
+        allowedTools,
+        disallowedTools: [
+          ...WORKFLOW_COPILOT_DISALLOWED_TOOLS,
+          ...WORKFLOW_COPILOT_ALLOWED_TOOLS.filter((name) => !allowedTools.includes(name)),
+        ],
+        additionalDirectories: [],
+      }
+    }
     let snapshot: string | null = null
     try {
       snapshot = snapshotFor(sessionId)

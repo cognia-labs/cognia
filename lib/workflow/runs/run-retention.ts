@@ -84,25 +84,31 @@ export async function pruneWorkflowRunHistoryTiered(
 
   const protectedRunIds = new Set(pendingWaitpoints.map((wp) => wp.runId))
   const upperCutoff = now - shortestDays * MS_PER_DAY
-  const candidates = await db.workflowRuns.where("completedAt").below(upperCutoff).toArray()
+  // Stream through `completedAt` via `.each()` so already-pruned historical
+  // runs (carrying full `workflowSnapshot` + `output`) are never accumulated in RAM.
+  const eligible: Array<{ id: string; tier: ReturnType<typeof tierForRun> }> = []
+  await db.workflowRuns
+    .where("completedAt")
+    .below(upperCutoff)
+    .each((run) => {
+      if (run.completedAt === undefined) return
+      if (isActiveWorkflowRunStatus(run.status)) return
+      if (protectedRunIds.has(run.id)) return
+      if (run.prunedAt !== undefined) return
+      const policy =
+        policyByWorkflow.get(run.workflowId) ?? resolveWorkflowRetentionPolicy(run.workflowSnapshot)
+      const tier = tierForRun(run)
+      const days = tier === "success-summary" ? policy.successSummaryDays : policy.failureDetailDays
+      if (run.completedAt >= now - days * MS_PER_DAY) return
+      eligible.push({ id: run.id, tier })
+    })
 
   let prunedRuns = 0
   let removedEvents = 0
 
-  for (const run of candidates) {
-    if (run.completedAt === undefined) continue
-    if (isActiveWorkflowRunStatus(run.status)) continue
-    if (protectedRunIds.has(run.id)) continue
-    if (run.prunedAt !== undefined) continue
-
-    const policy =
-      policyByWorkflow.get(run.workflowId) ?? resolveWorkflowRetentionPolicy(run.workflowSnapshot)
-    const tier = tierForRun(run)
-    const days = tier === "success-summary" ? policy.successSummaryDays : policy.failureDetailDays
-    if (run.completedAt >= now - days * MS_PER_DAY) continue
-
-    const deleted = await db.workflowRunEvents.where("runId").equals(run.id).delete()
-    await db.workflowRuns.update(run.id, {
+  for (const { id, tier } of eligible) {
+    const deleted = await db.workflowRunEvents.where("runId").equals(id).delete()
+    await db.workflowRuns.update(id, {
       prunedAt: now,
       prunedTier: tier,
       prunedEventCount: deleted,

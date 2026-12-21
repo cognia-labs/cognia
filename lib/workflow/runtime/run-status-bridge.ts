@@ -111,20 +111,53 @@ export function startRunStatusBridge(opts: BridgeOptions): () => void {
         return
       }
       if (latestRun.id === lastRunId) return
-      // New run — reset and start tracking it.
+      // New run — reset and start tracking it incrementally from a moving ts
+      // cursor instead of re-fetching and re-reducing the entire event log on
+      // every write (which was O(E^2) across a run).
       lastRunId = latestRun.id
+      const trackedRunId = latestRun.id
       store.getState().clearRunStatus()
       unsubscribeEvents()
+      let cursorTs = 0
+      const seenEventIds = new Set<string>()
+      const statusByStep: Record<string, NodeRunStatus> = {}
       const eventsObservable = Dexie.liveQuery(async () => {
         return getDb()
           .workflowRunEvents.where("[runId+ts]")
-          .between([latestRun.id, 0], [latestRun.id, Number.POSITIVE_INFINITY])
+          .between([trackedRunId, cursorTs], [trackedRunId, Number.POSITIVE_INFINITY], true, true)
           .toArray()
       })
       eventsSubscription = eventsObservable.subscribe({
         next(events) {
-          const next = deriveRunStatusFromEvents(events)
-          store.getState().setRunStatusBatch(next)
+          let changed = false
+          for (const ev of events) {
+            if (seenEventIds.has(ev.id)) continue
+            seenEventIds.add(ev.id)
+            if (ev.ts > cursorTs) cursorTs = ev.ts
+            if (!ev.stepId) continue
+            let nextStatus: NodeRunStatus | undefined
+            switch (ev.type) {
+              case "step_started":
+                nextStatus = "running"
+                break
+              case "step_completed":
+                nextStatus = "succeeded"
+                break
+              case "step_failed":
+                nextStatus = "failed"
+                break
+              case "step_skipped":
+                nextStatus = "skipped"
+                break
+            }
+            if (nextStatus && statusByStep[ev.stepId] !== nextStatus) {
+              statusByStep[ev.stepId] = nextStatus
+              changed = true
+            }
+          }
+          if (changed) {
+            store.getState().setRunStatusBatch({ ...statusByStep })
+          }
         },
         error() {
           // Swallow — the bridge is best-effort and shouldn't crash the editor.
