@@ -26,6 +26,8 @@
  * host-native command to run.
  */
 
+import { loggers } from "@cognia/logging"
+
 import { APP_VERSION } from "@/lib/app-version"
 import { newCogpackInstallId } from "@/lib/db/cogpack-installs"
 import type { PluginRow } from "@/lib/db/plugin-types"
@@ -57,8 +59,15 @@ import type {
   CogsetMember,
   CogsetRow,
   CogsetStateRow,
+  PluginInstallOrigin,
 } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
+import {
+  compareInstalledRevision,
+  installedOriginOf,
+  type CogpackRevisionDifference,
+  type InstalledRevision,
+} from "./installed-revision"
 import { cogpackAgentPackages, isAgentOnlyCogpack } from "./manifest"
 
 import type { InspectedCogpack } from "./package"
@@ -71,12 +80,24 @@ import {
   type CogpackUpdateEntry,
 } from "./update-diff"
 
-export type CogpackMemberStatus = "same" | "different-version" | "new" | "unavailable"
+/**
+ * - `same`: the pinned revision is installed.
+ * - `different-source`: the pinned version is installed, but from another
+ *   place, commit or platform, or with other files (or from somewhere that was
+ *   never recorded). The review shows how it differs and offers the pinned one.
+ * - `different-version`: another version is installed.
+ */
+export type CogpackMemberStatus =
+  "same" | "different-source" | "different-version" | "new" | "unavailable"
 
 export interface CogpackImportMemberPlan {
   member: CogpackMember
   status: CogpackMemberStatus
   installedVersion?: string
+  /** `different-source` only: how the installed copy differs from the pinned revision. */
+  revisionDifference?: CogpackRevisionDifference
+  /** `different-source` only: where the installed copy came from, when that was recorded. */
+  installedOrigin?: PluginInstallOrigin
   manifest?: PluginManifest
   unavailable?: MemberResolution["unavailable"]
   /** What the review pre-selects: install the cogpack's revision or not. */
@@ -160,6 +181,13 @@ export interface CogpackImportPlanDeps {
     embedded: ReadonlyMap<string, Uint8Array> | undefined
   ) => Promise<MemberResolution>
   listInstalled: () => Promise<PluginRow[]>
+  /**
+   * What this host knows about the installed copy of a member at the member's
+   * version: its recorded origin, and for an embedded member its files' digests.
+   * `null` on a client that mirrors a host, which holds neither (the origins
+   * are the host's, and nothing installs from here).
+   */
+  installedRevision: (member: CogpackMember, row: PluginRow) => Promise<InstalledRevision | null>
   getState: () => Promise<CogsetStateRow>
   isBlocked: (plugin: InstalledPluginView) => boolean
   detectConflicts: (
@@ -174,6 +202,36 @@ export interface CogpackImportPlanDeps {
   loadPi: (cwd: string | null) => Promise<PiPackagesSnapshot>
   /** Shell quoting for the commands shown (`windows` → cmd). */
   osFamily: string | undefined
+}
+
+async function readInstalledRevision(
+  member: CogpackMember,
+  row: PluginRow
+): Promise<InstalledRevision | null> {
+  const [{ getInstallOrigin }, { isTauri }, { isMirroredPluginClient }] = await Promise.all([
+    import("@/lib/db/plugin-install-origins"),
+    import("@/lib/tauri"),
+    import("@/lib/plugin/core/mirrored-client"),
+  ])
+  if (isMirroredPluginClient()) return null
+  const record = await getInstallOrigin(row.id)
+  if (member.source.kind !== "embedded" || !isTauri()) return { row, record }
+  try {
+    const [{ readInstalledPluginTree }, { sha256Bytes }] = await Promise.all([
+      import("./plugin-tree"),
+      import("@/lib/utils/hash"),
+    ])
+    const tree = await readInstalledPluginTree(row.id)
+    const files = new Map<string, string>()
+    for (const file of tree) files.set(file.path, await sha256Bytes(file.bytes))
+    return { row, record, files }
+  } catch (error) {
+    // Without the files nothing can be compared; the review says so.
+    loggers.plugin.warn(`[cogpack] could not read ${row.id}'s installed files`, {
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return { row, record }
+  }
 }
 
 async function defaultPlanDeps(): Promise<CogpackImportPlanDeps> {
@@ -204,6 +262,7 @@ async function defaultPlanDeps(): Promise<CogpackImportPlanDeps> {
     resolveTrust: (signature) => resolveCogpackTrust(signature),
     resolveMember: resolveCogpackMember,
     listInstalled: listPlugins,
+    installedRevision: readInstalledRevision,
     getState: cogsets.getCogsetState,
     isBlocked: (plugin) =>
       collectPluginRuntimeProfileDiagnostics(plugin.manifest as never, profile).some(
@@ -313,11 +372,20 @@ export async function planCogpackImport(
     const manifestForReview =
       resolution.manifest ?? (row?.manifest as unknown as PluginManifest | undefined)
     let status: CogpackMemberStatus
-    if (row && row.version === member.version) status = "same"
-    else if (resolution.unavailable) status = "unavailable"
+    let difference: CogpackRevisionDifference | null = null
+    let installedOrigin: PluginInstallOrigin | undefined
+    if (row && row.version === member.version) {
+      const revision = await d.installedRevision(member, row)
+      if (revision) {
+        difference = compareInstalledRevision(member, revision)
+        installedOrigin = installedOriginOf(revision)
+      }
+      status = difference ? "different-source" : "same"
+    } else if (resolution.unavailable) status = "unavailable"
     else if (row) status = "different-version"
     else status = "new"
-    const installs = status === "new" || status === "different-version"
+    const installs =
+      status === "new" || status === "different-version" || status === "different-source"
     const conflict =
       installs && resolution.manifest
         ? await d.detectConflicts(member.id, resolution.manifest)
@@ -326,9 +394,12 @@ export async function planCogpackImport(
       member,
       status,
       ...(row ? { installedVersion: row.version } : {}),
+      ...(difference ? { revisionDifference: difference } : {}),
+      ...(difference && installedOrigin ? { installedOrigin } : {}),
       ...(manifestForReview ? { manifest: manifestForReview } : {}),
       ...(resolution.unavailable ? { unavailable: resolution.unavailable } : {}),
-      installByDefault: installs && !!resolution.install,
+      // The pinned version is already there: replacing it is the user's call.
+      installByDefault: installs && status !== "different-source" && !!resolution.install,
       permissions: installs ? (resolution.manifest?.permissions ?? []) : [],
       optionalPermissions: installs ? (resolution.manifest?.optionalPermissions ?? []) : [],
       ...(installs && resolution.manifest?.networkAccess
@@ -562,6 +633,15 @@ export interface CogpackImportProgress {
   agentPackage?: string
 }
 
+/** The member's installed copy stays: already the pinned revision, or kept by the user. */
+function keepsInstalled(member: CogpackImportMemberPlan, choices: CogpackImportChoices): boolean {
+  return (
+    member.status === "same" ||
+    ((member.status === "different-version" || member.status === "different-source") &&
+      !choices.install.has(member.member.id))
+  )
+}
+
 export async function applyCogpackImport(
   plan: CogpackImportPlan,
   choices: CogpackImportChoices,
@@ -665,9 +745,7 @@ export async function applyCogpackImport(
     const inPlace =
       !!member &&
       !failedIds.has(pluginId) &&
-      (installedIds.has(pluginId) ||
-        member.status === "same" ||
-        (member.status === "different-version" && !choices.install.has(pluginId)))
+      (installedIds.has(pluginId) || keepsInstalled(member, choices))
     const row = inPlace ? await d.getPlugin(pluginId) : undefined
     if (!row) {
       unappliedSecrets.push({

@@ -64,7 +64,11 @@ import {
   type OpenVsxInstallPlan,
   type ResolvedExtensionNode,
 } from "./openvsx-dep-resolver"
-import { resolveTargetPlatform, type OpenVsxTargetPlatform } from "./openvsx-platform"
+import {
+  resolveTargetPlatform,
+  UNIVERSAL_PLATFORM,
+  type OpenVsxTargetPlatform,
+} from "./openvsx-platform"
 import type { OpenVsxQueryEntry } from "./openvsx-client"
 
 // =============================================================================
@@ -72,6 +76,26 @@ import type { OpenVsxQueryEntry } from "./openvsx-client"
 // =============================================================================
 
 /** What the Rust `plugin_vscode_download_vsix` command returns. */
+/**
+ * The requested extension is not the build a cogpack pinned (ADR-0209): this
+ * host resolves another platform's build, or Open VSX now serves other bytes
+ * for the pinned version. Thrown before anything is committed.
+ */
+export class OpenVsxPinMismatchError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "OpenVsxPinMismatchError"
+  }
+}
+
+/** The build a cogpack pinned for the requested extension. */
+export interface OpenVsxPinnedBuild {
+  /** The VSIX's sha256, lowercase hex. */
+  sha256: string
+  /** Absent for a build that runs everywhere. */
+  targetPlatform?: string
+}
+
 export interface DownloadedVsix {
   tempPath: string
   sha256Hex: string
@@ -120,6 +144,12 @@ export interface OpenVsxInstallFlowDeps {
   requestedVersion?: string
   /** Set when a cogpack import drives this install (ADR-0209). */
   viaCogpack?: CogpackProvenance
+  /**
+   * The build a cogpack pinned for the requested extension: staging refuses
+   * another platform's build and any other bytes, so the install commits
+   * exactly what the cogpack named.
+   */
+  pinnedRoot?: OpenVsxPinnedBuild
 }
 
 // =============================================================================
@@ -182,8 +212,22 @@ export async function stageGraph(
   let inFlight: { extensionId: string; tempPath: string } | undefined
   try {
     for (const node of plan.nodes) {
+      const pinned = node.isRoot ? deps.pinnedRoot : undefined
+      const pinnedPlatform = pinned?.targetPlatform ?? UNIVERSAL_PLATFORM
+      if (pinned && node.targetPlatform !== pinnedPlatform) {
+        throw new OpenVsxPinMismatchError(
+          `${node.extensionId}@${node.version} resolves to its ${node.targetPlatform} build here, ` +
+            `not the pinned ${pinnedPlatform} build`
+        )
+      }
       const downloaded = await download(node.entry)
       inFlight = { extensionId: node.extensionId, tempPath: downloaded.tempPath }
+      if (pinned && downloaded.sha256Hex.toLowerCase() !== pinned.sha256.toLowerCase()) {
+        throw new OpenVsxPinMismatchError(
+          `${node.extensionId}@${node.version} downloaded with sha256 ${downloaded.sha256Hex}, ` +
+            `not the pinned ${pinned.sha256}`
+        )
+      }
       const bytes = await readBytes(downloaded.tempPath)
       // The commit installs from the file Rust already verified rather than
       // shipping these bytes back as base64.

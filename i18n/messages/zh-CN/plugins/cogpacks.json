@@ -13,11 +13,13 @@
     "embedded": "复制进文件",
     "source": {
       "builtin": "随 Cognia 提供",
+      "local": "来自本设备",
       "github": "GitHub 提交 {commit}",
       "git": "Git 提交 {commit}",
       "registry": "插件仓库版本 {version}",
       "url": "已签名安装包",
-      "openvsx": "Open VSX {version}"
+      "openvsx": "Open VSX {version}",
+      "openvsxPlatform": "Open VSX {version}（{platform}）"
     },
     "includeSettings": "包含这些设置",
     "secretsLeftOut": "已排除：{fields}",
@@ -87,17 +89,30 @@
     "members": "插件",
     "status": {
       "same": "已安装",
+      "different-source": "已安装，来源不同",
       "different-version": "你安装的是 {installed}，Cogpack 为 {version}",
       "new": "将被安装",
       "unavailable": "不可用"
     },
     "installPinned": "安装 {version}",
+    "installPinnedRevision": "改用 Cogpack 中的版本",
+    "revisionDifference": {
+      "source": "版本相同，来源不同",
+      "commit": "版本相同，提交不同",
+      "platform": "版本相同，但为其他平台构建",
+      "content": "版本相同，文件不同",
+      "unknown": "版本相同，但未记录你的副本来自何处"
+    },
+    "yourCopy": "你的副本：",
+    "cogpackCopy": "Cogpack 中的：",
+    "unrecordedSource": "未记录",
     "unavailable": {
       "builtin-missing": "本应用未提供该插件",
       "registry-mismatch": "它来自本应用未使用的插件仓库",
       "preview-failed": "无法获取",
       "desktop-only": "需要桌面端",
-      "invalid-embedded": "复制的文件无效"
+      "invalid-embedded": "复制的文件无效",
+      "pin-mismatch": "其来源现在提供的内容与 Cogpack 固定的不一致"
     },
     "optional": "可选",
     "permissions": "{name}请求的权限",
@@ -130,6 +145,7 @@
       "preview-failed": "无法获取",
       "desktop-only": "需要桌面端",
       "invalid-embedded": "复制的文件无效",
+      "pin-mismatch": "与 Cogpack 固定的不一致",
       "unavailable": "不可用"
     },
     "unappliedSecretReason": {

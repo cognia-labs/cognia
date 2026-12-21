@@ -13,11 +13,13 @@
     "embedded": "Copied into the file",
     "source": {
       "builtin": "Ships with Cognia",
+      "local": "From this device",
       "github": "GitHub commit {commit}",
       "git": "Git commit {commit}",
       "registry": "Registry version {version}",
       "url": "Signed bundle",
-      "openvsx": "Open VSX {version}"
+      "openvsx": "Open VSX {version}",
+      "openvsxPlatform": "Open VSX {version} for {platform}"
     },
     "includeSettings": "Include these settings",
     "secretsLeftOut": "Left out: {fields}",
@@ -87,17 +89,30 @@
     "members": "Plugins",
     "status": {
       "same": "Installed",
+      "different-source": "Installed from elsewhere",
       "different-version": "You have {installed}; the cogpack has {version}",
       "new": "Will be installed",
       "unavailable": "Not available"
     },
     "installPinned": "Install {version}",
+    "installPinnedRevision": "Replace it with the cogpack's copy",
+    "revisionDifference": {
+      "source": "Same version from a different source",
+      "commit": "Same version from another commit",
+      "platform": "Same version built for another platform",
+      "content": "Same version with different files",
+      "unknown": "Same version, but where yours came from was not recorded"
+    },
+    "yourCopy": "Yours:",
+    "cogpackCopy": "The cogpack's:",
+    "unrecordedSource": "Not recorded",
     "unavailable": {
       "builtin-missing": "This app does not ship it",
       "registry-mismatch": "It comes from a registry this app does not use",
       "preview-failed": "It could not be fetched",
       "desktop-only": "It needs the desktop app",
-      "invalid-embedded": "Its copied files are invalid"
+      "invalid-embedded": "Its copied files are invalid",
+      "pin-mismatch": "Its source no longer serves what the cogpack pinned"
     },
     "optional": "Optional",
     "permissions": "Permissions {name} asks for",
@@ -130,6 +145,7 @@
       "preview-failed": "Could not be fetched",
       "desktop-only": "Needs the desktop app",
       "invalid-embedded": "Invalid copied files",
+      "pin-mismatch": "Not what the cogpack pinned",
       "unavailable": "Not available"
     },
     "unappliedSecretReason": {

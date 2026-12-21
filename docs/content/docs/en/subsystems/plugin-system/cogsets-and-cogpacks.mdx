@@ -118,6 +118,10 @@ It then previews each member at its pinned revision with the installer that alre
 - which installed plugins activating it would turn off;
 - an update diff, if this cogpack was imported before.
 
+"Installed" means the pinned revision, not only the pinned version (`lib/plugin/cogpack/installed-revision.ts`). A member installed at its version from another place, commit or platform build, with other files (an embedded member's files are hashed and compared), or from somewhere that was never recorded, is shown as installed from elsewhere, with both sources side by side. Replacing it with the cogpack's copy is offered but not pre-selected. A paired phone or browser cannot see the host's install origins, so it does not compare.
+
+The pins also hold at install time. A registry member pinned by checksum is unavailable (`pin-mismatch`) when the registry now publishes another checksum for that version, and the installer checks it again before staging. An Open VSX member is staged only as the pinned build: another platform's build or another VSIX hash is refused before anything is committed.
+
 `applyCogpackImport` installs what the user approved and writes the typed secrets to the plugin config. It then creates or updates the cogset and records the import in `cogpackInstalls`. Specific cases:
 
 - **WASM members** are installed with the grant the review showed.

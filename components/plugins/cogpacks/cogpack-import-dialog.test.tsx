@@ -428,6 +428,85 @@ describe("CogpackImportDialog", () => {
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('done:{"name":"Deep writer"}'))
   })
 
+  it("shows how a same-version copy from elsewhere differs, and replaces it only when asked", async () => {
+    const differing = (installedOrigin?: Record<string, unknown>) => ({
+      member: {
+        id: "mine",
+        name: "Mine",
+        version: "1.0.0",
+        optional: false,
+        source: { kind: "registry", registryUrl: "https://r.example", version: "1.0.0" },
+      },
+      status: "different-source",
+      installedVersion: "1.0.0",
+      revisionDifference: installedOrigin ? "source" : "unknown",
+      ...(installedOrigin ? { installedOrigin } : {}),
+      installByDefault: false,
+      install: jest.fn(),
+      permissions: ["network:fetch"],
+      optionalPermissions: [],
+      missingBinaries: [],
+      conflicts: [],
+      secretFields: [],
+      reviewAfterInstall: false,
+    })
+    planCogpackImport.mockResolvedValue(
+      plan({
+        members: [differing({ kind: "local", via: "directory" })],
+        missingDependencies: [],
+        disabledOnActivation: [],
+      })
+    )
+    applyCogpackImport.mockResolvedValue({
+      installId: "i",
+      cogsetId: "c",
+      installed: ["mine"],
+      failed: [],
+      agentPackages: [],
+      missing: [],
+      unappliedSecrets: [],
+    })
+    const { unmount } = render(
+      <CogpackImportDialog
+        file={file}
+        onOpenChange={jest.fn()}
+        pluginName={(id) => id}
+        onSwitch={jest.fn()}
+      />
+    )
+    const difference = await screen.findByTestId("cogpack-import-difference-mine")
+    expect(difference.textContent).toBe(
+      'revisionDifference.sourceyourCopysource.localcogpackCopysource.registry:{"version":"1.0.0"}'
+    )
+    expect(screen.getByText("status.different-source:{\"installed\":\"1.0.0\",\"version\":\"1.0.0\"}")).toBeTruthy()
+    const replace = screen.getByLabelText("installPinnedRevision")
+    expect(replace.getAttribute("aria-checked")).toBe("false")
+    // Nothing to review until the user picks the cogpack's copy.
+    expect(screen.queryByText('permissions:{"name":"Mine"}')).toBeNull()
+    fireEvent.click(replace)
+    expect(screen.getByText('permissions:{"name":"Mine"}')).toBeTruthy()
+    fireEvent.click(screen.getByTestId("cogpack-import-submit"))
+    await waitFor(() => expect(applyCogpackImport).toHaveBeenCalled())
+    expect([...applyCogpackImport.mock.calls[0][1].install]).toEqual(["mine"])
+    unmount()
+
+    // An installed copy whose origin was never recorded says so.
+    planCogpackImport.mockResolvedValue(
+      plan({ members: [differing()], missingDependencies: [], disabledOnActivation: [] })
+    )
+    render(
+      <CogpackImportDialog
+        file={file}
+        onOpenChange={jest.fn()}
+        pluginName={(id) => id}
+        onSwitch={jest.fn()}
+      />
+    )
+    expect((await screen.findByTestId("cogpack-import-difference-mine")).textContent).toBe(
+      'revisionDifference.unknownyourCopyunrecordedSourcecogpackCopysource.registry:{"version":"1.0.0"}'
+    )
+  })
+
   it("blocks what the policy refuses", async () => {
     planCogpackImport.mockResolvedValue(
       plan({ trust: { trust: "unsigned", refusedBy: "signature-required" } })

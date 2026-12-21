@@ -39539,7 +39539,9 @@
           "builtin": "随 Cognia 提供",
           "git": "Git 提交 {commit}",
           "github": "GitHub 提交 {commit}",
+          "local": "来自本设备",
           "openvsx": "Open VSX {version}",
+          "openvsxPlatform": "Open VSX {version}（{platform}）",
           "registry": "插件仓库版本 {version}",
           "url": "已签名安装包"
         },
@@ -39575,6 +39577,7 @@
           "unchanged": "未变化"
         },
         "close": "关闭",
+        "cogpackCopy": "Cogpack 中的：",
         "compatibility": "它由 Cognia {required} 制作，而本应用为 {current}，随应用提供的插件可能缺失。",
         "conflicts": "与已安装插件冲突",
         "dependency": "{plugin} 需要 {dependency} {constraint}",
@@ -39586,6 +39589,7 @@
         "failed": "无法导入 Cogpack",
         "importNew": "导入为新的 Cogset",
         "installPinned": "安装 {version}",
+        "installPinnedRevision": "改用 Cogpack 中的版本",
         "installing": "正在安装 {done}/{total}…",
         "invalid": {
           "checksum-mismatch": "其中有文件与记录的校验和不符，可能被修改过。",
@@ -39617,6 +39621,7 @@
           "desktop-only": "需要桌面端",
           "install-failed": "安装失败",
           "invalid-embedded": "复制的文件无效",
+          "pin-mismatch": "与 Cogpack 固定的不一致",
           "preview-failed": "无法获取",
           "registry-mismatch": "来自其他插件仓库",
           "skipped": "已跳过",
@@ -39630,10 +39635,18 @@
         "resultTitle": "{name}已导入",
         "resultUnappliedSecrets": "未保存的密钥",
         "reviewAfterInstall": "下载后、安装前审核它的权限。",
+        "revisionDifference": {
+          "commit": "版本相同，提交不同",
+          "content": "版本相同，文件不同",
+          "platform": "版本相同，但为其他平台构建",
+          "source": "版本相同，来源不同",
+          "unknown": "版本相同，但未记录你的副本来自何处"
+        },
         "secretPlaceholder": "保存到插件中，而不是 Cogset",
         "secrets": "{name}的机密信息",
         "signer": "签名者：{name} · {fingerprint}",
         "status": {
+          "different-source": "已安装，来源不同",
           "different-version": "你安装的是 {installed}，Cogpack 为 {version}",
           "new": "将被安装",
           "same": "已安装",
@@ -39656,12 +39669,15 @@
           "builtin-missing": "本应用未提供该插件",
           "desktop-only": "需要桌面端",
           "invalid-embedded": "复制的文件无效",
+          "pin-mismatch": "其来源现在提供的内容与 Cogpack 固定的不一致",
           "preview-failed": "无法获取",
           "registry-mismatch": "它来自本应用未使用的插件仓库"
         },
+        "unrecordedSource": "未记录",
         "updateExisting": "更新{cogset}",
         "updateTitle": "你之前导入过{name}",
-        "useNext": "使用新版本"
+        "useNext": "使用新版本",
+        "yourCopy": "你的副本："
       }
     },
     "cogsets": {

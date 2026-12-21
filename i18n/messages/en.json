@@ -39539,7 +39539,9 @@
           "builtin": "Ships with Cognia",
           "git": "Git commit {commit}",
           "github": "GitHub commit {commit}",
+          "local": "From this device",
           "openvsx": "Open VSX {version}",
+          "openvsxPlatform": "Open VSX {version} for {platform}",
           "registry": "Registry version {version}",
           "url": "Signed bundle"
         },
@@ -39575,6 +39577,7 @@
           "unchanged": "Unchanged"
         },
         "close": "Close",
+        "cogpackCopy": "The cogpack's:",
         "compatibility": "Made with Cognia {required}. This app is {current}, so plugins that ship with the app may be missing.",
         "conflicts": "Conflicts with installed plugins",
         "dependency": "{plugin} needs {dependency} {constraint}",
@@ -39586,6 +39589,7 @@
         "failed": "Could not import the cogpack",
         "importNew": "Import as a new cogset",
         "installPinned": "Install {version}",
+        "installPinnedRevision": "Replace it with the cogpack's copy",
         "installing": "Installing {done} of {total}…",
         "invalid": {
           "checksum-mismatch": "A file in it does not match its recorded checksum. It may have been modified.",
@@ -39617,6 +39621,7 @@
           "desktop-only": "Needs the desktop app",
           "install-failed": "Installation failed",
           "invalid-embedded": "Invalid copied files",
+          "pin-mismatch": "Not what the cogpack pinned",
           "preview-failed": "Could not be fetched",
           "registry-mismatch": "From another registry",
           "skipped": "Skipped",
@@ -39630,10 +39635,18 @@
         "resultTitle": "{name} is imported",
         "resultUnappliedSecrets": "Secrets not saved",
         "reviewAfterInstall": "Its permissions are reviewed once it is downloaded, before it is installed.",
+        "revisionDifference": {
+          "commit": "Same version from another commit",
+          "content": "Same version with different files",
+          "platform": "Same version built for another platform",
+          "source": "Same version from a different source",
+          "unknown": "Same version, but where yours came from was not recorded"
+        },
         "secretPlaceholder": "Saved with the plugin, not in the cogset",
         "secrets": "Secrets for {name}",
         "signer": "Signed by {name} · {fingerprint}",
         "status": {
+          "different-source": "Installed from elsewhere",
           "different-version": "You have {installed}; the cogpack has {version}",
           "new": "Will be installed",
           "same": "Installed",
@@ -39656,12 +39669,15 @@
           "builtin-missing": "This app does not ship it",
           "desktop-only": "It needs the desktop app",
           "invalid-embedded": "Its copied files are invalid",
+          "pin-mismatch": "Its source no longer serves what the cogpack pinned",
           "preview-failed": "It could not be fetched",
           "registry-mismatch": "It comes from a registry this app does not use"
         },
+        "unrecordedSource": "Not recorded",
         "updateExisting": "Update {cogset}",
         "updateTitle": "You imported {name} before",
-        "useNext": "Use the new version"
+        "useNext": "Use the new version",
+        "yourCopy": "Yours:"
       }
     },
     "cogsets": {

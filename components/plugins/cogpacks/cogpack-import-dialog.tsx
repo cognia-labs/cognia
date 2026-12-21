@@ -35,6 +35,8 @@ import {
   type CogpackImportResult,
 } from "@/lib/plugin/cogpack/import"
 
+import { CogpackSourceLabel } from "./cogpack-source-label"
+
 export interface CogpackImportFile {
   name: string
   bytes: Uint8Array
@@ -505,7 +507,9 @@ export function CogpackImportDialog({
                         const installId = `cogpack-install-${id}`
                         const canInstall =
                           item.installByDefault ||
-                          (item.status === "different-version" && !!item.install)
+                          ((item.status === "different-version" ||
+                            item.status === "different-source") &&
+                            !!item.install)
                         return (
                           <li
                             key={id}
@@ -537,6 +541,24 @@ export function CogpackImportDialog({
                                 {item.unavailable.detail ? ` (${item.unavailable.detail})` : ""}
                               </p>
                             )}
+                            {item.status === "different-source" && item.revisionDifference && (
+                              <div
+                                className="space-y-1 text-xs text-muted-foreground"
+                                data-testid={`cogpack-import-difference-${id}`}
+                              >
+                                <p>{t(`revisionDifference.${item.revisionDifference}`)}</p>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span>{t("yourCopy")}</span>
+                                  {item.installedOrigin ? (
+                                    <CogpackSourceLabel source={item.installedOrigin} />
+                                  ) : (
+                                    <Badge variant="secondary">{t("unrecordedSource")}</Badge>
+                                  )}
+                                  <span>{t("cogpackCopy")}</span>
+                                  <CogpackSourceLabel source={item.member.source} />
+                                </div>
+                              </div>
+                            )}
                             {canInstall && (
                               <label
                                 htmlFor={installId}
@@ -549,7 +571,9 @@ export function CogpackImportDialog({
                                     toggle(setInstall, id, checked === true)
                                   }
                                 />
-                                {t("installPinned", { version: item.member.version })}
+                                {item.status === "different-source"
+                                  ? t("installPinnedRevision")
+                                  : t("installPinned", { version: item.member.version })}
                               </label>
                             )}
                             {install.has(id) &&

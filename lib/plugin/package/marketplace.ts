@@ -822,6 +822,11 @@ export class PluginMarketplace {
       operation?: InstallOperation
       /** Set when a cogpack import drives this install (ADR-0209). */
       viaCogpack?: CogpackProvenance
+      /**
+       * The archive checksum a cogpack pinned. The registry must still publish
+       * the version with it; the host then verifies the archive against it.
+       */
+      expectedChecksum?: string
       config?: Record<string, unknown>
     } = {}
   ): Promise<PluginInstallResult> {
@@ -885,6 +890,19 @@ export class PluginMarketplace {
           error: version
             ? `Version ${version} not found for plugin ${pluginId}`
             : "Version not found",
+          errorCategory: "validation",
+          retryable: false,
+        }
+      }
+      if (
+        options.expectedChecksum &&
+        targetVersion.checksum?.toLowerCase() !== options.expectedChecksum.toLowerCase()
+      ) {
+        return {
+          success: false,
+          error:
+            `${pluginId}@${targetVersion.version} is published with checksum ` +
+            `${targetVersion.checksum ?? "(none)"}, not the pinned ${options.expectedChecksum}`,
           errorCategory: "validation",
           retryable: false,
         }

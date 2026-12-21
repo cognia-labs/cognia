@@ -423,6 +423,40 @@ describe("PluginMarketplace", () => {
       expect(stages).not.toContain("complete")
     })
 
+    it.each([
+      [
+        "refuses a version the registry publishes with another checksum than a cogpack pinned",
+        "b".repeat(64),
+        "validation",
+      ],
+      [
+        "accepts a version the registry publishes with the pinned checksum, in any letter case",
+        "A".repeat(64),
+        "unsupported_env",
+      ],
+    ])("%s", async (_label, published, category) => {
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ id: "pinned-plugin", name: "Pinned", manifest: {} }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () =>
+            Promise.resolve([{ version: "1.0.0", downloadUrl: "url", checksum: published }]),
+        })
+      const result = await marketplace.installPlugin("pinned-plugin", "1.0.0", {
+        installDependencies: false,
+        expectedChecksum: "a".repeat(64),
+      })
+      expect(result).toMatchObject({ success: false, errorCategory: category })
+      if (category === "validation") {
+        expect(result.error).toContain(`not the pinned ${"a".repeat(64)}`)
+        expect(result.retryable).toBe(false)
+      }
+      expect(mockInvoke).not.toHaveBeenCalledWith("plugin_stage_version", expect.anything())
+    })
+
     describe("Signature verification (ADR 0016 P0-3)", () => {
       const goodPluginPayload = {
         id: "trusted-plugin",

@@ -26,9 +26,32 @@ jest.mock("@/lib/file/file-operations", () => ({
 }))
 jest.mock("@/lib/native/utils", () => ({ canUseTauriInvoke: jest.fn(() => true) }))
 jest.mock("@tauri-apps/api/core", () => ({ invoke: jest.fn() }))
-jest.mock("@cognia/logging", () => ({
-  loggers: { plugin: { warn: jest.fn(), error: jest.fn(), info: jest.fn(), debug: jest.fn() } },
-}))
+// One stable logger per name, for every logger the import graph reaches
+// (`loggers.native.child("tauri")` through `@/lib/tauri`, `loggers.plugin` here).
+jest.mock("@cognia/logging", () => {
+  const make = (): Record<string, unknown> => {
+    const logger: Record<string, unknown> = {
+      warn: jest.fn(),
+      error: jest.fn(),
+      info: jest.fn(),
+      debug: jest.fn(),
+    }
+    logger.child = jest.fn(() => make())
+    return logger
+  }
+  const named = new Map<PropertyKey, unknown>()
+  return {
+    loggers: new Proxy(
+      {},
+      {
+        get: (_target, name) => {
+          if (!named.has(name)) named.set(name, make())
+          return named.get(name)
+        },
+      }
+    ),
+  }
+})
 jest.mock("@/lib/db/plugin-install-origins", () => ({
   getInstallOrigin: jest.fn(async () => undefined),
   putInstallOrigin: jest.fn(async () => undefined),
@@ -63,6 +86,7 @@ import {
   commitGraph,
   createOpenVsxInstallClient,
   stageGraph,
+  OpenVsxPinMismatchError,
   type OpenVsxInstallFlowDeps,
 } from "./openvsx-install-flow"
 import type { OpenVsxInstallPlan, ResolvedExtensionNode } from "./openvsx-dep-resolver"
@@ -355,6 +379,61 @@ describe("stageGraph", () => {
     await expect(stageGraph(plan(["a.root"]), deps)).rejects.toThrow(error)
 
     expect(removeFile).toHaveBeenCalledWith("/tmp/a.root.vsix")
+  })
+
+  describe("a build a cogpack pinned", () => {
+    it("stages the pinned build and leaves the dependencies to their own checks", async () => {
+      const deps = stagingDeps(
+        ["b.dep", "a.root"],
+        {},
+        {
+          pinnedRoot: { sha256: "SHA-A.ROOT", targetPlatform: "darwin-arm64" },
+        }
+      )
+      const graph = await stageGraph(plan(["b.dep", "a.root"]), deps)
+      expect(graph.staged.map((s) => s.node.extensionId)).toEqual(["b.dep", "a.root"])
+    })
+
+    it("refuses another platform's build before downloading it", async () => {
+      const deps = stagingDeps(
+        ["a.root"],
+        {},
+        {
+          pinnedRoot: { sha256: "sha-a.root", targetPlatform: "linux-x64" },
+        }
+      )
+      const staging = stageGraph(plan(["a.root"]), deps)
+      await expect(staging).rejects.toBeInstanceOf(OpenVsxPinMismatchError)
+      await expect(staging).rejects.toThrow(
+        "a.root@1.0.0 resolves to its darwin-arm64 build here, not the pinned linux-x64 build"
+      )
+      expect(deps.download).not.toHaveBeenCalled()
+    })
+
+    it("reads a pin without a platform as the universal build", async () => {
+      const deps = stagingDeps(["a.root"], {}, { pinnedRoot: { sha256: "sha-a.root" } })
+      await expect(stageGraph(plan(["a.root"]), deps)).rejects.toThrow(
+        "not the pinned universal build"
+      )
+    })
+
+    it("refuses other bytes for the pinned version and removes the download", async () => {
+      const { removeFile } = jest.requireMock("@/lib/file/file-operations")
+      const deps = stagingDeps(
+        ["a.root"],
+        {},
+        {
+          pinnedRoot: { sha256: "sha-the-pinned-one", targetPlatform: "darwin-arm64" },
+        }
+      )
+      const staging = stageGraph(plan(["a.root"]), deps)
+      await expect(staging).rejects.toBeInstanceOf(OpenVsxPinMismatchError)
+      await expect(staging).rejects.toThrow(
+        "a.root@1.0.0 downloaded with sha256 sha-a.root, not the pinned sha-the-pinned-one"
+      )
+      expect(deps.prepare).not.toHaveBeenCalled()
+      expect(removeFile).toHaveBeenCalledWith("/tmp/a.root.vsix")
+    })
   })
 })
 

@@ -4,7 +4,6 @@ import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
@@ -25,41 +24,19 @@ import {
   previewCogsetExport,
   suggestCogpackId,
   type CogpackExportPreview,
-  type CogpackExportPreviewMember,
 } from "@/lib/plugin/cogpack/export"
 import { isTauri } from "@/lib/tauri"
 import { createPublisherSigner, getPublisherIdentity } from "@/lib/templates/publisher-identity"
 import { PACKAGE_ID, SEMVER } from "@/lib/templates/package-manifest"
 import { COGPACK_FILE_EXTENSION, type CogsetRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
+import { CogpackSourceLabel } from "./cogpack-source-label"
+
 export interface CogpackExportDialogProps {
   cogset: CogsetRow | null
   onOpenChange: (open: boolean) => void
   displayName: (cogset: Pick<CogsetRow, "name" | "source">) => string
   pluginName: (pluginId: string) => string
-}
-
-function SourceLabel({ member }: { member: CogpackExportPreviewMember }) {
-  const t = useTranslations("plugins.cogpacks.export")
-  const source = member.source
-  switch (source.kind) {
-    case "embedded":
-      return <Badge variant="secondary">{t("embedded")}</Badge>
-    case "github":
-    case "git":
-      return (
-        <Badge variant="outline">
-          {t(`source.${source.kind}`, { commit: source.commit.slice(0, 7) })}
-        </Badge>
-      )
-    case "registry":
-    case "openvsx":
-      return (
-        <Badge variant="outline">{t(`source.${source.kind}`, { version: source.version })}</Badge>
-      )
-    default:
-      return <Badge variant="outline">{t(`source.${source.kind}`)}</Badge>
-  }
 }
 
 /**
@@ -253,7 +230,7 @@ export function CogpackExportDialog({
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-medium break-words">{member.name}</span>
                             <span className="text-xs text-muted-foreground">{member.version}</span>
-                            <SourceLabel member={member} />
+                            <CogpackSourceLabel source={member.source} />
                           </div>
                           {member.config && (
                             <div className="space-y-1">

@@ -16,7 +16,12 @@ const manager = {
   installWasmPluginFromGit: jest.fn(),
 }
 jest.mock("@/lib/plugin/core/manager", () => ({ getPluginManager: () => manager }))
-const marketplace = { getRegistryUrl: jest.fn(), getPlugin: jest.fn(), installPlugin: jest.fn() }
+const marketplace = {
+  getRegistryUrl: jest.fn(),
+  getPlugin: jest.fn(),
+  getVersions: jest.fn(),
+  installPlugin: jest.fn(),
+}
 jest.mock("@/lib/plugin/package/marketplace", () => ({ getPluginMarketplace: () => marketplace }))
 const previewBundleManifest = jest.fn()
 jest.mock("@/lib/plugin/package/http-installer", () => ({
@@ -26,6 +31,7 @@ const openVsx = { getPlugin: jest.fn(), installPlugin: jest.fn() }
 const createOpenVsxInstallClient = jest.fn((_deps: { viaCogpack?: unknown }) => openVsx)
 jest.mock("@/lib/plugin/vscode-shim/openvsx-install-flow", () => ({
   createOpenVsxInstallClient: (deps: { viaCogpack?: unknown }) => createOpenVsxInstallClient(deps),
+  OpenVsxPinMismatchError: class OpenVsxPinMismatchError extends Error {},
 }))
 const installEmbeddedPlugin = jest.fn()
 jest.mock("./plugin-tree", () => ({
@@ -154,6 +160,7 @@ describe("resolveCogpackMember", () => {
 
   it("installs the registry version without pulling dependencies, and refuses another registry", async () => {
     marketplace.getRegistryUrl.mockReturnValue("https://r.example")
+    marketplace.getVersions.mockResolvedValue([{ version: "1.2.0" }])
     marketplace.getPlugin.mockResolvedValueOnce({ manifest: { id: "x" } })
     marketplace.installPlugin.mockResolvedValueOnce({ success: true })
     const resolution = await resolveCogpackMember(
@@ -178,6 +185,54 @@ describe("resolveCogpackMember", () => {
         undefined
       )
     ).resolves.toEqual({ unavailable: { reason: "registry-mismatch" } })
+  })
+
+  describe("a registry member pinned by checksum", () => {
+    const pinned = member({
+      kind: "registry",
+      registryUrl: "https://r.example",
+      version: "1.2.0",
+      checksum: "a".repeat(64),
+    })
+    beforeEach(() => {
+      marketplace.getRegistryUrl.mockReturnValue("https://r.example")
+      marketplace.getPlugin.mockResolvedValue({ manifest: { id: "x" } })
+    })
+
+    it("installs with the pinned checksum when the registry still publishes it", async () => {
+      marketplace.getVersions.mockResolvedValueOnce([
+        { version: "1.3.0", checksum: "c".repeat(64) },
+        { version: "1.2.0", checksum: "A".repeat(64) },
+      ])
+      marketplace.installPlugin.mockResolvedValueOnce({ success: true })
+      const resolution = await resolveCogpackMember(pinned, undefined)
+      await resolution.install!({ viaCogpack })
+      expect(marketplace.installPlugin).toHaveBeenCalledWith("x", "1.2.0", {
+        installDependencies: false,
+        viaCogpack,
+        expectedChecksum: "a".repeat(64),
+      })
+    })
+
+    it("is unavailable when the registry publishes other bytes for the version", async () => {
+      marketplace.getVersions.mockResolvedValueOnce([
+        { version: "1.2.0", checksum: "b".repeat(64) },
+      ])
+      await expect(resolveCogpackMember(pinned, undefined)).resolves.toEqual({
+        unavailable: {
+          reason: "pin-mismatch",
+          detail: `x@1.2.0 is published with checksum ${"b".repeat(64)}, not the pinned ${"a".repeat(64)}`,
+        },
+      })
+      expect(marketplace.installPlugin).not.toHaveBeenCalled()
+    })
+
+    it("is unavailable when the version is no longer published", async () => {
+      marketplace.getVersions.mockResolvedValueOnce([{ version: "1.3.0" }])
+      await expect(resolveCogpackMember(pinned, undefined)).resolves.toEqual({
+        unavailable: { reason: "preview-failed", detail: "x@1.2.0 is not published" },
+      })
+    })
   })
 
   it("previews and installs a signed bundle pinned by its hash, with the approved grant", async () => {
@@ -217,13 +272,45 @@ describe("resolveCogpackMember", () => {
     )
     const deps = createOpenVsxInstallClient.mock.calls[0][0] as {
       requestedVersion: string
+      pinnedRoot: unknown
       viaCogpack?: unknown
     }
     expect(deps.requestedVersion).toBe("3.0.0")
+    expect(deps.pinnedRoot).toEqual({ sha256: "a".repeat(64) })
     expect(deps.viaCogpack).toBeUndefined()
     await resolution.install!({ viaCogpack })
     expect(deps.viaCogpack).toEqual(viaCogpack)
     expect(openVsx.installPlugin).toHaveBeenCalledWith("x", "3.0.0")
+  })
+
+  it("reports an Open VSX build other than the pinned one as a pin mismatch", async () => {
+    const { OpenVsxPinMismatchError } = jest.requireMock(
+      "@/lib/plugin/vscode-shim/openvsx-install-flow"
+    )
+    openVsx.getPlugin.mockRejectedValueOnce(
+      new OpenVsxPinMismatchError("x@3.0.0 resolves to its linux-x64 build here")
+    )
+    await expect(
+      resolveCogpackMember(
+        member({
+          kind: "openvsx",
+          namespace: "acme",
+          name: "x",
+          version: "3.0.0",
+          sha256: "a".repeat(64),
+          targetPlatform: "darwin-arm64",
+        }),
+        undefined
+      )
+    ).resolves.toEqual({
+      unavailable: {
+        reason: "pin-mismatch",
+        detail: "x@3.0.0 resolves to its linux-x64 build here",
+      },
+    })
+    expect(createOpenVsxInstallClient.mock.calls[0][0]).toMatchObject({
+      pinnedRoot: { sha256: "a".repeat(64), targetPlatform: "darwin-arm64" },
+    })
   })
 
   describe("git", () => {

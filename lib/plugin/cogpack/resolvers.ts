@@ -19,9 +19,18 @@ import type {
   CogpackProvenance,
 } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
-/** Why a member cannot be installed on this host. */
+/**
+ * Why a member cannot be installed on this host. `pin-mismatch`: its source
+ * no longer serves what the cogpack pinned (another checksum, VSIX or
+ * platform build).
+ */
 export type CogpackUnavailableReason =
-  "builtin-missing" | "registry-mismatch" | "preview-failed" | "desktop-only" | "invalid-embedded"
+  | "builtin-missing"
+  | "registry-mismatch"
+  | "preview-failed"
+  | "desktop-only"
+  | "invalid-embedded"
+  | "pin-mismatch"
 
 /** What a git member's staged package shows for its capability review. */
 export interface StagedWasmReview {
@@ -156,6 +165,17 @@ export async function resolveCogpackMember(
       try {
         const entry = await marketplace.getPlugin(member.id)
         if (!entry) return failed("preview-failed")
+        const published = (await marketplace.getVersions(member.id)).find(
+          (candidate) => candidate.version === source.version
+        )
+        if (!published)
+          return failed("preview-failed", `${member.id}@${source.version} is not published`)
+        if (source.checksum && published.checksum?.toLowerCase() !== source.checksum.toLowerCase())
+          return failed(
+            "pin-mismatch",
+            `${member.id}@${source.version} is published with checksum ` +
+              `${published.checksum ?? "(none)"}, not the pinned ${source.checksum}`
+          )
         return {
           manifest: entry.manifest,
           install: async ({ viaCogpack }) => {
@@ -163,6 +183,8 @@ export async function resolveCogpackMember(
               // The review already listed what is missing; nothing is pulled in silently.
               installDependencies: false,
               viaCogpack,
+              // Checked again at install: the registry may change in between.
+              ...(source.checksum ? { expectedChecksum: source.checksum } : {}),
             })
             if (!result.success) throw new Error(result.error ?? "Registry install failed")
           },
@@ -193,12 +215,17 @@ export async function resolveCogpackMember(
       }
     }
     case "openvsx": {
+      const flow = await import("@/lib/plugin/vscode-shim/openvsx-install-flow")
       try {
-        const { createOpenVsxInstallClient } =
-          await import("@/lib/plugin/vscode-shim/openvsx-install-flow")
         let viaCogpack: CogpackProvenance | undefined
-        const client = createOpenVsxInstallClient({
+        const client = flow.createOpenVsxInstallClient({
           requestedVersion: source.version,
+          // Staging (now for the review, again if the install re-stages)
+          // refuses any build but the pinned one.
+          pinnedRoot: {
+            sha256: source.sha256,
+            ...(source.targetPlatform ? { targetPlatform: source.targetPlatform } : {}),
+          },
           get viaCogpack() {
             return viaCogpack
           },
@@ -213,7 +240,10 @@ export async function resolveCogpackMember(
           },
         }
       } catch (error) {
-        return failed("preview-failed", error)
+        return failed(
+          error instanceof flow.OpenVsxPinMismatchError ? "pin-mismatch" : "preview-failed",
+          error
+        )
       }
     }
     case "git":

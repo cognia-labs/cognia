@@ -163,6 +163,28 @@ function planDeps(overrides: Partial<CogpackImportPlanDeps> = {}): CogpackImport
       row("too-old", "1.5.0"),
       row("games", "1.0.0"),
     ],
+    // By default every installed copy is the revision its member pins.
+    installedRevision: async (member, installed) =>
+      member.source.kind === "embedded"
+        ? {
+            row: installed,
+            record: undefined,
+            files: new Map(
+              member.source.files.map((file) => [
+                file.path.slice(`${(member.source as { root: string }).root}/`.length),
+                file.sha256,
+              ])
+            ),
+          }
+        : {
+            row: installed,
+            record: {
+              pluginId: installed.id,
+              version: installed.version,
+              origin: member.source,
+              recordedAt: 1,
+            },
+          },
     getState: async () => ({ id: "host", alwaysOn: [], updatedAt: 1 }),
     isBlocked: () => false,
     detectConflicts: async (pluginId) =>
@@ -779,5 +801,137 @@ describe("agent-only cogpacks", () => {
     )
     expect(getCogset).toHaveBeenCalledTimes(1)
     expect(plan.update?.install.id).toBe("i1")
+  })
+})
+
+describe("a member installed at its pinned version from elsewhere", () => {
+  // `older` is installed at the cogpack's 2.0.0, from a local folder.
+  const localCopy = (overrides: Partial<CogpackImportPlanDeps> = {}) =>
+    planDeps({
+      listInstalled: async () => [row("same", "1.0.0"), row("older", "2.0.0")],
+      installedRevision: async (member, installed) => ({
+        row: installed,
+        record: {
+          pluginId: installed.id,
+          version: installed.version,
+          origin:
+            member.id === "older" ? { kind: "local", via: "directory" } : (member.source as never),
+          recordedAt: 1,
+        },
+      }),
+      ...overrides,
+    })
+
+  it("is not called installed: the review shows the difference and offers the pinned revision", async () => {
+    const plan = await planCogpackImport(await cogpackBytes(), localCopy())
+    const older = plan.members.find((m) => m.member.id === "older")!
+    expect(older).toMatchObject({
+      status: "different-source",
+      installedVersion: "2.0.0",
+      revisionDifference: "source",
+      installedOrigin: { kind: "local", via: "directory" },
+      // The pinned version is already there, so replacing it is not pre-selected.
+      installByDefault: false,
+      permissions: ["network:fetch"],
+      conflicts: [{ severity: "medium", message: "command:clash" }],
+    })
+    expect(older.install).toBe(installers.older)
+    expect(plan.members.find((m) => m.member.id === "same")?.status).toBe("same")
+  })
+
+  it("names another commit of the same repository", async () => {
+    const plan = await planCogpackImport(
+      await cogpackBytes(),
+      localCopy({
+        installedRevision: async (member, installed) => ({
+          row: installed,
+          record: {
+            pluginId: installed.id,
+            version: installed.version,
+            origin:
+              member.source.kind === "github"
+                ? { ...member.source, commit: "f".repeat(40) }
+                : (member.source as never),
+            recordedAt: 1,
+          },
+        }),
+      })
+    )
+    expect(plan.members.find((m) => m.member.id === "older")).toMatchObject({
+      status: "different-source",
+      revisionDifference: "commit",
+      installedOrigin: { kind: "github", commit: "f".repeat(40) },
+    })
+  })
+
+  it("compares an embedded member's files", async () => {
+    const installed = (files: Map<string, string>) =>
+      planDeps({
+        listInstalled: async () => [row("fresh", "1.0.0")],
+        installedRevision: async (_member, plugin) => ({ row: plugin, record: undefined, files }),
+      })
+    const bytes = await cogpackBytes()
+    const pinned = (await inspectCogpack(bytes)).manifest.members.find((m) => m.id === "fresh")!
+    const digest = (pinned.source as { files: Array<{ sha256: string }> }).files[0].sha256
+    const same = await planCogpackImport(bytes, installed(new Map([["plugin.json", digest]])))
+    expect(same.members.find((m) => m.member.id === "fresh")?.status).toBe("same")
+    const edited = await planCogpackImport(
+      bytes,
+      installed(new Map([["plugin.json", "0".repeat(64)]]))
+    )
+    expect(edited.members.find((m) => m.member.id === "fresh")).toMatchObject({
+      status: "different-source",
+      revisionDifference: "content",
+    })
+  })
+
+  it("calls it installed on a client that mirrors a host, which cannot compare it", async () => {
+    const plan = await planCogpackImport(
+      await cogpackBytes(),
+      localCopy({ installedRevision: async () => null })
+    )
+    expect(plan.members.find((m) => m.member.id === "older")).toMatchObject({
+      status: "same",
+      installByDefault: false,
+    })
+    expect(plan.members.find((m) => m.member.id === "older")?.revisionDifference).toBeUndefined()
+  })
+
+  it("keeps the installed copy and writes its secrets unless the user picks the pinned one", async () => {
+    const plan = await planCogpackImport(await cogpackBytes(), localCopy())
+    const a = applyDeps()
+    const result = await applyCogpackImport(
+      plan,
+      {
+        install: new Set(),
+        secrets: { older: { token: "s3cret" } },
+        trustSigner: false,
+        mode: "new",
+        useNext: new Set(),
+      },
+      { deps: a.deps }
+    )
+    expect(installers.older).not.toHaveBeenCalled()
+    expect(a.deps.applyConfig).toHaveBeenCalledWith("older", { mode: "slow", token: "s3cret" })
+    expect(result.missing.map((m) => m.pluginId)).not.toContain("older")
+    expect(a.created[0].members.find((m) => m.pluginId === "older")?.expectedVersion).toBe("2.0.0")
+  })
+
+  it("installs the pinned revision over it when chosen", async () => {
+    const plan = await planCogpackImport(await cogpackBytes(), localCopy())
+    const a = applyDeps()
+    const result = await applyCogpackImport(
+      plan,
+      {
+        install: new Set(["older"]),
+        secrets: {},
+        trustSigner: false,
+        mode: "new",
+        useNext: new Set(),
+      },
+      { deps: a.deps }
+    )
+    expect(installers.older).toHaveBeenCalledTimes(1)
+    expect(result.installed).toEqual(["older"])
   })
 })
