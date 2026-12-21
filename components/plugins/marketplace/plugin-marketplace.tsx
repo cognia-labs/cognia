@@ -755,7 +755,7 @@ export function PluginMarketplace() {
     // identical; only the `{getPlugin, installPlugin}` implementation behind
     // it differs (it resolves the dependency graph, downloads, verifies, and
     // infers permissions from the real bundle).
-    if (openVsx.entries.includes(entry)) {
+    if (openVsx.entries.some((candidate) => candidate === entry)) {
       // Loaded on first visit to the Open VSX origin; until then an install
       // has nothing to run through.
       if (!vscodeClient) {
