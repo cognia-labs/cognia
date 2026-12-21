@@ -152,14 +152,79 @@ describe("PluginAuditLogWriter", () => {
     expect(deps.prune).toHaveBeenCalledTimes(2)
   })
 
-  it("discards one plugin's pending rows", () => {
+  it("discards one plugin's pending rows", async () => {
     const { deps } = makeDeps()
     const writer = new PluginAuditLogWriter(deps)
     writer.enqueue(entry({ pluginId: "a" }))
     writer.enqueue(entry({ pluginId: "b" }))
-    writer.discardPlugin("a")
+    await writer.discardPlugin("a")
     expect(writer.pendingSize).toBe(1)
     writer.dispose()
+  })
+
+  it("never queues a discarded plugin's in-flight rows again when their write fails", async () => {
+    const { deps, writes } = makeDeps()
+    let failWrite!: (error: Error) => void
+    ;(deps.append as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((_resolve, reject) => (failWrite = reject))
+    )
+    const writer = new PluginAuditLogWriter(deps)
+    writer.enqueue(entry({ pluginId: "gone" }))
+    writer.enqueue(entry({ pluginId: "kept" }))
+    const flushed = writer.flush()
+    await jest.advanceTimersByTimeAsync(0)
+    const discarded = writer.discardPlugin("gone")
+    failWrite(new Error("db closed"))
+    await discarded
+    await flushed
+    expect(writer.pendingSize).toBe(1)
+    await jest.advanceTimersByTimeAsync(AUDIT_FLUSH_DELAY_MS)
+    expect(writes.flat().map((row) => row.pluginId)).toEqual(["kept"])
+  })
+
+  it("lets a delete wait for the write still carrying the plugin's rows", async () => {
+    const { deps } = makeDeps()
+    let landWrite!: () => void
+    ;(deps.append as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (landWrite = resolve))
+    )
+    const writer = new PluginAuditLogWriter(deps)
+    writer.enqueue(entry({ pluginId: "gone" }))
+    void writer.flush()
+    await jest.advanceTimersByTimeAsync(0)
+    let settled = false
+    const discarded = writer.discardPlugin("gone").then(() => (settled = true))
+    await jest.advanceTimersByTimeAsync(0)
+    expect(settled).toBe(false)
+    landWrite()
+    await discarded
+    expect(settled).toBe(true)
+  })
+
+  it("writes through one loop while a write is slow, in bounded batches", async () => {
+    const { deps, writes } = makeDeps()
+    let landFirst!: () => void
+    ;(deps.append as jest.Mock).mockImplementationOnce(
+      (rows: readonly PluginAuditLogRow[]) =>
+        new Promise<void>((resolve) => {
+          writes.push([...rows])
+          landFirst = resolve
+        })
+    )
+    const writer = new PluginAuditLogWriter(deps)
+    const flush = jest.spyOn(writer, "flush")
+    for (let index = 0; index < 10_000; index += 1) writer.enqueue(entry({ timestamp: index }))
+    // Arrivals during the slow write only append: no waiter per entry.
+    expect(flush).not.toHaveBeenCalled()
+    expect(writer.pendingSize).toBeLessThanOrEqual(MAX_PENDING_AUDIT_ROWS)
+    expect(writer.droppedRows).toBe(10_000 - AUDIT_FLUSH_BATCH_SIZE - MAX_PENDING_AUDIT_ROWS)
+    landFirst()
+    await writer.flush()
+    expect(writer.pendingSize).toBe(0)
+    expect(writes.every((batch) => batch.length <= AUDIT_FLUSH_BATCH_SIZE)).toBe(true)
+    expect(writes.flat()).toHaveLength(AUDIT_FLUSH_BATCH_SIZE + MAX_PENDING_AUDIT_ROWS)
+    // The newest rows survived the cap.
+    expect(writes.flat().at(-1)?.timestamp).toBe(9_999)
   })
 })
 

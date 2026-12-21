@@ -7,9 +7,13 @@
  * which writes them to `pluginAuditLog` in batches — {@link AUDIT_FLUSH_DELAY_MS}
  * after the first unwritten entry, at once when {@link AUDIT_FLUSH_BATCH_SIZE}
  * pile up, and when the page is hidden. That is the dual write: the ring is
- * always written, the database whenever it can be. A failed write keeps its
- * batch for the next attempt (bounded by {@link MAX_PENDING_AUDIT_ROWS}), and
- * a failed read answers from the ring instead, saying so in `source`.
+ * always written, the database whenever it can be. One loop writes, in
+ * batches of {@link AUDIT_FLUSH_BATCH_SIZE}; entries that arrive meanwhile
+ * only append. The backlog is capped at {@link MAX_PENDING_AUDIT_ROWS}, oldest
+ * dropped first and counted. A failed write keeps its batch for the next
+ * attempt, and a failed read answers from the ring instead, saying so in
+ * `source`. Deleting a plugin's log waits for any write still carrying its
+ * rows, so a discarded row is never written back.
  *
  * Retention (90 days, {@link PLUGIN_AUDIT_LOG_MAX_ROWS} rows) is enforced here
  * after writes, at most every {@link AUDIT_PRUNE_INTERVAL_MS}.
@@ -87,15 +91,21 @@ export function auditRowFromEntry(entry: PermissionAuditEntry): PluginAuditLogRo
 export class PluginAuditLogWriter {
   private pending: PluginAuditLogRow[] = []
   private timer: ReturnType<typeof setTimeout> | null = null
-  private flushing: Promise<void> | null = null
+  /** The single write loop; while it runs, new rows only append to `pending`. */
+  private draining: Promise<void> | null = null
+  /** Plugins whose rows were discarded while a batch of theirs was being written. */
+  private discardedInFlight: Set<string> | null = null
   private lastPruneAt = 0
   private failureStreak = 0
+  private droppedTotal = 0
+  private droppingSinceWrite = false
 
   constructor(private readonly deps: AuditLogStoreDeps = defaultDeps) {}
 
   enqueue(entry: PermissionAuditEntry): void {
     this.pending.push(auditRowFromEntry(entry))
-    if (this.pending.length >= AUDIT_FLUSH_BATCH_SIZE) void this.flush()
+    this.enforcePendingCap()
+    if (this.pending.length >= AUDIT_FLUSH_BATCH_SIZE) this.startDraining()
     else this.schedule()
   }
 
@@ -103,40 +113,63 @@ export class PluginAuditLogWriter {
     return this.pending.length
   }
 
-  /** Drop a plugin's unwritten rows (its stored rows are being deleted). */
-  discardPlugin(pluginId: string): void {
-    this.pending = this.pending.filter((row) => row.pluginId !== pluginId)
+  /** Rows dropped since start because the backlog passed {@link MAX_PENDING_AUDIT_ROWS}. */
+  get droppedRows(): number {
+    return this.droppedTotal
   }
 
-  /** Write every pending row now; never rejects. */
+  /**
+   * Forget a plugin's unwritten rows before its stored rows are deleted.
+   * Resolves once no write that still carries its earlier rows is running: a
+   * batch already handed to the database either landed (and the caller's
+   * delete then removes it) or failed (and is never queued again).
+   */
+  async discardPlugin(pluginId: string): Promise<void> {
+    this.pending = this.pending.filter((row) => row.pluginId !== pluginId)
+    if (!this.draining) return
+    this.discardedInFlight?.add(pluginId)
+    await this.draining
+  }
+
+  /** Write every pending row now, in batches, through one loop; never rejects. */
   async flush(): Promise<void> {
     this.clearTimer()
-    while (this.flushing) await this.flushing
-    if (this.pending.length === 0) return
-    const batch = this.pending
-    this.pending = []
-    const run = this.write(batch)
-    this.flushing = run
-    try {
-      await run
-    } finally {
-      this.flushing = null
-    }
+    this.startDraining()
+    await this.draining
   }
 
   dispose(): void {
     this.clearTimer()
   }
 
-  private async write(batch: PluginAuditLogRow[]): Promise<void> {
+  private startDraining(): void {
+    if (this.draining || this.pending.length === 0) return
+    this.clearTimer()
+    this.draining = this.drain().finally(() => {
+      this.draining = null
+    })
+  }
+
+  private async drain(): Promise<void> {
+    while (this.pending.length > 0) {
+      const batch = this.pending.splice(0, AUDIT_FLUSH_BATCH_SIZE)
+      if (!(await this.write(batch))) return
+    }
+  }
+
+  /** True when the batch landed; false when it was queued again for a retry. */
+  private async write(batch: PluginAuditLogRow[]): Promise<boolean> {
+    const discarded = new Set<string>()
+    this.discardedInFlight = discarded
     try {
       await this.deps.append(batch)
       this.failureStreak = 0
+      this.droppingSinceWrite = false
     } catch (error) {
       this.failureStreak += 1
-      const kept = [...batch, ...this.pending]
-      const dropped = Math.max(0, kept.length - MAX_PENDING_AUDIT_ROWS)
-      this.pending = dropped > 0 ? kept.slice(dropped) : kept
+      // Older rows go back in front; a plugin discarded meanwhile loses them.
+      this.pending = [...batch.filter((row) => !discarded.has(row.pluginId)), ...this.pending]
+      const dropped = this.enforcePendingCap()
       if (this.failureStreak === 1 || dropped > 0) {
         loggers.plugin.warn("Plugin audit log write failed; the in-memory log still has them", {
           rows: batch.length,
@@ -145,9 +178,27 @@ export class PluginAuditLogWriter {
         })
       }
       this.schedule()
-      return
+      return false
+    } finally {
+      this.discardedInFlight = null
     }
     await this.pruneIfDue()
+    return true
+  }
+
+  /** Keep at most {@link MAX_PENDING_AUDIT_ROWS}, dropping the oldest. Returns how many went. */
+  private enforcePendingCap(): number {
+    const dropped = this.pending.length - MAX_PENDING_AUDIT_ROWS
+    if (dropped <= 0) return 0
+    this.pending.splice(0, dropped)
+    this.droppedTotal += dropped
+    if (!this.droppingSinceWrite) {
+      this.droppingSinceWrite = true
+      loggers.plugin.warn("Plugin audit log backlog is full; dropping the oldest unwritten rows", {
+        limit: MAX_PENDING_AUDIT_ROWS,
+      })
+    }
+    return dropped
   }
 
   private async pruneIfDue(): Promise<void> {
@@ -364,7 +415,7 @@ export async function exportPluginAuditLog(
 
 /** Forget a plugin's audit trail: its unwritten rows and its stored rows. */
 export async function deletePluginAuditLog(pluginId: string): Promise<number> {
-  writer?.discardPlugin(pluginId)
+  await writer?.discardPlugin(pluginId)
   return deletePluginAuditRows(pluginId)
 }
 

@@ -96,6 +96,8 @@ export class PluginTelemetryRecorder {
   private pending = new Map<string, PluginTelemetryDelta>()
   private timer: ReturnType<typeof setTimeout> | null = null
   private flushing: Promise<void> | null = null
+  /** Plugins whose deltas were discarded while a batch of theirs was being written. */
+  private discardedInFlight: Set<string> | null = null
   private lastPruneAt = 0
   private failureStreak = 0
 
@@ -136,11 +138,18 @@ export class PluginTelemetryRecorder {
     return Array.from(this.pending.values(), cloneDelta)
   }
 
-  /** Forget a plugin's unwritten deltas (its stored rows are being deleted). */
-  discardPlugin(pluginId: string): void {
+  /**
+   * Forget a plugin's unwritten deltas before its stored rows are deleted.
+   * Resolves once no write that still carries its earlier deltas is running,
+   * so the caller's delete runs after it and a failed one is never retried.
+   */
+  async discardPlugin(pluginId: string): Promise<void> {
     for (const [key, delta] of this.pending) {
       if (delta.pluginId === pluginId) this.pending.delete(key)
     }
+    if (!this.flushing) return
+    this.discardedInFlight?.add(pluginId)
+    while (this.flushing) await this.flushing
   }
 
   get pendingSize(): number {
@@ -189,12 +198,24 @@ export class PluginTelemetryRecorder {
   }
 
   private async write(batch: PluginTelemetryDelta[]): Promise<void> {
+    const discarded = new Set<string>()
+    this.discardedInFlight = discarded
     try {
       await this.deps.merge(batch, this.deps.now())
       this.failureStreak = 0
     } catch (error) {
       this.failureStreak += 1
-      for (const delta of batch) this.merge(delta)
+      // Everything pending now was recorded after this batch was taken, so
+      // the batch is the older side of each merge: its counts add, while the
+      // newer delta's last error stays the last error.
+      for (const delta of batch) {
+        if (discarded.has(delta.pluginId)) continue
+        const key = deltaKey(delta)
+        const older = cloneDelta(delta)
+        const newer = this.pending.get(key)
+        if (newer) addDelta(older, newer)
+        this.pending.set(key, older)
+      }
       this.enforcePendingCap()
       if (this.failureStreak === 1) {
         loggers.plugin.warn("Plugin telemetry flush failed; keeping the rollups for a retry", {
@@ -204,6 +225,8 @@ export class PluginTelemetryRecorder {
       }
       this.schedule()
       return
+    } finally {
+      this.discardedInFlight = null
     }
     await this.pruneIfDue()
   }
@@ -331,7 +354,7 @@ export async function stopPluginTelemetry(): Promise<void> {
  * Called when a plugin is uninstalled together with its data.
  */
 export async function deletePluginTelemetryData(pluginId: string): Promise<number> {
-  recorder?.discardPlugin(pluginId)
+  await recorder?.discardPlugin(pluginId)
   const { deletePluginTelemetryRows } = await import("@/lib/db/plugin-telemetry")
   return deletePluginTelemetryRows(pluginId)
 }

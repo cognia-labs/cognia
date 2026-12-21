@@ -209,9 +209,45 @@ describe("PluginTelemetryRecorder", () => {
     const recorder = new PluginTelemetryRecorder(deps)
     recorder.record({ pluginId: "a", channel: "tool", name: "run", durationMs: 1, ok: true })
     recorder.record({ pluginId: "b", channel: "tool", name: "run", durationMs: 1, ok: true })
-    recorder.discardPlugin("a")
+    await recorder.discardPlugin("a")
     expect(recorder.pendingAll().map((delta) => delta.pluginId)).toEqual(["b"])
     expect(recorder.pendingFor("a")).toEqual([])
+  })
+
+  it("never queues a discarded plugin's in-flight deltas again when their write fails", async () => {
+    const { deps } = makeDeps()
+    let failWrite!: (error: Error) => void
+    ;(deps.merge as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((_resolve, reject) => (failWrite = reject))
+    )
+    const recorder = new PluginTelemetryRecorder(deps)
+    recorder.record({ pluginId: "gone", channel: "tool", name: "run", durationMs: 1, ok: true })
+    recorder.record({ pluginId: "kept", channel: "tool", name: "run", durationMs: 1, ok: true })
+    const flushed = recorder.flush()
+    const discarded = recorder.discardPlugin("gone")
+    failWrite(new Error("db closed"))
+    await discarded
+    await flushed
+    expect(recorder.pendingAll().map((delta) => delta.pluginId)).toEqual(["kept"])
+  })
+
+  it("keeps the newer last error when an older batch is retried", async () => {
+    const { deps } = makeDeps()
+    let failWrite!: (error: Error) => void
+    ;(deps.merge as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((_resolve, reject) => (failWrite = reject))
+    )
+    const recorder = new PluginTelemetryRecorder(deps)
+    const call = { pluginId: "p", channel: "tool" as const, name: "run", durationMs: 1 }
+    recorder.record({ ...call, ok: false, errorCode: "EARLY", at: T0 })
+    const flushed = recorder.flush()
+    recorder.record({ ...call, ok: false, errorCode: "LATER", at: T0 + 1_000 })
+    failWrite(new Error("db closed"))
+    await flushed
+    const [delta] = recorder.pendingAll()
+    expect(delta.lastErrorCode).toBe("LATER")
+    expect(delta.calls).toBe(2)
+    expect(delta.failures).toBe(2)
   })
 })
 
