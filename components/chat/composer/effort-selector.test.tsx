@@ -1,7 +1,10 @@
 /**
  * @jest-environment jsdom
  */
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, fireEvent, render as rtlRender, screen, waitFor } from "@testing-library/react"
+import { TooltipProvider } from "@/components/ui/tooltip"
+const render = (ui: Parameters<typeof rtlRender>[0], options?: Parameters<typeof rtlRender>[1]) =>
+  rtlRender(ui, { wrapper: TooltipProvider, ...options })
 import { EffortSelector } from "./effort-selector"
 import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
 import { updateSession } from "@/lib/db/sessions"

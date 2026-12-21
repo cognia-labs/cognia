@@ -146,3 +146,44 @@ it("routes closeChatSession through pairedExternalRunStops before aborting gatew
     unregister()
   }
 })
+
+it("routes Stop only to the paired Host for that specific active turn", async () => {
+  const sessionId = "paired-stop"
+  const { attachWorkflowRenderer } = await import("@/lib/task-workspace/workflow-channel")
+  const { stopChatTurn } = await import("./agent-chat-session-controls")
+  const send = jest.fn()
+  let receive!: (x: unknown) => void
+  let close!: () => void
+  attachWorkflowRenderer(
+    {
+      send,
+      listen(fn, disconnect) {
+        receive = fn
+        close = disconnect
+        return jest.fn()
+      },
+    },
+    { sessionId }
+  )
+  receive({ sessionId, kind: "state", ticket: "test", state: "ready", choices: [] })
+  receive({
+    sessionId,
+    kind: "transcript",
+    seq: 1,
+    from: 0,
+    status: "streaming",
+    errorMessage: null,
+    turnId: "u",
+    messages: [{ role: "user", id: "u", parts: [{ type: "text", text: "hello" }] }],
+  })
+  const stop = stopChatTurn({} as Parameters<typeof stopChatTurn>[0], sessionId)
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "stop-chat", turnId: "u" }))
+  receive({
+    sessionId,
+    kind: "accepted",
+    requestId: send.mock.calls.at(-1)?.[0].requestId,
+    accepted: true,
+  })
+  await stop
+  close()
+})

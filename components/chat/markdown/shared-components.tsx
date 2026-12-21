@@ -31,6 +31,7 @@
  * contravariant).
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { Children, cloneElement, isValidElement, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { CopyIcon, DownloadIcon, Maximize2Icon, TableIcon } from "lucide-react"
@@ -310,7 +311,7 @@ function MarkdownTable({
 
   const copy = async (format: TableCopyFormat) => {
     try {
-      await navigator.clipboard.writeText(serializeTable(data, format))
+      await writeTextToClipboardOrThrow(serializeTable(data, format))
     } catch {
       toast.error(t("actionFailed"))
     }

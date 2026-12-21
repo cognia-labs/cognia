@@ -53,6 +53,7 @@ import {
 import { DRAFT_ATTACHMENT_QUOTA_BYTES } from "@/lib/db/chat-drafts"
 import { applyOrder, reorderIds } from "@/lib/chat/attachments/reorder"
 import { isMotionDescriptor } from "@/lib/chat/attachments/video/classify"
+import { fetchBlobFromUrl, readBlobAsDataUrl } from "./blob-data-url"
 import {
   VideoPreprocessError,
   type VideoPreprocessErrorReason,
@@ -226,19 +227,14 @@ const TYPED_PROCESSING_REFUSALS = new Set([
 async function blobUrlToDataUrl(
   url: string
 ): Promise<{ dataUrl: string; size: number; bytes: Uint8Array | undefined }> {
-  const blob = await (await fetch(url)).blob()
+  const blob = await fetchBlobFromUrl(url)
   return blobToDataUrl(blob)
 }
 
 async function blobToDataUrl(
   blob: Blob
 ): Promise<{ dataUrl: string; size: number; bytes: Uint8Array | undefined }> {
-  const dataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result))
-    reader.onerror = () => reject(reader.error ?? new Error("read failed"))
-    reader.readAsDataURL(blob)
-  })
+  const dataUrl = await readBlobAsDataUrl(blob)
   return { dataUrl, size: blob.size, bytes: dataUrlToBytes(dataUrl) }
 }
 

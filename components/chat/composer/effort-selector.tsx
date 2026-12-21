@@ -53,7 +53,7 @@ import {
 import type { ChatSession } from "@cognia/agent-config-types"
 import { useElementWidth } from "@/hooks/use-element-width"
 import { cn } from "@/lib/utils"
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useEffortSurface } from "./effort-surface"
 import {
   DEFAULT_EFFORT_SELECTOR_MODE,
@@ -177,22 +177,20 @@ export function EffortSelector({
           this block renders inside portalled popovers and is also mounted
           directly by tests/stories, and Radix throws outright when a Tooltip
           has no provider above it. Nesting is supported. */}
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label={t("hintAria")}
-              className="shrink-0 rounded-full text-muted-foreground/60 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-            >
-              <CircleHelpIcon className="size-4" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="top" className="max-w-[16rem] text-xs">
-            {surface.external ? t("hintExternal") : t("hint")}
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            aria-label={t("hintAria")}
+            className="shrink-0 rounded-full text-muted-foreground/60 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+          >
+            <CircleHelpIcon className="size-4" />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="top" className="max-w-[16rem] text-xs">
+          {surface.external ? t("hintExternal") : t("hint")}
+        </TooltipContent>
+      </Tooltip>
     </div>
   )
 

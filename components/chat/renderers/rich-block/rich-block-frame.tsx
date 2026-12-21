@@ -30,7 +30,6 @@
 
 import { forwardRef, type HTMLAttributes, type ReactNode } from "react"
 import { Surface } from "@/components/surface/surface"
-import { TooltipProvider } from "@/components/ui/tooltip"
 import { HOVER_REVEAL_GROUP_BASE_CLASS } from "@/lib/ui/hover-reveal"
 import { cn } from "@/lib/utils"
 
@@ -86,84 +85,82 @@ export const RichBlockFrame = forwardRef<HTMLDivElement, RichBlockFrameProps>(
       // Its own TooltipProvider: the app mounts one at the root, but a block can
       // render where none exists (a plugin surface, the SSR parity fixture),
       // and every action here is a tooltip button.
-      <TooltipProvider>
-        <div
-          ref={ref}
-          data-rich-block={kind}
-          className={cn(
-            "group/rich not-typeset relative min-w-0 overflow-hidden border bg-[color-mix(in_oklab,var(--muted)_60%,var(--card))] text-card-foreground",
-            compact ? "my-1 rounded-md" : "my-(--rich-block-gap) rounded-lg",
-            className
-          )}
-          {...rest}
-        >
-          {header === "bar" ? (
-            <div
-              data-rich-block-header
-              className={cn(
-                "flex items-center gap-2 border-b bg-muted/50 text-muted-foreground",
-                compact ? "h-7 px-2.5 text-[11px]" : "h-8 px-3 text-xs"
-              )}
-            >
-              {icon ? (
-                <span
-                  data-rich-block-title
-                  className="flex shrink-0 items-center [&_svg]:size-3.5"
-                  aria-hidden
-                >
-                  {icon}
-                </span>
-              ) : null}
-              {label ? (
-                <span
-                  data-rich-block-title
-                  className="min-w-0 truncate font-medium text-foreground/80"
-                >
-                  {label}
-                </span>
-              ) : null}
-              {meta ? (
-                <span data-rich-block-title className="min-w-0 truncate text-muted-foreground">
-                  {meta}
-                </span>
-              ) : null}
-              {actions ? (
-                <div
-                  data-rich-block-actions
-                  data-message-rich-control
-                  className={cn(
-                    // A horizontal toolbar of caller-passed controls: each
-                    // answers a thumb at the 44px floor.
-                    "touch-hit-each ms-auto flex items-center gap-0.5",
-                    HOVER_REVEAL_GROUP_BASE_CLASS,
-                    RICH_BLOCK_ACTIONS_HOVER_CLASS
-                  )}
-                >
-                  {actions}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-          {header === "overlay" && actions ? (
-            <Surface
-              layer="overlay"
-              elevation={1}
-              data-message-rich-control
-              className={cn(
-                "touch-hit-each absolute end-1.5 top-1.5 z-10 flex items-center gap-0.5 rounded-md border bg-background/85 p-0.5 backdrop-blur-sm",
-                HOVER_REVEAL_GROUP_BASE_CLASS,
-                RICH_BLOCK_ACTIONS_HOVER_CLASS
-              )}
-            >
-              {actions}
-            </Surface>
-          ) : null}
-          <div data-rich-block-body className={cn("min-w-0", bodyClassName)}>
-            {children}
+      <div
+        ref={ref}
+        data-rich-block={kind}
+        className={cn(
+          "group/rich not-typeset relative min-w-0 overflow-hidden border bg-[color-mix(in_oklab,var(--muted)_60%,var(--card))] text-card-foreground",
+          compact ? "my-1 rounded-md" : "my-(--rich-block-gap) rounded-lg",
+          className
+        )}
+        {...rest}
+      >
+        {header === "bar" ? (
+          <div
+            data-rich-block-header
+            className={cn(
+              "flex items-center gap-2 border-b bg-muted/50 text-muted-foreground",
+              compact ? "h-7 px-2.5 text-[11px]" : "h-8 px-3 text-xs"
+            )}
+          >
+            {icon ? (
+              <span
+                data-rich-block-title
+                className="flex shrink-0 items-center [&_svg]:size-3.5"
+                aria-hidden
+              >
+                {icon}
+              </span>
+            ) : null}
+            {label ? (
+              <span
+                data-rich-block-title
+                className="min-w-0 truncate font-medium text-foreground/80"
+              >
+                {label}
+              </span>
+            ) : null}
+            {meta ? (
+              <span data-rich-block-title className="min-w-0 truncate text-muted-foreground">
+                {meta}
+              </span>
+            ) : null}
+            {actions ? (
+              <div
+                data-rich-block-actions
+                data-message-rich-control
+                className={cn(
+                  // A horizontal toolbar of caller-passed controls: each
+                  // answers a thumb at the 44px floor.
+                  "touch-hit-each ms-auto flex items-center gap-0.5",
+                  HOVER_REVEAL_GROUP_BASE_CLASS,
+                  RICH_BLOCK_ACTIONS_HOVER_CLASS
+                )}
+              >
+                {actions}
+              </div>
+            ) : null}
           </div>
-          {footer}
+        ) : null}
+        {header === "overlay" && actions ? (
+          <Surface
+            layer="overlay"
+            elevation={1}
+            data-message-rich-control
+            className={cn(
+              "touch-hit-each absolute end-1.5 top-1.5 z-10 flex items-center gap-0.5 rounded-md border bg-background/85 p-0.5 backdrop-blur-sm",
+              HOVER_REVEAL_GROUP_BASE_CLASS,
+              RICH_BLOCK_ACTIONS_HOVER_CLASS
+            )}
+          >
+            {actions}
+          </Surface>
+        ) : null}
+        <div data-rich-block-body className={cn("min-w-0", bodyClassName)}>
+          {children}
         </div>
-      </TooltipProvider>
+        {footer}
+      </div>
     )
   }
 )

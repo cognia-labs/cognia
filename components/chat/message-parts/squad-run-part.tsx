@@ -23,7 +23,10 @@
  */
 
 import { AgentTeamIcon } from "@/components/mobile/mobile-spot-icon"
-import { memo, useState } from "react"
+import { memo, useState, useSyncExternalStore } from "react"
+import { toast } from "sonner"
+import { Button } from "@/components/ui/button"
+import { workflowRenderer, subscribeWorkflowRenderer } from "@/lib/task-workspace/workflow-channel"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 import Link from "next/link"
@@ -43,6 +46,7 @@ import { StorelessPartRow } from "@/components/chat/message-parts/storeless-part
 
 interface Props {
   part: SquadRunPartType
+  sessionId?: string
 }
 
 const STEP_DOT: Record<SquadRunStep["status"], string> = {
@@ -73,12 +77,25 @@ export const SquadRunPart = memo(function SquadRunPart(props: Props) {
   return <SquadRunPartBody {...props} />
 })
 
-const SquadRunPartBody = memo(function SquadRunPartBody({ part }: Props) {
+const SquadRunPartBody = memo(function SquadRunPartBody({ part, sessionId }: Props) {
   const t = useTranslations("squadRun")
+  const label = useTranslations("agentRuns.actions")
+  const failed = useTranslations("squads.fleet.control.failed")
   const [open, setOpen] = useState(false)
-
-  const view = useLiveQuery(
+  const [busy, setBusy] = useState(false)
+  const paired = useSyncExternalStore(
+    subscribeWorkflowRenderer,
+    () => {
+      const renderer = sessionId ? workflowRenderer(sessionId) : undefined
+      if (!renderer || renderer.view.state === "available") return undefined
+      return renderer.view.squadId === part.squadId ? (renderer.squads[part.runId] ?? null) : null
+    },
+    () => undefined
+  )
+  const local = paired === undefined
+  const localView = useLiveQuery(
     async () => {
+      if (!local) return
       const run = await getExecutionRun(part.runId)
       if (!run) return { run: undefined, steps: [] as SquadRunStep[] }
       // `includePrivate` — `resource.changed` is written private because it
@@ -87,9 +104,10 @@ const SquadRunPartBody = memo(function SquadRunPartBody({ part }: Props) {
       const events = await listVisibleExecutionRunEvents(part.runId, true)
       return { run, steps: squadRunSteps(events) }
     },
-    [part.runId],
+    [part.runId, local],
     undefined
   )
+  const view = local ? localView : { run: paired ?? undefined, steps: paired?.steps ?? [] }
 
   const runHref = `/agent-runs?run=${encodeURIComponent(part.runId)}`
   const steps = view?.steps ?? []
@@ -138,15 +156,40 @@ const SquadRunPartBody = memo(function SquadRunPartBody({ part }: Props) {
         )
       }
       actions={
-        <Link
-          href={runHref}
-          className="flex shrink-0 items-center gap-1 rounded-md px-1 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
-          data-testid="squad-run-open"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {t("openRun")}
-          <ExternalLinkIcon aria-hidden className="size-3" />
-        </Link>
+        local ? (
+          <Link
+            href={runHref}
+            className="flex shrink-0 items-center gap-1 rounded-md px-1 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
+            data-testid="squad-run-open"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {t("openRun")}
+            <ExternalLinkIcon aria-hidden className="size-3" />
+          </Link>
+        ) : (
+          paired?.allowedActions.map((action) => (
+            <Button
+              key={action}
+              size="sm"
+              variant="ghost"
+              type="button"
+              disabled={busy}
+              onClick={async (event) => {
+                event.stopPropagation()
+                if (!sessionId || busy) return
+                setBusy(true)
+                try {
+                  if (!(await workflowRenderer(sessionId)?.control(part.runId, action)))
+                    toast.error(failed(action))
+                } finally {
+                  setBusy(false)
+                }
+              }}
+            >
+              {label(action)}
+            </Button>
+          ))
+        )
       }
     >
       {/* No steps yet → the objective already sits in the row's target slot,

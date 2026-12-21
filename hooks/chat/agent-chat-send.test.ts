@@ -1,3 +1,4 @@
+import { attachWorkflowRenderer } from "@/lib/task-workspace/workflow-channel"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { makeUserMessage } from "@/lib/chat/sdk-message-adapter"
 import { tagEditSibling } from "@/lib/chat/branch-regen"
@@ -12,7 +13,7 @@ import {
   startChatRetrySpan,
   standaloneInputHistory,
   chatResolutionPhase,
-  bindDirectWindowTurn,
+  bindDirectToolTurn,
   runChatSend,
   isRemoteWorkspaceTurn,
   pinnedLocalTurnCwd,
@@ -37,9 +38,9 @@ it("correlates only a fresh local person's window turn with its exact Host execu
   const user = { localAuthorization: LOCAL_PERSON_RUN } as const
   const bind = (
     turnId: string,
-    options: Parameters<typeof bindDirectWindowTurn>[3],
+    options: Parameters<typeof bindDirectToolTurn>[3],
     replay = false
-  ) => bindDirectWindowTurn(sessionId, "window-run", { ...sendOptions, turnId }, options, replay)
+  ) => bindDirectToolTurn(sessionId, "window-run", { ...sendOptions, turnId }, options, replay)
   await bind("typed", user)
   expect(toolCallExecutionRunId(sessionId, "typed")).toBe("window-run")
   expect(toolCallExecutionRunId(sessionId, "typed", "other-attempt")).toBe("")
@@ -51,6 +52,61 @@ it("correlates only a fresh local person's window turn with its exact Host execu
   await bind("shared", { ...user, sharedRequest: { messageId: "row", queueItemId: "q" } })
   for (const turnId of ["untrusted", "retry", "regenerate", "edit", "steer", "shared"]) {
     expect(toolCallExecutionRunId(sessionId, turnId)).toBe("")
+  }
+})
+
+it.each([
+  ["dispatch_agent", "cognia-dispatch-agent"],
+  ["wf_read_graph", "cognia-workflow-ai"],
+])("pins %s to the admitted chat run and exact attempt", async (name, pluginId) => {
+  const session = "session-" + name
+  const opts = {
+    turnId: "direct",
+    execution: { identity: { runId: "untrusted", attemptId: "a2" } },
+    pluginTools: [{ name, pluginId, description: "", jsonSchema: {} }],
+  } as SendOptions
+  await bindDirectToolTurn(session, "host", opts, { localAuthorization: LOCAL_PERSON_RUN }, false)
+  expect(toolCallExecutionRunId(session, "direct", "a2")).toBe("host")
+  expect(toolCallExecutionRunId(session, "direct", "a1")).toBe("")
+  await bindDirectToolTurn(
+    session,
+    "host",
+    { ...opts, turnId: "replay" },
+    { localAuthorization: LOCAL_PERSON_RUN },
+    true
+  )
+  expect(toolCallExecutionRunId(session, "replay", "a2")).toBe("")
+})
+
+jest.mock("@/lib/task-workspace/remote-workflow", () => ({ remoteWorkflowSession: jest.fn() }))
+it("binds the selected provider only for a fresh authorized graph turn", async () => {
+  const workspace = await import("@/lib/task-workspace/remote-workflow")
+  const lookup = jest
+    .mocked(workspace.remoteWorkflowSession)
+    .mockReturnValue({ providerId: "standalone" } as ReturnType<
+      typeof workspace.remoteWorkflowSession
+    >)
+  const session = "provider-specific"
+  try {
+    for (const [turnId, pluginId, replay] of [
+      ["valid", "standalone", false],
+      ["wrong", "other", false],
+      ["replay", "standalone", true],
+    ] as const) {
+      await bindDirectToolTurn(
+        session,
+        "run",
+        {
+          turnId,
+          pluginTools: [{ name: "wf_read_graph", pluginId, description: "", jsonSchema: {} }],
+        },
+        { localAuthorization: LOCAL_PERSON_RUN },
+        replay
+      )
+      expect(toolCallExecutionRunId(session, turnId)).toBe(turnId === "valid" ? "run" : "")
+    }
+  } finally {
+    lookup.mockReset()
   }
 })
 
@@ -244,6 +300,8 @@ describe("a turn in a lightweight SSH workspace", () => {
     // A local folder still pins its root; a zero-tool turn and a managed
     // worktree never do.
     expect(pinnedLocalTurnCwd(local, false)).toBe("/repo")
+    // A remote workflow provider never inherits a local folder binding.
+    expect(pinnedLocalTurnCwd(local, false, true)).toBeNull()
     expect(pinnedLocalTurnCwd(local, true)).toBeNull()
     expect(pinnedLocalTurnCwd({ ...local, location: "managedWorktree" }, false)).toBeNull()
     expect(pinnedLocalTurnCwd(undefined, false)).toBeNull()
@@ -320,4 +378,72 @@ describe("a turn in a lightweight SSH workspace", () => {
       )
     ).toMatchObject({ code: "squadDispatchFailed" })
   })
+})
+
+it("accepts native pane bookkeeping locally, scopes IPC to one typed turn and never falls back", async () => {
+  const sessionId = "renderer-chat"
+  const sent: Record<string, unknown>[] = []
+  let receive!: (x: unknown) => void
+  let disconnect!: () => void
+  attachWorkflowRenderer(
+    {
+      send(message) {
+        sent.push({ ...message })
+      },
+      listen(fn, close) {
+        receive = fn
+        disconnect = close
+        return jest.fn()
+      },
+    },
+    { sessionId }
+  )
+  receive({ sessionId, kind: "state", state: "ready", ticket: "t", selected: "one", choices: [] })
+  const ctx = {} as Parameters<typeof runChatSend>[0]
+  const onInputAccepted = jest.fn()
+  const onExecutionRunPrepared = jest.fn()
+  const options = {
+    sessionId,
+    localAuthorization: LOCAL_PERSON_RUN,
+    onInputAccepted,
+    onExecutionRunPrepared,
+    templateRun: null,
+    attachmentManifest: [],
+  } as const
+  expect(
+    await runChatSend(ctx, "text", undefined, {
+      ...options,
+      compositionOverride: {
+        presetId: "standard",
+        orchestration: "team",
+        orchestrationRef: "another",
+      },
+    })
+  ).toBe(false)
+  expect(await runChatSend(ctx, "text", undefined, { ...options, skipUserAppend: true })).toBe(
+    false
+  )
+  expect(
+    await runChatSend(ctx, "text", undefined, { ...options, localAuthorization: undefined })
+  ).toBe(false)
+  const pending = runChatSend(ctx, "text", undefined, options)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const frame = sent.at(-1)
+  expect(frame).toEqual({
+    kind: "turn",
+    sessionId,
+    squadId: undefined,
+    text: "text",
+    ticket: "t",
+    requestId: expect.any(String),
+  })
+  receive({ sessionId, kind: "accepted", requestId: "wrong", accepted: true })
+  expect(onInputAccepted).not.toHaveBeenCalled()
+  receive({ sessionId, kind: "accepted", requestId: frame?.requestId, accepted: true })
+  expect(await pending).toBe(true)
+  expect(onInputAccepted).toHaveBeenCalledTimes(1)
+  expect(onExecutionRunPrepared).not.toHaveBeenCalled()
+  disconnect()
+  expect(await runChatSend(ctx, "retry", undefined, options)).toBe(false)
+  expect(sent.filter((f) => f.kind === "turn")).toHaveLength(1)
 })

@@ -78,8 +78,13 @@ export interface MetadataDetailRow {
   value: string
 }
 
+const SHORT_TIME_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit",
+  minute: "2-digit",
+})
+
 function formatTimestamp(value: number): string {
-  return new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(value)
+  return SHORT_TIME_FORMATTER.format(value)
 }
 
 /** The icon a sealed run's `agent.icon` resolves to, or an emoji/text glyph. */

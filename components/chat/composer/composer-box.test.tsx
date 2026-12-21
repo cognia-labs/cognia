@@ -293,6 +293,23 @@ describe("ComposerBox — attach cluster", () => {
     rerender(<ComposerBox {...props({ isDragging: true })} />)
     expect(screen.getByTestId("drag-overlay")).toBeInTheDocument()
   })
+
+  it("places corner art behind the controls without repositioning the drag and ghost overlays", () => {
+    const base = props()
+    render(
+      <ComposerBox
+        {...base}
+        cornerDecoration={<span data-testid="corner-art" />}
+        isDragging
+        ghost={{ ...base.ghost, querying: true }}
+      />
+    )
+    expect(screen.getByTestId("drag-overlay").parentElement).toBe(box())
+    expect(screen.getByTestId("composer-ghost-card").parentElement).toBe(box())
+    expect(box().className).not.toMatch(/\[&>\*.*\]:(relative|z-)/)
+    expect(box()).toHaveClass("isolate")
+    expect(screen.getByTestId("corner-art").parentElement).toHaveClass("absolute", "-z-10")
+  })
 })
 
 describe("ComposerBox — send button", () => {

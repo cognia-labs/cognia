@@ -1,6 +1,7 @@
 "use client"
 
 import type React from "react"
+import { workflowRenderer } from "@/lib/task-workspace/workflow-channel"
 import { desktopTurnLeases } from "./agent-chat-turn-leases"
 import { stopFusionChatTurn } from "./router-fusion-chat-turn"
 import { type AgentExecutionHandle } from "@/lib/ai/agent/execution/agent-execution-handle"
@@ -173,6 +174,11 @@ export async function stopChatTurn(
   // Each pane wires its own Stop to its own session id; default to focused.
   const sessionId = targetSessionId ?? useChatStore.getState().activeSessionId
   if (!sessionId) return
+  const paired = workflowRenderer(sessionId)
+  if (paired && paired.view.state !== "available") {
+    await paired.stopChat()
+    return
+  }
   const stopKey = sessionTurnLockKey(sessionId)
   const lease = desktopTurnLeases.get(stopKey)
   if (lease?.stopping && !lease.stopping.interruptSettled) return

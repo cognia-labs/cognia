@@ -64,6 +64,7 @@ import {
 import { DEFAULT_SEASONAL_EFFECTS } from "@cognia/plugin-contract/types/appearance/index"
 import { resolveStylePack } from "@cognia/plugin-contract/types/appearance/style-pack"
 import {
+  ComposerCornerFrost,
   ComposerDecorationLayer,
   useComposerDecorationGlow,
 } from "@/components/appearance/composer-decoration-layer"
@@ -1046,6 +1047,10 @@ function ComposerInner(props: ComposerInnerProps) {
   const abovePromptCollapsed = useUIStore((s) => s.abovePromptCollapsed)
   const setAbovePromptCollapsed = useUIStore((s) => s.setAbovePromptCollapsed)
   const hasAbovePromptExtensions = usePluginSlotHasExtensions("chat.input.above")
+  const seasonalEffects = useSettingsStore((s) => s.settings?.seasonalEffects)
+  const highContrast = useSettingsStore((s) => s.settings?.a11y?.highContrast ?? "off")
+  const decorationGlow = useComposerDecorationGlow(seasonalEffects, highContrast)
+  const cardRadiusPx = composerCardRadiusPx(props.skin, compactLayout)
   const blockingTakeover = Boolean(props.decisionDeck) || Boolean(props.workRecoveryConfirming)
   // Keyboard shortcuts (`Tab`/`→`/`Alt+]`/`[`) and inline `followUpGhost` activate
   // only once suggestions are loaded (not while deferred or blocked by a takeover).
@@ -1358,6 +1363,14 @@ function ComposerInner(props: ComposerInnerProps) {
             fusedTop={Boolean(props.decisionDeck || props.workNotice)}
             suppressGhostCard={blockingTakeover}
             translucent={!Boolean(props.decisionDeck || props.workNotice)}
+            cornerDecoration={
+              <ComposerCornerFrost
+                seasonalEffects={seasonalEffects}
+                highContrast={highContrast}
+                radiusPx={cardRadiusPx}
+              />
+            }
+            decorationGlow={decorationGlow}
             followUpGhost={followUpGhostText}
             skin={props.skin}
             compactLayout={compactLayout}
@@ -1704,7 +1717,7 @@ function ComposerFusedWrapper({
   const shellStyle: CSSProperties = decorationGlow
     ? ({
         borderRadius: radius,
-        "--composer-shadow-focus": `0 16px 40px -14px rgba(0, 0, 0, 0.35), 0 0 24px -6px ${decorationGlow}`,
+        "--composer-shadow-focus": `0 0 0 1px color-mix(in oklab, var(--composer-edge) var(--composer-edge-focus), transparent), 0 0 24px -6px ${decorationGlow}, var(--elevation-2)`,
       } as CSSProperties)
     : { borderRadius: radius }
 
@@ -1771,7 +1784,7 @@ function ComposerFusedWrapper({
         onToggleHideSnow={handleToggleHideSnow}
         radiusPx={radiusPx}
         contextFraction={contextFraction}
-        suppressTopCap={hasExplicitDeck || Boolean(runStatus)}
+        suppressTopCap={hasExplicitDeck}
       />
     </div>
   )

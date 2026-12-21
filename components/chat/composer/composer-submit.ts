@@ -83,21 +83,7 @@ import type { UseInputHistory } from "@/components/chat/composer/hooks/use-input
 import type { StagedAttachmentsValue } from "@/components/chat/composer/staged-attachment-store"
 import type { ChatTemplateBinding } from "@/lib/chat/template/binding"
 import type { FileUIPart } from "ai"
-/** Reads a `blob:` URL back as a data URL; null when it can no longer be read. */
-const blobUrlToDataUrl = async (url: string): Promise<string | null> => {
-  try {
-    const res = await fetch(url)
-    const blob = await res.blob()
-    return await new Promise<string | null>((resolve) => {
-      const reader = new FileReader()
-      reader.onloadend = () => resolve(reader.result as string)
-      reader.onerror = () => resolve(null)
-      reader.readAsDataURL(blob)
-    })
-  } catch {
-    return null
-  }
-}
+import { blobUrlToDataUrlOrNull as blobUrlToDataUrl } from "./blob-data-url"
 
 /**
  * How this submit was asked for. Only a submit made while a turn runs reads it:

@@ -10,7 +10,6 @@
 import { AlertTriangleIcon } from "lucide-react"
 import type { ReactNode } from "react"
 import { Surface } from "@/components/surface/surface"
-import { TooltipProvider } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 
 export interface RichBlockErrorProps {
@@ -48,11 +47,7 @@ export function RichBlockError({
             <p className="break-words font-mono text-xs text-muted-foreground">{detail}</p>
           ) : null}
         </div>
-        {action ? (
-          <div className="shrink-0">
-            <TooltipProvider>{action}</TooltipProvider>
-          </div>
-        ) : null}
+        {action ? <div className="shrink-0">{action}</div> : null}
       </div>
       {children ? <div className="mt-2">{children}</div> : null}
     </Surface>

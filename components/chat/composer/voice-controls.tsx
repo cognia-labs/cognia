@@ -8,6 +8,7 @@
 // produces a "listening" state within a few seconds is reported instead of
 // leaving a mic button that silently does nothing.
 
+import { NOOP_SUBSCRIBE as noopSubscribe } from "@/hooks/ui/use-is-client"
 import {
   useCallback,
   useEffect,
@@ -80,7 +81,6 @@ interface VoiceControlsProps {
 // the point of `useSyncExternalStore` is the SERVER snapshot — reporting
 // "usable" there keeps the hydration render identical to the prerendered HTML,
 // then the real capability lands on the first post-hydration pass.
-const noopSubscribe = () => () => {}
 const speechUsableSnapshot = () => detectSpeechInputMode() === "speech-recognition"
 const usableOnServer = () => true
 

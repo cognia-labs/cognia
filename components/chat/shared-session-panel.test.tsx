@@ -39,46 +39,65 @@ jest.mock("@/lib/collab/shared-chat-sync", () => ({
   syncSharedSession: (...args: unknown[]) => mockSync(...args),
   sharedChatCacheKey: () => "cache",
 }))
-jest.mock("@/lib/db/schema", () => ({
-  getDb: () => ({
-    collabChatSyncStates: { get: async () => ({ connected: true }) },
-    messages: {
-      where: () => ({
-        equals: () => ({
-          toArray: async () => [
-            {
-              id: "old",
-              role: "user",
-              parts: [{ type: "file" }],
-              collaboration: { eventSequence: 1 },
-              createdAt: 1,
-            },
-            {
-              id: "new",
-              role: "user",
-              parts: [],
-              collaboration: { eventSequence: 2 },
-              createdAt: 2,
-            },
-            {
-              id: "redacted",
-              role: "user",
-              parts: [],
-              collaboration: { redactedAt: 1 },
-              createdAt: 3,
-            },
-          ],
-        }),
-      }),
+jest.mock("@/lib/db/schema", () => {
+  const rows = [
+    {
+      id: "old",
+      role: "user",
+      parts: [{ type: "file" }],
+      collaboration: { eventSequence: 100 },
+      createdAt: 1,
     },
-  }),
-}))
+    {
+      id: "new",
+      role: "user",
+      parts: [],
+      collaboration: { eventSequence: 2 },
+      createdAt: 2,
+    },
+    {
+      id: "redacted",
+      role: "user",
+      parts: [],
+      collaboration: { redactedAt: 1, eventSequence: 101 },
+      createdAt: 3,
+    },
+    ...Array.from({ length: 50 }, (_, i) => ({
+      id: `later-${i}`,
+      role: "user",
+      parts: [],
+      collaboration: { eventSequence: i + 4 },
+      createdAt: i + 4,
+    })),
+  ]
+  const collection = (items: typeof rows) => ({
+    reverse: () => collection([...items].reverse()),
+    filter: (fn: (row: (typeof rows)[number]) => boolean) => collection(items.filter(fn)),
+    limit: (n: number) => collection(items.slice(0, n)),
+    each: async (visit: (row: (typeof rows)[number]) => void) => items.forEach(visit),
+    toArray: async () => items,
+  })
+  return {
+    getDb: () => ({
+      collabChatSyncStates: { get: async () => ({ connected: true }) },
+      messages: {
+        where: () => ({
+          equals: () => collection(rows),
+          between: () => collection(rows),
+        }),
+      },
+    }),
+  }
+})
 const mockMessage = { id: "durable-message" }
+let mockLatestUserMessage: unknown
 jest.mock("dexie-react-hooks", () => ({
-  useLiveQuery: (_query: () => unknown, deps: unknown[]) => (
-    _query(),
-    deps.length === 2 ? mockMessage : { connected: true }
-  ),
+  useLiveQuery: (query: () => unknown, deps: unknown[]) => {
+    const result = query()
+    if (deps.length !== 2) return { connected: true }
+    mockLatestUserMessage = result
+    return mockMessage
+  },
 }))
 jest.mock("dexie", () => ({
   __esModule: true,
@@ -262,6 +281,10 @@ function configured(role = "owner") {
   mockScan.mockResolvedValue([])
   return client
 }
+it("targets the latest shared correction even after 50 newer messages were created", async () => {
+  render(<SharedSessionPanel session={shared} />)
+  await expect(mockLatestUserMessage).resolves.toMatchObject({ id: "old" })
+})
 it("requests AI for a durable message independently from Send", () => {
   const listener = jest.fn()
   window.addEventListener("cognia:shared-request-ai", listener)
@@ -710,7 +733,7 @@ it("copies a new guest invitation and shows authorization audit metadata", async
   fireEvent.click(await screen.findByRole("checkbox", { name: "guest" }))
   fireEvent.click(screen.getByRole("button", { name: "createInvite" }))
   fireEvent.click(await screen.findByRole("button", { name: "copyInvite" }))
-  expect(navigator.clipboard.writeText).toHaveBeenCalledWith("secret")
+  await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith("secret"))
   expect(screen.getByText("allowed")).toBeInTheDocument()
   expect(screen.getByText("denied")).toBeInTheDocument()
 })

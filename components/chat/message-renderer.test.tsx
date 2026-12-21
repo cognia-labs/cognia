@@ -3887,3 +3887,58 @@ it("honors display.sources === 'hidden', display.sources === 'expanded', and inl
   expect(container.querySelector('[data-test="sources-part"]')).not.toBeNull()
   expect(screen.getByTestId("memory-recalled-chip")).toBeInTheDocument()
 })
+
+it("keeps a paired Squad card bound to its message session", async () => {
+  const { attachWorkflowRenderer } = await import("@/lib/task-workspace/workflow-channel")
+  const scope = { sessionId: "paired-room", squadId: "paired-team" }
+  const part = {
+    type: "squad-run",
+    runId: "execution:team:abc",
+    squadId: scope.squadId,
+    squadName: "Workflow review",
+    objective: "Read graph",
+  }
+  const message = {
+    ...assistantMsg(),
+    metadata: { sessionId: scope.sessionId },
+    parts: [part] as unknown as UIMessage["parts"],
+  }
+  let receive!: (x: unknown) => void
+  let close!: () => void
+  attachWorkflowRenderer(
+    {
+      send: jest.fn(),
+      listen(fn, d) {
+        receive = fn
+        close = d
+        return jest.fn()
+      },
+    },
+    scope
+  )
+  receive({ ...scope, kind: "state", ticket: "ready", state: "ready", choices: [] })
+  receive({
+    ...scope,
+    kind: "transcript",
+    seq: 1,
+    from: 0,
+    status: "streaming",
+    errorMessage: null,
+    messages: [message],
+  })
+  receive({
+    ...scope,
+    kind: "squad",
+    runId: part.runId,
+    status: "paused",
+    allowedActions: ["resume"],
+    steps: [],
+  })
+  const { unmount } = render(<MessageRenderer message={message} />)
+  try {
+    expect(screen.getByRole("button", { name: "resume" })).toBeInTheDocument()
+  } finally {
+    unmount()
+    close()
+  }
+})

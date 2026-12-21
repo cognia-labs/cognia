@@ -19,7 +19,6 @@ import { XIcon } from "lucide-react"
 import { TooltipIconButton } from "@/components/chat/ui/tooltip-icon-button"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { Drawer, DrawerContent, DrawerHandle, DrawerTitle } from "@/components/ui/drawer"
-import { TooltipProvider } from "@/components/ui/tooltip"
 import { useBackDismiss } from "@/hooks/ui/use-back-dismiss"
 import { useIsMobile } from "@/hooks/ui/use-mobile"
 import { cn } from "@/lib/utils"
@@ -60,44 +59,42 @@ export function RichBlockFullscreen({
   useBackDismiss(open && isMobile, () => onOpenChange(false))
 
   const header = (Title: typeof DialogTitle | typeof DrawerTitle) => (
-    <TooltipProvider>
-      <div
-        className="flex shrink-0 items-center gap-2 border-b px-3 py-2"
-        data-testid={`${testId}-header`}
-      >
-        {icon ? (
-          <span
-            className="flex shrink-0 items-center text-muted-foreground [&_svg]:size-4"
-            aria-hidden
-          >
-            {icon}
-          </span>
+    <div
+      className="flex shrink-0 items-center gap-2 border-b px-3 py-2"
+      data-testid={`${testId}-header`}
+    >
+      {icon ? (
+        <span
+          className="flex shrink-0 items-center text-muted-foreground [&_svg]:size-4"
+          aria-hidden
+        >
+          {icon}
+        </span>
+      ) : null}
+      <div className="min-w-0 flex-1">
+        <Title className="truncate text-sm leading-5 font-medium text-foreground">{title}</Title>
+        {subtitle ? (
+          <div className="flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
+            {subtitle}
+          </div>
         ) : null}
-        <div className="min-w-0 flex-1">
-          <Title className="truncate text-sm leading-5 font-medium text-foreground">{title}</Title>
-          {subtitle ? (
-            <div className="flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
-              {subtitle}
-            </div>
-          ) : null}
-        </div>
-        <div className="flex shrink-0 items-center gap-0.5">
-          {actions}
-          {actions ? <span className="mx-0.5 h-4 w-px bg-border" aria-hidden /> : null}
-          <TooltipIconButton
-            variant="ghost"
-            size="icon"
-            className={RICH_BLOCK_FULLSCREEN_ACTION_CLASS}
-            onClick={() => onOpenChange(false)}
-            aria-label={t("closeAria")}
-            tooltip={t("close")}
-            data-testid={`${testId}-close`}
-          >
-            <XIcon />
-          </TooltipIconButton>
-        </div>
       </div>
-    </TooltipProvider>
+      <div className="flex shrink-0 items-center gap-0.5">
+        {actions}
+        {actions ? <span className="mx-0.5 h-4 w-px bg-border" aria-hidden /> : null}
+        <TooltipIconButton
+          variant="ghost"
+          size="icon"
+          className={RICH_BLOCK_FULLSCREEN_ACTION_CLASS}
+          onClick={() => onOpenChange(false)}
+          aria-label={t("closeAria")}
+          tooltip={t("close")}
+          data-testid={`${testId}-close`}
+        >
+          <XIcon />
+        </TooltipIconButton>
+      </div>
+    </div>
   )
 
   const body = (

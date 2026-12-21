@@ -17,7 +17,7 @@
 // click feel like it did nothing.
 
 import { useEffect, useState } from "react"
-import { useReducedMotion } from "motion/react"
+import { usePrefersReducedMotion } from "@/hooks/ui/use-media-query"
 import { cn } from "@/lib/utils"
 import {
   OVERLAY_FONT_SIZE,
@@ -55,7 +55,7 @@ export function ComposerHintCarousel({
   compactLayout,
   onActiveHint,
 }: ComposerHintCarouselProps) {
-  const reduce = useReducedMotion()
+  const reduce = usePrefersReducedMotion()
   const [index, setIndex] = useState(0)
   const [len, setLen] = useState(0)
   const [phase, setPhase] = useState<Phase>("typing")

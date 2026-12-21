@@ -11,6 +11,7 @@
 import { toast } from "sonner"
 
 import { localDayString } from "@/lib/db/provider-cost-daily"
+import { LruCache } from "@/lib/utils/lru"
 
 export interface OverBudgetWarning {
   providerId: string
@@ -18,7 +19,7 @@ export interface OverBudgetWarning {
   budget: number
 }
 
-const shownKeys = new Set<string>()
+const shownKeys = new LruCache<string, true>({ maxEntries: 128 })
 
 /**
  * Show the over-budget toast at most once per `${localDay}|${providerId}`.
@@ -33,7 +34,7 @@ export function notifyOverBudgetOnce(
   if (!warning) return false
   const key = `${localDayString(now)}|${warning.providerId}`
   if (shownKeys.has(key)) return false
-  shownKeys.add(key)
+  shownKeys.set(key, true)
   try {
     toast.warning(
       translate({

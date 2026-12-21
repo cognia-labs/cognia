@@ -1,6 +1,7 @@
 import { differenceInCalendarDays } from "date-fns"
 
 import { deviceTimeZone } from "@/lib/profile/timezone"
+import { LruCache } from "@/lib/utils/lru"
 
 const DAY_MS = 86_400_000
 
@@ -26,7 +27,7 @@ interface ZonedParts {
 // One formatter per zone (constructing `Intl.DateTimeFormat` is the expensive
 // part). `null` caches "not a zone this runtime knows", so a bad profile value
 // costs one failed construction rather than one per row.
-const zonedFormatters = new Map<string, Intl.DateTimeFormat | null>()
+const zonedFormatters = new LruCache<string, Intl.DateTimeFormat | null>({ maxEntries: 64 })
 
 function zonedFormatter(timeZone: string): Intl.DateTimeFormat | null {
   const cached = zonedFormatters.get(timeZone)

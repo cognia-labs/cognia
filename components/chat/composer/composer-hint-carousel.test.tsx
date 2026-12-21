@@ -1,13 +1,13 @@
 import { act, render, screen } from "@testing-library/react"
 import { ComposerHintCarousel } from "./composer-hint-carousel"
 
-jest.mock("motion/react", () => {
-  const actual = jest.requireActual<typeof import("motion/react")>("motion/react")
-  return { ...actual, useReducedMotion: jest.fn(() => false) }
-})
+jest.mock("@/hooks/ui/use-media-query", () => ({
+  ...jest.requireActual("@/hooks/ui/use-media-query"),
+  usePrefersReducedMotion: jest.fn(() => false),
+}))
 
-import { useReducedMotion } from "motion/react"
-const mockUseReducedMotion = useReducedMotion as jest.Mock
+import { usePrefersReducedMotion } from "@/hooks/ui/use-media-query"
+const mockUseReducedMotion = usePrefersReducedMotion as jest.Mock
 
 const HINTS = ["one", "two", "three"]
 

@@ -6,8 +6,9 @@
  * summary drafts, and shared-transcript reference scans.
  */
 
+import { copyTextToClipboard } from "@/hooks/ui/use-copy"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { liveQuery } from "dexie"
+import Dexie, { liveQuery } from "dexie"
 import { useLiveQuery } from "dexie-react-hooks"
 import { CheckIcon, CopyIcon, LockIcon, Share2Icon, UsersIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -170,17 +171,19 @@ export function SharedSessionPanel({
   )
   const latestUserMessage = useLiveQuery(async () => {
     if (!session.collaboration) return undefined
-    const messages = await getDb().messages.where("sessionId").equals(session.id).toArray()
-    return messages
-      .filter(
-        (message) =>
-          message.role === "user" && message.collaboration && !message.collaboration.redactedAt
-      )
-      .sort(
-        (a, b) =>
-          (b.collaboration?.eventSequence ?? 0) - (a.collaboration?.eventSequence ?? 0) ||
-          b.createdAt - a.createdAt
-      )[0]
+    // Corrections advance eventSequence without changing createdAt. Scan the
+    // session newest-first for tie-breaking, retaining only the best match.
+    let latest: { id: string; sequence: number } | undefined
+    await getDb()
+      .messages.where("[sessionId+createdAt]")
+      .between([session.id, Dexie.minKey], [session.id, Dexie.maxKey])
+      .reverse()
+      .each(({ id, role, collaboration }) => {
+        if (role !== "user" || !collaboration || collaboration.redactedAt) return
+        const sequence = collaboration.eventSequence ?? 0
+        if (!latest || sequence > latest.sequence) latest = { id, sequence }
+      })
+    return latest
   }, [session.id, Boolean(session.collaboration)])
 
   // An asleep room answers nobody, a request included (ADR-0177): the
@@ -1063,7 +1066,7 @@ export function SharedSessionPanel({
                         variant="outline"
                         className="w-full gap-2"
                         onClick={() => {
-                          void navigator.clipboard.writeText(lastInviteToken)
+                          void copyTextToClipboard(lastInviteToken)
                           toast.success(t("inviteCopied"))
                         }}
                       >

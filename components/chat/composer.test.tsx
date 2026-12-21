@@ -102,18 +102,13 @@ jest.mock("@tauri-apps/api/event", () => ({
 jest.mock("@tauri-apps/api/core", () => ({
   invoke: jest.fn(async () => null),
 }))
-// The attachment dispatch pipeline (token counting / PII / oversize) pulls in
-// heavy deps irrelevant to composer logic tests. Stub it so a send reaches the
-// `onSend` prop cleanly.
-jest.mock("@/lib/chat/attachments/dispatch", () => ({
-  buildSendContent: jest.fn(async (text: string) => ({
-    content: text,
-    rejected: [],
-    tokens: 1,
-    manifest: [],
-  })),
-  INLINE_TOKEN_CEILING: 1_000_000,
-}))
+// Observe the raw draft before the real send builder trims it and prepares attachments.
+jest.mock("@/lib/chat/attachments/send-content", () => {
+  const actual = jest.requireActual<typeof import("@/lib/chat/attachments/send-content")>(
+    "@/lib/chat/attachments/send-content"
+  )
+  return { ...actual, buildSendContent: jest.fn(actual.buildSendContent) }
+})
 // Chat-draft persistence hits IndexedDB; stub it so clear-after-send and draft
 // hydration are no-ops in the logic test.
 jest.mock("@/lib/db/chat-drafts", () => ({
@@ -214,6 +209,8 @@ import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { useComposerKeyboardAvoidance } from "./composer/use-composer-keyboard-avoidance"
 import { useCameraRecovery } from "@/hooks/use-camera-recovery"
 import { getDraft } from "@/lib/db/chat-drafts"
+import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
+import { buildSendContent } from "@/lib/chat/attachments/send-content"
 import * as attachmentConversion from "@/components/mobile/chat/composer-attachment"
 import * as attachmentPreparation from "@/lib/chat/attachments/prepare"
 
@@ -254,6 +251,12 @@ const mkSession = (overrides: Partial<ChatSession> = {}): ChatSession => ({
   ...overrides,
 })
 
+// Mounting starts draft hydration, command discovery and input history reads.
+// Let React commit the fixture promises before inspecting the settled UI.
+async function settleComposerEffects() {
+  await act(async () => {})
+}
+
 beforeEach(() => {
   jest.mocked(useFollowUpSuggestions).mockReturnValue({
     suggestions: [],
@@ -263,6 +266,7 @@ beforeEach(() => {
     retry: jest.fn(),
   })
   jest.mocked(useCameraRecovery).mockClear()
+  jest.mocked(buildSendContent).mockClear()
   useChatStore.getState().clear()
   useComposerIntentStore.setState({ pendingBySession: {} })
   useSettingsStore.setState({ settings: undefined as never })
@@ -327,7 +331,7 @@ describe("Composer — side chat input ownership", () => {
     return { view, tree, onSend, textarea: screen.getByRole("textbox") as HTMLTextAreaElement }
   }
 
-  it("protects composition and inserts confirmed speech into the active selection", () => {
+  it("protects composition and inserts confirmed speech into the active selection", async () => {
     const { textarea } = renderComposer()
     const voice = () => mockVoiceProps.mock.calls.at(-1)![0]
     fireEvent.compositionStart(textarea)
@@ -336,14 +340,14 @@ describe("Composer — side chat input ownership", () => {
     expect(voice().disabled).toBe(false)
     fireEvent.change(textarea, { target: { value: "one two three" } })
     textarea.setSelectionRange(4, 7)
-    act(() => {
+    await act(async () => {
       voice().onDictationStart()
       voice().onTranscription("new")
       voice().onDictationEnd()
     })
     expect(textarea).toHaveValue("one new three")
   })
-  it("keeps the attachment owner mounted while opening and resolving a tool approval", () => {
+  it("keeps the attachment owner mounted while opening and resolving a tool approval", async () => {
     const { view, tree, textarea } = renderComposer()
     const attach = screen.getByRole("button", { name: /attach$/i })
     view.rerender(tree("ses_42", <button>Review request</button>))
@@ -351,6 +355,7 @@ describe("Composer — side chat input ownership", () => {
     expect(attach).toBeInTheDocument()
     expect(screen.getByRole("textbox")).toBe(textarea)
     view.rerender(tree("ses_42"))
+    await settleComposerEffects()
     expect(screen.queryByRole("button", { name: "Review request" })).toBeNull()
     expect(attach).toBeInTheDocument()
     expect(screen.getByRole("textbox")).toBe(textarea)
@@ -531,10 +536,11 @@ describe("Composer — side chat input ownership", () => {
     })
     await waitFor(() => expect(onSubmitted).toHaveBeenCalledWith(true))
     expect(textarea).toHaveValue("")
+    expect(jest.mocked(buildSendContent).mock.calls[0][0]).toBe("> failed turn\n\n")
     expect(useChatStore.getState().sessions.ses_42.messages).toEqual([
       expect.objectContaining({
         id: "failed-turn",
-        parts: [{ type: "text", text: "> failed turn\n\n" }],
+        parts: [{ type: "text", text: "> failed turn" }],
         metadata: expect.objectContaining({
           turnAdmission: expect.objectContaining({ state: "failed" }),
         }),
@@ -570,7 +576,10 @@ describe("Composer — side chat input ownership", () => {
       })
     })
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1))
-    expect(onSend.mock.calls[0][0]).toBe("existing draft > side conclusion\n\n")
+    expect(jest.mocked(buildSendContent).mock.calls[0][0]).toBe(
+      "existing draft > side conclusion\n\n"
+    )
+    expect(onSend.mock.calls[0][0]).toBe("existing draft > side conclusion")
     fireEvent.change(textarea, { target: { value: "new follow-up typing" } })
     await act(async () => finish(false))
     await waitFor(() => expect(onSubmitted).toHaveBeenCalledWith(false))
@@ -679,7 +688,8 @@ describe("Composer — side chat input ownership", () => {
     })
     await waitFor(() => expect(onSubmitted).toHaveBeenCalledWith(true))
     expect(onSend).toHaveBeenCalledTimes(1)
-    expect(onSend.mock.calls[0][0]).toBe("existing draft > conclusion\n\n")
+    expect(jest.mocked(buildSendContent).mock.calls[0][0]).toBe("existing draft > conclusion\n\n")
+    expect(onSend.mock.calls[0][0]).toBe("existing draft > conclusion")
     expect(onSend.mock.calls[0][3]).toMatchObject({ citations: [sourceCitation] })
     expect(textarea).toHaveValue("")
     expect(useComposerIntentStore.getState().pendingBySession.ses_42).toBeUndefined()
@@ -724,7 +734,12 @@ describe("Composer — side chat input ownership", () => {
     onSend.mockResolvedValueOnce(true)
     fireEvent.keyDown(textarea, { key: "Enter", code: "Enter" })
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2))
-    expect(onSend.mock.calls[1][0]).toBe("existing draft > conclusion\n\n")
+    expect(jest.mocked(buildSendContent).mock.calls.map(([text]) => text)).toEqual([
+      "existing draft > conclusion\n\n",
+      "existing draft > conclusion\n\n",
+    ])
+    expect(onSend.mock.calls[0][0]).toBe("existing draft > conclusion")
+    expect(onSend.mock.calls[1][0]).toBe("existing draft > conclusion")
     expect(onSend.mock.calls[1][3]).toMatchObject({ citations: [sourceCitation] })
     await waitFor(() => expect(textarea).toHaveValue(""))
     expect(composerReadSlice(useChatStore.getState(), "ses_42").citedRefs).toEqual([])
@@ -732,7 +747,7 @@ describe("Composer — side chat input ownership", () => {
 })
 
 describe("Composer — data-hooks integration", () => {
-  it("invalidates a captured document destination across session A-B-A", () => {
+  it("invalidates a captured document destination across session A-B-A", async () => {
     const Wrapper = withAdapter(makeAdapter())
     const renderComposer = (id: string) => (
       <Wrapper>
@@ -751,6 +766,7 @@ describe("Composer — data-hooks integration", () => {
     expect(original()).toBe(true)
     view.rerender(renderComposer("session-b"))
     view.rerender(renderComposer("session-a"))
+    await settleComposerEffects()
     expect(original()).toBe(false)
     expect(jest.mocked(useRemoteDocStaging).mock.calls.at(-1)![0].captureDestination!()()).toBe(
       true
@@ -955,7 +971,7 @@ describe("Composer — data-hooks integration", () => {
     // the assertion it actually is.
   }, 20_000)
 
-  it("renders without crashing when DataAdapterProvider is mounted", () => {
+  it("renders without crashing when DataAdapterProvider is mounted", async () => {
     const Wrapper = withAdapter(makeAdapter())
     render(
       <Wrapper>
@@ -969,6 +985,7 @@ describe("Composer — data-hooks integration", () => {
       </Wrapper>
     )
     // The textarea is the source-of-truth element — composer is wired up.
+    await settleComposerEffects()
     expect(document.querySelector("textarea")).not.toBeNull()
   })
 
@@ -1036,7 +1053,7 @@ describe("Composer — data-hooks integration", () => {
     expect(updateSession).not.toHaveBeenCalled()
   })
 
-  it("keeps IM actions accessible separately from the model status row", () => {
+  it("keeps IM actions accessible separately from the model status row", async () => {
     const Wrapper = withAdapter(makeAdapter())
     render(
       <Wrapper>
@@ -1056,6 +1073,7 @@ describe("Composer — data-hooks integration", () => {
         />
       </Wrapper>
     )
+    await settleComposerEffects()
 
     const footer = screen.getByTestId("composer-footer")
     expect(footer.className).toContain("flex-nowrap")
@@ -1105,12 +1123,14 @@ describe("Composer — IME composition keys", () => {
     fireEvent.compositionStart(textarea)
     fireEvent.keyDown(textarea, { key: "Escape", isComposing: true })
     fireEvent.keyDown(textarea, { key: "Escape", keyCode: 229 })
+    await settleComposerEffects()
     expect(onStop).not.toHaveBeenCalled()
   })
 
-  it("still stops a streaming turn on a plain Esc", () => {
+  it("still stops a streaming turn on a plain Esc", async () => {
     const { onStop, textarea } = renderComposer("streaming")
     fireEvent.keyDown(textarea, { key: "Escape" })
+    await settleComposerEffects()
     expect(onStop).toHaveBeenCalledTimes(1)
   })
 })
@@ -1239,7 +1259,7 @@ describe("Composer — # file memory", () => {
 })
 
 describe("Composer — run status slot", () => {
-  it("docks the host's run strip flush inside the unified fused card matching the skin radius", () => {
+  it("docks the host's run strip flush inside the unified fused card matching the skin radius", async () => {
     const Wrapper = withAdapter(makeAdapter())
     render(
       <Wrapper>
@@ -1253,6 +1273,7 @@ describe("Composer — run status slot", () => {
         />
       </Wrapper>
     )
+    await settleComposerEffects()
     const shell = document.querySelector('[data-slot="composer-fused-shell"]') as HTMLElement
     const slot = document.querySelector('[data-slot="composer-run-status"]') as HTMLElement
     expect(shell).toContainElement(slot)
@@ -1262,7 +1283,7 @@ describe("Composer — run status slot", () => {
     expect(slot.style.paddingInline).toBe("")
   })
 
-  it("matches the stacked card's 28px radius on the compact phone layout without remounting the textarea", () => {
+  it("matches the stacked card's 28px radius on the compact phone layout without remounting the textarea", async () => {
     useSettingsStore.setState({
       settings: { composerBehavior: { compactLayout: true } } as never,
     })
@@ -1291,6 +1312,7 @@ describe("Composer — run status slot", () => {
         />
       </Wrapper>
     )
+    await settleComposerEffects()
     const shell = document.querySelector('[data-slot="composer-fused-shell"]') as HTMLElement
     expect(document.querySelector("[data-composer-layout]")).toHaveAttribute(
       "data-composer-layout",
@@ -1301,7 +1323,7 @@ describe("Composer — run status slot", () => {
     expect(screen.getByRole("textbox")).toBe(initialTextarea)
   })
 
-  it("renders no slot when the host has no run strip", () => {
+  it("renders no slot when the host has no run strip", async () => {
     const Wrapper = withAdapter(makeAdapter())
     render(
       <Wrapper>
@@ -1314,10 +1336,11 @@ describe("Composer — run status slot", () => {
         />
       </Wrapper>
     )
+    await settleComposerEffects()
     expect(document.querySelector('[data-slot="composer-run-status"]')).toBeNull()
   })
 
-  it("mounts chat.input.deck inside the fused upper deck and yields when a decisionDeck takes over", () => {
+  it("mounts chat.input.deck inside the fused upper deck and yields when a decisionDeck takes over", async () => {
     const PluginDeck = () => <div data-testid="plugin-composer-deck">Plugin Deck</div>
     registerMockExtension("chat.input.deck", PluginDeck)
     try {
@@ -1350,15 +1373,15 @@ describe("Composer — run status slot", () => {
       expect(screen.getByTestId("host-decision-deck")).toBeInTheDocument()
       expect(screen.queryByTestId("plugin-composer-deck")).not.toBeInTheDocument()
     } finally {
-      clearAllMockExtensions()
+      await act(async () => clearAllMockExtensions())
     }
   })
 })
 
 describe("Composer — keyboard avoidance", () => {
-  function renderAt(placement?: "docked" | "hero") {
+  async function renderAt(placement?: "docked" | "hero") {
     const Wrapper = withAdapter(makeAdapter())
-    return render(
+    render(
       <Wrapper>
         <Composer
           session={mkSession()}
@@ -1370,6 +1393,7 @@ describe("Composer — keyboard avoidance", () => {
         />
       </Wrapper>
     )
+    await settleComposerEffects()
   }
 
   function lastAvoidanceCall() {
@@ -1381,18 +1405,18 @@ describe("Composer — keyboard avoidance", () => {
     }
   }
 
-  it("marks its root so the popovers can resolve their collision boundary", () => {
-    renderAt()
+  it("marks its root so the popovers can resolve their collision boundary", async () => {
+    await renderAt()
     const root = document.querySelector("[data-composer-root]") as HTMLElement
     expect(root).not.toBeNull()
     expect(root.dataset.placement).toBe("docked")
     expect(root).toContainElement(document.querySelector("textarea"))
   })
 
-  it("hands the docked root to keyboard avoidance on a soft-keyboard device", () => {
+  it("hands the docked root to keyboard avoidance on a soft-keyboard device", async () => {
     mockUsePlatform.mockReturnValue("mobile")
     try {
-      renderAt()
+      await renderAt()
       const call = lastAvoidanceCall()
       expect(call.enabled).toBe(true)
       expect(call.placement).toBe("docked")
@@ -1402,8 +1426,8 @@ describe("Composer — keyboard avoidance", () => {
     }
   })
 
-  it("passes the hero placement through, and stays off on a desktop", () => {
-    renderAt("hero")
+  it("passes the hero placement through, and stays off on a desktop", async () => {
+    await renderAt("hero")
     const call = lastAvoidanceCall()
     expect(call.placement).toBe("hero")
     expect(call.enabled).toBe(false)
@@ -1503,7 +1527,7 @@ describe("Composer — send protection", () => {
     expect(screen.queryByTestId("composer-model-unavailable")).toBeNull()
   })
 
-  it("uses the pane status for the Stop action instead of the focused session status", () => {
+  it("uses the pane status for the Stop action instead of the focused session status", async () => {
     const onStop = jest.fn()
     const Wrapper = withAdapter(makeAdapter())
     render(
@@ -1520,6 +1544,7 @@ describe("Composer — send protection", () => {
     )
 
     fireEvent.click(screen.getByRole("button", { name: "Stop" }))
+    await settleComposerEffects()
     expect(onStop).toHaveBeenCalledTimes(1)
   })
 
@@ -1717,9 +1742,10 @@ describe("Composer — mobile (Claude-style) layout", () => {
     return pill?.className ?? ""
   }
 
-  it("stacks textarea over a single wrapping action row on mobile", () => {
+  it("stacks textarea over a single wrapping action row on mobile", async () => {
     mockUsePlatform.mockReturnValue("mobile")
     renderComposer()
+    await settleComposerEffects()
     const cls = pillClass()
     expect(cls).toContain("flex-wrap")
     expect(cls).not.toContain("flex-col")
@@ -1729,9 +1755,10 @@ describe("Composer — mobile (Claude-style) layout", () => {
     expect(taWrapper?.className ?? "").not.toContain("@sm/composer:flex-1")
   })
 
-  it("mounts the plus menu instead of the paperclip button on mobile", () => {
+  it("mounts the plus menu instead of the paperclip button on mobile", async () => {
     mockUsePlatform.mockReturnValue("mobile")
     renderComposer()
+    await settleComposerEffects()
     expect(screen.getByTestId("composer-plus-toggle")).toBeInTheDocument()
   })
 
@@ -1832,11 +1859,12 @@ describe("Composer — mobile (Claude-style) layout", () => {
     }
   })
 
-  it("lays a narrow browser out like the phone, but keeps its paperclip", () => {
+  it("lays a narrow browser out like the phone, but keeps its paperclip", async () => {
     mockUsePlatform.mockReturnValue("web")
     mockUseCompactLayout.mockReturnValue(true)
     try {
       renderComposer()
+      await settleComposerEffects()
       expect(screen.queryByTestId("composer-plus-toggle")).toBeNull()
       expect(document.querySelector('button[aria-label="Send"]')?.className).toContain("touch-hit")
     } finally {
@@ -1844,27 +1872,30 @@ describe("Composer — mobile (Claude-style) layout", () => {
     }
   })
 
-  it("keeps the paperclip button (no plus menu) on web/desktop", () => {
+  it("keeps the paperclip button (no plus menu) on web/desktop", async () => {
     mockUsePlatform.mockReturnValue("web")
     renderComposer()
+    await settleComposerEffects()
     expect(screen.queryByTestId("composer-plus-toggle")).toBeNull()
   })
 
-  it("places web search and Skills inside the desktop `+` menu", () => {
+  it("places web search and Skills inside the desktop `+` menu", async () => {
     mockUsePlatform.mockReturnValue("web")
     renderComposer()
 
     fireEvent.click(screen.getByTestId("composer-attach-menu"))
+    await settleComposerEffects()
 
     expect(screen.getByRole("button", { name: "Toggle web search" })).toBeInTheDocument()
     expect(screen.getByTestId("composer-skill-trigger")).toBeInTheDocument()
   })
 
-  it("places the same capability group inside the mobile `+` menu", () => {
+  it("places the same capability group inside the mobile `+` menu", async () => {
     mockUsePlatform.mockReturnValue("mobile")
     renderComposer()
 
     fireEvent.click(screen.getByTestId("composer-plus-toggle"))
+    await settleComposerEffects()
 
     // The sheet's rows are menu items. With no search provider configured in
     // this fixture the web row opens a setup card rather than toggling, so it
@@ -1892,7 +1923,7 @@ describe("Composer — mobile (Claude-style) layout", () => {
     expect(screen.getByTestId("composer-save-as-template")).toBeInTheDocument()
   })
 
-  it("keeps the drag overlay up when a non-file dragleave interleaves a file drag", () => {
+  it("keeps the drag overlay up when a non-file dragleave interleaves a file drag", async () => {
     mockUsePlatform.mockReturnValue("web")
     renderComposer()
     const dropZone = document.querySelector("[data-composer-layout]") as HTMLElement
@@ -1908,15 +1939,17 @@ describe("Composer — mobile (Claude-style) layout", () => {
 
     // A real file dragleave does dismiss it.
     fireEvent.dragLeave(dropZone, { dataTransfer: { types: ["Files"] } })
+    await settleComposerEffects()
     expect(overlay).toHaveClass("opacity-0")
   })
 
-  it("renders the opt-in compact composer as one unified control surface", () => {
+  it("renders the opt-in compact composer as one unified control surface", async () => {
     mockUsePlatform.mockReturnValue("web")
     useSettingsStore.setState({
       settings: { composerBehavior: { compactLayout: true } } as never,
     })
     renderComposer()
+    await settleComposerEffects()
 
     const textarea = document.querySelector("textarea") as HTMLTextAreaElement
     const surface = textarea.closest('[data-composer-layout="compact"]')
@@ -1929,9 +1962,10 @@ describe("Composer — mobile (Claude-style) layout", () => {
     expect(surface).toContainElement(screen.getByTestId("composer-toolbar-embedded"))
   })
 
-  it("restores one row at @sm without letting the placeholder increase its height", () => {
+  it("restores one row at @sm without letting the placeholder increase its height", async () => {
     mockUsePlatform.mockReturnValue("web")
     renderComposer()
+    await settleComposerEffects()
     const cls = pillClass()
     // Narrow containers (e.g. the workflow-editor right sidebar) must get the
     // same two-row wrap as mobile — textarea on its own full-width row, the
@@ -1953,12 +1987,13 @@ describe("Composer — mobile (Claude-style) layout", () => {
     expect(textarea?.className ?? "").toContain("overflow-hidden")
   })
 
-  it("keeps long unbroken text readable inside a capped, independently scrolling editor", () => {
+  it("keeps long unbroken text readable inside a capped, independently scrolling editor", async () => {
     mockUsePlatform.mockReturnValue("web")
     renderComposer()
     const textarea = document.querySelector("textarea") as HTMLTextAreaElement
 
     fireEvent.change(textarea, { target: { value: "长".repeat(500) } })
+    await settleComposerEffects()
 
     expect(textarea.className).toContain("field-sizing-content")
     expect(textarea.className).toContain("break-words")
@@ -1973,9 +2008,9 @@ describe("Composer — mobile (Claude-style) layout", () => {
 })
 
 describe("Composer — wallpaper-aware tonality", () => {
-  function renderComposer() {
+  async function renderComposer() {
     const Wrapper = withAdapter(makeAdapter())
-    return render(
+    render(
       <Wrapper>
         <Composer
           session={mkSession()}
@@ -1986,10 +2021,11 @@ describe("Composer — wallpaper-aware tonality", () => {
         />
       </Wrapper>
     )
+    await settleComposerEffects()
   }
 
-  it("flags the input pill as a translucent tonality surface", () => {
-    renderComposer()
+  it("flags the input pill as a translucent tonality surface", async () => {
+    await renderComposer()
     const pill = document.querySelector("textarea")?.closest("[class*='rounded-2xl']")
     expect(pill).toHaveAttribute("data-tonality", "translucent")
   })
@@ -1999,8 +2035,8 @@ describe("Composer — wallpaper-aware tonality", () => {
   // the gradient (a `background-image`) painted an opaque slab over the
   // wallpaper the message list a few pixels above was showing. One class owns
   // the fade now, and app/globals.css §4d re-mixes it for an active wallpaper.
-  it("fades the bottom bar with the wallpaper-aware composer scrim", () => {
-    renderComposer()
+  it("fades the bottom bar with the wallpaper-aware composer scrim", async () => {
+    await renderComposer()
     const bar = document.querySelector("[class*='@container/composer']")
     expect(bar).toHaveClass("composer-scrim")
     expect(bar).not.toHaveAttribute("data-tonality")
@@ -2009,15 +2045,15 @@ describe("Composer — wallpaper-aware tonality", () => {
 
   // The list ends on its own small gap; a 20-24px top pad here stacked on it
   // and left the run strip and input floating well below the last message.
-  it("keeps the docked bar's top padding tight", () => {
-    renderComposer()
+  it("keeps the docked bar's top padding tight", async () => {
+    await renderComposer()
     const bar = document.querySelector("[class*='@container/composer']")
     expect(bar).toHaveClass("pt-2", "sm:pt-3")
     expect(bar).not.toHaveClass("pt-5")
   })
 
-  it("aligns the composer with the conversation reading column", () => {
-    renderComposer()
+  it("aligns the composer with the conversation reading column", async () => {
+    await renderComposer()
     const column = document.querySelector('[data-slot="composer-reading-column"]')
     expect(column).toHaveClass("mx-auto", "max-w-[52rem]")
     expect(column?.className).toContain("--chat-native-scrollbar-inset")
@@ -2027,8 +2063,8 @@ describe("Composer — wallpaper-aware tonality", () => {
   // only holds while BOTH cap first and pad second — `message-list.tsx` pads
   // its rows inside the capped reading column, so the padding has to live on
   // this element and not on the gradient bar around it.
-  it("pads inside the width cap so the content edge matches the message rows", () => {
-    renderComposer()
+  it("pads inside the width cap so the content edge matches the message rows", async () => {
+    await renderComposer()
     const column = document.querySelector('[data-slot="composer-reading-column"]')
     expect(column).toHaveClass("px-3", "sm:px-5")
     const bar = document.querySelector("[class*='@container/composer']")
@@ -2062,18 +2098,20 @@ describe("Composer — large-paste folding", () => {
     })
   }
 
-  it("folds an oversized paste into a placeholder + chip instead of raw text", () => {
+  it("folds an oversized paste into a placeholder + chip instead of raw text", async () => {
     const ta = renderComposer()
     pasteText(ta, BIG)
+    await settleComposerEffects()
     expect(ta.value).toContain("[Pasted 6 lines #0]")
     expect(ta.value).not.toContain("L6")
     expect(screen.getByTestId("composer-pasted-chips")).toBeInTheDocument()
     expect(screen.getByLabelText("Remove pasted text")).toHaveAttribute("data-slot", "button")
   })
 
-  it("leaves a small paste inline (no chip, no placeholder)", () => {
+  it("leaves a small paste inline (no chip, no placeholder)", async () => {
     const ta = renderComposer()
     pasteText(ta, "just a line")
+    await settleComposerEffects()
     expect(ta.value).not.toContain("[Pasted")
     expect(screen.queryByTestId("composer-pasted-chips")).not.toBeInTheDocument()
   })
@@ -2094,11 +2132,12 @@ describe("Composer — large-paste folding", () => {
     expect(sent).not.toContain("[Pasted")
   })
 
-  it("removing a chip strips its placeholder from the text", () => {
+  it("removing a chip strips its placeholder from the text", async () => {
     const ta = renderComposer()
     pasteText(ta, BIG)
     expect(ta.value).toContain("[Pasted 6 lines #0]")
     fireEvent.click(screen.getByLabelText("Remove pasted text"))
+    await settleComposerEffects()
     expect(ta.value).not.toContain("[Pasted")
     expect(screen.queryByTestId("composer-pasted-chips")).not.toBeInTheDocument()
   })
@@ -2142,9 +2181,10 @@ describe("Composer — effective cwd (workspace fallback)", () => {
     return document.querySelector("textarea") as HTMLTextAreaElement
   }
 
-  it("keeps the effective cwd contextual instead of rendering a separate directory row", () => {
+  it("keeps the effective cwd contextual instead of rendering a separate directory row", async () => {
     seedActiveWorkspace("/ws/root")
     renderComposer()
+    await settleComposerEffects()
     expect(screen.queryByTitle("/ws/root")).not.toBeInTheDocument()
   })
 
@@ -2324,7 +2364,7 @@ describe("Composer — auto-resize is IME-safe", () => {
     ;(globalThis as { CSS?: unknown }).CSS = originalCSS
   })
 
-  it("defers height adjustment until composition ends", () => {
+  it("defers height adjustment until composition ends", async () => {
     const Wrapper = withAdapter(makeAdapter())
     render(
       <Wrapper>
@@ -2350,6 +2390,7 @@ describe("Composer — auto-resize is IME-safe", () => {
     // After composition ends the effect re-runs and resizes (scrollHeight is 0
     // in jsdom ⇒ "0px"), proving the resize was only deferred, not dropped.
     fireEvent.compositionEnd(ta)
+    await settleComposerEffects()
     expect(ta.style.height).toBe("0px")
   })
 })
@@ -2847,19 +2888,52 @@ describe("Composer — next-prompt predictions", () => {
   )
 
   it("suppresses predictions when an attachment is staged", async () => {
-    URL.createObjectURL = jest.fn(() => "blob:prediction-attachment")
-    URL.revokeObjectURL = jest.fn()
-    const { ta, container } = renderPredictions()
-    await waitFor(() => expect(screen.getByText("Explain the next step")).toBeVisible())
-    const input = container.querySelector('input[type="file"]')!
-    fireEvent.change(input, {
-      target: { files: [new File(["hello"], "notes.txt", { type: "text/plain" })] },
-    })
-    await waitFor(() => expect(screen.queryByText("Explain the next step")).not.toBeInTheDocument())
-    fireEvent.keyDown(ta, { key: "ArrowRight" })
-    expect(ta).toHaveValue("")
+    const restore = mockAttachmentUrls()
+    const { ta, container, unmount } = renderPredictions()
+    try {
+      await waitFor(() => expect(screen.getByText("Explain the next step")).toBeVisible())
+      const input = container.querySelector('input[type="file"]')!
+      fireEvent.change(input, {
+        target: { files: [new File(["hello"], "notes.txt", { type: "text/plain" })] },
+      })
+      await waitFor(() =>
+        expect(screen.queryByText("Explain the next step")).not.toBeInTheDocument()
+      )
+      fireEvent.keyDown(ta, { key: "ArrowRight" })
+      expect(ta).toHaveValue("")
+    } finally {
+      unmount()
+      restore()
+    }
   })
 })
+
+// jsdom has no object URL store. Serve the actual staged bytes to FileReader.
+function mockAttachmentUrls() {
+  const create = URL.createObjectURL
+  const revoke = URL.revokeObjectURL
+  const blobs = new Map<string, Blob>()
+  let sequence = 0
+  URL.createObjectURL = jest.fn((source: Blob | MediaSource) => {
+    if (!(source instanceof Blob)) throw new Error("Expected a document blob")
+    const url = `blob:attachment-${sequence++}`
+    blobs.set(url, source)
+    return url
+  })
+  URL.revokeObjectURL = jest.fn((url: string) => {
+    blobs.delete(url)
+  })
+  const fetchBlob = jest.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+    const blob = blobs.get(String(url))
+    if (!blob) throw new Error(`Unexpected fetch: ${url}`)
+    return { blob: async () => blob } as Response
+  })
+  return () => {
+    fetchBlob.mockRestore()
+    URL.createObjectURL = create
+    URL.revokeObjectURL = revoke
+  }
+}
 
 const cloudProvenance = {
   v: 1 as const,
@@ -2878,11 +2952,8 @@ const injectedCloudProvenance = {
   accountBinding: { accountId: "private-account" },
 }
 
-it("restores a cloud attachment's provenance into its composer tile", async () => {
-  const create = URL.createObjectURL,
-    revoke = URL.revokeObjectURL
-  URL.createObjectURL = jest.fn(() => "blob:restored-document")
-  URL.revokeObjectURL = jest.fn()
+it("restores a cloud attachment's provenance into its composer tile and send manifest", async () => {
+  const restore = mockAttachmentUrls()
   jest.mocked(getDraft).mockResolvedValue({
     sessionId: "ses_42",
     text: "",
@@ -2898,7 +2969,9 @@ it("restores a cloud attachment's provenance into its composer tile", async () =
     ],
   } as never)
   const Wrapper = withAdapter(makeAdapter())
-  const onSend = jest.fn(async () => undefined)
+  const onSend = jest.fn(
+    async (_content: unknown, _manifest?: readonly AttachmentManifestEntry[]) => undefined
+  )
   const view = render(
     <Wrapper>
       <Composer
@@ -2917,15 +2990,20 @@ it("restores a cloud attachment's provenance into its composer tile", async () =
     const input = screen.getByRole("textbox")
     fireEvent.change(input, { target: { value: "send document" } })
     fireEvent.keyDown(input, { key: "Enter", code: "Enter" })
-    await waitFor(() => expect(onSend).toHaveBeenCalled())
-    const submitted = jest
-      .requireMock("@/lib/chat/attachments/dispatch")
-      .buildSendContent.mock.calls.at(-1)[1]
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1))
+    const submitted = jest.mocked(buildSendContent).mock.calls[0][1]
     expect(submitted[0].remoteDocument).toEqual(cloudProvenance)
+    const [content, manifest] = onSend.mock.calls[0]
+    expect(content).toEqual([
+      { type: "text", text: expect.stringContaining("body") },
+      { type: "text", text: "send document" },
+    ])
+    expect(manifest).toHaveLength(1)
+    expect(manifest?.[0].filename).toBe("Plan.md")
+    expect(manifest?.[0].remoteDocument).toEqual(cloudProvenance)
   } finally {
     view.unmount()
+    restore()
     jest.mocked(getDraft).mockResolvedValue(undefined as never)
-    URL.createObjectURL = create
-    URL.revokeObjectURL = revoke
   }
 })

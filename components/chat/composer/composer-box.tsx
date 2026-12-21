@@ -18,7 +18,14 @@
  */
 
 import { useEffect, useId, useMemo } from "react"
-import type { ChangeEvent, ClipboardEvent, DragEvent, ReactNode, RefObject } from "react"
+import type {
+  CSSProperties,
+  ChangeEvent,
+  ClipboardEvent,
+  DragEvent,
+  ReactNode,
+  RefObject,
+} from "react"
 import { AnimatePresence, motion, type Transition } from "motion/react"
 import {
   ArrowUpIcon,
@@ -166,6 +173,10 @@ export interface ComposerBoxProps {
    */
   touchInput?: boolean
   disabled?: boolean
+  /** Declarative corner art (e.g. crystalline frost) rendered behind input controls. */
+  cornerDecoration?: ReactNode
+  /** Optional focus-within glow color from an active composer decoration. */
+  decorationGlow?: string
   /** Amber-tints the surface so a read-only plan turn is unmistakable.
    *  Null before the session's mode has hydrated. */
   permissionMode: PermissionMode | null
@@ -441,6 +452,8 @@ export function ComposerBox({
   t,
   tAttach,
   fusedTop = false,
+  cornerDecoration,
+  decorationGlow,
 }: ComposerBoxProps) {
   // The "+" bottom sheet follows the input, not the runtime (D2).
   const touchShell = useTouchShell()
@@ -578,6 +591,15 @@ export function ComposerBox({
     preview?.on !== true &&
     (ghost.candidates.length > 0 || ghost.querying || ghost.completionError)
 
+  const boxStyle = useMemo<CSSProperties | undefined>(() => {
+    const vars = composerSkinVars(skin)
+    if (!decorationGlow) return vars as CSSProperties | undefined
+    return {
+      ...(vars ?? {}),
+      "--composer-shadow-focus": `0 0 0 1px color-mix(in oklab, var(--composer-edge) var(--composer-edge-focus), transparent), 0 0 24px -6px ${decorationGlow}, var(--elevation-2)`,
+    } as CSSProperties
+  }, [skin, decorationGlow])
+
   return (
     <div
       className={cn(
@@ -590,12 +612,13 @@ export function ComposerBox({
         skin.isClassic && compactLayout && COMPACT_CLASSIC_BOX,
         fusedTop &&
           "rounded-t-none border-t border-t-border/70 shadow-none focus-within:shadow-none",
+        cornerDecoration && "isolate",
         // Plan mode: amber tint on the input surface (with the banner above)
         // so the read-only state is unmistakable (Claude Code parity).
         permissionMode === "plan" &&
           "[--composer-edge:var(--color-amber-500)] [--composer-edge-focus:70%] [--composer-edge-rest:50%]"
       )}
-      style={composerSkinVars(skin)}
+      style={boxStyle}
       data-composer-skin={skin.id}
       // Opt the input surface into the shared wallpaper-aware tonality system
       // (app/globals.css §5): when a background is active the hardcoded
@@ -610,6 +633,11 @@ export function ComposerBox({
       onDragLeave={onDragLeave}
       onDrop={onDrop}
     >
+      {cornerDecoration ? (
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10">
+          {cornerDecoration}
+        </div>
+      ) : null}
       <DragOverlay visible={isDragging} />
 
       <ComposerGhostCard

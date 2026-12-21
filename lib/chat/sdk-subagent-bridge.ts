@@ -23,6 +23,7 @@
  */
 
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
+import { LruCache } from "@/lib/utils/lru"
 import type { SubAgent, SubAgentStatus } from "@cognia/plugin-contract/types/agent/sub-agent"
 import { createSubAgentNode } from "@/lib/ai/agent/execution/delegation/subagent-projection"
 import {
@@ -40,8 +41,12 @@ import type {
   BetaContentBlock,
 } from "@cognia/agent-config-types"
 
+const MAX_CORRELATION_ENTRIES = 512
+
 /** tool_use_id (the spawning Task tool_use) → task_id (our node key). */
-const toolUseToTask = new Map<string, { taskId: string; runId?: string }>()
+const toolUseToTask = new LruCache<string, { taskId: string; runId?: string }>({
+  maxEntries: MAX_CORRELATION_ENTRIES,
+})
 
 /**
  * tool_use block id → the task whose forwarded child frame CONTAINED it.
@@ -51,9 +56,9 @@ const toolUseToTask = new Map<string, { taskId: string; runId?: string }>()
  * Blocks owned by the top-level chat never enter this map (top-level frames
  * have no `parent_tool_use_id`), so a depth-1 task correlates to no parent.
  */
-const toolUseOwner = new Map<string, string>()
+const toolUseOwner = new LruCache<string, string>({ maxEntries: MAX_CORRELATION_ENTRIES })
 /** A resumed task keeps its task id but gets a lexically newer run id. */
-const taskRuns = new Map<string, string>()
+const taskRuns = new LruCache<string, string>({ maxEntries: MAX_CORRELATION_ENTRIES })
 const cancellableTaskIds = new Set<string>()
 
 export interface SdkSubagentControls {

@@ -181,8 +181,12 @@ import {
 } from "lucide-react"
 import { BookmarkIcon as AnimatedBookmarkIcon } from "@/components/ui/bookmark"
 import { useEditYieldsToOtherSurfaces } from "@/hooks/chat/use-edit-yields-to-other-surfaces"
+import dynamic from "next/dynamic"
 import { CheckIcon as AnimatedCheckIcon } from "@/components/ui/check"
-import { QuoteCardDialog } from "@/components/share/quote-card-dialog"
+const QuoteCardDialog = dynamic(
+  () => import("@/components/share/quote-card-dialog").then((m) => m.QuoteCardDialog),
+  { ssr: false }
+)
 import { toast } from "sonner"
 import type { ToolUIPart, UIMessage } from "ai"
 import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
@@ -2443,7 +2447,7 @@ function renderPart(
   }
 
   if (isSquadRunPart(custom)) {
-    return <SquadRunPart key={key} part={custom} />
+    return <SquadRunPart key={key} part={custom} sessionId={sessionId} />
   }
 
   if (isSquadGatePart(custom)) {

@@ -96,6 +96,7 @@ import { ProjectActionsControl, useThreadProjectActions } from "./project-action
 import { ComposerCredentialBadge } from "./credential-badge"
 import { SessionCostBadgeLive } from "@/components/chat/session-cost-badge-live"
 import { useComposerSessionId } from "./composer-session-context"
+import { WorkflowWorkspacePicker } from "./workflow-workspace-picker"
 import { SessionHostTargetChip } from "./session-host-target-chip"
 
 /**
@@ -327,7 +328,20 @@ function GenericBottomToolbar({
     engineHidden ? null : (
       <>
         {session && runtimeRef.kind === "builtin" && (
-          <SessionHostTargetChip session={session} disabled={isStreaming} />
+          <>
+            <SessionHostTargetChip session={session} disabled={isStreaming} />
+            {runtimeRef.engine === "ai-sdk" &&
+              !session.projectThread &&
+              !session.collaboration &&
+              session.executionContext?.workspaceBinding?.kind !== "ssh" &&
+              !personAgents.agents && (
+                <WorkflowWorkspacePicker
+                  sessionId={session.id}
+                  squadId={executor.squadId}
+                  disabled={isStreaming}
+                />
+              )}
+          </>
         )}
         {runtimeControl(dense)}
       </>

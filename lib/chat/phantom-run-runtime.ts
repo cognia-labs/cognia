@@ -61,12 +61,13 @@ export async function probeHostStateRun(sessionId: string): Promise<RunLiveness 
       .filter((row) => row.state?.kind === "session" && row.state.sessionId === sessionId)
       .toArray(),
     db.mobileOutboundQueue
+      .where("status")
+      .anyOf(["pending", "sending"])
       .filter(
         (row) =>
           row.protocol === "host-state" &&
           typeof row.channel === "string" &&
-          row.channel.endsWith(channelSuffix) &&
-          (row.status === "pending" || row.status === "sending")
+          row.channel.endsWith(channelSuffix)
       )
       .toArray(),
   ])

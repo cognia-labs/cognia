@@ -709,6 +709,8 @@ export function createExternalIdleEventConsumer(
 
 /** Per-call options of the chat send pipeline (`useAgentChat().send` and its lanes). */
 export interface AgentChatSendCallOptions {
+  /** An opaque Host catalog id selected by the local user. */
+  workflowWorkspaceId?: string
   localAuthorization?: LocalPersonRun
   /** Host-only preparation ownership, captured by invokeOwnedSend. */
   onExecutionRunPrepared?: (runId: string) => void
