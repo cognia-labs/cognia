@@ -5,6 +5,7 @@
 // mobile-styled and self-hiding, with a CTA into /me/backup. All visibility +
 // dismissal logic is reused from useBackupReminder — no re-wiring here.
 
+import { NOOP_SUBSCRIBE as noopSubscribe } from "@/hooks/ui/use-is-client"
 import Link from "next/link"
 import { useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
@@ -16,7 +17,6 @@ import { useBackupReminder } from "@/hooks/data/use-backup-reminder"
 import { useLatestSuccessfulBackup } from "@/hooks/data/use-backup-history"
 
 const DAY_MS = 24 * 60 * 60 * 1000
-const noopSubscribe = () => () => {}
 
 export function BackupReminderBanner() {
   const t = useTranslations("mobile.me.backupReminder")

@@ -10,6 +10,7 @@
  * "0 created, 12 skipped" instead of duplicating twelve rows.
  */
 
+import { readFileText } from "@/lib/utils/common-helpers"
 import { UploadIcon } from "lucide-react"
 import { useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
@@ -52,16 +53,6 @@ import { ISSUE_STATUSES } from "@cognia/plugin-contract/types/issues/index"
 
 const PREVIEW_ROWS = 8
 
-/** `Blob.text()` where the runtime has it, `FileReader` where it does not (jsdom). */
-function readFileText(file: File): Promise<string> {
-  if (typeof file.text === "function") return file.text()
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "")
-    reader.onerror = () => reject(reader.error ?? new Error("read failed"))
-    reader.readAsText(file)
-  })
-}
 /** `Select` cannot hold an empty string. */
 const NO_CYCLE = "__none__"
 

@@ -164,13 +164,12 @@ describe("PerfOverviewTab", () => {
     )
   })
 
-  it("gives the chart a shorter plot in the compact (phone) layout", () => {
+  it("gives the chart a shorter plot in the compact (phone) layout", async () => {
     mockCompact = true
     try {
       renderTab()
-      const plot = screen
-        .getByTestId("perf-overview-graph")
-        .querySelector<HTMLElement>('[style*="min-height"]')!
+      const graph = await screen.findByTestId("perf-overview-graph")
+      const plot = graph.querySelector<HTMLElement>('[style*="min-height"]')!
       expect(plot.style.minHeight).toBe("220px")
     } finally {
       mockCompact = false

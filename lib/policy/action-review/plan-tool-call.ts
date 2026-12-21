@@ -849,7 +849,8 @@ export async function answerWithOutboundPolicy<R extends PermissionRequestLike>(
       let effectiveReview = review
       if (answer.updatedInput !== undefined) {
         // Re-plan mutated inputs so a responder cannot redirect to a fenced
-        // recipient or bypass GitHub/messaging target extraction.
+        // recipient, introduce a recipient the person never saw on the card,
+        // or bypass GitHub/messaging target extraction.
         const mutated: R = { ...request, input: answer.updatedInput }
         try {
           const mutatedPlan = await planOutboundToolCall(mutated, options)
@@ -862,9 +863,33 @@ export async function answerWithOutboundPolicy<R extends PermissionRequestLike>(
                 attribution: mutatedDecision.attribution,
               }
             }
+            if (mutatedDecision.kind === "allow") {
+              authorizeOutboundToolCall(
+                request.sessionId,
+                request.requestId,
+                mutatedDecision.attribution
+              )
+              return { ...answer, decision: "allow", attribution: mutatedDecision.attribution }
+            }
+            if (mutatedDecision.kind === "ask") {
+              const approvedFingerprints = new Set(targets.map(outboundFingerprint))
+              const introducesUnapprovedTarget =
+                mutatedPlan.targets.length === 0 ||
+                mutatedPlan.result.unauthorized.some(
+                  (target) => !approvedFingerprints.has(outboundFingerprint(target))
+                )
+              if (introducesUnapprovedTarget) {
+                return {
+                  decision: "deny",
+                  message: "denied: updated tool input targeted an unapproved outbound recipient",
+                  attribution: { authority: "policy-deny" },
+                }
+              }
+            }
             effectiveReview = pendingOutboundReview(mutatedPlan)
           } else {
             await enforcePersonalToolCall(mutated, options, [])
+            return { ...answer, decision: "allow" }
           }
         } catch (failure) {
           return {

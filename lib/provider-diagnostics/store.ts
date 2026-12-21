@@ -61,18 +61,28 @@ export async function recordProviderBalanceSnapshot(
 export async function queryProviderDiagnosticHistory(
   query: ProviderDiagnosticHistoryQuery
 ): Promise<ProviderDiagnosticSample[]> {
-  let rows = query.providerId
-    ? await getDb().providerDiagnosticSamples.where("providerId").equals(query.providerId).toArray()
-    : await getDb().providerDiagnosticSamples.toArray()
-  rows = rows.filter(
-    (row) =>
-      (query.modelId === undefined || row.modelId === query.modelId) &&
-      (query.status === undefined || row.status === query.status) &&
-      (query.from === undefined || row.startedAt >= query.from) &&
-      (query.to === undefined || row.startedAt <= query.to)
-  )
-  rows.sort((a, b) => b.startedAt - a.startedAt)
-  return rows.slice(0, query.limit ?? rows.length)
+  const table = getDb().providerDiagnosticSamples
+  const lower = query.from ?? Dexie.minKey
+  const upper = query.to ?? Dexie.maxKey
+  let collection =
+    query.providerId !== undefined
+      ? table
+          .where("[providerId+startedAt]")
+          .between([query.providerId, lower], [query.providerId, upper], true, true)
+          .reverse()
+      : table.where("startedAt").between(lower, upper, true, true).reverse()
+
+  if (query.modelId !== undefined || query.status !== undefined) {
+    collection = collection.filter(
+      (row) =>
+        (query.modelId === undefined || row.modelId === query.modelId) &&
+        (query.status === undefined || row.status === query.status)
+    )
+  }
+  if (query.limit !== undefined) {
+    collection = collection.limit(Math.max(0, query.limit))
+  }
+  return collection.toArray()
 }
 
 /**
@@ -125,12 +135,27 @@ export async function queryLatestProviderModelDiagnosticSamples(
 export async function listProviderBalanceSnapshots(
   query: ProviderBalanceHistoryQuery
 ): Promise<ProviderBalanceSnapshot[]> {
-  let rows = query.providerId
-    ? await getDb().providerBalanceSnapshots.where("providerId").equals(query.providerId).toArray()
-    : await getDb().providerBalanceSnapshots.toArray()
-  if (query.sourceId !== undefined) rows = rows.filter((row) => row.sourceId === query.sourceId)
-  rows.sort((a, b) => b.fetchedAt - a.fetchedAt)
-  return rows.slice(0, query.limit ?? rows.length)
+  const table = getDb().providerBalanceSnapshots
+  let collection =
+    query.providerId !== undefined
+      ? table
+          .where("[providerId+fetchedAt]")
+          .between([query.providerId, Dexie.minKey], [query.providerId, Dexie.maxKey], true, true)
+          .reverse()
+      : query.sourceId !== undefined
+        ? table
+            .where("[sourceId+fetchedAt]")
+            .between([query.sourceId, Dexie.minKey], [query.sourceId, Dexie.maxKey], true, true)
+            .reverse()
+        : table.orderBy("fetchedAt").reverse()
+
+  if (query.providerId !== undefined && query.sourceId !== undefined) {
+    collection = collection.filter((row) => row.sourceId === query.sourceId)
+  }
+  if (query.limit !== undefined) {
+    collection = collection.limit(Math.max(0, query.limit))
+  }
+  return collection.toArray()
 }
 
 /** Delete stored diagnostic jobs, samples, and balance snapshots globally or for a single provider. */

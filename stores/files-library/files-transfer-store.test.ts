@@ -90,6 +90,11 @@ it("holds cancel in cancelling state during committing and blocks cancelled->com
   // Finalize cancellation -> subsequent late markCompleted MUST be ignored.
   store.markCancelled(id)
   expect(useFilesTransferStore.getState().tasks[0]?.status).toBe("cancelled")
+  const afterCancel = useFilesTransferStore.getState().tasks
   store.markCompleted(id)
-  expect(useFilesTransferStore.getState().tasks[0]?.status).toBe("cancelled")
+  expect(useFilesTransferStore.getState().tasks).toBe(afterCancel)
+  store.markFailed(id, "late error")
+  expect(useFilesTransferStore.getState().tasks).toBe(afterCancel)
+  store.updateProgress("missing-id", 50)
+  expect(useFilesTransferStore.getState().tasks).toBe(afterCancel)
 })

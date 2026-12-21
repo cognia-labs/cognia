@@ -223,7 +223,7 @@ export async function reconcileNotificationReceipts(opts?: {
     if (opts?.signal?.aborted || getDb() !== db) break
     const rawJob = intent.outboundJobId
       ? await resolveOutboundJobFollowingReroutes(intent.outboundJobId)
-      : await db.outboundQueue.where("notificationOperationKey").equals(intent.operationKey).first()
+      : undefined
     const job =
       rawJob ??
       (await db.outboundQueue.where("notificationOperationKey").equals(intent.operationKey).first())

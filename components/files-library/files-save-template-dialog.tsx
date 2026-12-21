@@ -21,10 +21,23 @@ import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useFilesLibraryStore } from "@/stores/files-library"
 
 export function FilesSaveTemplateDialog({ entries }: { entries: readonly FilesEntry[] }) {
-  const t = useTranslations("files")
   const target = useFilesLibraryStore((s) => s.saveTemplateTarget)
   const close = useFilesLibraryStore((s) => s.closeSaveTemplate)
-  const entry = target ? entries.find((candidate) => candidate.key === target) : undefined
+  if (!target) return null
+  return <FilesSaveTemplateDialogOpen entries={entries} target={target} close={close} />
+}
+
+function FilesSaveTemplateDialogOpen({
+  entries,
+  target,
+  close,
+}: {
+  entries: readonly FilesEntry[]
+  target: string
+  close: () => void
+}) {
+  const t = useTranslations("files")
+  const entry = entries.find((candidate) => candidate.key === target)
   const canvasDocuments = useArtifactStore((s) => s.canvasDocuments)
   const artifacts = useArtifactStore((s) => s.artifacts)
 
@@ -35,7 +48,7 @@ export function FilesSaveTemplateDialog({ entries }: { entries: readonly FilesEn
   }, [entry, canvasDocuments, artifacts, t])
 
   // A target with nothing to save (its source went away) closes with a reason.
-  const missing = target !== null && entries.length > 0 && request === null
+  const missing = entries.length > 0 && request === null
   useEffect(() => {
     if (!missing) return
     toast.error(t("errors.files_source_missing"))

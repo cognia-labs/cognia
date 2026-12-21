@@ -11,7 +11,7 @@ import {
   runPersonalEgressOperation,
   PersonalEgressDeniedError,
 } from "@/lib/execution/personal-egress"
-import { copyPersonalOperation } from "@/lib/execution/personal-operation"
+import { copyPersonalOperation, personalOperationSources } from "@/lib/execution/personal-operation"
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import {
   createPluginCredentialAccess,
@@ -23,6 +23,8 @@ import {
   LOCAL_PERSON_RUN,
   resolveRunActingIdentity,
   startJobExecutionRun,
+  startToolExecutionRun,
+  finishToolExecutionRun,
 } from "@/lib/execution/acting-authority"
 import { assertPersonalSink, explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 import {
@@ -493,7 +495,13 @@ async function resolveExplicitConsumerGrant(
   account: IntegrationAccountRow,
   method: string,
   operation?: RequestOperation,
-  scope?: { sessionId?: string; workflowId?: string }
+  scope?: {
+    sessionId?: string
+    workflowId?: string
+    hostBotOnly?: boolean
+    grantId?: string
+    revision?: number
+  }
 ): Promise<{ grantId: string; operationId: string } | undefined> {
   if (!account.connectionId) return undefined
   let connection: AuthConnectionRow
@@ -516,6 +524,20 @@ async function resolveExplicitConsumerGrant(
     operation && definition?.actions.find((candidate) => candidate.id === operation.actionId)
   if (operation && !action) return undefined
   const upperMethod = method.toUpperCase()
+  if (
+    scope?.hostBotOnly &&
+    (connection.ownerPluginId === account.pluginId ||
+      connection.principalKind !== "bot" ||
+      connection.authMethod !== "client-credentials" ||
+      (scope.revision !== undefined && scope.revision !== connection.revision) ||
+      action?.risk !== "write" ||
+      action.id.includes("*") ||
+      account.integrationId.includes("*") ||
+      /^request\./i.test(action.id) ||
+      (action.operationId !== undefined &&
+        action.operationId !== `${account.integrationId}.${action.id}`))
+  )
+    return undefined
   const operationId = operation
     ? (action?.operationId ?? `${account.integrationId}.${operation.actionId}`)
     : `${account.integrationId}.request.${upperMethod}`
@@ -546,7 +568,14 @@ async function resolveExplicitConsumerGrant(
     }
     const scopes = extractCapabilityResourceScopes(capability, operation?.input)
     if (!scopes.ok) continue
-    const grants = await listConsumerGrants(projection.id, account.pluginId)
+    const available = await listConsumerGrants(projection.id, account.pluginId)
+    const grants = scope?.hostBotOnly
+      ? available.filter(
+          (grant) =>
+            (!scope.grantId || scope.grantId === grant.id) &&
+            grant.operationPatterns.includes(operationId)
+        )
+      : available
     const authorization = authorizeExternalCapability({
       capability,
       connection: projection,
@@ -730,6 +759,7 @@ type AuthenticatedRequestExecutor = <T>(
 const jobCredentialContext = (jobId: string): PersonalCredentialContext => ({
   executionRunId: `execution:job:integration:${jobId}`,
 })
+const BOT_SERVICE_ROOT = "execution:integration-bot:"
 
 const runningControllers = new Map<string, AbortController>()
 const runningPerAccount = new Map<string, number>()
@@ -1107,6 +1137,19 @@ async function defaultAuthenticatedRequest<T>(
   })
 }
 
+function integrationRequestSinkContext(context: PersonalCredentialContext | undefined) {
+  if (context === undefined) return explicitHostPersonalSinkContext("background-service")
+  // A direct UI dispatch carries only the Host's opaque proof. Never let that
+  // proof replace run, session, or other producer provenance (even an empty run id).
+  if (
+    context.localAuthorization === LOCAL_PERSON_RUN &&
+    Object.keys(context).every((key) => key === "localAuthorization") &&
+    !personalOperationSources(context)
+  )
+    return explicitHostPersonalSinkContext("typed-send")
+  return personalSinkHost.personalSinkContextForRun(context, "lib/integrations/action-runner.ts")
+}
+
 async function authenticatedRequest<T>(
   pluginId: string,
   connectorAccountId: string,
@@ -1125,12 +1168,7 @@ async function authenticatedRequest<T>(
 ): Promise<{ status: number; headers: Record<string, string>; data: T }> {
   if (!READ_METHODS.has((init?.method ?? "GET").toUpperCase())) {
     await assertPersonalSink(
-      init?.credentialContext === undefined
-        ? explicitHostPersonalSinkContext("background-service")
-        : personalSinkHost.personalSinkContextForRun(
-            init.credentialContext,
-            "lib/integrations/action-runner.ts"
-          ),
+      integrationRequestSinkContext(init?.credentialContext),
       { kind: "unknown", label: "integration HTTP write" },
       { method: init?.method ?? "GET", headers: init?.headers, body: init?.body },
       input
@@ -1208,10 +1246,9 @@ export async function authenticatedIntegrationRequest<T>(
   // ADR-0243: every raw integration request (including GET) checks the personal
   // sink before account lookup, credential access, or fetch so tainted runs
   // cannot exfiltrate content via query parameters, headers, or path segments.
+  const sinkContext = integrationRequestSinkContext(captured)
   await assertPersonalSink(
-    captured === undefined
-      ? explicitHostPersonalSinkContext("background-service")
-      : personalSinkHost.personalSinkContextForRun(captured, "lib/integrations/action-runner.ts"),
+    sinkContext,
     { kind: "unknown", label: "raw integration HTTP request" },
     {
       url: input,
@@ -1231,6 +1268,9 @@ export async function authenticatedIntegrationRequest<T>(
       pluginId,
       sessionId: captured?.sessionId,
       executionRunId: captured?.executionRunId,
+      ...(sinkContext.hostOrigin === "typed-send"
+        ? { localAuthorization: captured?.localAuthorization }
+        : {}),
     },
     { url: input, method: request?.method ?? "GET", headers: request?.headers, body: request?.body }
   )
@@ -1338,6 +1378,54 @@ export async function executeIntegrationAction(
   caller?: IntegrationActionCaller,
   /** Host-only credential proof; separate from who approved the write. */
   hostCredentialContext?: PersonalCredentialContext
+): Promise<IntegrationActionJob> {
+  // Panel actions have no agent turn. Only a live Host bot with an exact
+  // named write grant can originate a service run. A background or conflicting
+  // dispatch has an explicit context and cannot fall back to this route.
+  if (!caller && !hostCredentialContext && !input.binding && !pluginExecutionContext(pluginId)) {
+    input = structuredClone(input)
+    const account = await getIntegrationAccount(pluginId, input.accountId)
+    const grant =
+      account?.enabled &&
+      account.integrationId === input.integrationId &&
+      (await resolveExplicitConsumerGrant(
+        account,
+        "POST",
+        { actionId: input.actionId, input: input.input },
+        { hostBotOnly: true }
+      ))
+    if (grant) {
+      const run = await startToolExecutionRun(undefined, {
+        automation: "service",
+        runId: `${BOT_SERVICE_ROOT}${crypto.randomUUID()}`,
+      })
+      let failed = true
+      try {
+        const job = await executeAuthorizedIntegrationAction(
+          pluginId,
+          input,
+          undefined,
+          {
+            executionRunId: run.id,
+          },
+          grant.grantId
+        )
+        failed = isIntegrationActionJobTerminal(job.status) && job.status !== "succeeded"
+        return job
+      } finally {
+        await finishToolExecutionRun(run.id, failed)
+      }
+    }
+  }
+  return executeAuthorizedIntegrationAction(pluginId, input, caller, hostCredentialContext)
+}
+
+async function executeAuthorizedIntegrationAction(
+  pluginId: string,
+  input: ExecuteIntegrationActionInput,
+  caller?: IntegrationActionCaller,
+  hostCredentialContext?: PersonalCredentialContext,
+  serviceGrantId?: string
 ): Promise<IntegrationActionJob> {
   const callerCredentialContext: PersonalCredentialContext | undefined =
     caller?.kind === "tool-call"
@@ -1490,8 +1578,9 @@ export async function executeIntegrationAction(
       account,
       "POST",
       { actionId: action.id, input: input.input },
-      scope
+      serviceGrantId ? { hostBotOnly: true, grantId: serviceGrantId } : scope
     )
+    if (serviceGrantId && !grantedWrite) throw new OutboundPolicyError("Bot action grant changed")
     if (grantedWrite) {
       planned = await planIntegrationWrite({
         category: "integration",
@@ -1876,8 +1965,41 @@ export async function runIntegrationActionJob(
         actionId: job.actionId,
         input: job.input,
       })
+    const connection = jobAccount ? await integrationConnectionMetadata(jobAccount) : undefined
+    const identity =
+      !job.botBinding && job.risk === "write"
+        ? await resolveRunActingIdentity(undefined, jobCredentialContext(job.id).executionRunId)
+        : undefined
+    const serviceWrite = identity?.rootRunId?.startsWith(BOT_SERVICE_ROOT)
+    // Recheck the live account and the exact operation at each release point.
+    // A replacement wildcard grant must not continue an already queued write.
+    const assertServiceWrite = async () => {
+      if (!serviceWrite) return
+      const live = await getIntegrationAccount(job.pluginId, job.accountId)
+      const policy = job.authorizedBy?.policyRef
+      if (
+        identity?.lane !== "service" ||
+        !connection ||
+        !live?.enabled ||
+        live.integrationId !== job.integrationId ||
+        live.connectionId !== connection.ref ||
+        !(await resolveExplicitConsumerGrant(
+          live,
+          "POST",
+          { actionId: job.actionId, input: job.input },
+          {
+            hostBotOnly: true,
+            grantId: policy?.startsWith("consumer-grant:")
+              ? policy.slice("consumer-grant:".length)
+              : undefined,
+            revision: connection.revision,
+          }
+        ))
+      )
+        throw new OutboundPolicyError("Bot action grant changed")
+    }
     const context: IntegrationActionHandlerContext = {
-      connection: jobAccount ? await integrationConnectionMetadata(jobAccount) : undefined,
+      connection: connection && { ...connection },
       pluginId: job.pluginId,
       integrationId: job.integrationId,
       accountId: job.accountId,
@@ -1885,6 +2007,7 @@ export async function runIntegrationActionJob(
       signal: controller.signal,
       authenticatedRequest: async (input, init) => {
         if (controller.signal.aborted) throw new Error("Action cancelled or timed out")
+        await assertServiceWrite()
         let verifiedBotAccount: VerifiedBotAccount | undefined
         if (job.botBinding) {
           const binding = await assertBotIntegrationAction(
@@ -1932,7 +2055,10 @@ export async function runIntegrationActionJob(
           credentialContext: pluginExecutionContext(job.pluginId) ?? jobCredentialContext(job.id),
           verifiedBotAccount,
           signal: controller.signal,
-          beforeSend: () => assertActiveClaim(!READ_METHODS.has(method)),
+          beforeSend: async () => {
+            await assertServiceWrite()
+            await assertActiveClaim(!READ_METHODS.has(method))
+          },
           operation: { actionId: job.actionId, input: job.input },
         })
       },
@@ -1957,6 +2083,7 @@ export async function runIntegrationActionJob(
     }
     // Keep persisted/approved input immutable. This value comes only from the host publication.
     await assertPersonalEgress(jobCredentialContext(job.id))
+    await assertServiceWrite()
     const output = await withPluginJobExecutionContext(job.pluginId, job.id, () =>
       handler(
         approvedHeadSha ? { ...job.input, expectedHeadSha: approvedHeadSha } : job.input,

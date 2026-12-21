@@ -55,10 +55,13 @@ describe("a2ui-dispatch headless smoke", () => {
       payload: {
         type: "a2ui_dispatch",
         sessionId: "s1",
-        message: { kind: "createSurface", surfaceId: "x" },
+        message: { type: "createSurface", surfaceId: "x" },
       },
     })
-    expect(processMessage).toHaveBeenCalledWith({ kind: "createSurface", surfaceId: "x" })
+    // The parser validates and normalises it (default `surfaceType`) first.
+    expect(processMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "createSurface", surfaceId: "x", surfaceType: "inline" })
+    )
 
     // A malformed one is dropped without throwing.
     listeners.get("a2ui://dispatch")!({ payload: { type: "other" } })

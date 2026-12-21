@@ -12,6 +12,7 @@
 
 import { useEffect, useMemo } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
+import { useShallow } from "zustand/react/shallow"
 
 import { inFlightSessionIds } from "@/lib/chat/aggregate-run-state"
 import { getSessionsByIds } from "@/lib/db/sessions"
@@ -21,24 +22,21 @@ import { useChatStore } from "@/stores/chat/chat-store"
 import { useSettingsStore } from "@/stores/settings"
 
 export function useSessionPowerGuard(): void {
-  // Derive a primitive key inside the selector so streaming tokens do not
+  // Select shallow-equal in-flight session ids so streaming tokens do not
   // re-render this root-mounted hook unless the in-flight session set changes.
-  const runningKey = useChatStore((s) => inFlightSessionIds(s.sessions).join(","))
+  const runningIds = useChatStore(useShallow((s) => inFlightSessionIds(s.sessions)))
   const appDefault = resolveDefaultPowerMode(useSettingsStore((s) => s.settings))
 
-  const rows = useLiveQuery(
-    () => getSessionsByIds(runningKey ? runningKey.split(",") : []),
-    [runningKey]
-  )
+  const rows = useLiveQuery(() => getSessionsByIds(runningIds), [runningIds])
 
   const holders = useMemo(
     () =>
       sessionsHoldingScreen({
-        runningSessionIds: runningKey ? runningKey.split(",") : [],
+        runningSessionIds: runningIds,
         sessions: rows ?? [],
         appDefault,
       }),
-    [runningKey, rows, appDefault]
+    [runningIds, rows, appDefault]
   )
   const holderKey = holders.join(",")
 

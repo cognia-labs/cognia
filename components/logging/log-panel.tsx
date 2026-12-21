@@ -51,8 +51,12 @@ import {
   TransportHealthSummary,
   NativeLoggingDetail,
 } from "./log-panel-stats-bar"
+import dynamic from "next/dynamic"
 import { VirtualizedLogList } from "./log-virtualized-list"
-import { LogStatsDashboard } from "./log-stats-dashboard"
+const LogStatsDashboard = dynamic(
+  () => import("./log-stats-dashboard").then((m) => m.LogStatsDashboard),
+  { ssr: false }
+)
 import { LogTimeline } from "./log-timeline"
 import { LogTraceView } from "./log-trace-view"
 import { LogDetailPanel } from "./log-detail-panel"

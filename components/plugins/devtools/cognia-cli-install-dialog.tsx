@@ -10,6 +10,7 @@
  * Surfaced from the CLI status card's "Install" CTA and the toolbar chip.
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useCallback, useState } from "react"
 import { useTranslations } from "next-intl"
 import { CheckIcon, CopyIcon, DownloadIcon, ExternalLinkIcon, Loader2Icon } from "lucide-react"
@@ -76,7 +77,7 @@ export function CogniaCliInstallDialog({
 
   const copyCargoCmd = useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(CARGO_INSTALL_CMD)
+      await writeTextToClipboardOrThrow(CARGO_INSTALL_CMD)
       toast.success(t("copied"))
     } catch {
       toast.error(t("copyFailed"))

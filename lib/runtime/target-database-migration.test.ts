@@ -5,6 +5,7 @@
 import "fake-indexeddb/auto"
 
 import Dexie from "dexie"
+import { pluginDatabaseName } from "./plugin-database-name"
 
 import { accountDatabaseName } from "@/lib/runtime/account-database-name"
 import {
@@ -157,5 +158,93 @@ it("rebuilds the target session list while excluding stale source projection sta
     })
   } finally {
     target.close()
+  }
+})
+
+it("migrates legacy plaintext <pluginId>:<table> stores, outbound keys, and ADR-0258 snapshots into encrypted per-plugin sibling DBs", async () => {
+  const source = new Dexie(sourceName)
+  source.version(1).stores({
+    storageLayout: "id",
+    pluginDexieMeta: "&pluginId, appliedAt",
+    pluginDataSnapshots: "&id, pluginId",
+    pluginDataSnapshotRows: "[snapshotId+table+chunk], snapshotId",
+    "sre-agent:incidents": "&id, status",
+    "sre-agent:kv": "",
+  })
+  await source.table("pluginDexieMeta").put({
+    pluginId: "sre-agent",
+    tableNames: ["sre-agent:incidents", "sre-agent:kv"],
+    dexieVersion: 1,
+    appliedMigrationVersion: 2,
+    appliedAt: 100,
+  })
+  await source.table("sre-agent:incidents").put({
+    id: "inc-42",
+    status: "open",
+    summary: "db failover drill",
+  })
+  await source.table("sre-agent:kv").put({ secret: "outbound-val" }, "out-key-1")
+  await source.table("pluginDataSnapshots").put({
+    id: "snap-plain-1",
+    pluginId: "sre-agent",
+    kind: "captured",
+    dataVersion: 1,
+    migratedTo: 2,
+    createdAt: 50,
+    tables: [
+      {
+        name: "sre-agent:incidents",
+        schema: "&id, status",
+        outboundKeys: false,
+        rows: 1,
+        chunks: 1,
+      },
+    ],
+    rows: 1,
+    bytes: 64,
+  })
+  await source.table("pluginDataSnapshotRows").put({
+    snapshotId: "snap-plain-1",
+    table: "sre-agent:incidents",
+    chunk: 0,
+    values: [{ id: "inc-42", status: "open", summary: "old snapshot summary" }],
+  })
+  source.close()
+
+  activateAccountContentCipher(await AccountContentCipher.createForTesting(accountId, targetName))
+  const siblingName = pluginDatabaseName(targetName, "sre-agent")
+  try {
+    const result = await migrateAccountDatabaseToTarget({ accountId, targetId })
+    expect(result.stage).toBe("verified")
+    expect(result.tables.find((t) => t.name === "sre-agent:incidents")).toMatchObject({
+      sourceCount: 1,
+      verifiedCount: 1,
+    })
+    expect(result.tables.find((t) => t.name === "sre-agent:kv")).toMatchObject({
+      sourceCount: 1,
+      verifiedCount: 1,
+    })
+
+    // Verify encrypted bytes & migrated snapshots live inside the sibling DB (not stranded in CogniaDB).
+    const probe = new Dexie(siblingName)
+    await probe.open()
+    const rawRow = (await probe.table("sre-agent:incidents").get("inc-42")) as Record<
+      string,
+      unknown
+    >
+    expect(rawRow.__cogniaEncryptedContent).toBeDefined()
+    expect(JSON.stringify(rawRow)).not.toContain("db failover drill")
+    const rawKv = (await probe.table("sre-agent:kv").get("out-key-1")) as Record<string, unknown>
+    expect(rawKv.__cogniaEncryptedContent).toBeDefined()
+    expect(await probe.table("pluginDataSnapshots").count()).toBe(1)
+    expect(await probe.table("pluginDataSnapshotRows").count()).toBe(1)
+    probe.close()
+
+    const target = new CogniaDB(targetName)
+    await target.open()
+    expect(await target.pluginDataSnapshots.where("pluginId").equals("sre-agent").count()).toBe(0)
+    target.close()
+  } finally {
+    await Dexie.delete(siblingName)
   }
 })

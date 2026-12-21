@@ -37,9 +37,7 @@ import {
 } from "@/lib/docs-providers/kept-copy-source"
 import {
   createIssueWithResult,
-  getIssueByExternalKey,
   linkIssueExternal,
-  listIssuesByExternalKey,
   recordIssuePullRequestChecks,
   recordIssuePullRequestState,
   touchIssueExternalRef,
@@ -558,8 +556,14 @@ async function linkRemote(
   if (links.length === 0) return
   const db = getDb()
   const byIdentifier = new Map<string, Issue>()
+  const byExternalKey = new Map<string, Issue[]>()
   for (const issue of await db.issues.where("projectId").equals(binding.projectId).toArray()) {
     byIdentifier.set(issue.identifier.toUpperCase(), issue)
+    for (const key of issue.externalKeys ?? []) {
+      const list = byExternalKey.get(key)
+      if (list) list.push(issue)
+      else byExternalKey.set(key, [issue])
+    }
   }
   const by = syncActorFor(binding.providerId)
   for (const link of links) {
@@ -568,27 +572,25 @@ async function linkRemote(
       const issue = byIdentifier.get(identifier.toUpperCase())
       if (issue) targets.set(issue.id, issue)
     }
-    // Only this binding's workspace: an external key is not unique across
-    // workspaces' boards, and a pull request in one workspace's repository
-    // must never write links or PR/CI events onto another workspace's issue.
+    // Only this binding's workspace: `byExternalKey` is already scoped to
+    // `binding.projectId`, avoiding N×M per-link IndexedDB queries.
     for (const externalId of link.mentionsExternalIds) {
       const key = externalKeyOf({ provider: binding.providerId, externalId })
-      for (const issue of await listIssuesByExternalKey(key)) {
-        if (issue.projectId === binding.projectId) targets.set(issue.id, issue)
+      for (const issue of byExternalKey.get(key) ?? []) {
+        targets.set(issue.id, issue)
       }
     }
     // A pull request already linked to other issues (by an earlier pass, or
     // by the run that opened it) still gets its state recorded there.
     if (link.prState || link.ciState) {
-      for (const issue of await listIssuesByExternalKey(externalKeyOf(link))) {
-        if (issue.projectId === binding.projectId) targets.set(issue.id, issue)
+      for (const issue of byExternalKey.get(externalKeyOf(link)) ?? []) {
+        targets.set(issue.id, issue)
       }
     }
     for (const issue of targets.values()) {
       signal?.throwIfAborted()
-      const already = (issue.externalKeys ?? []).includes(
-        externalKeyOf({ provider: link.provider, externalId: link.externalId })
-      )
+      const linkKey = externalKeyOf({ provider: link.provider, externalId: link.externalId })
+      const already = (issue.externalKeys ?? []).includes(linkKey)
       if (!already) {
         await linkIssueExternal(
           issue.id,
@@ -601,6 +603,12 @@ async function linkRemote(
           },
           by
         )
+        // Keep in-memory index fresh for subsequent links in this same batch.
+        const updatedKeys = [...(issue.externalKeys ?? []), linkKey]
+        issue.externalKeys = updatedKeys
+        const list = byExternalKey.get(linkKey)
+        if (list) list.push(issue)
+        else byExternalKey.set(linkKey, [issue])
         tally.linked += 1
       }
       if (link.prState) {
@@ -976,20 +984,56 @@ export async function prepareIssueSync(
         syncedAt: number
       }> = []
       const stamp = now()
+      // Batch-fetch all existing issues for this page in one multi-entry index query.
+      const pageKeys = [
+        ...new Set(
+          items.map((remote) =>
+            externalKeyOf({ provider: binding.providerId, externalId: remote.externalId })
+          )
+        ),
+      ]
+      const pageKeySet = new Set(pageKeys)
+      const existingByKey = new Map<string, Issue>()
+      if (pageKeys.length > 0) {
+        const matched = await getDb().issues.where("externalKeys").anyOf(pageKeys).toArray()
+        for (const issue of matched) {
+          const inBinding =
+            issue.projectId === binding.projectId && issue.issueProjectId === binding.issueProjectId
+          for (const key of issue.externalKeys ?? []) {
+            if (!pageKeySet.has(key)) continue
+            const current = existingByKey.get(key)
+            if (!current) {
+              existingByKey.set(key, issue)
+            } else if (
+              inBinding &&
+              (current.projectId !== binding.projectId ||
+                current.issueProjectId !== binding.issueProjectId)
+            ) {
+              existingByKey.set(key, issue)
+            }
+          }
+        }
+      }
       for (const remote of items) {
         mentioned.add(remote.externalId)
-        let local = await getIssueByExternalKey(binding.providerId, remote.externalId)
+        const extKey = externalKeyOf({
+          provider: binding.providerId,
+          externalId: remote.externalId,
+        })
+        let local = existingByKey.get(extKey)
         signal.throwIfAborted()
         if (!local) {
           const imported = await importRemote(binding, remote, context.cycleIdOf, stamp, signal)
           signal.throwIfAborted()
           if (imported.created) {
+            existingByKey.set(extKey, imported.issue)
             tally.created += 1
             continue
           }
           // A concurrent link/import may have won the unique external key.
           // Reconcile that returned row before allowing this page to commit.
           local = imported.issue
+          existingByKey.set(extKey, local)
         }
         if (
           local.projectId !== binding.projectId ||

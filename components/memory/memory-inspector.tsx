@@ -13,6 +13,7 @@
  * Keyed by memory id in the console, so navigating remounts and resets drafts.
  */
 
+import { parseTags } from "@/lib/utils/common-helpers"
 import { useState } from "react"
 import { useFormatter, useNow, useTranslations } from "next-intl"
 import Link from "next/link"
@@ -113,15 +114,6 @@ export interface MemoryInspectorProps {
   /** Put an earlier text back. Absent → the history is read-only. */
   onRestoreRevision?: (id: string, revisionId: string) => void
   className?: string
-}
-
-function parseTags(raw: string): string[] {
-  const seen = new Set<string>()
-  for (const part of raw.split(",")) {
-    const trimmed = part.trim()
-    if (trimmed) seen.add(trimmed)
-  }
-  return [...seen]
 }
 
 export function MemoryInspector({

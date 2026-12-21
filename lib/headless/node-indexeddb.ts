@@ -1,20 +1,21 @@
 /**
  * Node IndexedDB shim (ADR-0059 / T-A1).
  *
- * Canonical home of the fake-indexeddb installer the CLI proved out
- * (`cli/src/db/bootstrap.ts` now delegates here): installs `fake-indexeddb`
- * plus a minimal `window` shim so the desktop `getDb()` (which refuses to run
- * when `window` is undefined) works in Node — the keystone that lets the
- * whole `lib/db/*` Dexie layer run inside the headless Node backend.
+ * Canonical home of the Node IndexedDB installer shared by `cognia serve` and
+ * the standalone CLI: installs the `node:sqlite`-backed W3C `IDBFactory` plus
+ * a minimal `window` / Web Storage shim so the desktop `getDb()` works in Node
+ * with real on-disk on-demand SQLite storage (or `:memory:` SQLite before a
+ * disk store root is bound).
  *
- * Never imported by browser code paths; `fake-indexeddb` loads lazily so the
- * dependency stays out of every web/mobile bundle.
+ * Never imported by browser code paths; `lib/db/sqlite-indexeddb` loads lazily
+ * so `node:sqlite` stays out of every web/mobile bundle.
  */
 import Dexie from "dexie"
+import type { InstallSqliteIndexedDbOptions, SqliteIDBFactory } from "@/lib/db/sqlite-indexeddb"
 
 /** In-memory Web Storage — enough for lib modules that persist small UI/state
  * blobs via `window.localStorage` / `sessionStorage`. Non-durable by design:
- * the brain's durable state is Dexie (snapshotted); storage-backed caches
+ * the brain's durable state lives in SQLite-backed Dexie; storage-backed caches
  * just reset per process. */
 function memoryStorage(): Storage {
   const map = new Map<string, string>()
@@ -44,8 +45,6 @@ function installMemoryStorage(
 
   // Node 26's built-in localStorage is a configurable accessor whose getter
   // emits an ExperimentalWarning unless --localstorage-file is configured.
-  // Headless state is persisted through Dexie, so replace that accessor with
-  // the existing in-memory shim without reading it first.
   Object.defineProperty(g, key, {
     configurable: true,
     enumerable: true,
@@ -54,19 +53,9 @@ function installMemoryStorage(
   })
 }
 
-/**
- * Install `fake-indexeddb` + a minimal `window` shim onto a global. Idempotent
- * and non-clobbering — a real jsdom window / indexedDB (tests) is left
- * untouched.
- *
- * With `window` shimmed to the bare global, `typeof window` checks route lib
- * modules onto their browser paths, where some reach for Web Storage — shim
- * those too (in-memory) so headless boots don't crash on
- * `sessionStorage is not defined`.
- */
-export async function installFakeIndexedDb(
+export function ensureNodeWindowShim(
   g: Record<string, unknown> = globalThis as unknown as Record<string, unknown>
-): Promise<void> {
+): void {
   if (typeof g.window === "undefined") {
     g.window = g
     // Account boot reports diagnostics through the same event bus as the renderer.
@@ -77,24 +66,44 @@ export async function installFakeIndexedDb(
   }
   installMemoryStorage(g, "localStorage")
   installMemoryStorage(g, "sessionStorage")
-  if (!g.indexedDB) {
-    const fake = await import("fake-indexeddb")
-    g.indexedDB = new fake.IDBFactory()
-    g.IDBKeyRange = fake.IDBKeyRange
+}
+
+/**
+ * Install the `node:sqlite`-backed IndexedDB + a minimal `window` shim onto a
+ * global. Idempotent and non-clobbering when `options` is omitted (matching
+ * existing test and embedder expectations); pass disk options to bind (or
+ * rebind) the global factory to on-disk SQLite storage.
+ */
+export async function installNodeIndexedDb(
+  g: Record<string, unknown> = globalThis as unknown as Record<string, unknown>,
+  options?: Omit<InstallSqliteIndexedDbOptions, "target">
+): Promise<SqliteIDBFactory | null> {
+  ensureNodeWindowShim(g)
+  let factory: SqliteIDBFactory | null = null
+  if (!g.indexedDB || options?.force) {
+    const { installSqliteIndexedDb } = await import("@/lib/db/sqlite-indexeddb")
+    factory = installSqliteIndexedDb({
+      mode: "memory",
+      rebindable: g === (globalThis as unknown as Record<string, unknown>),
+      force: Boolean(options?.force),
+      ...options,
+      target: g,
+    })
   }
   // Dexie 4 snapshots `globalThis.indexedDB` into `Dexie.dependencies` exactly
-  // once, at the moment the `dexie` module is first evaluated. Callers import
-  // the db layer (which imports Dexie) before installing the shim, so that
-  // snapshot already ran — with `indexedDB` still undefined in Node — long
-  // before the global is set above. Re-point `Dexie.dependencies` explicitly
-  // so every `getDb()` open finds the API; without this, the first real DB
-  // read/write rejects with a `MissingAPIError` that surfaces as an unhandled
-  // rejection and crashes the process.
-  // A long-lived Node/Jest process can replace the global IndexedDB factory
-  // between isolated environments while Dexie still holds the previous,
-  // non-empty dependency snapshot. Rebind unconditionally to the current
-  // environment: checking only for an undefined dependency leaves newly
-  // constructed databases attached to the stale factory.
+  // once at module evaluation time. Rebind unconditionally to the current
+  // global factory so newly constructed databases attach to it.
   Dexie.dependencies.indexedDB = g.indexedDB as IDBFactory
   Dexie.dependencies.IDBKeyRange = g.IDBKeyRange as typeof IDBKeyRange
+  return factory
+}
+
+/**
+ * Backwards-compatible alias for {@link installNodeIndexedDb}. Installs the
+ * `node:sqlite`-backed IndexedDB implementation (no `fake-indexeddb`).
+ */
+export async function installFakeIndexedDb(
+  g: Record<string, unknown> = globalThis as unknown as Record<string, unknown>
+): Promise<void> {
+  await installNodeIndexedDb(g)
 }

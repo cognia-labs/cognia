@@ -1,4 +1,5 @@
 /** @jest-environment jsdom */
+import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 import type { NotificationRecord } from "@/types/notifications"
 
 jest.mock("sonner", () => ({
@@ -36,9 +37,11 @@ function makeRecord(overrides: Partial<NotificationRecord> = {}): NotificationRe
     level: "info",
     title: "Notice",
     body: "Details",
-    channels: ["toast"],
-    deliveredChannels: [],
-    readState: "unread",
+    personalContext: explicitHostPersonalSinkContext("fixed-notice"),
+    count: 1,
+    directed: false,
+    deliveredVia: ["center"],
+    readState: "unseen",
     createdAt: 1,
     updatedAt: 1,
     ...overrides,

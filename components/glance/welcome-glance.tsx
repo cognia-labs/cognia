@@ -13,7 +13,7 @@
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
-import { useReducedMotion } from "motion/react"
+import { usePrefersReducedMotion } from "@/hooks/ui/use-media-query"
 import { SlidersHorizontalIcon } from "lucide-react"
 
 import { SectionHeading, type WelcomeSummaryPart } from "@/components/chat/empty-state"
@@ -92,7 +92,7 @@ export interface WelcomeGlanceSlots {
  */
 export function useWelcomeGlanceSlots(): WelcomeGlanceSlots {
   const t = useTranslations("glance.welcome.summary")
-  const reduce = useReducedMotion()
+  const reduce = usePrefersReducedMotion()
   const glance = useWelcomeGlance()
 
   const showFleet = useCallback(

@@ -10,6 +10,7 @@
  */
 
 import { createKeyringStore, type KeyringStore } from "@/lib/credentials/keyring-store"
+import { base64ToBytes, bytesToBase64 } from "@/lib/utils/base64"
 import { isCapacitor, isTauri } from "@/lib/tauri"
 import { isHeadlessHost } from "@/lib/platform/detect"
 import { getActiveBrowserVault } from "@/lib/runtime/browser-vault"
@@ -66,23 +67,6 @@ export interface ProfileDekStoreDependencies {
 /** Controls whether an imported portable DEK immediately becomes the profile's active key. */
 export interface PortableProfileDekImportOptions {
   activate: "always" | "if-missing"
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  if (typeof btoa === "function") {
-    let binary = ""
-    for (const byte of bytes) binary += String.fromCharCode(byte)
-    return btoa(binary)
-  }
-  return Buffer.from(bytes).toString("base64")
-}
-
-function base64ToBytes(value: string): Uint8Array {
-  if (typeof atob === "function") {
-    const binary = atob(value)
-    return Uint8Array.from(binary, (character) => character.charCodeAt(0))
-  }
-  return new Uint8Array(Buffer.from(value, "base64"))
 }
 
 async function importDek(bytes: Uint8Array): Promise<CryptoKey> {

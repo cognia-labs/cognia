@@ -1,9 +1,13 @@
 import Dexie, { type Table } from "dexie"
 
+import { shouldEncryptPluginDbTable } from "@/lib/data-governance/plugin-db-catalog"
+import { createEncryptedContentMiddleware } from "@/lib/db/encrypted-content-middleware"
+import { createOrderedStoreRequestsMiddleware } from "@/lib/db/ordered-store-requests"
 import { ensureSessionListReady } from "@/lib/db/session-list"
 
 import { CogniaDB } from "@/lib/db/schema"
 import { accountDatabaseName } from "./account-database-name"
+import { pluginDatabaseName } from "./plugin-database-name"
 import { encryptedRuntimeTargetDatabaseName } from "./target-registry"
 
 export const TARGET_MIGRATION_JOURNAL_DB_NAME = "cognia-runtime-target-migration-journal"
@@ -140,9 +144,18 @@ export async function migrateAccountDatabaseToTarget(
         updatedAt: now,
       })
 
+      const legacyPluginTablesByPlugin = new Map<string, Table[]>()
+
       for (const sourceTable of source.tables) {
         if (["accountContentMigrations", "sessionList"].includes(sourceTable.name)) continue
         if (!targetTables.has(sourceTable.name)) {
+          if (sourceTable.name.includes(":")) {
+            const pluginId = sourceTable.name.slice(0, sourceTable.name.indexOf(":"))
+            const list = legacyPluginTablesByPlugin.get(pluginId) ?? []
+            list.push(sourceTable)
+            legacyPluginTablesByPlugin.set(pluginId, list)
+            continue
+          }
           if ((await copyableRows(sourceTable).count()) > 0) {
             throw new Error(
               `Account content migration cannot copy unknown table ${sourceTable.name}.`
@@ -168,6 +181,112 @@ export async function migrateAccountDatabaseToTarget(
           completedTables: [...completedTables],
           updatedAt: Date.now(),
         })
+      }
+
+      // Route legacy plaintext `<pluginId>:<table>` stores into encrypted
+      // per-plugin sibling databases using foundation-only primitives (G2).
+      for (const [pluginId, pluginSourceTables] of legacyPluginTablesByPlugin) {
+        const nonEmptyTables: Table[] = []
+        for (const sourceTable of pluginSourceTables) {
+          if ((await copyableRows(sourceTable).count()) > 0) nonEmptyTables.push(sourceTable)
+        }
+        if (nonEmptyTables.length === 0) continue
+
+        const siblingName = pluginDatabaseName(targetDbName, pluginId)
+        const schemas: Record<string, string> = {
+          pluginDexieMeta: "&pluginId, appliedAt",
+          pluginDataSnapshots: "&id, pluginId",
+          pluginDataSnapshotRows: "[snapshotId+table+chunk], snapshotId",
+        }
+        for (const sourceTable of nonEmptyTables) {
+          const { primKey, indexes } = sourceTable.schema
+          schemas[sourceTable.name] = [primKey.src, ...indexes.map((index) => index.src)].join(", ")
+        }
+
+        const siblingDb = new Dexie(siblingName)
+        if (targetDbName.startsWith("cognia-account-")) {
+          siblingDb.use(
+            createEncryptedContentMiddleware(siblingName, {
+              shouldEncryptTable: shouldEncryptPluginDbTable,
+            })
+          )
+          siblingDb.use(createOrderedStoreRequestsMiddleware(shouldEncryptPluginDbTable))
+        }
+        siblingDb.version(1).stores(schemas)
+        try {
+          await siblingDb.open()
+          for (const sourceTable of nonEmptyTables) {
+            const siblingTable = siblingDb.table(sourceTable.name)
+            const sourceCount = completedTables.includes(sourceTable.name)
+              ? await copyableRows(sourceTable).count()
+              : await copyRows(sourceTable, siblingTable, batchSize)
+            const verifiedCount = await verifyRows(sourceTable, siblingTable, batchSize)
+            tables.push({ name: sourceTable.name, sourceCount, verifiedCount })
+            if (!completedTables.includes(sourceTable.name)) {
+              completedTables.push(sourceTable.name)
+              await target.accountContentMigrations.put({
+                id: "singleton",
+                accountId: input.accountId,
+                status: "migrating",
+                completedTables: [...completedTables],
+                updatedAt: Date.now(),
+              })
+            }
+          }
+          // Migrate this plugin's ADR-0258 snapshots & chunks into siblingDb so
+          // rollback remains atomic and snapshots are not stranded in CogniaDB.
+          if (source.tables.some((t) => t.name === "pluginDataSnapshots")) {
+            const pluginSnaps = (await source
+              .table("pluginDataSnapshots")
+              .where("pluginId")
+              .equals(pluginId)
+              .toArray()) as Array<{ id: string }>
+            if (pluginSnaps.length > 0) {
+              await siblingDb.table("pluginDataSnapshots").bulkPut(pluginSnaps)
+              const snapIds = pluginSnaps.map((s) => s.id)
+              if (source.tables.some((t) => t.name === "pluginDataSnapshotRows")) {
+                const chunks = await source
+                  .table("pluginDataSnapshotRows")
+                  .where("snapshotId")
+                  .anyOf(snapIds)
+                  .toArray()
+                if (chunks.length > 0) {
+                  await siblingDb.table("pluginDataSnapshotRows").bulkPut(chunks)
+                }
+                await target.pluginDataSnapshotRows.where("snapshotId").anyOf(snapIds).delete()
+              }
+              await target.pluginDataSnapshots.bulkDelete(snapIds)
+            }
+          }
+          const legacyDirRow = (await target.pluginDexieMeta.get(pluginId)) as
+            Record<string, unknown> | undefined
+          const tableSchemas = Object.fromEntries(
+            nonEmptyTables.map((t) => [t.name, schemas[t.name]])
+          )
+          const completedAt = Date.now()
+          await siblingDb.table("pluginDexieMeta").put({
+            ...(legacyDirRow ?? {}),
+            pluginId,
+            tableNames: nonEmptyTables.map((t) => t.name),
+            tableSchemas,
+            dexieVersion: 1,
+            appliedAt: (legacyDirRow?.appliedAt as number | undefined) ?? completedAt,
+            cutoverState: "completed",
+            cutoverCompletedAt: completedAt,
+          })
+          await target.pluginDexieMeta.put({
+            ...(legacyDirRow ?? {}),
+            pluginId,
+            tableNames: nonEmptyTables.map((t) => t.name),
+            dexieVersion: 1,
+            appliedAt: (legacyDirRow?.appliedAt as number | undefined) ?? completedAt,
+            storageBackend: "dedicated-v1",
+            dbName: siblingName,
+            cutoverCompletedAt: completedAt,
+          } as never)
+        } finally {
+          siblingDb.close()
+        }
       }
 
       await ensureSessionListReady(target)
@@ -237,28 +356,61 @@ function normalizeBatchSize(batchSize: number | undefined): number {
 }
 
 async function copyRows(source: Table, target: Table, batchSize: number): Promise<number> {
-  let offset = 0
+  let copied = 0
+  let afterKey: unknown = undefined
+  const isStorageLayout = source.name === "storageLayout"
   while (true) {
-    const rows = await copyableRows(source).offset(offset).limit(batchSize).toArray()
-    if (rows.length === 0) return offset
-    await target.bulkPut(rows)
-    offset += rows.length
+    const base =
+      afterKey === undefined ? source.orderBy(":id") : source.where(":id").above(afterKey)
+    const keys = await base.limit(batchSize).primaryKeys()
+    if (keys.length === 0) return copied
+    afterKey = keys[keys.length - 1]
+    const filteredKeys = isStorageLayout ? keys.filter((k) => k !== "session-list-v241") : keys
+    if (filteredKeys.length > 0) {
+      const fetched = await source.bulkGet(filteredKeys)
+      const outbound = !source.schema.primKey.keyPath
+      const rows: unknown[] = []
+      const rowKeys: unknown[] = []
+      for (let i = 0; i < fetched.length; i += 1) {
+        if (fetched[i] === undefined) continue
+        rows.push(fetched[i])
+        if (outbound) rowKeys.push(filteredKeys[i])
+      }
+      if (rows.length > 0) {
+        if (outbound) {
+          await target.bulkPut(rows, rowKeys as never)
+        } else {
+          await target.bulkPut(rows)
+        }
+        copied += rows.length
+      }
+    }
+    if (keys.length < batchSize) return copied
   }
 }
 
 async function verifyRows(source: Table, target: Table, batchSize: number): Promise<number> {
-  let offset = 0
+  let verified = 0
+  let afterKey: unknown = undefined
+  const isStorageLayout = source.name === "storageLayout"
   while (true) {
-    const keys = await copyableRows(source).offset(offset).limit(batchSize).primaryKeys()
-    if (keys.length === 0) return offset
-    const rows = await target.bulkGet(keys)
-    const missingIndex = rows.findIndex((row) => row === undefined)
-    if (missingIndex >= 0) {
-      throw new Error(
-        `Runtime target migration verification failed for table ${source.name}; missing primary key ${String(keys[missingIndex])}.`
-      )
+    const base =
+      afterKey === undefined ? source.orderBy(":id") : source.where(":id").above(afterKey)
+    const keys = await base.limit(batchSize).primaryKeys()
+    if (keys.length === 0) return verified
+    afterKey = keys[keys.length - 1]
+    const filteredKeys = isStorageLayout ? keys.filter((k) => k !== "session-list-v241") : keys
+    if (filteredKeys.length > 0) {
+      const rows = await target.bulkGet(filteredKeys)
+      const missingIndex = rows.findIndex((row) => row === undefined)
+      if (missingIndex >= 0) {
+        throw new Error(
+          `Runtime target migration verification failed for table ${source.name}; missing primary key ${String(filteredKeys[missingIndex])}.`
+        )
+      }
+      verified += filteredKeys.length
     }
-    offset += keys.length
+    if (keys.length < batchSize) return verified
   }
 }
 

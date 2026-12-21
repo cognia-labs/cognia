@@ -1,5 +1,6 @@
 "use client"
 
+import { hostOf } from "@/lib/utils/common-helpers"
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -45,15 +46,6 @@ import { useSettingsStore } from "@/stores/settings/settings-store"
 import type { Account } from "@cognia/plugin-contract/types/subscription/index"
 
 const log = loggers.ui.child("onboarding-provider")
-
-/** Host of a dashboard URL, for the "get one at …" line. */
-function hostOf(url: string): string {
-  try {
-    return new URL(url).host
-  } catch {
-    return url
-  }
-}
 
 type ProviderChoice = string
 

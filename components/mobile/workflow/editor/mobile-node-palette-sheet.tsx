@@ -10,12 +10,17 @@
  * reads as native sheet content.
  */
 
+import dynamic from "next/dynamic"
 import { useTranslations } from "next-intl"
 
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import { NodeSearchSidebar } from "@/components/workflow/editor/node-search-sidebar"
 import type { NodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
 import { useBackDismiss } from "@/hooks/ui/use-back-dismiss"
+
+const NodeSearchSidebar = dynamic(
+  () => import("@/components/workflow/editor/node-search-sidebar").then((m) => m.NodeSearchSidebar),
+  { ssr: false }
+)
 
 export interface MobileNodePaletteSheetProps {
   open: boolean
@@ -44,7 +49,7 @@ export function MobileNodePaletteSheet({ open, onOpenChange, onAdd }: MobileNode
           <SheetTitle className="text-sm">{t("addNode")}</SheetTitle>
         </SheetHeader>
         <div className="min-h-0 flex-1 overflow-hidden">
-          <NodeSearchSidebar embedded onAddNodeAtCenter={onAdd} />
+          {open ? <NodeSearchSidebar embedded onAddNodeAtCenter={onAdd} /> : null}
         </div>
       </SheetContent>
     </Sheet>

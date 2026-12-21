@@ -3,6 +3,10 @@ import Dexie, { type Table } from "dexie"
 import { isLoopbackHostname } from "@/lib/connectivity/loopback-hostname"
 import { withFusionDatabase } from "@/lib/router-fusion/gate/database-name"
 import {
+  closeRegisteredPluginDatabase,
+  listPluginDatabaseNamesForMain,
+} from "@/lib/db/plugin-databases"
+import {
   accountDatabaseName,
   assertAccountId,
   ENCRYPTED_ACCOUNT_DB_SUFFIX,
@@ -292,12 +296,14 @@ export function runtimeTargetDatabaseNames(localAccountId: string, targetId: str
 export interface RuntimeTargetDatabaseDeletionIo {
   deleteDatabase(name: string): Promise<void>
   databaseExists(name: string): Promise<boolean>
+  listDatabaseNames?: () => Promise<string[]>
 }
 
 /**
- * Delete every database of a runtime target ({@link runtimeTargetDatabaseNames})
- * and verify each one is gone, so a delete that silently did nothing is an
- * error rather than a target reported removed while its data survives.
+ * Delete every database of a runtime target ({@link runtimeTargetDatabaseNames}
+ * plus any per-plugin sibling databases owned by the target) and verify each
+ * one is gone, so a delete that silently did nothing is an error rather than a
+ * target reported removed while its data survives.
  * Returns the names deleted, in order. `label` prefixes the verification error.
  */
 export async function deleteRuntimeTargetDatabases(
@@ -306,7 +312,34 @@ export async function deleteRuntimeTargetDatabases(
   io: RuntimeTargetDatabaseDeletionIo,
   label = "Runtime target database"
 ): Promise<string[]> {
+  const mainNames = [
+    runtimeTargetDatabaseName(localAccountId, targetId),
+    encryptedRuntimeTargetDatabaseName(localAccountId, targetId),
+  ]
+  const pluginDbNames = [
+    ...new Set(
+      (
+        await Promise.all(
+          mainNames.map((main) =>
+            listPluginDatabaseNamesForMain(main, {
+              listDatabaseNames: io.listDatabaseNames,
+            })
+          )
+        )
+      ).flat()
+    ),
+  ]
+
   const deleted: string[] = []
+  for (const pluginDbName of pluginDbNames) {
+    closeRegisteredPluginDatabase(pluginDbName)
+    await io.deleteDatabase(pluginDbName)
+    if (await io.databaseExists(pluginDbName)) {
+      throw new Error(`${label} deletion could not be verified: ${pluginDbName}`)
+    }
+    deleted.push(pluginDbName)
+  }
+
   for (const databaseName of runtimeTargetDatabaseNames(localAccountId, targetId)) {
     await io.deleteDatabase(databaseName)
     if (await io.databaseExists(databaseName)) {

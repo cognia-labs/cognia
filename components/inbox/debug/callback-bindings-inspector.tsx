@@ -19,6 +19,7 @@
  *   - Delete the binding (releases the row for cleanup).
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
@@ -105,7 +106,7 @@ export function CallbackBindingsInspector({
 
   const onCopy = async (actionId: string) => {
     try {
-      await navigator.clipboard.writeText(actionId)
+      await writeTextToClipboardOrThrow(actionId)
       toast.success(t("copied"))
     } catch {
       toast.error(t("copyFailed"))

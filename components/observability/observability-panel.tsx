@@ -10,11 +10,19 @@
  * "Show traces") into a `DashboardDrill` and the channel applies it.
  */
 
+import dynamic from "next/dynamic"
 import { StatPanel } from "./stat-panel"
-import { TimeSeriesPanel } from "./time-series-panel"
-import { DonutPanel } from "./donut-panel"
-import { BreakdownBarPanel } from "./breakdown-bar-panel"
 import type { DashboardDrill, PanelDef } from "./panel-registry"
+
+const TimeSeriesPanel = dynamic(
+  () => import("./time-series-panel").then((m) => m.TimeSeriesPanel),
+  { ssr: false }
+)
+const DonutPanel = dynamic(() => import("./donut-panel").then((m) => m.DonutPanel), { ssr: false })
+const BreakdownBarPanel = dynamic(
+  () => import("./breakdown-bar-panel").then((m) => m.BreakdownBarPanel),
+  { ssr: false }
+)
 import type { ObservabilitySeries } from "@/hooks/observability/use-observability-series"
 import type { BreakdownRow, Dimension } from "@/lib/observability/breakdown"
 import type { TraceFilters } from "@/lib/observability/filters"

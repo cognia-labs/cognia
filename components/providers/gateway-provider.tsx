@@ -17,6 +17,7 @@
  */
 
 import { useCallback, useEffect, useRef } from "react"
+import { useShallow } from "zustand/react/shallow"
 import type { AppSettings } from "@cognia/agent-config-types"
 
 import { isTauri, transport } from "@/lib/tauri"
@@ -45,7 +46,21 @@ const PERIODIC_PUSH_MS = 5 * 60 * 1000
 /** Coalesce bursts of settings writes into one push. */
 const DEBOUNCE_MS = 1500
 
-function routingSliceKey(settings: AppSettings | null | undefined): string {
+function routingSliceKey(
+  settings:
+    | Pick<
+        AppSettings,
+        | "defaultProvider"
+        | "providerSettings"
+        | "customProviders"
+        | "modelMappings"
+        | "routingConfig"
+        | "defaultAccountIds"
+        | "routerFusion"
+      >
+    | null
+    | undefined
+): string {
   return JSON.stringify({
     d: settings?.defaultProvider,
     p: settings?.providerSettings,
@@ -63,9 +78,19 @@ function routingSliceKey(settings: AppSettings | null | undefined): string {
 }
 
 export function GatewayProvider() {
-  const settings = useSettingsStore((s) => s.settings)
+  const routingSlice = useSettingsStore(
+    useShallow((s) => ({
+      defaultProvider: s.settings?.defaultProvider,
+      providerSettings: s.settings?.providerSettings,
+      customProviders: s.settings?.customProviders,
+      modelMappings: s.settings?.modelMappings,
+      routingConfig: s.settings?.routingConfig,
+      defaultAccountIds: s.settings?.defaultAccountIds,
+      routerFusion: s.settings?.routerFusion,
+    }))
+  )
   const unlockedAccountId = useAccountStore((s) => s.unlockedAccountId)
-  const sliceKey = routingSliceKey(settings)
+  const sliceKey = routingSliceKey(routingSlice)
   const publicationScope = useRef<(GatewayAccountScope & { accountRequired: boolean }) | null>(null)
   const acceptsEvent = useCallback((event: GatewayAccountScope) => {
     const scope = publicationScope.current

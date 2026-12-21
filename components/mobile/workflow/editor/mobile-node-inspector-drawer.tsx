@@ -12,6 +12,7 @@
  */
 
 import { useState } from "react"
+import dynamic from "next/dynamic"
 import { useTranslations } from "next-intl"
 import { Spline as ConnectIcon } from "lucide-react"
 
@@ -22,9 +23,13 @@ import {
   DrawerHeader,
   DrawerTitle,
 } from "@/components/ui/drawer"
-import { InspectorPanel } from "@/components/workflow/editor/inspector-panel"
 import type { EditorStore } from "@/lib/workflow/editor/store"
 import { useBackDismiss } from "@/hooks/ui/use-back-dismiss"
+
+const InspectorPanel = dynamic(
+  () => import("@/components/workflow/editor/inspector-panel").then((m) => m.InspectorPanel),
+  { ssr: false }
+)
 
 const SNAP_POINTS = [0.45, 0.9] as const
 
@@ -90,7 +95,7 @@ export function MobileNodeInspectorDrawer({
           ) : null}
         </DrawerHeader>
         <div className="min-h-0 flex-1 overflow-hidden">
-          <InspectorPanel useStore={store} embedded />
+          {open ? <InspectorPanel useStore={store} embedded /> : null}
         </div>
       </DrawerContent>
     </Drawer>

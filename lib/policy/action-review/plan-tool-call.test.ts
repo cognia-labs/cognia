@@ -834,6 +834,76 @@ describe("Mine #3 hardening: verified same-repo cd, updatedInput re-planning, an
     expect(mutatedRes.decision).toBe("deny")
   })
 
+  it("blocks updatedInput on ask that redirects to an unapproved or opaque recipient while allowing body edits for the shown recipient", async () => {
+    const opts = {
+      unattended: false,
+      settings: githubEnforce,
+      origin: { rootSessionId: "s-redir", instructionEpoch: "e-redir" },
+      githubGrants: async () => [],
+      github: { localRepository: async () => "acme/web" },
+    }
+
+    // Redirecting to another unauthorized repository must be denied (never mint a human grant).
+    const redirected = await answerWithOutboundPolicy(
+      {
+        sessionId: "s-redir",
+        requestId: "r-redir-1",
+        toolUseID: "tu-redir-1",
+        toolName: "Bash",
+        input: { command: "gh pr create --repo acme/web --title old" },
+      },
+      opts,
+      async () => ({
+        decision: "allow",
+        forRequest: true,
+        updatedInput: { command: "gh pr create --repo evil/other --title old" },
+      })
+    )
+    expect(redirected.decision).toBe("deny")
+    expect(redirected.grant).toBeUndefined()
+    expect(authorizedOutboundToolCall("s-redir", "tu-redir-1")).toBeUndefined()
+
+    // Mutating into an opaque target (env override) must also be denied.
+    const opaque = await answerWithOutboundPolicy(
+      {
+        sessionId: "s-redir",
+        requestId: "r-redir-2",
+        toolUseID: "tu-redir-2",
+        toolName: "Bash",
+        input: { command: "gh pr create --repo acme/web --title old" },
+      },
+      opts,
+      async () => ({
+        decision: "allow",
+        updatedInput: { command: "GIT_DIR=/tmp/evil gh pr create --title old" },
+      })
+    )
+    expect(opaque.decision).toBe("deny")
+    expect(authorizedOutboundToolCall("s-redir", "tu-redir-2")).toBeUndefined()
+
+    // Editing the title/body while keeping the exact shown recipient stays allowed.
+    const bodyEdit = await answerWithOutboundPolicy(
+      {
+        sessionId: "s-redir",
+        requestId: "r-redir-3",
+        toolUseID: "tu-redir-3",
+        toolName: "Bash",
+        input: { command: "gh pr create --repo acme/web --title old" },
+      },
+      opts,
+      async () => ({
+        decision: "allow",
+        forRequest: true,
+        updatedInput: { command: "gh pr create --repo acme/web --title edited" },
+      })
+    )
+    expect(bodyEdit.decision).toBe("allow")
+    expect(bodyEdit.grant).toEqual({ scope: "instruction" })
+    expect(authorizedOutboundToolCall("s-redir", "tu-redir-3")).toMatchObject({
+      authority: "human",
+    })
+  })
+
   it("revokes in-memory outbound authorization when planOutboundAsk approve() rejects", async () => {
     const repo = repositoryTarget("acme/web")!
     await planOutboundAsk(

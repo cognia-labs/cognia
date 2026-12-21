@@ -5,13 +5,7 @@
  * project environment overrides, and resolves capabilities, roots, and acceptance profiles.
  */
 
-import {
-  getNodeValue,
-  parseTree,
-  printParseErrorCode,
-  type Node,
-  type ParseError,
-} from "jsonc-parser"
+import { parseStrictJsonObjectBlock } from "@/lib/utils/strict-json-ast"
 
 import { isSensitiveResourcePath } from "@/lib/task-workspace/run-changes"
 import type { WorkspaceBaseSpec } from "@/lib/task-workspace/types"
@@ -768,81 +762,22 @@ export function parseAcceptanceProfilesValue(
   return problems.length > 0 ? { ok: false, problems } : { ok: true, profiles }
 }
 
-/** Every repeated key under `node`, which `JSON.parse` would resolve silently. */
-function duplicateKeyProblems(node: Node, pointer: string, problems: AcceptanceProfileProblem[]) {
-  if (node.type === "object") {
-    const seen = new Set<string>()
-    for (const property of node.children ?? []) {
-      const [keyNode, valueNode] = property.children ?? []
-      if (!keyNode) continue
-      const key = String(keyNode.value)
-      const at = jsonPointer(pointer, key)
-      if (seen.has(key)) {
-        problems.push({
-          code: "acceptance_profile_key_duplicate",
-          pointer: at,
-          message: `duplicate key "${key}": JSON readers disagree on which one wins`,
-        })
-      }
-      seen.add(key)
-      if (valueNode) duplicateKeyProblems(valueNode, at, problems)
-    }
-  } else if (node.type === "array") {
-    ;(node.children ?? []).forEach((child, index) =>
-      duplicateKeyProblems(child, jsonPointer(pointer, index), problems)
-    )
-  }
-}
-
 /**
  * The `acceptanceProfiles` block of a `.cognia/workspace.json` text: `{}` when
  * the file declares none. Validates the block only; `readWorkspaceAcceptanceProfiles`
  * also requires the rest of the file to be valid.
  */
 export function parseWorkspaceAcceptanceProfiles(source: string): AcceptanceProfilesParseResult {
-  const errors: ParseError[] = []
-  const root = parseTree(source, errors, {
-    disallowComments: true,
-    allowTrailingComma: false,
-    allowEmptyContent: false,
+  const block = parseStrictJsonObjectBlock<AcceptanceProfileProblemCode>({
+    source,
+    blockKey: ACCEPTANCE_PROFILES_KEY,
+    documentName: "workspace.json",
+    invalidDocumentCode: "acceptance_profiles_document_invalid",
+    duplicateKeyCode: "acceptance_profile_key_duplicate",
   })
-  if (errors.length > 0 || !root || root.type !== "object") {
-    const [first] = errors
-    return {
-      ok: false,
-      problems: [
-        {
-          code: "acceptance_profiles_document_invalid",
-          pointer: "",
-          message: first
-            ? `workspace.json is not valid JSON: ${printParseErrorCode(first.error)} at offset ${first.offset}`
-            : "workspace.json must be an object",
-        },
-      ],
-    }
-  }
-  const pointer = jsonPointer("", ACCEPTANCE_PROFILES_KEY)
-  const blocks = (root.children ?? []).filter(
-    (property) => property.children?.[0]?.value === ACCEPTANCE_PROFILES_KEY
-  )
-  if (blocks.length === 0) return { ok: true, profiles: {} }
-  if (blocks.length > 1) {
-    return {
-      ok: false,
-      problems: [
-        {
-          code: "acceptance_profile_key_duplicate",
-          pointer,
-          message: `duplicate key "${ACCEPTANCE_PROFILES_KEY}": JSON readers disagree on which one wins`,
-        },
-      ],
-    }
-  }
-  const valueNode = blocks[0].children?.[1]
-  const duplicates: AcceptanceProfileProblem[] = []
-  if (valueNode) duplicateKeyProblems(valueNode, pointer, duplicates)
-  if (duplicates.length > 0) return { ok: false, problems: duplicates }
-  return parseAcceptanceProfilesValue(valueNode ? getNodeValue(valueNode) : null, pointer)
+  if (!block.ok) return block
+  if (!block.present) return { ok: true, profiles: {} }
+  return parseAcceptanceProfilesValue(block.value, block.pointer)
 }
 
 /** An invalid `acceptanceProfiles` block, with every problem and its JSON pointer. */

@@ -173,11 +173,14 @@ export const lucideIcons: Record<string, LucideIcon | undefined> = new Proxy(
   {} as Record<string, LucideIcon | undefined>,
   {
     get: (_target, property) =>
-      typeof property === "string" ? (getLucideIcon(property) ?? undefined) : undefined,
-    has: (_target, property) => typeof property === "string" && hasLucideIcon(property),
+      typeof property === "string"
+        ? (getLucideIcon(property) ?? getLucideExport(property) ?? undefined)
+        : undefined,
+    has: (_target, property) =>
+      typeof property === "string" && (hasLucideIcon(property) || hasLucideExport(property)),
     ownKeys: () => [...getLucideIconNames()],
     getOwnPropertyDescriptor: (_target, property) =>
-      typeof property === "string" && hasLucideIcon(property)
+      typeof property === "string" && (hasLucideIcon(property) || hasLucideExport(property))
         ? { configurable: true, enumerable: true }
         : undefined,
   }

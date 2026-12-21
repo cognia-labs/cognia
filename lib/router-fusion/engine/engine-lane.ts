@@ -80,8 +80,8 @@ export function codexLaneProvider(agentId: string): string {
   return `${EXTERNAL_AGENT_PROVIDER_PREFIX}${encodeURIComponent(agentId)}`
 }
 
-/** `provider::model` split on the first separator, or null. */
-function split(deploymentId: string): DeploymentRef | null {
+/** `providerId::modelId` split on the first separator, or null. */
+export function splitDeploymentId(deploymentId: string): DeploymentRef | null {
   const separator = deploymentId.indexOf("::")
   if (separator <= 0 || separator === deploymentId.length - 2) return null
   return {
@@ -97,7 +97,7 @@ export function engineOfDeployment(
   | { kind: "claude-code"; modelId: string }
   | { kind: "codex"; agentId: string; modelId: string }
   | null {
-  const ref = split(deploymentId)
+  const ref = splitDeploymentId(deploymentId)
   if (!ref) return null
   if (ref.providerId === CLAUDE_CODE_LANE_PROVIDER)
     return { kind: "claude-code", modelId: ref.modelId }

@@ -26,7 +26,7 @@
     { "name": "PostToolUse", "cognia": "PostToolUse", "fleet": "fire" },
     { "name": "PermissionRequest", "cognia": "PermissionRequest", "fleet": "wait" },
     { "name": "Stop", "cognia": "Stop", "fleet": "fire" },
-    { "name": "Interrupt", "cognia": null, "fleet": "fire" },
+    { "name": "Interrupt", "cognia": "Interrupt", "fleet": "fire" },
     { "name": "SessionEnd", "cognia": "SessionEnd", "fleet": "fire" },
     { "name": "SubagentStart", "cognia": "SubagentStart", "fleet": "fire" },
     { "name": "SubagentStop", "cognia": "SubagentStop", "fleet": "fire" },

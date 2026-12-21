@@ -8,6 +8,7 @@
  * PII-free summary export, local diagnostic folder shortcuts, and retry actions.
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useTranslations } from "next-intl"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import {
@@ -117,11 +118,7 @@ export function SafeModeShell({
   const copySummary = async () => {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
     try {
-      if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
-        setCopyStatus("failed")
-        return
-      }
-      await navigator.clipboard.writeText(formatRecoverySummary(state))
+      await writeTextToClipboardOrThrow(formatRecoverySummary(state))
       setCopyStatus("copied")
       copyTimerRef.current = setTimeout(() => setCopyStatus("idle"), 2000)
     } catch {

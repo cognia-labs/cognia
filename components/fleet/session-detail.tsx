@@ -10,7 +10,7 @@
  */
 
 import { useFormatter, useTranslations } from "next-intl"
-import { useReducedMotion } from "motion/react"
+import { usePrefersReducedMotion } from "@/hooks/ui/use-media-query"
 import { useCountUp } from "@/hooks/usage/use-count-up"
 import { formatCwdMiddle, formatElapsed } from "@/lib/fleet/format"
 import type { IslandRowDetail } from "@/lib/island/types"
@@ -36,7 +36,7 @@ export function SessionDetail({
   const format = useFormatter()
   // OS-level reduced-motion (no settings-store coupling — the island window may
   // not hydrate it); nullish before hydration → treat as "animate".
-  const reduce = useReducedMotion() ?? false
+  const reduce = usePrefersReducedMotion()
   const tools = useCountUp(session.toolUseCount, { disabled: reduce })
   const turns = useCountUp(session.turnCount, { disabled: reduce })
 

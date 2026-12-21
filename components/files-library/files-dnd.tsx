@@ -12,7 +12,7 @@
  * Files dragged in from the system are a separate path (`FilesDropZone`).
  */
 
-import { createContext, useContext, useMemo, useState, type ReactNode } from "react"
+import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import {
   DndContext,
@@ -89,14 +89,17 @@ export function FilesDndProvider({
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
   const [active, setActive] = useState<FilesDragData | null>(null)
   const byKey = useMemo(() => new Map(entries.map((entry) => [entry.key, entry])), [entries])
-  const folderName = (id: string) => folders.find((folder) => folder.id === id)?.name ?? ""
-
-  const describe = (data: FilesDragData | null) =>
-    !data
-      ? ""
-      : data.type === "items"
-        ? t("items", { count: data.keys.length })
-        : t("folder", { name: folderName(data.folderId) })
+  const describe = useCallback(
+    (data: FilesDragData | null) =>
+      !data
+        ? ""
+        : data.type === "items"
+          ? t("items", { count: data.keys.length })
+          : t("folder", {
+              name: folders.find((folder) => folder.id === data.folderId)?.name ?? "",
+            }),
+    [folders, t]
+  )
 
   const onDragStart = (event: DragStartEvent) => setActive(dragData(event.active.data.current))
 
@@ -128,26 +131,31 @@ export function FilesDndProvider({
 
   // dnd-kit's default announcements are English-only and read aloud, so they
   // come from the catalog like any other string.
-  const accessibility = {
-    announcements: {
-      onDragStart: ({ active: start }: { active: { data: { current?: unknown } } }) =>
-        t("pickedUp", { what: describe(dragData(start.data.current)) }),
-      onDragOver: () => undefined,
-      onDragEnd: ({ over }: { over: { id: unknown } | null }) =>
-        over ? t("dropped") : t("cancelled"),
-      onDragCancel: () => t("cancelled"),
-    },
-    screenReaderInstructions: { draggable: t("instructions") },
-  }
+  const accessibility = useMemo(
+    () => ({
+      announcements: {
+        onDragStart: ({ active: start }: { active: { data: { current?: unknown } } }) =>
+          t("pickedUp", { what: describe(dragData(start.data.current)) }),
+        onDragOver: () => undefined,
+        onDragEnd: ({ over }: { over: { id: unknown } | null }) =>
+          over ? t("dropped") : t("cancelled"),
+        onDragCancel: () => t("cancelled"),
+      },
+      screenReaderInstructions: { draggable: t("instructions") },
+    }),
+    [describe, t]
+  )
+  const selectionContextValue = useMemo(() => ({ selected }), [selected])
+  const handleDragCancel = useCallback(() => setActive(null), [])
 
   return (
-    <FilesDndSelection.Provider value={{ selected }}>
+    <FilesDndSelection.Provider value={selectionContextValue}>
       <DndContext
         sensors={sensors}
         collisionDetection={pointerWithin}
         onDragStart={onDragStart}
         onDragEnd={onDragEnd}
-        onDragCancel={() => setActive(null)}
+        onDragCancel={handleDragCancel}
         accessibility={accessibility}
       >
         {children}

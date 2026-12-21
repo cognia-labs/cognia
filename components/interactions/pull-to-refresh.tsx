@@ -14,7 +14,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Loader2Icon } from "lucide-react"
-import { useReducedMotion } from "motion/react"
+import { usePrefersReducedMotion } from "@/hooks/ui/use-media-query"
 
 import { impact } from "@/lib/capacitor/haptics"
 import { cn } from "@/lib/utils"
@@ -54,7 +54,7 @@ export function PullToRefresh({
   const containerRef = useRef<HTMLDivElement | null>(null)
   const firedHapticRef = useRef(false)
   const liveTranslateRef = useRef(0)
-  const reduce = useReducedMotion()
+  const reduce = usePrefersReducedMotion()
 
   const finish = useCallback(
     async (commit: boolean) => {

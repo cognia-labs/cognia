@@ -1,5 +1,6 @@
 "use client"
 
+import { parseTags } from "@/lib/utils/common-helpers"
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import type { MemoryScope, MemoryType } from "@cognia/plugin-contract/types/memory/memory"
@@ -48,15 +49,6 @@ export interface AddMemoryDialogProps {
    * drop the text on the floor, because the result was never read.
    */
   onCreate: (input: AddMemoryInput) => Promise<boolean>
-}
-
-function parseTags(raw: string): string[] {
-  const seen = new Set<string>()
-  for (const part of raw.split(",")) {
-    const trimmed = part.trim()
-    if (trimmed) seen.add(trimmed)
-  }
-  return [...seen]
 }
 
 /**

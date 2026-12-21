@@ -30,8 +30,12 @@ import {
   type PerfMetricDefinition,
   type PerfMetricId,
 } from "@/lib/perf/metric-catalog"
+import dynamic from "next/dynamic"
 import { cn } from "@/lib/utils"
-import { PerfGraphCard } from "./perf-graph-card"
+
+const PerfGraphCard = dynamic(() => import("./perf-graph-card").then((m) => m.PerfGraphCard), {
+  ssr: false,
+})
 
 const GRAPH_HEIGHT = 320
 const COMPACT_GRAPH_HEIGHT = 220

@@ -34,9 +34,10 @@
  */
 
 import { recordFusionFault } from "./breaker"
-import { toInfrastructureFault, RouterFusionInfrastructureError } from "./faults"
+import { toInfrastructureFault } from "./faults"
 import { breakerThresholdOf, routerFusionGate, type RouterFusionGateSettings } from "./feature-gate"
 import { runExplicitFusion, trippedSurfaceError } from "./guard"
+import { createSingleFlightHostLoader } from "./load-engine"
 import type { BridgeError, BridgeOutcome } from "./run-api-bridge"
 
 /** The companion commands this module answers (their descriptors are in `protocol/companion-commands.json`). */
@@ -63,30 +64,22 @@ export const COMPANION_EVENTS_PAGE_MAX = 500
 
 export type CompanionRunHost = typeof import("../api/companion-run-host")
 
-let loading: Promise<CompanionRunHost> | null = null
+const companionHostLoader = createSingleFlightHostLoader<CompanionRunHost>(
+  () => import("../api/companion-run-host")
+)
 
 /**
  * Load the companion Run API host after the gate said on. A failed import is an
  * infrastructure fault and is not cached, like `load-engine.ts`.
  */
 export function loadCompanionRunHost(
-  importer: () => Promise<CompanionRunHost> = () => import("../api/companion-run-host")
+  importer?: () => Promise<CompanionRunHost>
 ): Promise<CompanionRunHost> {
-  if (!loading) {
-    loading = importer().catch((error: unknown) => {
-      loading = null
-      throw new RouterFusionInfrastructureError(
-        "import_failed",
-        `Router + Fusion could not be loaded: ${error instanceof Error ? error.message : String(error)}`,
-        error
-      )
-    })
-  }
-  return loading
+  return companionHostLoader.load(importer)
 }
 
 export function __resetCompanionRunHostForTesting(): void {
-  loading = null
+  companionHostLoader.resetForTesting()
 }
 
 export interface CompanionBridgeDeps {

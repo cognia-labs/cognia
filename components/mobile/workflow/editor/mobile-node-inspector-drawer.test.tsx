@@ -50,7 +50,7 @@ function buildWorkflow(): VisualWorkflow {
 }
 
 describe("<MobileNodeInspectorDrawer />", () => {
-  it("renders the embedded inspector when open", () => {
+  it("renders the embedded inspector when open", async () => {
     const store = createEditorStore(buildWorkflow())
     render(
       <MobileNodeInspectorDrawer
@@ -61,7 +61,7 @@ describe("<MobileNodeInspectorDrawer />", () => {
         onStartConnect={() => {}}
       />
     )
-    const inspector = screen.getByTestId("embedded-inspector")
+    const inspector = await screen.findByTestId("embedded-inspector")
     expect(inspector).toBeInTheDocument()
     expect(inspector).toHaveAttribute("data-embedded", "true")
   })

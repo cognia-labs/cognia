@@ -974,10 +974,12 @@ function convertHookDocuments(args: {
             const supported = new Set([
               "type",
               "timeout",
+              "if",
+              "onFailure",
               ...(type === "command"
                 ? ["command", "async"]
                 : type === "http" || type === "webhook"
-                  ? ["url", "headers"]
+                  ? ["url", "headers", "allowedEnvVars"]
                   : type === "prompt" || type === "agent"
                     ? ["prompt", "model"]
                     : type === "mcp_tool"
@@ -1001,12 +1003,22 @@ function convertHookDocuments(args: {
                 (typeof record.timeout !== "number" ||
                   !Number.isFinite(record.timeout) ||
                   record.timeout <= 0)) ||
-              (record.async !== undefined && typeof record.async !== "boolean")
+              (record.async !== undefined && typeof record.async !== "boolean") ||
+              (record.if !== undefined && typeof record.if !== "string") ||
+              (record.onFailure !== undefined &&
+                record.onFailure !== "continue" &&
+                record.onFailure !== "block") ||
+              (record.allowedEnvVars !== undefined &&
+                (!Array.isArray(record.allowedEnvVars) ||
+                  !record.allowedEnvVars.every(
+                    (v) => typeof v === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(v)
+                  )))
             ) {
               report.blocking.push({
                 capability: "commandHooks",
                 path: document.path,
-                message: "Hook timeout must be a positive number and async must be boolean",
+                message:
+                  "Hook fields must have valid types (positive timeout, boolean async, string if, continue|block onFailure, valid env var names in allowedEnvVars)",
                 blocking: true,
               })
               usable = false

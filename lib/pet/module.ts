@@ -34,6 +34,7 @@ export default defineHostModule({
   // phone's Me tab), its command ids (the shortcut sheet), do not disturb, and
   // the paired-phone client.
   api: [
+    "components/pet/pet-conversation-clear-dialog.tsx",
     "lib/pet/access/availability.ts",
     "lib/pet/command-ids.ts",
     "lib/pet/dnd.ts",

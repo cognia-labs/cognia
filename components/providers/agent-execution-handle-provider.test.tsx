@@ -10,6 +10,7 @@ import { cancelDirectChatSession } from "@/lib/execution/direct-chat-run"
 import type { ResolvedAgentExecutionSpec } from "@cognia/agent-config-types/agent-execution"
 import {
   AgentExecutionHandleProvider,
+  createAgentExecutionHandleDirectory,
   useAgentExecutionHandle,
   useAgentExecutionHandleDirectory,
 } from "./agent-execution-handle-provider"
@@ -36,6 +37,16 @@ function createTestHandle(reload: AgentExecutionHandle["reloadPlugins"]): AgentE
 
 const handle = createTestHandle(reloadPlugins)
 const replacementHandle = createTestHandle(jest.fn().mockResolvedValue(undefined))
+
+it("supports a local Host directory without mounting a React provider", () => {
+  const directory = createAgentExecutionHandleDirectory()
+  directory.register(handle)
+  directory.register(replacementHandle)
+  directory.unregister("session-1", handle)
+  expect(directory.get("session-1")).toBe(replacementHandle)
+  directory.unregister("session-1", replacementHandle)
+  expect(directory.get("session-1")).toBeUndefined()
+})
 
 function RegisterHandle() {
   const directory = useAgentExecutionHandleDirectory()

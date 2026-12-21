@@ -220,21 +220,28 @@ export async function readMemoriesDelta(
   }
 
   if (since === 0) {
-    // Bounded page walk from newest to oldest: avoids loading and decrypting the
-    // entire `memories` table into memory when `coldStartLimit` is already met.
+    // Bounded cursor walk from newest to oldest: avoids both loading the entire
+    // `memories` table and O(N²) `.offset()` re-traversal across pages.
     const visible: Memory[] = []
     const pageSize = Math.max(coldStartLimit, MEMORY_COLD_START_LIMIT)
-    let offset = 0
+    const seenIds = new Set<string>()
+    let cursorUpdatedAt: number | undefined
     while (visible.length < coldStartLimit) {
-      const page = await getDb()
-        .memories.orderBy("updatedAt")
+      const page = await (
+        cursorUpdatedAt === undefined
+          ? getDb().memories.orderBy("updatedAt")
+          : getDb().memories.where("updatedAt").belowOrEqual(cursorUpdatedAt)
+      )
         .reverse()
-        .offset(offset)
         .limit(pageSize)
         .toArray()
       if (page.length === 0) break
-      offset += page.length
-      const namespaceAllowed = page.filter((row) => authorized.read.isAuthorized(row))
+      const fresh = page.filter((row) => {
+        if (seenIds.has(row.id)) return false
+        seenIds.add(row.id)
+        return true
+      })
+      const namespaceAllowed = fresh.filter((row) => authorized.read.isAuthorized(row))
       if (namespaceAllowed.length > 0) {
         const pageVisible = await filterPairedMemories(namespaceAllowed, pairedReader)
         for (const row of pageVisible) {
@@ -242,7 +249,38 @@ export async function readMemoriesDelta(
           if (visible.length >= coldStartLimit) break
         }
       }
-      if (page.length < pageSize) break
+      if (visible.length >= coldStartLimit || page.length < pageSize) break
+      const oldestUpdatedAt = page[page.length - 1]!.updatedAt
+      if (cursorUpdatedAt !== undefined && oldestUpdatedAt >= cursorUpdatedAt) {
+        // Entire page shared one timestamp; process any remaining tied rows and
+        // advance strictly below `oldestUpdatedAt`.
+        const tied = (
+          await getDb().memories.where("updatedAt").equals(oldestUpdatedAt).toArray()
+        ).filter((row) => {
+          if (seenIds.has(row.id)) return false
+          seenIds.add(row.id)
+          return true
+        })
+        const tiedAllowed = tied.filter((row) => authorized.read.isAuthorized(row))
+        if (tiedAllowed.length > 0) {
+          const tiedVisible = await filterPairedMemories(tiedAllowed, pairedReader)
+          for (const row of tiedVisible) {
+            visible.push(row)
+            if (visible.length >= coldStartLimit) break
+          }
+        }
+        if (visible.length >= coldStartLimit) break
+        const nextOlder = await getDb()
+          .memories.where("updatedAt")
+          .below(oldestUpdatedAt)
+          .reverse()
+          .limit(1)
+          .toArray()
+        if (nextOlder.length === 0) break
+        cursorUpdatedAt = nextOlder[0]!.updatedAt
+      } else {
+        cursorUpdatedAt = oldestUpdatedAt
+      }
     }
     if (visible.length === 0) return finalizeDelta("memories", [], 0)
     const dek = await (

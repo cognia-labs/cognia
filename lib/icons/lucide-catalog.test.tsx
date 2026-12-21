@@ -60,6 +60,9 @@ describe("lucide catalog", () => {
     // Render sites index this instead of calling `getLucideIcon`, so the two
     // must answer identically — same component, same cache.
     expect(lucideIcons.Sparkles).toBe(getLucideIcon("Sparkles"))
+    // Legacy lucide-react export aliases (e.g. Code2 -> CodeXml) resolve too.
+    expect(lucideIcons.Code2).toBeDefined()
+    expect("Code2" in lucideIcons).toBe(true)
     expect(lucideIcons.NotAnIcon).toBeUndefined()
   })
 

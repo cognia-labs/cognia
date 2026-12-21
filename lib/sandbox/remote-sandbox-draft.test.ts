@@ -157,6 +157,23 @@ describe("validateProviderDraft", () => {
     }
   })
 
+  it("keeps a preinstalled image pin separate from the installer and rejects collisions", () => {
+    const pin = "sha256:" + "b".repeat(64)
+    const draft = k8s({ imageVolumeBundleDigest: " " + pin + " " })
+    const saved = providerFromDraft(draft, adding)!
+    expect(saved.provider.settings).toHaveProperty("imageVolumeBundleDigest", pin)
+    expect(saved.provider.settings).not.toHaveProperty("singleInitBundleDigest")
+    expect(draftFromProvider(saved.provider).kubernetes.imageVolumeBundleDigest).toBe(pin)
+    expect(
+      providerFromDraft(k8s({ imageVolumeBundleDigest: "  " }), adding)?.provider.settings
+    ).not.toHaveProperty("imageVolumeBundleDigest")
+    draft.kubernetes.singleInitBundleDigest = pin
+    expect(fields(draft)).toEqual(["kubernetes.imageVolumeBundleDigest:bundle_digest_conflict"])
+    expect(providerFromDraft(draft, adding)).toBeUndefined()
+    draft.kubernetes.imageVolumeBundleDigest = "sha256:bad"
+    expect(fields(draft)).toEqual(["kubernetes.imageVolumeBundleDigest:bundle_digest_invalid"])
+  })
+
   it("round-trips a compatible bundle digest independently of standby settings", () => {
     const digest = "sha256:" + "09af".repeat(16)
     const draft = k8s({ singleInitBundleDigest: ` ${digest} ` })

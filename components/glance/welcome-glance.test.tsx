@@ -5,17 +5,17 @@
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react"
 
 jest.mock("@/hooks/glance/use-welcome-glance", () => ({ useWelcomeGlance: jest.fn() }))
-jest.mock("motion/react", () => {
-  const actual = jest.requireActual("motion/react")
-  return { ...actual, useReducedMotion: jest.fn(() => false) }
-})
+jest.mock("@/hooks/ui/use-media-query", () => ({
+  ...jest.requireActual("@/hooks/ui/use-media-query"),
+  usePrefersReducedMotion: jest.fn(() => false),
+}))
 // The editor has its own suite; here only whether the overview opens it.
 jest.mock("./welcome-glance-editor", () => ({
   WelcomeGlanceEditorDialog: ({ open }: { open: boolean }) =>
     open ? <div data-testid="welcome-glance-editor-dialog" /> : null,
 }))
 
-import { useReducedMotion } from "motion/react"
+import { usePrefersReducedMotion } from "@/hooks/ui/use-media-query"
 
 import { useWelcomeGlance, type UseWelcomeGlanceResult } from "@/hooks/glance/use-welcome-glance"
 import { DEFAULT_GLANCE_HOME_SETTINGS } from "@/lib/glance/home-layout"
@@ -27,7 +27,7 @@ import type { GlanceLayoutEntry } from "@cognia/plugin-contract/types/glance/lay
 import { useWelcomeGlanceSlots, WelcomeGlanceOverview } from "./welcome-glance"
 
 const welcomeGlanceMock = useWelcomeGlance as jest.Mock
-const reducedMotionMock = useReducedMotion as jest.Mock
+const reducedMotionMock = usePrefersReducedMotion as jest.Mock
 
 function makeSnapshot(): GlanceSnapshotV1 {
   return {

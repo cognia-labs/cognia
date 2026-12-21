@@ -731,10 +731,7 @@ export async function planIntegrationWrite(
         () => undefined
       )
       const originThread = botEventOriginThread(event, input.host)
-      const origin: ActionReviewPlanOrigin = {
-        ...botPlanOrigin(auth.installation),
-        ...(originThread ? { originThread } : {}),
-      }
+      const origin: ActionReviewPlanOrigin = botPlanOrigin(auth.installation, originThread)
       if (auth.decidedBy === "person") {
         const outbound = outboundOf(ownerRef, origin)
         const receipt =

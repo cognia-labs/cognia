@@ -27,7 +27,8 @@ import { LarkApiError, readAllLarkPages, type LarkPage } from "@cognia/feishu-pr
 import { withLarkAuthedApi, type LarkAuthedApi } from "@/lib/auth-providers/feishu/authed-api"
 import { connectorsHttpRequest } from "@/lib/connectors/tauri/commands"
 import { ExternalSyncRateLimited } from "@/lib/external-services/sync/types"
-import { isTauri } from "@/lib/tauri"
+import { isTauri } from "@/lib/platform/detect"
+import { mapBounded } from "@/lib/utils/map-bounded"
 import { assertIssueSyncSource } from "../kept-copy-source"
 import { KeptCopySourceError } from "@/lib/docs-providers/kept-copy-source"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
@@ -316,12 +317,9 @@ export async function listLarkTasklistTasks(
     `/open-apis/task/v2/tasklists/${encodeURIComponent(tasklistGuid)}/tasks?user_id_type=open_id`,
     MAX_LARK_TASKS
   )
-  const tasks: LarkTask[] = []
-  for (const summary of items) {
-    if (!summary.guid) continue
-    const task = await getLarkTask(api, summary.guid)
-    if (task) tasks.push(task)
-  }
+  const guids = items.map((summary) => summary.guid).filter((guid): guid is string => Boolean(guid))
+  const loaded = await mapBounded(guids, 6, (guid) => getLarkTask(api, guid))
+  const tasks = loaded.filter((task): task is LarkTask => task !== null)
   return { tasks, truncated }
 }
 
@@ -335,13 +333,16 @@ export async function listLarkTasklistTasksPage(
     `/open-apis/task/v2/tasklists/${encodeURIComponent(tasklistGuid)}/tasks?user_id_type=open_id&page_size=${PAGE}${token ? `&page_token=${encodeURIComponent(token)}` : ""}`
   )
   if (page.has_more && !page.page_token) throw new Error("Lark task page token missing")
-  const tasks: LarkTask[] = []
-  for (const summary of page.items ?? []) {
+  const summaries = page.items ?? []
+  const guids = summaries.map((summary) => {
     if (!summary.guid) throw new Error("Lark task id missing")
-    const task = await getLarkTask(api, summary.guid)
+    return summary.guid
+  })
+  const tasks = await mapBounded(guids, 6, async (guid) => {
+    const task = await getLarkTask(api, guid)
     if (!task) throw new Error("Lark task read incomplete")
-    tasks.push(task)
-  }
+    return task
+  })
   return { tasks, ...(page.has_more ? { nextPage: page.page_token } : {}) }
 }
 

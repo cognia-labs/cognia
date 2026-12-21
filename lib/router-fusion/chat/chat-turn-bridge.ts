@@ -15,6 +15,7 @@
  * it was not ledgered. Refusals are answers and are passed through.
  */
 
+import { unledgered as withoutFusion } from "../gate/chat-send"
 import type {
   AppSettings,
   CallAttemptResultEvent,
@@ -200,17 +201,6 @@ export type ResealOutcome =
   | { kind: "refused"; code: string; reasons: string[] }
   /** Router + Fusion is off now, or faulted: the resend goes out unledgered. */
   | { kind: "bypassed"; options: SendOptions }
-
-function withoutFusion(options: SendOptions, bypass: FusionTurnBypass | null): SendOptions {
-  const {
-    ledger: _ledger,
-    routerFusion: _stamp,
-    routerFusionRouting: _inputs,
-    routerFusionBypass: _previous,
-    ...rest
-  } = options
-  return bypass ? { ...rest, routerFusionBypass: bypass } : rest
-}
 
 /**
  * Options sealed by a build that did not keep the turn's routing inputs (a

@@ -9,6 +9,7 @@ import {
 } from "@cognia/agent-config-types/action-review"
 
 import { actionReviewAuthKeyPrefix } from "@/lib/db/action-review-receipts"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 
 import {
   __resetAuthorizedToolCallsForTesting,
@@ -228,6 +229,29 @@ describe("botEventOriginThread", () => {
 describe("planIntegrationWrite", () => {
   describe("plugin", () => {
     const plugin = { kind: "plugin", pluginId: "p1" } as const
+
+    it("keeps a direct local plugin write subject to plugin policy and preserves run provenance", async () => {
+      const personalSink = jest.fn(async () => {})
+      const direct = { ...plugin, localAuthorization: LOCAL_PERSON_RUN } as const
+      const options = deps(enforce, {}, { personalSink })
+      await expect(planIntegrationWrite(write([PR_13], direct), options)).resolves.toMatchObject({
+        action: "park",
+        outbound: { ownerRef: "plugin:p1" },
+      })
+      expect(personalSink).toHaveBeenCalledWith(
+        { hostOrigin: "typed-send" },
+        expect.anything(),
+        undefined,
+        [PR_13]
+      )
+      await planIntegrationWrite(write([PR_13], { ...direct, executionRunId: "run" }), options)
+      expect(personalSink).toHaveBeenLastCalledWith(
+        expect.objectContaining({ executionRunId: "run" }),
+        expect.anything(),
+        undefined,
+        [PR_13]
+      )
+    })
 
     it("parks a write nothing authorized, with the card's recipients", async () => {
       const decision = await planIntegrationWrite(write([PR_13], plugin), deps(enforce))

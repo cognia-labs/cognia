@@ -9,6 +9,7 @@
  * settings page).
  */
 
+import { copyTextToClipboard } from "@/hooks/ui/use-copy"
 import * as React from "react"
 import { useCallback, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
@@ -107,9 +108,7 @@ export function OcrTryItTab({
   const handleCopy = useCallback(
     async (text: string) => {
       if (onCopy) return onCopy(text)
-      if (typeof navigator !== "undefined" && navigator.clipboard) {
-        await navigator.clipboard.writeText(text)
-      }
+      await copyTextToClipboard(text, { scope: "ocr" })
     },
     [onCopy]
   )
@@ -141,6 +140,7 @@ export function OcrTryItTab({
               {file.name}
             </span>
             <span className="text-xs text-muted-foreground">
+              {/* i18n-exempt: KB is a standard file-size unit and MIME types are protocol values */}
               {(file.size / 1024).toFixed(1)} KB · {file.type || "unknown"}
             </span>
             <Button

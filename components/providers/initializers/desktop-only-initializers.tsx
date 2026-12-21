@@ -2,6 +2,7 @@
 
 import dynamic from "next/dynamic"
 import { useEffect, useSyncExternalStore } from "react"
+import { useIsClient } from "@/hooks/ui/use-is-client"
 
 import {
   getBootCapabilitySnapshot,
@@ -12,22 +13,7 @@ import {
 import { isTauri } from "@/lib/native/utils"
 import { getWindowRole, isSecondaryOverlayRole } from "@/lib/platform/window-role"
 
-/**
- * Client-mount probe via `useSyncExternalStore` (not `useState` + effect, which
- * the repo's `react-hooks/set-state-in-effect` lint forbids). The server
- * snapshot is `false` and the client snapshot is `true`, so the first client
- * render matches the prerendered server output (`null`) and only flips to the
- * gated subtree after hydration — no divergence on the shared `out/` bundle.
- */
-const emptySubscribe = () => () => {}
-
-function useIsClient(): boolean {
-  return useSyncExternalStore(
-    emptySubscribe,
-    () => true,
-    () => false
-  )
-}
+// Client-mount gate shared via `@/hooks/ui/use-is-client`.
 
 /**
  * Desktop-only boot initializers, consolidated behind a single runtime Tauri

@@ -106,8 +106,8 @@ export const HOOK_DIALECTS: Readonly<Record<HookDialectId, HookDialect>> = {
     id: "codex",
     label: "Codex",
     // The events of `hooks/codex-hook-events.json` with a Cognia equivalent
-    // (pinned by the test). `PreModelRequest`, `PostModelRequest` and
-    // `Interrupt` have no Cognia hook event and stay blocking.
+    // (pinned by the test). `PreModelRequest` and `PostModelRequest` have no
+    // Cognia hook event and stay blocking.
     events: identity([
       "SessionStart",
       "UserPromptSubmit",
@@ -115,6 +115,7 @@ export const HOOK_DIALECTS: Readonly<Record<HookDialectId, HookDialect>> = {
       "PostToolUse",
       "PermissionRequest",
       "Stop",
+      "Interrupt",
       "SessionEnd",
       "SubagentStart",
       "SubagentStop",
@@ -487,6 +488,10 @@ export function canonicalHooksToDialect(args: {
         block(sink, location, `${dialect.label} cannot enforce Cognia agent selectors`)
         continue
       }
+      if (group.toolKinds) {
+        block(sink, location, `${dialect.label} cannot enforce Cognia toolKinds selectors`)
+        continue
+      }
       const matcher = group.matcher
       const wildcard = matcher === undefined || WILDCARD_MATCHERS.has(matcher.trim())
       if (!wildcard && !dialect.claudeToolNames) {
@@ -523,10 +528,42 @@ export function canonicalHooksToDialect(args: {
           block(sink, location, dialect.commandRule.message)
           continue
         }
+        const handlerIf = "if" in handler ? handler.if : undefined
+        const handlerOnFailure = "onFailure" in handler ? handler.onFailure : undefined
+        if (handlerIf && dialect.id !== "claude-code") {
+          block(
+            sink,
+            location,
+            `${dialect.label} does not evaluate Claude Code handler "if" conditions`
+          )
+          continue
+        }
+        if (handlerOnFailure === "block" && dialect.id !== "claude-code") {
+          block(sink, location, `${dialect.label} does not enforce onFailure: "block"`)
+          continue
+        }
+        const handlerAllowedEnvVars =
+          "allowedEnvVars" in handler && Array.isArray(handler.allowedEnvVars)
+            ? handler.allowedEnvVars
+            : undefined
+        if (handlerAllowedEnvVars?.length && dialect.id !== "claude-code") {
+          block(
+            sink,
+            location,
+            `${dialect.label} does not support Claude Code HTTP allowedEnvVars interpolation`
+          )
+          continue
+        }
         const projected: Record<string, unknown> = { ...handler }
         // A cognia extension other hosts do not read, and one a plugin's
         // entry cannot use anyway (only the user scope may fail closed).
         delete projected.failClosed
+        if (dialect.id !== "claude-code") {
+          if (projected.onFailure === "continue") delete projected.onFailure
+          if (Array.isArray(projected.allowedEnvVars) && projected.allowedEnvVars.length === 0) {
+            delete projected.allowedEnvVars
+          }
+        }
         if (projected.timeout !== undefined)
           projected.timeout = convertTimeout(projected.timeout, "seconds", dialect.timeoutUnit)
         handlers.push(projected)

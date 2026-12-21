@@ -6,7 +6,7 @@
 "use client"
 
 import { memo, useEffect, useId, useState, useSyncExternalStore } from "react"
-import { useReducedMotion } from "motion/react"
+import { usePrefersReducedMotion } from "@/hooks/ui/use-media-query"
 import Image from "next/image"
 import type {
   PetBones,
@@ -67,7 +67,7 @@ export const PetRenderer = memo(function PetRenderer({
   speaking,
   held,
 }: PetRendererProps) {
-  const osReduced = useReducedMotion()
+  const osReduced = usePrefersReducedMotion()
   const reduced = Boolean(reducedMotion ?? osReduced)
   const resolvedSelection: PetSkinSelection = selection ?? { skinId: "svg" }
   // Durable settings use the closed PetSkinSelection union. Keep the legacy

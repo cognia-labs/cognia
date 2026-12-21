@@ -8,6 +8,7 @@
  */
 import { BM25Index } from "@cognia/rag/hybrid-search"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
+import { mapBounded } from "@/lib/utils/map-bounded"
 import type { RetrievalReadingBudget } from "@/types/modules/ports/retrieval-domain"
 import type {
   KnowledgeBaseChunk,
@@ -351,13 +352,21 @@ export function createKnowledgeReader(authority: KnowledgeReaderInput) {
       if (settings.summaryProviderId && settings.summaryMaxChars > 0) {
         const summarize = deps.summarize ?? summaryProviders.get(settings.summaryProviderId)
         if (!summarize) summaryStatus = "unavailable"
-        else
-          for (const node of nodes) {
+        else {
+          const summaryProviderId = settings.summaryProviderId
+          const toSummarize: Array<{
+            order: number
+            node: (typeof nodes)[number]
+            text: string
+          }> = []
+          const outcomesByOrder: Array<"generated" | "failed" | "budget_exhausted" | undefined> = []
+          for (let order = 0; order < nodes.length; order += 1) {
+            const node = nodes[order]!
             request.signal?.throwIfAborted()
             if (node.summary) continue
             const remaining = runBudget.remainingChars()
             if (remaining <= 0) {
-              summaryStatus = "budget_exhausted"
+              outcomesByOrder[order] = "budget_exhausted"
               break
             }
             const text = snapshot.originalText.slice(
@@ -369,25 +378,35 @@ export function createKnowledgeReader(authority: KnowledgeReaderInput) {
               )
             )
             runBudget.debitChars(text.length)
-            try {
-              if (!hasNoLeakingPiiDeep({ title: node.title, text })) {
-                summaryStatus = "failed"
-                continue
-              }
-              node.summary = (
-                await summarize({
-                  ...(request.signal ? { signal: request.signal } : {}),
-                  providerId: settings.summaryProviderId,
-                  title: node.title,
-                  text,
-                  maxChars: settings.summaryMaxChars,
-                })
-              ).slice(0, settings.summaryMaxChars)
-              summaryStatus = "generated"
-            } catch {
-              summaryStatus = "failed"
+            if (!hasNoLeakingPiiDeep({ title: node.title, text })) {
+              outcomesByOrder[order] = "failed"
+              continue
             }
+            toSummarize.push({ order, node, text })
           }
+          if (toSummarize.length > 0) {
+            await mapBounded(toSummarize, 3, async ({ order, node, text }) => {
+              request.signal?.throwIfAborted()
+              try {
+                node.summary = (
+                  await summarize({
+                    ...(request.signal ? { signal: request.signal } : {}),
+                    providerId: summaryProviderId,
+                    title: node.title,
+                    text,
+                    maxChars: settings.summaryMaxChars,
+                  })
+                ).slice(0, settings.summaryMaxChars)
+                outcomesByOrder[order] = "generated"
+              } catch {
+                outcomesByOrder[order] = "failed"
+              }
+            })
+          }
+          for (const outcome of outcomesByOrder) {
+            if (outcome !== undefined) summaryStatus = outcome
+          }
+        }
       }
       // Provider callbacks can await network work; recheck revocation before returning.
       await document({ ...request, generationId: snapshot.generationId })

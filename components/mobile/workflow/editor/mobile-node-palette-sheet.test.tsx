@@ -34,17 +34,17 @@ jest.mock("next-intl", () => ({
 import { MobileNodePaletteSheet } from "./mobile-node-palette-sheet"
 
 describe("<MobileNodePaletteSheet />", () => {
-  it("renders the embedded sidebar when open", () => {
+  it("renders the embedded sidebar when open", async () => {
     render(<MobileNodePaletteSheet open onOpenChange={() => {}} onAdd={() => {}} />)
-    const sidebar = screen.getByTestId("stub-sidebar")
+    const sidebar = await screen.findByTestId("stub-sidebar")
     expect(sidebar).toBeInTheDocument()
     expect(sidebar).toHaveAttribute("data-embedded", "true")
   })
 
-  it("forwards the picked entry to onAdd", () => {
+  it("forwards the picked entry to onAdd", async () => {
     const onAdd = jest.fn()
     render(<MobileNodePaletteSheet open onOpenChange={() => {}} onAdd={onAdd} />)
-    fireEvent.click(screen.getByTestId("stub-sidebar"))
+    fireEvent.click(await screen.findByTestId("stub-sidebar"))
     expect(onAdd).toHaveBeenCalledWith({ kind: "ai.prompt" })
   })
 

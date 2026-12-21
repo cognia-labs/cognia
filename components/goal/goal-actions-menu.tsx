@@ -17,6 +17,7 @@
  * remote-control grant.
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useState } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
@@ -93,7 +94,7 @@ export function GoalActionsMenu({
 
   async function copyObjective() {
     try {
-      await navigator.clipboard.writeText(goal.safeObjective)
+      await writeTextToClipboardOrThrow(goal.safeObjective)
       toast.success(t("actions.copied"))
     } catch {
       toast.error(t("actions.copyFailed"))

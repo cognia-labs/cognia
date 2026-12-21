@@ -35,6 +35,7 @@ import { Channel, invoke } from "@tauri-apps/api/core"
 
 import { isTauri } from "@/lib/tauri"
 import { instrumentHttpFetch } from "@/lib/network/platform-fetch"
+import { headerRecord } from "@/lib/network/proxy-fetch"
 
 export interface StreamingFetchOptions extends RequestInit {
   /** Bounds the response *head* only. A stream body is unbounded by design. */
@@ -109,17 +110,6 @@ function base64ToBytes(value: string): Uint8Array {
   const bytes = new Uint8Array(binary.length)
   for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
   return bytes
-}
-
-function headerRecord(headers: Headers): Record<string, string> {
-  const result: Record<string, string> = {}
-  headers.forEach((value, key) => {
-    if (key.toLowerCase() === "proxy-authorization") {
-      throw new Error("Proxy-Authorization is reserved for the native proxy connector")
-    }
-    result[key] = value
-  })
-  return result
 }
 
 async function bodyBase64(request: Request): Promise<string | undefined> {

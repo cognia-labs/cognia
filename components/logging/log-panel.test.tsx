@@ -384,10 +384,10 @@ describe("LogPanel — composition", () => {
     expect(screen.queryByTestId("stub-timeline")).not.toBeInTheDocument()
   })
 
-  it("renders dashboard instead of virtualized list when viewMode=dashboard", () => {
+  it("renders dashboard instead of virtualized list when viewMode=dashboard", async () => {
     mockUseLogPanelFilters.mockReturnValue(defaultFilterState({ viewMode: "dashboard" }))
     render(<LogPanel />)
-    expect(screen.getByTestId("stub-dashboard")).toBeInTheDocument()
+    expect(await screen.findByTestId("stub-dashboard")).toBeInTheDocument()
     expect(screen.queryByTestId("stub-virtualized-list")).not.toBeInTheDocument()
   })
 })

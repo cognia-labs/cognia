@@ -13,6 +13,7 @@ import {
   listGithubIssues,
   upsertGithubIssues,
 } from "@/lib/db/github-issue-mirror"
+import Dexie from "dexie"
 import { getDb } from "@/lib/db/schema"
 import type { GithubIssueMirrorRow } from "@/lib/db/github-issue-mirror-types"
 import type { DerivedDataTarget } from "@/lib/external-services/derived-data-registry"
@@ -256,7 +257,10 @@ export async function prepareGithubMirrorSync(
         const current = (await table.get(target.key)) as
           (ExternalSyncTarget & GithubMirrorSyncOwnership) | undefined
         if (current?.mirrorRunToken !== target.mirrorRunToken) return
-        await db.externalSyncSeen.filter((row) => row.key === target.key).delete()
+        await db.externalSyncSeen
+          .where("[key+generation]")
+          .between([target.key, Dexie.minKey], [target.key, Dexie.maxKey])
+          .delete()
         await table.delete(target.key)
       })
     }

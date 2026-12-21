@@ -251,9 +251,7 @@ export async function tickActiveWorkspaceBackfills(): Promise<number> {
   if (!config.enabled || config.temporary || !config.mineProjectContext) return 0
   const db = getDb()
   if (!db.projectMiningRuns) return 0
-  const runs = await db.projectMiningRuns
-    .filter((run) => run.status === "queued" || run.status === "running")
-    .toArray()
+  const runs = await db.projectMiningRuns.where("status").anyOf(["queued", "running"]).toArray()
   if (runs.length === 0) return 0
   let enqueuedRuns = 0
   const seenProjects = new Set<string>()

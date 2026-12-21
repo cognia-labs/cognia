@@ -21,6 +21,7 @@ export { throwIfGoogleRequestAborted, withGoogleRequestAbort }
 
 import { isTauri } from "@/lib/platform/detect"
 import { connectorsHttpRequest } from "@/lib/connectors/tauri/commands"
+import { lowerHeaders } from "@/lib/utils/headers"
 import { readBodyBounded, isResponseTooLarge } from "@cognia/web-search/bounded-response"
 import { DocsProviderError } from "@/lib/docs-providers/types"
 import { MAX_REMOTE_DOC_RESPONSE_BYTES } from "@/lib/docs-providers/limits"
@@ -45,18 +46,6 @@ export interface GoogleHttpResponse {
 export type GoogleHttpFn = (request: GoogleHttpRequest) => Promise<GoogleHttpResponse>
 
 const DEFAULT_TIMEOUT_MS = 30_000
-
-function lowerHeaders(
-  headers: Iterable<[string, string]> | Record<string, unknown>
-): Record<string, string> {
-  const out: Record<string, string> = {}
-  const entries: Iterable<[string, unknown]> =
-    typeof (headers as Iterable<[string, string]>)[Symbol.iterator] === "function"
-      ? (headers as Iterable<[string, string]>)
-      : Object.entries(headers as Record<string, unknown>)
-  for (const [k, v] of entries) out[k.toLowerCase()] = typeof v === "string" ? v : String(v)
-  return out
-}
 
 async function fetchTransport(request: GoogleHttpRequest): Promise<GoogleHttpResponse> {
   throwIfGoogleRequestAborted(request.signal)

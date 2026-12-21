@@ -15,6 +15,7 @@
  * row entirely so the channel falls back to its adapter defaults.
  */
 
+import { parsePositiveInt, parsePositiveInt as parseSlaMinutes } from "@/lib/utils/common-helpers"
 import { useEffect, useMemo, useState } from "react"
 import type { Character, Team } from "@cognia/agent-config-types"
 import { useTranslations } from "next-intl"
@@ -132,24 +133,9 @@ function deriveSkillMode(value: ConversationOverrideRow["allowedBuiltInSkillIds"
   return "whitelist"
 }
 
-/** Parse the SLA-minutes text buffer into a positive integer, or undefined. */
-function parseSlaMinutes(buffer: string): number | undefined {
-  const trimmed = buffer.trim()
-  if (!trimmed) return undefined
-  const n = Number(trimmed)
-  return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined
-}
-
 function parseActivationTtlMs(buffer: string): number | undefined {
   const hours = Number(buffer.trim())
   return Number.isFinite(hours) && hours > 0 ? Math.round(hours * 3_600_000) : undefined
-}
-
-function parsePositiveInt(buffer: string): number | undefined {
-  const trimmed = buffer.trim()
-  if (!trimmed) return undefined
-  const n = Number(trimmed)
-  return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined
 }
 
 function parseKeywordList(buffer: string): string[] {

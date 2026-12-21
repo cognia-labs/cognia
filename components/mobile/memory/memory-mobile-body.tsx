@@ -24,7 +24,7 @@
  * A device that owns its store has nothing to pull, so it re-reads instead.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import {
@@ -121,6 +121,15 @@ export function MemoryMobileBody({ initialSelectedId, projectId }: MemoryMobileB
     await runSyncDown({ only: ["memories"] }).catch(() => undefined)
   }
 
+  const { pin, archive, restore, requestDelete } = state
+  const handlePinToggle = useCallback(
+    (id: string, pinned: boolean) => pin([id], pinned),
+    [pin]
+  )
+  const handleArchive = useCallback((id: string) => void archive([id]), [archive])
+  const handleRestore = useCallback((id: string) => void restore([id]), [restore])
+  const handleDelete = useCallback((id: string) => requestDelete([id]), [requestDelete])
+
   const list =
     state.isLoading ? (
       <ListSkeleton rows={5} testId="mobile-memory-loading" />
@@ -171,12 +180,12 @@ export function MemoryMobileBody({ initialSelectedId, projectId }: MemoryMobileB
                 onOpen={state.open}
                 onToggleSelect={state.toggleSelect}
                 onStartSelecting={state.startSelecting}
-                onPinToggle={(id, pinned) => state.pin([id], pinned)}
-                onArchive={(id) => void state.archive([id])}
-                onRestore={(id) => void state.restore([id])}
+                onPinToggle={handlePinToggle}
+                onArchive={handleArchive}
+                onRestore={handleRestore}
                 onMove={state.setMoveId}
                 onCopy={state.copyText}
-                onDelete={(id) => state.requestDelete([id])}
+                onDelete={handleDelete}
               />
             </div>
           )

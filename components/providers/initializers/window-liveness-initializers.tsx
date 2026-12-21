@@ -1,30 +1,14 @@
 "use client"
 
 import dynamic from "next/dynamic"
-import { useSyncExternalStore } from "react"
+import { useIsClient } from "@/hooks/ui/use-is-client"
 
 import { isTauri } from "@/lib/native/utils"
 import { getWindowRole, isSecondaryOverlayRole } from "@/lib/platform/window-role"
 import { WindowControls } from "@/components/desktop/window-controls"
 import { WindowShowInitializer } from "./window-show-initializer"
 
-/**
- * Client-mount probe via `useSyncExternalStore` (not `useState` + effect, which
- * the repo's `react-hooks/set-state-in-effect` lint forbids). The server
- * snapshot is `false` and the client snapshot is `true`, so the first client
- * render matches the prerendered server output (`null`) and only flips to the
- * gated subtree after hydration — no divergence on the shared `out/` bundle.
- * Mirrors `DesktopOnlyInitializers`.
- */
-const emptySubscribe = () => () => {}
-
-function useIsClient(): boolean {
-  return useSyncExternalStore(
-    emptySubscribe,
-    () => true,
-    () => false
-  )
-}
+// Client-mount gate shared via `@/hooks/ui/use-is-client`.
 
 // The remaining desktop helpers are `next/dynamic(ssr: false)` so the browser dev server (where the
 // Tauri gate below is false) never fetches — and therefore never compiles —

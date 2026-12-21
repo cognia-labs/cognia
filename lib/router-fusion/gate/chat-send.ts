@@ -39,7 +39,10 @@ export interface PrepareRouterFusionSendInput {
   loadHost?: () => Promise<RouterFusionHost>
 }
 
-function unledgered(options: SendOptions, bypass: SendOptions["routerFusionBypass"]): SendOptions {
+export function unledgered(
+  options: SendOptions,
+  bypass: SendOptions["routerFusionBypass"] | null
+): SendOptions {
   const {
     ledger: _ledger,
     routerFusion: _stamp,

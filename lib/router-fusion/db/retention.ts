@@ -189,45 +189,86 @@ async function pruneRunBatch(
       db.fusionDelegateSteps,
     ],
     async () => {
-      for (const runId of runIds) {
-        const run = await db.fusionRuns.get(runId)
-        if (!run || !endedBefore(run, cutoff)) continue
-        const openAttempts = await db.fusionCallAttempts
-          .where("runId")
-          .equals(runId)
-          .filter((attempt) => OPEN_ATTEMPT_STATES.has(attempt.state))
-          .count()
-        const openReservations = await db.fusionReservations
-          .where("runId")
-          .equals(runId)
-          .filter((reservation) => isActiveReservation(reservation.state))
-          .count()
-        const pendingEffects = await db.fusionOutbox
-          .where("runId")
-          .equals(runId)
-          .filter((effect) => effect.status === "pending" || effect.status === "deadletter")
-          .count()
-        const locks = await db.fusionSessionLocks.where("runId").equals(runId).count()
-        if (openAttempts + openReservations + pendingEffects + locks > 0) {
-          report.runsKept += 1
-          continue
-        }
-        report.runEvents += await db.fusionRunEvents.where("runId").equals(runId).delete()
-        report.callAttempts += await db.fusionCallAttempts.where("runId").equals(runId).delete()
-        report.reservations += await db.fusionReservations.where("runId").equals(runId).delete()
-        report.routeDecisions += await db.fusionRouteDecisions.where("runId").equals(runId).delete()
-        report.outbox += await db.fusionOutbox.where("runId").equals(runId).delete()
-        report.feedback += await db.fusionFeedback.where("runId").equals(runId).delete()
-        report.toolOperations += await db.fusionToolOperations.where("runId").equals(runId).delete()
-        // The step journal goes in the SAME transaction as the run, never on a
-        // window of its own: a journal that outlived its run would keep
-        // workspace-derived receipts with nothing to replay, and one that went
-        // first would let a resume re-run an acceptance command or an apply
-        // (REC-06).
-        report.delegateSteps += await db.fusionDelegateSteps.where("runId").equals(runId).delete()
-        await db.fusionRuns.delete(runId)
-        report.runs += 1
+      if (runIds.length === 0) return
+      const runRows = await db.fusionRuns.bulkGet([...runIds])
+      const eligibleIds: string[] = []
+      for (let i = 0; i < runIds.length; i += 1) {
+        const run = runRows[i]
+        if (run && endedBefore(run, cutoff)) eligibleIds.push(runIds[i]!)
       }
+      if (eligibleIds.length === 0) return
+
+      const [openAttemptRows, openReservationRows, pendingOutboxRows, lockRows] = await Promise.all(
+        [
+          db.fusionCallAttempts
+            .where("runId")
+            .anyOf(eligibleIds)
+            .filter((attempt) => OPEN_ATTEMPT_STATES.has(attempt.state))
+            .toArray(),
+          db.fusionReservations
+            .where("runId")
+            .anyOf(eligibleIds)
+            .filter((reservation) => isActiveReservation(reservation.state))
+            .toArray(),
+          db.fusionOutbox
+            .where("runId")
+            .anyOf(eligibleIds)
+            .filter((effect) => effect.status === "pending" || effect.status === "deadletter")
+            .toArray(),
+          db.fusionSessionLocks.where("runId").anyOf(eligibleIds).toArray(),
+        ]
+      )
+      const openAttemptRuns = new Set(openAttemptRows.map((row) => row.runId))
+      const openReservationRuns = new Set(openReservationRows.map((row) => row.runId))
+      const pendingOutboxRuns = new Set(pendingOutboxRows.map((row) => row.runId))
+      const lockedRuns = new Set(lockRows.map((row) => row.runId))
+
+      const deletableIds: string[] = []
+      for (const runId of eligibleIds) {
+        if (
+          openAttemptRuns.has(runId) ||
+          openReservationRuns.has(runId) ||
+          pendingOutboxRuns.has(runId) ||
+          lockedRuns.has(runId)
+        ) {
+          report.runsKept += 1
+        } else {
+          deletableIds.push(runId)
+        }
+      }
+      if (deletableIds.length === 0) return
+
+      const [
+        runEvents,
+        callAttempts,
+        reservations,
+        routeDecisions,
+        outbox,
+        feedback,
+        toolOperations,
+        delegateSteps,
+      ] = await Promise.all([
+        db.fusionRunEvents.where("runId").anyOf(deletableIds).delete(),
+        db.fusionCallAttempts.where("runId").anyOf(deletableIds).delete(),
+        db.fusionReservations.where("runId").anyOf(deletableIds).delete(),
+        db.fusionRouteDecisions.where("runId").anyOf(deletableIds).delete(),
+        db.fusionOutbox.where("runId").anyOf(deletableIds).delete(),
+        db.fusionFeedback.where("runId").anyOf(deletableIds).delete(),
+        db.fusionToolOperations.where("runId").anyOf(deletableIds).delete(),
+        // The step journal goes in the SAME transaction as the run, never on a
+        // window of its own (REC-06).
+        db.fusionDelegateSteps.where("runId").anyOf(deletableIds).delete(),
+      ])
+      await db.fusionRuns.bulkDelete(deletableIds)
+      report.runEvents += runEvents
+      report.callAttempts += callAttempts
+      report.reservations += reservations
+      report.routeDecisions += routeDecisions
+      report.outbox += outbox
+      report.feedback += feedback
+      report.toolOperations += toolOperations
+      report.delegateSteps += delegateSteps
+      report.runs += deletableIds.length
     }
   )
 }
@@ -274,8 +315,9 @@ async function pruneExpiredJournals(db: FusionDB, now: number): Promise<number> 
     .filter((run) => endedBefore(run, cutoff))
     .primaryKeys()
   let deleted = 0
-  for (const runId of runIds) {
-    deleted += await db.fusionRunEvents.where("runId").equals(runId).delete()
+  for (let start = 0; start < runIds.length; start += RUN_BATCH) {
+    const batch = runIds.slice(start, start + RUN_BATCH)
+    deleted += await db.fusionRunEvents.where("runId").anyOf(batch).delete()
   }
   return deleted
 }

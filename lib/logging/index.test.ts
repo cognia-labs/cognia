@@ -5,13 +5,11 @@
  * named exports exist, exercise the convenience `log` and `loggers` objects.
  */
 
-import "fake-indexeddb/auto"
-import { IDBFactory } from "fake-indexeddb"
+import "@/lib/db/sqlite-indexeddb/auto"
+import { installSqliteIndexedDb } from "@/lib/db/sqlite-indexeddb"
 
 beforeEach(() => {
-  const factory = new IDBFactory()
-  ;(globalThis as { indexedDB: IDBFactory }).indexedDB = factory
-  ;(window as unknown as { indexedDB: IDBFactory }).indexedDB = factory
+  installSqliteIndexedDb({ mode: "memory" })
 })
 
 describe("logger index exports", () => {

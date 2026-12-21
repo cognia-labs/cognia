@@ -93,6 +93,8 @@ export interface KubernetesProviderSettings {
   maxConcurrentPrepares?: number
   /** Only this pinned agent bundle can use a single init container with install --stage all. */
   singleInitBundleDigest?: string
+  /** Only this pinned, preinstalled OCI root may mount as a read-only image volume. */
+  imageVolumeBundleDigest?: string
   /** Lifetime of each single-use standby Pod in seconds (10–300). Omit to disable. */
   prewarmSecs?: number
   /** Per-provider standby cap (1–4, default 1). Inactive without prewarmSecs. */

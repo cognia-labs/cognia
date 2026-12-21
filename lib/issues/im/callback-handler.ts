@@ -181,9 +181,9 @@ export function actorFromUser(user: HandleIssueActionInput["user"]): IssueActor 
 /** Every binding on the same surface (the card's other buttons). */
 export async function deleteSiblingBindings(adapterId: string, surfaceId: string): Promise<void> {
   const keys = await getDb()
-    .connectorCallbackBindings.where("adapterId")
-    .equals(adapterId)
-    .filter((row) => row.surfaceId === surfaceId)
+    .connectorCallbackBindings.where("surfaceId")
+    .equals(surfaceId)
+    .filter((row) => row.adapterId === adapterId)
     .primaryKeys()
   if (keys.length === 0) return
   await getDb().connectorCallbackBindings.bulkDelete(keys as string[])
@@ -401,9 +401,9 @@ export async function handleIssueActionCallback(
         })
         if (updated !== 1) return { kind: "already_handled" as const }
         await db.connectorCallbackBindings
-          .where("adapterId")
-          .equals(input.adapterId)
-          .filter((row) => row.surfaceId === input.binding.surfaceId)
+          .where("surfaceId")
+          .equals(input.binding.surfaceId)
+          .filter((row) => row.adapterId === input.adapterId)
           .modify({ consumedAt: claimNow })
         return { kind: "claimed" as const, proof: proof! }
       })
@@ -463,9 +463,9 @@ export async function handleIssueActionCallback(
           await db.connectorCallbackBindings.update(sourceId, { consumedAt: cancelNow })
         }
         await db.connectorCallbackBindings
-          .where("adapterId")
-          .equals(input.adapterId)
-          .filter((row) => row.surfaceId === input.binding.surfaceId)
+          .where("surfaceId")
+          .equals(input.binding.surfaceId)
+          .filter((row) => row.adapterId === input.adapterId)
           .modify({ consumedAt: cancelNow })
         return true
       })

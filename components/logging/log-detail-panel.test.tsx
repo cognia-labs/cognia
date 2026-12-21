@@ -3,7 +3,7 @@
  */
 
 import React from "react"
-import { render, screen, fireEvent, act } from "@testing-library/react"
+import { render, screen, fireEvent, act, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { TooltipProvider } from "@/components/ui/tooltip"
 
@@ -535,12 +535,12 @@ describe("LogDetailPanel — prev/next navigation", () => {
 })
 
 describe("LogDetailPanel — lazy JSON copy", () => {
-  it("serializes log.data only when the copy button is clicked", () => {
+  it("serializes log.data only when the copy button is clicked", async () => {
     const data = { nested: { value: 42 } }
     renderPanel({ log: makeLog({ data }) })
     const copyJson = screen.getByText("Copy JSON").closest("button") as HTMLButtonElement
     fireEvent.click(copyJson)
-    expect(mockWriteText).toHaveBeenCalledWith(JSON.stringify(data, null, 2))
+    await waitFor(() => expect(mockWriteText).toHaveBeenCalledWith(JSON.stringify(data, null, 2)))
   })
 })
 

@@ -11,6 +11,7 @@
  * user (group chats, never-seen contacts) show an empty state.
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
@@ -216,7 +217,7 @@ function HostOwnerBindingSection({ primary }: { primary: PlatformIdentityRow }) 
   async function handleCopyCommand() {
     if (!issuedCode) return
     try {
-      await navigator.clipboard.writeText(issuedCode.commandText)
+      await writeTextToClipboardOrThrow(issuedCode.commandText)
       toast.success(t("hostOwner.codeCopied"))
     } catch {
       toast.error(t("errors.unexpected"))

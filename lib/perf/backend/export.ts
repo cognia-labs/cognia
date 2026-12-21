@@ -9,19 +9,10 @@
  */
 
 import { downloadFile } from "@/lib/files/download"
+import { csvEscape } from "@/lib/utils/csv"
 import type { PerfFrame, ProcessSample, SpanSnapshot } from "./types"
 
 export type PerfExportFormat = "json" | "csv-processes" | "csv-hotspots"
-
-/** RFC-4180 cell escaping: wrap in quotes and double embedded quotes. */
-function csvEscape(value: unknown): string {
-  if (value === null || value === undefined) return ""
-  const s = typeof value === "string" ? value : String(value)
-  if (s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
-    return `"${s.replace(/"/g, '""')}"`
-  }
-  return s
-}
 
 const PROCESS_COLUMNS: (keyof ProcessSample)[] = [
   "pid",

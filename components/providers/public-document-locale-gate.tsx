@@ -1,5 +1,6 @@
 "use client"
 
+import { NOOP_SUBSCRIBE as NEVER_CHANGES } from "@/hooks/ui/use-is-client"
 import { useSyncExternalStore } from "react"
 import { NextIntlClientProvider } from "next-intl"
 import { startupMessages } from "@/i18n/messages"
@@ -7,7 +8,6 @@ import { usePublicDocumentLocale } from "@/hooks/ui/use-public-document-locale"
 import { deviceTimeZone } from "@/lib/profile/timezone"
 import { LocaleReadyContext } from "./full-messages-gate"
 
-const NEVER_CHANGES = () => () => {}
 const serverTimeZone = () => "UTC"
 
 /**

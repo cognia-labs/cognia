@@ -246,12 +246,12 @@ describe("MessageActionSheet", () => {
     expect(screen.queryByTestId("message-action-sheet")).not.toBeInTheDocument()
   })
 
-  it("renders Copy and Share rows when a message is provided", () => {
+  it("renders Copy and Share rows when a message is provided", async () => {
     renderSheet(makeMessage("hello"), jest.fn())
     expect(screen.getByTestId("message-action-copy")).toBeInTheDocument()
     expect(screen.getByTestId("message-action-share")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("message-action-share-card"))
-    expect(screen.getByTestId("quote-card-dialog")).toBeInTheDocument()
+    expect(await screen.findByTestId("quote-card-dialog")).toBeInTheDocument()
   })
 
   it("shows a per-message usage footer for assistant messages with usage metadata", () => {

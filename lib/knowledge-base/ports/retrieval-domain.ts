@@ -18,6 +18,7 @@
  */
 
 import { hasNoLeakingPii } from "@cognia/redact"
+import { LruCache } from "@/lib/utils/lru"
 import {
   getKnowledgeBaseChunksByVectorDocIds,
   getKnowledgeBasesByIds,
@@ -63,7 +64,7 @@ const rowOrigins = new WeakMap<
   { chunk: KnowledgeBaseChunk; source: KnowledgeBaseSource }
 >()
 /** Which base each vector collection belongs to, for reporting a failed one. */
-const collectionOwners = new Map<string, string>()
+const collectionOwners = new LruCache<string, string>({ maxEntries: 256 })
 
 function citationFor(
   chunk: KnowledgeBaseChunk,

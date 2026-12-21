@@ -29,6 +29,7 @@
 
 import { Fragment, memo, useCallback, useId, useRef, useState, type ReactNode } from "react"
 import { useFormatter, useTranslations } from "next-intl"
+import { copyTextToClipboard } from "@/hooks/ui/use-copy"
 import { toast } from "sonner"
 import { endOfDay, startOfDay } from "date-fns"
 import type { DateRange } from "react-day-picker"
@@ -457,26 +458,9 @@ function LogPanelToolbarImpl({
   const openingCustomRangeRef = useRef(false)
   const handleCopyShareUrl = useCallback(async () => {
     if (typeof window === "undefined") return
-    const url = window.location.href
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(url)
-      } else {
-        // Fallback for environments without async clipboard (older browsers / JSDOM).
-        const ta = document.createElement("textarea")
-        ta.value = url
-        ta.setAttribute("readonly", "")
-        ta.style.position = "absolute"
-        ta.style.left = "-9999px"
-        document.body.appendChild(ta)
-        ta.select()
-        document.execCommand("copy")
-        document.body.removeChild(ta)
-      }
-      toast.success(t("panel.shareUrlCopied"))
-    } catch {
-      toast.error(t("panel.shareUrlFailed"))
-    }
+    const ok = await copyTextToClipboard(window.location.href, { scope: "logging" })
+    if (ok) toast.success(t("panel.shareUrlCopied"))
+    else toast.error(t("panel.shareUrlFailed"))
   }, [t])
   const [pendingRange, setPendingRange] = useState<DateRange | undefined>(() =>
     customTimeRange ? { from: customTimeRange.start, to: customTimeRange.end } : undefined

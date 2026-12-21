@@ -14,7 +14,7 @@ import type {
   McpUiResourcePermissions,
 } from "@modelcontextprotocol/ext-apps/app-bridge"
 import { useLocale, useTranslations } from "next-intl"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 
 import {
   evaluateMcpAppSandbox,
@@ -92,10 +92,14 @@ function safeExternalUrl(value: string): URL | undefined {
 
 /** Evaluate sandbox policy and mount a sandboxed iframe session for an MCP App HTML document. */
 export function McpAppFrame(props: McpAppFrameProps) {
-  const policy = evaluateMcpAppSandbox(props.csp, props.permissions, props.approvals)
+  const { html, csp, permissions, approvals, provenance } = props
+  const policy = useMemo(
+    () => evaluateMcpAppSandbox(csp, permissions, approvals),
+    [csp, permissions, approvals]
+  )
   // A new document needs a fresh iframe and proxy handshake. Parent renders
   // often replace equivalent approval/provenance objects and tool callbacks.
-  const key = JSON.stringify([props.html, policy, props.provenance])
+  const key = useMemo(() => JSON.stringify([html, policy, provenance]), [html, policy, provenance])
   return <McpAppSession key={key} {...props} policy={policy} />
 }
 
@@ -158,6 +162,12 @@ function McpAppSession(
     if (!policy.allowed || !iframeRef.current?.contentWindow) return
     let disposed = false
     let bridge: AppBridge | undefined
+    let closed = false
+    const closeBridge = () => {
+      if (closed || !bridge) return
+      closed = true
+      void bridge.close().catch(() => undefined)
+    }
 
     void import("@modelcontextprotocol/ext-apps/app-bridge")
       .then(async ({ AppBridge, PostMessageTransport }) => {
@@ -213,11 +223,13 @@ function McpAppSession(
           return {}
         }
         bridge.onsizechange = ({ height: requestedHeight }) => {
+          if (disposed) return
           if (requestedHeight) setHeight(Math.min(1_200, Math.max(120, requestedHeight)))
         }
         bridge.onrequestdisplaymode = async ({ mode }) => {
-          const supported = latest.current.availableDisplayModes ?? DEFAULT_DISPLAY_MODES
           const current = latest.current.displayMode ?? "inline"
+          if (disposed) return { mode: current }
+          const supported = latest.current.availableDisplayModes ?? DEFAULT_DISPLAY_MODES
           if (!supported.includes(mode)) return { mode: current }
           const next = latest.current.onRequestDisplayMode
             ? await latest.current.onRequestDisplayMode(mode)
@@ -225,6 +237,7 @@ function McpAppSession(
           return { mode: next }
         }
         bridge.onsandboxready = () => {
+          if (disposed) return
           void bridge?.sendSandboxResourceReady({
             html: injectMcpAppCsp(html, policy.csp),
             sandbox: policy.sandbox,
@@ -248,7 +261,11 @@ function McpAppSession(
           if (toolResult) void bridge?.sendToolResult(toolResult as never)
         }
         await bridge.connect(new PostMessageTransport(target, target))
-        if (!disposed) setProxyHtml(MCP_APP_SANDBOX_PROXY_HTML)
+        if (disposed) {
+          closeBridge()
+          return
+        }
+        setProxyHtml(MCP_APP_SANDBOX_PROXY_HTML)
       })
       .catch(() => {
         if (!disposed) setRuntimeError(true)
@@ -257,7 +274,7 @@ function McpAppSession(
     return () => {
       disposed = true
       initialized.current = undefined
-      void bridge?.close()
+      closeBridge()
     }
   }, [html, policy, provenance])
 

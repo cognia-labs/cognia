@@ -1,7 +1,8 @@
 "use client"
 
 import dynamic from "next/dynamic"
-import { useEffect, useSyncExternalStore } from "react"
+import { useEffect } from "react"
+import { useIsClient } from "@/hooks/ui/use-is-client"
 
 import { isMobile } from "@/lib/capacitor/_shared"
 import { registerNativePlugins } from "@/lib/capacitor/register-plugins"
@@ -32,21 +33,7 @@ export function MobileNativeSplashInitializer() {
   return isClient && isMobile() ? <BarcodeScannerOverlay /> : null
 }
 
-/**
- * Client-mount probe via `useSyncExternalStore` (not `useState` + effect, which
- * the repo's `react-hooks/set-state-in-effect` lint forbids). Server snapshot
- * `false`, client snapshot `true`, so the first client render matches the
- * prerendered server output (`null`) before flipping post-hydration.
- */
-const emptySubscribe = () => () => {}
-
-function useIsClient(): boolean {
-  return useSyncExternalStore(
-    emptySubscribe,
-    () => true,
-    () => false
-  )
-}
+// Client-mount gate shared via `@/hooks/ui/use-is-client`.
 
 /**
  * Capacitor-only boot surfaces, consolidated behind a single runtime mobile

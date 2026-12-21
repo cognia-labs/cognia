@@ -290,14 +290,19 @@ export function IslandShell() {
     ((((hovering || focused) && !manuallyCollapsed) || pinnedOpen) && !empty) || forceExpanded
   if (!expanded && pinnedRowId) setPinnedRowId(null)
 
-  const collapse = () => {
+  const collapse = useCallback(() => {
     setPinnedRowId(null)
     setPinnedOpen(false)
     setManuallyCollapsed(true)
     setDismissedAttention(attentionKeys)
     if (announced) setAcknowledged((keys) => [...keys, announcementKey(announced)])
     pillRef.current?.focus({ preventScroll: true })
-  }
+  }, [announced, attentionKeys])
+
+  const collapseRef = useRef(collapse)
+  useEffect(() => {
+    collapseRef.current = collapse
+  }, [collapse])
 
   // Which row, if any, may receive detail right now. `click-to-reveal` needs an
   // explicit pin. `hover` lets an expanded island reveal its top row. Under
@@ -377,11 +382,11 @@ export function IslandShell() {
     const onKeyDown = (event: KeyboardEvent) => {
       // An editor inside the island may handle Escape itself first.
       if (event.key !== "Escape" || event.defaultPrevented) return
-      collapse()
+      collapseRef.current()
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  })
+  }, [expanded])
 
   // Measure the content, drive the card's animated height, and report the
   // window size, all in one layout effect because they must agree.

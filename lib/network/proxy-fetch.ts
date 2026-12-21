@@ -128,7 +128,7 @@ function nullBodyFor(status: number, method: string, bodyBase64: string): ArrayB
   return base64ToArrayBuffer(bodyBase64)
 }
 
-function headerRecord(headers: Headers): Record<string, string> {
+export function headerRecord(headers: Headers): Record<string, string> {
   const result: Record<string, string> = {}
   headers.forEach((value, key) => {
     if (key.toLowerCase() === "proxy-authorization") {

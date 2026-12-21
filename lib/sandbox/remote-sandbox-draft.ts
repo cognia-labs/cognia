@@ -70,6 +70,7 @@ export interface KubernetesDraft {
   serviceAccountName: string
   podReadyTimeoutSecs: string
   singleInitBundleDigest: string
+  imageVolumeBundleDigest: string
   prewarmSecs: string
   prewarmMaxPods: string
   maxConcurrentPrepares: string
@@ -120,6 +121,7 @@ export type ProviderDraftField =
   | "kubernetes.serviceAccountName"
   | "kubernetes.podReadyTimeoutSecs"
   | "kubernetes.singleInitBundleDigest"
+  | "kubernetes.imageVolumeBundleDigest"
   | "kubernetes.prewarmSecs"
   | "kubernetes.prewarmMaxPods"
   | "kubernetes.maxConcurrentPrepares"
@@ -137,6 +139,7 @@ export type ProviderDraftProblemCode =
   | "namespace_invalid"
   | "name_invalid"
   | "bundle_digest_invalid"
+  | "bundle_digest_conflict"
   | "node_selector_invalid"
 
 export interface ProviderDraftProblem {
@@ -192,6 +195,7 @@ export function emptyProviderDraft(kind: SandboxProviderKind = "e2b"): ProviderD
       serviceAccountName: "",
       podReadyTimeoutSecs: String(DEFAULT_KUBERNETES_POD_READY_TIMEOUT_SECS),
       singleInitBundleDigest: "",
+      imageVolumeBundleDigest: "",
       prewarmSecs: "",
       prewarmMaxPods: "",
       maxConcurrentPrepares: "",
@@ -264,6 +268,7 @@ export function draftFromProvider(provider: SandboxProviderConfig): ProviderDraf
         .join("\n"),
       serviceAccountName: s.serviceAccountName ?? "",
       singleInitBundleDigest: s.singleInitBundleDigest ?? "",
+      imageVolumeBundleDigest: s.imageVolumeBundleDigest ?? "",
       prewarmSecs: String(s.prewarmSecs ?? ""),
       prewarmMaxPods: String(s.prewarmMaxPods ?? ""),
       maxConcurrentPrepares: String(s.maxConcurrentPrepares ?? ""),
@@ -459,6 +464,12 @@ export function validateProviderDraft(
     if (digest && !BUNDLE_DIGEST.test(digest)) {
       problems.push({ field: "kubernetes.singleInitBundleDigest", code: "bundle_digest_invalid" })
     }
+    const installed = k8s.imageVolumeBundleDigest.trim()
+    if (installed && !BUNDLE_DIGEST.test(installed)) {
+      problems.push({ field: "kubernetes.imageVolumeBundleDigest", code: "bundle_digest_invalid" })
+    } else if (installed && installed === digest) {
+      problems.push({ field: "kubernetes.imageVolumeBundleDigest", code: "bundle_digest_conflict" })
+    }
     if (k8s.prewarmSecs.trim()) {
       inRange("kubernetes.prewarmSecs", k8s.prewarmSecs, PREWARM_SECS, problems)
     }
@@ -561,6 +572,7 @@ export function providerFromDraft(
   const nodeSelector = parseNodeSelector(k8s.nodeSelector) as Record<string, string>
   const kubeContext = k8s.connection === "kubeconfig" ? k8s.context.trim() : ""
   const singleInitBundleDigest = k8s.singleInitBundleDigest.trim()
+  const imageVolumeBundleDigest = k8s.imageVolumeBundleDigest.trim()
   return {
     provider: {
       ...base,
@@ -577,6 +589,7 @@ export function providerFromDraft(
           : {}),
         podReadyTimeoutSecs: Number(k8s.podReadyTimeoutSecs.trim()),
         ...(singleInitBundleDigest ? { singleInitBundleDigest } : {}),
+        ...(imageVolumeBundleDigest ? { imageVolumeBundleDigest } : {}),
         ...(k8s.prewarmSecs.trim() ? { prewarmSecs: Number(k8s.prewarmSecs) } : {}),
         ...(k8s.prewarmMaxPods.trim() ? { prewarmMaxPods: Number(k8s.prewarmMaxPods) } : {}),
         ...(k8s.maxConcurrentPrepares.trim()

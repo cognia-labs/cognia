@@ -15,24 +15,39 @@ import { RouterFusionInfrastructureError } from "./faults"
 
 export type RouterFusionHost = typeof import("../host")
 
-let loading: Promise<RouterFusionHost> | null = null
+export function createSingleFlightHostLoader<T>(defaultImporter: () => Promise<T>): {
+  load: (importer?: () => Promise<T>) => Promise<T>
+  resetForTesting: () => void
+} {
+  let loading: Promise<T> | null = null
+  return {
+    load(importer: () => Promise<T> = defaultImporter): Promise<T> {
+      if (!loading) {
+        loading = importer().catch((error: unknown) => {
+          loading = null
+          throw new RouterFusionInfrastructureError(
+            "import_failed",
+            `Router + Fusion could not be loaded: ${error instanceof Error ? error.message : String(error)}`,
+            error
+          )
+        })
+      }
+      return loading
+    },
+    resetForTesting(): void {
+      loading = null
+    },
+  }
+}
+
+const hostLoader = createSingleFlightHostLoader<RouterFusionHost>(() => import("../host"))
 
 export function loadRouterFusionHost(
-  importer: () => Promise<RouterFusionHost> = () => import("../host")
+  importer?: () => Promise<RouterFusionHost>
 ): Promise<RouterFusionHost> {
-  if (!loading) {
-    loading = importer().catch((error: unknown) => {
-      loading = null
-      throw new RouterFusionInfrastructureError(
-        "import_failed",
-        `Router + Fusion could not be loaded: ${error instanceof Error ? error.message : String(error)}`,
-        error
-      )
-    })
-  }
-  return loading
+  return hostLoader.load(importer)
 }
 
 export function __resetRouterFusionHostForTesting(): void {
-  loading = null
+  hostLoader.resetForTesting()
 }

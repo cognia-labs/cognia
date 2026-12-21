@@ -18,6 +18,7 @@
  * discoverable without forcing every caller to learn a `variant` enum.
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import {
@@ -100,7 +101,7 @@ function StateCardError({
   const onCopy = async () => {
     if (!stackTrace) return
     try {
-      await navigator.clipboard.writeText(stackTrace)
+      await writeTextToClipboardOrThrow(stackTrace)
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1500)
     } catch {

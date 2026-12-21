@@ -92,8 +92,12 @@ import { useMessageCommands } from "@/components/chat/use-message-commands"
 import { useTranscriptSessionId } from "@/components/chat/transcript-session-context"
 import { useFlowMotion } from "@/components/chat/motion/motion-reveal"
 import { cn } from "@/lib/utils"
+import dynamic from "next/dynamic"
 import type { MessageMotion } from "@cognia/plugin-contract/types/appearance/index"
-import { QuoteCardDialog } from "@/components/share/quote-card-dialog"
+const QuoteCardDialog = dynamic(
+  () => import("@/components/share/quote-card-dialog").then((m) => m.QuoteCardDialog),
+  { ssr: false }
+)
 import { TruncateFromDialog } from "@/components/chat/truncate-from-dialog"
 import { RestorePointDialog } from "@/components/chat/restore-point-dialog"
 import { messageModelIdOf } from "@/lib/chat/message-run-metadata"

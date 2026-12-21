@@ -8,8 +8,9 @@
  * tag badges, and field-level copy.
  */
 
-import { useState, useMemo, useCallback } from "react"
+import { useMemo, useCallback } from "react"
 import { useTranslations, useLocale } from "next-intl"
+import { useCopy } from "@/hooks/ui/use-copy"
 import { toast } from "sonner"
 import { JsonTree } from "@/components/shared/json-tree"
 import {
@@ -168,18 +169,18 @@ function CopyButton({
   label: string
   showText?: boolean
 }) {
-  const [copied, setCopied] = useState(false)
+  const { copied, copy } = useCopy({ resetMs: 2000, scope: "logging" })
 
   const t = useTranslations("logging")
   const handleCopy = useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(typeof text === "function" ? text() : text)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
+      const value = typeof text === "function" ? text() : text
+      const ok = await copy(value)
+      if (!ok) toast.error(t("panel.copyFailed"))
     } catch {
       toast.error(t("panel.copyFailed"))
     }
-  }, [text, t])
+  }, [copy, text, t])
 
   return (
     <Tooltip>

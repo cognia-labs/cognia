@@ -15,9 +15,10 @@
  */
 
 import { REGEX_INPUT_CAP, validateSafePattern } from "@/lib/utils/safe-pattern"
-import { useState, useCallback, memo } from "react"
+import { useCallback, memo } from "react"
 import { isToday } from "date-fns"
 import { useLocale, useTranslations } from "next-intl"
+import { useCopy } from "@/hooks/ui/use-copy"
 import { toast } from "sonner"
 import {
   ChevronDown,
@@ -178,7 +179,6 @@ export function LogEntry({
   t,
 }: LogEntryProps) {
   const locale = useLocale()
-  const [copied, setCopied] = useState(false)
   const theme = LEVEL_THEME[log.level]
   const isTraceEntry = log.module === AGENT_TRACE_MODULE
   const TraceIcon =
@@ -192,17 +192,18 @@ export function LogEntry({
   const Icon = (TraceIcon ?? theme.icon) as React.ComponentType<{ className?: string }>
   const iconColor = traceColor ?? theme.iconColor
 
-  // The write is awaited: it rejects when the document is not focused or the
-  // permission is denied, and the check mark used to appear regardless.
+  const { copied, copy } = useCopy({ resetMs: 2000, scope: "logging" })
+
+  // The write is awaited: it fails when the document is not focused or the
+  // permission is denied, and the check mark only appears on success.
   const handleCopy = useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(JSON.stringify(log, null, 2))
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
+      const ok = await copy(JSON.stringify(log, null, 2))
+      if (!ok) toast.error(t("panel.copyFailed"))
     } catch {
       toast.error(t("panel.copyFailed"))
     }
-  }, [log, t])
+  }, [copy, log, t])
 
   const handleToggle = useCallback(() => onToggle(log.id), [onToggle, log.id])
   const handleActivate = useCallback(() => {

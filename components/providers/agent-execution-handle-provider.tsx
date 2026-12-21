@@ -12,7 +12,7 @@ export interface AgentExecutionHandleDirectory {
   subscribe(listener: () => void): () => void
 }
 
-function createDirectory(): AgentExecutionHandleDirectory {
+export function createAgentExecutionHandleDirectory(): AgentExecutionHandleDirectory {
   const handles = new Map<string, AgentExecutionHandle>()
   const unregisterCancellers = new Map<string, () => void>()
   const listeners = new Set<() => void>()
@@ -53,7 +53,7 @@ const fallbackDirectory: AgentExecutionHandleDirectory = {
 const AgentExecutionHandleContext = createContext<AgentExecutionHandleDirectory>(fallbackDirectory)
 
 export function AgentExecutionHandleProvider({ children }: { children: ReactNode }) {
-  const [directory] = useState(createDirectory)
+  const [directory] = useState(createAgentExecutionHandleDirectory)
   return (
     <AgentExecutionHandleContext.Provider value={directory}>
       {children}

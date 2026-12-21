@@ -224,4 +224,60 @@ describe("hook dialects", () => {
       'Auggie does not execute "http" hook handlers',
     ])
   })
+
+  it("maps Codex Interrupt and blocks toolKinds, if conditions, and onFailure: block on non-Claude dialects", () => {
+    const issues = sink()
+    const projected = canonicalHooksToDialect({
+      hooks: {
+        Interrupt: [{ hooks: [{ type: "command", command: "on-interrupt.sh" }] }],
+        PreToolUse: [
+          { toolKinds: "execute", hooks: [{ type: "command", command: "kind.sh" }] },
+          { hooks: [{ type: "command", command: "cond.sh", if: "Bash(git push*)" }] },
+          { hooks: [{ type: "command", command: "strict.sh", onFailure: "block" }] },
+        ],
+      },
+      dialect: HOOK_DIALECTS.codex,
+      sink: issues,
+      path: "hooks/hooks.json",
+    })
+    expect(projected).toEqual({
+      hooks: { Interrupt: [{ hooks: [{ type: "command", command: "on-interrupt.sh" }] }] },
+    })
+    expect(issues.blocking.map((issue) => issue.message)).toEqual([
+      "Codex cannot enforce Cognia toolKinds selectors",
+      'Codex does not evaluate Claude Code handler "if" conditions',
+      'Codex does not enforce onFailure: "block"',
+    ])
+
+    const qoderIssues = sink()
+    const qoderProjected = canonicalHooksToDialect({
+      hooks: {
+        Stop: [
+          {
+            hooks: [
+              {
+                type: "http",
+                url: "https://hooks.example/x",
+                allowedEnvVars: ["TOKEN"],
+              },
+              {
+                type: "command",
+                command: "ok.sh",
+                onFailure: "continue",
+              },
+            ],
+          },
+        ],
+      },
+      dialect: HOOK_DIALECTS.qoder,
+      sink: qoderIssues,
+      path: "hooks/hooks.json",
+    })
+    expect(qoderProjected).toEqual({
+      hooks: { Stop: [{ hooks: [{ type: "command", command: "ok.sh" }] }] },
+    })
+    expect(qoderIssues.blocking.map((i) => i.message)).toEqual([
+      "Qoder CLI does not support Claude Code HTTP allowedEnvVars interpolation",
+    ])
+  })
 })

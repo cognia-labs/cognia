@@ -26,6 +26,7 @@
  * and would also take mouse hover away on desktop and on hybrid touch laptops.
  */
 
+import { isListNavigationKey } from "./list-navigation"
 import dynamic from "next/dynamic"
 import { useLiveQuery } from "dexie-react-hooks"
 import { getDb } from "@/lib/db/schema"
@@ -95,20 +96,7 @@ const log = loggers.ui
  */
 export type GlobalSearchInputMode = "touch" | "mouse" | "keyboard"
 
-/** Keys cmdk moves its highlight on (arrows, Home/End, and its vim chords). */
-const NAVIGATION_KEYS = new Set(["ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"])
-const VIM_NAVIGATION_KEYS = new Set(["n", "p", "j", "k"])
-
-/** Whether a keydown is one cmdk treats as moving the active row. */
-export function isListNavigationKey(event: {
-  key: string
-  ctrlKey: boolean
-  metaKey: boolean
-  altKey: boolean
-}): boolean {
-  if (NAVIGATION_KEYS.has(event.key)) return true
-  return event.ctrlKey && !event.metaKey && !event.altKey && VIM_NAVIGATION_KEYS.has(event.key)
-}
+export { isListNavigationKey }
 
 /**
  * Capture-phase `pointermove` filter for the result list: a pointer that is not

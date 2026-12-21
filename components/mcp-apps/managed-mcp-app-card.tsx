@@ -18,7 +18,7 @@ import type {
 import type { ToolUIPart } from "ai"
 import { Maximize2Icon, Minimize2Icon } from "lucide-react"
 import { useTranslations } from "next-intl"
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 
 import { useConfirmDialog } from "@/components/shared/confirm-dialog"
 import { Button } from "@/components/ui/button"
@@ -78,7 +78,8 @@ export function ManagedMcpAppCard({
   const [app, setApp] = useState<LoadedMcpApp>()
   const [loadError, setLoadError] = useState(false)
   const [approved, setApproved] = useState<Set<string>>(() => new Set())
-  const [quarantine, setQuarantine] = useState<unknown[][]>([])
+  const [quarantine, setQuarantine] = useState<Array<{ id: number; contents: unknown[] }>>([])
+  const nextQuarantineId = useRef(1)
   const [displayMode, setDisplayMode] = useState<McpUiDisplayMode>("inline")
   const [fullscreenAvailable] = useState(supportsTopLayer)
   const [section, setSection] = useState<HTMLElement | null>(null)
@@ -193,8 +194,18 @@ export function ManagedMcpAppCard({
     [confirm, t]
   )
   const quarantineDownload = useCallback((contents: unknown[]) => {
-    setQuarantine((current) => [...current, contents])
+    const id = nextQuarantineId.current++
+    setQuarantine((current) => [...current, { id, contents }])
   }, [])
+
+  const toolInput = useMemo(() => (isRecord(part.input) ? part.input : undefined), [part.input])
+  const toolResult = useMemo(
+    () => ({
+      content: blocks ?? [],
+      structuredContent: isRecord(part.output) ? part.output : undefined,
+    }),
+    [blocks, part.output]
+  )
 
   const handleRequestDisplayMode = useCallback(
     (mode: McpUiDisplayMode): McpUiDisplayMode => {
@@ -296,11 +307,8 @@ export function ManagedMcpAppCard({
           permissions={app.permissions}
           approvals={approvals}
           provenance={provenance}
-          toolInput={isRecord(part.input) ? part.input : undefined}
-          toolResult={{
-            content: blocks ?? [],
-            structuredContent: isRecord(part.output) ? part.output : undefined,
-          }}
+          toolInput={toolInput}
+          toolResult={toolResult}
           authorizeToolCall={authorizeToolCall}
           callTool={callTool}
           confirmOpenLink={confirmOpenLink}
@@ -312,20 +320,22 @@ export function ManagedMcpAppCard({
           onRequestDisplayMode={handleRequestDisplayMode}
         />
       ) : null}
-      {quarantine.map((contents, index) => (
-        <div key={index} className="flex items-center justify-between gap-2 rounded border p-2">
-          <span className="text-xs">{t("quarantinedDownload", { count: contents.length })}</span>
+      {quarantine.map((item) => (
+        <div key={item.id} className="flex items-center justify-between gap-2 rounded border p-2">
+          <span className="text-xs">
+            {t("quarantinedDownload", { count: item.contents.length })}
+          </span>
           <div className="flex gap-1">
             <Button
               size="sm"
               variant="outline"
               onClick={() => {
-                void promoteMcpAppDownload(app.server, sessionId, contents, {
+                void promoteMcpAppDownload(app.server, sessionId, item.contents, {
                   credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
                 }).then((saved) => {
                   if (saved > 0) {
                     setQuarantine((current) =>
-                      current.filter((_, candidate) => candidate !== index)
+                      current.filter((candidate) => candidate.id !== item.id)
                     )
                   }
                 })
@@ -337,7 +347,7 @@ export function ManagedMcpAppCard({
               size="sm"
               variant="ghost"
               onClick={() =>
-                setQuarantine((current) => current.filter((_, candidate) => candidate !== index))
+                setQuarantine((current) => current.filter((candidate) => candidate.id !== item.id))
               }
             >
               {t("discardDownload")}

@@ -42,19 +42,10 @@ import { resolveDeploymentLlmConfig } from "@/lib/ai/renderer-llm-client"
 import { createTwinLanguageModel, readUsageDelta, type LlmConfig } from "@/lib/twin/distill/llm"
 
 import { classifyUtilityFailure } from "../gate/utility-ledger"
+import { splitDeploymentId } from "../engine/engine-lane"
 import { AI_SDK_USAGE_SEMANTICS } from "./utility-run"
 
-/** `providerId::modelId`, the id every route decision and ledger row uses. */
-export function splitDeploymentId(
-  deploymentId: string
-): { providerId: string; modelId: string } | null {
-  const separator = deploymentId.indexOf("::")
-  if (separator <= 0 || separator === deploymentId.length - 2) return null
-  return {
-    providerId: deploymentId.slice(0, separator),
-    modelId: deploymentId.slice(separator + 2),
-  }
-}
+export { splitDeploymentId }
 
 /**
  * Ask for a JSON document without touching the caller's own messages. The
