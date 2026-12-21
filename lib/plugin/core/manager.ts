@@ -2230,6 +2230,37 @@ export class PluginManager {
     return "frontend"
   }
 
+  /**
+   * Record how a stopped runtime ended. Teardown that left anything
+   * unconfirmed (a failed disposer, a dirty loader, a runtime that did not
+   * stop, a Python generation still bound) keeps the activation lease and
+   * marks the plugin dirty, so nothing new starts beside it; a clean stop is
+   * inactive and gives the lease back.
+   */
+  /**
+   * Drop every reference to a stopped plugin's hooks: the dispatch registry
+   * and the copy the runtime store keeps for display. A stale store copy is
+   * a callable closure over a torn-down plugin.
+   */
+  private unregisterPluginHooks(pluginId: string): void {
+    this.hooksManager.unregisterHooks(pluginId)
+    usePluginStore.getState().unregisterPluginHooks?.(pluginId)
+  }
+
+  private async settleStoppedRuntime(pluginId: string, fallbackMessage: string): Promise<void> {
+    if (this.hasUnresolvedActivationResources(pluginId)) {
+      await this.setActualState(pluginId, "dirty", {
+        dirty: this.buildDirtyDiagnostic(pluginId, fallbackMessage),
+      })
+      return
+    }
+    await this.setActualState(pluginId, "inactive", {
+      dirty: undefined,
+      lastError: undefined,
+    })
+    this.releaseActivationLease(pluginId)
+  }
+
   hasUnresolvedActivationResources(pluginId: string): boolean {
     return Boolean(
       this.disposableScopes.get(pluginId)?.hasUnresolvedResources() ||
@@ -5592,7 +5623,7 @@ export class PluginManager {
         })
       })
       this.contexts.delete(pluginId)
-      this.hooksManager.unregisterHooks(pluginId)
+      this.unregisterPluginHooks(pluginId)
       store.setPluginError(pluginId, String(error))
       store.setPluginStatus?.(pluginId, "error")
       const dirty = this.hasUnresolvedActivationResources(pluginId)
@@ -5751,7 +5782,7 @@ export class PluginManager {
         // Disable in store
         await store.disablePlugin(pluginId, { viaManager: false })
 
-        this.hooksManager.unregisterHooks(pluginId)
+        this.unregisterPluginHooks(pluginId)
         this.contexts.delete(pluginId)
 
         await this.revokePluginPermissions(pluginId, plugin.manifest.permissions || [])
@@ -5772,22 +5803,12 @@ export class PluginManager {
           successful: true,
           metadata: { reason },
         })
-        if (this.hasUnresolvedActivationResources(pluginId)) {
-          await this.setActualState(pluginId, "dirty", {
-            dirty: this.buildDirtyDiagnostic(pluginId, "Disable cleanup was not confirmed"),
-          })
-        } else {
-          await this.setActualState(pluginId, "inactive", {
-            dirty: undefined,
-            lastError: undefined,
-          })
-          this.releaseActivationLease(pluginId)
-        }
+        await this.settleStoppedRuntime(pluginId, "Disable cleanup was not confirmed")
         loggers.manager.debug(`[plugin:${pluginId}] disabled (${reason})`)
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         this.contexts.delete(pluginId)
-        this.hooksManager.unregisterHooks(pluginId)
+        this.unregisterPluginHooks(pluginId)
         store.setPluginStatus?.(pluginId, "error")
         store.setPluginError(pluginId, message)
         const dirty = Boolean(
@@ -5890,7 +5911,7 @@ export class PluginManager {
         getPluginConsentBroker().clearSessionGrantsForPlugin(pluginId)
 
         // Unregister hooks
-        this.hooksManager.unregisterHooks(pluginId)
+        this.unregisterPluginHooks(pluginId)
 
         // Remove context
         this.contexts.delete(pluginId)
@@ -5909,17 +5930,7 @@ export class PluginManager {
           stage: "cleanup",
           successful: true,
         })
-        if (this.hasUnresolvedActivationResources(pluginId)) {
-          await this.setActualState(pluginId, "dirty", {
-            dirty: this.buildDirtyDiagnostic(pluginId, "Unload cleanup was not confirmed"),
-          })
-        } else {
-          await this.setActualState(pluginId, "inactive", {
-            dirty: undefined,
-            lastError: undefined,
-          })
-          this.releaseActivationLease(pluginId)
-        }
+        await this.settleStoppedRuntime(pluginId, "Unload cleanup was not confirmed")
       } catch (error) {
         const lifecycle = await this.getPluginLifecycleState(pluginId)
         if (store.plugins[pluginId]?.status === "enabled" && lifecycle.actual === "active") {
@@ -5932,7 +5943,7 @@ export class PluginManager {
         await this.deactivatePluginRuntime(pluginId, { unloadModule: true }).catch(() => undefined)
         await this.unregisterPluginContributions(pluginId).catch(() => undefined)
         this.contexts.delete(pluginId)
-        this.hooksManager.unregisterHooks(pluginId)
+        this.unregisterPluginHooks(pluginId)
         store.setPluginError(pluginId, message)
         store.setPluginStatus?.(pluginId, "error")
         const dirty = Boolean(
@@ -6097,17 +6108,7 @@ export class PluginManager {
           stage: "cleanup",
           successful: true,
         })
-        if (this.hasUnresolvedActivationResources(pluginId)) {
-          await this.setActualState(pluginId, "dirty", {
-            dirty: this.buildDirtyDiagnostic(pluginId, "Uninstall cleanup was not confirmed"),
-          })
-        } else {
-          await this.setActualState(pluginId, "inactive", {
-            dirty: undefined,
-            lastError: undefined,
-          })
-          this.releaseActivationLease(pluginId)
-        }
+        await this.settleStoppedRuntime(pluginId, "Uninstall cleanup was not confirmed")
       } catch (error) {
         const lifecycle = await this.getPluginLifecycleState(pluginId)
         if (store.plugins[pluginId]?.status === "enabled" && lifecycle.actual === "active") {
@@ -6119,7 +6120,7 @@ export class PluginManager {
         await this.deactivatePluginRuntime(pluginId, { unloadModule: true }).catch(() => undefined)
         await this.unregisterPluginContributions(pluginId).catch(() => undefined)
         this.contexts.delete(pluginId)
-        this.hooksManager.unregisterHooks(pluginId)
+        this.unregisterPluginHooks(pluginId)
         // Post-removal cleanup may fail. Store setters spread the existing
         // entry, so using them after removal would recreate a partial plugin.
         const current = usePluginStore.getState()
@@ -6285,7 +6286,7 @@ export class PluginManager {
           this.activationLeases.get(pluginId)?.generation
         )
       }
-      this.hooksManager.unregisterHooks(pluginId)
+      this.unregisterPluginHooks(pluginId)
       this.contexts.delete(pluginId)
       store.setPluginStatus?.(pluginId, "suspended")
       // The backend ledger has no "suspended" state — treat it as inactive.
@@ -6297,8 +6298,10 @@ export class PluginManager {
         successful: true,
         metadata: { reason },
       })
-      await this.setActualState(pluginId, "inactive", { dirty: undefined, lastError: undefined })
-      this.releaseActivationLease(pluginId)
+      // Same verdict as disable: a disposer or runtime that did not confirm
+      // its teardown leaves the plugin dirty, and `loadPluginInner` refuses
+      // to resume it over resources that may still be live.
+      await this.settleStoppedRuntime(pluginId, "Suspend cleanup was not confirmed")
       loggers.manager.debug(`[plugin:${pluginId}] suspended (${reason})`)
     } catch (error) {
       store.setPluginError(pluginId, String(error))
@@ -8594,7 +8597,7 @@ export class PluginManager {
       cleanupError ??= error
     }
 
-    this.hooksManager.unregisterHooks(pluginId)
+    this.unregisterPluginHooks(pluginId)
     // Belt and braces over the per-surface cleanups above: whatever authoring
     // surface a registration came through, an unloaded plugin must have nothing
     // left on any chain. A handler that outlives its scope closes over a torn

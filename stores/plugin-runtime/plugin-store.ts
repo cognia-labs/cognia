@@ -35,7 +35,6 @@ import type {
 import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 import type { PluginPointGovernanceMode } from "@/lib/plugin/contracts/plugin-points"
 import { buildExtensionDescriptor } from "@/lib/plugin/core/descriptor"
-import { resolvePluginRuntimeConfig } from "@/lib/plugin/core/config-references"
 import { grantPluginPermission } from "@/lib/plugin/core/transport"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import { loggers } from "@cognia/logging"
@@ -165,7 +164,6 @@ interface PluginState extends PluginStoreState {
   setPluginError: (pluginId: string, error: string | null) => void
   setPluginVerificationSnapshot: (pluginId: string, snapshot: PluginVerificationSnapshot) => void
   setPluginConfig: (pluginId: string, config: Record<string, unknown>) => void
-  updatePluginConfig: (pluginId: string, updates: Record<string, unknown>) => void
   updateLastUsedAt: (pluginId: string) => void
   updatePluginSettings: (updates: Partial<PluginStoreState["pluginSettings"]>) => void
   setPluginDirectory: (pluginDirectory: string) => void
@@ -185,6 +183,7 @@ interface PluginState extends PluginStoreState {
 
   // Actions - Plugin Registration
   registerPluginHooks: (pluginId: string, hooks: PluginHooks) => void
+  unregisterPluginHooks: (pluginId: string) => void
   registerPluginTool: (pluginId: string, tool: PluginTool) => void
   unregisterPluginTool: (pluginId: string, toolName: string) => void
   registerPluginComponent: (pluginId: string, component: PluginA2UIComponent) => void
@@ -1035,22 +1034,10 @@ export const usePluginStore = create<PluginState>()(
         })
         if (!updated) return
 
-        const plugin = get().plugins[pluginId]
-        if (plugin?.hooks?.onConfigChange) {
-          // The store holds the saved form; the plugin reads secrets and its
-          // person-typed `$ENV:` references resolved.
-          plugin.hooks.onConfigChange(resolvePluginRuntimeConfig(pluginId, plugin.manifest, config))
-        }
-
+        // Saving only. The running plugin hears about it once, through the
+        // manager's hook registry (`notifyPluginConfigChanged`), which knows
+        // whether it is still active.
         get().emitEvent({ type: "plugin:config-changed", pluginId, config })
-      },
-
-      updatePluginConfig: (pluginId, updates) => {
-        const plugin = get().plugins[pluginId]
-        if (!plugin) return
-
-        const newConfig = { ...plugin.config, ...updates }
-        get().setPluginConfig(pluginId, newConfig)
       },
 
       updateLastUsedAt: (pluginId) => {
@@ -1136,6 +1123,19 @@ export const usePluginStore = create<PluginState>()(
             plugins: {
               ...state.plugins,
               [pluginId]: { ...plugin, hooks },
+            },
+          }
+        })
+      },
+
+      unregisterPluginHooks: (pluginId) => {
+        set((state) => {
+          const plugin = state.plugins[pluginId]
+          if (!plugin?.hooks) return state
+          return {
+            plugins: {
+              ...state.plugins,
+              [pluginId]: { ...plugin, hooks: undefined },
             },
           }
         })

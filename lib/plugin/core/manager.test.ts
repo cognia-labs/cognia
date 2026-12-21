@@ -12069,6 +12069,85 @@ describe("PluginManager", () => {
       suspendSpy.mockRestore()
     })
 
+    function suspendFixture() {
+      const store: {
+        plugins: Record<string, Plugin>
+        setPluginStatus: jest.Mock
+        setPluginError: jest.Mock
+        unregisterPluginHooks: jest.Mock
+      } = {
+        plugins: { p: mkPlugin("p", "enabled", { idleSuspend: true }) },
+        setPluginStatus: jest.fn((id: string, s: Plugin["status"]) => {
+          store.plugins[id].status = s
+        }),
+        setPluginError: jest.fn(),
+        unregisterPluginHooks: jest.fn((id: string) => {
+          store.plugins[id] = { ...store.plugins[id], hooks: undefined }
+        }),
+      }
+      mockGetState.mockReturnValue(store)
+      const manager = new PluginManager({ pluginDirectory: "/plugins" })
+      const internals = manager as unknown as {
+        unregisterPluginContributions: (id: string) => Promise<void>
+        deactivatePluginRuntime: (id: string, opts?: unknown) => Promise<void>
+        syncBackendStatus: (id: string, status: string) => Promise<void>
+        recordPluginVerification: (id: string, input: unknown) => void
+      }
+      jest.spyOn(internals, "unregisterPluginContributions").mockResolvedValue(undefined)
+      jest.spyOn(internals, "deactivatePluginRuntime").mockResolvedValue(undefined)
+      jest.spyOn(internals, "syncBackendStatus").mockResolvedValue(undefined)
+      jest.spyOn(internals, "recordPluginVerification").mockReturnValue(undefined)
+      return { store, manager }
+    }
+
+    it("a config save reaches an active plugin once and a suspended one never", async () => {
+      const { store, manager } = suspendFixture()
+      const onConfigChange = jest.fn()
+      manager.getHooksManager().registerHooks("p", { onConfigChange })
+      store.plugins.p = { ...store.plugins.p, hooks: { onConfigChange } }
+
+      await manager.notifyPluginConfigChanged("p", { interval: 5 })
+      expect(onConfigChange).toHaveBeenCalledTimes(1)
+
+      await manager.suspendPlugin("p")
+      expect(store.unregisterPluginHooks).toHaveBeenCalledWith("p")
+      expect(store.plugins.p.hooks).toBeUndefined()
+      await manager.notifyPluginConfigChanged("p", { interval: 9 })
+      expect(onConfigChange).toHaveBeenCalledTimes(1)
+    })
+
+    it("suspendPlugin keeps the plugin dirty and its lease when teardown was not confirmed", async () => {
+      const { manager } = suspendFixture()
+      const internals = manager as unknown as {
+        runtimeCleanupFailures: Map<string, { runtime: string; error: unknown }>
+      }
+      jest
+        .spyOn(
+          manager as unknown as {
+            deactivatePluginRuntime: (id: string, opts?: unknown) => Promise<void>
+          },
+          "deactivatePluginRuntime"
+        )
+        .mockImplementation(async (id: string) => {
+          // What a failed runtime stop records without throwing.
+          internals.runtimeCleanupFailures.set(id, {
+            runtime: "frontend",
+            error: new Error("disposer failed"),
+          })
+        })
+      const release = jest.spyOn(
+        manager as unknown as { releaseActivationLease: (id: string) => void },
+        "releaseActivationLease"
+      )
+
+      await manager.suspendPlugin("p")
+
+      const lifecycle = await manager.getPluginLifecycleState("p")
+      expect(lifecycle.actual).toBe("dirty")
+      expect(lifecycle.dirty?.message ?? "").toMatch(/disposer failed|Suspend cleanup/)
+      expect(release).not.toHaveBeenCalledWith("p")
+    })
+
     it("resumePlugin reloads, re-registers, and fires onResume", async () => {
       const store: {
         plugins: Record<string, Plugin>

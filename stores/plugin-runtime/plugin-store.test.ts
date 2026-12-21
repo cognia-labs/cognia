@@ -238,19 +238,7 @@ describe("usePluginStore", () => {
 })
 
 describe("setPluginConfig", () => {
-  it("keeps the saved form in the store and hands the plugin hook the resolved config", async () => {
-    const {
-      __resetPluginConfigReferencesForTesting,
-      __setPluginConfigReferenceBackendsForTesting,
-      refreshPluginConfigEnvironment,
-    } = await import("@/lib/plugin/core/config-references")
-    const { getCachedPluginUserOverrides } = await import("@/lib/plugin/core/plugin-user-overrides")
-    const cached = getCachedPluginUserOverrides as jest.Mock
-    cached.mockReturnValue({ envReferences: [{ path: ["token"], name: "ACME_TOKEN" }] })
-    __setPluginConfigReferenceBackendsForTesting({
-      env: { supported: () => true, read: async () => ({ ACME_TOKEN: "t-123" }) },
-    })
-    await refreshPluginConfigEnvironment(["ACME_TOKEN"])
+  it("keeps the saved form and leaves notifying the plugin to the manager", () => {
     const onConfigChange = jest.fn()
     usePluginStore.setState((state) => ({
       plugins: {
@@ -265,16 +253,37 @@ describe("setPluginConfig", () => {
         } as never,
       },
     }))
-    try {
-      usePluginStore.getState().setPluginConfig("cfg-plugin", { token: "$ENV:ACME_TOKEN" })
-      expect(usePluginStore.getState().plugins["cfg-plugin"].config).toEqual({
-        token: "$ENV:ACME_TOKEN",
-      })
-      expect(onConfigChange).toHaveBeenCalledWith({ token: "t-123" })
-    } finally {
-      cached.mockReturnValue({})
-      __resetPluginConfigReferencesForTesting()
-    }
+    usePluginStore.getState().setPluginConfig("cfg-plugin", { token: "$ENV:ACME_TOKEN" })
+    expect(usePluginStore.getState().plugins["cfg-plugin"].config).toEqual({
+      token: "$ENV:ACME_TOKEN",
+    })
+    // One save must reach the plugin once: the manager's hook registry
+    // dispatches it (and knows whether the plugin is still active).
+    expect(onConfigChange).not.toHaveBeenCalled()
+  })
+})
+
+describe("unregisterPluginHooks", () => {
+  it("drops the stored hook closures of a stopped plugin", () => {
+    const onConfigChange = jest.fn()
+    usePluginStore.setState((state) => ({
+      plugins: {
+        ...state.plugins,
+        "hooked-plugin": {
+          manifest: { id: "hooked-plugin", name: "Hooked", version: "1.0.0", capabilities: [] },
+          status: "disabled",
+          source: "local",
+          path: "/p",
+          config: {},
+          hooks: { onConfigChange },
+        } as never,
+      },
+    }))
+    usePluginStore.getState().unregisterPluginHooks("hooked-plugin")
+    expect(usePluginStore.getState().plugins["hooked-plugin"].hooks).toBeUndefined()
+    // Unknown ids are a no-op rather than a partial entry.
+    usePluginStore.getState().unregisterPluginHooks("missing-plugin")
+    expect(usePluginStore.getState().plugins["missing-plugin"]).toBeUndefined()
   })
 })
 
