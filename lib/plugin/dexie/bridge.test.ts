@@ -1,135 +1,130 @@
 /** @jest-environment jsdom */
 /**
- * dexie-bridge tests
+ * dexie-bridge tests — isolated per-(mainDb, pluginId) IndexedDB contract.
  *
- * Tests for applyPluginTables and removePluginTables, including:
- *  - Single-plugin table registration
- *  - Multi-plugin namespace isolation (two plugins, same logical name)
- *  - Idempotent re-apply when tables haven't changed
- *  - removePluginTables with retain vs purge modes
- *  - MAX_TABLES_PER_PLUGIN enforcement
+ * Verifies:
+ *  - applyPluginTables creates/updates ONLY the plugin's dedicated sibling DB
+ *    and NEVER closes or bumps the shared main CogniaDB
+ *  - Multi-plugin physical isolation, index updates, concurrent parallel applies,
+ *    per-plugin Web Lock serialization, and MAX_TABLES_PER_PLUGIN enforcement
+ *  - removePluginTables ("keep" vs "purge") — purge deletes the dedicated DB
+ *    and clears any legacy mainDb residue without reopening mainDb
+ *  - clearPluginTables — clears rows, snapshots, migration floor, derived data,
+ *    and any pre-cutover legacy stores without reopening mainDb
+ *  - ADR-0258 atomic snapshot capture & restore inside the plugin's own DB
  */
 
 import "fake-indexeddb/auto"
 import Dexie from "dexie"
+import { CURRENT_SCHEMA } from "@/lib/db/schema"
+import { listPluginDataSnapshots, pluginDataSnapshotStores } from "@/lib/db/plugin-data-snapshots"
+import { pluginDatabaseName } from "@/lib/runtime/plugin-database-name"
+import { purgeDerivedData } from "@/lib/external-services/derived-data-registry"
 import {
   applyPluginTables,
   clearPluginTables,
   removePluginTables,
   restorePluginDataSnapshot,
-  restorePluginTables,
 } from "./bridge"
-import { listPluginDataSnapshots, pluginDataSnapshotStores } from "@/lib/db/plugin-data-snapshots"
-import { getPluginDexieMeta } from "./meta"
-import { CogniaDB, CURRENT_SCHEMA, CURRENT_SCHEMA_VERSION } from "@/lib/db/schema"
-import { ensureActiveDatabaseReady, assertPluginSchemaReady } from "@/lib/db/boot"
-import { ensureSessionListReady } from "@/lib/db/session-list"
-import { assertStorageLayoutSupported, writeStorageLayoutMarker } from "@/lib/db/storage-layout"
 import { runPluginMigrations } from "./migration-runner"
-import { purgeDerivedData } from "@/lib/external-services/derived-data-registry"
+import {
+  __resetPluginDbManagerForTesting,
+  closeAllPluginDbsForMain,
+  getPluginDbSync,
+  openExistingPluginDb,
+  readAuthoritativePluginMeta,
+} from "./plugin-db-manager"
 
 jest.mock("@/lib/external-services/derived-data-registry", () => ({
   purgeDerivedData: jest.fn(async () => ({ purged: [], failed: [] })),
 }))
 
-// We bypass CogniaDB entirely and spin up a lightweight test Dexie instance
-// with the plugin ledger and the data snapshot stores (ADR-0258), and nothing
-// else.
 const CORE_STORES = {
   pluginDexieMeta: "&pluginId, appliedAt",
   pluginDataSnapshots: CURRENT_SCHEMA.pluginDataSnapshots!,
   pluginDataSnapshotRows: CURRENT_SCHEMA.pluginDataSnapshotRows!,
 }
 
-function makeTestDb(): Dexie {
+function makeMainDb(): Dexie {
   const db = new Dexie(`test-bridge-${Math.random().toString(36).slice(2)}`)
   db.version(1).stores(CORE_STORES)
   return db
 }
 
-// Seed a pluginDexieMeta row directly, simulating a row persisted by a prior
-// session whose namespaced store is NOT present in the current live schema
-// (the fresh-process / drift scenario the restore + defense paths exist for).
-async function seedMeta(
-  db: Dexie,
-  row: { pluginId: string; tableNames: string[]; dexieVersion: number; appliedAt: number }
-): Promise<void> {
-  await (db as Dexie & { pluginDexieMeta: Dexie.Table }).pluginDexieMeta.put(row)
+async function cleanupMainAndPlugins(mainDb: Dexie, pluginIds: string[]): Promise<void> {
+  closeAllPluginDbsForMain(mainDb.name)
+  mainDb.close()
+  await Dexie.delete(mainDb.name)
+  for (const id of pluginIds) {
+    await Dexie.delete(pluginDatabaseName(mainDb.name, id))
+  }
 }
 
-// Override getDb() inside dexie-bridge so it uses our test instance.
-// We achieve this by monkey-patching the dexie-meta module which is the
-// only place getDb() is called from the bridge.
-jest.mock("./meta", () => {
-  const actual = jest.requireActual("./meta")
-  // We need a shared reference so we can swap it per test.
-  let _db: Dexie | null = null
-  return {
-    ...actual,
-    __setTestDb: (db: Dexie) => {
-      _db = db
-    },
-    getPluginDexieMeta: async (pluginId: string) => {
-      if (!_db) return undefined
-      return (_db as Dexie & { pluginDexieMeta: Dexie.Table }).pluginDexieMeta.get(pluginId)
-    },
-    getAllPluginDexiaMeta: async () => {
-      if (!_db) return []
-      return (_db as Dexie & { pluginDexieMeta: Dexie.Table }).pluginDexieMeta.toArray()
-    },
-    putPluginDexiaMeta: async (row: unknown) => {
-      if (!_db) return
-      await (_db as Dexie & { pluginDexieMeta: Dexie.Table }).pluginDexieMeta.put(row)
-    },
-    deletePluginDexiaMeta: async (pluginId: string) => {
-      if (!_db) return
-      await (_db as Dexie & { pluginDexieMeta: Dexie.Table }).pluginDexieMeta.delete(pluginId)
-    },
-  }
+afterEach(() => {
+  __resetPluginDbManagerForTesting()
+  delete (navigator as unknown as { locks?: unknown }).locks
 })
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { __setTestDb } = require("./meta")
+describe("applyPluginTables (isolated per-plugin DB)", () => {
+  let mainDb: Dexie
+  let createdPlugins: string[]
 
-describe("applyPluginTables", () => {
-  let db: Dexie
-
-  beforeEach(() => {
-    db = makeTestDb()
-    __setTestDb(db)
+  beforeEach(async () => {
+    mainDb = makeMainDb()
+    await mainDb.open()
+    createdPlugins = []
   })
 
   afterEach(async () => {
-    await db.delete()
-    delete (navigator as unknown as { locks?: unknown }).locks
+    await cleanupMainAndPlugins(mainDb, createdPlugins)
   })
 
-  it.each(["apply", "restore"])(
-    "retains removed tables for rollback and purge on %s",
-    async (mode) => {
-      const first = { tables: [{ name: "old", schema: "&id" }] },
-        next = { tables: [{ name: "next", schema: "&id" }] }
-      await applyPluginTables(db, "vendor", first)
-      if (mode === "apply") await applyPluginTables(db, "vendor", next)
-      else await restorePluginTables(db, new Map([["vendor", next]]))
-      expect((await getPluginDexieMeta("vendor"))?.tableNames).toEqual([
-        "vendor:old",
-        "vendor:next",
-      ])
-      await removePluginTables(db, "vendor", "purge")
-      expect(db.tables.some((t) => t.name.startsWith("vendor:"))).toBe(false)
-    }
-  )
-  it("registers plugin tables with the namespace prefix", async () => {
-    await applyPluginTables(db, "github-delivery", {
+  it("registers plugin tables inside an isolated sibling DB without touching or closing mainDb", async () => {
+    createdPlugins.push("github-delivery")
+    const mainCloseSpy = jest.spyOn(mainDb, "close")
+
+    await applyPluginTables(mainDb, "github-delivery", {
       tables: [{ name: "repos", schema: "++id, fullName" }],
     })
 
-    expect(db.tables.map((t) => t.name)).toContain("github-delivery:repos")
+    // Main DB stays completely static and open.
+    expect(mainCloseSpy).not.toHaveBeenCalled()
+    expect(mainDb.isOpen()).toBe(true)
+    expect(mainDb.verno).toBe(1)
+    expect(mainDb.tables.map((t) => t.name)).not.toContain("github-delivery:repos")
+
+    // Dedicated plugin DB owns the namespaced store at v1.
+    const pluginDb = getPluginDbSync(mainDb.name, "github-delivery")
+    expect(pluginDb.name).toBe(pluginDatabaseName(mainDb.name, "github-delivery"))
+    expect(pluginDb.verno).toBe(1)
+    expect(pluginDb.tables.map((t) => t.name)).toContain("github-delivery:repos")
+
+    // Main DB directory records the registration.
+    expect(await mainDb.table("pluginDexieMeta").get("github-delivery")).toMatchObject({
+      pluginId: "github-delivery",
+      storageBackend: "dedicated-v1",
+      dbName: pluginDb.name,
+    })
   })
-  it("does not wipe the Host's kept-copy bindings when removing provider plugin tables", async () => {
-    db.version(2).stores({ remoteDocumentConnections: "&captureId" })
-    await db.open()
+
+  it("retains previously registered table names for rollback and deletes entire DB on purge", async () => {
+    createdPlugins.push("vendor")
+    await applyPluginTables(mainDb, "vendor", { tables: [{ name: "old", schema: "&id" }] })
+    await applyPluginTables(mainDb, "vendor", { tables: [{ name: "next", schema: "&id" }] })
+
+    const meta = await readAuthoritativePluginMeta(mainDb, "vendor")
+    expect(meta?.tableNames).toEqual(["vendor:old", "vendor:next"])
+
+    await removePluginTables(mainDb, "vendor", "purge")
+    expect(await Dexie.exists(pluginDatabaseName(mainDb.name, "vendor"))).toBe(false)
+    expect(await mainDb.table("pluginDexieMeta").get("vendor")).toBeUndefined()
+  })
+
+  it("does not touch Host core tables when purging a provider plugin", async () => {
+    createdPlugins.push("vendor")
+    mainDb.close()
+    mainDb.version(2).stores({ remoteDocumentConnections: "&captureId" })
+    await mainDb.open()
     const row = {
       captureId: "kept",
       providerId: "plugin:vendor/docs",
@@ -137,14 +132,17 @@ describe("applyPluginTables", () => {
       identityKey: "identity",
       capturedAt: 1,
     }
-    await db.table("remoteDocumentConnections").put(row)
-    await applyPluginTables(db, "vendor", { tables: [{ name: "cache", schema: "&id" }] })
-    await removePluginTables(db, "vendor", "purge")
-    expect(db.tables.map((table) => table.name)).not.toContain("vendor:cache")
-    expect(await db.table("remoteDocumentConnections").get(row.captureId)).toEqual(row)
+    await mainDb.table("remoteDocumentConnections").put(row)
+
+    await applyPluginTables(mainDb, "vendor", { tables: [{ name: "cache", schema: "&id" }] })
+    await removePluginTables(mainDb, "vendor", "purge")
+
+    expect(await Dexie.exists(pluginDatabaseName(mainDb.name, "vendor"))).toBe(false)
+    expect(await mainDb.table("remoteDocumentConnections").get(row.captureId)).toEqual(row)
   })
 
   it("baselines a fresh v3 install without running historical migrations", async () => {
+    createdPlugins.push("fresh")
     const upgrade = jest.fn(async () => undefined)
     const dexie = {
       tables: [{ name: "items", schema: "id" }],
@@ -153,238 +151,88 @@ describe("applyPluginTables", () => {
         { toVersion: 3, upgrade: "upgrade" },
       ],
     }
-    await applyPluginTables(db, "fresh", dexie, 3)
-    expect((await getPluginDexieMeta("fresh"))?.appliedMigrationVersion).toBe(3)
-    await runPluginMigrations(db, "fresh", 3, dexie.migrations, { upgrade })
+    await applyPluginTables(mainDb, "fresh", dexie, 3)
+    const pluginDb = getPluginDbSync(mainDb.name, "fresh")
+    expect((await readAuthoritativePluginMeta(mainDb, "fresh"))?.appliedMigrationVersion).toBe(3)
+    await runPluginMigrations(pluginDb, "fresh", 3, dexie.migrations, { upgrade })
     expect(upgrade).not.toHaveBeenCalled()
   })
 
-  it("serializes schema upgrades across tabs with a database-scoped Web Lock", async () => {
+  it("serializes upgrades per plugin DB with a plugin-DB-scoped Web Lock", async () => {
+    createdPlugins.push("github-delivery")
     const request = jest.fn(async (_name: string, callback: () => Promise<void>) => callback())
     Object.defineProperty(navigator, "locks", {
       value: { request },
       configurable: true,
     })
 
-    await applyPluginTables(db, "github-delivery", {
+    await applyPluginTables(mainDb, "github-delivery", {
       tables: [{ name: "repos", schema: "++id, fullName" }],
     })
 
-    expect(request).toHaveBeenCalledWith(`cognia-plugin-schema:${db.name}`, expect.any(Function))
-  })
-
-  it("re-resolves the active database after acquiring the cross-tab lock", async () => {
-    const request = jest.fn(async (_name: string, callback: () => Promise<void>) => callback())
-    Object.defineProperty(navigator, "locks", {
-      value: { request },
-      configurable: true,
-    })
-    const getActiveDb = jest.fn(() => db)
-
-    await applyPluginTables(getActiveDb, "github-delivery", {
-      tables: [{ name: "repos", schema: "++id, fullName" }],
-    })
-
-    expect(getActiveDb).toHaveBeenCalledTimes(2)
-    expect(db.tables.map((t) => t.name)).toContain("github-delivery:repos")
-  })
-
-  it("stores meta row in pluginDexieMeta", async () => {
-    await applyPluginTables(db, "github-delivery", {
-      tables: [{ name: "repos", schema: "++id, fullName" }],
-    })
-
-    const meta = await getPluginDexieMeta("github-delivery")
-    expect(meta).toBeDefined()
-    expect(meta!.pluginId).toBe("github-delivery")
-    expect(meta!.tableNames).toContain("github-delivery:repos")
-  })
-
-  it("two plugins declaring the same logical name do not collide", async () => {
-    await applyPluginTables(db, "plugin-a", {
-      tables: [{ name: "items", schema: "++id" }],
-    })
-    await applyPluginTables(db, "plugin-b", {
-      tables: [{ name: "items", schema: "++id, name" }],
-    })
-
-    const tableNames = db.tables.map((t) => t.name)
-    expect(tableNames).toContain("plugin-a:items")
-    expect(tableNames).toContain("plugin-b:items")
-  })
-
-  it("is idempotent when called again with the same table set", async () => {
-    await applyPluginTables(db, "github-delivery", {
-      tables: [{ name: "repos", schema: "++id" }],
-    })
-    const versionAfterFirst = db.verno
-
-    await applyPluginTables(db, "github-delivery", {
-      tables: [{ name: "repos", schema: "++id" }],
-    })
-    const versionAfterSecond = db.verno
-
-    // No bump on a no-op re-apply.
-    expect(versionAfterSecond).toBe(versionAfterFirst)
-  })
-
-  it("applies index additions and removals in the same session without losing data", async () => {
-    await applyPluginTables(db, "indexed", {
-      tables: [{ name: "items", schema: "id, oldIndex" }],
-    })
-    await db.table("indexed:items").put({ id: 1, oldIndex: "old", newIndex: "new" })
-    const before = await getPluginDexieMeta("indexed")
-    await applyPluginTables(db, "indexed", {
-      tables: [{ name: "items", schema: "id, newIndex" }],
-    })
-    expect(db.table("indexed:items").schema.indexes.map((index) => index.name)).toEqual([
-      "newIndex",
-    ])
-    expect(await db.table("indexed:items").where("newIndex").equals("new").count()).toBe(1)
-    expect((await getPluginDexieMeta("indexed"))?.schemaFingerprint).not.toBe(
-      before?.schemaFingerprint
+    expect(request).toHaveBeenCalledWith(
+      `cognia-plugin-db:${pluginDatabaseName(mainDb.name, "github-delivery")}`,
+      expect.any(Function)
     )
   })
 
-  it("keeps the fingerprint stable when table declarations are reordered", async () => {
+  it("isolates two plugins declaring the same logical table name in parallel with zero mainDb bump", async () => {
+    createdPlugins.push("plugin-a", "plugin-b")
+    const mainCloseSpy = jest.spyOn(mainDb, "close")
+
+    await Promise.all([
+      applyPluginTables(mainDb, "plugin-a", { tables: [{ name: "items", schema: "++id" }] }),
+      applyPluginTables(mainDb, "plugin-b", { tables: [{ name: "items", schema: "++id, name" }] }),
+    ])
+
+    const dbA = getPluginDbSync(mainDb.name, "plugin-a")
+    const dbB = getPluginDbSync(mainDb.name, "plugin-b")
+    expect(dbA.name).not.toBe(dbB.name)
+    expect(dbA.tables.map((t) => t.name)).toContain("plugin-a:items")
+    expect(dbB.tables.map((t) => t.name)).toContain("plugin-b:items")
+    expect(mainCloseSpy).not.toHaveBeenCalled()
+    expect(mainDb.verno).toBe(1)
+  })
+
+  it("is idempotent when re-applied with the same or reordered table declarations", async () => {
+    createdPlugins.push("ordered")
     const tables = [
       { name: "items", schema: "id" },
       { name: "records", schema: "id, name" },
     ]
-    await applyPluginTables(db, "ordered", { tables })
-    const version = db.verno
-    await applyPluginTables(db, "ordered", { tables: [...tables].reverse() })
-    expect(db.verno).toBe(version)
-    expect((await getPluginDexieMeta("ordered"))?.schemaFingerprint).toMatch(/^[0-9a-f]{64}$/)
-  })
+    await applyPluginTables(mainDb, "ordered", { tables })
+    const pluginDb = getPluginDbSync(mainDb.name, "ordered")
+    const vernoAfterFirst = pluginDb.verno
 
-  it("serializes concurrent applies for different plugins (no schema clobber)", async () => {
-    const versionBefore = db.verno
-    // Fire both at once — the shared schema mutex must serialize the
-    // close→bump→open cycle so neither plugin's tables are lost.
-    await Promise.all([
-      applyPluginTables(db, "plugin-a", { tables: [{ name: "items", schema: "++id" }] }),
-      applyPluginTables(db, "plugin-b", { tables: [{ name: "items", schema: "++id, name" }] }),
-    ])
-
-    const tableNames = db.tables.map((t) => t.name)
-    expect(tableNames).toContain("plugin-a:items")
-    expect(tableNames).toContain("plugin-b:items")
-    // Two distinct schema bumps applied serially → verno advanced by exactly 2.
-    expect(db.verno).toBe(versionBefore + 2)
-  })
-
-  it("does not expose a closed database between the schema declaration and reopen", async () => {
-    await db.open()
-    const close = db.close.bind(db)
-    let settleRacedRead: (result: { error?: unknown; value?: unknown }) => void = () => undefined
-    const racedRead = new Promise<{ error?: unknown; value?: unknown }>((resolve) => {
-      settleRacedRead = resolve
-    })
-    const closeSpy = jest.spyOn(db, "close").mockImplementation((options) => {
-      close(options)
-      // Model a sibling live query that was already queued when the plugin
-      // schema bridge closed the shared database. There must be no microtask
-      // checkpoint before version(...).stores(...).open() has been scheduled.
-      queueMicrotask(() => {
-        void db
-          .table("pluginDexieMeta")
-          .get("missing")
-          .then(
-            (value) => settleRacedRead({ value }),
-            (error) => settleRacedRead({ error })
-          )
-      })
-    })
-
-    try {
-      await applyPluginTables(db, "github-delivery", {
-        tables: [{ name: "repos", schema: "++id, fullName" }],
-      })
-      await expect(racedRead).resolves.toEqual({ value: undefined })
-    } finally {
-      closeSpy.mockRestore()
-    }
-  })
-
-  it("re-bumps when meta claims tables but the live store is missing (drift)", async () => {
-    // Fresh process: the meta row survived from a prior session, but the
-    // namespaced store is absent from the live schema. The early-return must
-    // detect the gap and fall through to re-create the store rather than
-    // trusting the stale meta.
-    await seedMeta(db, {
-      pluginId: "github-delivery",
-      tableNames: ["github-delivery:repos"],
-      dexieVersion: 99,
-      appliedAt: 1,
-    })
-    expect(db.tables.map((t) => t.name)).not.toContain("github-delivery:repos")
-
-    await applyPluginTables(db, "github-delivery", {
-      tables: [{ name: "repos", schema: "&fullName" }],
-    })
-
-    expect(db.tables.map((t) => t.name)).toContain("github-delivery:repos")
-  })
-
-  it("still early-returns (no bump) when meta and the live store agree", async () => {
-    await applyPluginTables(db, "github-delivery", {
-      tables: [{ name: "repos", schema: "&fullName" }],
-    })
-    const vernoAfterFirst = db.verno
-
-    await applyPluginTables(db, "github-delivery", {
-      tables: [{ name: "repos", schema: "&fullName" }],
-    })
-
-    // Store present + meta matches → safe early-return, no schema bump.
-    expect(db.verno).toBe(vernoAfterFirst)
-  })
-
-  it("bumps above the true native version after cross-session drift (no SchemaDiff auto-bump)", async () => {
-    // Regression: `db.verno + 1` used the code-declared ceiling, not the
-    // persisted native IndexedDB version, so on a fresh process it landed on a
-    // version the physical DB had already passed. Dexie then logged
-    // "Schema was extended without increasing the number passed to db.version()"
-    // and force-bumped the native version behind our back — colliding with any
-    // other open connection.
-    const name = `test-drift-${Math.random().toString(36).slice(2)}`
-
-    // --- Prior session: static ceiling v1, then two plugin bumps push the
-    // physical native version to 3 (native == verno * 10 == 30). ---
-    {
-      const prior = new Dexie(name)
-      prior.version(1).stores(CORE_STORES)
-      __setTestDb(prior)
-      await applyPluginTables(prior, "plugin-a", { tables: [{ name: "t", schema: "&id" }] })
-      await applyPluginTables(prior, "plugin-b", { tables: [{ name: "t", schema: "&id" }] })
-      expect(prior.backendDB().version).toBe(30)
-      prior.close()
-    }
-
-    // --- Fresh process: a NEW instance re-declares only the static ceiling v1,
-    // so db.verno starts at 1 — well below the persisted native v3. ---
-    const fresh = new Dexie(name)
-    fresh.version(1).stores(CORE_STORES)
-    __setTestDb(fresh)
-
-    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
-    try {
-      await applyPluginTables(fresh, "plugin-c", { tables: [{ name: "t", schema: "&id" }] })
-    } finally {
-      warn.mockRestore()
-    }
-
-    // Store created via a clean EXPLICIT upgrade at native + 1 (v4), so verno
-    // advanced to 4 (with the buggy code it would have declared v2).
-    expect(fresh.tables.map((t) => t.name)).toContain("plugin-c:t")
-    expect(fresh.verno).toBe(4)
-    const schemaDiffWarned = warn.mock.calls.some((call) =>
-      call.some((arg) => typeof arg === "string" && arg.includes("SchemaDiff"))
+    await applyPluginTables(mainDb, "ordered", { tables: [...tables].reverse() })
+    expect(getPluginDbSync(mainDb.name, "ordered").verno).toBe(vernoAfterFirst)
+    expect((await readAuthoritativePluginMeta(mainDb, "ordered"))?.schemaFingerprint).toMatch(
+      /^[0-9a-f]{64}$/
     )
-    expect(schemaDiffWarned).toBe(false)
+  })
 
-    await fresh.delete()
+  it("applies index additions and removals on the plugin DB without losing data or closing mainDb", async () => {
+    createdPlugins.push("indexed")
+    await applyPluginTables(mainDb, "indexed", {
+      tables: [{ name: "items", schema: "id, oldIndex" }],
+    })
+    await getPluginDbSync(mainDb.name, "indexed")
+      .table("indexed:items")
+      .put({ id: 1, oldIndex: "old", newIndex: "new" })
+    const before = await readAuthoritativePluginMeta(mainDb, "indexed")
+
+    await applyPluginTables(mainDb, "indexed", {
+      tables: [{ name: "items", schema: "id, newIndex" }],
+    })
+    const pluginDb = getPluginDbSync(mainDb.name, "indexed")
+    expect(pluginDb.table("indexed:items").schema.indexes.map((index) => index.name)).toEqual([
+      "newIndex",
+    ])
+    expect(await pluginDb.table("indexed:items").where("newIndex").equals("new").count()).toBe(1)
+    expect((await readAuthoritativePluginMeta(mainDb, "indexed"))?.schemaFingerprint).not.toBe(
+      before?.schemaFingerprint
+    )
+    expect(mainDb.verno).toBe(1)
   })
 
   it("throws when more than MAX_TABLES_PER_PLUGIN tables are declared", async () => {
@@ -392,719 +240,193 @@ describe("applyPluginTables", () => {
       name: `table${i}`,
       schema: "++id",
     }))
-    await expect(applyPluginTables(db, "big-plugin", { tables })).rejects.toThrow(
+    await expect(applyPluginTables(mainDb, "big-plugin", { tables })).rejects.toThrow(
       /exceeding the maximum/
     )
   })
 })
 
 describe("removePluginTables", () => {
-  let db: Dexie
+  let mainDb: Dexie
+  let createdPlugins: string[]
 
-  beforeEach(() => {
-    db = makeTestDb()
-    __setTestDb(db)
+  beforeEach(async () => {
+    mainDb = makeMainDb()
+    await mainDb.open()
+    createdPlugins = []
   })
 
   afterEach(async () => {
-    await db.delete()
+    await cleanupMainAndPlugins(mainDb, createdPlugins)
   })
 
-  it("review regression: retains migration history and migrates kept data once on reinstall", async () => {
+  it("retains migration history and migrates kept data once on reinstall", async () => {
+    createdPlugins.push("github-delivery")
     await applyPluginTables(
-      db,
+      mainDb,
       "github-delivery",
-      {
-        tables: [{ name: "repos", schema: "++id" }],
-      },
+      { tables: [{ name: "repos", schema: "++id" }] },
       1
     )
-    await db.table("github-delivery:repos").put({ id: 1, shape: "v1" })
-    const before = await getPluginDexieMeta("github-delivery")
-    await removePluginTables(db, "github-delivery", "keep")
-    const meta = await getPluginDexieMeta("github-delivery")
-    expect(meta).toMatchObject({
+    await getPluginDbSync(mainDb.name, "github-delivery")
+      .table("github-delivery:repos")
+      .put({ id: 1, shape: "v1" })
+    const before = await readAuthoritativePluginMeta(mainDb, "github-delivery")
+
+    await removePluginTables(mainDb, "github-delivery", "keep")
+    const afterKeep = await readAuthoritativePluginMeta(mainDb, "github-delivery")
+    expect(afterKeep).toMatchObject({
       appliedMigrationVersion: 1,
       schemaFingerprint: before?.schemaFingerprint,
     })
-    expect(db.tables.map((t) => t.name)).toContain("github-delivery:repos")
+
     const dexie = {
       tables: [{ name: "repos", schema: "++id, shape" }],
       migrations: [{ toVersion: 2, upgrade: "upgrade" }],
     }
-    await applyPluginTables(db, "github-delivery", dexie, 2)
+    await applyPluginTables(mainDb, "github-delivery", dexie, 2)
+    const pluginDb = getPluginDbSync(mainDb.name, "github-delivery")
     const upgrade = jest.fn(async (tx: import("dexie").Transaction) => {
       await tx.table("github-delivery:repos").update(1, { shape: "v2" })
     })
-    await runPluginMigrations(db, "github-delivery", 2, dexie.migrations, { upgrade })
-    await runPluginMigrations(db, "github-delivery", 2, dexie.migrations, { upgrade })
+    await runPluginMigrations(pluginDb, "github-delivery", 2, dexie.migrations, { upgrade })
+    await runPluginMigrations(pluginDb, "github-delivery", 2, dexie.migrations, { upgrade })
     expect(upgrade).toHaveBeenCalledTimes(1)
-    expect(await db.table("github-delivery:repos").get(1)).toMatchObject({ shape: "v2" })
+    expect(await pluginDb.table("github-delivery:repos").get(1)).toMatchObject({ shape: "v2" })
   })
 
-  it("is a no-op for a plugin with no registered tables", async () => {
-    await expect(removePluginTables(db, "unknown-plugin", "keep")).resolves.toBeUndefined()
+  it("is a no-op for an unknown plugin", async () => {
+    await expect(removePluginTables(mainDb, "unknown-plugin", "keep")).resolves.toBeUndefined()
   })
 
-  it("purge mode drops stores and removes meta", async () => {
-    await applyPluginTables(db, "github-delivery", {
+  it("purge deletes the dedicated plugin DB, directory row, and any pre-cutover legacy stores without reopening mainDb", async () => {
+    createdPlugins.push("github-delivery")
+    const mainCloseSpy = jest.spyOn(mainDb, "close")
+    await applyPluginTables(mainDb, "github-delivery", {
       tables: [{ name: "repos", schema: "++id, fullName" }],
     })
-    expect(db.tables.map((t) => t.name)).toContain("github-delivery:repos")
+    const pluginDbName = pluginDatabaseName(mainDb.name, "github-delivery")
+    expect(await Dexie.exists(pluginDbName)).toBe(true)
 
-    await removePluginTables(db, "github-delivery", "purge")
+    await removePluginTables(mainDb, "github-delivery", "purge")
 
-    const meta = await getPluginDexieMeta("github-delivery")
-    expect(meta).toBeUndefined()
-    expect(db.tables.map((t) => t.name)).not.toContain("github-delivery:repos")
+    expect(await Dexie.exists(pluginDbName)).toBe(false)
+    expect(await mainDb.table("pluginDexieMeta").get("github-delivery")).toBeUndefined()
+    expect(mainCloseSpy).not.toHaveBeenCalled()
   })
 })
 
 describe("clearPluginTables", () => {
-  let db: Dexie
+  let mainDb: Dexie
+  let createdPlugins: string[]
 
-  beforeEach(() => {
+  beforeEach(async () => {
     jest.mocked(purgeDerivedData).mockClear()
-    db = makeTestDb()
-    __setTestDb(db)
+    mainDb = makeMainDb()
+    await mainDb.open()
+    createdPlugins = []
   })
 
   afterEach(async () => {
-    db.close()
-    await Dexie.delete(db.name)
+    await cleanupMainAndPlugins(mainDb, createdPlugins)
   })
 
-  it("review regression: clearing migrated data permits an older package to activate again", async () => {
+  it("clears migrated data and resets migration floor so an older package can activate again", async () => {
+    createdPlugins.push("migrated")
     const dexie = { tables: [{ name: "items", schema: "id" }] }
-    await applyPluginTables(db, "migrated", dexie, 2)
-    await db.table("migrated:items").put({ id: 1, shape: "v2" })
-    await expect(runPluginMigrations(db, "migrated", 1, [], {})).rejects.toMatchObject({
+    await applyPluginTables(mainDb, "migrated", dexie, 2)
+    const pluginDb = getPluginDbSync(mainDb.name, "migrated")
+    await pluginDb.table("migrated:items").put({ id: 1, shape: "v2" })
+    await expect(runPluginMigrations(pluginDb, "migrated", 1, [], {})).rejects.toMatchObject({
       name: "PluginDataVersionError",
     })
-    await clearPluginTables(db, "migrated")
-    await runPluginMigrations(db, "migrated", 1, [], {})
-    expect(await db.table("migrated:items").count()).toBe(0)
-    expect((await getPluginDexieMeta("migrated"))?.appliedMigrationVersion).toBe(1)
+
+    await clearPluginTables(mainDb, "migrated")
+    await runPluginMigrations(pluginDb, "migrated", 1, [], {})
+    expect(await pluginDb.table("migrated:items").count()).toBe(0)
+    expect((await readAuthoritativePluginMeta(mainDb, "migrated"))?.appliedMigrationVersion).toBe(1)
   })
 
-  it("erases every row but keeps the stores and the meta row", async () => {
-    await applyPluginTables(db, "github-delivery", {
+  it("erases every row while keeping the dedicated DB, stores, and directory row intact", async () => {
+    createdPlugins.push("github-delivery")
+    await applyPluginTables(mainDb, "github-delivery", {
       tables: [
         { name: "repos", schema: "++id" },
         { name: "events", schema: "++id" },
       ],
     })
-    await db.table("github-delivery:repos").bulkAdd([{ name: "a" }, { name: "b" }])
-    await db.table("github-delivery:events").add({ kind: "push" })
+    const pluginDb = getPluginDbSync(mainDb.name, "github-delivery")
+    await pluginDb.table("github-delivery:repos").bulkAdd([{ name: "a" }, { name: "b" }])
+    await pluginDb.table("github-delivery:events").add({ kind: "push" })
 
-    const cleared = await clearPluginTables(db, "github-delivery")
+    const cleared = await clearPluginTables(mainDb, "github-delivery")
 
     expect(cleared.sort()).toEqual(["github-delivery:events", "github-delivery:repos"])
-    expect(await db.table("github-delivery:repos").count()).toBe(0)
-    expect(await db.table("github-delivery:events").count()).toBe(0)
-    // Not an uninstall: the tables and their registration survive.
-    expect(db.tables.map((t) => t.name)).toContain("github-delivery:repos")
-    expect(await getPluginDexieMeta("github-delivery")).toBeDefined()
+    expect(await pluginDb.table("github-delivery:repos").count()).toBe(0)
+    expect(await pluginDb.table("github-delivery:events").count()).toBe(0)
+    expect(await openExistingPluginDb(mainDb.name, "github-delivery")).not.toBeNull()
+    expect(await mainDb.table("pluginDexieMeta").get("github-delivery")).toBeDefined()
   })
 
-  it("leaves other plugins' tables untouched", async () => {
-    await applyPluginTables(db, "alpha", { tables: [{ name: "items", schema: "++id" }] })
-    await applyPluginTables(db, "beta", { tables: [{ name: "items", schema: "++id" }] })
-    await db.table("alpha:items").add({ v: 1 })
-    await db.table("beta:items").add({ v: 2 })
+  it("leaves other plugins' databases untouched", async () => {
+    createdPlugins.push("alpha", "beta")
+    await applyPluginTables(mainDb, "alpha", { tables: [{ name: "items", schema: "++id" }] })
+    await applyPluginTables(mainDb, "beta", { tables: [{ name: "items", schema: "++id" }] })
+    await getPluginDbSync(mainDb.name, "alpha").table("alpha:items").add({ v: 1 })
+    await getPluginDbSync(mainDb.name, "beta").table("beta:items").add({ v: 2 })
 
-    await clearPluginTables(db, "alpha")
+    await clearPluginTables(mainDb, "alpha")
 
-    expect(await db.table("alpha:items").count()).toBe(0)
-    expect(await db.table("beta:items").count()).toBe(1)
+    expect(await getPluginDbSync(mainDb.name, "alpha").table("alpha:items").count()).toBe(0)
+    expect(await getPluginDbSync(mainDb.name, "beta").table("beta:items").count()).toBe(1)
   })
 
-  it("returns an empty list for a plugin with no registered tables", async () => {
-    await expect(clearPluginTables(db, "unknown-plugin")).resolves.toEqual([])
+  it("clears pre-cutover legacy stores in mainDb so deleted data cannot resurrect on later enable", async () => {
+    createdPlugins.push("legacy-disabled")
+    // Simulate a legacy mainDb with unmigrated rows for a disabled plugin.
+    const legacyName = `legacy-resurrect-${Math.random().toString(36).slice(2)}`
+    const setup = new Dexie(legacyName)
+    setup.version(1).stores({ ...CORE_STORES, "legacy-disabled:rows": "++id" })
+    await setup.open()
+    await setup.table("legacy-disabled:rows").bulkAdd([{ v: 1 }, { v: 2 }])
+    setup.close()
+
+    const freshMain = new Dexie(legacyName)
+    freshMain.version(1).stores(CORE_STORES)
+    await freshMain.open()
+
+    try {
+      const cleared = await clearPluginTables(freshMain, "legacy-disabled")
+      expect(cleared).toEqual(["legacy-disabled:rows"])
+
+      // Enabling the plugin later must see 0 rows, not the deleted legacy rows.
+      await applyPluginTables(freshMain, "legacy-disabled", {
+        tables: [{ name: "rows", schema: "++id" }],
+      })
+      const pluginDb = getPluginDbSync(legacyName, "legacy-disabled")
+      expect(await pluginDb.table("legacy-disabled:rows").count()).toBe(0)
+    } finally {
+      await cleanupMainAndPlugins(freshMain, ["legacy-disabled"])
+    }
+  })
+
+  it("returns empty list for unknown plugin after purging derived data and fails when purger fails", async () => {
+    await expect(clearPluginTables(mainDb, "unknown-plugin")).resolves.toEqual([])
     expect(purgeDerivedData).toHaveBeenCalledWith({
       kind: "plugin-data",
       pluginId: "unknown-plugin",
     })
-  })
 
-  it("does not report success if a derived-data purger fails", async () => {
     jest.mocked(purgeDerivedData).mockResolvedValueOnce({ purged: [], failed: ["external-sync"] })
-    await expect(clearPluginTables(db, "sync-only")).rejects.toThrow(
+    await expect(clearPluginTables(mainDb, "sync-only")).rejects.toThrow(
       "Plugin derived data purge failed"
     )
   })
-
-  it("clears a store that exists physically but is not declared in the live schema", async () => {
-    await applyPluginTables(db, "gone", { tables: [{ name: "rows", schema: "++id" }] })
-    await db.table("gone:rows").bulkAdd([{ v: 1 }, { v: 2 }])
-    const name = db.name
-    db.close()
-
-    // A fresh process declares only the static schema; the plugin store is
-    // physical-only until a restore re-declares it.
-    const fresh = new Dexie(name)
-    fresh.version(1).stores(CORE_STORES)
-    __setTestDb(fresh)
-    db = fresh
-    await fresh.open()
-    expect(fresh.tables.map((t) => t.name)).not.toContain("gone:rows")
-
-    const cleared = await clearPluginTables(fresh, "gone")
-
-    expect(cleared).toEqual(["gone:rows"])
-    const count = await new Promise<number>((resolve, reject) => {
-      const request = fresh.backendDB().transaction("gone:rows").objectStore("gone:rows").count()
-      request.onsuccess = () => resolve(request.result)
-      request.onerror = () => reject(request.error)
-    })
-    expect(count).toBe(0)
-  })
 })
 
-describe("restorePluginTables", () => {
-  let db: Dexie
-
-  beforeEach(() => {
-    db = makeTestDb()
-    __setTestDb(db)
-  })
-
-  afterEach(async () => {
-    await db.delete()
-  })
-
-  it("baselines legacy metadata at installed v2 so a later v3 upgrade only runs migration 3", async () => {
-    const dexie = { tables: [{ name: "items", schema: "id" }] }
-    await applyPluginTables(db, "legacy", dexie)
-    await db.table("legacy:items").put({ id: 1, shape: "v2" })
-    await restorePluginTables(db, new Map([["legacy", dexie]]), {
-      installedVersions: new Map([["legacy", 2]]),
-    })
-    expect((await getPluginDexieMeta("legacy"))?.appliedMigrationVersion).toBe(2)
-    const old = jest.fn(async () => {
-      throw new Error("Historical migration replayed")
-    })
-    const upgrade = jest.fn(async (tx: import("dexie").Transaction) => {
-      await tx.table("legacy:items").update(1, { shape: "v3" })
-    })
-    await runPluginMigrations(
-      db,
-      "legacy",
-      3,
-      [
-        { toVersion: 2, upgrade: "old" },
-        { toVersion: 3, upgrade: "upgrade" },
-      ],
-      { old, upgrade }
-    )
-    expect(old).not.toHaveBeenCalled()
-    expect(upgrade).toHaveBeenCalledTimes(1)
-    expect(await db.table("legacy:items").get(1)).toMatchObject({ shape: "v3" })
-  })
-
-  it("re-declares persisted tables missing from the live schema", async () => {
-    // Prior session recorded the meta; this fresh process has no namespaced
-    // store yet — exactly the github-delivery startup-activation failure.
-    await seedMeta(db, {
-      pluginId: "github-delivery",
-      tableNames: ["github-delivery:repos"],
-      dexieVersion: 99,
-      appliedAt: 1,
-    })
-    expect(db.tables.map((t) => t.name)).not.toContain("github-delivery:repos")
-
-    const restored = await restorePluginTables(
-      db,
-      new Map([["github-delivery", { tables: [{ name: "repos", schema: "&fullName" }] }]])
-    )
-
-    expect(restored).toEqual(["github-delivery:repos"])
-    expect(db.tables.map((t) => t.name)).toContain("github-delivery:repos")
-  })
-
-  it("no-ops when there are no persisted metas", async () => {
-    const restored = await restorePluginTables(
-      db,
-      new Map([["github-delivery", { tables: [{ name: "repos", schema: "&fullName" }] }]])
-    )
-    expect(restored).toEqual([])
-  })
-
-  it("restores changed indexes while retaining the applied migration version", async () => {
-    await applyPluginTables(db, "updated", { tables: [{ name: "items", schema: "id, oldIndex" }] })
-    await db.table("pluginDexieMeta").update("updated", { appliedMigrationVersion: 1 })
-    await restorePluginTables(
-      db,
-      new Map([["updated", { tables: [{ name: "items", schema: "id, newIndex" }] }]])
-    )
-    expect(db.table("updated:items").schema.indexes.map((index) => index.name)).toEqual([
-      "newIndex",
-    ])
-    expect((await getPluginDexieMeta("updated"))?.appliedMigrationVersion).toBe(1)
-  })
-
-  it("lands on minimumVersion so a consolidated restore matches a per-plugin snapshot", async () => {
-    // Runtime registration bumps once per table-owning plugin, so two plugins
-    // leave a session (and its snapshot) at base + 2. The consolidated restore
-    // declares both in ONE patch, which lands at base + 1 without this floor,
-    // and the headless brain then rejects its own snapshot as incompatible.
-    const restored = await restorePluginTables(
-      db,
-      new Map([
-        ["plugin-a", { tables: [{ name: "x", schema: "++id" }] }],
-        ["plugin-b", { tables: [{ name: "y", schema: "&id" }] }],
-      ]),
-      { registerMissing: true, minimumVersion: 3 }
-    )
-
-    expect(restored.sort()).toEqual(["plugin-a:x", "plugin-b:y"])
-    expect(db.verno).toBe(3)
-  })
-
-  it("never lowers the version when minimumVersion is below the natural target", async () => {
-    const restored = await restorePluginTables(
-      db,
-      new Map([["plugin-a", { tables: [{ name: "x", schema: "++id" }] }]]),
-      { registerMissing: true, minimumVersion: 1 }
-    )
-
-    expect(restored).toEqual(["plugin-a:x"])
-    expect(db.verno).toBeGreaterThan(1)
-  })
-
-  it("registers manifest-only tables in one boot-time bump when requested", async () => {
-    const restored = await restorePluginTables(
-      db,
-      new Map([
-        ["plugin-a", { tables: [{ name: "x", schema: "++id" }] }],
-        ["plugin-b", { tables: [{ name: "y", schema: "&id" }] }],
-      ]),
-      { registerMissing: true }
-    )
-
-    expect(restored.sort()).toEqual(["plugin-a:x", "plugin-b:y"])
-    expect(await getPluginDexieMeta("plugin-a")).toMatchObject({
-      tableNames: ["plugin-a:x"],
-    })
-    expect(await getPluginDexieMeta("plugin-b")).toMatchObject({
-      tableNames: ["plugin-b:y"],
-    })
-  })
-
-  it("updates stale metadata during the same consolidated boot-time bump", async () => {
-    await seedMeta(db, {
-      pluginId: "plugin-a",
-      tableNames: ["plugin-a:old"],
-      dexieVersion: 2,
-      appliedAt: 1,
-    })
-
-    await restorePluginTables(
-      db,
-      new Map([
-        [
-          "plugin-a",
-          {
-            tables: [
-              { name: "old", schema: "&id" },
-              { name: "new", schema: "&id" },
-            ],
-          },
-        ],
-      ]),
-      { registerMissing: true }
-    )
-
-    expect(await getPluginDexieMeta("plugin-a")).toMatchObject({
-      tableNames: ["plugin-a:old", "plugin-a:new"],
-    })
-  })
-
-  it("skips tables already present in the live schema (no bump)", async () => {
-    await applyPluginTables(db, "github-delivery", {
-      tables: [{ name: "repos", schema: "&fullName" }],
-    })
-    const vernoBefore = db.verno
-
-    const restored = await restorePluginTables(
-      db,
-      new Map([["github-delivery", { tables: [{ name: "repos", schema: "&fullName" }] }]])
-    )
-
-    expect(restored).toEqual([])
-    expect(db.verno).toBe(vernoBefore)
-  })
-
-  it("adopts an already-physical store without a native-version bump (drift fix)", async () => {
-    // Reproduces the WKWebView v163 drift: a store physically created by a prior
-    // session, then re-opened by a fresh Dexie instance that declares only the
-    // core schema. Restore must ADOPT it in place, not re-upgrade every boot.
-    const dbName = `drift-${Math.random().toString(36).slice(2)}`
-
-    // Session 1: actually create the physical namespaced store.
-    const first = new Dexie(dbName)
-    first.version(1).stores(CORE_STORES)
-    __setTestDb(first)
-    await applyPluginTables(first, "github-delivery", {
-      tables: [{ name: "repos", schema: "&fullName" }],
-    })
-    const nativeAfterApply = first.backendDB().version
-    await first.close()
-
-    // Session 2: fresh instance over the SAME physical DB, core schema only —
-    // the store exists physically but is absent from `db.tables`.
-    const second = new Dexie(dbName)
-    second.version(1).stores(CORE_STORES)
-    __setTestDb(second)
-    await second.open()
-    expect(second.tables.map((t) => t.name)).not.toContain("github-delivery:repos")
-
-    const manifest = new Map([
-      ["github-delivery", { tables: [{ name: "repos", schema: "&fullName" }] }],
-    ])
-    const restored = await restorePluginTables(second, manifest)
-
-    expect(restored).toEqual(["github-delivery:repos"])
-    expect(second.tables.map((t) => t.name)).toContain("github-delivery:repos")
-    // Adopted at the current native version — NOT re-upgraded. No +1/boot drift.
-    expect(second.backendDB().version).toBe(nativeAfterApply)
-
-    // A subsequent restore is a pure no-op — stable across every future boot.
-    const again = await restorePluginTables(second, manifest)
-    expect(again).toEqual([])
-    expect(second.backendDB().version).toBe(nativeAfterApply)
-
-    await second.delete()
-  })
-
-  it("bumps past dynamic versions when a newly declared core store is still missing", async () => {
-    const dbName = `core-collision-${Math.random().toString(36).slice(2)}`
-
-    // Two prior plugin mutations leave the physical database at v3 while the
-    // next application build only advances its static core schema to v2.
-    const first = new Dexie(dbName)
-    first.version(1).stores(CORE_STORES)
-    __setTestDb(first)
-    await applyPluginTables(first, "plugin-a", {
-      tables: [{ name: "rows", schema: "++id" }],
-    })
-    await applyPluginTables(first, "plugin-b", {
-      tables: [{ name: "rows", schema: "++id" }],
-    })
-    const nativeBeforeRestart = first.backendDB().version
-    expect(nativeBeforeRestart).toBe(30)
-    await first.close()
-
-    // The fresh process knows about the new core store, but IndexedDB already
-    // passed that declared version while plugin schemas were being bumped.
-    const second = new Dexie(dbName)
-    second.version(1).stores(CORE_STORES)
-    second.version(2).stores({ lateCore: "++id" })
-    __setTestDb(second)
-    await second.open()
-    const nativeBeforeRestore = second.backendDB().version
-    const backend = second.backendDB()
-    const incompletePhysicalStores = Array.from(backend.objectStoreNames).filter(
-      (name) => name !== "lateCore"
-    )
-    const backendSpy = jest.spyOn(second, "backendDB").mockReturnValue({
-      version: backend.version,
-      objectStoreNames: incompletePhysicalStores,
-    } as unknown as IDBDatabase)
-    const liveTablesSpy = jest
-      .spyOn(second, "tables", "get")
-      .mockReturnValue(second.tables.filter((table) => table.name !== "lateCore"))
-    let repaired: Dexie | undefined
-
-    const restored = await restorePluginTables(
-      second,
-      new Map([
-        ["plugin-a", { tables: [{ name: "rows", schema: "++id" }] }],
-        ["plugin-b", { tables: [{ name: "rows", schema: "++id" }] }],
-      ]),
-      {
-        requiredStoreNames: ["lateCore"],
-        recreateDatabase: () => {
-          repaired = new Dexie(dbName)
-          repaired.version(1).stores(CORE_STORES)
-          repaired.version(2).stores({ lateCore: "++id" })
-          __setTestDb(repaired)
-          return repaired
-        },
-      }
-    )
-
-    backendSpy.mockRestore()
-    liveTablesSpy.mockRestore()
-
-    expect(repaired).toBeDefined()
-    expect(restored.sort()).toEqual(["plugin-a:rows", "plugin-b:rows"])
-    expect(Array.from(repaired!.backendDB().objectStoreNames)).toContain("lateCore")
-    // A deliberate next-version upgrade is required. Dexie's same-version
-    // SchemaDiff workaround leaves the logical/native version unchanged here.
-    expect(repaired!.backendDB().version).toBe((Math.round(nativeBeforeRestore / 10) + 1) * 10)
-
-    await repaired!.delete()
-  })
-
-  it("skips a lingering meta whose plugin is gone (no manifest)", async () => {
-    await seedMeta(db, {
-      pluginId: "uninstalled",
-      tableNames: ["uninstalled:t"],
-      dexieVersion: 99,
-      appliedAt: 1,
-    })
-
-    // Empty manifest map — the plugin was removed but its meta row lingers.
-    const restored = await restorePluginTables(db, new Map())
-
-    expect(restored).toEqual([])
-    expect(db.tables.map((t) => t.name)).not.toContain("uninstalled:t")
-  })
-
-  it("re-declares multiple plugins' tables in a single consolidated bump", async () => {
-    await seedMeta(db, {
-      pluginId: "plugin-a",
-      tableNames: ["plugin-a:x"],
-      dexieVersion: 99,
-      appliedAt: 1,
-    })
-    await seedMeta(db, {
-      pluginId: "plugin-b",
-      tableNames: ["plugin-b:y"],
-      dexieVersion: 99,
-      appliedAt: 1,
-    })
-    const vernoBefore = db.verno
-
-    const restored = await restorePluginTables(
-      db,
-      new Map([
-        ["plugin-a", { tables: [{ name: "x", schema: "++id" }] }],
-        ["plugin-b", { tables: [{ name: "y", schema: "++id" }] }],
-      ])
-    )
-
-    expect(restored.sort()).toEqual(["plugin-a:x", "plugin-b:y"])
-    const names = db.tables.map((t) => t.name)
-    expect(names).toContain("plugin-a:x")
-    expect(names).toContain("plugin-b:y")
-    // Both plugins re-declared in ONE close→bump→open pass, not one per plugin.
-    expect(db.verno).toBe(vernoBefore + 1)
-  })
-})
-
-it.each([false, true])(
-  "repairs a missing core store with no plugin patches (registerMissing=%s)",
-  async (registerMissing) => {
-    const name = `core-only-repair-${Math.random().toString(36).slice(2)}`
-    const old = new Dexie(name)
-    const previousVersion = CURRENT_SCHEMA_VERSION + 1
-    old
-      .version(previousVersion)
-      .stores({ pluginDexieMeta: "&pluginId", sessions: "id", storageLayout: "id" })
-    await old.table("sessions").put({ id: "kept", title: "Keep source", updatedAt: 5 })
-    __setTestDb(old)
-    let repaired: CogniaDB | undefined
-    try {
-      expect(Array.from(old.backendDB().objectStoreNames)).not.toContain("sessionList")
-      const restored = await restorePluginTables(old, new Map(), {
-        registerMissing,
-        requiredStoreNames: ["sessionList"],
-        recreateDatabase: () => {
-          repaired = new CogniaDB(name)
-          __setTestDb(repaired)
-          return repaired
-        },
-      })
-      expect(restored).toEqual([])
-      expect(repaired).toBeDefined()
-      expect(repaired!.backendDB().version).toBe((previousVersion + 1) * 10)
-      expect(Array.from(repaired!.backendDB().objectStoreNames)).toContain("sessionList")
-      await ensureSessionListReady(repaired!)
-      expect(await repaired!.sessionList.get("kept")).toMatchObject({
-        title: "Keep source",
-        workspaceKey: "",
-      })
-      const version = repaired!.backendDB().version
-      await restorePluginTables(repaired!, new Map(), {
-        registerMissing: true,
-        requiredStoreNames: ["sessionList"],
-      })
-      expect(repaired!.backendDB().version).toBe(version)
-    } finally {
-      old.close()
-      await (repaired ?? old).delete()
-    }
-  }
-)
-
-it.each([false, true])(
-  "drops only retired core stores at a higher native version (plugin installed=%s)",
-  async (installed) => {
-    const name = `retired-core-${Math.random().toString(36).slice(2)}`
-    const previous = new Dexie(name)
-    previous.version(CURRENT_SCHEMA_VERSION + 3).stores({
-      ...CURRENT_SCHEMA,
-      sessionState: installed ? "sessionId, lastReadAt" : CURRENT_SCHEMA.sessionState,
-      opticalArchives: "id",
-      bestOfNRuns: "id",
-      agentCanonicalSessions: "id",
-      collabWorkspaces: "id",
-      "installed:items": "id, createdAt",
-      "disabled:opticalArchives": "++id, &[foo+bar], *tags",
-      unknownStore: "id",
-    })
-    await previous
-      .table("storageLayout")
-      .put({ id: "singleton", layout: "single-database", schemaVersion: 240, writtenAt: 1 })
-    await previous.table("sessionState").put({ sessionId: "s", unreadCount: 3 })
-    await previous.table("sessions").put({ id: "s", title: "Kept", updatedAt: 1 })
-    await previous.table("installed:items").put({ id: "installed", createdAt: 3 })
-    await previous
-      .table("disabled:opticalArchives")
-      .put({ foo: "old", bar: "record", tags: ["kept"] })
-    await previous.table("unknownStore").put({ id: "future" })
-    const nativeBefore = previous.backendDB().version
-    previous.close()
-    let active = new CogniaDB(name)
-    __setTestDb(active)
-    const boot = () =>
-      ensureActiveDatabaseReady({
-        getDatabase: () => active,
-        getBuiltinPluginManifests: () =>
-          installed
-            ? new Map([["installed", { tables: [{ name: "items", schema: "id, createdAt" }] }]])
-            : new Map(),
-        restorePluginSchema: restorePluginTables,
-        recreateDatabase: () => {
-          active = new CogniaDB(name)
-          __setTestDb(active)
-          return active
-        },
-        verifySchema: assertPluginSchemaReady,
-        assertLayoutSupported: assertStorageLayoutSupported,
-        markLayout: writeStorageLayoutMarker,
-        prepareSessionList: ensureSessionListReady,
-        seed: async () => {},
-      })
-    try {
-      const result = await boot()
-      const backend = active.backendDB()
-      const nativeAfter = backend.version
-      for (const retired of [
-        "opticalArchives",
-        "bestOfNRuns",
-        "agentCanonicalSessions",
-        "collabWorkspaces",
-      ]) {
-        expect(Array.from(backend.objectStoreNames)).not.toContain(retired)
-      }
-      expect(nativeAfter).toBeGreaterThan(nativeBefore)
-      expect(result.restoredPluginTables).toEqual(installed ? ["installed:items"] : [])
-      if (installed)
-        expect(await active.table("installed:items").get("installed")).toMatchObject({
-          createdAt: 3,
-        })
-      expect(
-        Array.from(backend.transaction("sessionState").objectStore("sessionState").indexNames)
-      ).toContain("unreadCount")
-      expect(await active.sessionState.where("unreadCount").equals(3).count()).toBe(1)
-      expect(await active.sessionList.get("s")).toMatchObject({ title: "Kept" })
-      active.close()
-      active = new CogniaDB(name)
-      __setTestDb(active)
-      await boot()
-      expect(active.backendDB().version).toBe(nativeAfter)
-      const physical = new Dexie(name)
-      await physical.open()
-      try {
-        expect(await physical.table("installed:items").get("installed")).toMatchObject({
-          createdAt: 3,
-        })
-        expect(
-          await physical
-            .table("disabled:opticalArchives")
-            .where("tags")
-            .equals("kept")
-            .primaryKeys()
-        ).toEqual([1])
-        expect(
-          await physical
-            .table("disabled:opticalArchives")
-            .where("[foo+bar]")
-            .equals(["old", "record"])
-            .count()
-        ).toBe(1)
-        expect(await physical.table("unknownStore").get("future")).toEqual({ id: "future" })
-      } finally {
-        physical.close()
-      }
-    } finally {
-      await active.delete()
-    }
-  }
-)
-
-it("boots and backfills a real higher-version database through the production plugin bridge", async () => {
-  const name = `core-session-boot-${Math.random().toString(36).slice(2)}`
-  const schema = { ...CURRENT_SCHEMA }
-  delete schema.sessionList
-  const previous = new Dexie(name)
-  previous.version(245).stores(schema)
-  await previous
-    .table("storageLayout")
-    .put({ id: "singleton", layout: "single-database", schemaVersion: 240, writtenAt: 1 })
-  await previous.table("sessions").put({
-    id: "kept",
-    title: "Existing",
-    projectId: "p",
-    updatedAt: 7,
-    systemPrompt: "Keep full source",
-  })
-  const nativeBefore = previous.backendDB().version
-  previous.close()
-  let active = new CogniaDB(name)
-  __setTestDb(active)
-  const seed = jest.fn(async () => {
-    expect(await active.sessionList.get("kept")).toEqual({
-      id: "kept",
-      title: "Existing",
-      projectId: "p",
-      updatedAt: 7,
-      workspaceKey: "p",
-    })
-  })
-  try {
-    await ensureActiveDatabaseReady({
-      getDatabase: () => active,
-      getBuiltinPluginManifests: () => new Map(),
-      restorePluginSchema: restorePluginTables,
-      recreateDatabase: () => {
-        active = new CogniaDB(name)
-        __setTestDb(active)
-        return active
-      },
-      verifySchema: assertPluginSchemaReady,
-      assertLayoutSupported: assertStorageLayoutSupported,
-      markLayout: writeStorageLayoutMarker,
-      prepareSessionList: ensureSessionListReady,
-      seed,
-    })
-    expect(seed).toHaveBeenCalledTimes(1)
-    expect(active.backendDB().version).toBeGreaterThanOrEqual(nativeBefore)
-    expect(await active.sessions.get("kept")).toMatchObject({ systemPrompt: "Keep full source" })
-    expect(await active.table("storageLayout").get("session-list-v241")).toEqual({
-      id: "session-list-v241",
-      version: 2,
-    })
-  } finally {
-    await active.delete()
-  }
-})
-
-describe("plugin data snapshots (ADR-0258)", () => {
-  let db: Dexie
+describe("plugin data snapshots (ADR-0258 inside isolated plugin DB)", () => {
+  let mainDb: Dexie
+  let pluginDb: Dexie
   const reshape = async (tx: import("dexie").Transaction) => {
     await tx
       .table("p:items")
@@ -1115,145 +437,134 @@ describe("plugin data snapshots (ADR-0258)", () => {
   }
   const migrateTo = (version: number) =>
     runPluginMigrations(
-      db,
+      pluginDb,
       "p",
       version,
       Array.from({ length: version - 1 }, (_, i) => ({ toVersion: i + 2, upgrade: "reshape" })),
       { reshape }
     )
-  const snapshots = () => listPluginDataSnapshots(db, "p")
-  const ledger = async () => (await getPluginDexieMeta("p"))?.appliedMigrationVersion
+  const snapshots = () => listPluginDataSnapshots(pluginDb, "p")
+  const ledger = async () =>
+    (await readAuthoritativePluginMeta(mainDb, "p"))?.appliedMigrationVersion
 
   beforeEach(async () => {
-    db = makeTestDb()
-    __setTestDb(db)
-    await applyPluginTables(db, "p", { tables: [{ name: "items", schema: "id" }] }, 1)
-    await db.table("p:items").bulkPut([
+    mainDb = makeMainDb()
+    await mainDb.open()
+    await applyPluginTables(mainDb, "p", { tables: [{ name: "items", schema: "id" }] }, 1)
+    pluginDb = getPluginDbSync(mainDb.name, "p")
+    await pluginDb.table("p:items").bulkPut([
       { id: 1, shape: "v1" },
       { id: 2, shape: "v1" },
     ])
   })
 
   afterEach(async () => {
-    db.close()
-    await Dexie.delete(db.name)
+    await cleanupMainAndPlugins(mainDb, ["p"])
   })
 
-  it("puts the rows and the ledger back, and drops the snapshot it used", async () => {
+  it("restores rows and ledger atomically in the plugin DB and drops used snapshot", async () => {
     await migrateTo(2)
-    await db.table("p:items").put({ id: 3, shape: "v2" })
+    await pluginDb.table("p:items").put({ id: 3, shape: "v2" })
     const [snapshot] = await snapshots()
 
-    await expect(restorePluginDataSnapshot(db, "p", snapshot!.id)).resolves.toEqual({
+    await expect(restorePluginDataSnapshot(mainDb, "p", snapshot!.id)).resolves.toEqual({
       dataVersion: 1,
       rows: 2,
     })
 
-    expect(await db.table("p:items").toArray()).toEqual([
+    expect(await pluginDb.table("p:items").toArray()).toEqual([
       { id: 1, shape: "v1" },
       { id: 2, shape: "v1" },
     ])
     expect(await ledger()).toBe(1)
     expect(await snapshots()).toEqual([])
-    expect(await pluginDataSnapshotStores(db).chunks.count()).toBe(0)
+    expect(await pluginDataSnapshotStores(pluginDb).chunks.count()).toBe(0)
+    expect(mainDb.verno).toBe(1)
   })
 
-  it("lets the older package run again, and the newer one migrate again", async () => {
+  it("lets older package run again and newer package migrate again after restore", async () => {
     await migrateTo(2)
     const [snapshot] = await snapshots()
-    await restorePluginDataSnapshot(db, "p", snapshot!.id)
-    await expect(runPluginMigrations(db, "p", 1, [], {})).resolves.toBeUndefined()
+    await restorePluginDataSnapshot(mainDb, "p", snapshot!.id)
+    await expect(runPluginMigrations(pluginDb, "p", 1, [], {})).resolves.toBeUndefined()
     await migrateTo(2)
-    expect(await db.table("p:items").get(1)).toEqual({ id: 1, shape: "v2" })
+    expect(await pluginDb.table("p:items").get(1)).toEqual({ id: 1, shape: "v2" })
     expect(await snapshots()).toHaveLength(1)
   })
 
-  it("goes back two migrations and forgets the snapshots after the one it used", async () => {
+  it("goes back two migrations and forgets newer snapshots", async () => {
     await migrateTo(2)
     await migrateTo(3)
     const records = await snapshots()
-    expect(records.map((record) => record.dataVersion)).toEqual([2, 1])
+    expect(records.map((r) => r.dataVersion)).toEqual([2, 1])
 
-    await restorePluginDataSnapshot(db, "p", records[1]!.id)
+    await restorePluginDataSnapshot(mainDb, "p", records[1]!.id)
 
     expect(await ledger()).toBe(1)
-    expect(await db.table("p:items").get(1)).toEqual({ id: 1, shape: "v1" })
+    expect(await pluginDb.table("p:items").get(1)).toEqual({ id: 1, shape: "v1" })
     expect(await snapshots()).toEqual([])
   })
 
-  it("empties a store the plugin registered after the snapshot, and keeps it registered", async () => {
+  it("empties a store registered after the snapshot while keeping it registered", async () => {
     await migrateTo(2)
     const [snapshot] = await snapshots()
-    await applyPluginTables(db, "p", {
+    await applyPluginTables(mainDb, "p", {
       tables: [
         { name: "items", schema: "id" },
         { name: "later", schema: "++id" },
       ],
     })
-    await db.table("p:later").add({ v: 1 })
+    pluginDb = getPluginDbSync(mainDb.name, "p")
+    await pluginDb.table("p:later").add({ v: 1 })
 
-    await restorePluginDataSnapshot(db, "p", snapshot!.id)
+    await restorePluginDataSnapshot(mainDb, "p", snapshot!.id)
 
-    expect(await db.table("p:later").count()).toBe(0)
-    expect((await getPluginDexieMeta("p"))?.tableNames.sort()).toEqual(["p:items", "p:later"])
+    expect(await pluginDb.table("p:later").count()).toBe(0)
+    expect((await readAuthoritativePluginMeta(mainDb, "p"))?.tableNames.sort()).toEqual([
+      "p:items",
+      "p:later",
+    ])
   })
 
   it("restores outbound keys with their rows", async () => {
-    await applyPluginTables(db, "p", {
+    await applyPluginTables(mainDb, "p", {
       tables: [
         { name: "items", schema: "id" },
         { name: "kv", schema: "" },
       ],
     })
-    await db.table("p:kv").put({ value: "a" }, "key-a")
+    pluginDb = getPluginDbSync(mainDb.name, "p")
+    await pluginDb.table("p:kv").put({ value: "a" }, "key-a")
     await migrateTo(2)
-    await db.table("p:kv").clear()
+    await pluginDb.table("p:kv").clear()
     const [snapshot] = await snapshots()
 
-    await restorePluginDataSnapshot(db, "p", snapshot!.id)
+    await restorePluginDataSnapshot(mainDb, "p", snapshot!.id)
 
-    expect(await db.table("p:kv").get("key-a")).toEqual({ value: "a" })
-  })
-
-  it("declares a captured store the live schema lost before refilling it", async () => {
-    await migrateTo(2)
-    const [snapshot] = await snapshots()
-    const name = db.name
-    db.close()
-    const fresh = new Dexie(name)
-    fresh.version(1).stores(CORE_STORES)
-    __setTestDb(fresh)
-    db = fresh
-    await fresh.open()
-    expect(fresh.tables.map((t) => t.name)).not.toContain("p:items")
-
-    await restorePluginDataSnapshot(fresh, "p", snapshot!.id)
-
-    expect(fresh.tables.map((t) => t.name)).toContain("p:items")
-    expect(await fresh.table("p:items").get(2)).toEqual({ id: 2, shape: "v1" })
+    expect(await pluginDb.table("p:kv").get("key-a")).toEqual({ value: "a" })
   })
 
   it("changes nothing when the snapshot is incomplete", async () => {
     await migrateTo(2)
     const [snapshot] = await snapshots()
-    await pluginDataSnapshotStores(db).chunks.delete([snapshot!.id, "p:items", 0])
+    await pluginDataSnapshotStores(pluginDb).chunks.delete([snapshot!.id, "p:items", 0])
 
-    await expect(restorePluginDataSnapshot(db, "p", snapshot!.id)).rejects.toThrow(
+    await expect(restorePluginDataSnapshot(mainDb, "p", snapshot!.id)).rejects.toThrow(
       "missing chunk 0 of p:items"
     )
 
-    expect(await db.table("p:items").get(1)).toEqual({ id: 1, shape: "v2" })
+    expect(await pluginDb.table("p:items").get(1)).toEqual({ id: 1, shape: "v2" })
     expect(await ledger()).toBe(2)
     expect(await snapshots()).toHaveLength(1)
   })
 
-  it("refuses another plugin's snapshot, and a migration that ran without one", async () => {
+  it("refuses another plugin's snapshot and skipped snapshots", async () => {
     await migrateTo(2)
     const [snapshot] = await snapshots()
-    await expect(restorePluginDataSnapshot(db, "other", snapshot!.id)).rejects.toThrow(
+    await expect(restorePluginDataSnapshot(mainDb, "other", snapshot!.id)).rejects.toThrow(
       'Plugin "other" has no data snapshot'
     )
-    await pluginDataSnapshotStores(db).snapshots.put({
+    await pluginDataSnapshotStores(pluginDb).snapshots.put({
       kind: "skipped",
       id: "skipped-1",
       pluginId: "p",
@@ -1262,24 +573,83 @@ describe("plugin data snapshots (ADR-0258)", () => {
       createdAt: Date.now() + 10,
       reason: "insufficient-space",
     })
-    await expect(restorePluginDataSnapshot(db, "p", "skipped-1")).rejects.toThrow(
+    await expect(restorePluginDataSnapshot(mainDb, "p", "skipped-1")).rejects.toThrow(
       "no data snapshot skipped-1"
     )
   })
 
-  it("deleting the plugin's data deletes its snapshots too", async () => {
+  it("clearing or purging plugin deletes its snapshots while keeping retains them", async () => {
     await migrateTo(2)
-    await clearPluginTables(db, "p")
+    await removePluginTables(mainDb, "p", "keep")
+    expect(await snapshots()).toHaveLength(1)
+
+    await clearPluginTables(mainDb, "p")
     expect(await snapshots()).toEqual([])
-    expect(await pluginDataSnapshotStores(db).chunks.count()).toBe(0)
+    expect(await pluginDataSnapshotStores(pluginDb).chunks.count()).toBe(0)
+
+    await migrateTo(2)
+    expect(await snapshots()).toHaveLength(1)
+    await removePluginTables(mainDb, "p", "purge")
+    expect(await Dexie.exists(pluginDatabaseName(mainDb.name, "p"))).toBe(false)
   })
 
-  it("purging the plugin deletes its snapshots; keeping its data keeps them", async () => {
-    await migrateTo(2)
-    await removePluginTables(db, "p", "keep")
-    expect(await snapshots()).toHaveLength(1)
-    await removePluginTables(db, "p", "purge")
-    expect(await snapshots()).toEqual([])
-    expect(await pluginDataSnapshotStores(db).chunks.count()).toBe(0)
+  it("restores a pre-cutover snapshot from mainDb into dedicated PluginDexieDB without closing or bumping mainDb", async () => {
+    const legacyMain = makeMainDb()
+    await legacyMain.open()
+    const mainCloseSpy = jest.spyOn(legacyMain, "close")
+    const legacyPlugin = "legacy-snap-plugin"
+    await legacyMain.table("pluginDexieMeta").put({
+      pluginId: legacyPlugin,
+      tableNames: [`${legacyPlugin}:items`],
+      dexieVersion: 1,
+      appliedMigrationVersion: 2,
+      appliedAt: 100,
+    })
+    await legacyMain.table("pluginDataSnapshots").put({
+      id: "legacy-snap-1",
+      pluginId: legacyPlugin,
+      kind: "captured",
+      dataVersion: 1,
+      migratedTo: 2,
+      createdAt: 50,
+      tables: [
+        {
+          name: `${legacyPlugin}:items`,
+          schema: "&id",
+          outboundKeys: false,
+          rows: 1,
+          chunks: 1,
+        },
+      ],
+      rows: 1,
+      bytes: 64,
+    })
+    await legacyMain.table("pluginDataSnapshotRows").put({
+      snapshotId: "legacy-snap-1",
+      table: `${legacyPlugin}:items`,
+      chunk: 0,
+      values: [{ id: "row-1", shape: "v1" }],
+    })
+
+    try {
+      const res = await restorePluginDataSnapshot(legacyMain, legacyPlugin, "legacy-snap-1")
+      expect(res).toEqual({ dataVersion: 1, rows: 1 })
+      // Main DB was NEVER closed or version-bumped!
+      expect(mainCloseSpy).not.toHaveBeenCalled()
+      expect(legacyMain.verno).toBe(1)
+      expect(await legacyMain.table("pluginDataSnapshots").count()).toBe(0)
+
+      const dedicated = await openExistingPluginDb(legacyMain.name, legacyPlugin)
+      expect(dedicated).not.toBeNull()
+      expect(await dedicated!.table(`${legacyPlugin}:items`).get("row-1")).toEqual({
+        id: "row-1",
+        shape: "v1",
+      })
+      expect(
+        (await readAuthoritativePluginMeta(legacyMain, legacyPlugin))?.appliedMigrationVersion
+      ).toBe(1)
+    } finally {
+      await cleanupMainAndPlugins(legacyMain, [legacyPlugin])
+    }
   })
 })

@@ -179,3 +179,21 @@ it("Q1 marked message attachment bytes are withheld while picker handles stay un
     await fixture.dispose()
   }
 })
+
+test("evicts oldest attachment handles when entry cap is exceeded", async () => {
+  const handles: string[] = []
+  for (let i = 0; i < 66; i += 1) {
+    handles.push(
+      authorizePluginAttachment("office", {
+        name: `f-${i}.txt`,
+        mimeType: "text/plain",
+        size: 1,
+        bytes: new Uint8Array([i & 0xff]),
+      })
+    )
+  }
+  const api = createFilesAPI("office")
+  await expect(api.readAttachment(handles[0]!)).rejects.toThrow("not authorized")
+  await expect(api.readAttachment(handles[65]!)).resolves.toMatchObject({ name: "f-65.txt" })
+  revokePluginFileHandles("office")
+})

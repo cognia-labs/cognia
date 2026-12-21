@@ -164,10 +164,14 @@ export function createApiGuardedAPI<
         if (!hasApiOrGuardPermission(pluginId, required)) {
           throw lacksPermission(pluginId, required, method)
         }
+        // Consent may settle during a different invocation of the same plugin.
+        const source = options.egressMethods?.includes(prop as keyof T)
+          ? (pluginExecutionContext(pluginId) ?? {})
+          : undefined
         const invoke = () =>
-          options.egressMethods?.includes(prop as keyof T)
+          source
             ? invokeEgressMethod(
-                pluginExecutionContext(pluginId) ?? {},
+                source,
                 value as (...a: unknown[]) => unknown,
                 target,
                 callArgs,

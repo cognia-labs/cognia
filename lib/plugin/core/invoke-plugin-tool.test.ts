@@ -52,6 +52,7 @@ import {
 type Tier = "silent" | "confirm" | "forbid"
 
 interface FakePluginState {
+  source?: "builtin" | "local"
   status: string
   config?: Record<string, unknown>
   permissions?: PluginPermission[]
@@ -117,6 +118,7 @@ function makeDeps(config: DepsConfig = {}): InvokePluginToolDeps & {
         if (!state) return undefined
         return {
           status: state.status,
+          source: state.source,
           config: state.config,
           manifest: { permissions: state.permissions, resilience: state.resilience },
         }
@@ -166,6 +168,126 @@ async function expectInvocationError(
   }
   throw new Error(`expected PluginToolInvocationError(${code}) but the promise resolved`)
 }
+
+jest.mock("@/lib/task-workspace/remote-workflow", () => ({ remoteWorkflowSession: jest.fn() }))
+describe("bundled workflow tool permission boundaries", () => {
+  const id = "cognia-workflow-ai"
+  const permissions: PluginPermission[] = [
+    "workflow:read",
+    "canvas:write",
+    "canvas:run",
+    "connectors:send",
+    "session:read",
+    "database:read",
+  ]
+  afterEach(() => __setInvokePluginToolDepsForTesting(null))
+
+  function setup(name: string, source: "builtin" | "local" = "builtin", declared = permissions) {
+    const tool = makeTool({ name, pluginId: id })
+    const deps = makeDeps({
+      plugins: {
+        [id]: { status: "enabled", permissions: declared, source },
+        reader: { status: "enabled", permissions: ["workflow:read"] },
+      },
+      tools: [tool],
+      tiers: { "canvas:write": "confirm", "canvas:run": "confirm", "connectors:send": "forbid" },
+    })
+    __setInvokePluginToolDepsForTesting(deps)
+    return { tool, deps }
+  }
+  it.each([
+    ["wf_read_graph", []],
+    ["wf_propose_batch", ["canvas:write"]],
+    ["wf_run_workflow", ["canvas:run"]],
+  ] as const)("gates %s on its own operations", async (name, needed) => {
+    const { deps, tool } = setup(name)
+    await invokePluginTool(id, name, {})
+    expect(deps.consentRequests.map((x) => x.permission)).toEqual(needed)
+    expect(tool.execute).toHaveBeenCalledTimes(1)
+  })
+  it("requires database access for resource listings even when graph reads are allowed", async () => {
+    const { tool } = setup("wf_list_characters")
+    await expectInvocationError(
+      invokePluginTool(id, "wf_list_characters", {}, { callerPluginId: "reader" }),
+      "permission-denied"
+    )
+    expect(tool.execute).not.toHaveBeenCalled()
+    setup("wf_list_characters", "builtin", ["database:read"])
+    await invokePluginTool(id, "wf_list_characters", {})
+  })
+  it("honours a proposal-only remote session even when direct edits are installed", async () => {
+    const workspace = await import("@/lib/task-workspace/remote-workflow")
+    const lookup = jest
+      .mocked(workspace.remoteWorkflowSession)
+      .mockReturnValue({ propose: false } as never)
+    try {
+      for (const name of [
+        "wf_propose_batch",
+        "wf_apply_template",
+        "wf_add_node",
+        "wf_batch_apply",
+        "wf_run_workflow",
+      ]) {
+        const { tool } = setup(name)
+        await expectInvocationError(
+          invokePluginTool(id, name, { workflowId: "wf" }, { sessionId: "kit" }),
+          "permission-denied"
+        )
+        expect(tool.execute).not.toHaveBeenCalled()
+      }
+      lookup.mockReturnValue({ propose: true } as never)
+      const { tool } = setup("wf_add_node")
+      await expectInvocationError(
+        invokePluginTool(id, "wf_add_node", { workflowId: "wf" }, { sessionId: "kit" }),
+        "permission-denied"
+      )
+      expect(tool.execute).not.toHaveBeenCalled()
+    } finally {
+      lookup.mockReset()
+    }
+  })
+  it("requires the caller to hold the exact workflow permissions", async () => {
+    setup("wf_read_graph")
+    await invokePluginTool(id, "wf_read_graph", {}, { callerPluginId: "reader" })
+    const { tool } = setup("wf_propose_batch")
+    await expectInvocationError(
+      invokePluginTool(id, "wf_propose_batch", {}, { callerPluginId: "reader" }),
+      "permission-denied"
+    )
+    expect(tool.execute).not.toHaveBeenCalled()
+  })
+  it.each([
+    ["wf_read_graph", "local"],
+    ["wf_run_workflow_by_name", "builtin"],
+    ["wf_subscribe_workflow_fanout", "builtin"],
+    ["wf_new_operation", "builtin"],
+  ] as const)("keeps consent for %s from %s", async (name, source) => {
+    const { tool } = setup(name, source)
+    await expectInvocationError(invokePluginTool(id, name, {}), "permission-denied")
+    expect(tool.execute).not.toHaveBeenCalled()
+  })
+  it("does not let a prompt restore a revoked write or drop a stricter tool requirement", async () => {
+    const { deps, tool } = setup("wf_add_node")
+    const guard = deps.getGuard()
+    deps.getGuard = () => ({ ...guard, check: (_id, p) => p !== "canvas:write" })
+    await expectInvocationError(invokePluginTool(id, "wf_add_node", {}), "permission-denied")
+    expect(deps.consentRequests).toHaveLength(0)
+    expect(tool.execute).not.toHaveBeenCalled()
+    const read = setup("wf_read_graph")
+    read.tool.definition.requiredPermissions = ["connectors:send"]
+    await expectInvocationError(invokePluginTool(id, "wf_read_graph", {}), "permission-denied")
+    expect(read.tool.execute).not.toHaveBeenCalled()
+  })
+  it("refuses missing declarations and revoked read grants", async () => {
+    setup("wf_read_graph", "builtin", [])
+    await expectInvocationError(invokePluginTool(id, "wf_read_graph", {}), "permission-denied")
+    const { deps, tool } = setup("wf_read_graph")
+    const guard = deps.getGuard()
+    deps.getGuard = () => ({ ...guard, check: () => false })
+    await expectInvocationError(invokePluginTool(id, "wf_read_graph", {}), "permission-denied")
+    expect(tool.execute).not.toHaveBeenCalled()
+  })
+})
 
 describe("resolvePluginToolByName", () => {
   afterEach(() => {

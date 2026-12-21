@@ -1,7 +1,8 @@
-import "fake-indexeddb/auto"
+import "@/lib/db/sqlite-indexeddb/auto"
 
 import Dexie from "dexie"
-import { IDBDatabase as FakeDatabase, IDBTransaction as FakeTransaction } from "fake-indexeddb"
+import { getActiveSqliteIdbFactory, SqliteIDBTransaction } from "@/lib/db/sqlite-indexeddb"
+import { deletePluginDatabasesForMain } from "./plugin-databases"
 import {
   __enableDbRuntimeForTesting,
   __markEmptyDbSeededForTesting,
@@ -84,41 +85,16 @@ function evictLiveQueryCache(dbName: string): void {
   }
 }
 
-// A transaction can write through Dexie, a cursor, or a second connection.
-// Dexie binds database.transaction when opening a connection. Observe store
-// access on the native test transaction instead, including middleware writes.
-const nativeObjectStore = FakeTransaction.prototype.objectStore
-
 function trackWritableStores(db: CogniaDB) {
-  const prototype = FakeTransaction.prototype
-  if (!(db.backendDB() instanceof FakeDatabase) || prototype.objectStore !== nativeObjectStore)
-    return
+  const factory = getActiveSqliteIdbFactory()
+  if (!factory) return
   const stores = new Set<string>()
-  const pending = new WeakMap<IDBTransaction, Set<string>>()
-  const observe = function (this: IDBTransaction, name: string) {
-    const store = nativeObjectStore.call(this, name)
-    if (this.db.name === db.name && this.mode === "readwrite") {
-      // Ignore aborted writes and the restore transaction's own middleware
-      // reads. Only earlier transactions have committed at the barrier.
-      if (!pending.has(this)) {
-        const names = new Set<string>()
-        pending.set(this, names)
-        this.addEventListener(
-          "complete",
-          () => {
-            for (const touched of names) stores.add(touched)
-          },
-          { once: true }
-        )
-      }
-      pending.get(this)!.add(store.name)
-    }
-    return store
-  }
-  prototype.objectStore = observe
+  const unsubscribe = factory.onCommittedStores((dbName, committed) => {
+    if (dbName !== db.name) return
+    for (const storeName of committed) stores.add(storeName)
+  })
   return (current?: CogniaDB) => {
-    if (prototype.objectStore !== observe) return
-    prototype.objectStore = nativeObjectStore
+    unsubscribe()
     if (current === db) return stores
   }
 }
@@ -131,9 +107,9 @@ async function restoreDatabase(
   await db.transaction("rw", db.tables, async (tx) => {
     // Creating a transaction only queues it. Wait for its first request before
     // detaching the observer so earlier transactions can finish writing.
-    if (stopTracking && tx.idbtrans instanceof FakeTransaction) {
+    if (stopTracking && tx.idbtrans instanceof SqliteIDBTransaction) {
       await new Promise<void>((resolve, reject) => {
-        const request = nativeObjectStore.call(tx.idbtrans, "settings").getKey(0)
+        const request = tx.idbtrans.objectStore("settings").getKey(0)
         request.onsuccess = () => resolve()
         request.onerror = () => reject(request.error)
       })
@@ -209,6 +185,7 @@ function createFixture(options: DbTestFixtureOptions, recreate: boolean): DbTest
     try {
       const db = getDb()
       await resetDatabaseCaches(db)
+      await deletePluginDatabasesForMain(db.name)
       await db.delete()
       return db.name
     } finally {
@@ -265,6 +242,7 @@ function createFixture(options: DbTestFixtureOptions, recreate: boolean): DbTest
         }
         const db = getDb()
         await resetDatabaseCaches(db)
+        await deletePluginDatabasesForMain(db.name)
         if (!db.isOpen()) {
           stopTracking?.()
           stopTracking = undefined

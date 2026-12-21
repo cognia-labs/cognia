@@ -881,6 +881,26 @@ it("delegates account, publication and recovery operations with the calling plug
   }
 })
 
+it("retains plugin exposure for detached and local actions even after the callback settles", async () => {
+  const { withPluginContentDispatch, withPluginExecutionContext } =
+    await import("@/lib/plugin/core/invocation-identity")
+  const authority = await import("@/lib/execution/acting-authority")
+  const id = "detached-action"
+  const api = createIntegrationsAPI(id, () => true)
+  await withPluginContentDispatch(id, { personalEgressBlocked: true }, () => undefined)
+  const dispatch = () =>
+    api.executeAction({
+      integrationId: "example",
+      accountId: "missing",
+      actionId: "send",
+      input: {},
+    })
+  await expect(dispatch()).rejects.toMatchObject({ code: "personal-egress-denied" })
+  await expect(
+    withPluginExecutionContext(id, { localAuthorization: authority.LOCAL_PERSON_RUN }, dispatch)
+  ).rejects.toMatchObject({ code: "personal-egress-denied" })
+})
+
 it("S2 integration callbacks gate before Bot binding resolution, including GET", async () => {
   const { withPluginExecutionContext } = await import("@/lib/plugin/core/invocation-identity")
   const api = createIntegrationsAPI("s2-integration", () => true)

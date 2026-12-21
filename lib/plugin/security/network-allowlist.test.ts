@@ -603,4 +603,24 @@ describe("applyNetworkAllowlistOverrides", () => {
     expect(evaluateNetworkRequest("https://old.b.com/x", "POST", effective).allowed).toBe(false)
     expect(effectiveNetworkDomains(effective)).toEqual(["api.a.com", "new.c.com"])
   })
+
+  it("matches multi-wildcard path patterns linearly without backtracking", () => {
+    const allowlist: NetworkAllowlist = {
+      rules: [
+        {
+          domain: "api.example.com",
+          methods: ["GET"],
+          paths: ["/a*b*c*d*e*f*g*h*i*j*k*end"],
+        },
+      ],
+    }
+    const adversarial = `https://api.example.com/${"a".repeat(200)}b${"c".repeat(200)}no-match`
+    const start = Date.now()
+    expect(evaluateNetworkRequest(adversarial, "GET", allowlist).allowed).toBe(false)
+    expect(Date.now() - start).toBeLessThan(100)
+    expect(
+      evaluateNetworkRequest("https://api.example.com/a1b2c3d4e5f6g7h8i9j0k_end", "GET", allowlist)
+        .allowed
+    ).toBe(true)
+  })
 })

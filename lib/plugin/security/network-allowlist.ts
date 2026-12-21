@@ -483,9 +483,36 @@ export function evaluateEgress(
     : { allowed: false, reason: "host-denied" }
 }
 
+/**
+ * Two-pointer glob matcher supporting `*` (matches zero or more characters),
+ * equivalent to anchored wildcard regex matching without per-request
+ * `new RegExp(...)` compilation or exponential backtracking (`O(N * M)` worst-case).
+ */
 function wildcardPathMatches(pathname: string, pattern: string): boolean {
-  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")
-  return new RegExp(`^${escaped}$`).test(pathname)
+  let pIdx = 0
+  let sIdx = 0
+  let starIdx = -1
+  let matchIdx = 0
+  while (sIdx < pathname.length) {
+    if (pIdx < pattern.length && pattern.charCodeAt(pIdx) === 42 /* '*' */) {
+      starIdx = pIdx
+      matchIdx = sIdx
+      pIdx += 1
+    } else if (pIdx < pattern.length && pattern.charCodeAt(pIdx) === pathname.charCodeAt(sIdx)) {
+      pIdx += 1
+      sIdx += 1
+    } else if (starIdx !== -1) {
+      pIdx = starIdx + 1
+      matchIdx += 1
+      sIdx = matchIdx
+    } else {
+      return false
+    }
+  }
+  while (pIdx < pattern.length && pattern.charCodeAt(pIdx) === 42 /* '*' */) {
+    pIdx += 1
+  }
+  return pIdx === pattern.length
 }
 
 /**

@@ -3,31 +3,15 @@ import "fake-indexeddb/auto"
 import Dexie from "dexie"
 import { CURRENT_SCHEMA } from "@/lib/db/schema"
 import { listPluginDataSnapshots } from "@/lib/db/plugin-data-snapshots"
+import { pluginDatabaseName } from "@/lib/runtime/plugin-database-name"
 import { applyPluginTables } from "./bridge"
 import { runPluginMigrations } from "./migration-runner"
 import { describePluginDataRollback, restoreDataTakenSince } from "./data-rollback"
-
-// The bridge reads and writes the ledger through `./meta`'s getDb(); point it
-// at the test database.
-let mockDb: Dexie | null = null
-jest.mock("./meta", () => {
-  const actual = jest.requireActual("./meta")
-  const table = () => mockDb!.table("pluginDexieMeta")
-  return {
-    ...actual,
-    getPluginDexieMeta: async (id: string) => table().get(id),
-    getAllPluginDexiaMeta: async () => table().toArray(),
-    putPluginDexiaMeta: async (row: unknown) => {
-      await table().put(row)
-    },
-    deletePluginDexiaMeta: async (id: string) => {
-      await table().delete(id)
-    },
-  }
-})
+import { __resetPluginDbManagerForTesting, getPluginDbSync } from "./plugin-db-manager"
 
 describe("plugin data rollback", () => {
   let db: Dexie
+  let pluginDb: Dexie
   const reshape = async (tx: import("dexie").Transaction) => {
     await tx
       .table("p:items")
@@ -37,7 +21,9 @@ describe("plugin data rollback", () => {
       })
   }
   const migrateTo = (version: number) =>
-    runPluginMigrations(db, "p", version, [{ toVersion: version, upgrade: "reshape" }], { reshape })
+    runPluginMigrations(pluginDb, "p", version, [{ toVersion: version, upgrade: "reshape" }], {
+      reshape,
+    })
 
   beforeEach(async () => {
     db = new Dexie(`data-rollback-${crypto.randomUUID()}`)
@@ -46,16 +32,22 @@ describe("plugin data rollback", () => {
       pluginDataSnapshots: CURRENT_SCHEMA.pluginDataSnapshots!,
       pluginDataSnapshotRows: CURRENT_SCHEMA.pluginDataSnapshotRows!,
     })
-    mockDb = db
+    await db.open()
     await applyPluginTables(db, "p", { tables: [{ name: "items", schema: "id" }] }, 1)
-    await db.table("p:items").bulkPut([
+    // Main DB stays untouched; all plugin tables & snapshots live in dedicated pluginDb.
+    expect(db.tables.some((t) => t.name === "p:items")).toBe(false)
+    pluginDb = getPluginDbSync(db.name, "p")
+    await pluginDb.table("p:items").bulkPut([
       { id: 1, shape: 1 },
       { id: 2, shape: 1 },
     ])
   })
   afterEach(async () => {
+    const pName = pluginDatabaseName(db.name, "p")
+    __resetPluginDbManagerForTesting()
     db.close()
     await Dexie.delete(db.name)
+    await Dexie.delete(pName)
   })
 
   describe("describePluginDataRollback", () => {
@@ -71,8 +63,8 @@ describe("plugin data rollback", () => {
 
     it("names the snapshot and what restoring it replaces", async () => {
       await migrateTo(2)
-      await db.table("p:items").put({ id: 3, shape: 2 })
-      const [snapshot] = await listPluginDataSnapshots(db, "p")
+      await pluginDb.table("p:items").put({ id: 3, shape: 2 })
+      const [snapshot] = await listPluginDataSnapshots(pluginDb, "p")
       await expect(describePluginDataRollback(db, "p", "1.4.0")).resolves.toEqual({
         kind: "restore",
         snapshotId: snapshot!.id,
@@ -99,22 +91,22 @@ describe("plugin data rollback", () => {
       const started = Date.now()
       await migrateTo(2)
       await expect(restoreDataTakenSince(db, "p", "1.0.0", started)).resolves.toBe("restored")
-      expect(await db.table("p:items").get(1)).toEqual({ id: 1, shape: 1 })
-      expect((await db.table("pluginDexieMeta").get("p")).appliedMigrationVersion).toBe(1)
+      expect(await pluginDb.table("p:items").get(1)).toEqual({ id: 1, shape: 1 })
+      expect((await pluginDb.table("pluginDexieMeta").get("p")).appliedMigrationVersion).toBe(1)
     })
 
     it("never uses a snapshot from before the update started", async () => {
       await migrateTo(2)
-      const [snapshot] = await listPluginDataSnapshots(db, "p")
+      const [snapshot] = await listPluginDataSnapshots(pluginDb, "p")
       await expect(restoreDataTakenSince(db, "p", "1.0.0", snapshot!.createdAt + 1)).resolves.toBe(
         "unavailable"
       )
-      expect((await db.table("pluginDexieMeta").get("p")).appliedMigrationVersion).toBe(2)
+      expect((await pluginDb.table("pluginDexieMeta").get("p")).appliedMigrationVersion).toBe(2)
     })
 
     it("does nothing when the restored package reads the data", async () => {
       await expect(restoreDataTakenSince(db, "p", "1.0.0", 0)).resolves.toBe("not-needed")
-      expect(await listPluginDataSnapshots(db, "p")).toEqual([])
+      expect(await listPluginDataSnapshots(pluginDb, "p")).toEqual([])
     })
   })
 })

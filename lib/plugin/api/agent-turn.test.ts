@@ -476,12 +476,20 @@ describe("runPluginAgentTurn", () => {
     expect(sendOptions).not.toHaveProperty("permissionMode")
   })
 
-  it("honours a requested bypass without an inherited explicit cap", async () => {
+  it("honours a requested bypass by forwarding it into resolveSendOptions without mutating SendOptions post-resolution", async () => {
+    resolveSendOptions.mockImplementationOnce(async () => ({
+      cwd: "/repo",
+      permissionMode: "default",
+    }))
     await runTurn({ ...base, permissionMode: "bypassPermissions" })
+    expect(resolveSendOptions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        compositionSelection: { presetId: "standard", authority: "bypassPermissions" },
+      })
+    )
+    // ADR-0198: whatever `resolveSendOptions` returned must not be overwritten afterwards.
     const [, , sendOptions] = runAndCaptureAssistantReply.mock.calls[0] as unknown[]
-    expect(sendOptions).toMatchObject({
-      permissionMode: "bypassPermissions",
-    })
+    expect(sendOptions).toMatchObject({ permissionMode: "default" })
   })
 
   it("resolves under the caller's composition instead of the desktop default", async () => {
@@ -792,19 +800,54 @@ it("attaches unattended park directly to entry.id with parentRunId and projectId
   expect(order).toEqual(["park.finish", "finishToolExecutionRun"])
 })
 
-it("clamps request.permissionMode against explicit capabilityGrants and preset maxAuthority without breaking character elevation", async () => {
+it("forwards clamped compositionSelection authority to resolveSendOptions across capabilityGrants, preset maxAuthority, and autonomy caps", async () => {
+  const { resolveTurnAgentMode, turnPermission } =
+    await import("@/lib/agent/composition/turn-agent-mode")
+  const { foldCapabilityGrants } = await import("@cognia/agent-config-types/agent-capability-grant")
+  const { meetPermissionMode } = await import("@cognia/agent-contracts/permission-lattice")
+
+  const simulateResolver = async (ctx: Record<string, unknown>) => {
+    const mode = resolveTurnAgentMode({
+      selection: ctx.compositionSelection as never,
+    })
+    const baseMode = turnPermission(mode, undefined, "default", "default")
+    const grantMode = foldCapabilityGrants(ctx.capabilityGrants as never)?.permissionMode
+    const permissionMode =
+      baseMode && grantMode ? meetPermissionMode(baseMode, grantMode) : (baseMode ?? grantMode)
+    return { cwd: "/repo", ...(permissionMode ? { permissionMode } : {}) }
+  }
+
+  resolveSendOptions.mockImplementationOnce(simulateResolver as never)
+  await runTurn({
+    ...base,
+    permissionMode: "bypassPermissions",
+  })
+  let [, , sendOptions] = runAndCaptureAssistantReply.mock.calls.at(-1) as unknown[]
+  expect(sendOptions).toMatchObject({ permissionMode: "bypassPermissions" })
+
+  resolveSendOptions.mockImplementationOnce(simulateResolver as never)
   await runTurn({
     ...base,
     permissionMode: "bypassPermissions",
     capabilityGrants: [{ schemaVersion: 1, source: owner, permissionMode: "plan" }],
   })
-  let [, , sendOptions] = runAndCaptureAssistantReply.mock.calls.at(-1) as unknown[]
+  ;[, , sendOptions] = runAndCaptureAssistantReply.mock.calls.at(-1) as unknown[]
   expect(sendOptions).toMatchObject({ permissionMode: "plan" })
 
+  resolveSendOptions.mockImplementationOnce(simulateResolver as never)
   await runTurn({
     ...base,
     permissionMode: "bypassPermissions",
     composition: { presetId: "minimal" },
+  })
+  ;[, , sendOptions] = runAndCaptureAssistantReply.mock.calls.at(-1) as unknown[]
+  expect(sendOptions).toMatchObject({ permissionMode: "plan" })
+
+  resolveSendOptions.mockImplementationOnce(simulateResolver as never)
+  await runTurn({
+    ...base,
+    permissionMode: "bypassPermissions",
+    composition: { presetId: "standard", autonomy: "suggest" },
   })
   ;[, , sendOptions] = runAndCaptureAssistantReply.mock.calls.at(-1) as unknown[]
   expect(sendOptions).toMatchObject({ permissionMode: "plan" })

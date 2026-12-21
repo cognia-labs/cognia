@@ -35,6 +35,7 @@
 // same developer surface — a rail row and a toolbar chip — read as two
 // different things; one pinned entry says "the developer corner is here".
 
+import { NOOP_SUBSCRIBE as NEVER_CHANGES } from "@/hooks/ui/use-is-client"
 import { useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
 import { useDevtoolsGate, usePlugins, type PluginsView } from "@/hooks/plugins"
@@ -57,7 +58,6 @@ import { useVisiblePluginSection } from "./plugin-visible-section"
  * does not cause a cascading render on mount. The shell never changes while the
  * page is open, so `subscribe` has nothing to listen for.
  */
-const NEVER_CHANGES = () => () => {}
 const useDesktopShell = () =>
   useSyncExternalStore(
     NEVER_CHANGES,

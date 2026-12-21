@@ -14,30 +14,9 @@ import {
   clearMessagePartRenderersForPlugin,
   registerMessagePartRenderer,
 } from "./message-part-renderers"
+import { isReservedMessagePartType } from "./reserved-message-part-types"
 import type { PluginMessagePartAPI } from "@cognia/plugin-contract/lib/plugin/api/message-part-api"
 export type { PluginMessagePartAPI } from "@cognia/plugin-contract/lib/plugin/api/message-part-api"
-
-const RESERVED_PREFIXES = ["tool-", "text", "reasoning", "file"]
-const RESERVED_TYPES = new Set([
-  // The AI SDK's undeclared-tool shape. Routed through the host's tool
-  // renderer just like `tool-*`, so it is host-owned for the same reason.
-  "dynamic-tool",
-  "a2ui",
-  "subagent",
-  "agent-team-dispatch",
-  "artifact",
-  "sources",
-  "canvas",
-])
-
-function isReservedType(type: string): boolean {
-  if (!type) return true
-  if (RESERVED_TYPES.has(type)) return true
-  for (const prefix of RESERVED_PREFIXES) {
-    if (type.startsWith(prefix)) return true
-  }
-  return false
-}
 
 export function createMessagePartAPI(pluginId: string): PluginMessagePartAPI {
   const logger = createPluginSystemLogger(pluginId)
@@ -48,7 +27,7 @@ export function createMessagePartAPI(pluginId: string): PluginMessagePartAPI {
           'messagePart.registerPartRenderer requires the "extension:ui" permission — declare it in the plugin manifest.'
         )
       }
-      if (isReservedType(type)) {
+      if (isReservedMessagePartType(type)) {
         logger.warn(
           `[messagePart] refusing to register reserved part type "${type}"; pick a plugin-prefixed type`
         )

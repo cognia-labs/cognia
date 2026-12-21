@@ -158,6 +158,32 @@ describe("confirm each call (A03)", () => {
     expect(deleteProject).toHaveBeenCalledWith("p1")
   })
 
+  it("pins the source of an outbound call before awaiting user consent", async () => {
+    const { withPluginExecutionContext } = await import("@/lib/plugin/core/invocation-identity")
+    const authority = await import("@/lib/execution/acting-authority")
+    guard().setTier(pluginId, "project:delete", "confirm")
+    consentRequest.mockResolvedValueOnce(true)
+    const dispatch = jest.fn(async () => "ok")
+    const api = createApiGuardedAPI(
+      pluginId,
+      { dispatch },
+      { dispatch: "project:delete" },
+      {
+        egressMethods: ["dispatch"],
+      }
+    )
+    let pending!: Promise<unknown>
+    withPluginExecutionContext(pluginId, { personalEgressBlocked: true }, () => {
+      pending = api.dispatch()
+    })
+    await withPluginExecutionContext(
+      pluginId,
+      { localAuthorization: authority.LOCAL_PERSON_RUN },
+      () => expect(pending).rejects.toMatchObject({ code: "personal-egress-denied" })
+    )
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
   it("does not prompt at the silent tier", async () => {
     const { api, deleteProject } = projectApi()
     await api.deleteProject("p1")

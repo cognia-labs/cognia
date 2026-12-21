@@ -244,6 +244,36 @@ describe("MODULE_BRIDGE_CAPABILITIES", () => {
     expect(getAmbientEffect("plugin-winter-plugin-snow")).toBeUndefined()
   })
 
+  it("isolates a broken composer-decoration asset so valid sibling decorations still register", async () => {
+    const manifest = makeManifest({
+      id: "mixed-winter",
+      capabilities: ["composer-decoration"],
+      composerDecorations: [
+        {
+          id: "broken",
+          name: "Broken",
+          topRimCap: { light: "assets/missing.svg", dark: "assets/missing.svg", heightPx: 14 },
+        },
+        {
+          id: "good",
+          name: "Good",
+          localParticles: { preset: "snow", intensity: 1 },
+        },
+      ],
+    })
+    const ctx = makeCtx(manifest)
+    ctx.resolveAsset = async (_root, rel) => {
+      if (rel.includes("missing")) throw new Error("ENOENT")
+      return `/plugins/mixed-winter/${rel}`
+    }
+
+    await MODULE_BRIDGE_CAPABILITIES["composer-decoration"].register(ctx)
+    expect(getComposerDecoration("plugin-mixed-winter-broken")).toBeUndefined()
+    expect(getComposerDecoration("plugin-mixed-winter-good")?.localParticles?.preset).toBe("snow")
+
+    MODULE_BRIDGE_CAPABILITIES["composer-decoration"].unregister("mixed-winter")
+  })
+
   it("passes the live permission resolver and importer into lazy link registration", async () => {
     const descriptor = MODULE_BRIDGE_CAPABILITIES["link-matcher"]
     const ctx = makeCtx(

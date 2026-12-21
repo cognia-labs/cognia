@@ -1,91 +1,97 @@
 /** @jest-environment jsdom */
 /**
- * Integration test: plugin Dexie table data persists across db close/reopen.
+ * Integration test: isolated per-plugin Dexie database persistence & cross-plugin isolation.
  *
- * This verifies the key M0 contract: data written to a plugin's table
- * survives the close→bump→reopen cycle used by applyPluginTables, matching
- * the "plugin disabled then re-enabled" and "app restart" scenarios.
+ * Verifies that plugin data persists across app restarts (close/evict/reopen)
+ * inside each plugin's dedicated sibling IndexedDB, while the main CogniaDB
+ * stays completely static (never closed or version-bumped).
  */
 
 import "fake-indexeddb/auto"
 import Dexie from "dexie"
+import { pluginDatabaseName } from "@/lib/runtime/plugin-database-name"
 import { applyPluginTables } from "./bridge"
+import {
+  __resetPluginDbManagerForTesting,
+  closeAllPluginDbsForMain,
+  getPluginDbSync,
+  openExistingPluginDb,
+} from "./plugin-db-manager"
 
-jest.mock("./meta", () => {
-  const actual = jest.requireActual("./meta")
-  let _db: Dexie | null = null
-  return {
-    ...actual,
-    __setTestDb: (db: Dexie) => {
-      _db = db
-    },
-    getPluginDexieMeta: async (pluginId: string) => {
-      if (!_db) return undefined
-      return (_db as Dexie & { pluginDexieMeta: Dexie.Table }).pluginDexieMeta.get(pluginId)
-    },
-    putPluginDexiaMeta: async (row: unknown) => {
-      if (!_db) return
-      await (_db as Dexie & { pluginDexieMeta: Dexie.Table }).pluginDexieMeta.put(row)
-    },
-    deletePluginDexiaMeta: async (pluginId: string) => {
-      if (!_db) return
-      await (_db as Dexie & { pluginDexieMeta: Dexie.Table }).pluginDexieMeta.delete(pluginId)
-    },
-  }
+afterEach(() => {
+  __resetPluginDbManagerForTesting()
 })
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { __setTestDb } = require("./meta")
-
 describe("plugin Dexie table persistence", () => {
-  it("data written before close is readable after reopen", async () => {
+  it("persists plugin rows across full restart without closing or bumping main DB", async () => {
     const dbName = `test-persist-${Math.random().toString(36).slice(2)}`
-    const db = new Dexie(dbName)
-    db.version(1).stores({ pluginDexieMeta: "&pluginId, appliedAt" })
-    __setTestDb(db)
+    const mainDb = new Dexie(dbName)
+    mainDb.version(1).stores({ pluginDexieMeta: "&pluginId, appliedAt" })
+    await mainDb.open()
+    const mainCloseSpy = jest.spyOn(mainDb, "close")
+    const pluginDbName = pluginDatabaseName(dbName, "github-delivery")
 
-    // Apply tables and write a row.
-    await applyPluginTables(db, "github-delivery", {
-      tables: [{ name: "repos", schema: "++id, fullName" }],
-    })
-    await db.table("github-delivery:repos").add({ fullName: "octocat/hello" })
+    try {
+      await applyPluginTables(mainDb, "github-delivery", {
+        tables: [{ name: "repos", schema: "++id, fullName" }],
+      })
+      expect(mainCloseSpy).not.toHaveBeenCalled()
+      expect(mainDb.verno).toBe(1)
 
-    // Simulate app restart: close and reopen the same-named DB.
-    await db.close()
-    const db2 = new Dexie(dbName)
-    // Must declare the same version so IndexedDB opens cleanly.
-    db2.version(db.verno).stores({
-      pluginDexieMeta: "&pluginId, appliedAt",
-      "github-delivery:repos": "++id, fullName",
-    })
-    await db2.open()
+      const pluginDb = getPluginDbSync(dbName, "github-delivery")
+      await pluginDb.table("github-delivery:repos").add({ fullName: "octocat/hello" })
 
-    const rows = await db2.table("github-delivery:repos").toArray()
-    expect(rows).toHaveLength(1)
-    expect(rows[0].fullName).toBe("octocat/hello")
+      // Simulate app restart: close & evict all handles.
+      closeAllPluginDbsForMain(dbName)
+      const reopened = await openExistingPluginDb(dbName, "github-delivery")
+      expect(reopened).not.toBeNull()
 
-    await db2.delete()
+      const rows = await reopened!.table("github-delivery:repos").toArray()
+      expect(rows).toHaveLength(1)
+      expect(rows[0].fullName).toBe("octocat/hello")
+    } finally {
+      closeAllPluginDbsForMain(dbName)
+      mainDb.close()
+      await Dexie.delete(dbName)
+      await Dexie.delete(pluginDbName)
+    }
   })
 
-  it("second plugin's data is isolated from first plugin's after restart", async () => {
+  it("isolates two plugins into separate physical IndexedDB databases", async () => {
     const dbName = `test-isolate-${Math.random().toString(36).slice(2)}`
-    const db = new Dexie(dbName)
-    db.version(1).stores({ pluginDexieMeta: "&pluginId, appliedAt" })
-    __setTestDb(db)
+    const mainDb = new Dexie(dbName)
+    mainDb.version(1).stores({ pluginDexieMeta: "&pluginId, appliedAt" })
+    await mainDb.open()
+    const dbNameA = pluginDatabaseName(dbName, "plugin-a")
+    const dbNameB = pluginDatabaseName(dbName, "plugin-b")
 
-    await applyPluginTables(db, "plugin-a", { tables: [{ name: "items", schema: "++id" }] })
-    await applyPluginTables(db, "plugin-b", { tables: [{ name: "items", schema: "++id, name" }] })
+    try {
+      await applyPluginTables(mainDb, "plugin-a", { tables: [{ name: "items", schema: "++id" }] })
+      await applyPluginTables(mainDb, "plugin-b", {
+        tables: [{ name: "items", schema: "++id, name" }],
+      })
 
-    await db.table("plugin-a:items").add({ id: 1 })
-    await db.table("plugin-b:items").add({ id: 1, name: "b-item" })
+      const dbA = getPluginDbSync(dbName, "plugin-a")
+      const dbB = getPluginDbSync(dbName, "plugin-b")
+      expect(dbA.name).toBe(dbNameA)
+      expect(dbB.name).toBe(dbNameB)
+      expect(dbA.name).not.toBe(dbB.name)
 
-    const aRows = await db.table("plugin-a:items").toArray()
-    const bRows = await db.table("plugin-b:items").toArray()
+      await dbA.table("plugin-a:items").add({ id: 1 })
+      await dbB.table("plugin-b:items").add({ id: 1, name: "b-item" })
 
-    expect(aRows).toHaveLength(1)
-    expect(bRows).toHaveLength(1)
-    expect(bRows[0].name).toBe("b-item")
-
-    await db.delete()
+      expect(await dbA.table("plugin-a:items").toArray()).toHaveLength(1)
+      const bRows = await dbB.table("plugin-b:items").toArray()
+      expect(bRows).toHaveLength(1)
+      expect(bRows[0].name).toBe("b-item")
+      // Neither plugin's store exists inside the main DB.
+      expect(mainDb.tables.some((t) => t.name.includes(":"))).toBe(false)
+    } finally {
+      closeAllPluginDbsForMain(dbName)
+      mainDb.close()
+      await Dexie.delete(dbName)
+      await Dexie.delete(dbNameA)
+      await Dexie.delete(dbNameB)
+    }
   })
 })

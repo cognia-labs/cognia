@@ -1,4 +1,6 @@
 import { clearAllPluginApiPermissions } from "@/lib/plugin/api/permission-api"
+import { activeDatabaseName } from "@/lib/db/schema"
+import { closeAllPluginDbsForMain } from "@/lib/plugin/dexie/plugin-db-manager"
 import {
   disposePluginManager,
   getPluginManager,
@@ -77,6 +79,9 @@ export async function teardownPluginAccountRuntime(
   deps.clearConsent()
   deps.clearPermissionGuard()
   deps.clearApiPermissions()
+  if (typeof activeDatabaseName === "function") {
+    closeAllPluginDbsForMain(activeDatabaseName())
+  }
   try {
     deps.disposeManager()
   } catch (error) {

@@ -65,6 +65,8 @@ describe("plugin SDK helper parity (content-level)", () => {
     ["deployment-filter", "DeploymentFilterDef"],
     ["tool-route", "ToolRouteDef"],
     ["context-provider", "ContextProviderDef"],
+    ["composer-decoration", "define_composer_decoration"],
+    ["ambient-effect", "define_ambient_effect"],
   ])("%s ships its Python SDK type %s", (capability, typeName) => {
     const contract = getPluginCapabilityContract(capability)
     const paths = (contract?.pythonSdk ?? []) as string[]

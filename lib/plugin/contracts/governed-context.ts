@@ -101,6 +101,8 @@ export interface GovernedPluginContextOptions {
   runtime?: PluginApiRuntime
   platform?: PluginApiPlatform
   hasPermission(permission: PluginPermission): boolean
+  /** Host proof for the private proposal queue, checked on every call. */
+  canStageWorkflowProposal?(): boolean
 }
 
 /** Applies catalog policy and metadata-only audit to every callable ctx.* path. */
@@ -136,7 +138,14 @@ export function withGovernedPluginContext<T extends object>(
             methodId,
             runtime,
             platform: effectivePlatform,
-            hasPermission: options.hasPermission,
+            // The pinned catalog groups proposals with canvas writes. Only
+            // the Host's isolated proposal sink has a separate grant.
+            hasPermission: (permission) =>
+              methodId === "workflow.stageProposal" &&
+              permission === "canvas:write" &&
+              options.canStageWorkflowProposal?.()
+                ? options.hasPermission("workflow:read")
+                : options.hasPermission(permission),
           })
           let finished = false
           const finish = (outcome: "allowed" | "denied" | "error", errorCode?: string) => {

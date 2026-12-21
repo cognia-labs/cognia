@@ -1,5 +1,6 @@
 "use client"
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
@@ -126,7 +127,7 @@ export function DeviceAuthorizationDialog({
           onClick={() => {
             void (async () => {
               try {
-                await navigator.clipboard.writeText(authorization.userCode)
+                await writeTextToClipboardOrThrow(authorization.userCode)
                 setCopied(true)
               } catch {
                 setActionFailed(true)

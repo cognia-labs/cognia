@@ -16,6 +16,7 @@
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { loggers } from "@/lib/plugin/core/logger"
 import { canUseTauriInvoke } from "@/lib/native/utils"
+import { getInstallerInvoke as getInvoke } from "./installer-invoke"
 import {
   isPublisherTrusted,
   trustPublisher,
@@ -72,17 +73,6 @@ interface RustInstallResult {
   transactionId?: string
   authorPublicKey?: string
   authorFingerprint?: string
-}
-
-let cachedInvoke: (<T>(cmd: string, args?: Record<string, unknown>) => Promise<T>) | undefined
-
-async function getInvoke(): Promise<
-  <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>
-> {
-  if (cachedInvoke) return cachedInvoke
-  const mod = await import("@tauri-apps/api/core")
-  cachedInvoke = mod.invoke as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>
-  return cachedInvoke
 }
 
 /**

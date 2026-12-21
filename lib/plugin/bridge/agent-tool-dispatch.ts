@@ -524,6 +524,24 @@ async function runPluginToolExec(
       isHostOwnedReadTool(request.name),
       preferredOwner ? { kind: "host" } : { kind: "unknown" }
     )
+    const lease = (await import("@/lib/task-workspace/remote-workflow")).remoteWorkflowSession(
+      request.sessionId
+    )
+    if (lease?.providerId) {
+      if (!lease.tools.includes("mcp__cognia-plugin-tools__" + request.name))
+        throw new Error("Operation outside the remote workflow lease")
+      if (request.name !== "dispatch_agent") {
+        const { runWorkspaceTool } = await import("./remote-workflow-tools")
+        const result = await runWorkspaceTool(
+          lease,
+          request.name,
+          request.args,
+          toolCallExecutionRunId(request.sessionId, request.turnId, request.attemptId),
+          request.abortSignal
+        )
+        return { ...baseResponse, result: assertSafePluginToolResult(result) }
+      }
+    }
     // ── Module-contributed tools (ADR-0250 §14 amendment) ──────────────────
     // Routed by declared name ahead of every built-in and the plugin
     // registry, so a plugin cannot shadow one; a `precedence: "fallback"`

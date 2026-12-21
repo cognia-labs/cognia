@@ -117,4 +117,29 @@ describe("table() namespace resolution (W6.6)", () => {
     const api = createDexieAPI({ table: jest.fn() } as never, "p1")
     expect(() => api.table("p2:repos")).toThrow(/not in its namespace/)
   })
+
+  it("supports a lazy () => Dexie resolver so handles stay live across versionchange swaps", () => {
+    class FakeTable {
+      constructor(
+        readonly name: string,
+        public db: unknown
+      ) {}
+    }
+    const t1 = new FakeTable("p1:items", null)
+    const db1 = { name: "db-v1", table: jest.fn(() => t1), tables: [t1] }
+    t1.db = db1
+    const t2 = new FakeTable("p1:items", null)
+    const db2 = { name: "db-v2", table: jest.fn(() => t2), tables: [t2] }
+    t2.db = db2
+
+    let active = db1
+    const api = createDexieAPI(() => active as never, "p1")
+    expect(api.rawDb().name).toBe("db-v1")
+    expect(api.table("items").db).toBe(api.rawDb())
+
+    active = db2
+    expect(api.rawDb().name).toBe("db-v2")
+    expect(api.table("items").db).toBe(api.rawDb())
+    expect(db2.table).toHaveBeenCalledWith("p1:items")
+  })
 })

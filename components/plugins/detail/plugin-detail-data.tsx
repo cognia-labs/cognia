@@ -48,9 +48,13 @@ import { PluginScheduledJobs } from "./plugin-scheduled-jobs"
 import { PluginBackupPanel } from "../plugin-backup-panel"
 import { PluginDataSnapshots } from "./plugin-data-snapshots"
 import { PluginResourceManager, type RateLimitMeta } from "./plugin-resource-manager"
-import { PluginDependencyGraph } from "./plugin-dependency-graph"
 import { PluginDetailGroup } from "./plugin-detail-group"
 import { PluginDataManagement } from "@/components/settings/plugins/plugin-data-management"
+
+const PluginDependencyGraph = dynamic(
+  () => import("./plugin-dependency-graph").then((mod) => mod.PluginDependencyGraph),
+  { ssr: false }
+)
 
 const TelemetryCallsChart = dynamic(
   () => import("./plugin-telemetry-charts").then((mod) => mod.TelemetryCallsChart),

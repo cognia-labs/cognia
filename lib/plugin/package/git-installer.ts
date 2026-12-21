@@ -7,6 +7,7 @@
 
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { canUseTauriInvoke } from "@/lib/native/utils"
+import { getInstallerInvoke as getInvoke } from "./installer-invoke"
 import { isFullCommitSha, recordInstallOrigin } from "@/lib/plugin/origin/install-origin"
 import type { CogpackProvenance } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
@@ -42,17 +43,6 @@ export class GitToolchainMissingError extends Error {
     super(message)
     this.name = "GitToolchainMissingError"
   }
-}
-
-let cachedInvoke: (<T>(cmd: string, args?: Record<string, unknown>) => Promise<T>) | undefined
-
-async function getInvoke(): Promise<
-  <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>
-> {
-  if (cachedInvoke) return cachedInvoke
-  const mod = await import("@tauri-apps/api/core")
-  cachedInvoke = mod.invoke as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>
-  return cachedInvoke
 }
 
 const TOOLCHAIN_HINTS = [

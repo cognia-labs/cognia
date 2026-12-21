@@ -1,5 +1,8 @@
 import { invokeEgressMethod } from "@/lib/plugin/security/permission-guard"
-import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
+import {
+  pluginEgressContextResolver,
+  pluginExecutionContext,
+} from "@/lib/plugin/core/invocation-identity"
 import {
   AuthConnectionApiError,
   authStrategyMatchesProvider,
@@ -69,6 +72,7 @@ export function createIntegrationsAPI(
   pluginId: string,
   hasPermission: (permission: string) => boolean
 ): PluginIntegrationsAPI {
+  const instanceContext = pluginEgressContextResolver(pluginId)
   const api: PluginIntegrationsAPI = {
     listDefinitions() {
       requirePermission(hasPermission, "integrations:read", "ctx.integrations.listDefinitions")
@@ -216,7 +220,7 @@ export function createIntegrationsAPI(
       return listIntegrationResources(
         pluginId,
         { ...query, accountId: query.accountId },
-        pluginExecutionContext(pluginId)
+        credentialContext
       )
     },
     async checkAccountHealth(connectorAccountId) {
@@ -235,11 +239,7 @@ export function createIntegrationsAPI(
           }
         )
       }
-      return checkIntegrationAccountHealth(
-        pluginId,
-        connectorAccountId,
-        pluginExecutionContext(pluginId)
-      )
+      return checkIntegrationAccountHealth(pluginId, connectorAccountId, credentialContext)
     },
     async createSubscription(
       input: IntegrationSubscriptionInput
@@ -268,8 +268,9 @@ export function createIntegrationsAPI(
       return { inserted: result.inserted }
     },
     async executeAction(input): Promise<IntegrationActionJob> {
+      const credentialContext = pluginExecutionContext(pluginId)
       requirePermission(hasPermission, "integrations:execute", "ctx.integrations.executeAction")
-      return executeIntegrationAction(pluginId, input, undefined, pluginExecutionContext(pluginId))
+      return executeIntegrationAction(pluginId, input, undefined, credentialContext)
     },
     async getActionJob(jobId) {
       requirePermission(hasPermission, "integrations:read", "ctx.integrations.getActionJob")
@@ -438,7 +439,7 @@ export function createIntegrationsAPI(
       if (typeof method !== "function" || !outbound.has(String(prop))) return method
       return (...args: unknown[]) =>
         invokeEgressMethod(
-          pluginExecutionContext(pluginId) ?? {},
+          instanceContext(),
           method as (...args: unknown[]) => unknown,
           target,
           args,

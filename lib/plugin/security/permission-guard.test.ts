@@ -11,6 +11,7 @@ import {
   __resetPermissionGuardForTesting,
   PermissionError,
   createGuardedAPI,
+  invokeEgressMethod,
   PERMISSION_GROUPS,
   PERMISSION_DESCRIPTIONS,
   DANGEROUS_PERMISSIONS,
@@ -826,6 +827,25 @@ it("describes, grants and revokes Host sync permission", () => {
   expect(guard.check("sync-plugin", "sync:run")).toBe(true)
   guard.revoke("sync-plugin", "sync:run")
   expect(guard.check("sync-plugin", "sync:run")).toBe(false)
+})
+
+it("retains an explicit Host UI proof when the initiating callback returns before dispatch", async () => {
+  const authority = await import("@/lib/execution/acting-authority")
+  const { pluginExecutionContext, withPluginExecutionContext } =
+    await import("@/lib/plugin/core/invocation-identity")
+  const id = "delayed-local"
+  let pending!: Promise<unknown>
+  withPluginExecutionContext(id, { localAuthorization: authority.LOCAL_PERSON_RUN }, () => {
+    pending = invokeEgressMethod(
+      pluginExecutionContext(id)!,
+      () => pluginExecutionContext(id)?.localAuthorization,
+      {},
+      [],
+      id
+    )
+  })
+  await expect(pending).resolves.toBe(authority.LOCAL_PERSON_RUN)
+  expect(pluginExecutionContext(id)).toBeUndefined()
 })
 
 it("S2 capability proxy refuses marked callbacks and keeps clear dispatch and local methods", async () => {

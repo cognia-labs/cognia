@@ -17,10 +17,17 @@ import { listPluginDataSnapshots } from "@/lib/db/plugin-data-snapshots"
 import { restorePluginDataSnapshot } from "./bridge"
 import { pluginDataVersionOf, selectRestoreSnapshot } from "./data-snapshots"
 import type { PluginDexieMeta } from "./meta"
+import { openExistingPluginDb } from "./plugin-db-manager"
 
 type DexieSource = Dexie | (() => Dexie)
 
 const resolveDb = (source: DexieSource): Dexie => (typeof source === "function" ? source() : source)
+
+async function resolvePluginDataDb(source: DexieSource, pluginId: string): Promise<Dexie> {
+  const main = resolveDb(source)
+  const dedicated = await openExistingPluginDb(main.name, pluginId)
+  return dedicated ?? main
+}
 
 export type PluginDataRollback =
   /** The target package can read the data as it is. */
@@ -64,11 +71,28 @@ async function readMeta(db: Dexie, pluginId: string): Promise<PluginDexieMeta | 
   return db.table<PluginDexieMeta, string>("pluginDexieMeta").get(pluginId)
 }
 
+async function countNativeStore(idb: IDBDatabase, storeName: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const tx = idb.transaction([storeName], "readonly")
+    const req = tx.objectStore(storeName).count()
+    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => reject(req.error ?? new Error(`Counting ${storeName} failed`))
+  })
+}
+
 async function countRows(db: Dexie, tableNames: readonly string[]): Promise<number> {
+  if (!db.isOpen()) await db.open()
   const live = new Set(db.tables.map((table) => table.name))
+  const physical = new Set(Array.from(db.backendDB().objectStoreNames))
   let total = 0
   for (const name of tableNames) {
-    if (live.has(name)) total += await db.table(name).count()
+    if (live.has(name)) {
+      total += await db.table(name).count()
+    } else if (physical.has(name)) {
+      // Pre-cutover legacy stores in CogniaDB are physical-only; count via a
+      // readonly native IDB transaction without reopening CogniaDB.
+      total += await countNativeStore(db.backendDB(), name)
+    }
   }
   return total
 }
@@ -79,7 +103,7 @@ export async function describePluginDataRollback(
   pluginId: string,
   targetVersion: string
 ): Promise<PluginDataRollback> {
-  const db = resolveDb(dbSource)
+  const db = await resolvePluginDataDb(dbSource, pluginId)
   const meta = await readMeta(db, pluginId)
   const current = meta?.appliedMigrationVersion
   const target = pluginDataVersionOf(targetVersion)
@@ -113,7 +137,7 @@ export async function restoreDataTakenSince(
   packageVersion: string,
   since: number
 ): Promise<"not-needed" | "restored" | "unavailable"> {
-  const db = resolveDb(dbSource)
+  const db = await resolvePluginDataDb(dbSource, pluginId)
   const meta = await readMeta(db, pluginId)
   const target = pluginDataVersionOf(packageVersion)
   const current = meta?.appliedMigrationVersion

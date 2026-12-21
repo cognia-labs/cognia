@@ -25,6 +25,7 @@ import {
   registerMessagePartRenderer,
   clearMessagePartRenderersForPlugin,
 } from "@/lib/plugin/api/message-part-renderers"
+import { isReservedMessagePartType } from "@/lib/plugin/api/reserved-message-part-types"
 
 export interface MessageRendererBridgeError {
   pluginId: string
@@ -43,25 +44,6 @@ export interface MessageRendererBridgeOptions {
 
 const DEFAULT_IMPORTER: NonNullable<MessageRendererBridgeOptions["importer"]> = (entry) =>
   import(/* @vite-ignore */ /* webpackIgnore: true */ entry)
-
-const RESERVED_PREFIXES = ["tool-", "text", "reasoning", "file"]
-const RESERVED_TYPES = new Set([
-  "a2ui",
-  "subagent",
-  "agent-team-dispatch",
-  "artifact",
-  "sources",
-  "canvas",
-])
-
-function isReservedPartType(type: string): boolean {
-  if (!type) return true
-  if (RESERVED_TYPES.has(type)) return true
-  for (const prefix of RESERVED_PREFIXES) {
-    if (type.startsWith(prefix)) return true
-  }
-  return false
-}
 
 export async function registerMessageRenderersForPlugin(
   manifest: PluginManifest,
@@ -83,7 +65,7 @@ export async function registerMessageRenderersForPlugin(
 
   for (const def of defs) {
     try {
-      if (isReservedPartType(def.partType)) {
+      if (isReservedMessagePartType(def.partType)) {
         throw new Error(
           `partType "${def.partType}" is reserved by the host; pick a plugin-prefixed type`
         )

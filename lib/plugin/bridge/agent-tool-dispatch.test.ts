@@ -11,6 +11,7 @@ jest.mock("@/lib/execution/personal-sink", () => ({
  * Renderer-side IPC handler for `plugin_tool_exec` events from the sidecar.
  */
 
+import { __resetPluginTelemetryForTesting } from "@/lib/plugin/telemetry/recorder"
 import { hostCommandExecution } from "@/lib/plugin/core/invocation-identity"
 import { MODULE_TOOLS } from "@/lib/modules/generated/tools"
 import type { ModuleToolFamily, ModuleToolsEntry } from "@/lib/modules/manifest-types"
@@ -260,7 +261,29 @@ jest.mock("@/lib/agent/plan/agent-tool-capture", () => ({
   runAgentPlanTool: (input: PluginToolExecRequest) => mockRunAgentPlanTool(input),
 }))
 
+jest.mock("@/lib/task-workspace/remote-workflow", () => ({ remoteWorkflowSession: jest.fn() }))
+
+// Some suites reset the module registry while the dispatcher keeps its original recorder.
+afterEach(async () => {
+  __resetPluginTelemetryForTesting()
+  const current = await import("@/lib/plugin/telemetry/recorder")
+  current.__resetPluginTelemetryForTesting()
+})
+
 describe("handlePluginToolExec", () => {
+  it("refuses an out-of-scope operation before a registry tool can claim it", async () => {
+    const { remoteWorkflowSession } = await import("@/lib/task-workspace/remote-workflow")
+    jest.mocked(remoteWorkflowSession).mockReturnValueOnce({
+      providerId: "external",
+      tools: ["mcp__cognia-plugin-tools__wf_read_graph"],
+    } as never)
+    const getTool = jest.fn()
+    __setPluginToolResolverForTesting({ getTool })
+    const result = await handlePluginToolExec(makeRequest({ name: "wf_configure_node" }))
+    expect(result.error).toContain("outside the remote workflow lease")
+    expect(getTool).not.toHaveBeenCalled()
+  })
+
   it("waits for the Host plan receipt and surfaces persistence errors", async () => {
     const request = makeRequest({
       name: "create_plan",

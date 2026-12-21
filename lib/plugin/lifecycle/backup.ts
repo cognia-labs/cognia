@@ -551,7 +551,7 @@ export class PluginBackupManager {
   // Backup Deletion
   // ===========================================================================
 
-  async deleteBackup(backupId: string): Promise<boolean> {
+  async deleteBackup(backupId: string, opts?: { skipSaveIndex?: boolean }): Promise<boolean> {
     for (const [pluginId, backups] of this.backups.entries()) {
       const index = backups.findIndex((b) => b.id === backupId)
       if (index !== -1) {
@@ -565,7 +565,9 @@ export class PluginBackupManager {
           })
           backups.splice(index, 1)
           this.backups.set(pluginId, backups)
-          await this.saveBackupIndex()
+          if (!opts?.skipSaveIndex) {
+            await this.saveBackupIndex()
+          }
           return true
         } catch (error) {
           loggers.manager.error("[Backup] Failed to delete backup:", error)
@@ -583,9 +585,12 @@ export class PluginBackupManager {
 
     let deleted = 0
     for (const backup of [...backups]) {
-      if (await this.deleteBackup(backup.id)) {
+      if (await this.deleteBackup(backup.id, { skipSaveIndex: true })) {
         deleted++
       }
+    }
+    if (deleted > 0) {
+      await this.saveBackupIndex()
     }
 
     return deleted

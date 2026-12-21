@@ -6,10 +6,32 @@ import type { PluginFileHandle, PluginFilesAPI } from "@cognia/plugin-contract/t
 import { createApiGuardedAPI } from "./api-permission-gate"
 
 const DEFAULT_MAX_BYTES = 25 * 1024 * 1024
-const attachmentHandles = new Map<
-  string,
-  { pluginId: string; file: PluginFileHandle; messageIds?: Set<string> }
->()
+const MAX_ATTACHMENT_HANDLE_ENTRIES = 64
+const MAX_ATTACHMENT_HANDLE_TOTAL_BYTES = 128 * 1024 * 1024
+
+interface AttachmentHandleEntry {
+  pluginId: string
+  file: PluginFileHandle
+  messageIds?: Set<string>
+  byteLength: number
+}
+
+const attachmentHandles = new Map<string, AttachmentHandleEntry>()
+let attachmentHandlesTotalBytes = 0
+
+function evictAttachmentHandles(keepHandle?: string): void {
+  for (const [handle, entry] of attachmentHandles) {
+    if (
+      attachmentHandles.size <= MAX_ATTACHMENT_HANDLE_ENTRIES &&
+      attachmentHandlesTotalBytes <= MAX_ATTACHMENT_HANDLE_TOTAL_BYTES
+    ) {
+      break
+    }
+    if (handle === keepHandle) continue
+    attachmentHandles.delete(handle)
+    attachmentHandlesTotalBytes = Math.max(0, attachmentHandlesTotalBytes - entry.byteLength)
+  }
+}
 const MIME_BY_EXTENSION: Record<string, string> = {
   // Text / markup / data
   csv: "text/csv",
@@ -131,7 +153,19 @@ export function authorizePluginAttachment(
   file: Omit<PluginFileHandle, "id"> & { id?: string }
 ): string {
   const handle = file.id ?? newHandleId()
-  attachmentHandles.set(handle, { pluginId, file: { ...file, id: handle } })
+  const existing = attachmentHandles.get(handle)
+  if (existing) {
+    attachmentHandles.delete(handle)
+    attachmentHandlesTotalBytes = Math.max(0, attachmentHandlesTotalBytes - existing.byteLength)
+  }
+  const byteLength = file.bytes?.byteLength ?? file.size ?? 0
+  attachmentHandles.set(handle, {
+    pluginId,
+    file: { ...file, id: handle },
+    byteLength,
+  })
+  attachmentHandlesTotalBytes += byteLength
+  evictAttachmentHandles(handle)
   return handle
 }
 
@@ -143,7 +177,10 @@ export function bindPluginAttachmentMessage(handle: string, messageId: string): 
 
 export function revokePluginFileHandles(pluginId: string): void {
   for (const [handle, entry] of attachmentHandles) {
-    if (entry.pluginId === pluginId) attachmentHandles.delete(handle)
+    if (entry.pluginId === pluginId) {
+      attachmentHandles.delete(handle)
+      attachmentHandlesTotalBytes = Math.max(0, attachmentHandlesTotalBytes - entry.byteLength)
+    }
   }
 }
 
@@ -205,15 +242,23 @@ export function createFilesAPI(pluginId: string): PluginFilesAPI {
       if (!entry || entry.pluginId !== pluginId) {
         throw new Error("attachment handle is not authorized for this plugin")
       }
+      // Refresh LRU recency on read.
+      attachmentHandles.delete(handle)
+      attachmentHandles.set(handle, entry)
       if (entry.messageIds?.size) {
         const { getDb } = await import("@/lib/db/schema")
         const { preparePluginHistory } = await import("@/lib/execution/personal-visibility")
-        for (const id of entry.messageIds) {
-          const message = await getDb().messages.get(id)
-          if (
-            message &&
-            (await preparePluginHistory(message.sessionId, [message])).withheldMessageIds.length
-          )
+        const messages = (await getDb().messages.bulkGet([...entry.messageIds])).filter(
+          (message): message is NonNullable<typeof message> => Boolean(message)
+        )
+        const bySession = new Map<string, typeof messages>()
+        for (const message of messages) {
+          const list = bySession.get(message.sessionId) ?? []
+          list.push(message)
+          bySession.set(message.sessionId, list)
+        }
+        for (const [sessionId, sessionMessages] of bySession) {
+          if ((await preparePluginHistory(sessionId, sessionMessages)).withheldMessageIds.length) {
             return {
               id: handle,
               name: "[Withheld: personal content]",
@@ -221,6 +266,7 @@ export function createFilesAPI(pluginId: string): PluginFilesAPI {
               size: 0,
               bytes: new Uint8Array(),
             }
+          }
         }
       }
       return entry.file

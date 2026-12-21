@@ -39,6 +39,7 @@ import type {
   PluginToolContext,
   PluginProjectAPI,
 } from "@cognia/plugin-contract/types/plugin/index"
+import { remoteWorkflowSession } from "@/lib/task-workspace/remote-workflow"
 import { TimeoutError } from "@cognia/primitives"
 import { SandboxRuntimeError } from "@cognia/plugin-sdk/api/sandbox"
 
@@ -253,6 +254,55 @@ function executionFailure(err: unknown, pluginId: string, toolName: string) {
   )
 }
 
+// Only the bundled workflow implementation has this audited mapping. Its
+// manifest is an installation ceiling. Unknown tools retain the full gate.
+function workflowToolPermissions(name: string): PluginPermission[] | undefined {
+  switch (name) {
+    case "wf_read_graph":
+    case "wf_read_node":
+    case "wf_read_selection":
+    case "wf_get_validation_errors":
+    case "wf_get_last_run":
+    case "wf_list_node_kinds":
+    case "wf_describe_node_kind":
+    case "wf_list_workflows":
+    case "wf_explain_validation":
+    case "wf_explain_last_run":
+    case "wf_list_templates":
+      return ["workflow:read"]
+    case "wf_list_characters":
+    case "wf_list_twins":
+    case "wf_list_teams":
+    case "wf_list_skills":
+    case "wf_list_connectors":
+    case "wf_list_mcp_servers":
+    case "wf_list_plugins":
+      return ["database:read"]
+    case "wf_propose_batch":
+    case "wf_apply_template":
+    case "wf_add_node":
+    case "wf_remove_node":
+    case "wf_configure_node":
+    case "wf_connect_edge":
+    case "wf_disconnect_edge":
+    case "wf_group_nodes":
+    case "wf_auto_layout":
+    case "wf_batch_apply":
+    case "wf_focus_viewport":
+    case "wf_select_nodes":
+      return ["workflow:read", "canvas:write"]
+    case "wf_run_workflow":
+    case "wf_run_from_step":
+    case "wf_cancel_run":
+    case "wf_run_workflow_typed":
+    case "wf_emit_workflow_event":
+      return ["workflow:read", "canvas:run"]
+    case "wf_run_workflow_by_name":
+    case "wf_subscribe_workflow_fanout":
+      return ["workflow:read", "session:read", "connectors:send"]
+  }
+}
+
 function monotonicNow(): number {
   return globalThis.performance?.now() ?? Date.now()
 }
@@ -431,12 +481,45 @@ async function invokeBoundPluginTool(
     })
 
   // ── Permission consent gate ────────────────────────────────────────────
-  // Tools don't declare per-tool permissions; gating operates on the
-  // plugin's manifest-declared permission set. `silent` (the historical
-  // default tier) executes without prompting; `confirm` routes through the
-  // consent broker; `forbid` denies. Same mechanism as `createGuardedAPI`.
   const guard = deps.getGuard()
   const broker = deps.getBroker()
+  const declared = plugin.manifest.permissions ?? []
+  const scope =
+    plugin.source === "builtin" && pluginId === "cognia-workflow-ai"
+      ? workflowToolPermissions(toolName)
+      : undefined
+  const workspace =
+    pluginId === "cognia-workflow-ai" ? remoteWorkflowSession(options.sessionId) : undefined
+  const proposal = toolName === "wf_propose_batch" || toolName === "wf_apply_template"
+  // Provider-backed workspaces are served by the Host, never by a tool registry entry.
+  // Proposals live in a private review queue and cannot apply canvas edits.
+  if (
+    workspace &&
+    (workspace.providerId ||
+      !scope ||
+      options.callerPluginId ||
+      (toolName !== "wf_read_graph" && !(proposal && workspace.propose)))
+  ) {
+    throw new PluginToolInvocationError(
+      "permission-denied",
+      pluginId,
+      toolName,
+      "Operation outside the remote workflow lease"
+    )
+  }
+  const permissions: PluginPermission[] | undefined =
+    workspace && proposal ? ["workflow:read"] : scope
+  const required = permissions
+    ? [...new Set([...permissions, ...(tool.definition.requiredPermissions ?? [])])]
+    : declared
+  if (scope && required.some((permission) => !declared.includes(permission))) {
+    throw new PluginToolInvocationError(
+      "permission-denied",
+      pluginId,
+      toolName,
+      "Workflow tool requires an undeclared permission"
+    )
+  }
 
   // Dual-principal cross-plugin gate: when another plugin invokes this
   // tool through `invokeDependencyTool`, the caller must independently hold
@@ -444,7 +527,7 @@ async function invokeBoundPluginTool(
   // manifest permissions when a tool does not declare a narrower subset).
   if (options.callerPluginId && options.callerPluginId !== pluginId) {
     const caller = deps.getManager().getPlugin(options.callerPluginId)
-    const callerRequired = tool.definition.requiredPermissions ?? plugin.manifest.permissions ?? []
+    const callerRequired = scope ? required : (tool.definition.requiredPermissions ?? declared)
     for (const permission of callerRequired) {
       const callerHas = guard.check
         ? guard.check(options.callerPluginId, permission)
@@ -474,9 +557,16 @@ async function invokeBoundPluginTool(
     }
   }
 
-  const declared = plugin.manifest.permissions ?? []
-  for (const permission of declared) {
+  for (const permission of required) {
     const tier = guard.getTier(pluginId, permission)
+    if (scope && guard.check && !guard.check(pluginId, permission)) {
+      throw new PluginToolInvocationError(
+        "permission-denied",
+        pluginId,
+        toolName,
+        `Workflow tool lacks ${permission}`
+      )
+    }
     if (tier === "silent") continue
     const allowed = await guard.checkWithConsent(pluginId, permission, broker, {
       reason: options.reason,
@@ -581,15 +671,49 @@ async function invokeBoundPluginTool(
                           `plugin ${pluginId} is no longer enabled`
                         )
                       }
-                      return tool.execute(finalArgs, {
-                        ...bound,
-                        config: resolvePluginRuntimeConfig(
-                          pluginId,
-                          current.manifest,
-                          current.config
-                        ),
-                        signal: attemptSignal,
-                      })
+                      const invoke = () =>
+                        tool.execute(finalArgs, {
+                          ...bound,
+                          config: resolvePluginRuntimeConfig(
+                            pluginId,
+                            current.manifest,
+                            current.config
+                          ),
+                          signal: attemptSignal,
+                        })
+                      if (!workspace) return invoke()
+                      return import("@/lib/plugin/api/workflow-author-api").then(
+                        ({ withRemoteWorkflowEditor }) =>
+                          withRemoteWorkflowEditor(
+                            workspace,
+                            options.executionRunId,
+                            finalArgs.workflowId,
+                            proposal,
+                            attemptSignal,
+                            // Reading the graph crossed an await. Re-enter the original
+                            // Host dispatch so the registered callback inherits its own run.
+                            () => {
+                              const active = manager.getPlugin(pluginId)
+                              if (
+                                active?.status !== "enabled" ||
+                                active.source !== "builtin" ||
+                                manager.getRegistry().getTool(toolName) !== tool ||
+                                required.some((p) => !guard.check?.(pluginId, p)) ||
+                                !options.sessionId ||
+                                deps.resolveSandboxRuntimeRef(options.sessionId) !==
+                                  sandboxRuntimeRef
+                              ) {
+                                throw new PluginToolInvocationError(
+                                  "permission-denied",
+                                  pluginId,
+                                  toolName,
+                                  "Remote workflow access changed during graph read"
+                                )
+                              }
+                              return withPluginExecutionContext(pluginId, bound, invoke)
+                            }
+                          )
+                      )
                     },
                     attemptSignal
                   )

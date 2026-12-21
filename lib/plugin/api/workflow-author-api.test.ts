@@ -5,7 +5,15 @@ jest.mock("@/lib/chat/conversation-channel", () => ({
   recordConversationCallbackBinding: (binding: unknown) => mockRecordInConversation(binding),
 }))
 
-import { createWorkflowAuthorAPI } from "./workflow-author-api"
+import {
+  createWorkflowAuthorAPI,
+  createRemoteWorkflowEditor,
+  withRemoteWorkflowEditor,
+  canStageRemoteWorkflowProposal,
+} from "./workflow-author-api"
+import { withPluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
+import { remoteWorkflowSession } from "@/lib/task-workspace/remote-workflow"
+jest.mock("@/lib/task-workspace/remote-workflow", () => ({ remoteWorkflowSession: jest.fn() }))
 
 import { getEditorStore, listEditorStores } from "@/lib/workflow/editor/store-registry"
 import { useProposalStore } from "@/lib/workflow/editor/proposal-store"
@@ -262,6 +270,77 @@ describe("workflow approval cards", () => {
 })
 
 describe("createWorkflowAuthorAPI", () => {
+  it("serves only a live scoped view and never falls back to an identically named editor", async () => {
+    const id = "cognia-workflow-ai"
+    const api = createWorkflowAuthorAPI(id)
+    installEditor()
+    const openProposal = jest.fn()
+    jest.mocked(useProposalStore.getState).mockReturnValue({ openProposal } as never)
+    const read = jest.fn(async () =>
+      JSON.stringify({ ...createState().baseWorkflow, name: "Remote", settings: undefined })
+    )
+    const lease = {
+      workflowId: "wf-1",
+      proposalKey: "private",
+      propose: true,
+      read,
+      assertLive: jest.fn(),
+      check: jest.fn(),
+    } as unknown as NonNullable<ReturnType<typeof remoteWorkflowSession>>
+    const lookup = jest
+      .mocked(remoteWorkflowSession)
+      .mockImplementation((sid) => (sid === "chat" ? lease : undefined))
+    const invoke = (fn: () => void) =>
+      withPluginExecutionContext(id, { sessionId: "chat", executionRunId: "turn" }, fn)
+    try {
+      read.mockResolvedValueOnce(
+        JSON.stringify({ ...createState().baseWorkflow, id: "another", settings: undefined })
+      )
+      await expect(
+        withRemoteWorkflowEditor(
+          lease,
+          "turn",
+          "wf-1",
+          true,
+          new AbortController().signal,
+          () => {}
+        )
+      ).rejects.toThrow("Invalid remote workflow graph")
+      await withRemoteWorkflowEditor(
+        lease,
+        "turn",
+        "wf-1",
+        true,
+        new AbortController().signal,
+        () =>
+          invoke(() => {
+            expect(api.resolveEditor("wf-1")).toMatchObject({
+              ok: true,
+              editor: { workflow: { name: "Remote" } },
+            })
+            expect(api.resolveEditor("other")).toMatchObject({ ok: false })
+            expect(canStageRemoteWorkflowProposal(id)).toBe(true)
+            const input = {
+              workflowId: "wf-1",
+              proposalId: "p",
+              summary: "Review",
+              ops: [],
+              baseRevision: "r",
+            }
+            api.stageProposal(input)
+            expect(openProposal).toHaveBeenCalledWith("private", input)
+            expect(() => api.stageProposal({ ...input, workflowId: "other" })).toThrow()
+            expect(() => api.mutateEditor("wf-1", {} as never)).toThrow()
+          })
+      )
+      expect(() => invoke(() => api.resolveEditor("wf-1"))).toThrow(
+        "Missing remote workflow invocation"
+      )
+      expect(mockGetEditorStore).not.toHaveBeenCalled()
+    } finally {
+      lookup.mockReset()
+    }
+  })
   it("exposes versioned builtin schemas without rewriting plugin contracts", () => {
     const branch = { kind: "flow.branch", category: "flow", label: "Branch" }
     jest.mocked(nodeCatalogEntry).mockReturnValue(branch as never)
@@ -601,4 +680,14 @@ it("passes the Host invocation run to the typed workflow runner", async () => {
   } finally {
     await fixture.dispose()
   }
+})
+
+it("rejects a different workflow and invalid bytes before creating a remote review editor", async () => {
+  const graph = { id: "other", name: "Example", nodes: [], edges: [], createdAt: 1, updatedAt: 1 }
+  await expect(createRemoteWorkflowEditor("target", JSON.stringify(graph))).rejects.toThrow(
+    "Invalid remote workflow graph"
+  )
+  await expect(createRemoteWorkflowEditor("target", "{")).rejects.toThrow(
+    "Invalid remote workflow graph"
+  )
 })

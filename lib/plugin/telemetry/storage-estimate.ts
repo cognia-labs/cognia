@@ -17,10 +17,16 @@
 
 import type Dexie from "dexie"
 import type { Collection } from "dexie"
+import { getActiveAccountContentCipher } from "@/lib/accounts/content-cipher"
+import { decryptStoredRow } from "@/lib/db/encrypted-content-middleware"
 import { getDb } from "@/lib/db/schema"
 import { listPluginDataSnapshots } from "@/lib/db/plugin-data-snapshots"
 import { getPluginDexieMeta } from "@/lib/plugin/dexie/meta"
 import { estimatePluginTableBytes, extrapolateRowBytes } from "@/lib/plugin/dexie/data-snapshots"
+import {
+  openExistingPluginDb,
+  readAuthoritativePluginMeta,
+} from "@/lib/plugin/dexie/plugin-db-manager"
 
 /** Rows sampled per host table to estimate its size. */
 const SAMPLE_ROWS = 100
@@ -54,23 +60,86 @@ async function estimateCollection<T>(
   return { rows, estimatedBytes: extrapolateRowBytes(sample, rows) }
 }
 
+async function estimateNativeStoreBytes(
+  db: Dexie,
+  storeName: string
+): Promise<{ rows: number; estimatedBytes: number }> {
+  const idb = db.backendDB()
+  const rows = await new Promise<number>((resolve, reject) => {
+    const tx = idb.transaction([storeName], "readonly")
+    const req = tx.objectStore(storeName).count()
+    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => reject(req.error ?? new Error(`Counting ${storeName} failed`))
+  })
+  if (rows === 0) return { rows: 0, estimatedBytes: 0 }
+  const rawSample = await new Promise<Array<{ key: IDBValidKey; value: unknown }>>(
+    (resolve, reject) => {
+      const tx = idb.transaction([storeName], "readonly")
+      const req = tx.objectStore(storeName).openCursor()
+      const entries: Array<{ key: IDBValidKey; value: unknown }> = []
+      req.onsuccess = () => {
+        const cursor = req.result
+        if (!cursor || entries.length >= SAMPLE_ROWS) {
+          resolve(entries)
+          return
+        }
+        entries.push({ key: cursor.primaryKey, value: cursor.value })
+        cursor.continue()
+      }
+      req.onerror = () => reject(req.error ?? new Error(`Sampling ${storeName} failed`))
+    }
+  )
+  const cipher = db.name?.startsWith("cognia-account-")
+    ? getActiveAccountContentCipher(db.name)
+    : null
+  const sample = cipher
+    ? await Promise.all(
+        rawSample.map((entry) => decryptStoredRow(cipher, storeName, entry.value, entry.key))
+      )
+    : rawSample.map((entry) => entry.value)
+  return { rows, estimatedBytes: extrapolateRowBytes(sample, rows) }
+}
+
 /** The plugin's declared tables and the host's rows about it, with estimated sizes. */
 export async function estimatePluginStorage(
   pluginId: string,
   db: Dexie = getDb()
 ): Promise<PluginStorageEstimate> {
-  const meta = await getPluginDexieMeta(pluginId)
   if (!db.isOpen()) await db.open()
-  const declared = new Set(db.tables.map((table) => table.name))
-  const physical = new Set(Array.from(db.backendDB().objectStoreNames))
+  const meta =
+    (await readAuthoritativePluginMeta(db, pluginId)) ?? (await getPluginDexieMeta(pluginId))
+  const dedicated = await openExistingPluginDb(db.name, pluginId)
+  const pluginDataDb = dedicated ?? db
+  if (!pluginDataDb.isOpen()) await pluginDataDb.open()
+
+  const declared = new Set(pluginDataDb.tables.map((table) => table.name))
+  const physical = new Set(Array.from(pluginDataDb.backendDB().objectStoreNames))
   const tables: PluginStorageTableEstimate[] = []
   const unavailableTables: string[] = []
 
   for (const name of meta?.tableNames ?? []) {
     if (declared.has(name)) {
-      tables.push({ table: name, kind: "plugin", ...(await estimatePluginTableBytes(db, name)) })
+      tables.push({
+        table: name,
+        kind: "plugin",
+        ...(await estimatePluginTableBytes(pluginDataDb, name)),
+      })
     } else if (physical.has(name)) {
-      unavailableTables.push(name)
+      if (!dedicated && typeof pluginDataDb.backendDB().transaction === "function") {
+        // Pre-cutover legacy store in CogniaDB: estimate via readonly native IDB
+        // cursor without reopening CogniaDB.
+        try {
+          tables.push({
+            table: name,
+            kind: "plugin",
+            ...(await estimateNativeStoreBytes(pluginDataDb, name)),
+          })
+        } catch {
+          unavailableTables.push(name)
+        }
+      } else {
+        unavailableTables.push(name)
+      }
     }
   }
 
@@ -79,7 +148,8 @@ export async function estimatePluginStorage(
     tables.push({ table, kind: "host", ...(await estimateCollection(byPlugin(table))) })
   }
 
-  const snapshots = await listPluginDataSnapshots(db, pluginId)
+  const snapshotDb = dedicated ?? db
+  const snapshots = await listPluginDataSnapshots(snapshotDb, pluginId)
   const snapshotIds = snapshots.map((snapshot) => snapshot.id)
   tables.push({
     table: "pluginDataSnapshots",
@@ -93,7 +163,7 @@ export async function estimatePluginStorage(
     ...(snapshotIds.length === 0
       ? { rows: 0, estimatedBytes: 0 }
       : await estimateCollection(() =>
-          db.table("pluginDataSnapshotRows").where("snapshotId").anyOf(snapshotIds)
+          snapshotDb.table("pluginDataSnapshotRows").where("snapshotId").anyOf(snapshotIds)
         )),
   })
 

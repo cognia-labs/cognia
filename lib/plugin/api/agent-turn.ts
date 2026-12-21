@@ -640,12 +640,61 @@ export async function runPluginAgentTurn(
             ...(request.signal ? { clockSignal: request.signal } : {}),
           }),
         })
+        let effectiveComposition = request.composition
+        let sessionForOptions = session ?? null
+        let effectiveGrants = capabilityGrants
+        if (request.permissionMode) {
+          // Route per-call permissionMode through `resolveSendOptions` inputs
+          // (ADR-0198) instead of mutating `SendOptions` post-resolution, so
+          // preset maxAuthority, capabilityGrants, module contributions,
+          // plan-mode handling, and inherited run authority all clamp it uniformly.
+          const { AGENT_AUTHORITIES, autonomyAuthorityCap } =
+            await import("@cognia/agent-config-types/agent-composition")
+          const baseComposition = request.composition ??
+            session?.composition ?? { presetId: "standard" }
+          const autonomyCap = baseComposition.autonomy
+            ? autonomyAuthorityCap(baseComposition.autonomy)
+            : undefined
+          let requestedMode = request.permissionMode
+          if (isPermissionMode(baseComposition.authority)) {
+            requestedMode = meetPermissionMode(requestedMode, baseComposition.authority)
+          }
+          if (isPermissionMode(autonomyCap)) {
+            requestedMode = meetPermissionMode(requestedMode, autonomyCap)
+          }
+          const agentAuthority = (AGENT_AUTHORITIES as readonly string[]).includes(requestedMode)
+            ? (requestedMode as (typeof AGENT_AUTHORITIES)[number])
+            : undefined
+          if (agentAuthority) {
+            effectiveComposition = { ...baseComposition, authority: agentAuthority }
+          } else {
+            effectiveComposition = baseComposition
+            if (sessionForOptions) {
+              sessionForOptions = {
+                ...sessionForOptions,
+                permissionMode: sessionForOptions.permissionMode
+                  ? meetPermissionMode(sessionForOptions.permissionMode, requestedMode)
+                  : requestedMode,
+              }
+            }
+            if (requestedMode === "dontAsk") {
+              effectiveGrants = [
+                ...(effectiveGrants ?? []),
+                {
+                  schemaVersion: 1,
+                  source: { kind: source.kind, id: source.id },
+                  permissionMode: "dontAsk",
+                },
+              ]
+            }
+          }
+        }
         sendOptions = await resolveSendOptions({
-          session: session ?? null,
+          session: sessionForOptions,
           character,
           appSettings: appSettings ?? null,
-          ...(request.composition ? { compositionSelection: request.composition } : {}),
-          capabilityGrants,
+          ...(effectiveComposition ? { compositionSelection: effectiveComposition } : {}),
+          capabilityGrants: effectiveGrants,
           turnId: dispatchTurnId,
           executionIdentity: { runId: entry.id },
         })
@@ -654,44 +703,6 @@ export async function runPluginAgentTurn(
           releaseTranscript()
           releaseTranscript = registerCaptureResponder(sessionId, sendOptions.turnId, false, true)
           if (booking) claimTurnUsage(sessionId, sendOptions.turnId)
-        }
-        if (request.permissionMode) {
-          const [
-            { resolveRunAuthority },
-            { foldCapabilityGrants },
-            { appPresetCatalog },
-            { autonomyAuthorityCap },
-          ] = await Promise.all([
-            import("@/lib/execution/run-authority"),
-            import("@cognia/agent-config-types/agent-capability-grant"),
-            import("@/lib/agent/composition/app-preset-catalog"),
-            import("@cognia/agent-config-types/agent-composition"),
-          ])
-          const resolvedAuthority = await resolveRunAuthority({ runId: entry.id })
-          const presetMaxAuthority = request.composition?.presetId
-            ? appPresetCatalog().find((preset) => preset.id === request.composition?.presetId)
-                ?.maxAuthority
-            : undefined
-          const autonomyCap = request.composition?.autonomy
-            ? autonomyAuthorityCap(request.composition.autonomy)
-            : undefined
-          const explicitCaps = [
-            resolvedAuthority.inheritedAuthority?.permissionMode,
-            resolvedAuthority.authority?.permissionMode,
-            sendOptions.runAuthority?.permissionMode,
-            foldCapabilityGrants(capabilityGrants)?.permissionMode,
-            request.composition?.authority,
-            presetMaxAuthority,
-            autonomyCap,
-          ].filter((mode): mode is NonNullable<SendOptions["permissionMode"]> =>
-            isPermissionMode(mode)
-          )
-          const ceiling = explicitCaps.reduce<
-            NonNullable<SendOptions["permissionMode"]> | undefined
-          >((current, next) => (current ? meetPermissionMode(current, next) : next), undefined)
-          sendOptions.permissionMode = ceiling
-            ? meetPermissionMode(ceiling, request.permissionMode)
-            : request.permissionMode
         }
         const { enforceRunAuthorityOnSendOptions } = await import("@/lib/execution/run-authority")
         await enforceRunAuthorityOnSendOptions(entry.id, sendOptions)

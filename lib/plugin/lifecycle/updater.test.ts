@@ -7,6 +7,7 @@
 import "fake-indexeddb/auto"
 import { getDb } from "@/lib/db/schema"
 import { runPluginMigrations } from "@/lib/plugin/dexie/migration-runner"
+import { deleteDedicatedPluginDb } from "@/lib/plugin/dexie/plugin-db-manager"
 import { invoke } from "@tauri-apps/api/core"
 
 import {
@@ -1415,6 +1416,7 @@ describe("PluginUpdater", () => {
       } finally {
         await db.pluginDexieMeta.delete("plugin-a")
         await db.pluginDataSnapshots.where("pluginId").equals("plugin-a").delete()
+        await deleteDedicatedPluginDb(db.name, "plugin-a")
       }
     })
 
@@ -1470,6 +1472,7 @@ describe("PluginUpdater", () => {
         expect(managerModule.__enablePluginSpy).toHaveBeenCalledTimes(1)
       } finally {
         await db.pluginDexieMeta.delete("plugin-a")
+        await deleteDedicatedPluginDb(db.name, "plugin-a")
       }
     })
 

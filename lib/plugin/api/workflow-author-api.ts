@@ -8,7 +8,12 @@
  */
 
 import { invokeEgressMethod } from "@/lib/plugin/security/permission-guard"
-import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
+import {
+  pluginDispatchContext,
+  pluginExecutionContext,
+} from "@/lib/plugin/core/invocation-identity"
+import { remoteWorkflowSession } from "@/lib/task-workspace/remote-workflow"
+import type { EditorStore } from "@/lib/workflow/editor/store"
 import { copyPersonalOperation } from "@/lib/execution/personal-operation"
 import { personalSinkContextForRun } from "@/lib/execution/personal-sink"
 import {
@@ -67,8 +72,87 @@ export type {
   StageWorkflowProposalInput,
 } from "@cognia/plugin-contract/lib/plugin/api/workflow-author-api"
 
-function snapshotEditor(workflowId: string): PluginWorkflowEditorSnapshot | undefined {
-  const store = getEditorStore(workflowId)
+type RemoteSession = NonNullable<ReturnType<typeof remoteWorkflowSession>>
+const remoteEditors = new Map<
+  string,
+  { lease: RemoteSession; store: EditorStore; proposal: boolean; signal: AbortSignal }
+>()
+
+/** The plugin's synchronous API can only see the editor for this Host execution. */
+export async function withRemoteWorkflowEditor<T>(
+  lease: RemoteSession,
+  runId: string | undefined,
+  id: unknown,
+  proposal: boolean,
+  signal: AbortSignal,
+  invoke: () => T
+): Promise<Awaited<T>> {
+  if (!runId || (id !== undefined && id !== lease.workflowId) || (proposal && !lease.propose))
+    throw new Error("Remote workflow scope mismatch")
+  const content = await lease.read(runId, lease.workflowId, signal)
+  const store = await createRemoteWorkflowEditor(lease.workflowId, content)
+  signal.throwIfAborted()
+  lease.assertLive()
+  if (remoteEditors.has(runId)) throw new Error("Remote workflow invocation already active")
+  remoteEditors.set(runId, { lease, store, proposal, signal })
+  try {
+    return await invoke()
+  } finally {
+    remoteEditors.delete(runId)
+  }
+}
+
+/** Reads and approved writes must use the same graph validation and editor conversion. */
+export async function createRemoteWorkflowEditor(expectedId: string, content: string) {
+  const { createEditorStore } = await import("@/lib/workflow/editor/store")
+  const { parseWorkflowImport } = await import("@/lib/workflow/editor/workflow-json")
+  const { DEFAULT_WORKFLOW_SETTINGS } =
+    await import("@cognia/plugin-contract/types/workflow/visual")
+  let parsed: ReturnType<typeof parseWorkflowImport>
+  try {
+    parsed = parseWorkflowImport(content)
+  } catch {
+    throw new Error("Invalid remote workflow graph")
+  }
+  const { id: workflowId, name, nodes, edges, createdAt, updatedAt } = parsed
+  if (
+    workflowId !== expectedId ||
+    !name ||
+    !nodes ||
+    !edges ||
+    createdAt === undefined ||
+    updatedAt === undefined
+  )
+    throw new Error("Invalid remote workflow graph")
+  return createEditorStore({
+    schemaVersion: 2,
+    settings: DEFAULT_WORKFLOW_SETTINGS,
+    ...parsed,
+    id: workflowId,
+    name,
+    nodes,
+    edges,
+    createdAt,
+    updatedAt,
+  })
+}
+
+function currentRemoteEditor(pluginId?: string) {
+  if (pluginId !== "cognia-workflow-ai") return
+  const dispatch = pluginDispatchContext(pluginId)
+  const view = dispatch.executionRunId ? remoteEditors.get(dispatch.executionRunId) : undefined
+  const lease = remoteWorkflowSession(dispatch.sessionId)
+  if (!view && !lease && (dispatch.executionRunId || !remoteEditors.size)) return
+  if (!view || view.lease !== lease) throw new Error("Missing remote workflow invocation")
+  view.signal.throwIfAborted()
+  view.lease.assertLive()
+  return view
+}
+
+function snapshotEditor(
+  workflowId: string,
+  store = getEditorStore(workflowId)
+): PluginWorkflowEditorSnapshot | undefined {
   if (!store) return undefined
   const state = store.getState()
   return {
@@ -133,9 +217,21 @@ async function approvalChannel(origin: ConversationWorkflowOrigin) {
   return channel
 }
 
+export function canStageRemoteWorkflowProposal(pluginId: string) {
+  const view = currentRemoteEditor(pluginId)
+  return view?.proposal === true && view.lease.propose
+}
+
 export function createWorkflowAuthorAPI(pluginId?: string): PluginWorkflowAuthorAPI {
   return {
     resolveEditor(workflowId) {
+      const remoteWorkspace = currentRemoteEditor(pluginId)
+      if (remoteWorkspace) {
+        const id = remoteWorkspace.lease.workflowId
+        if (workflowId && workflowId !== id)
+          return { ok: false, reason: "not-open", requestedId: workflowId }
+        return { ok: true, editor: snapshotEditor(id, remoteWorkspace.store)! }
+      }
       if (workflowId) {
         const editor = snapshotEditor(workflowId)
         return editor
@@ -151,6 +247,7 @@ export function createWorkflowAuthorAPI(pluginId?: string): PluginWorkflowAuthor
     },
 
     mutateEditor(workflowId, command) {
+      if (currentRemoteEditor(pluginId)) throw new Error("Remote workflows cannot modify a canvas")
       const state = requireEditor(workflowId).getState()
       switch (command.kind) {
         case "add-node":
@@ -196,10 +293,21 @@ export function createWorkflowAuthorAPI(pluginId?: string): PluginWorkflowAuthor
     },
 
     stageProposal(input) {
+      const remoteWorkspace = currentRemoteEditor(pluginId)
+      if (remoteWorkspace) {
+        if (
+          !remoteWorkspace.proposal ||
+          !remoteWorkspace.lease.propose ||
+          input.workflowId !== remoteWorkspace.lease.workflowId
+        )
+          throw new Error("Remote proposal is not authorized")
+        return useProposalStore.getState().openProposal(remoteWorkspace.lease.proposalKey, input)
+      }
       return useProposalStore.getState().openProposal(input.workflowId, input)
     },
 
     async autoLayoutEditor(workflowId, direction) {
+      if (currentRemoteEditor(pluginId)) throw new Error("Remote workflows cannot modify a canvas")
       const state = requireEditor(workflowId).getState()
       const positions = await autoLayout(state.nodes, state.edges, { direction })
       const next = applyAutoLayoutPositions(state.nodes, positions)

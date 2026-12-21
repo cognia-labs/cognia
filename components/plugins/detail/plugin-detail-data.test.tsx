@@ -160,7 +160,7 @@ describe("PluginDetailData", () => {
     expect(screen.getByText("calls.empty")).toBeVisible()
     expect(screen.queryByRole("img", { name: /successRingLabel/ })).toBeNull()
   })
-  it("composes six per-plugin surfaces, all visible, and threads pluginId through each", () => {
+  it("composes six per-plugin surfaces, all visible, and threads pluginId through each", async () => {
     mockPlugin = makeRow({ dependencies: { foo: "1.0.0" } })
     render(<PluginDetailData pluginId="alpha" />)
     // No collapsibles to open: every surface mounts immediately.
@@ -173,7 +173,7 @@ describe("PluginDetailData", () => {
       "resource-manager",
       "dep-graph",
     ]) {
-      const child = screen.getByTestId(testid)
+      const child = await screen.findByTestId(testid)
       expect(child).toBeVisible()
       expect(child.getAttribute("data-plugin-id")).toBe("alpha")
     }

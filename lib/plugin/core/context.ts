@@ -43,6 +43,7 @@ import { sanitizePluginNetworkEgress } from "@/lib/plugin/api/plugin-pii-gate"
 import { resolvePluginRuntimeConfig } from "./config-references"
 import { effectivePluginNetworkAccess } from "./plugin-user-overrides"
 import { resolveNetworkCredentials } from "@/lib/plugin/api/network-credentials"
+import { getActivePluginDbSync } from "@/lib/plugin/dexie/plugin-db-manager"
 import { proxyFetch, readBrowserResponseBytes } from "@/lib/network/proxy-fetch"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import { getPluginSecurityPosture } from "@/lib/plugin/security/security-posture"
@@ -234,10 +235,9 @@ import { createCompanionAPI } from "../api/companion-api"
 import { createPetAPI } from "../api/pet-api"
 import { createResourcesAPI } from "../api/resources-api"
 import { createSitesAPI } from "../api/sites"
-import { createWorkflowAuthorAPI } from "../api/workflow-author-api"
+import { canStageRemoteWorkflowProposal, createWorkflowAuthorAPI } from "../api/workflow-author-api"
 import { getPluginConsentBroker } from "@/lib/plugin/security/consent-broker"
 import { getTemplateRuntime } from "@/lib/templates/runtime"
-import { getDb } from "@/lib/db/schema"
 import { createIPCAPI, getPluginIPC } from "../messaging/ipc"
 import { createEventAPI } from "../messaging/message-bus"
 import { getPluginDebugger } from "../devtools/debugger"
@@ -381,7 +381,7 @@ export function createPluginContext(
     scheduler: createSchedulerAPI(pluginId, plugin.manifest.capabilities ?? []),
     workflow: createWorkflowAPI(pluginId),
     dexie: plugin.manifest.dexie
-      ? createDexieAPI(getDb() as unknown as import("dexie").default, pluginId)
+      ? createDexieAPI(() => getActivePluginDbSync(pluginId), pluginId)
       : undefined,
   }
 
@@ -910,6 +910,8 @@ export function createFullPluginContext(
       // is still per-namespace `shadow`, so this changes what is recorded, not
       // what is allowed.
       runtime: pluginApiRuntimeForType(plugin.manifest.type),
+      canStageWorkflowProposal: () =>
+        plugin.source === "builtin" && canStageRemoteWorkflowProposal(pluginId),
       hasPermission: (permission) => permissionsAPI.hasPermission(permission),
     }
   )

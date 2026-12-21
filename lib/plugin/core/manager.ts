@@ -55,7 +55,6 @@ import type {
   PluginPermission,
   PluginActivationEvent,
   PluginManifestCommandDef,
-  PluginManifestDexieBlock,
   PluginTool,
   PluginToolContext,
   PluginRuntimeProfile,
@@ -169,11 +168,7 @@ import {
 import type { CogpackProvenance } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import { emitPluginIntentChange } from "./plugin-intent-events"
 import { collectPluginRuntimeProfileDiagnostics } from "@/lib/plugin/core/runtime-compatibility"
-import {
-  applyPluginTables,
-  removePluginTables,
-  restorePluginTables,
-} from "@/lib/plugin/dexie/bridge"
+import { applyPluginTables, removePluginTables } from "@/lib/plugin/dexie/bridge"
 import {
   assertPluginDataVersion,
   PluginDataVersionError,
@@ -181,6 +176,7 @@ import {
 } from "@/lib/plugin/dexie/migration-runner"
 import { restoreDataTakenSince } from "@/lib/plugin/dexie/data-rollback"
 import { baselinePluginMigrationVersion, getPluginDexieMeta } from "@/lib/plugin/dexie/meta"
+import { openExistingPluginDb } from "@/lib/plugin/dexie/plugin-db-manager"
 import {
   activationBreakerKey,
   getOrCreateBreaker,
@@ -446,6 +442,8 @@ export interface PluginManagerConfig {
   enablePython?: boolean
   pythonPath?: string
   autoEnable?: boolean
+  /** A dedicated headless session admitting only explicitly selected disk plugins. */
+  externalOnly?: boolean
   sandboxed?: boolean
   hostVersion?: string
   compatibilityMode?: "warn" | "block"
@@ -2860,13 +2858,9 @@ export class PluginManager {
         }
       }
 
-      // Re-declare persisted plugin Dexie tables into the live schema BEFORE any
-      // activation. `new CogniaDB(...)` resets to the static core schema each
-      // launch, so the namespaced stores recorded in pluginDexieMeta are absent
-      // from db.tables until re-declared — without this, applyPluginTables takes
-      // its idempotent early-return and the plugin's activate() throws
-      // "Table <id>:<name> does not exist" (e.g. demo-delivery:resources).
-      await this.restorePluginDexieTables()
+      // Plugin Dexie tables live in isolated per-(accountDb, pluginId) sibling
+      // IndexedDBs (`lib/plugin/dexie/plugin-db-manager.ts`), opened lazily on
+      // enable/load — no boot-time CogniaDB close→reopen is needed.
 
       // Restore plugin runtime state from persisted config and activation rules.
       await this.restorePluginStates()
@@ -3232,44 +3226,6 @@ export class PluginManager {
     )
   }
 
-  /**
-   * Re-declare every persisted plugin Dexie table into the live schema before
-   * activation. Delegates to `restorePluginTables`, sourcing the authoritative
-   * schema strings from each scanned plugin's `manifest.dexie` block (the
-   * pluginDexieMeta rows store only table names). Best-effort: a failure here
-   * must not abort manager init — the per-plugin enable path still re-applies
-   * tables (now hardened to detect missing stores) as a fallback.
-   */
-  private async restorePluginDexieTables(): Promise<void> {
-    const store = usePluginStore.getState()
-    const manifestDexie = new Map<string, PluginManifestDexieBlock>()
-    const installedVersions = new Map<string, number>()
-    for (const [id, plugin] of Object.entries(store.plugins)) {
-      const dexie = plugin.manifest?.dexie
-      if (dexie) {
-        manifestDexie.set(id, dexie)
-        installedVersions.set(id, Number.parseInt(plugin.manifest.version.split(".")[0], 10))
-      }
-    }
-    if (manifestDexie.size === 0) return
-
-    try {
-      const restored = await restorePluginTables(
-        () => getDb() as unknown as import("dexie").default,
-        manifestDexie,
-        { installedVersions }
-      )
-      if (restored.length > 0) {
-        loggers.manager.info(
-          `[manager] restored ${restored.length} plugin Dexie table(s) at launch:`,
-          restored
-        )
-      }
-    } catch (error) {
-      loggers.manager.warn("[manager] restorePluginDexieTables failed:", String(error))
-    }
-  }
-
   /** Whether this boot may run `plugin`'s code (ADR-0260). */
   startupVerdict(plugin: { manifest: { id: string }; source: PluginSource }): AdmissionVerdict {
     return admitPlugin(this.config.startupAdmission?.decision ?? null, {
@@ -3475,6 +3431,7 @@ export class PluginManager {
   }
 
   async scanPlugins(): Promise<DiscoveredPlugin[]> {
+    if (this.runtimeProfile === "headless" && this.config.externalOnly) return []
     // Browser AND mobile discover built-ins from the static registry; only the
     // Tauri shell additionally scans the on-disk plugin directory below.
     if (this.runtimeProfile !== "tauri") {
@@ -5104,8 +5061,9 @@ export class PluginManager {
           plugin.manifest.dexie,
           Number.parseInt(plugin.manifest.version.split(".")[0], 10)
         )
+        const pluginMigrationDb = (await openExistingPluginDb(getDb().name, pluginId)) ?? getDb()
         await runPluginMigrations(
-          getDb(),
+          pluginMigrationDb,
           pluginId,
           Number.parseInt(plugin.manifest.version.split(".")[0], 10),
           plugin.manifest.dexie.migrations ?? [],
@@ -5142,9 +5100,9 @@ export class PluginManager {
 
       // Declarative UI becomes visible before activate(), so its stylesheet
       // must be present before any bridge publishes a renderable contribution.
-      const stylesRoot = plugin.path?.startsWith("builtin://")
-        ? plugin.path
-        : plugin.descriptor?.installRoot.path
+      // The native reader verifies the package directory against the plugin
+      // ID. The installation root is its parent, shared by other plugins.
+      const stylesRoot = plugin.path || plugin.descriptor?.resolvedPath
       if (plugin.manifest.styles && stylesRoot) {
         await loadPluginStyles({
           pluginId,
@@ -5510,13 +5468,9 @@ export class PluginManager {
       // Apply any declared Dexie tables BEFORE loadPlugin. loadPlugin runs the
       // plugin's activate() (see loadPlugin → definition.activate), and
       // activate() typically touches ctx.dexie right away (e.g. a delivery
-      // counts its tables to surface mis-declared schemas). If the namespaced
-      // stores aren't in the live schema yet, that first db.table() throws
-      // "Table <id>:<name> does not exist" and enable fails. Worse, it fails
-      // permanently: the pluginDexieMeta row that restorePluginDexieTables
-      // relies on at boot is only written by applyPluginTables, which never runs
-      // if loadPlugin already threw — so the tables are never restored on any
-      // later boot either. Applying tables first breaks that deadlock.
+      // counts its tables to surface mis-declared schemas). Ensuring the
+      // plugin's isolated Dexie DB is open and schema-synced first avoids
+      // "Table <id>:<name> does not exist" on activation.
       assertPluginDataVersion(
         pluginId,
         Number.parseInt(plugin.manifest.version.split(".")[0], 10),

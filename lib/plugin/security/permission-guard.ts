@@ -8,6 +8,7 @@
 import { personalOperationSources } from "@/lib/execution/personal-operation"
 import {
   pluginEgressContextResolver,
+  pluginExecutionContext,
   withPluginExecutionContext,
 } from "@/lib/plugin/core/invocation-identity"
 import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
@@ -1250,7 +1251,13 @@ export async function invokeEgressMethod(
   const { runPersonalEgressOperation } = await import("@/lib/execution/personal-egress")
   return runPersonalEgressOperation(source, (operation) => {
     const dispatch = async () => Reflect.apply(method, receiver, args)
-    return source.executionRunId || source.sessionId || personalOperationSources(source)
+    // An empty run id is a real background binding. Even an outside call must
+    // not borrow an invocation that started while loading the egress gate.
+    return source.executionRunId !== undefined ||
+      source.sessionId !== undefined ||
+      source.localAuthorization !== undefined ||
+      personalOperationSources(source) ||
+      pluginExecutionContext(pluginId) !== undefined
       ? withPluginExecutionContext(pluginId, operation, dispatch)
       : dispatch()
   })

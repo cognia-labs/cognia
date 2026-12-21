@@ -36,10 +36,15 @@ export interface PluginDexieAPI {
 /**
  * Factory used by createPluginContext to build the ctx.dexie object.
  *
- * @param db      - The shared CogniaDB (or any Dexie) instance.
+ * Accepts either a fixed `Dexie` handle or a synchronous resolver `() => Dexie`
+ * so mounted `useLiveQuery` observers survive per-plugin `versionchange` handle
+ * eviction cleanly.
+ *
+ * @param dbSource - The plugin's dedicated Dexie instance (or synchronous resolver).
  * @param pluginId - The plugin's id. Used to build and validate namespace prefixes.
  */
-export function createDexieAPI(db: Dexie, pluginId: string): PluginDexieAPI {
+export function createDexieAPI(dbSource: Dexie | (() => Dexie), pluginId: string): PluginDexieAPI {
+  const resolveDb = (): Dexie => (typeof dbSource === "function" ? dbSource() : dbSource)
   // Resolve a caller-supplied table name to this plugin's namespace:
   //  - bare name        → `<pluginId>:<name>`
   //  - `<pluginId>:x`   → passes through (already correctly namespaced)
@@ -66,7 +71,7 @@ export function createDexieAPI(db: Dexie, pluginId: string): PluginDexieAPI {
   const originals = new WeakMap<object, object>()
   const protect = (value: unknown): unknown => {
     if (!value || typeof value !== "object") return value
-    if (value === db) return view
+    if (value === resolveDb()) return view
     if (typeof (value as PromiseLike<unknown>).then === "function")
       return Promise.resolve(value).then(protect)
     if (Array.isArray(value)) return value.map(protect)
@@ -126,7 +131,7 @@ export function createDexieAPI(db: Dexie, pluginId: string): PluginDexieAPI {
     return safe
   }
   const table = <T, K = unknown>(name: string): Dexie.Table<T, K> =>
-    protect(db.table<T, K>(resolveTableName(name))) as Dexie.Table<T, K>
+    protect(resolveDb().table<T, K>(resolveTableName(name))) as Dexie.Table<T, K>
   const transaction = (...args: unknown[]): unknown => {
     const spec = (value: unknown): unknown => {
       if (typeof value === "string") return resolveTableName(value)
@@ -149,15 +154,17 @@ export function createDexieAPI(db: Dexie, pluginId: string): PluginDexieAPI {
           ? (...items: unknown[]) => Reflect.apply(arg, undefined, items.map(protect))
           : spec(arg)
     )
-    return protect(Reflect.apply(db.transaction, db, resolved))
+    const liveDb = resolveDb()
+    return protect(Reflect.apply(liveDb.transaction, liveDb, resolved))
   }
   // A fresh facade target contains no Host database properties or descriptors.
   const read = (key: PropertyKey): unknown => {
-    if (key === "name") return db.name
+    const liveDb = resolveDb()
+    if (key === "name") return liveDb.name
     if (key === "table") return table
     if (key === "transaction") return transaction
     if (key === "tables")
-      return db.tables.filter((entry) => entry.name.startsWith(`${pluginId}:`)).map(protect)
+      return liveDb.tables.filter((entry) => entry.name.startsWith(`${pluginId}:`)).map(protect)
     return undefined
   }
   const view = new Proxy(

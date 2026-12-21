@@ -5,6 +5,7 @@ import type {
   PluginSyncDriver,
   PluginSyncRegistrationOptions,
 } from "@cognia/plugin-contract/types/plugin/plugin-sync"
+import Dexie from "dexie"
 import { getDb } from "@/lib/db/schema"
 import { getAuthConnection } from "@/lib/db/auth-connections"
 import { connectionAccess } from "@/lib/plugin/auth/connection-access"
@@ -328,7 +329,10 @@ export function createSyncAPI(pluginId: string, runtime: PluginSyncRuntime = {})
       const db = getDb()
       await db.transaction("rw", db.externalSyncCursors, db.externalSyncSeen, async () => {
         checkLive(entry)
-        await db.externalSyncSeen.filter((row) => row.key === entry.target.key).delete()
+        await db.externalSyncSeen
+          .where("[key+generation]")
+          .between([entry.target.key, Dexie.minKey], [entry.target.key, Dexie.maxKey])
+          .delete()
         checkLive(entry)
         await db.externalSyncCursors.update(entry.target.key, {
           invalidated: true,

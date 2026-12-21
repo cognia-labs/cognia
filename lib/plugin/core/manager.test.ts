@@ -3312,41 +3312,6 @@ describe("PluginManager", () => {
   })
 
   describe("browser runtime activation", () => {
-    it("passes a lazy active-database provider to startup schema restoration", async () => {
-      const { restorePluginTables } = jest.requireMock("@/lib/plugin/dexie/bridge") as {
-        restorePluginTables: jest.Mock
-      }
-      restorePluginTables.mockClear().mockResolvedValueOnce([])
-      mockGetState.mockReturnValue({
-        plugins: {
-          "db-plugin": {
-            manifest: {
-              ...createManifest("db-plugin"),
-              dexie: { tables: [{ name: "items", schema: "++id" }] },
-            },
-            status: "installed",
-            source: "builtin",
-            path: "db-plugin",
-            config: {},
-          },
-        },
-      })
-      const manager = new PluginManager({
-        pluginDirectory: "",
-        runtimeProfile: "browser",
-        builtinAssetFetcher,
-      })
-
-      await (
-        manager as unknown as { restorePluginDexieTables: () => Promise<void> }
-      ).restorePluginDexieTables()
-
-      expect(restorePluginTables.mock.calls[0][0]).toEqual(expect.any(Function))
-      expect(restorePluginTables.mock.calls[0][2].installedVersions).toEqual(
-        new Map([["db-plugin", 1]])
-      )
-    })
-
     it("loads a browser-compatible builtin plugin and registers its tools", async () => {
       Object.defineProperty(global.navigator, "clipboard", {
         configurable: true,
@@ -5861,6 +5826,20 @@ describe("PluginManager", () => {
       expect(enableSpy.mock.calls.map(([id]) => id).sort()).toEqual(["acme.eager", "acme.legacy"])
     })
 
+    it("keeps external-only headless sessions out of the bundled registry", async () => {
+      const manager = new PluginManager({
+        pluginDirectory: "",
+        runtimeProfile: "headless",
+        externalOnly: true,
+      })
+      const scan = jest.spyOn(
+        manager as unknown as { scanBrowserBuiltins(): Promise<unknown[]> },
+        "scanBrowserBuiltins"
+      )
+      await expect(manager.scanPlugins()).resolves.toEqual([])
+      expect(scan).not.toHaveBeenCalled()
+    })
+
     it("auto-enables runtime-compatible builtins but skips browser-blocked ones", async () => {
       // Reproduces the mobile/web boot flood: a mix of startup builtins where
       // only the browser-supported one should be auto-enabled. The blocked one
@@ -7333,14 +7312,12 @@ describe("PluginManager", () => {
         const internals = manager as unknown as {
           scanPlugins(): Promise<void>
           syncRuntimeState(): Promise<void>
-          restorePluginDexieTables(): Promise<void>
           restorePluginStates(): Promise<void>
           handleActivationEvent(event: string): Promise<void>
         }
         for (const method of [
           "scanPlugins",
           "syncRuntimeState",
-          "restorePluginDexieTables",
           "restorePluginStates",
           "handleActivationEvent",
         ] as const)
@@ -7392,13 +7369,11 @@ describe("PluginManager", () => {
       const internals = manager as unknown as {
         scanPlugins: () => Promise<void>
         syncRuntimeState: () => Promise<void>
-        restorePluginDexieTables: () => Promise<void>
         restorePluginStates: () => Promise<void>
         handleActivationEvent: (event: string) => Promise<void>
       }
       jest.spyOn(internals, "scanPlugins").mockResolvedValue(undefined)
       jest.spyOn(internals, "syncRuntimeState").mockResolvedValue(undefined)
-      jest.spyOn(internals, "restorePluginDexieTables").mockResolvedValue(undefined)
       const restore = jest.spyOn(internals, "restorePluginStates").mockImplementation(async () => {
         expect(await lifecycleState.read("dirty-startup")).toMatchObject({ actual: "inactive" })
       })
@@ -9606,7 +9581,7 @@ describe("PluginManager", () => {
       return store
     }
 
-    it.each(["fresh", "unknown", "boot", "known"] as const)(
+    it.each(["fresh", "unknown", "known"] as const)(
       "baselines migration history through the manager (%s)",
       async (mode) => {
         const id = "baseline-fixture"
@@ -9618,7 +9593,7 @@ describe("PluginManager", () => {
           ],
         }
         const plugin = createServicePlugin(id, {
-          version: mode === "boot" ? "2.0.0" : "3.0.0",
+          version: "3.0.0",
           dexie,
         })
         const store = {
@@ -9629,6 +9604,14 @@ describe("PluginManager", () => {
         }
         mockGetState.mockReturnValue(store)
         const { CogniaDB } = jest.requireActual<typeof import("@/lib/db/schema")>("@/lib/db/schema")
+        const {
+          getPluginDbSync,
+          readAuthoritativePluginMeta,
+          deleteDedicatedPluginDb,
+          closeAllPluginDbsForMain,
+        } = jest.requireActual<typeof import("@/lib/plugin/dexie/plugin-db-manager")>(
+          "@/lib/plugin/dexie/plugin-db-manager"
+        )
         const db = new CogniaDB(`manager-baseline-${crypto.randomUUID()}`)
         const dbMock = jest.requireMock("@/lib/db/schema").getDb as jest.Mock
         dbMock.mockReturnValue(db)
@@ -9637,7 +9620,6 @@ describe("PluginManager", () => {
           "@/lib/plugin/dexie/bridge"
         )
         bridge.applyPluginTables.mockImplementation(actualBridge.applyPluginTables)
-        bridge.restorePluginTables.mockImplementation(actualBridge.restorePluginTables)
         const manager = new PluginManager({ pluginDirectory: "/plugins" })
         const loader = (manager as unknown as { loader: import("./loader").PluginLoader }).loader
         const v2 = jest.fn(async () => {
@@ -9655,14 +9637,7 @@ describe("PluginManager", () => {
         try {
           if (mode !== "fresh") {
             await actualBridge.applyPluginTables(db, id, dexie)
-            await db.table(`${id}:items`).put({ id: 1, shape: "v2" })
-          }
-          if (mode === "boot") {
-            await (
-              manager as unknown as { restorePluginDexieTables: () => Promise<void> }
-            ).restorePluginDexieTables()
-            expect((await db.table("pluginDexieMeta").get(id)).appliedMigrationVersion).toBe(2)
-            store.plugins[id].manifest = { ...plugin.manifest, version: "3.0.0" }
+            await getPluginDbSync(db.name, id).table(`${id}:items`).put({ id: 1, shape: "v2" })
           }
           // Every row read sees it: the load also reads the row for the
           // plugin's config and overrides before the migration baseline.
@@ -9670,14 +9645,15 @@ describe("PluginManager", () => {
             (getPlugin as jest.Mock).mockResolvedValue({ lastActivatedVersion: "2.0.0" })
           await manager.enablePlugin(id)
           expect(v2).not.toHaveBeenCalled()
-          expect(v3).toHaveBeenCalledTimes(mode === "boot" || mode === "known" ? 1 : 0)
+          expect(v3).toHaveBeenCalledTimes(mode === "known" ? 1 : 0)
           expect(activate).toHaveBeenCalledTimes(1)
-          expect((await db.table("pluginDexieMeta").get(id)).appliedMigrationVersion).toBe(3)
+          expect((await readAuthoritativePluginMeta(db, id))?.appliedMigrationVersion).toBe(3)
         } finally {
           await manager.unloadPlugin(id).catch(() => undefined)
           dbMock.mockImplementation(jest.requireActual("@/lib/db/schema").getDb)
           bridge.applyPluginTables.mockImplementation(async () => undefined)
-          bridge.restorePluginTables.mockImplementation(async () => [])
+          closeAllPluginDbsForMain(db.name)
+          await deleteDedicatedPluginDb(db.name, id)
           await db.delete()
         }
       }
@@ -9699,6 +9675,14 @@ describe("PluginManager", () => {
         }
         mockGetState.mockReturnValue(store)
         const { CogniaDB } = jest.requireActual<typeof import("@/lib/db/schema")>("@/lib/db/schema")
+        const {
+          getPluginDbSync,
+          readAuthoritativePluginMeta,
+          deleteDedicatedPluginDb,
+          closeAllPluginDbsForMain,
+        } = jest.requireActual<typeof import("@/lib/plugin/dexie/plugin-db-manager")>(
+          "@/lib/plugin/dexie/plugin-db-manager"
+        )
         const db = new CogniaDB(`manager-migration-${crypto.randomUUID()}`)
         const dbMock = jest.requireMock("@/lib/db/schema").getDb as jest.Mock
         dbMock.mockReturnValue(db)
@@ -9730,7 +9714,7 @@ describe("PluginManager", () => {
         })
         try {
           await manager.enablePlugin(id)
-          await db.table(`${id}:items`).put({ id: 1, legacy: "old" })
+          await getPluginDbSync(db.name, id).table(`${id}:items`).put({ id: 1, legacy: "old" })
           await manager.unloadPlugin(id)
           store.plugins[id] = {
             ...store.plugins[id],
@@ -9751,36 +9735,49 @@ describe("PluginManager", () => {
             await expect(manager.enablePlugin(id)).rejects.toThrow("backfill failed")
             expect(activationVersions).toEqual(["1.0.0"])
             expect(store.plugins[id].status).toBe("error")
-            expect(await db.table(`${id}:items`).get(1)).toEqual({ id: 1, legacy: "old" })
-            expect((await db.table("pluginDexieMeta").get(id)).appliedMigrationVersion).toBe(1)
+            expect(await getPluginDbSync(db.name, id).table(`${id}:items`).get(1)).toEqual({
+              id: 1,
+              legacy: "old",
+            })
+            expect((await readAuthoritativePluginMeta(db, id))?.appliedMigrationVersion).toBe(1)
             finish.mockImplementation(async () => {
               order.push(3)
             })
             await manager.enablePlugin(id)
             expect(activationVersions).toEqual(["1.0.0", "3.0.0"])
-            expect(await db.table(`${id}:items`).get(1)).toMatchObject({ indexed: "backfilled" })
-            expect((await db.table("pluginDexieMeta").get(id)).appliedMigrationVersion).toBe(3)
+            expect(await getPluginDbSync(db.name, id).table(`${id}:items`).get(1)).toMatchObject({
+              indexed: "backfilled",
+            })
+            expect((await readAuthoritativePluginMeta(db, id))?.appliedMigrationVersion).toBe(3)
           } else {
             await manager.enablePlugin(id)
             expect(activationVersions).toEqual(["1.0.0", "3.0.0"])
             expect(
-              await db.table(`${id}:items`).where("indexed").equals("backfilled").count()
+              await getPluginDbSync(db.name, id)
+                .table(`${id}:items`)
+                .where("indexed")
+                .equals("backfilled")
+                .count()
             ).toBe(1)
-            expect(db.table(`${id}:items`).schema.indexes.map((index) => index.name)).toEqual([
-              "indexed",
-            ])
+            expect(
+              getPluginDbSync(db.name, id)
+                .table(`${id}:items`)
+                .schema.indexes.map((index) => index.name)
+            ).toEqual(["indexed"])
             await manager.unloadPlugin(id)
             store.plugins[id].status = "installed"
             await manager.enablePlugin(id)
             expect(backfill).toHaveBeenCalledTimes(1)
             expect(finish).toHaveBeenCalledTimes(1)
-            expect((await db.table("pluginDexieMeta").get(id)).appliedMigrationVersion).toBe(3)
+            expect((await readAuthoritativePluginMeta(db, id))?.appliedMigrationVersion).toBe(3)
           }
           expect(order).toEqual(failMigration ? [2, 3, 2, 3] : [2, 3])
         } finally {
           await manager.unloadPlugin(id).catch(() => undefined)
           dbMock.mockImplementation(jest.requireActual("@/lib/db/schema").getDb)
           bridge.applyPluginTables.mockImplementation(async () => undefined)
+          closeAllPluginDbsForMain(db.name)
+          await deleteDedicatedPluginDb(db.name, id)
           await db.delete()
         }
       }
@@ -9802,6 +9799,14 @@ describe("PluginManager", () => {
         }
         mockGetState.mockReturnValue(store)
         const { CogniaDB } = jest.requireActual<typeof import("@/lib/db/schema")>("@/lib/db/schema")
+        const {
+          getPluginDbSync,
+          readAuthoritativePluginMeta,
+          deleteDedicatedPluginDb,
+          closeAllPluginDbsForMain,
+        } = jest.requireActual<typeof import("@/lib/plugin/dexie/plugin-db-manager")>(
+          "@/lib/plugin/dexie/plugin-db-manager"
+        )
         const db = new CogniaDB(`manager-rollback-${crypto.randomUUID()}`)
         const dbMock = jest.requireMock("@/lib/db/schema").getDb as jest.Mock
         dbMock.mockReturnValue(db)
@@ -9828,7 +9833,7 @@ describe("PluginManager", () => {
         })
         try {
           await manager.enablePlugin(id)
-          await db.table(`${id}:items`).put({ id: 1, shape: "v1" })
+          await getPluginDbSync(db.name, id).table(`${id}:items`).put({ id: 1, shape: "v1" })
           await manager.unloadPlugin(id)
           store.plugins[id] = {
             ...store.plugins[id],
@@ -9843,7 +9848,7 @@ describe("PluginManager", () => {
             },
           }
           await expect(manager.enablePlugin(id)).rejects.toThrow("v2 activation failed")
-          expect((await db.table("pluginDexieMeta").get(id)).appliedMigrationVersion).toBe(2)
+          expect((await readAuthoritativePluginMeta(db, id))?.appliedMigrationVersion).toBe(2)
           await manager.unloadPlugin(id).catch(() => undefined)
           store.plugins[id] = {
             ...store.plugins[id],
@@ -9861,11 +9866,15 @@ describe("PluginManager", () => {
           })
           expect(store.plugins[id].status).toBe("error")
           expect(activations).toEqual(["1.0.0", "2.0.0"])
-          expect(await db.table(`${id}:items`).get(1)).toMatchObject({ shape: "v2" })
+          expect(await getPluginDbSync(db.name, id).table(`${id}:items`).get(1)).toMatchObject({
+            shape: "v2",
+          })
         } finally {
           await manager.unloadPlugin(id).catch(() => undefined)
           dbMock.mockImplementation(jest.requireActual("@/lib/db/schema").getDb)
           bridge.applyPluginTables.mockImplementation(async () => undefined)
+          closeAllPluginDbsForMain(db.name)
+          await deleteDedicatedPluginDb(db.name, id)
           await db.delete()
         }
       }
@@ -11283,6 +11292,32 @@ describe("PluginManager", () => {
 
       await manager.loadPlugin("fe-local")
       expect(loader.load).toHaveBeenCalled()
+    })
+
+    it("reads installed styles from the individual plugin directory", async () => {
+      const plugin = createTrustPlugin("styled-local", "frontend", "local")
+      plugin.manifest.styles = "dist/plugin.css"
+      const { buildExtensionDescriptor } = await import("./descriptor")
+      plugin.descriptor = buildExtensionDescriptor({
+        manifest: plugin.manifest,
+        source: plugin.source,
+        path: plugin.path,
+        pluginDirectory: "/plugins",
+      })
+      mockGetState.mockReturnValue(createTrustStore(plugin))
+      mockReadPolicy.mockReturnValue(withTrusted([plugin.manifest.id]))
+      mockInvoke.mockImplementation(async (command) =>
+        command === "plugin_read_entry" ? ".badge { color: red }" : undefined
+      )
+      const manager = new PluginManager({ pluginDirectory: "/plugins" })
+      stubTrustLoader(manager)
+
+      await manager.loadPlugin(plugin.manifest.id)
+      expect(mockInvoke).toHaveBeenCalledWith("plugin_read_entry", {
+        pluginId: "styled-local",
+        pluginPath: "/plugins/styled-local",
+        entry: "dist/plugin.css",
+      })
     })
 
     it("loadPlugin does not gate frontend plugins from an inherently trusted source", async () => {

@@ -1,0 +1,554 @@
+/**
+ * Lifecycle manager for isolated per-(mainDatabaseName, pluginId) Dexie
+ * databases (`<mainDatabaseName>-plugin-<slug>-<hash16>-v1`).
+ *
+ * Replaces live schema mutations on the shared 397-table `CogniaDB`:
+ *  - Each plugin with `manifest.dexie.tables` gets its own tiny IndexedDB
+ *    owning its `<pluginId>:<table>` stores plus the 3 internal host stores
+ *    (`pluginDexieMeta`, `pluginDataSnapshots`, `pluginDataSnapshotRows`) so
+ *    ADR-0258 migrations, pre-migration snapshots, and rollbacks commit in one
+ *    single-database transaction.
+ *  - Attaches `createEncryptedContentMiddleware` (explicit `shouldEncryptTable`
+ *    policy via `AccountContentCipher.deriveSiblingCipher`) and
+ *    `createOrderedStoreRequestsMiddleware` for every `cognia-account-*` DB.
+ *  - Coordinates multi-tab upgrades via per-plugin Web Lock + `versionchange`
+ *    auto-yield, while retaining last-applied schemas in memory so mounted
+ *    `useLiveQuery` hooks can reconstruct handles synchronously.
+ *  - Registers into `lib/db/plugin-databases.ts`'s foundation closer registry
+ *    and subscribes to `onActiveDatabaseChange` so account lock/switch/delete
+ *    immediately closes and evicts every plugin handle.
+ */
+
+import Dexie from "dexie"
+import type { PluginManifestDexieBlock } from "@cognia/plugin-contract/types/plugin/index"
+import { createMutex } from "@cognia/primitives"
+import { shouldEncryptPluginDbTable } from "@/lib/data-governance/plugin-db-catalog"
+import { createEncryptedContentMiddleware } from "@/lib/db/encrypted-content-middleware"
+import { createOrderedStoreRequestsMiddleware } from "@/lib/db/ordered-store-requests"
+import { registerPluginDatabaseCloser } from "@/lib/db/plugin-databases"
+import { activeDatabaseName, getDb, onActiveDatabaseChange } from "@/lib/db/schema"
+import { isPluginDatabaseOf, pluginDatabaseName } from "@/lib/runtime/plugin-database-name"
+import { toNamespacedTableName, MAX_TABLES_PER_PLUGIN } from "./namespace"
+import { runLegacyPluginCutover } from "./legacy-cutover"
+
+/** Internal host stores present in every per-plugin IndexedDB (version >= 1). */
+export const PLUGIN_DB_INTERNAL_STORES = {
+  pluginDexieMeta: "&pluginId, appliedAt",
+  pluginDataSnapshots: "&id, pluginId",
+  pluginDataSnapshotRows: "[snapshotId+table+chunk], snapshotId",
+} as const
+
+/** Authoritative per-plugin ledger stored inside the plugin's own DB. */
+export interface PluginLocalMetaRow {
+  pluginId: string
+  tableNames: string[]
+  tableSchemas?: Record<string, string>
+  schemaFingerprint?: string
+  dexieVersion: number
+  appliedMigrationVersion?: number
+  appliedAt: number
+  cutoverState?: "in_progress" | "completed"
+  cutoverCompletedAt?: number
+}
+
+/** Lightweight discovery directory row kept in `CogniaDB.pluginDexieMeta`. */
+export interface PluginDexieDirectoryRow {
+  pluginId: string
+  tableNames: string[]
+  dexieVersion: number
+  appliedAt: number
+  schemaFingerprint?: string
+  appliedMigrationVersion?: number
+  storageBackend?: "legacy-shared" | "dedicated-v1"
+  dbName?: string
+  cutoverCompletedAt?: number
+}
+
+interface SchemaLockManager {
+  request<T>(name: string, callback: () => Promise<T>): Promise<T>
+}
+
+interface CachedSchemaSpec {
+  version: number
+  tableSchemas: Record<string, string>
+}
+
+const PLUGIN_DB_LOCK_PREFIX = "cognia-plugin-db:"
+const mutexByDbName = new Map<string, ReturnType<typeof createMutex>>()
+const cachedDbs = new Map<string, Dexie>()
+const knownSchemas = new Map<string, CachedSchemaSpec>()
+const inflightOpens = new Map<string, Promise<Dexie | null>>()
+
+/** Serialize operations on one per-plugin DB across this realm and same-origin tabs/webviews. */
+export function runPluginDbExclusive<T>(
+  pluginDbName: string,
+  operation: () => Promise<T>
+): Promise<T> {
+  let mutex = mutexByDbName.get(pluginDbName)
+  if (!mutex) {
+    mutex = createMutex()
+    mutexByDbName.set(pluginDbName, mutex)
+  }
+  return mutex.runExclusive(() => {
+    const locks = (globalThis as { navigator?: { locks?: SchemaLockManager } }).navigator?.locks
+    if (!locks?.request) return operation()
+    return locks.request(`${PLUGIN_DB_LOCK_PREFIX}${pluginDbName}`, operation)
+  })
+}
+
+/** Compute deterministic SHA-256 hex digest over sorted `[name, schema]` pairs. */
+export async function computePluginSchemaFingerprint(
+  dexieBlock: PluginManifestDexieBlock
+): Promise<string> {
+  const schemas = dexieBlock.tables
+    .map(({ name, schema }) => [name, schema] as const)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(JSON.stringify(schemas))
+  )
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
+}
+
+function evictCachedHandle(dbName: string, expected?: Dexie): void {
+  const current = cachedDbs.get(dbName)
+  if (!current) return
+  if (expected && current !== expected) return
+  cachedDbs.delete(dbName)
+}
+
+function closeAndEvictPluginDb(dbName: string, forgetSchema = false): void {
+  const current = cachedDbs.get(dbName)
+  if (current) {
+    cachedDbs.delete(dbName)
+    try {
+      current.close()
+    } catch {
+      // Best-effort close.
+    }
+  }
+  if (forgetSchema) knownSchemas.delete(dbName)
+}
+
+/** Close and evict every cached plugin DB handle owned by `mainDatabaseName`. */
+export function closeAllPluginDbsForMain(mainDatabaseName: string): void {
+  for (const dbName of [...cachedDbs.keys()]) {
+    if (isPluginDatabaseOf(dbName, mainDatabaseName)) {
+      closeAndEvictPluginDb(dbName, true)
+    }
+  }
+  for (const dbName of [...knownSchemas.keys()]) {
+    if (isPluginDatabaseOf(dbName, mainDatabaseName)) {
+      knownSchemas.delete(dbName)
+    }
+  }
+}
+
+/** Test-only: close and clear every cached plugin DB handle across all accounts. */
+export function __resetPluginDbManagerForTesting(): void {
+  for (const dbName of [...cachedDbs.keys()]) {
+    closeAndEvictPluginDb(dbName, true)
+  }
+  knownSchemas.clear()
+  inflightOpens.clear()
+  mutexByDbName.clear()
+}
+
+// Register into foundation closer registry so storage-layout / target-registry /
+// account-store / StorageManager can release live handles before Dexie.delete().
+if (typeof registerPluginDatabaseCloser === "function") {
+  registerPluginDatabaseCloser((dbName) => {
+    closeAndEvictPluginDb(dbName, true)
+  })
+}
+
+// Close and evict handles whenever the active account or target DB changes.
+if (typeof onActiveDatabaseChange === "function") {
+  onActiveDatabaseChange((_nextName, prevName) => {
+    closeAllPluginDbsForMain(prevName)
+  })
+}
+
+function buildPluginDexieInstance(
+  mainDatabaseName: string,
+  pluginId: string,
+  version: number,
+  tableSchemas: Record<string, string>,
+  cache = true
+): Dexie {
+  const dbName = pluginDatabaseName(mainDatabaseName, pluginId)
+  const db = new Dexie(dbName)
+  if (mainDatabaseName.startsWith("cognia-account-")) {
+    db.use(
+      createEncryptedContentMiddleware(dbName, {
+        shouldEncryptTable: shouldEncryptPluginDbTable,
+      })
+    )
+    db.use(createOrderedStoreRequestsMiddleware(shouldEncryptPluginDbTable))
+  }
+  db.version(version).stores({
+    ...PLUGIN_DB_INTERNAL_STORES,
+    ...tableSchemas,
+  })
+  // Yield cleanly to another tab/webview upgrading this plugin's DB, while
+  // keeping `knownSchemas` populated so `useLiveQuery` reconstructs synchronously.
+  db.on("versionchange", () => {
+    db.close()
+    evictCachedHandle(dbName, db)
+  })
+  if (cache) {
+    const previous = cachedDbs.get(dbName)
+    if (previous && previous !== db) {
+      try {
+        previous.close()
+      } catch {
+        // Best-effort close of superseded handle.
+      }
+    }
+    cachedDbs.set(dbName, db)
+    knownSchemas.set(dbName, { version, tableSchemas: { ...tableSchemas } })
+  }
+  return db
+}
+
+/**
+ * Synchronously obtain a schema-declared `Dexie` handle for `(mainDatabaseName,
+ * pluginId)` — required by mounted `useLiveQuery` observers inside `ctx.dexie`.
+ *
+ * After a `versionchange` eviction, synchronously reconstructs an unopened,
+ * schema-declared instance from `knownSchemas` so Dexie auto-opens on the next
+ * live query without throwing. When neither handle nor schema is cached yet,
+ * returns an UNCACHED minimal instance so `cachedDbs` / `knownSchemas` are
+ * never poisoned before `openExistingPluginDb` / `ensurePluginDbSchema` inspects disk.
+ */
+export function getPluginDbSync(mainDatabaseName: string, pluginId: string): Dexie {
+  const dbName = pluginDatabaseName(mainDatabaseName, pluginId)
+  const cached = cachedDbs.get(dbName)
+  if (cached) return cached
+  const spec = knownSchemas.get(dbName)
+  if (spec) {
+    return buildPluginDexieInstance(mainDatabaseName, pluginId, spec.version, spec.tableSchemas)
+  }
+  return buildPluginDexieInstance(mainDatabaseName, pluginId, 1, {}, false)
+}
+
+/** Convenience resolver bound to the currently active `CogniaDB` name. */
+export function getActivePluginDbSync(pluginId: string): Dexie {
+  return getPluginDbSync(activeDatabaseName(), pluginId)
+}
+
+function readSchemaFromPhysicalDexie(probe: Dexie, pluginId: string): Record<string, string> {
+  const prefix = `${pluginId}:`
+  const schemas: Record<string, string> = {}
+  for (const table of probe.tables) {
+    if (!table.name.startsWith(prefix)) continue
+    const { primKey, indexes } = table.schema
+    schemas[table.name] = [primKey.src, ...indexes.map((index) => index.src)].join(", ")
+  }
+  return schemas
+}
+
+async function inspectExistingPluginDb(
+  dbName: string,
+  pluginId: string
+): Promise<{ version: number; tableSchemas: Record<string, string> } | null> {
+  if (!(await Dexie.exists(dbName))) return null
+  const probe = new Dexie(dbName)
+  probe.on("versionchange", () => probe.close())
+  try {
+    await probe.open()
+    const nativeVerno = Math.max(1, Math.round(probe.backendDB().version / 10))
+    const physicalSchemas = readSchemaFromPhysicalDexie(probe, pluginId)
+    let storedSchemas: Record<string, string> = {}
+    if (probe.tables.some((t) => t.name === "pluginDexieMeta")) {
+      const meta = (await probe.table("pluginDexieMeta").get(pluginId)) as
+        PluginLocalMetaRow | undefined
+      if (meta?.tableSchemas) storedSchemas = meta.tableSchemas
+    }
+    return {
+      version: nativeVerno,
+      tableSchemas: { ...storedSchemas, ...physicalSchemas },
+    }
+  } finally {
+    try {
+      probe.close()
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/**
+ * Open an already-existing per-plugin DB for `pluginId` without requiring the
+ * plugin's manifest to be loaded (supports disabled & uninstalled-with-keep
+ * plugins in Settings, rollback, storage telemetry, and `clearPluginTables`).
+ *
+ * Deduplicates concurrent opens per `dbName` so racing callers never leak
+ * orphaned IDB connections or overwrite a newer schema handle. Returns `null`
+ * when no dedicated per-plugin DB exists yet for `(mainDbName, pluginId)`.
+ */
+export async function openExistingPluginDb(
+  mainDatabaseName: string,
+  pluginId: string
+): Promise<Dexie | null> {
+  if (!mainDatabaseName || !pluginId) return null
+  const dbName = pluginDatabaseName(mainDatabaseName, pluginId)
+  const cached = cachedDbs.get(dbName)
+  if (cached) {
+    if (!cached.isOpen()) await cached.open()
+    return cached
+  }
+  const existingInflight = inflightOpens.get(dbName)
+  if (existingInflight) return existingInflight
+
+  const pending = (async () => {
+    const inspected = await inspectExistingPluginDb(dbName, pluginId)
+    if (!inspected) return null
+    // Re-check cache in case a concurrent schema bump populated it while we probed.
+    const raced = cachedDbs.get(dbName)
+    if (raced) {
+      if (!raced.isOpen()) await raced.open()
+      return raced
+    }
+    const db = buildPluginDexieInstance(
+      mainDatabaseName,
+      pluginId,
+      inspected.version,
+      inspected.tableSchemas
+    )
+    await db.open()
+    return db
+  })()
+
+  inflightOpens.set(dbName, pending)
+  try {
+    return await pending
+  } finally {
+    if (inflightOpens.get(dbName) === pending) inflightOpens.delete(dbName)
+  }
+}
+
+async function upsertDirectoryRow(
+  mainDb: Dexie,
+  pluginId: string,
+  pluginDbName: string,
+  tableNames: string[],
+  dexieVersion: number,
+  fingerprint?: string,
+  appliedMigrationVersion?: number,
+  cutoverCompletedAt?: number
+): Promise<void> {
+  if (!mainDb.isOpen()) await mainDb.open()
+  if (!mainDb.tables.some((t) => t.name === "pluginDexieMeta")) return
+  const table = mainDb.table<PluginDexieDirectoryRow, string>("pluginDexieMeta")
+  const existing = await table.get(pluginId)
+  await table.put({
+    ...existing,
+    pluginId,
+    tableNames: [...new Set([...(existing?.tableNames ?? []), ...tableNames])],
+    ...(fingerprint ? { schemaFingerprint: fingerprint } : {}),
+    ...(appliedMigrationVersion !== undefined ? { appliedMigrationVersion } : {}),
+    ...(cutoverCompletedAt !== undefined ? { cutoverCompletedAt } : {}),
+    dexieVersion,
+    appliedAt: Date.now(),
+    storageBackend: "dedicated-v1",
+    dbName: pluginDbName,
+  })
+}
+
+async function bumpPluginDbStores(
+  mainDatabaseName: string,
+  pluginId: string,
+  currentDb: Dexie,
+  mergedSchemas: Record<string, string>
+): Promise<Dexie> {
+  if (!currentDb.isOpen()) await currentDb.open()
+  const nativeVerno = Math.max(1, Math.round(currentDb.backendDB().version / 10))
+  const nextVersion = Math.max(currentDb.verno, nativeVerno) + 1
+  const dbName = currentDb.name
+  closeAndEvictPluginDb(dbName, false)
+  const nextDb = buildPluginDexieInstance(mainDatabaseName, pluginId, nextVersion, mergedSchemas)
+  await nextDb.open()
+  return nextDb
+}
+
+/**
+ * Ensure `(mainDatabaseName, pluginId)` has its isolated `PluginDexieDB`
+ * created, cut over from any legacy `CogniaDB` stores (zero `CogniaDB` reopen),
+ * and schema-synced with `dexieBlock`.
+ */
+export async function ensurePluginDbSchema(
+  mainDb: Dexie,
+  pluginId: string,
+  dexieBlock: PluginManifestDexieBlock,
+  options: { currentVersion?: number } = {}
+): Promise<Dexie> {
+  if (dexieBlock.tables.length > MAX_TABLES_PER_PLUGIN) {
+    throw new Error(
+      `Plugin "${pluginId}" declares ${dexieBlock.tables.length} tables, exceeding the maximum of ${MAX_TABLES_PER_PLUGIN}`
+    )
+  }
+
+  const mainDatabaseName = mainDb.name
+  const dbName = pluginDatabaseName(mainDatabaseName, pluginId)
+
+  return runPluginDbExclusive(dbName, async () => {
+    const fingerprint = await computePluginSchemaFingerprint(dexieBlock)
+    const declaredSchemas: Record<string, string> = {}
+    const namespacedNames: string[] = []
+    for (const t of dexieBlock.tables) {
+      const ns = toNamespacedTableName(pluginId, t.name)
+      declaredSchemas[ns] = t.schema
+      namespacedNames.push(ns)
+    }
+
+    let db = await openExistingPluginDb(mainDatabaseName, pluginId)
+    let schemasByStore: Record<string, string> = {}
+    let hadPriorRegistration = false
+
+    if (!db) {
+      if (!mainDb.isOpen()) await mainDb.open()
+      if (mainDb.tables.some((t) => t.name === "pluginDexieMeta")) {
+        hadPriorRegistration = Boolean(await mainDb.table("pluginDexieMeta").get(pluginId))
+      }
+      // Brand-new plugin DB: create at v1 directly with all declared stores —
+      // zero close→bump→reopen!
+      schemasByStore = { ...declaredSchemas }
+      db = buildPluginDexieInstance(mainDatabaseName, pluginId, 1, schemasByStore)
+      await db.open()
+    } else {
+      const cachedSpec = knownSchemas.get(dbName)
+      schemasByStore = { ...(cachedSpec?.tableSchemas ?? {}) }
+      const localMeta = await db.table<PluginLocalMetaRow, string>("pluginDexieMeta").get(pluginId)
+      hadPriorRegistration = Boolean(localMeta)
+      const liveTables = new Set(db.tables.map((t) => t.name))
+      const physicalStores = new Set(Array.from(db.backendDB().objectStoreNames))
+      const allLiveAndPhysical = namespacedNames.every(
+        (name) => liveTables.has(name) && physicalStores.has(name)
+      )
+      const schemaMatches = localMeta?.schemaFingerprint === fingerprint && allLiveAndPhysical
+
+      if (!schemaMatches) {
+        schemasByStore = { ...schemasByStore, ...declaredSchemas }
+        db = await bumpPluginDbStores(mainDatabaseName, pluginId, db, schemasByStore)
+      }
+    }
+
+    // Run zero-reopen lazy cutover from legacy CogniaDB stores if not yet done.
+    await runLegacyPluginCutover({
+      mainDb,
+      pluginDb: db,
+      pluginId,
+      ensureStores: async (missingSchemas) => {
+        schemasByStore = { ...schemasByStore, ...missingSchemas }
+        db = await bumpPluginDbStores(mainDatabaseName, pluginId, db!, schemasByStore)
+        return db
+      },
+    })
+
+    // Re-read after cutover so we never clobber `appliedMigrationVersion` or `cutoverState`.
+    const metaTable = db.table<PluginLocalMetaRow, string>("pluginDexieMeta")
+    const afterCutover = await metaTable.get(pluginId)
+    const now = Date.now()
+    const mergedTableNames = [...new Set([...(afterCutover?.tableNames ?? []), ...namespacedNames])]
+    const mergedSchemas = { ...(afterCutover?.tableSchemas ?? {}), ...schemasByStore }
+    // Only baseline `currentVersion` on a genuinely fresh registration so a
+    // legacy pre-ledger plugin keeps `appliedMigrationVersion === undefined`
+    // for `loadPluginInner`'s `baselinePluginMigrationVersion` path.
+    const effectiveMigrationVersion =
+      afterCutover?.appliedMigrationVersion !== undefined
+        ? afterCutover.appliedMigrationVersion
+        : !hadPriorRegistration
+          ? options.currentVersion
+          : undefined
+
+    await metaTable.put({
+      ...afterCutover,
+      pluginId,
+      tableNames: mergedTableNames,
+      tableSchemas: mergedSchemas,
+      schemaFingerprint: fingerprint,
+      dexieVersion: db.verno,
+      ...(effectiveMigrationVersion !== undefined
+        ? { appliedMigrationVersion: effectiveMigrationVersion }
+        : {}),
+      appliedAt: now,
+    })
+
+    knownSchemas.set(dbName, { version: db.verno, tableSchemas: { ...mergedSchemas } })
+
+    // Keep CogniaDB lightweight discovery directory in sync (ordinary write, no schema bump).
+    await upsertDirectoryRow(
+      mainDb,
+      pluginId,
+      dbName,
+      mergedTableNames,
+      db.verno,
+      fingerprint,
+      effectiveMigrationVersion,
+      afterCutover?.cutoverCompletedAt
+    )
+    return db
+  })
+}
+
+/**
+ * Ensure extra stores (e.g., dropped tables resurrected during ADR-0258 snapshot
+ * restore) exist inside the plugin's own DB without touching `CogniaDB`.
+ */
+export async function ensureExtraStoresInPluginDb(
+  mainDatabaseName: string,
+  pluginId: string,
+  extraSchemas: Record<string, string>
+): Promise<Dexie> {
+  const dbName = pluginDatabaseName(mainDatabaseName, pluginId)
+  let db = await openExistingPluginDb(mainDatabaseName, pluginId)
+  if (!db) {
+    db = buildPluginDexieInstance(mainDatabaseName, pluginId, 1, extraSchemas)
+    await db.open()
+    return db
+  }
+  const existing = knownSchemas.get(dbName)?.tableSchemas ?? {}
+  const declared = new Set(db.tables.map((t) => t.name))
+  const missing = Object.entries(extraSchemas).filter(([name]) => !declared.has(name))
+  if (missing.length === 0) return db
+  const merged = { ...existing, ...extraSchemas }
+  return bumpPluginDbStores(mainDatabaseName, pluginId, db, merged)
+}
+
+/** Close, evict, and permanently delete one plugin's sibling IndexedDB. */
+export async function deleteDedicatedPluginDb(
+  mainDatabaseName: string,
+  pluginId: string
+): Promise<void> {
+  const dbName = pluginDatabaseName(mainDatabaseName, pluginId)
+  await runPluginDbExclusive(dbName, async () => {
+    closeAndEvictPluginDb(dbName, true)
+    await Dexie.delete(dbName)
+  })
+}
+
+/** Read a plugin's authoritative metadata from its dedicated DB, falling back to `mainDb` pre-cutover. */
+export async function readAuthoritativePluginMeta(
+  mainDb: Dexie,
+  pluginId: string
+): Promise<PluginLocalMetaRow | undefined> {
+  const dedicated = await openExistingPluginDb(mainDb.name, pluginId)
+  if (dedicated) {
+    const local = await dedicated.table<PluginLocalMetaRow, string>("pluginDexieMeta").get(pluginId)
+    if (local) return local
+  }
+  if (!mainDb.isOpen()) await mainDb.open()
+  if (!mainDb.tables.some((t) => t.name === "pluginDexieMeta")) return undefined
+  return (await mainDb.table("pluginDexieMeta").get(pluginId)) as PluginLocalMetaRow | undefined
+}
+
+/** List every plugin DB currently cached/open for `mainDatabaseName` (for telemetry/cleanup). */
+export function getCachedPluginDbNamesForMain(mainDatabaseName: string): string[] {
+  return [...cachedDbs.keys()].filter((name) => isPluginDatabaseOf(name, mainDatabaseName))
+}
+
+/** Resolve the currently active main `CogniaDB` handle. */
+export function activeMainDb(): Dexie {
+  return getDb() as unknown as Dexie
+}

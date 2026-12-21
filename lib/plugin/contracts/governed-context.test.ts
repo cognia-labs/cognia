@@ -15,6 +15,26 @@ jest.mock("./interface-catalog", () => {
 const audit = jest.mocked(recordPluginApiAudit)
 
 describe("withGovernedPluginContext", () => {
+  it("honors a live Host grant only for staging a workflow proposal", () => {
+    const workflow = { stageProposal: jest.fn(), mutateEditor: jest.fn() }
+    let granted = false
+    const ctx = withGovernedPluginContext(
+      { workflow },
+      {
+        pluginId: "cognia-workflow-ai",
+        hasPermission: (p) => p === "workflow:read",
+        canStageWorkflowProposal: () => granted,
+      }
+    )
+    expect(() => ctx.workflow.stageProposal()).toThrow(PluginApiPolicyError)
+    granted = true
+    ctx.workflow.stageProposal()
+    expect(() => ctx.workflow.mutateEditor()).toThrow(PluginApiPolicyError)
+    granted = false
+    expect(() => ctx.workflow.stageProposal()).toThrow(PluginApiPolicyError)
+    expect(workflow.stageProposal).toHaveBeenCalledTimes(1)
+    expect(workflow.mutateEditor).not.toHaveBeenCalled()
+  })
   beforeEach(() => {
     audit.mockClear()
     jest.mocked(detectPlatform).mockReturnValue("web")

@@ -39,18 +39,20 @@ describe("message-renderer-bridge", () => {
     expect(getMessagePartRenderer("x-custom-foo")?.pluginId).toBe("p")
   })
 
-  it("rejects reserved partTypes", async () => {
+  it("rejects reserved partTypes including dynamic-tool", async () => {
     const m = manifest({
       messageRenderers: [
         { partType: "tool-call", entry: "r.js", export: "R" },
         { partType: "text", entry: "r.js", export: "R" },
+        { partType: "dynamic-tool", entry: "r.js", export: "R" },
       ],
     })
     const importer = jest.fn(async () => ({ R: FakeRenderer }))
     const result = await registerMessageRenderersForPlugin(m, "/plugins/p", { importer })
     expect(result.registered).toBe(0)
-    expect(result.errors).toHaveLength(2)
+    expect(result.errors).toHaveLength(3)
     expect(result.errors.every((e) => /reserved/i.test(e.message))).toBe(true)
+    expect(getMessagePartRenderer("dynamic-tool")).toBeUndefined()
   })
 
   it("unregister tears down every contributed renderer", async () => {

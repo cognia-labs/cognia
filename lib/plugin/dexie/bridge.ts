@@ -1,17 +1,19 @@
 /**
- * dexie-bridge — dynamic schema management for plugin-declared Dexie tables.
+ * dexie-bridge — isolated per-(mainDb, pluginId) schema & lifecycle operations
+ * for plugin-declared Dexie tables.
  *
- * Plugins declare tables in their manifest.dexie block. This module translates
- * those declarations into live Dexie schema bumps against the shared CogniaDB
- * instance at plugin enable/disable time.
- *
- * Key design decisions:
- *  - Table names are namespaced as `<pluginId>:<tableName>` to prevent
- *    collisions across plugins and with core CogniaDB tables.
- *  - On apply: db is closed → version(N+1).stores(patch) → db.open().
- *  - On remove: tables are nulled out (Dexie's mechanism for dropping a store)
- *    in the same close→bump→reopen cycle.
- *  - pluginDexieMeta is the source of truth for which tables are registered.
+ * Plugins declare tables in `manifest.dexie.tables`. Each plugin owns a
+ * dedicated sibling IndexedDB (`<mainDb>-plugin-<slug>-<hash16>-v1`) managed by
+ * `plugin-db-manager.ts`:
+ *  - `applyPluginTables`: creates/updates ONLY the plugin's sibling DB (never
+ *    closes or bumps `CogniaDB`) and runs zero-reopen lazy cutover from any
+ *    pre-isolation legacy `<pluginId>:*` stores in `CogniaDB`.
+ *  - `removePluginTables("purge")`: clears any legacy residue and deletes the
+ *    plugin's sibling DB via `Dexie.delete` (zero `CogniaDB` schema bump).
+ *  - `clearPluginTables` & `restorePluginDataSnapshot`: execute atomically
+ *    inside the plugin's dedicated DB (ADR-0258).
+ *  - `restorePluginTables`: retained solely for legacy CLI table-store /
+ *    `sqlite-v5` snapshot imports (`cli/src/db/bootstrap.ts`).
  */
 
 import Dexie from "dexie"
@@ -19,19 +21,28 @@ import type { PluginManifestDexieBlock } from "@cognia/plugin-contract/types/plu
 import { createMutex } from "@cognia/primitives"
 import { toNamespacedTableName, MAX_TABLES_PER_PLUGIN } from "./namespace"
 import {
-  getPluginDexieMeta,
   getAllPluginDexiaMeta,
   putPluginDexiaMeta,
   deletePluginDexiaMeta,
   baselinePluginMigrationVersion,
   type PluginDexieMeta,
 } from "./meta"
-import { deletePluginDataSnapshots } from "./data-snapshots"
 import {
   deletePluginDataSnapshotRecords,
   listPluginDataSnapshots,
   pluginDataSnapshotStores,
 } from "@/lib/db/plugin-data-snapshots"
+import { pluginDatabaseName } from "@/lib/runtime/plugin-database-name"
+import { clearLegacyPluginDataInMainDb } from "./legacy-cutover"
+import {
+  computePluginSchemaFingerprint,
+  deleteDedicatedPluginDb,
+  ensureExtraStoresInPluginDb,
+  ensurePluginDbSchema,
+  openExistingPluginDb,
+  runPluginDbExclusive,
+  type PluginLocalMetaRow,
+} from "./plugin-db-manager"
 
 export type RetentionMode = "keep" | "purge"
 type DexieSource = Dexie | (() => Dexie)
@@ -102,24 +113,12 @@ async function nextSchemaVersion(db: Dexie): Promise<number> {
   return Math.max(db.verno, nativeVerno) + 1
 }
 
-async function schemaFingerprint(dexieBlock: PluginManifestDexieBlock): Promise<string> {
-  const schemas = dexieBlock.tables
-    .map(({ name, schema }) => [name, schema] as const)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify(schemas))
-  )
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
-}
-
 /**
- * Apply a plugin's declared Dexie tables to the shared CogniaDB instance.
+ * Apply a plugin's declared Dexie tables into its isolated per-`(mainDb, pluginId)`
+ * `PluginDexieDB` (`<mainDb>-plugin-<slug>-<hash16>-v1`).
  *
- * Safe to call multiple times for the same plugin (idempotent when the table
- * set hasn't changed). Throws if the plugin has already registered tables and
- * the table list has changed — the caller should call removePluginTables first
- * and then re-apply.
+ * Never closes or version-bumps the shared `CogniaDB`. Safe to call multiple
+ * times (idempotent when the schema fingerprint has not changed).
  */
 export async function applyPluginTables(
   dbSource: DexieSource,
@@ -127,90 +126,19 @@ export async function applyPluginTables(
   dexieBlock: PluginManifestDexieBlock,
   currentVersion?: number
 ): Promise<void> {
-  if (dexieBlock.tables.length > MAX_TABLES_PER_PLUGIN) {
-    throw new Error(
-      `Plugin "${pluginId}" declares ${dexieBlock.tables.length} tables, exceeding the maximum of ${MAX_TABLES_PER_PLUGIN}`
-    )
-  }
-
-  // Whole body under the lock so the meta read → schema bump → meta write is
-  // atomic against any other concurrent apply/remove (check-then-act safety).
-  const dbName = resolveDb(dbSource).name
-  await runSchemaMutationExclusive(dbName, async () => {
-    // A foreign upgrade request can close and replace the cached CogniaDB while
-    // this call waits for the Web Lock. Resolve it only after lock acquisition
-    // so the schema is applied to the instance plugin activation will consume.
-    const db = resolveDb(dbSource)
-    const existing = await getPluginDexieMeta(pluginId)
-    const fingerprint = await schemaFingerprint(dexieBlock)
-    const namespacedNames = dexieBlock.tables.map((t) => toNamespacedTableName(pluginId, t.name))
-
-    if (existing) {
-      const existingSet = new Set(existing.tableNames)
-      // The inventory also owns retired stores until explicit purge.
-      const allRegistered = namespacedNames.every((name) => existingSet.has(name))
-      if (allRegistered && existing.schemaFingerprint === fingerprint) {
-        // Defense in depth: the meta says these tables are registered, but the
-        // live schema can drift away from it. `new CogniaDB(...)` re-declares
-        // only the static core schema, so on a fresh process the namespaced
-        // stores are absent from `db.tables` even though the meta row persists
-        // (an aborted upgrade or partial purge desyncs the same way). If every
-        // declared store is actually present the early-return is safe;
-        // otherwise fall through and re-bump so the missing stores are
-        // re-declared instead of letting the plugin's activate() throw
-        // "Table <id>:<name> does not exist".
-        const liveTables = new Set(db.tables.map((t) => t.name))
-        if (namespacedNames.every((n) => liveTables.has(n))) return // already applied
-      }
-    }
-
-    const patch: Record<string, string> = {}
-    for (const t of dexieBlock.tables) {
-      const nsName = toNamespacedTableName(pluginId, t.name)
-      patch[nsName] = t.schema
-    }
-
-    const nextVersion = await nextSchemaVersion(db)
-    db.close()
-    db.version(nextVersion).stores(patch)
-    await db.open()
-
-    await putPluginDexiaMeta({
-      ...existing,
-      ...(!existing && currentVersion !== undefined
-        ? { appliedMigrationVersion: currentVersion }
-        : {}),
-      pluginId,
-      tableNames: [...new Set([...(existing?.tableNames ?? []), ...namespacedNames])],
-      schemaFingerprint: fingerprint,
-      dexieVersion: nextVersion,
-      appliedAt: Date.now(),
-    })
+  const mainDb = resolveDb(dbSource)
+  await ensurePluginDbSchema(mainDb, pluginId, dexieBlock, {
+    ...(currentVersion !== undefined ? { currentVersion } : {}),
   })
 }
 
 /**
- * Re-declare persisted plugin tables into the live Dexie schema at launch.
+ * Legacy CLI table-store / `sqlite-v5` snapshot import schema re-declaration.
  *
- * `new CogniaDB(...)` declares only the static core schema; plugin tables live
- * at dynamically-bumped versions above that ceiling and are NOT re-declared by
- * the constructor. So on every fresh process the namespaced stores are missing
- * from `db.tables` even though they physically exist in IndexedDB and
- * `pluginDexieMeta` still records them. Left unhandled, the idempotent
- * early-return in `applyPluginTables` then wrongly skips the bump and the
- * plugin's `activate()` throws "Table <id>:<name> does not exist".
- *
- * This reads every `pluginDexieMeta` row, resolves each plugin's schema strings
- * from the supplied manifest map (the authoritative source — meta stores only
- * table names, not index definitions), and re-applies every still-missing table
- * in ONE close→version(nextSchemaVersion).stores(patch)→open pass. Plugins absent from
- * the map (uninstalled, but with a lingering meta row) are skipped — their
- * stores are left untouched for `removePluginTables` to reclaim.
- *
- * Must run before plugin activation (restorePluginStates / the "startup"
- * activation event) so `ctx.dexie` is ready when activate() runs.
- *
- * @returns the namespaced table names that were re-declared (empty if none).
+ * Runtime application boots and plugin lifecycles now use isolated per-plugin
+ * sibling DBs (`plugin-db-manager.ts`); this helper remains solely for
+ * `cli/src/db/bootstrap.ts` when restoring pre-isolation snapshots into a
+ * single Dexie instance.
  */
 export async function restorePluginTables(
   dbSource: DexieSource,
@@ -249,7 +177,10 @@ export async function restorePluginTables(
   const dbName = resolveDb(dbSource).name
   return runSchemaMutationExclusive(dbName, async () => {
     const db = resolveDb(dbSource)
-    const metas = await getAllPluginDexiaMeta()
+    if (!db.isOpen()) await db.open()
+    const metas = db.tables.some((t) => t.name === "pluginDexieMeta")
+      ? await db.table<PluginDexieMeta, string>("pluginDexieMeta").toArray()
+      : await getAllPluginDexiaMeta()
     if (
       metas.length === 0 &&
       !options.registerMissing &&
@@ -312,7 +243,7 @@ export async function restorePluginTables(
           : existingMeta
             ? await baselinePluginMigrationVersion(db, pluginId, installedVersion)
             : installedVersion
-      const fingerprint = await schemaFingerprint(dexieBlock)
+      const fingerprint = await computePluginSchemaFingerprint(dexieBlock)
       const schemaChanged = existingMeta?.schemaFingerprint !== fingerprint
       const existingNames = new Set(existingMeta?.tableNames ?? [])
       if (schemaChanged || tableNames.some((name) => !existingNames.has(name))) {
@@ -412,69 +343,43 @@ export async function restorePluginTables(
 }
 
 /**
- * Remove a plugin's tables from the shared CogniaDB instance.
+ * Remove a plugin's dedicated Dexie database on uninstall.
  *
- * When retentionMode is "keep" (default), the stores are kept in the schema
- * but no data is deleted — the plugin can be re-enabled and resume from its
- * last state. When "purge", the stores are nulled out (Dexie's mechanism for
- * dropping a store) which permanently deletes the data.
+ * When `retentionMode` is `"keep"` (default), the dedicated `PluginDexieDB`
+ * and discovery directory row are kept intact so reinstalling resumes seamlessly.
+ * When `"purge"`, any untouched legacy `<pluginId>:*` rows and snapshots in
+ * `CogniaDB` are cleared (zero `CogniaDB` close/bump), the plugin's dedicated
+ * IndexedDB is deleted via `Dexie.delete`, and its directory row is removed.
  */
 export async function removePluginTables(
   dbSource: DexieSource,
   pluginId: string,
   retentionMode: RetentionMode = "keep"
 ): Promise<void> {
-  // Serialized against applyPluginTables/removePluginTables via the shared lock.
-  const dbName = resolveDb(dbSource).name
-  await runSchemaMutationExclusive(dbName, async () => {
-    const db = resolveDb(dbSource)
-    const meta = await getPluginDexieMeta(pluginId)
-    if (!meta) return // nothing registered, no-op
+  if (retentionMode !== "purge") return
 
-    if (retentionMode === "purge") {
-      const patch: Record<string, null> = {}
-      for (const name of meta.tableNames) {
-        patch[name] = null
-      }
-      const nextVersion = await nextSchemaVersion(db)
-      db.close()
-      db.version(nextVersion).stores(patch)
-      await db.open()
-    }
+  const mainDb = resolveDb(dbSource)
+  if (!mainDb.isOpen()) await mainDb.open()
 
-    // Retained data must retain its schema fingerprint and migration baseline
-    // too, so reinstalling a newer package runs the pending transformations.
-    // Its snapshots stay with it; purged data takes them along.
-    if (retentionMode === "purge") {
-      await deletePluginDataSnapshots(db, pluginId)
-      await deletePluginDexiaMeta(pluginId)
-    }
-  })
+  // Clear untouched pre-cutover legacy stores & snapshots in mainDb so
+  // reinstalling later can never resurrect deleted data.
+  await clearLegacyPluginDataInMainDb(mainDb, pluginId)
+  await deleteDedicatedPluginDb(mainDb.name, pluginId)
+
+  if (mainDb.tables.some((t) => t.name === "pluginDexieMeta")) {
+    await mainDb.table("pluginDexieMeta").delete(pluginId)
+  } else {
+    await deletePluginDexiaMeta(pluginId)
+  }
 }
 
 /**
- * Erase every row in a plugin's tables while keeping the plugin, its tables
- * and their schema in place.
+ * Erase every row in a plugin's tables while keeping the plugin, its tables,
+ * and their schema in place ("Delete plugin data" action).
  *
- * This is the "Delete plugin data" action. It used to call
- * `uninstallPlugin(id, { purgeData: true })`, which uninstalled the plugin
- * outright (runtime, files, permissions, secrets) behind a dialog that
- * promised "the plugin itself will not be uninstalled". Clearing the stores
- * instead keeps that promise: no schema bump, and the plugin resumes against
- * empty tables. Its migration floor is reset because there is no longer any
- * migrated data requiring a newer package. Dropping the stores is what
- * `removePluginTables(..., "purge")` on the uninstall path does.
- *
- * Runs under the schema lock so a concurrent purge-mode removal cannot drop a
- * store between reading the meta and clearing it.
- *
- * A store can be physically present but absent from the live Dexie schema
- * (a plugin that is gone left its meta row behind, so the boot-time restore
- * never re-declared it). Dexie cannot address an undeclared store, so those
- * are cleared through the native IndexedDB handle.
- *
- * @returns the namespaced table names that were cleared (empty when the plugin
- * has no registered tables or none of them exist any more).
+ * Runs atomically inside the plugin's dedicated `PluginDexieDB` (never closing
+ * or bumping `CogniaDB`) and also clears any untouched legacy stores/snapshots
+ * in `CogniaDB` so pre-cutover disabled plugins cannot resurrect deleted rows.
  */
 export async function clearPluginTables(
   dbSource: DexieSource,
@@ -484,90 +389,162 @@ export async function clearPluginTables(
   const { purgeDerivedData } = await import("@/lib/external-services/derived-data-registry")
   const report = await purgeDerivedData({ kind: "plugin-data", pluginId })
   if (report.failed.length) throw new Error("Plugin derived data purge failed")
-  const dbName = resolveDb(dbSource).name
-  return runSchemaMutationExclusive(dbName, async () => {
-    const db = resolveDb(dbSource)
-    const meta = await getPluginDexieMeta(pluginId)
-    if (!meta) return []
-    if (!db.isOpen()) await db.open()
 
-    const declared = new Set(db.tables.map((table) => table.name))
-    const physical = new Set(Array.from(db.backendDB().objectStoreNames))
-    const live = meta.tableNames.filter((name) => declared.has(name))
-    const undeclared = meta.tableNames.filter((name) => !declared.has(name) && physical.has(name))
+  const mainDb = resolveDb(dbSource)
+  const pluginDbName = pluginDatabaseName(mainDb.name, pluginId)
 
-    if (undeclared.length > 0) {
-      await clearNativeStores(db.backendDB(), undeclared)
+  return runPluginDbExclusive(pluginDbName, async () => {
+    const cleared = new Set<string>()
+    const dedicated = await openExistingPluginDb(mainDb.name, pluginId)
+
+    if (dedicated) {
+      const metaTable = dedicated.table<PluginLocalMetaRow, string>("pluginDexieMeta")
+      const meta = await metaTable.get(pluginId)
+      const declared = new Set(dedicated.tables.map((t) => t.name))
+      const pluginPrefix = `${pluginId}:`
+      const live = [
+        ...new Set([
+          ...(meta?.tableNames ?? []).filter((name) => declared.has(name)),
+          ...dedicated.tables.map((t) => t.name).filter((name) => name.startsWith(pluginPrefix)),
+        ]),
+      ]
+      const { snapshots, chunks } = pluginDataSnapshotStores(dedicated)
+      await dedicated.transaction(
+        "rw",
+        [metaTable, snapshots, chunks, ...live.map((name) => dedicated.table(name))],
+        async () => {
+          await Promise.all(live.map((name) => dedicated.table(name).clear()))
+          if (meta) {
+            await metaTable.put({
+              ...meta,
+              appliedMigrationVersion: 0,
+              cutoverState: "completed",
+              cutoverCompletedAt: meta.cutoverCompletedAt ?? Date.now(),
+            })
+          }
+          const records = await listPluginDataSnapshots(dedicated, pluginId)
+          await deletePluginDataSnapshotRecords(
+            dedicated,
+            records.map((record) => record.id)
+          )
+        }
+      )
+      for (const name of live) cleared.add(name)
     }
-    const metaTable = db.table("pluginDexieMeta")
-    const { snapshots, chunks } = pluginDataSnapshotStores(db)
-    await db.transaction(
-      "rw",
-      [metaTable, snapshots, chunks, ...live.map((name) => db.table(name))],
-      async () => {
-        await Promise.all(live.map((name) => db.table(name).clear()))
-        await metaTable.update(pluginId, { appliedMigrationVersion: 0 })
-        // Erased means erased: a snapshot would bring the rows back.
-        const records = await listPluginDataSnapshots(db, pluginId)
-        await deletePluginDataSnapshotRecords(
-          db,
-          records.map((record) => record.id)
-        )
+
+    // Clear any untouched pre-cutover legacy stores & snapshots in mainDb
+    // without reopening mainDb, preventing resurrection on next activation.
+    const legacyCleared = await clearLegacyPluginDataInMainDb(mainDb, pluginId)
+    for (const name of legacyCleared) cleared.add(name)
+
+    if (mainDb.tables.some((t) => t.name === "pluginDexieMeta")) {
+      const dirMeta = await mainDb.table("pluginDexieMeta").get(pluginId)
+      if (dirMeta) {
+        await mainDb.table("pluginDexieMeta").update(pluginId, {
+          appliedMigrationVersion: 0,
+        })
       }
-    )
-    return [...live, ...undeclared]
+    }
+
+    return [...cleared]
   })
 }
 
 /**
  * Put a plugin's rows back as a captured snapshot holds them (ADR-0258).
  *
- * In one transaction: every store the snapshot covers is emptied and refilled
- * from it, stores the plugin registered after the snapshot was taken are
- * emptied (they did not exist then), the migration ledger goes back to the
- * snapshot's data version, and the snapshot is deleted along with every newer
- * one, which describe data that no longer exists. Either all of it commits or
- * none of it does.
- *
- * A store the snapshot covers but the live schema no longer declares (a later
- * version stopped declaring it, and the app restarted since) is declared again
- * first, from the schema the snapshot recorded.
- *
- * Runs under the schema lock so a concurrent purge cannot drop a store
- * between the declaration and the write.
+ * Commits inside ONE readwrite transaction on the plugin's dedicated
+ * `PluginDexieDB` (falling back to `mainDb` only when an unmigrated legacy
+ * snapshot resides exclusively in a standalone test/legacy DB). Never closes
+ * or bumps `CogniaDB`.
  */
 export async function restorePluginDataSnapshot(
   dbSource: DexieSource,
   pluginId: string,
   snapshotId: string
 ): Promise<{ dataVersion: number; rows: number }> {
-  const dbName = resolveDb(dbSource).name
-  return runSchemaMutationExclusive(dbName, async () => {
-    const db = resolveDb(dbSource)
-    if (!db.isOpen()) await db.open()
-    const record = await pluginDataSnapshotStores(db).snapshots.get(snapshotId)
-    if (!record || record.pluginId !== pluginId || record.kind !== "captured") {
+  const mainDb = resolveDb(dbSource)
+  const pluginDbName = pluginDatabaseName(mainDb.name, pluginId)
+
+  return runPluginDbExclusive(pluginDbName, async () => {
+    let dedicated = await openExistingPluginDb(mainDb.name, pluginId)
+    let sourceDb: Dexie | null = null
+
+    if (dedicated) {
+      if (!dedicated.isOpen()) await dedicated.open()
+      const dedicatedRecord = await pluginDataSnapshotStores(dedicated).snapshots.get(snapshotId)
+      if (dedicatedRecord) sourceDb = dedicated
+    }
+
+    if (!sourceDb) {
+      if (!mainDb.isOpen()) await mainDb.open()
+      const mainRecord = mainDb.tables.some((t) => t.name === "pluginDataSnapshots")
+        ? await pluginDataSnapshotStores(mainDb).snapshots.get(snapshotId)
+        : undefined
+      if (mainRecord) sourceDb = mainDb
+    }
+
+    const record = sourceDb
+      ? await pluginDataSnapshotStores(sourceDb).snapshots.get(snapshotId)
+      : undefined
+    if (!sourceDb || !record || record.pluginId !== pluginId || record.kind !== "captured") {
       throw new Error(`Plugin "${pluginId}" has no data snapshot ${snapshotId} to restore`)
     }
 
-    const declared = new Set(db.tables.map((table) => table.name))
-    const undeclared = record.tables.filter((table) => !declared.has(table.name))
-    if (undeclared.length > 0) {
-      const patch = Object.fromEntries(undeclared.map((table) => [table.name, table.schema]))
-      const nextVersion = await nextSchemaVersion(db)
-      db.close()
-      db.version(nextVersion).stores(patch)
-      await db.open()
+    const fromLegacyMain = sourceDb === mainDb
+
+    // Always restore into the isolated per-plugin DB — NEVER close or version-bump
+    // `CogniaDB` even when restoring a pre-cutover snapshot stored in `mainDb`.
+    const requiredSchemas = Object.fromEntries(
+      record.tables.map((table) => [table.name, table.schema])
+    )
+    dedicated = await ensureExtraStoresInPluginDb(mainDb.name, pluginId, requiredSchemas)
+
+    // Pre-read all chunks from `mainDb` before opening the single-DB write
+    // transaction on `dedicated` when migrating a pre-cutover snapshot.
+    const legacyChunksByTable = new Map<
+      string,
+      Array<import("@/lib/db/plugin-data-snapshots").PluginDataSnapshotChunk>
+    >()
+    if (fromLegacyMain) {
+      const { chunks: legacyChunks } = pluginDataSnapshotStores(mainDb)
+      for (const table of record.tables) {
+        const tableChunks: Array<import("@/lib/db/plugin-data-snapshots").PluginDataSnapshotChunk> =
+          []
+        for (let chunk = 0; chunk < table.chunks; chunk += 1) {
+          const part = await legacyChunks.get([record.id, table.name, chunk])
+          if (!part) {
+            throw new Error(
+              `Data snapshot ${record.id} of "${pluginId}" is missing chunk ${chunk} of ${table.name}`
+            )
+          }
+          tableChunks.push(part)
+        }
+        legacyChunksByTable.set(table.name, tableChunks)
+      }
     }
 
-    const metaTable = db.table<PluginDexieMeta, string>("pluginDexieMeta")
+    const db = dedicated
+    const metaTable = db.table<PluginLocalMetaRow, string>("pluginDexieMeta")
     const { snapshots, chunks } = pluginDataSnapshotStores(db)
-    const meta = await metaTable.get(pluginId)
+    const existingLocalMeta = await metaTable.get(pluginId)
+    const legacyDirMeta =
+      !existingLocalMeta && mainDb.tables.some((t) => t.name === "pluginDexieMeta")
+        ? ((await mainDb.table("pluginDexieMeta").get(pluginId)) as PluginDexieMeta | undefined)
+        : undefined
+    const meta = existingLocalMeta ?? legacyDirMeta
     if (!meta) throw new Error(`Plugin "${pluginId}" has no Dexie registration`)
+
     const captured = new Set(record.tables.map((table) => table.name))
     const live = new Set(db.tables.map((table) => table.name))
-    const later = meta.tableNames.filter((name) => !captured.has(name) && live.has(name))
+    const later = [
+      ...new Set([
+        ...meta.tableNames,
+        ...db.tables.map((t) => t.name).filter((name) => name.startsWith(`${pluginId}:`)),
+      ]),
+    ].filter((name) => !captured.has(name) && live.has(name))
 
+    const now = Date.now()
     await db.transaction(
       "rw",
       [
@@ -582,7 +559,9 @@ export async function restorePluginDataSnapshot(
           const store = db.table(table.name)
           await store.clear()
           for (let chunk = 0; chunk < table.chunks; chunk += 1) {
-            const part = await chunks.get([record.id, table.name, chunk])
+            const part = fromLegacyMain
+              ? legacyChunksByTable.get(table.name)![chunk]
+              : await chunks.get([record.id, table.name, chunk])
             if (!part) {
               throw new Error(
                 `Data snapshot ${record.id} of "${pluginId}" is missing chunk ${chunk} of ${table.name}`
@@ -603,22 +582,40 @@ export async function restorePluginDataSnapshot(
         )
         await metaTable.put({
           ...meta,
-          // Keep every store the plugin ever registered, so a purge still drops it.
           tableNames: [...new Set([...meta.tableNames, ...captured])],
+          tableSchemas: { ...(existingLocalMeta?.tableSchemas ?? {}), ...requiredSchemas },
+          dexieVersion: db.verno,
           appliedMigrationVersion: record.dataVersion,
+          appliedAt: now,
+          cutoverState: "completed",
+          cutoverCompletedAt: existingLocalMeta?.cutoverCompletedAt ?? now,
         })
       }
     )
-    return { dataVersion: record.dataVersion, rows: record.rows }
-  })
-}
 
-function clearNativeStores(idb: IDBDatabase, names: readonly string[]): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const tx = idb.transaction([...names], "readwrite")
-    for (const name of names) tx.objectStore(name).clear()
-    tx.oncomplete = () => resolve()
-    tx.onerror = () => reject(tx.error ?? new Error(`Clearing ${names.join(", ")} failed`))
-    tx.onabort = () => reject(tx.error ?? new Error(`Clearing ${names.join(", ")} was aborted`))
+    // When restoring from a pre-cutover snapshot in mainDb, clear legacy stores
+    // & snapshots in mainDb without reopening mainDb so old rows cannot resurface.
+    if (fromLegacyMain) {
+      await clearLegacyPluginDataInMainDb(mainDb, pluginId)
+    }
+
+    if (mainDb.tables.some((t) => t.name === "pluginDexieMeta")) {
+      const dir = (await mainDb.table("pluginDexieMeta").get(pluginId)) as
+        Record<string, unknown> | undefined
+      if (dir) {
+        await mainDb.table("pluginDexieMeta").put({
+          ...dir,
+          pluginId,
+          tableNames: [...new Set([...meta.tableNames, ...captured])],
+          dexieVersion: db.verno,
+          appliedMigrationVersion: record.dataVersion,
+          storageBackend: "dedicated-v1",
+          dbName: db.name,
+          cutoverCompletedAt: existingLocalMeta?.cutoverCompletedAt ?? now,
+        })
+      }
+    }
+
+    return { dataVersion: record.dataVersion, rows: record.rows }
   })
 }

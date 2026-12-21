@@ -15,8 +15,8 @@
 // several minutes later, with nothing pointing back at this editor.
 
 import { useCallback, useEffect, useState } from "react"
+import dynamic from "next/dynamic"
 import { useTranslations } from "next-intl"
-import Editor from "@monaco-editor/react"
 import { useMonacoActiveTheme } from "@/hooks/git/use-monaco-active-theme"
 import { FileJsonIcon, WandSparklesIcon } from "lucide-react"
 import { toast } from "sonner"
@@ -34,9 +34,15 @@ import {
 import { configureMonacoLoader } from "@/lib/canvas/monaco-loader"
 import { exists, readTextFile, writeTextFile } from "@/lib/file/file-operations"
 import { piConfigTemplateFor } from "@/lib/pi-packages/config-templates"
-import { piPackageShortName } from "./pi-context-budget"
+import { piPackageShortName } from "@/lib/pi-packages/types"
 
-configureMonacoLoader()
+const Editor = dynamic(
+  () => {
+    configureMonacoLoader()
+    return import("@monaco-editor/react")
+  },
+  { ssr: false }
+)
 
 export interface PiPackageConfigEditorProps {
   /** The package spec whose config is being edited, or null when closed. */

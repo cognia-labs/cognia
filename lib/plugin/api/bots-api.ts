@@ -14,6 +14,7 @@ import {
 import { provenanceForBotOutput } from "@/lib/bot/events/provenance"
 import { projectBotInstallationSnapshot } from "@/lib/bot/installation-snapshot"
 import { resolveOwnedBotAuthority } from "@/lib/bot/policy/run-authority"
+import Dexie from "dexie"
 import { getDb } from "@/lib/db/schema"
 import {
   botCorrelationKey,
@@ -359,10 +360,9 @@ export function createBotsAPI(
       // `limit` BEFORE any caller-side filter could apply, which would drop
       // matching deliveries ranked behind non-matching ones.
       const rows = await getDb()
-        .botEventDeliveries.where("installationId")
-        .equals(installation.id)
-        .toArray()
-      return rows
+        .botEventDeliveries.where("[installationId+receivedAt]")
+        .between([installation.id, Dexie.minKey], [installation.id, Dexie.maxKey], true, true)
+        .reverse()
         .filter((row) => {
           if (row.syncedFromHost) return false
           if (query?.resourceId && row.envelope.resource?.id !== query.resourceId) return false
@@ -370,21 +370,21 @@ export function createBotsAPI(
           if (query?.status && !query.status.includes(row.status)) return false
           return true
         })
-        .sort((a, b) => b.receivedAt - a.receivedAt)
-        .slice(0, limit)
-        .map((row): BotDeliverySummary => ({
-          id: row.id,
-          eventId: row.eventId,
-          triggerId: row.triggerId,
-          type: row.type,
-          status: row.status,
-          ...(row.runId ? { runId: row.runId } : {}),
-          ...(row.envelope.resource ? { resource: row.envelope.resource } : {}),
-          ...(row.envelope.correlation ? { correlation: row.envelope.correlation } : {}),
-          receivedAt: row.receivedAt,
-          ...(row.nextAttemptAt !== undefined ? { nextAttemptAt: row.nextAttemptAt } : {}),
-          attempts: row.attempts,
-        }))
+        .limit(limit)
+        .toArray()
+      return rows.map((row): BotDeliverySummary => ({
+        id: row.id,
+        eventId: row.eventId,
+        triggerId: row.triggerId,
+        type: row.type,
+        status: row.status,
+        ...(row.runId ? { runId: row.runId } : {}),
+        ...(row.envelope.resource ? { resource: row.envelope.resource } : {}),
+        ...(row.envelope.correlation ? { correlation: row.envelope.correlation } : {}),
+        receivedAt: row.receivedAt,
+        ...(row.nextAttemptAt !== undefined ? { nextAttemptAt: row.nextAttemptAt } : {}),
+        attempts: row.attempts,
+      }))
     },
     async getRunResult(runId, input) {
       const { installation } = await own(runId)

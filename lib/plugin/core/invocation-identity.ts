@@ -71,11 +71,25 @@ export function pluginDispatchContext(pluginId: string): PersonalCredentialConte
 }
 const callbackReceivers = new WeakMap<object, object>()
 const delegatedAncestors = new WeakMap<PersonalCredentialContext, ReadonlySet<string>>()
-const localProofIds = new Map<symbol, number>()
+const localProofIds = new WeakMap<symbol, number>()
+const registeredProofIds = new Map<symbol, number>()
+let nextLocalProofId = 0
 function localProofKey(proof: PersonalCredentialContext["localAuthorization"]) {
   if (proof === undefined) return null
-  if (!localProofIds.has(proof)) localProofIds.set(proof, localProofIds.size + 1)
-  return localProofIds.get(proof)
+  if (Symbol.keyFor(proof) === undefined) {
+    let id = localProofIds.get(proof)
+    if (id === undefined) {
+      id = ++nextLocalProofId
+      localProofIds.set(proof, id)
+    }
+    return id
+  }
+  let id = registeredProofIds.get(proof)
+  if (id === undefined) {
+    id = ++nextLocalProofId
+    registeredProofIds.set(proof, id)
+  }
+  return id
 }
 const contextKey = (context: PersonalCredentialContext) =>
   JSON.stringify([
