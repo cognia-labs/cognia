@@ -13,7 +13,11 @@ import {
   gateValueForModel,
   hasNoLeakingPii,
   hasNoLeakingPiiDeep,
+  hasNoLeakingSecrets,
+  hasNoLeakingSecretsDeep,
+  isPlausibleCnId,
   normalizeForRedaction,
+  redactSecrets,
   redactText,
   unredactText,
   restoreOffsetsThroughRedaction,
@@ -1108,4 +1112,151 @@ it.each([
 })
 it("fails closed on malformed text data", () => {
   expect(hasNoLeakingPiiDeep("data:text/plain;base64,AAAAA")).toBe(false)
+})
+
+describe("coding & automation false-positive fixes", () => {
+  it.each([
+    ["git SSH remote", "git clone git@github.com:cognia-labs/cognia-next.git"],
+    ["ssh:// git remote", "ssh://git@github.com/org/repo.git"],
+    ["git+ssh:// git remote", "git+ssh://git@github.com/org/repo.git"],
+    ["GitHub noreply commit", "Co-authored-by: Bot <123456+bot@users.noreply.github.com>"],
+    ["Anthropic noreply commit", "Co-Authored-By: Claude <noreply@anthropic.com>"],
+    ["release tag", "Deploying release V20260418 to staging"],
+    ["ticket and PR IDs", "Fixes T12345678 and PR2026041"],
+    ["short git commit hash", "commit e12345678 fixed the crash"],
+    ["build number", "Build B20261220 passed CI"],
+    ["4-part dependency versions", "Updated dependency from 1.2.3.4 to 20.11.0.1"],
+    ["v-prefixed 4-part version", "Upgrade to v1.2.3.4"],
+    ["package version field", '"version": "1.2.3.4"'],
+    ["browser user-agent version", "Mozilla/5.0 Chrome/130.0.0.0 Safari/537.36"],
+    ["RFC 6598 CGNAT IP", "Internal tunnel 100.64.1.25 and benchmark 198.18.0.1"],
+    ["ordinary TS CACHE_KEY constant", 'const CACHE_KEY = "user_profile_v1"'],
+    ["ordinary TS PascalCase CACHE_KEY", 'const CACHE_KEY = "UserProfile"'],
+    ["ordinary TS STORAGE_KEY constant", 'export const STORAGE_KEY = "cognia-settings"'],
+    ["ordinary TS PascalCase STORAGE_KEY", 'const STORAGE_KEY = "AppSettingsV2"'],
+    ["ordinary SQL PRIMARY_KEY constant", "PRIMARY_KEY=session_id"],
+    ["ordinary JSON token identifier", '{ "token": "authorization_code_grant" }'],
+    ["ordinary password validation copy", 'password: "must_be_at_least_12_chars"'],
+    ["ordinary k8s secret resource name", 'secret: "my_k8s_secret_resource_name"'],
+    ["18-digit Discord/Feishu/Snowflake ID", "Processing message_id 123456789012345678 in channel"],
+    ["18-digit Feishu Luhn-valid Snowflake ID", "msg_id=745123456789012347"],
+    ["18-digit trace ID", "trace_id=987654321098765432"],
+    ["passport word in the next sentence", "Fixes T12345678. Passport parsing is next"],
+  ] as const)("does not false-positive on %s", (_label, text) => {
+    expect(hasNoLeakingPii(text)).toBe(true)
+    expect(redactText(text)).toEqual({ redacted: text, map: {} })
+  })
+
+  it("does not allow generic verbs or identifier-joined passport keys to bypass the gate", () => {
+    expect(hasNoLeakingPii("passport_number=E12345678")).toBe(false)
+    expect(hasNoLeakingPii("passportNumber: G87654321")).toBe(false)
+    expect(hasNoLeakingPii("Updated server 8.8.8.8")).toBe(false)
+    expect(hasNoLeakingPii("Release IP 203.0.113.42")).toBe(false)
+    expect(hasNoLeakingPii("Upgrade node 8.8.8.8 now")).toBe(false)
+  })
+
+  it("still requires hint context for passports and validates CN IDs structurally", () => {
+    expect(hasNoLeakingPii("护照 E12345678")).toBe(false)
+    expect(redactText("护照 E12345678").redacted).toBe("护照 <PASSPORT_001>")
+    expect(isPlausibleCnId("110105199001011234")).toBe(true)
+    expect(isPlausibleCnId("123456789012345678")).toBe(false)
+    expect(isPlausibleCnId("987654321098765432")).toBe(false)
+    expect(isPlausibleCnId("110105199002301234")).toBe(false) // Feb 30 invalid
+  })
+
+  it("still redacts high-signal custom *_KEY values and remote URL credentials", () => {
+    const customKey = `MY_APP_KEY=${"xK9p"}${"Q2mR"}${"7vL4"}${"nW8z"}`
+    expect(hasNoLeakingPii(customKey)).toBe(false)
+    expect(redactText(customKey).redacted).toBe("MY_APP_KEY=<API_KEY_001>")
+
+    const remoteDsn = `postgres://prod:${"S3cr3t"}${"P4ssword99"}@db.prod.example.com:5432/app`
+    expect(hasNoLeakingPii(remoteDsn)).toBe(false)
+    expect(redactText(remoteDsn).redacted).toBe(
+      "postgres://prod:<API_KEY_001>@db.prod.example.com:5432/app"
+    )
+  })
+
+  it.each([
+    ["URL authority", "call https://52.14.22.1:8443/api", "call https://<IP_ADDR_001>:8443/api"],
+    ["URL path segment", "GET /hosts/52.14.22.1", "GET /hosts/<IP_ADDR_001>"],
+    ["host/path", "see example.com/52.14.22.1", "see example.com/<IP_ADDR_001>"],
+  ] as const)("redacts a public IPv4 after a slash in a %s", (_label, text, redacted) => {
+    expect(hasNoLeakingPii(text)).toBe(false)
+    expect(redactText(text).redacted).toBe(redacted)
+  })
+
+  it("redacts a hyphen-joined passphrase under a password or secret hint", () => {
+    const passphrase = `password: "${"blue-river"}-${"mountain-seven"}"`
+    expect(hasNoLeakingPii(passphrase)).toBe(false)
+    expect(hasNoLeakingSecrets(passphrase)).toBe(false)
+    expect(redactText(passphrase).redacted).toBe('password: "<API_KEY_001>"')
+    const sessionSecret = `secret: '${"keyboard-cat"}-${"is-the-best"}'`
+    expect(redactText(sessionSecret).redacted).toBe("secret: '<API_KEY_001>'")
+  })
+
+  it.each([
+    ["lowercase hex", `MAPBOX_KEY=${"0123456789"}${"abcdef0123"}`],
+    ["numeric licence", `LICENSE_KEY=${"1234"}${"5678"}`],
+    ["long lowercase letters", `MAPBOX_KEY=${"qwhdkslapzmx"}${"ncbvqwhdksla"}`],
+  ] as const)("redacts a generic *_KEY value made of %s", (_label, text) => {
+    expect(hasNoLeakingPii(text)).toBe(false)
+    expect(redactText(text).redacted).toBe(`${text.split("=")[0]}=<API_KEY_001>`)
+  })
+
+  it.each([
+    [
+      "an SSH-tunnelled production DSN",
+      `DATABASE_URL=postgres://admin:${"Pr0d"}${"S3cret"}@localhost:5432/app`,
+      "DATABASE_URL=postgres://admin:<API_KEY_001>@localhost:5432/app",
+    ],
+    [
+      "a loopback Redis DSN",
+      `REDIS_URL=redis://default:${"devpass"}123@127.0.0.1:6379/0`,
+      "REDIS_URL=redis://default:<API_KEY_001>@127.0.0.1:6379/0",
+    ],
+    [
+      "a .local DSN",
+      `postgres://postgres:${"post"}gres@db.local:5432/app`,
+      "postgres://postgres:<API_KEY_001>@db.local:5432/app",
+    ],
+  ] as const)("redacts the password of %s and keeps the host", (_label, text, redacted) => {
+    expect(hasNoLeakingPii(text)).toBe(false)
+    expect(hasNoLeakingSecrets(text)).toBe(false)
+    expect(redactText(text).redacted).toBe(redacted)
+    expect(redactSecrets(text).redacted).toBe(redacted)
+  })
+
+  it.each([
+    ["a parenthesised label", "E12345678 (passport)"],
+    ["a trailing clause", "G12345678 is my passport"],
+    ["a CJK label", "E12345678（护照）"],
+  ] as const)("redacts a passport number followed by %s", (_label, text) => {
+    expect(hasNoLeakingPii(text)).toBe(false)
+    expect(redactText(text).redacted).toMatch(/^<PASSPORT_001>/)
+  })
+})
+
+describe("secret-only gate and redactor (hasNoLeakingSecrets / redactSecrets)", () => {
+  it("allows developer emails, DNS IPs, and IDs while blocking real secrets", () => {
+    const gitLog =
+      "Author: Alice <alice@company.com>\nnameserver 8.8.8.8\nID 11010519900101111X\npassport E12345678"
+    expect(hasNoLeakingPii(gitLog)).toBe(false)
+    expect(hasNoLeakingSecrets(gitLog)).toBe(true)
+    expect(hasNoLeakingSecretsDeep({ log: gitLog, list: [gitLog] })).toBe(true)
+    expect(redactSecrets(gitLog)).toEqual({ redacted: gitLog, map: {} })
+
+    const apiKey = `OPENAI_API_KEY=${"sk-proj-"}${"abcdefgh1234567890abcdef"}`
+    expect(hasNoLeakingSecrets(apiKey)).toBe(false)
+    expect(hasNoLeakingSecretsDeep({ env: [apiKey] })).toBe(false)
+    const redacted = redactSecrets(apiKey)
+    expect(redacted.redacted).toBe("OPENAI_API_KEY=<API_KEY_001>")
+    expect(hasNoLeakingSecrets(redacted.redacted)).toBe(true)
+    expect(unredactText(redacted.redacted, redacted.map)).toBe(apiKey)
+  })
+
+  it("catches escape-obfuscated secrets in hasNoLeakingSecrets", () => {
+    const ESC = String.fromCharCode(0x1b)
+    const obfuscated = `sk-proj-abcdefgh${ESC}[0mijklmnop12345678`
+    expect(hasNoLeakingSecrets(obfuscated)).toBe(false)
+  })
 })

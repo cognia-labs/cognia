@@ -205,8 +205,16 @@ const CREDENTIAL_PATH_RE =
 const API_KEY_HINT_RE =
   /\b(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?secret|secret[_-]?access[_-]?key|client[_-]?secret|app[_-]?secret|access[_-]?token|refresh[_-]?token|id[_-]?token|user[_-]?access[_-]?token|tenant[_-]?access[_-]?token|private[_-]?key|api[_-]?key|apikey|secret|token|bearer|password)\b(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?((?:[^\s"',;}\])\\]|\\(?!["'])){20,})/gi
 // Passport: ICAO machine-readable (1 letter + 8 digits) and the CN-specific
-// prefixes E/G/EH/EJ etc. Hint-driven (case-insensitive look-back).
+// prefixes E/G/EH/EJ etc. Hint-driven (case-insensitive look-back within 48
+// chars) so release tags (`V20260418`), ticket/PR IDs (`T12345678`,
+// `PR2026041`), build numbers (`B20261220`), and short hex hashes (`e12345678`)
+// are not mistaken for passports.
 const PASSPORT_RE = /\b(?:[A-Z]{1,2}\d{7,8}|[Ee]\d{8}|[Gg]\d{8}|[Ee][Hh]\d{7}|[Ee][Jj]\d{7})\b/g
+const PASSPORT_HINT_RE =
+  /(?:(?:^|[^a-z])passports?(?:$|[^a-z]|number|no|id)|\bpp[\s#:]|\btravel[\s_-]?doc(?:ument)?s?\b|护照|旅行证)/i
+const PASSPORT_HINT_LOOKBACK = 48
+const PASSPORT_HINT_LOOKAHEAD = 24
+const PASSPORT_HINT_STOP_RE = /[\n.!?。！？]/
 // CN driver-license card numbers are 12 digits. We require a hint context
 // to avoid swallowing every 12-digit string (timestamps, hashes, etc.).
 // `\b` isn't useful around CJK glyphs (they're non-word chars under the
@@ -267,16 +275,72 @@ function isTokenLike(token: string): boolean {
 const ENV_REFERENCE_RE =
   /^(?:\$[A-Z_][A-Z0-9_]*$|\$\{[A-Za-z_]\w*\}$|%[A-Za-z_]\w*%$|\{\{|process\.env\b|import\.meta\.env\b|os\.environ\b|os\.getenv\b|getenv\(|env\()/
 
+// Strong secret env names / suffixes — always redacted once the value clears
+// the length / reference / placeholder checks. Bare `*_KEY` names (e.g.
+// `CACHE_KEY`, `STORAGE_KEY`, `PRIMARY_KEY`) are checked separately so common
+// non-secret code constants are not treated as credentials.
+const STRONG_ENV_SECRET_NAME_RE =
+  /^(?:ANTHROPIC_API_KEY|OPENAI_API_KEY|OPENROUTER_API_KEY|VOYAGE_API_KEY|MISTRAL_API_KEY|GROQ_API_KEY|DEEPSEEK_API_KEY|HF_TOKEN|HUGGINGFACE_TOKEN|AWS_(?:SECRET_)?ACCESS_KEY[A-Z_]*|AWS_SESSION_TOKEN|GITHUB_TOKEN|GH_TOKEN|GITLAB_TOKEN|GOOGLE_API_KEY|GEMINI_API_KEY|OLLAMA_API_KEY)$|_(?:API_KEY|ACCESS_KEY|SECRET_KEY|PRIVATE_KEY|SIGNING_KEY|ENCRYPTION_KEY|AUTH_KEY|MASTER_KEY|CLIENT_KEY|SESSION_KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS|CREDENTIAL)$/
+
+const PLAIN_SNAKE_OR_KEBAB_RE = /^[a-z][a-z0-9]*(?:[_-][a-z0-9]+)+$/
+const PLAIN_CAMEL_OR_PASCAL_RE =
+  /^(?:[A-Z][a-z]{1,15}|[a-z]{2,15})(?:[A-Z][a-z]{1,15})+(?:V\d{1,3})?$/
+
+/**
+ * True when `value` looks like an ordinary lowercase snake_case or kebab-case
+ * code identifier or validation label (e.g. `user_profile_v1`,
+ * `cognia-settings`, `authorization_code_grant`, `must_be_at_least_12_chars`),
+ * rather than a random secret token.
+ */
+function isPlainCodeIdentifier(value: string, minSegments = 2): boolean {
+  if (!PLAIN_SNAKE_OR_KEBAB_RE.test(value)) return false
+  const segments = value.split(/[_-]/)
+  if (segments.length < minSegments) return false
+  // A long opaque segment or an 8+ digit run inside a token could still be a key.
+  return segments.every((seg) => seg.length < 16 && !/^\d{8,}$/.test(seg))
+}
+
 function isRedactableEnvValue(value: string): boolean {
   if (value.length < 8) return false
   if (ENV_PLACEHOLDER_RE.test(value)) return false
   return !ENV_REFERENCE_RE.test(value)
 }
 
+function isRedactableEnvAssignment(name: string, value: string): boolean {
+  if (!isRedactableEnvValue(value)) return false
+  if (STRONG_ENV_SECRET_NAME_RE.test(name)) return true
+  // Generic bare `*_KEY` constant (e.g. CACHE_KEY, STORAGE_KEY, PRIMARY_KEY):
+  // leave plain code identifiers (snake_case, kebab-case, camelCase,
+  // PascalCase like `UserProfile` / `AppSettingsV2`) and plain words alone;
+  // redact only values with secret-like entropy/structure.
+  if (
+    isPlainCodeIdentifier(value, 2) ||
+    PLAIN_CAMEL_OR_PASCAL_RE.test(value) ||
+    /^[a-z]{1,23}$/.test(value)
+  ) {
+    return false
+  }
+  // Anything else with a digit is key material (`0123456789abcdef0123`,
+  // a numeric licence key), as are mixed-case, base64-punctuated or long values.
+  return (
+    /\d/.test(value) ||
+    (/[A-Z]/.test(value) && /[a-z]/.test(value)) ||
+    /[+/=]/.test(value) ||
+    value.length >= 24
+  )
+}
+
 function isRedactableHintedSecret(value: string): boolean {
   if (value.length < 20) return false
   if (ENV_PLACEHOLDER_RE.test(value)) return false
-  return !ENV_REFERENCE_RE.test(value)
+  if (ENV_REFERENCE_RE.test(value)) return false
+  // Reject plain multi-word lowercase identifiers / error-message keys such as
+  // `authorization_code_grant`, `must_be_at_least_12_chars`, or
+  // `my_k8s_secret_resource_name`. Underscore-joined only: a hyphen-joined
+  // word list (`blue-river-mountain-seven`) is the default shape of a
+  // generated passphrase, so it stays a secret.
+  if (!value.includes("-") && isPlainCodeIdentifier(value, 3)) return false
+  return true
 }
 
 // Non-global clones of the detectors used by the no-leak gate. Derived from
@@ -285,10 +349,54 @@ function isRedactableHintedSecret(value: string): boolean {
 function stateless(re: RegExp): RegExp {
   return new RegExp(re.source, re.flags.replace("g", ""))
 }
-const CN_ID_DETECT = stateless(CN_ID_RE)
+const INTL_PHONE_DETECT = /(?<!\w)\+(?:\d{8,15}|\d{1,3}[\s-]?\d{3}[\s-]?\d{3,4}[\s-]?\d{4})\b/
 const API_KEY_DETECT = stateless(API_KEY_PREFIX_RE)
 const IPV6_DETECT = stateless(IPV6_RE)
-const PASSPORT_DETECT = stateless(PASSPORT_RE)
+
+/** Valid two-digit GB/T 2260 province codes for 18-digit CN national IDs. */
+const VALID_CN_PROVINCE_CODES = new Set([
+  11, 12, 13, 14, 15, 21, 22, 23, 31, 32, 33, 34, 35, 36, 37, 41, 42, 43, 44, 45, 46, 50, 51, 52,
+  53, 54, 61, 62, 63, 64, 65, 71, 81, 82, 83,
+])
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) {
+    const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0
+    return leap ? 29 : 28
+  }
+  return [4, 6, 9, 11].includes(month) ? 30 : 31
+}
+
+/**
+ * Structural check for 18-digit Chinese national IDs: valid GB/T 2260 province
+ * prefix plus a real calendar birth date (`YYYYMMDD`, 1900–2099). Eliminates
+ * false positives on 18-digit Snowflake, Discord, Feishu, and trace IDs while
+ * catching real IDs (even with a mistyped check digit).
+ */
+export function isPlausibleCnId(candidate: string): boolean {
+  if (candidate.length !== 18) return false
+  const province = Number.parseInt(candidate.slice(0, 2), 10)
+  if (!VALID_CN_PROVINCE_CODES.has(province)) return false
+  const year = Number.parseInt(candidate.slice(6, 10), 10)
+  const month = Number.parseInt(candidate.slice(10, 12), 10)
+  const day = Number.parseInt(candidate.slice(12, 14), 10)
+  if (year < 1900 || year > 2099 || month < 1 || month > 12) return false
+  return day >= 1 && day <= daysInMonth(year, month)
+}
+
+function* passportMatches(text: string): Generator<RegExpExecArray> {
+  for (const match of text.matchAll(PASSPORT_RE)) {
+    const idx = match.index ?? 0
+    const lookback = text.slice(Math.max(0, idx - PASSPORT_HINT_LOOKBACK), idx)
+    // A label after the number (`E12345678 (passport)`, `G12345678 is my
+    // passport`), within the same line or sentence.
+    const end = idx + match[0].length
+    const lookahead = text
+      .slice(end, end + PASSPORT_HINT_LOOKAHEAD)
+      .split(PASSPORT_HINT_STOP_RE, 1)[0]!
+    if (PASSPORT_HINT_RE.test(lookback) || PASSPORT_HINT_RE.test(lookahead)) yield match
+  }
+}
 
 /**
  * Try only the first eligible prefix in each maximal run. URL schemes and
@@ -322,12 +430,29 @@ function* matchesFromRuns(
   }
 }
 
-function emailMatches(text: string): Generator<RegExpExecArray> {
+const ANONYMIZED_NOREPLY_EMAIL_RE =
+  /@(?:users\.)?noreply\.(?:github|gitlab)\.com$|^noreply@(?:anthropic|github|gitlab)\.com$/i
+
+function* emailMatches(text: string): Generator<RegExpExecArray> {
   // Resume at a successful match's end, even inside the same local-part run:
   // `a@b.co-c@d.io` contains two adjacent matches under the original pattern.
-  return matchesFromRuns(text, /[a-zA-Z0-9._%+-]+/g, null, EMAIL_RE)
+  for (const match of matchesFromRuns(text, /[a-zA-Z0-9._%+-]+/g, null, EMAIL_RE)) {
+    const raw = match[0]
+    const end = match.index + raw.length
+    // Exclude Git SSH remotes: SCP style (`git@github.com:org/repo.git`) and
+    // URL style (`ssh://git@github.com/org/repo.git`, `git+ssh://git@...`).
+    if (/^git@/i.test(raw)) {
+      if (text[end] === ":" && /[^\s"'>)]/.test(text[end + 1] ?? "")) continue
+      if (match.index >= 3 && text.slice(match.index - 3, match.index) === "://") continue
+    }
+    // Exclude public anonymized Git / service noreply addresses.
+    if (ANONYMIZED_NOREPLY_EMAIL_RE.test(raw)) continue
+    yield match
+  }
 }
 
+// Every host counts, loopback included: an SSH tunnel or port-forward reaches a
+// production database as `localhost`, so the host says nothing about the password.
 function urlCredentialMatches(text: string): Generator<RegExpExecArray> {
   return matchesFromRuns(text, /[a-z0-9+.-]+/gi, /\b[a-z]/i, URL_CRED_RE)
 }
@@ -426,7 +551,12 @@ function replaceMatches<T extends TextMatch>(
  */
 function isLikelyBankCard(candidate: string): boolean {
   const digits = candidate.replace(/[ -]/g, "")
-  if (digits.startsWith("1") && digits.length !== 15) return false
+  // ISO/IEC 7812 payment cards only start with MII 1–6 (0, 7, 8, 9 are never
+  // bank/payment cards — ruling out 18-digit Feishu/Snowflake IDs starting
+  // with 7/8/9). MII 1 is restricted to 15-digit UATP cards.
+  const first = digits.charCodeAt(0)
+  if (first < 49 || first > 54) return false
+  if (first === 49 && digits.length !== 15) return false
   return passesLuhn(digits)
 }
 
@@ -473,20 +603,52 @@ function freshState(): RedactState {
   }
 }
 
+const VERSION_CONTEXT_RE = /\b(?:versions?|ver|semver|dependenc(?:y|ies)|packages?)\b/gi
+// `Chrome/` / `Edg/` right before an address: a word that starts the text or
+// follows a space or delimiter (not `/`, `:` or `.`, so URL authorities and
+// path segments do not qualify).
+const PRODUCT_TOKEN_SLASH_RE = /(?:^|[\s(;,"'=])[A-Za-z][A-Za-z0-9_-]{0,39}\/$/
+const NETWORK_CONTEXT_RE =
+  /\b(?:ip|ipv4|hosts?|servers?|addr(?:ess)?|endpoints?|nameserver|dns|peer|gateway|proxy)\b/gi
+
+function lastMatchEnd(re: RegExp, text: string): number {
+  let end = -1
+  for (const m of text.matchAll(re)) end = (m.index ?? 0) + m[0].length
+  return end
+}
+
 /**
  * Decide whether an IPv4 string looks like real PII or like a private /
- * link-local / loopback address that's almost certainly *not* a user. Keeps
- * the redactor from churning on log lines and example configs.
+ * link-local / loopback / documentation / software-version string that's
+ * almost certainly *not* a user. Keeps the redactor from churning on log
+ * lines, example configs, and dependency versions.
  */
-function isLikelyPublicIPv4(addr: string): boolean {
+function isLikelyPublicIPv4(addr: string, text?: string, index?: number): boolean {
   const parts = addr.split(".").map((p) => Number.parseInt(p, 10))
   if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return false
   const [a, b] = parts as [number, number, number, number]
-  if (a === 0 || a === 127 || a === 255) return false // loopback / broadcast
+  if (a === 0 || a === 127 || a >= 224) return false // 0/8, loopback, multicast & reserved (incl. 255)
   if (a === 10) return false // private 10.0.0.0/8
   if (a === 192 && b === 168) return false // private 192.168.0.0/16
   if (a === 172 && b >= 16 && b <= 31) return false // private 172.16.0.0/12
-  if (a === 169 && b === 254) return false // link-local
+  if (a === 169 && b === 254) return false // link-local 169.254.0.0/16
+  if (a === 100 && b >= 64 && b <= 127) return false // RFC 6598 CGNAT 100.64.0.0/10
+  if (a === 198 && (b === 18 || b === 19)) return false // RFC 2544 benchmark
+  if (text !== undefined && index !== undefined) {
+    const prev = index > 0 ? text[index - 1] : ""
+    const next = text.slice(index + addr.length, index + addr.length + 2)
+    // `v1.2.3.4`, `Chrome/130.0.0.0`, `1.2.3.4-alpha`. A `/` counts only after a
+    // standalone product token: `https://52.14.22.1` and `/hosts/52.14.22.1`
+    // are addresses.
+    if (prev === "v" || prev === "V") return false
+    if (prev === "/" && PRODUCT_TOKEN_SLASH_RE.test(text.slice(Math.max(0, index - 42), index))) {
+      return false
+    }
+    if (/^-[A-Za-z]/.test(next)) return false
+    const lookback = text.slice(Math.max(0, index - 40), index)
+    const verEnd = lastMatchEnd(VERSION_CONTEXT_RE, lookback)
+    if (verEnd >= 0 && verEnd > lastMatchEnd(NETWORK_CONTEXT_RE, lookback)) return false
+  }
   return true
 }
 
@@ -535,8 +697,8 @@ export function redactText(text: string, nameHints: Iterable<string> = []): Reda
   out = out.replace(BEARER_RE, (full, token: string) =>
     isTokenLike(token) ? full.replace(token, tokenize(state, "API_KEY", token)) : full
   )
-  out = out.replace(ENV_SECRET_RE, (full, _name: string, value: string) =>
-    isRedactableEnvValue(value)
+  out = out.replace(ENV_SECRET_RE, (full, name: string, value: string) =>
+    isRedactableEnvAssignment(name, value)
       ? full.slice(0, full.length - value.length) +
         tokenize(state, "API_KEY", unredactText(value, state.map))
       : full
@@ -559,11 +721,11 @@ export function redactText(text: string, nameHints: Iterable<string> = []): Reda
   out = out.replace(BANK_CARD_CANDIDATE_RE, (m) =>
     isLikelyBankCard(m) ? tokenize(state, "BANK_CARD", m) : m
   )
-  out = out.replace(CN_ID_RE, (m) => tokenize(state, "CN_ID", m))
+  out = out.replace(CN_ID_RE, (m) => (isPlausibleCnId(m) ? tokenize(state, "CN_ID", m) : m))
   out = out.replace(SSN_RE, (m) => (isValidUsSsn(m) ? tokenize(state, "SSN", m) : m))
   // Passport before phone: phones don't have leading letters, but passport
   // numbers often share digit lengths. Run passport first to claim them.
-  out = out.replace(PASSPORT_RE, (m) => tokenize(state, "PASSPORT", m))
+  out = replaceMatches(out, passportMatches(out), (m) => tokenize(state, "PASSPORT", m[0]))
   out = out.replace(DRIVER_LICENSE_HINT_RE, (full, dl: string) =>
     full.replace(dl, tokenize(state, "DRIVER_LICENSE", dl))
   )
@@ -574,7 +736,9 @@ export function redactText(text: string, nameHints: Iterable<string> = []): Reda
   })
   // IPv4 / IPv6 last so a bare 192.0.2.1 in a log line doesn't get mistaken
   // for a phone number first.
-  out = out.replace(IPV4_RE, (m) => (isLikelyPublicIPv4(m) ? tokenize(state, "IP_ADDR", m) : m))
+  out = out.replace(IPV4_RE, (m, offset: number, source: string) =>
+    isLikelyPublicIPv4(m, source, offset) ? tokenize(state, "IP_ADDR", m) : m
+  )
   out = out.replace(IPV6_RE, (m) => tokenize(state, "IP_ADDR", m))
   out = replaceMatches(out, compressedIpv6Matches(out), (match) => {
     const m = match[0]
@@ -836,18 +1000,7 @@ export function gateValueForModel<T>(
   return gated.ok ? { ok: true, value: gated.value as T, redacted } : { ok: false }
 }
 
-function scanIsClean(text: string): boolean {
-  // Presence checks run on NON-global detector clones: `.test()` on a
-  // non-global regex is stateless (no `lastIndex` to track or reset), so the
-  // gate is idempotent and safe under concurrent / interleaved calls. The
-  // IPv4 / bank-card passes need every match (to apply a predicate), so they
-  // use `matchAll`, which clones the regex internally and never mutates the
-  // shared global's `lastIndex`.
-  if (!emailMatches(text).next().done) return false
-  if (CN_ID_DETECT.test(text) || !text.matchAll(DRIVER_LICENSE_HINT_RE).next().done) return false
-  for (const match of text.matchAll(SSN_RE)) {
-    if (isValidUsSsn(match[0])) return false
-  }
+function scanSecretsClean(text: string): boolean {
   if (API_KEY_DETECT.test(text)) return false
   for (const match of text.matchAll(API_KEY_HINT_RE)) {
     if (isRedactableHintedSecret(match[1] ?? "")) return false
@@ -856,17 +1009,37 @@ function scanIsClean(text: string): boolean {
     if (isTokenLike(match[1] ?? "")) return false
   }
   for (const match of text.matchAll(ENV_SECRET_RE)) {
-    if (isRedactableEnvValue(match[2] ?? "")) return false
+    if (isRedactableEnvAssignment(match[1] ?? "", match[2] ?? "")) return false
   }
   if (!jwtMatches(text).next().done) return false
   if (!pemMatches(text).next().done) return false
   if (!urlCredentialMatches(text).next().done) return false
-  if (PASSPORT_DETECT.test(text)) return false
+  return true
+}
+
+function scanIsClean(text: string): boolean {
+  // Presence checks run on NON-global detector clones: `.test()` on a
+  // non-global regex is stateless (no `lastIndex` to track or reset), so the
+  // gate is idempotent and safe under concurrent / interleaved calls. The
+  // IPv4 / bank-card / CN-ID passes need every match (to apply a predicate),
+  // so they use `matchAll`, which clones the regex internally and never mutates
+  // the shared global's `lastIndex`.
+  if (!scanSecretsClean(text)) return false
+  if (!emailMatches(text).next().done) return false
+  if (INTL_PHONE_DETECT.test(text)) return false
+  for (const match of text.matchAll(CN_ID_RE)) {
+    if (isPlausibleCnId(match[0])) return false
+  }
+  if (!text.matchAll(DRIVER_LICENSE_HINT_RE).next().done) return false
+  for (const match of text.matchAll(SSN_RE)) {
+    if (isValidUsSsn(match[0])) return false
+  }
+  if (!passportMatches(text).next().done) return false
   if (IPV6_DETECT.test(text)) return false
   if (!compressedIpv6Matches(text).next().done) return false
-  // IPv4 — restrict to public addresses so log/example lines don't leak.
+  // IPv4 — restrict to public non-version addresses so log/example lines don't leak.
   for (const match of text.matchAll(IPV4_RE)) {
-    if (isLikelyPublicIPv4(match[0])) return false
+    if (isLikelyPublicIPv4(match[0], text, match.index)) return false
   }
   // Bank cards — Luhn-check the separator-stripped digits so the spaced /
   // dashed human form is caught, not just contiguous runs; timestamp-shaped
@@ -875,6 +1048,119 @@ function scanIsClean(text: string): boolean {
     if (isLikelyBankCard(match[0])) return false
   }
   return true
+}
+
+/**
+ * Redact high-risk credentials and secrets only (PEM keys, remote URL
+ * passwords, recognized API key prefixes, JWTs, Bearer tokens, secret env
+ * assignments, and hinted high-entropy secrets) while leaving emails, public
+ * DNS IPs, and document IDs untouched. Designed for coding-agent and developer
+ * automation paths that must inspect real `git log`, `package.json`, and DNS
+ * configs without ever leaking credentials.
+ */
+export function redactSecrets(text: string): RedactionResult {
+  const state = freshState()
+  let out = replaceMatches(text, pemMatches(text), (m) => tokenize(state, "PEM_KEY", m[0]))
+  out = replaceMatches(out, urlCredentialMatches(out), (match) => {
+    const password = match[2]!
+    return match[0].replace(`:${password}@`, `:${tokenize(state, "API_KEY", password)}@`)
+  })
+  out = out.replace(API_KEY_PREFIX_RE, (m) => tokenize(state, "API_KEY", m))
+  out = replaceMatches(out, jwtMatches(out), (m) => tokenize(state, "JWT", m[0]))
+  out = out.replace(BEARER_RE, (full, token: string) =>
+    isTokenLike(token) ? full.replace(token, tokenize(state, "API_KEY", token)) : full
+  )
+  out = out.replace(ENV_SECRET_RE, (full, name: string, value: string) =>
+    isRedactableEnvAssignment(name, value)
+      ? full.slice(0, full.length - value.length) +
+        tokenize(state, "API_KEY", unredactText(value, state.map))
+      : full
+  )
+  out = out.replace(API_KEY_HINT_RE, (full, secret: string) => {
+    if (!isRedactableHintedSecret(secret)) return full
+    const valueOffset = full.lastIndexOf(secret)
+    if (valueOffset < 0) return full
+    return (
+      full.slice(0, valueOffset) +
+      tokenize(state, "API_KEY", unredactText(secret, state.map)) +
+      full.slice(valueOffset + secret.length)
+    )
+  })
+  return { redacted: out, map: state.map }
+}
+
+/**
+ * Secret-only companion to {@link hasNoLeakingPii}: returns true when no
+ * credential / API key / JWT / PEM private key / remote URL password survives
+ * in raw or escape-normalized `text`.
+ */
+export function hasNoLeakingSecrets(text: string): boolean {
+  if (!scanSecretsClean(text)) return false
+  const normalized = normalizeForRedaction(text)
+  return normalized === text || scanSecretsClean(normalized)
+}
+
+function payloadStringCleanWith(value: string, check: (text: string) => boolean): boolean {
+  const dataUrl = /^data:/i.test(value) ? BASE64_DATA_URL_RE.exec(value) : null
+  if (dataUrl) {
+    const [, mediaType = "", params = "", payload = ""] = dataUrl
+    if (!check(params)) return false
+    if (!isTextLikeMediaType(mediaType)) return true
+    const decoded = decodeBase64Text(payload)
+    return decoded !== undefined && check(decoded)
+  }
+  if (
+    value.length >= OPAQUE_BASE64_MIN_CHARS &&
+    value.length % 4 === 0 &&
+    BARE_BASE64_RE.test(value)
+  ) {
+    return true
+  }
+  return check(value)
+}
+
+/** Deep variant of {@link hasNoLeakingSecrets} over structured payloads. */
+export function hasNoLeakingSecretsDeep(
+  value: unknown,
+  seen: WeakSet<object> = new WeakSet()
+): boolean {
+  if (value === null || value === undefined) return true
+  if (typeof value === "string") return payloadStringCleanWith(value, hasNoLeakingSecrets)
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+    return true
+  }
+  if (value instanceof Date) return true
+  if (typeof value === "object") {
+    if (seen.has(value)) return false
+    seen.add(value)
+    try {
+      if (Array.isArray(value)) {
+        return value.every((item) => hasNoLeakingSecretsDeep(item, seen))
+      }
+      if (value instanceof Map) {
+        for (const [k, v] of value) {
+          if (!hasNoLeakingSecretsDeep(k, seen) || !hasNoLeakingSecretsDeep(v, seen)) return false
+        }
+        return true
+      }
+      if (value instanceof Set) {
+        for (const item of value) {
+          if (!hasNoLeakingSecretsDeep(item, seen)) return false
+        }
+        return true
+      }
+      return Object.entries(value as Record<string, unknown>).every(
+        ([k, v]) => hasNoLeakingSecrets(k) && hasNoLeakingSecretsDeep(v, seen)
+      )
+    } finally {
+      seen.delete(value)
+    }
+  }
+  try {
+    return hasNoLeakingSecrets(String(value))
+  } catch {
+    return false
+  }
 }
 
 /** `data:<mime>[;params];base64,<payload>`, the whole string. */
