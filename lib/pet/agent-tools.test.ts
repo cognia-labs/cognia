@@ -24,7 +24,7 @@ describe("pet tool manifest", () => {
     expect(entry.jsonSchema).toMatchObject({
       properties: {
         target: { enum: ["figure", "settings"] },
-        pane: { enum: ["appearance", "windows", "dnd"] },
+        pane: { enum: ["pet", "appearance", "windows", "dnd"] },
       },
     })
   })

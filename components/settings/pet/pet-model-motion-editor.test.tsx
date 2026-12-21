@@ -29,9 +29,11 @@ async function choose(testId: string, option: string | RegExp) {
 describe("PetModelMotionEditor", () => {
   it("renders one responsive row per state and namespaced one-shot", () => {
     setup()
-    expect(screen.getAllByTestId(/pet-mapping-row-/)).toHaveLength(24)
-    expect(screen.getByTestId("pet-mapping-row-unwell")).toBeInTheDocument()
+    // Nine visual states and six one-shots; the nurture states are gone (ADR-0273 §3).
+    expect(screen.getAllByTestId(/pet-mapping-row-/)).toHaveLength(15)
+    expect(screen.getByTestId("pet-mapping-row-sleeping")).toBeInTheDocument()
     expect(screen.getByTestId("pet-mapping-row-shot:love")).toBeInTheDocument()
+    expect(screen.queryByTestId("pet-mapping-row-unwell")).toBeNull()
   })
 
   it("picks real, engine-default, and convention-default motion groups", async () => {
@@ -73,16 +75,16 @@ describe("PetModelMotionEditor", () => {
   })
 
   it("sets and clears expressions", async () => {
-    const set = setup({ value: { sad: { motionGroup: "Idle" } } })
-    await choose("pet-mapping-expression-sad", "sad")
+    const set = setup({ value: { error: { motionGroup: "Idle" } } })
+    await choose("pet-mapping-expression-error", "sad")
     expect(set.props.onChange).toHaveBeenCalledWith({
-      sad: { motionGroup: "Idle", expressionId: "sad" },
+      error: { motionGroup: "Idle", expressionId: "sad" },
     })
     set.unmount()
 
-    const clear = setup({ value: { sad: { motionGroup: "Idle", expressionId: "sad" } } })
-    await choose("pet-mapping-expression-sad", /optionNoExpression/)
-    expect(clear.props.onChange).toHaveBeenCalledWith({ sad: { motionGroup: "Idle" } })
+    const clear = setup({ value: { error: { motionGroup: "Idle", expressionId: "sad" } } })
+    await choose("pet-mapping-expression-error", /optionNoExpression/)
+    expect(clear.props.onChange).toHaveBeenCalledWith({ error: { motionGroup: "Idle" } })
   })
 
   it("tests a mapping and resets the override table", async () => {
