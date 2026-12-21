@@ -26,7 +26,12 @@ import {
 } from "@/lib/db/action-review-receipts"
 import type { ScheduledTaskPayload } from "@/types/scheduler"
 
-import { conversationTarget, originMatchFingerprint, type OutboundTarget } from "./outbound-targets"
+import {
+  conversationTarget,
+  originMatchFingerprint,
+  repositoryTarget,
+  type OutboundTarget,
+} from "./outbound-targets"
 import {
   readOutboundAuthorizationMode,
   readOutboundCategoryModes,
@@ -98,17 +103,67 @@ export function taskPlanOrigin(task: {
 }
 
 /**
- * The origin of a Bot installation's run. A Bot has no origin thread: what it
- * may deliver to unattended is its configured recipient list.
+ * The origin of a Bot installation's run. Without a verified `originThread`, a
+ * Bot may deliver unattended only to its configured recipient list; when a
+ * bound, verified trigger supplies one ({@link verifiedBotOriginThread}), the
+ * Bot may also answer that exact origin thread without a separate recipient
+ * list entry, matching {@link taskPlanOrigin} and {@link workflowRunPlanOrigin}.
  */
-export function botPlanOrigin(installation: {
-  id: string
-  humanRevision?: number
-}): ActionReviewPlanOrigin {
+export function botPlanOrigin(
+  installation: {
+    id: string
+    humanRevision?: number
+  },
+  originThread?: OutboundTarget
+): ActionReviewPlanOrigin {
   return {
     rootSessionId: `bot:${installation.id}`,
     instructionEpoch: botInstructionEpoch(installation),
+    ...(originThread ? { originThread } : {}),
   }
+}
+
+export type VerifiedBotOriginInput =
+  | {
+      source: "connector"
+      /** True only when `resolveBotInputBinding` is `"bound"` and platform binding checks passed. */
+      bindingVerified: boolean
+      /**
+       * True only when the triggering conversation/sender policy permits
+       * unattended auto-reply into the origin thread (never true for
+       * unauthenticated strangers in a `draft-prepare` / `manual-store` chat).
+       */
+      trustedReplyToOrigin: boolean
+      conversationKey: string
+    }
+  | {
+      source: "integration"
+      bindingVerified: boolean
+      repository: string
+      thread?: number
+      host?: string
+    }
+
+/**
+ * Derive a Bot's `originThread` ONLY from a host-verified, bound trigger.
+ * Returns `undefined` for unscoped installations, untrusted/draft-only group
+ * triggers, manual/scheduled/webhook triggers, or malformed targets so an
+ * external actor can never weaponize a Bot into auto-posting.
+ */
+export function verifiedBotOriginThread(
+  input: VerifiedBotOriginInput | undefined
+): OutboundTarget | undefined {
+  if (!input || !input.bindingVerified) return undefined
+  if (input.source === "connector") {
+    if (!input.trustedReplyToOrigin) return undefined
+    return conversationTarget(input.conversationKey)
+  }
+  if (!input.thread || !Number.isInteger(input.thread) || input.thread <= 0) return undefined
+  const spec =
+    input.host && input.host.toLowerCase() !== "github.com"
+      ? `${input.host}/${input.repository}`
+      : input.repository
+  return repositoryTarget(spec, input.thread)
 }
 
 /**

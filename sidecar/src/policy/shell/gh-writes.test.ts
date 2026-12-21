@@ -47,6 +47,11 @@ test("finds gh in every segment, behind wrappers and inside substitutions", () =
   )
   assert.equal(commandHasGhWrite("GH_REPO=o/r env A=1 /usr/local/bin/gh pr create"), true)
   assert.equal(commandHasGhWrite("gh pr view 3 && echo 'gh pr create'"), false)
+  assert.equal(commandHasGhWrite('echo "$(gh pr create --fill)"'), true)
+  assert.equal(commandHasGhWrite('echo "`gh pr merge 42`"'), true)
+  assert.equal(commandHasGhWrite('X="$(gh api -X POST repos/acme/prod/releases)"'), true)
+  assert.equal(commandHasGhWrite('echo "\\$(gh pr create --fill)"'), false)
+  assert.equal(commandHasGhWrite('echo "(gh pr create --fill)"'), false)
   assert.equal(commandHasGhWrite("   "), false)
 })
 

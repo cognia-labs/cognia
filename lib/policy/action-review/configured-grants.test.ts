@@ -443,3 +443,39 @@ describe("the global site list (ADR-0239 phase 2b)", () => {
     ).toEqual([])
   })
 })
+
+describe("cross-target proactivePush isolation and Bot originThread", () => {
+  it("never applies one conversation's proactivePush to an unrelated target", async () => {
+    const chatA = conversationTarget("lark:bot-a:oc_chat_a")!
+    const chatB = conversationTarget("lark:bot-a:oc_chat_b")!
+    const lists = await configuredPolicyGrants([chatA, chatB], {
+      conversationKeys: ["lark:bot-a:oc_chat_a:thread:t1"],
+      adapterRecipients: async () => undefined,
+      proactivePush: async (key) => key.startsWith("lark:bot-a:oc_chat_a"),
+    })
+    expect(lists).toEqual([
+      {
+        policyRef: "proactive-push:lark:bot-a:oc_chat_a",
+        fingerprints: [outboundFingerprint(chatA)],
+      },
+    ])
+  })
+
+  it("carries a verified originThread on beginBotOutboundRun", () => {
+    const chatA = conversationTarget("lark:bot-a:oc_chat_a")!
+    const end = beginBotOutboundRun("run-origin", {
+      pluginId: "p1",
+      installation: { id: "boti_origin", humanRevision: 2 },
+      originThread: chatA,
+    })
+    try {
+      expect(liveBotRun("p1", "run-origin")?.origin).toEqual({
+        rootSessionId: "bot:boti_origin",
+        instructionEpoch: "bot:boti_origin@2",
+        originThread: chatA,
+      })
+    } finally {
+      end()
+    }
+  })
+})

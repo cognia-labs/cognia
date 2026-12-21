@@ -53,7 +53,12 @@ import {
   type ActionReviewPlanOrigin,
   type OutboundPolicyGrantList,
 } from "./plan-context"
-import { outboundFingerprint, repositoryOnHost, type OutboundTarget } from "./outbound-targets"
+import {
+  conversationTarget,
+  outboundFingerprint,
+  repositoryOnHost,
+  type OutboundTarget,
+} from "./outbound-targets"
 
 export interface ConfiguredGrantDeps {
   /** A connector instance's recipient list. Default: the `adapterInstances` row. */
@@ -158,13 +163,21 @@ export async function configuredPolicyGrants(
   for (const target of targets) {
     const key = conversationKeyOf(target)
     if (!key) continue
-    const keys = new Set([key, ...(options.conversationKeys ?? [])])
+    const targetFp = outboundFingerprint(target)
+    // Only consider caller-supplied `conversationKeys` (e.g. a thread key) that
+    // actually belong to THIS target's conversation so one chat's `proactivePush`
+    // can never grant an unrelated chat in a multi-target call.
+    const matchingExtraKeys = (options.conversationKeys ?? []).filter((candidate) => {
+      const parsed = conversationTarget(candidate)
+      return parsed !== undefined && outboundFingerprint(parsed) === targetFp
+    })
+    const keys = new Set([key, ...matchingExtraKeys])
     for (const candidate of keys) {
       try {
         if (await proactivePush(candidate)) {
           lists.push({
             policyRef: `proactive-push:${candidate}`,
-            fingerprints: [outboundFingerprint(target)],
+            fingerprints: [targetFp],
           })
           break
         }
@@ -456,13 +469,14 @@ export function beginBotOutboundRun(
       humanRevision?: number
       outboundRecipients?: readonly OutboundRecipientGrant[]
     }
+    originThread?: OutboundTarget
   }
 ): () => void {
   liveBotRuns.set(runId, {
     pluginId: run.pluginId,
     installationId: run.installation.id,
     lists: botRecipientGrants(run.installation),
-    origin: botPlanOrigin(run.installation),
+    origin: botPlanOrigin(run.installation, run.originThread),
   })
   return () => {
     liveBotRuns.delete(runId)

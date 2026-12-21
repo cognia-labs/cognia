@@ -56,6 +56,7 @@
  */
 
 import * as personalSinkHost from "@/lib/execution/personal-sink"
+import { LOCAL_PERSON_RUN, type LocalPersonRun } from "@/lib/execution/acting-authority"
 import {
   type ActionReviewActorKind,
   type ActionReviewAuthority,
@@ -133,7 +134,14 @@ export type IntegrationAuthorization =
   /** A workflow step: nobody watches it. */
   | { kind: "workflow"; workflowId: string; runId: string }
   /** Plugin code (`ctx.integrations.executeAction` / `authenticatedRequest`). */
-  | { kind: "plugin"; pluginId: string; sessionId?: string; executionRunId?: string }
+  | {
+      kind: "plugin"
+      pluginId: string
+      sessionId?: string
+      executionRunId?: string
+      /** Direct Host UI provenance only. The write still requires plugin authorization. */
+      localAuthorization?: LocalPersonRun
+    }
   /**
    * A Bot's brokered action. `decidedBy` is who approved it: a person on the
    * Bot's approval card, or the installation's policy (automatic publication).
@@ -323,7 +331,14 @@ export function integrationReceipt(
 ): IntegrationReceipt {
   const requestId = args.requestId ?? `integration:${crypto.randomUUID()}`
   const category = args.category ?? "github"
-  const requestUrl = args.request ? new URL(args.request.url) : undefined
+  let requestUrl: URL | undefined
+  if (args.request) {
+    try {
+      requestUrl = new URL(args.request.url)
+    } catch {
+      requestUrl = undefined
+    }
+  }
   return outboundReceipt({
     requestId,
     origin: {
@@ -632,8 +647,13 @@ export async function planIntegrationWrite(
   deps: PlanIntegrationDeps = {}
 ): Promise<IntegrationWriteDecision> {
   const auth = input.authorization
+  const directPluginRequest =
+    auth.kind === "plugin" &&
+    auth.localAuthorization === LOCAL_PERSON_RUN &&
+    auth.sessionId === undefined &&
+    auth.executionRunId === undefined
   const context =
-    auth.kind === "person"
+    auth.kind === "person" || directPluginRequest
       ? explicitHostPersonalSinkContext("typed-send")
       : auth.kind === "workflow"
         ? { executionRunId: `execution:workflow:${auth.runId}` }

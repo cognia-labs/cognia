@@ -204,3 +204,23 @@ describe("canonicalizeCommand", () => {
     expect(canonicalizeCommand("   ")).toBe("")
   })
 })
+
+describe("double-quoted command substitutions", () => {
+  it("extracts $(...) and backticks inside double quotes while respecting escapes and single quotes", () => {
+    expect(splitCommandSegments('echo "$(gh pr create --fill)"').map((s) => s.head)).toEqual([
+      "echo",
+      "gh",
+    ])
+    expect(splitCommandSegments('echo "`gh pr merge 42`"').map((s) => s.head)).toEqual([
+      "echo",
+      "gh",
+    ])
+    expect(
+      splitCommandSegments('X="$(gh api -X POST repos/acme/prod/releases)"').map((s) => s.head)
+    ).toContain("gh")
+    // Escaped `$` / backtick, single quotes, and bare parens inside double quotes stay literal.
+    expect(splitCommandSegments('echo "\\$(gh pr create)"').map((s) => s.head)).toEqual(["echo"])
+    expect(splitCommandSegments("echo '$(gh pr create)'").map((s) => s.head)).toEqual(["echo"])
+    expect(splitCommandSegments('echo "(gh pr create)"').map((s) => s.head)).toEqual(["echo"])
+  })
+})

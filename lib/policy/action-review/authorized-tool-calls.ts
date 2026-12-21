@@ -133,6 +133,15 @@ export function forgetPlannedOutboundToolCall(sessionId: string, requestId: stri
   planned.delete(requestKey(sessionId, requestId))
 }
 
+/** Revoke an authorized call when dispatching its allow answer fails. */
+export function revokeAuthorizedOutboundToolCall(
+  sessionId: string,
+  toolUseId: string | undefined
+): void {
+  if (!toolUseId) return
+  authorized.delete(toolUseKey(sessionId, toolUseId))
+}
+
 /** The authorization of a call, or `undefined` when there is none or it expired. */
 export function authorizedOutboundToolCall(
   sessionId: string,

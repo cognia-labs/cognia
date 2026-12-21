@@ -758,3 +758,104 @@ describe("GitHub writes (ADR-0239 phase 2)", () => {
     })
   })
 })
+
+describe("Mine #3 hardening: verified same-repo cd, updatedInput re-planning, and failed approve rollback", () => {
+  const githubEnforce = () => ({
+    agentPermissions: { outboundAuthorizationByCategory: { github: "enforce" as const } },
+  })
+
+  it("allows cd into a subdirectory whose real git remote matches the checkout, and rejects submodules/symlinks to another repo", async () => {
+    const repo = repositoryTarget("acme/web")!
+    const baseOpts = {
+      unattended: true,
+      settings: githubEnforce,
+      origin: { rootSessionId: "s-cd", instructionEpoch: "e-cd" },
+      policyGrants: [{ policyRef: "bot:b1", fingerprints: [outboundFingerprint(repo)] }],
+      githubGrants: async () => [],
+      github: {
+        localRepository: async () => "git@github.com:acme/web.git",
+        sessionCwd: async () => "/work/acme-web",
+        repositoryAtPath: async (dir: string) =>
+          dir === "/work/acme-web/packages/app"
+            ? "https://github.com/acme/web.git"
+            : "https://github.com/acme/other-submodule.git",
+      },
+    }
+
+    const sameRepoPlan = await planOutboundToolCall(
+      {
+        sessionId: "s-cd",
+        requestId: "r-cd-same",
+        toolName: "Bash",
+        input: { command: "cd packages/app && gh pr create --fill" },
+      },
+      baseOpts
+    )
+    expect(sameRepoPlan?.targets).toEqual([repo])
+    expect(sameRepoPlan && outboundToolDecision(sameRepoPlan, "Bash")).toMatchObject({
+      kind: "allow",
+    })
+
+    // A symlink or submodule inside the repo resolving to a different remote stays unknown → ask.
+    const submodulePlan = await planOutboundToolCall(
+      {
+        sessionId: "s-cd",
+        requestId: "r-cd-sub",
+        toolName: "Bash",
+        input: { command: "cd vendor/sub && gh pr create --fill" },
+      },
+      baseOpts
+    )
+    expect(submodulePlan?.targets).toEqual([unknownGithubTarget()])
+    expect(submodulePlan && outboundToolDecision(submodulePlan, "Bash")).toEqual({ kind: "ask" })
+  })
+
+  it("re-plans updatedInput on ask and blocks non-outbound Bash mutated into an unauthorized gh write", async () => {
+    // Mutating a non-outbound Bash call into an unauthorized `gh pr create` must be denied.
+    const mutatedRes = await answerWithOutboundPolicy(
+      {
+        sessionId: "s-mut",
+        requestId: "r-mut-1",
+        toolName: "Bash",
+        input: { command: "echo ok" },
+      },
+      {
+        unattended: true,
+        settings: githubEnforce,
+        origin: { rootSessionId: "s-mut", instructionEpoch: "e-mut" },
+        githubGrants: async () => [],
+        github: { localRepository: async () => "acme/web" },
+      },
+      async () => ({
+        decision: "allow",
+        updatedInput: { command: "gh pr create --fill" },
+      })
+    )
+    expect(mutatedRes.decision).toBe("deny")
+  })
+
+  it("revokes in-memory outbound authorization when planOutboundAsk approve() rejects", async () => {
+    const repo = repositoryTarget("acme/web")!
+    await planOutboundAsk(
+      {
+        sessionId: "s-rev",
+        requestId: "r-rev-1",
+        toolUseID: "tu-rev-1",
+        toolName: "Bash",
+        input: { command: "gh pr create --fill" },
+      },
+      {
+        unattended: true,
+        settings: githubEnforce,
+        origin: { rootSessionId: "s-rev", instructionEpoch: "e-rev" },
+        policyGrants: [{ policyRef: "bot:b1", fingerprints: [outboundFingerprint(repo)] }],
+        githubGrants: async () => [],
+        github: { localRepository: async () => "acme/web" },
+      },
+      async () => {
+        throw new Error("IPC failed")
+      }
+    )
+    expect(authorizedOutboundToolCall("s-rev", "tu-rev-1")).toBeUndefined()
+  })
+})

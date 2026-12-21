@@ -69,10 +69,17 @@ export function commandHasGhWrite(command: string): boolean {
 export interface GhTargetContext {
   /**
    * The checkout's `origin` remote, for a write that names no repository.
-   * Ignored for a command that changes directory (`cd`, `pushd`): its `gh`
-   * may run in another checkout, so such a write names no repository.
+   * Ignored for a command that changes directory (`cd`, `pushd`) unless the
+   * caller resolved the target directory on disk and verified it belongs to
+   * this exact repository (`verifiedDirectoryChange: true`).
    */
   localRepository?: string
+  /**
+   * Set ONLY by a host caller that resolved {@link singleDeterministicCdDirectory}
+   * on the real filesystem and verified its git remote matches `localRepository`
+   * (defeating symlinks, submodules, and cross-repo `cd`).
+   */
+  verifiedDirectoryChange?: boolean
 }
 
 const DIRECTORY_CHANGERS: ReadonlySet<string> = new Set(["cd", "pushd", "popd"])
@@ -83,17 +90,27 @@ const ENVIRONMENT_CHANGERS: ReadonlySet<string> = new Set(["source", ".", "eval"
 /** A mention of `GH_REPO` / `GH_HOST`: an assignment, export or unset. */
 const GH_ENVIRONMENT_NAME = /\bGH_(?:REPO|HOST)\b/g
 
+/**
+ * Git / shell directory variables that redirect where `gh` resolves its
+ * repository even when written directly before `gh` (`GIT_DIR=/other/.git gh pr create`)
+ * or when `cd` resolves a relative path (`CDPATH`).
+ */
+const GIT_OR_CD_ENVIRONMENT_NAME =
+  /\b(?:GIT_(?:DIR|WORK_TREE|COMMON_DIR|CONFIG(?:_[A-Z0-9_]+)?)|CDPATH)\b/
+
 function ghEnvironmentMentions(text: string): number {
   return text.match(GH_ENVIRONMENT_NAME)?.length ?? 0
 }
 
 /**
  * True when some segment other than a `gh` invocation's own leading
- * assignments may change where a later `gh` writes: `export GH_REPO=o/r`, a
- * bare `GH_REPO=o/r;`, `unset GH_HOST`, or a `source` / `eval` that could set
- * either. The value then is not something this parser can evaluate.
+ * `GH_REPO`/`GH_HOST` assignments may change where a later `gh` writes:
+ * `export GH_REPO=o/r`, a bare `GH_REPO=o/r;`, `unset GH_HOST`, any
+ * `GIT_DIR`/`GIT_WORK_TREE`/`GIT_CONFIG_*`/`CDPATH` reference, or a
+ * `source`/`eval` that could set any of them.
  */
 export function commandChangesGhEnvironment(command: string): boolean {
+  if (GIT_OR_CD_ENVIRONMENT_NAME.test(command)) return true
   let inGh = 0
   for (const segment of splitCommandSegments(command)) {
     const peeled = peelCommandWrappers(segment.head, segment.args)
@@ -112,6 +129,108 @@ export function commandChangesDirectory(command: string): boolean {
     const peeled = peelCommandWrappers(segment.head, segment.args)
     return DIRECTORY_CHANGERS.has((peeled?.head ?? segment.head).toLowerCase())
   })
+}
+
+/**
+ * Split a simple `&&`-only shell pipeline into raw segments, returning `null`
+ * if any ambiguous operator (`||`, `;`, `|`, background `&`, newline, subshell
+ * parens, or command substitution) appears outside single/double quotes.
+ */
+function splitStrictAndChain(command: string): string[] | null {
+  const parts: string[] = []
+  let cur = ""
+  let inSingle = false
+  let inDouble = false
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]
+    const next = command[i + 1]
+    if (inSingle) {
+      cur += c
+      if (c === "'") inSingle = false
+      continue
+    }
+    if (inDouble) {
+      if (c === "\\" && i + 1 < command.length) {
+        cur += c + next
+        i++
+        continue
+      }
+      if (c === "$" || c === "`") return null
+      cur += c
+      if (c === '"') inDouble = false
+      continue
+    }
+    if (c === "'") {
+      inSingle = true
+      cur += c
+      continue
+    }
+    if (c === '"') {
+      inDouble = true
+      cur += c
+      continue
+    }
+    if (c === "\\" && i + 1 < command.length) {
+      cur += c + next
+      i++
+      continue
+    }
+    if (c === "&" && next === "&") {
+      parts.push(cur.trim())
+      cur = ""
+      i++
+      continue
+    }
+    if (
+      c === ";" ||
+      c === "|" ||
+      c === "&" ||
+      c === "\n" ||
+      c === "(" ||
+      c === ")" ||
+      c === "`" ||
+      c === "$"
+    ) {
+      return null
+    }
+    cur += c
+  }
+  if (inSingle || inDouble) return null
+  if (cur.trim()) parts.push(cur.trim())
+  return parts.length >= 2 ? parts : null
+}
+
+/**
+ * Extract the single literal directory argument from a strict `cd <dir> && …`
+ * command line, or `null` whenever control flow, multiple `cd`s, `pushd`/`popd`,
+ * variables, globs, tilde, `cd -`, or environment overrides make the working
+ * directory non-deterministic. Callers MUST still verify the resolved path on
+ * disk via real git discovery (never trust lexical path prefixes alone).
+ */
+export function singleDeterministicCdDirectory(command: string): string | null {
+  if (commandChangesGhEnvironment(command)) return null
+  const chain = splitStrictAndChain(command)
+  if (!chain) return null
+  const firstSegs = splitCommandSegments(chain[0]!)
+  if (firstSegs.length !== 1) return null
+  const first = firstSegs[0]!
+  if (first.head.toLowerCase() !== "cd" || first.redirects.length > 0) return null
+  const args = first.args[0] === "--" ? first.args.slice(1) : first.args
+  if (args.length !== 1) return null
+  const target = args[0]!
+  if (
+    !target ||
+    target === "-" ||
+    target.startsWith("-") ||
+    target.startsWith("~") ||
+    /[$`*?[\]\n\r]/.test(target)
+  ) {
+    return null
+  }
+  for (const rest of chain.slice(1)) {
+    if (commandChangesDirectory(rest)) return null
+  }
+  return target
 }
 
 /** Each target once, a repository with different threads kept apart. */
@@ -144,8 +263,8 @@ export function ghWriteTargets(command: string, context: GhTargetContext = {}): 
   if (writes.length === 0) return []
   // Another checkout, or a repository set where this parser cannot read it:
   // a write that names none then names no one, rather than the checkout.
-  const effective =
-    commandChangesDirectory(command) || commandChangesGhEnvironment(command) ? {} : context
+  const directoryUnsafe = commandChangesDirectory(command) && !context.verifiedDirectoryChange
+  const effective = directoryUnsafe || commandChangesGhEnvironment(command) ? {} : context
   return dedupeGithubTargets(
     writes.flatMap((invocation) => invocationTargets(invocation, effective))
   )

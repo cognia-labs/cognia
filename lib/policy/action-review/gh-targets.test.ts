@@ -7,6 +7,7 @@ import {
   ghWriteTargets,
   SHELL_TOOL_NAMES,
   shellCommandOf,
+  singleDeterministicCdDirectory,
 } from "./gh-targets"
 import { repositoryTarget, unknownGithubTarget } from "./outbound-targets"
 
@@ -139,5 +140,50 @@ describe("a command that sets GH_REPO or GH_HOST where only the shell can read i
     expect(ghWriteTargets("GH_REPO=other/repo gh pr create --fill", context)).toEqual([
       repositoryTarget("other/repo"),
     ])
+  })
+
+  it("blocks double-quoted command substitutions and GIT_DIR / GIT_WORK_TREE / CDPATH redirections", () => {
+    const context = { localRepository: "acme/web" }
+    expect(commandHasGhWrite('echo "$(gh pr create --fill)"')).toBe(true)
+    expect(commandHasGhWrite('echo "`gh pr merge 42`"')).toBe(true)
+    expect(ghWriteTargets('echo "$(gh pr create --fill)"', context)).toEqual([
+      repositoryTarget("acme/web"),
+    ])
+    expect(commandChangesGhEnvironment("GIT_DIR=/other/.git gh pr create --fill")).toBe(true)
+    expect(commandChangesGhEnvironment("GIT_WORK_TREE=/other gh pr create --fill")).toBe(true)
+    expect(commandChangesGhEnvironment("CDPATH=/other cd sub && gh pr create --fill")).toBe(true)
+    expect(ghWriteTargets("GIT_DIR=/other/.git gh pr create --fill", context)).toEqual([
+      unknownGithubTarget(),
+    ])
+  })
+
+  it("extracts only a single deterministic cd directory and honors verifiedDirectoryChange", () => {
+    expect(singleDeterministicCdDirectory("cd packages/app && gh pr create --fill")).toBe(
+      "packages/app"
+    )
+    expect(singleDeterministicCdDirectory("cd . && gh pr comment 12 -b ok")).toBe(".")
+    expect(
+      singleDeterministicCdDirectory("cd ../other || cd packages/app && gh pr create")
+    ).toBeNull()
+    expect(singleDeterministicCdDirectory("cd packages/app; gh pr create")).toBeNull()
+    expect(singleDeterministicCdDirectory("cd - && gh pr create")).toBeNull()
+    expect(singleDeterministicCdDirectory("cd ~/repo && gh pr create")).toBeNull()
+    expect(singleDeterministicCdDirectory("cd $TARGET && gh pr create")).toBeNull()
+    expect(singleDeterministicCdDirectory("pushd packages/app && gh pr create")).toBeNull()
+    expect(singleDeterministicCdDirectory("cd a && cd b && gh pr create")).toBeNull()
+
+    expect(
+      ghWriteTargets("cd packages/app && gh pr create --fill", {
+        localRepository: "acme/web",
+        verifiedDirectoryChange: true,
+      })
+    ).toEqual([repositoryTarget("acme/web")])
+    // Environment mutation still beats verifiedDirectoryChange.
+    expect(
+      ghWriteTargets("cd packages/app && GIT_DIR=/other/.git gh pr create --fill", {
+        localRepository: "acme/web",
+        verifiedDirectoryChange: true,
+      })
+    ).toEqual([unknownGithubTarget()])
   })
 })

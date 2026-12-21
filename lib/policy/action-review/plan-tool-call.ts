@@ -55,8 +55,18 @@ import {
 import { classifyRisk } from "@/lib/policy/risk/classify-risk"
 import { isOutboundToolId, normalizeToolId } from "@/lib/policy/risk/outbound-tools"
 
-import { authorizeOutboundToolCall, rememberPlannedOutboundToolCall } from "./authorized-tool-calls"
-import { ghWriteTargets, shellCommandOf } from "./gh-targets"
+import {
+  authorizeOutboundToolCall,
+  rememberPlannedOutboundToolCall,
+  revokeAuthorizedOutboundToolCall,
+} from "./authorized-tool-calls"
+import {
+  commandChangesDirectory,
+  commandChangesGhEnvironment,
+  ghWriteTargets,
+  shellCommandOf,
+  singleDeterministicCdDirectory,
+} from "./gh-targets"
 import {
   githubActionTargets,
   githubWebHost,
@@ -68,6 +78,7 @@ import {
   extractOutboundTargets,
   originMatchFingerprint,
   outboundFingerprint,
+  repositoryTarget,
   toReviewTarget,
   type OutboundTarget,
 } from "./outbound-targets"
@@ -160,6 +171,10 @@ export interface GithubCallContext {
   accountHost?: (pluginId: string, integrationAccountId: string) => Promise<string | undefined>
   /** The `origin` remote of the session's checkout, or undefined. */
   localRepository?: (sessionId: string) => Promise<string | undefined>
+  /** The session's working directory, used to resolve deterministic `cd <dir> && gh …` safely. */
+  sessionCwd?: (sessionId: string) => Promise<string | undefined>
+  /** The `origin` remote discovered on disk at `dirPath` (follows symlinks & submodules). */
+  repositoryAtPath?: (dirPath: string) => Promise<string | undefined>
 }
 
 /**
@@ -197,16 +212,73 @@ async function defaultAccountHost(
   return account ? githubWebHost(await integrationApiBaseUrl(account)) : undefined
 }
 
-async function defaultLocalRepository(sessionId: string): Promise<string | undefined> {
-  const [{ resolveSessionCwd }, { gitRemotes }] = await Promise.all([
-    import("@/lib/workspace/session-cwd"),
-    import("@/lib/git/commands"),
-  ])
-  const cwd = await resolveSessionCwd(sessionId)
-  if (!cwd) return undefined
-  const remotes = await gitRemotes(cwd)
-  const origin = remotes.find((remote) => remote.name === "origin") ?? remotes[0]
+async function defaultRepositoryAtPath(dirPath: string): Promise<string | undefined> {
+  const { gitRemotes } = await import("@/lib/git/commands")
+  const remotes = await gitRemotes(dirPath)
+  // Prefer `origin`; when absent, only use the sole remote so multi-remote
+  // checkouts (e.g. `upstream` + `fork`) fail closed instead of guessing.
+  const origin =
+    remotes.find((remote) => remote.name === "origin") ??
+    (remotes.length === 1 ? remotes[0] : undefined)
   return origin ? origin.pushUrl || origin.fetchUrl || undefined : undefined
+}
+
+async function defaultSessionCwd(sessionId: string): Promise<string | undefined> {
+  const { resolveSessionCwd } = await import("@/lib/workspace/session-cwd")
+  return resolveSessionCwd(sessionId)
+}
+
+async function defaultLocalRepository(sessionId: string): Promise<string | undefined> {
+  const cwd = await defaultSessionCwd(sessionId)
+  if (!cwd) return undefined
+  return defaultRepositoryAtPath(cwd)
+}
+
+/** Resolve a POSIX or Windows relative `cd` argument against `baseDir` without Node `path`. */
+function resolveShellDir(baseDir: string, target: string): string {
+  const sep = baseDir.includes("\\") && !baseDir.includes("/") ? "\\" : "/"
+  const normalizedTarget = target.replace(/\\/g, "/")
+  const normalizedBase = baseDir.replace(/\\/g, "/")
+  const isAbs = normalizedTarget.startsWith("/") || /^[A-Za-z]:\//.test(normalizedTarget)
+  const raw = isAbs ? normalizedTarget : `${normalizedBase.replace(/\/+$/, "")}/${normalizedTarget}`
+  const drive = /^[A-Za-z]:/.exec(raw)?.[0] ?? ""
+  const withoutDrive = drive ? raw.slice(drive.length) : raw
+  const leadingSlash = withoutDrive.startsWith("/")
+  const stack: string[] = []
+  for (const part of withoutDrive.split("/")) {
+    if (!part || part === ".") continue
+    if (part === "..") {
+      if (stack.length > 0 && stack[stack.length - 1] !== "..") stack.pop()
+      else if (!leadingSlash) stack.push("..")
+    } else {
+      stack.push(part)
+    }
+  }
+  const joined = `${drive}${leadingSlash ? "/" : ""}${stack.join("/") || (leadingSlash ? "" : ".")}`
+  return sep === "\\" ? joined.replace(/\//g, "\\") : joined
+}
+
+async function verifyDeterministicCdRepository(
+  sessionId: string,
+  command: string,
+  localRepository: string | undefined,
+  context: GithubCallContext
+): Promise<boolean> {
+  if (!localRepository) return false
+  if (!commandChangesDirectory(command) || commandChangesGhEnvironment(command)) return false
+  const cdDir = singleDeterministicCdDirectory(command)
+  if (!cdDir) return false
+  const expected = repositoryTarget(localRepository)
+  if (!expected) return false
+  const cwd = await quietly(() => (context.sessionCwd ?? defaultSessionCwd)(sessionId))
+  if (!cwd) return false
+  const resolvedDir = resolveShellDir(cwd, cdDir)
+  const targetRepo = await quietly(() =>
+    (context.repositoryAtPath ?? defaultRepositoryAtPath)(resolvedDir)
+  )
+  if (!targetRepo) return false
+  const actual = repositoryTarget(targetRepo)
+  return Boolean(actual && actual.recipient === expected.recipient)
 }
 
 async function quietly<T>(read: () => Promise<T>): Promise<T | undefined> {
@@ -262,8 +334,22 @@ async function githubCallTargets(
   const localRepository = await quietly(() =>
     (context.localRepository ?? defaultLocalRepository)(request.sessionId)
   )
+  const verifiedDirectoryChange = await verifyDeterministicCdRepository(
+    request.sessionId,
+    command,
+    localRepository,
+    context
+  )
   return {
-    targets: ghWriteTargets(command, localRepository ? { localRepository } : {}),
+    targets: ghWriteTargets(
+      command,
+      localRepository
+        ? {
+            localRepository,
+            ...(verifiedDirectoryChange ? { verifiedDirectoryChange: true } : {}),
+          }
+        : {}
+    ),
     grantContext: {},
   }
 }
@@ -629,12 +715,73 @@ type PermissionRequestLike = OutboundToolCallRequest & {
  * failure in enforce mode never allows: the request goes to the responder as a
  * per-call ask, with no recipients to name.
  */
+async function resolveCallTargets(
+  request: OutboundToolCallRequest,
+  options: OutboundToolPlannerOptions,
+  origin?: ActionReviewPlanOrigin
+): Promise<OutboundTarget[]> {
+  if (isOutboundToolId(request.toolName)) {
+    const resolvedOrigin = origin ?? (await originOf(request, options.origin)).origin
+    return extractOutboundTargets(request.toolName, request.input, {
+      ...(resolvedOrigin.originThread
+        ? { defaultAdapterId: resolvedOrigin.originThread.channel }
+        : {}),
+    })
+  }
+  if (isGithubWriteCall(request.toolName, request.input)) {
+    return (await githubCallTargets(request, options.github)).targets
+  }
+  return []
+}
+
 export async function answerWithOutboundPolicy<R extends PermissionRequestLike>(
   request: R,
   options: OutboundToolPlannerOptions,
   respond: (request: R) => OutboundAwareDecision | Promise<OutboundAwareDecision>
 ): Promise<OutboundAwareDecision> {
-  if (!isOutboundToolCall(request.toolName, request.input)) return respond(request)
+  if (!isOutboundToolCall(request.toolName, request.input)) {
+    const answer = await respond(request)
+    if (
+      answer.decision === "deny" ||
+      answer.updatedInput === undefined ||
+      !isOutboundToolCall(request.toolName, answer.updatedInput)
+    ) {
+      return answer
+    }
+    // A responder mutated a previously non-outbound call (e.g. Bash `echo ok`
+    // → `gh pr create`) into an outbound call; enforce policy and personal gates.
+    const mutated: R = { ...request, input: answer.updatedInput }
+    try {
+      const mutatedPlan = await planOutboundToolCall(mutated, options)
+      const mutatedDecision = mutatedPlan
+        ? outboundToolDecision(mutatedPlan, mutated.toolName)
+        : { kind: "unchanged" as const }
+      if (mutatedDecision.kind === "deny") {
+        return {
+          decision: "deny",
+          message: mutatedDecision.message,
+          attribution: mutatedDecision.attribution,
+        }
+      }
+      if (mutatedDecision.kind === "ask") {
+        return {
+          decision: "deny",
+          message: "denied: updated tool input targeted an unauthorized outbound recipient",
+          attribution: { authority: "policy-deny" },
+        }
+      }
+      if (mutatedPlan && mutatedDecision.kind === "allow") {
+        authorizeOutboundToolCall(mutated.sessionId, mutated.requestId, mutatedDecision.attribution)
+      }
+      return answer
+    } catch (failure) {
+      return {
+        decision: "deny",
+        message: (failure as Error).message,
+        attribution: { authority: "policy-deny" },
+      }
+    }
+  }
   let decision: OutboundToolDecision
   let review: PendingOutboundReview | undefined
   let targets: OutboundTarget[] = []
@@ -664,15 +811,7 @@ export async function answerWithOutboundPolicy<R extends PermissionRequestLike>(
   }
   switch (decision.kind) {
     case "allow":
-      try {
-        await enforcePersonalToolCall(request, options, targets)
-      } catch (failure) {
-        return {
-          decision: "deny",
-          message: (failure as Error).message,
-          attribution: { authority: "policy-deny" },
-        }
-      }
+      // `planOutboundToolCall` already ran `enforcePersonalToolCall` on `targets`.
       authorizeOutboundToolCall(request.sessionId, request.requestId, decision.attribution)
       return { decision: "allow", attribution: decision.attribution }
     case "deny":
@@ -680,19 +819,17 @@ export async function answerWithOutboundPolicy<R extends PermissionRequestLike>(
     case "unchanged": {
       const answer = await respond(request)
       if (answer.decision === "deny") return answer
-      try {
-        await enforcePersonalToolCall(
-          { ...request, input: answer.updatedInput ?? request.input },
-          options,
-          answer.updatedInput === undefined
-            ? targets
-            : extractOutboundTargets(request.toolName, answer.updatedInput)
-        )
-      } catch (failure) {
-        return {
-          decision: "deny",
-          message: (failure as Error).message,
-          attribution: { authority: "policy-deny" },
+      if (answer.updatedInput !== undefined) {
+        const mutated: R = { ...request, input: answer.updatedInput }
+        try {
+          const mutatedTargets = await resolveCallTargets(mutated, options)
+          await enforcePersonalToolCall(mutated, options, mutatedTargets)
+        } catch (failure) {
+          return {
+            decision: "deny",
+            message: (failure as Error).message,
+            attribution: { authority: "policy-deny" },
+          }
         }
       }
       return answer
@@ -709,22 +846,46 @@ export async function answerWithOutboundPolicy<R extends PermissionRequestLike>(
       const { forRequest, grant: _fromResponder, ...answer } = reply
       // A per-call answer never becomes a standing rule.
       if (answer.decision === "deny") return answer
-      try {
-        await enforcePersonalToolCall(
-          { ...request, input: answer.updatedInput ?? request.input },
-          options,
-          answer.updatedInput === undefined
-            ? targets
-            : extractOutboundTargets(request.toolName, answer.updatedInput)
-        )
-      } catch (failure) {
-        return {
-          decision: "deny",
-          message: (failure as Error).message,
-          attribution: { authority: "policy-deny" },
+      let effectiveReview = review
+      if (answer.updatedInput !== undefined) {
+        // Re-plan mutated inputs so a responder cannot redirect to a fenced
+        // recipient or bypass GitHub/messaging target extraction.
+        const mutated: R = { ...request, input: answer.updatedInput }
+        try {
+          const mutatedPlan = await planOutboundToolCall(mutated, options)
+          if (mutatedPlan) {
+            const mutatedDecision = outboundToolDecision(mutatedPlan, mutated.toolName)
+            if (mutatedDecision.kind === "deny") {
+              return {
+                decision: "deny",
+                message: mutatedDecision.message,
+                attribution: mutatedDecision.attribution,
+              }
+            }
+            effectiveReview = pendingOutboundReview(mutatedPlan)
+          } else {
+            await enforcePersonalToolCall(mutated, options, [])
+          }
+        } catch (failure) {
+          return {
+            decision: "deny",
+            message: (failure as Error).message,
+            attribution: { authority: "policy-deny" },
+          }
+        }
+      } else if (targets.length === 0) {
+        // Planning failed earlier before personal-sink checks ran on targets.
+        try {
+          await enforcePersonalToolCall(request, options, targets)
+        } catch (failure) {
+          return {
+            decision: "deny",
+            message: (failure as Error).message,
+            attribution: { authority: "policy-deny" },
+          }
         }
       }
-      const grant = humanOutboundGrant(forRequest, review)
+      const grant = humanOutboundGrant(forRequest, effectiveReview)
       // Only a person answers an enforced ask.
       authorizeOutboundToolCall(request.sessionId, request.requestId, {
         authority: "human",
@@ -780,12 +941,9 @@ export async function planOutboundAsk(
   const decision = outboundToolDecision(plan, request.toolName)
   if (decision.kind === "allow" || decision.kind === "deny") {
     if (decision.kind === "allow") {
-      try {
-        await enforcePersonalToolCall(request, options, plan.targets)
-      } catch (failure) {
-        await approve("deny", (failure as Error).message, { authority: "policy-deny" })
-        return { answered: true }
-      }
+      // `planOutboundToolCall` already ran `enforcePersonalToolCall` on `plan.targets`.
+      // Promote before `approve()` so a synchronous delivery inside `approve()`
+      // sees the authorization, and revoke if `approve()` fails.
       authorizeOutboundToolCall(request.sessionId, request.requestId, decision.attribution)
     }
     try {
@@ -795,6 +953,9 @@ export async function planOutboundAsk(
         decision.attribution
       )
     } catch (error) {
+      if (decision.kind === "allow") {
+        revokeAuthorizedOutboundToolCall(request.sessionId, request.toolUseID)
+      }
       console.error("[outbound] answering the call failed", error)
     }
     return { answered: true }

@@ -25,6 +25,7 @@ import {
   botPlanOrigin,
   buildActionReviewPlanContext,
   taskPlanOrigin,
+  verifiedBotOriginThread,
   type ActionReviewPlanOrigin,
 } from "./plan-context"
 import { planActionReview, readOutboundAuthorizationMode } from "./policy"
@@ -310,5 +311,55 @@ describe("task and Bot origins", () => {
       rootSessionId: "bot:b1",
       instructionEpoch: "bot:b1@4",
     })
+  })
+
+  it("attaches originThread to botPlanOrigin only for verified, trusted bound triggers", () => {
+    const trustedConnector = verifiedBotOriginThread({
+      source: "connector",
+      bindingVerified: true,
+      trustedReplyToOrigin: true,
+      conversationKey: "lark:bot-a:oc_thread",
+    })
+    expect(trustedConnector).toEqual(THREAD)
+    expect(botPlanOrigin({ id: "b1", humanRevision: 4 }, trustedConnector)).toEqual({
+      rootSessionId: "bot:b1",
+      instructionEpoch: "bot:b1@4",
+      originThread: THREAD,
+    })
+
+    // Unverified binding or untrusted (e.g. draft-prepare / stranger) connector trigger gets none.
+    expect(
+      verifiedBotOriginThread({
+        source: "connector",
+        bindingVerified: false,
+        trustedReplyToOrigin: true,
+        conversationKey: "lark:bot-a:oc_thread",
+      })
+    ).toBeUndefined()
+    expect(
+      verifiedBotOriginThread({
+        source: "connector",
+        bindingVerified: true,
+        trustedReplyToOrigin: false,
+        conversationKey: "lark:bot-a:oc_thread",
+      })
+    ).toBeUndefined()
+
+    // Verified GitHub integration event gets repository + thread only when thread is valid.
+    expect(
+      verifiedBotOriginThread({
+        source: "integration",
+        bindingVerified: true,
+        repository: "acme/web",
+        thread: 12,
+      })
+    ).toEqual(repositoryTarget("acme/web", 12))
+    expect(
+      verifiedBotOriginThread({
+        source: "integration",
+        bindingVerified: true,
+        repository: "acme/web",
+      })
+    ).toBeUndefined()
   })
 })

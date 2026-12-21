@@ -178,7 +178,7 @@ function splitTopLevel(command: string): string[] {
   return out
 }
 
-/** Index of the `)` matching the `(` at `openIdx`, or -1. Quote-aware. */
+/** Index of the `)` matching the `(` at `openIdx`, or -1. Quote- and escape-aware. */
 function matchParen(text: string, openIdx: number): number {
   let depth = 0
   let inSingle = false
@@ -190,7 +190,22 @@ function matchParen(text: string, openIdx: number): number {
       continue
     }
     if (inDouble) {
-      if (c === '"') inDouble = false
+      if (c === "\\" && i + 1 < text.length) {
+        i++
+        continue
+      }
+      if (c === '"') {
+        inDouble = false
+        continue
+      }
+      if (c === "$" && text[i + 1] === "(") {
+        const nested = matchParen(text, i + 1)
+        if (nested !== -1) i = nested
+      }
+      continue
+    }
+    if (c === "\\" && i + 1 < text.length) {
+      i++
       continue
     }
     if (c === "'") {
@@ -210,10 +225,26 @@ function matchParen(text: string, openIdx: number): number {
   return -1
 }
 
+/** Index of the closing unescaped backtick starting from `fromIdx`, or -1. */
+function findClosingBacktick(text: string, fromIdx: number): number {
+  for (let i = fromIdx; i < text.length; i++) {
+    if (text[i] === "\\" && i + 1 < text.length) {
+      i++
+      continue
+    }
+    if (text[i] === "`") return i
+  }
+  return -1
+}
+
 /**
  * Pull `$(...)`, backtick, and `(...)` spans out of `text`. Returns their
  * inner command strings (for recursive processing) plus a `stripped` copy
  * with each span replaced by a space so the outer head still tokenizes.
+ *
+ * POSIX shells expand `$(...)` and backticks inside double quotes (respecting
+ * `\"`, `\$`, `` \` ``, `\\` escapes), whereas bare `(...)` inside double
+ * quotes and everything inside single quotes stay literal.
  */
 function extractSubstitutions(text: string): { inner: string[]; stripped: string } {
   const inner: string[] = []
@@ -228,8 +259,44 @@ function extractSubstitutions(text: string): { inner: string[]; stripped: string
       continue
     }
     if (inDouble) {
+      if (c === "\\" && i + 1 < text.length) {
+        stripped += c + text[i + 1]
+        i++
+        continue
+      }
+      if (c === '"') {
+        inDouble = false
+        stripped += c
+        continue
+      }
+      if (c === "`") {
+        const end = findClosingBacktick(text, i + 1)
+        if (end === -1) {
+          stripped += c
+          continue
+        }
+        inner.push(text.slice(i + 1, end))
+        i = end
+        stripped += " "
+        continue
+      }
+      if (c === "$" && text[i + 1] === "(") {
+        const close = matchParen(text, i + 1)
+        if (close === -1) {
+          stripped += c
+          continue
+        }
+        inner.push(text.slice(i + 2, close))
+        i = close
+        stripped += " "
+        continue
+      }
       stripped += c
-      if (c === '"') inDouble = false
+      continue
+    }
+    if (c === "\\" && i + 1 < text.length) {
+      stripped += c + text[i + 1]
+      i++
       continue
     }
     if (c === "'") {
@@ -243,7 +310,7 @@ function extractSubstitutions(text: string): { inner: string[]; stripped: string
       continue
     }
     if (c === "`") {
-      const end = text.indexOf("`", i + 1)
+      const end = findClosingBacktick(text, i + 1)
       if (end === -1) {
         stripped += c
         continue
