@@ -82,7 +82,7 @@ README 通过 `MarkdownRenderer` 渲染，对所有非内置插件开启 `untrus
 - **读取：** 数据页只读这些行（`usePluginTelemetry(id, range)`），外加实时来源：速率限制桶、存储估算、定时运行健康度。
 - **推荐：** `generateRecommendations` 也读这些行。
 
-`PluginAnalyticsStore` 及其 `localStorage` 键一并删除。经契约注册表派发的命令暂未计入，这是已知缺口，而非隐藏的缺口。
+`PluginAnalyticsStore` 及其 `localStorage` 键一并删除。命令每次运行只计一次，在实际执行它的路径上计入：清单命令在插件的 `onCommand` 处理时计入；插件自己注册的命令（`ctx.commands`、快捷键、VS Code 扩展命令）在契约注册表处经 `observeCommandExecutions` 计入。指向某个命令或斜杠命令的快捷操作或托盘项，在该目标实际运行处计入（其注册表条目标记为 `forwards`），因此一次点击只计一次；带内联 `run` 的则按其自身计入。被守卫拒绝的运行不计入；由另一个命令调起的命令按其自身的一次运行计入。
 
 ### 4. 权限审计持久化，并可导出
 
@@ -194,7 +194,7 @@ README 通过 `MarkdownRenderer` 渲染，对所有非内置插件开启 `untrus
 
 ## 影响
 
-- **`packages/plugin-contract` 变更：** `PluginManifest.media`、`PluginManifest.configTest`、`PluginCommandContext.configCandidate`、`PluginUserOverrides`、配置校验中的 `$KEYCHAIN` / `$ENV:` 引用字符串、Cogpack schema 2 以及 `AGENT_PACKAGE_HOSTS`。作者工具包的固定版本因此失效，将随下一个 cognia-plugins 版本重建；该版本同时带上目录的 `cogpacks` 数组。
+- **`packages/plugin-contract` 变更：** `PluginManifest.media`、`PluginManifest.configTest`、`PluginCommandContext.configCandidate`、`PluginUserOverrides`、配置校验中的 `$KEYCHAIN` / `$ENV:` 引用字符串、Cogpack schema 2、`AGENT_PACKAGE_HOSTS` 以及命令注册表的 `observeCommandExecutions`。作者工具包的固定版本因此失效，将随下一个 cognia-plugins 版本重建；该版本同时带上目录的 `cogpacks` 数组。
 - **Dexie v281** 新增 `pluginTelemetry` 和 `pluginAuditLog`，两者都已登记在数据治理目录中。
 - **新增桌面命令：** `plugin_read_media_entry`、`plugin_fetch_remote_media`、`plugin_config_read_env` 和 `agent_extension_inventory`。它们都是仅限客户端本地的命令，已登记在命令目录中，无界面 Host 会拒绝它们。
 - **打包的 CSP** 新增 `media-src 'self' blob:`。

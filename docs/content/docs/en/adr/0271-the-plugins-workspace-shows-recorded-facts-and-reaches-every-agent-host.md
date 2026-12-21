@@ -82,7 +82,7 @@ The README renders through `MarkdownRenderer` with `untrusted` set for every plu
 - **Reads:** the Data tab reads only these rows, through `usePluginTelemetry(id, range)`, plus live sources (rate-limit buckets, the storage estimate, scheduled-run health).
 - **Recommendations:** `generateRecommendations` reads the same rows.
 
-`PluginAnalyticsStore` and its `localStorage` key are deleted. Commands dispatched through the contract registry are not counted yet; that is a known gap, not a hidden one.
+`PluginAnalyticsStore` and its `localStorage` key are deleted. A command counts once per run on whichever path ran it: a manifest command where the plugin's `onCommand` handles it, and a command the plugin registered itself (`ctx.commands`, a shortcut, a VS Code extension command) at the contract registry, through `observeCommandExecutions`. A quick action or tray item that names a command or a slash line is counted where that target runs (its registry entry is marked `forwards`), so one click is one call; one with an inline `run` is counted as itself. A run a guard denied is not counted, and a command another one runs counts as its own run.
 
 ### 4. The permission audit is persisted and exportable
 
@@ -194,7 +194,7 @@ The update diff and the transfer install read agent packages too.
 
 ## Consequences
 
-- **`packages/plugin-contract` changes:** `PluginManifest.media`, `PluginManifest.configTest`, `PluginCommandContext.configCandidate`, `PluginUserOverrides`, the `$KEYCHAIN` / `$ENV:` reference strings in config validation, cogpack schema 2 and `AGENT_PACKAGE_HOSTS`. The authoring-kit pin is invalidated and is rebuilt with the next cognia-plugins release, which also carries the catalog's `cogpacks` array.
+- **`packages/plugin-contract` changes:** `PluginManifest.media`, `PluginManifest.configTest`, `PluginCommandContext.configCandidate`, `PluginUserOverrides`, the `$KEYCHAIN` / `$ENV:` reference strings in config validation, cogpack schema 2, `AGENT_PACKAGE_HOSTS` and the command registry's `observeCommandExecutions`. The authoring-kit pin is invalidated and is rebuilt with the next cognia-plugins release, which also carries the catalog's `cogpacks` array.
 - **Dexie v281** adds `pluginTelemetry` and `pluginAuditLog`, both in the data-governance catalog.
 - **New desktop commands:** `plugin_read_media_entry`, `plugin_fetch_remote_media`, `plugin_config_read_env` and `agent_extension_inventory`. They are client-local and listed in the command catalog, and a headless Host refuses them.
 - **The packaged CSP** gains `media-src 'self' blob:`.

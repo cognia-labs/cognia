@@ -6,6 +6,8 @@ import {
 import {
   executeCommandWithOptions,
   invokeGuardedCommand,
+  observeCommandExecutions,
+  type CommandExecutionRecord,
   type UiActionInvokeValue,
 } from "./registry"
 import {
@@ -330,3 +332,110 @@ describe("ui.action.invoke guard (ADR-0189)", () => {
 function flushMicrotasks(): Promise<void> {
   return new Promise((r) => setTimeout(r, 0))
 }
+
+describe("plugin command executions (U08)", () => {
+  let records: CommandExecutionRecord[]
+  let stop: () => void
+  beforeEach(() => {
+    __resetInterceptorRegistryForTesting()
+    __resetInterceptorDispatchForTesting()
+    __resetCommandRegistryForTesting()
+    records = []
+    stop = observeCommandExecutions((record) => records.push(record))
+  })
+
+  const summary = () => records.map(({ pluginId, commandId, ok }) => ({ pluginId, commandId, ok }))
+
+  it("reports each run of a plugin's own command once, from any entry point", async () => {
+    registerCommand({ id: "p.run", pluginId: "p", handler: () => "done" })
+    await executeCommand("p.run")
+    await executeCommandWithOptions("p.run", { origin: "model" })
+    await invokeGuardedCommand(getCommand("p.run")!, { guardArgs: [] })
+    expect(summary()).toEqual([
+      { pluginId: "p", commandId: "p.run", ok: true },
+      { pluginId: "p", commandId: "p.run", ok: true },
+      { pluginId: "p", commandId: "p.run", ok: true },
+    ])
+    expect(records[0].durationMs).toBeGreaterThanOrEqual(0)
+  })
+
+  it("reports a failed run with what the handler threw, and still throws it", async () => {
+    const failure = new TypeError("bad input")
+    registerCommand({
+      id: "p.fail",
+      pluginId: "p",
+      handler: () => {
+        throw failure
+      },
+    })
+    await expect(executeCommand("p.fail")).rejects.toBe(failure)
+    expect(records).toEqual([
+      expect.objectContaining({ pluginId: "p", commandId: "p.fail", ok: false, error: failure }),
+    ])
+  })
+
+  it("counts a nested command once and the outer one once", async () => {
+    registerCommand({ id: "p.inner", pluginId: "p", handler: () => undefined })
+    registerCommand({
+      id: "p.outer",
+      pluginId: "p",
+      handler: async () => {
+        await executeCommand("p.inner")
+      },
+    })
+    await executeCommand("p.outer")
+    expect(summary().map((record) => record.commandId)).toEqual(["p.inner", "p.outer"])
+  })
+
+  it("counts a forwarding entry's run only at the command it reaches", async () => {
+    registerCommand({ id: "p.target", pluginId: "p", handler: () => "done" })
+    registerCommand({
+      id: "_qa:p:target",
+      pluginId: "p",
+      forwards: true,
+      handler: () => executeCommand("p.target"),
+    })
+    await expect(executeCommand("_qa:p:target")).resolves.toBe("done")
+    expect(summary()).toEqual([{ pluginId: "p", commandId: "p.target", ok: true }])
+  })
+
+  it("reports nothing for a run a guard denied, a host command, or a manifest command", async () => {
+    registerCommand({ id: "host.cmd", pluginId: null, handler: () => undefined })
+    await executeCommand("host.cmd")
+    // A manifest command reached from a quick action: its `onCommand` dispatch reports it.
+    await invokeGuardedCommand({ id: "p.manifest", pluginId: "p", handler: () => undefined }, {})
+    registerCommand({ id: "p.denied", pluginId: "p", handler: jest.fn() })
+    registerInterceptor({
+      registrationId: "deny",
+      pluginId: "policy",
+      pluginInstanceId: "policy#1",
+      generation: 1,
+      realmId: "global",
+      pointId: "ui.action.invoke",
+      semantic: "guard",
+      trustTier: "community",
+      order: {},
+      timeoutMs: 500,
+      handler: (() => ({ decision: "deny", reason: "policy" })) as never,
+      source: "interceptors",
+      runtime: "frontend",
+    })
+    await expect(executeCommand("p.denied")).rejects.toThrow(/deny/)
+    expect(records).toEqual([])
+  })
+
+  it("never lets an observer change the command's result, and stops when disposed", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined)
+    const unobserve = observeCommandExecutions(() => {
+      throw new Error("observer bug")
+    })
+    registerCommand({ id: "p.run", pluginId: "p", handler: () => "done" })
+    await expect(executeCommand("p.run")).resolves.toBe("done")
+    expect(warn).toHaveBeenCalled()
+    unobserve()
+    stop()
+    await executeCommand("p.run")
+    expect(records).toHaveLength(1)
+    warn.mockRestore()
+  })
+})

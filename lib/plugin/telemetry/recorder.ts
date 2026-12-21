@@ -2,10 +2,12 @@
  * The write half of plugin telemetry: what the plugin detail Data tab reads
  * through `./query.ts`.
  *
- * Three seams report calls here: every `ctx.*` API call (the governed
+ * Four seams report calls here: every `ctx.*` API call (the governed
  * context's metadata-only audit, `recordPluginApiAudit`), every agent tool
- * execution (`lib/plugin/core/invoke-plugin-tool.ts`), and every manifest
- * command a plugin handles (`PluginLifecycleHooks.dispatchOnCommand`).
+ * execution (`lib/plugin/core/invoke-plugin-tool.ts`), every manifest command
+ * a plugin handles (`PluginLifecycleHooks.dispatchOnCommand`), and every
+ * command a plugin registered itself, however it was invoked (the command
+ * registry's `observeCommandExecutions`).
  *
  * Calls are folded into hourly deltas in memory and merged into
  * `pluginTelemetry` in one transaction per flush. A flush is scheduled
@@ -27,6 +29,7 @@ import {
   subscribePluginApiAudit,
   type PluginApiAuditEvent,
 } from "@/lib/plugin/contracts/interface-catalog"
+import { observeCommandExecutions } from "@/lib/plugin/commands/registry"
 import type { PluginTelemetryChannel, PluginTelemetryDelta } from "@/lib/db/plugin-telemetry"
 import { emptyLatencyBuckets, latencyBucketIndex, normalizeDurationMs } from "./latency"
 
@@ -318,8 +321,24 @@ export function recordPluginTelemetry(event: PluginTelemetryEvent): void {
 export function startPluginTelemetry(): () => void {
   if (stopActive) return stopActive
   const active = getPluginTelemetryRecorder()
-  const unsubscribe = subscribePluginApiAudit((event) => {
+  const unsubscribeAudit = subscribePluginApiAudit((event) => {
     active.record(apiAuditToTelemetry(event))
+  })
+  // Commands a plugin registered itself; its manifest commands are reported
+  // by `PluginLifecycleHooks.dispatchOnCommand`.
+  const unobserveCommands = observeCommandExecutions((execution) => {
+    active.record({
+      pluginId: execution.pluginId,
+      channel: "command",
+      name: execution.commandId,
+      durationMs: execution.durationMs,
+      ok: execution.ok,
+      ...(execution.ok
+        ? {}
+        : {
+            errorCode: execution.error instanceof Error ? execution.error.name : "UNKNOWN",
+          }),
+    })
   })
   const flushNow = () => void active.flush()
   const onVisibility = () => {
@@ -334,7 +353,8 @@ export function startPluginTelemetry(): () => void {
   const pruneTimer = setTimeout(() => void active.pruneIfDue(), TELEMETRY_FLUSH_DELAY_MS)
   unrefTimer(pruneTimer)
   stopActive = () => {
-    unsubscribe()
+    unsubscribeAudit()
+    unobserveCommands()
     clearTimeout(pruneTimer)
     if (hasWindow) window.removeEventListener("pagehide", flushNow)
     if (hasDocument) document.removeEventListener("visibilitychange", onVisibility)

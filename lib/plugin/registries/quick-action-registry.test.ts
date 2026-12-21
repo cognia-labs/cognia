@@ -19,7 +19,9 @@ import {
   executeCommand,
   getCommand,
   getCommands,
+  observeCommandExecutions,
   registerCommand,
+  type CommandExecutionRecord,
 } from "@/lib/plugin/commands/registry"
 import { registerSlashCommand, unregisterSlashCommand } from "@/lib/slash-commands/registry"
 import {
@@ -194,6 +196,37 @@ describe("runQuickAction", () => {
       await expect(runQuickAction(getQuickAction("plug-a:y")!)).rejects.toThrow(/plug-b.open/)
       expect(foreign).not.toHaveBeenCalled()
     } finally {
+      usePluginStore.setState({ plugins: {} as never })
+    }
+  })
+
+  it("counts a click once: an inline run as the action, a named target at that target (U08)", async () => {
+    const records: CommandExecutionRecord[] = []
+    const stop = observeCommandExecutions((record) => records.push(record))
+    const manifestExecute = jest.fn(async () => undefined)
+    usePluginStore.setState({
+      plugins: {
+        "plug-a": { commands: [{ id: "plug-a.open", name: "Open", execute: manifestExecute }] },
+      } as never,
+    })
+    try {
+      registerCommand({ id: "plug-a.target", pluginId: "plug-a", handler: () => undefined })
+      registerQuickAction("plug-a", { id: "inline", title: "Inline", run: () => {} })
+      registerQuickAction("plug-a", { id: "named", title: "Named", command: "plug-a.target" })
+      // A manifest command's run is reported by its `onCommand` dispatch.
+      registerQuickAction("plug-a", { id: "manifest", title: "Manifest", command: "plug-a.open" })
+
+      await executeCommand(getQuickAction("plug-a:inline")!.commandId)
+      await executeCommand(getQuickAction("plug-a:named")!.commandId)
+      await executeCommand(getQuickAction("plug-a:manifest")!.commandId)
+
+      expect(manifestExecute).toHaveBeenCalledTimes(1)
+      expect(records.map((record) => record.commandId)).toEqual([
+        getQuickAction("plug-a:inline")!.commandId,
+        "plug-a.target",
+      ])
+    } finally {
+      stop()
       usePluginStore.setState({ plugins: {} as never })
     }
   })

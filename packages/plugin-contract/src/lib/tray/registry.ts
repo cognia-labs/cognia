@@ -64,6 +64,8 @@ export function registerTrayItem(item: PluginTrayItem): void {
       category: item.category ?? "plugins",
       pluginId: item.pluginId,
       when: item.when,
+      // A `command` / `slash` target reports its own run.
+      forwards: !item.run,
       handler: async () => {
         if (item.run) {
           await item.run()

@@ -41,6 +41,12 @@ export interface CommandRegistration {
   when?: string
   /** The handler function. */
   handler: CommandHandler
+  /**
+   * The handler only hands the run to another command or a slash line, which
+   * reports the run itself (a quick action or tray item that names a target).
+   * Telemetry does not count this entry, so one click is one call.
+   */
+  forwards?: boolean
 }
 
 export type CommandRegistryEventType = "register" | "unregister"
@@ -216,7 +222,7 @@ export async function executeCommandWithOptions<T = unknown>(
  * so they cannot skip the policy a registered command would meet.
  */
 export async function invokeGuardedCommand<T = unknown>(
-  entry: Pick<CommandRegistration, "id" | "pluginId" | "handler">,
+  entry: Pick<CommandRegistration, "id" | "pluginId" | "handler" | "forwards">,
   options: ExecuteCommandOptions,
   ...args: unknown[]
 ): Promise<T> {
@@ -234,8 +240,75 @@ export async function invokeGuardedCommand<T = unknown>(
   }
   const assertDispatch = options.beforeDispatch ? await options.beforeDispatch() : undefined
   assertDispatch?.()
-  const result = await entry.handler(...args)
-  return result as T
+  // A plugin's own registered command is reported here, the one boundary its
+  // palette, shortcut, API and quick-action invocations share. A manifest
+  // command reached from a quick action is not a registry entry: the plugin's
+  // `onCommand` dispatch reports it. An entry that only forwards is reported
+  // by the command it reaches.
+  const observed =
+    executionObservers.size > 0 &&
+    !!entry.pluginId &&
+    !entry.forwards &&
+    registry.get(entry.id) === entry
+  const startedAt = observed ? now() : 0
+  try {
+    const result = await entry.handler(...args)
+    if (observed) notifyExecution(entry, startedAt, true)
+    return result as T
+  } catch (error) {
+    if (observed) notifyExecution(entry, startedAt, false, error)
+    throw error
+  }
+}
+
+/** A plugin-owned command's handler finished (ADR-0271 telemetry). */
+export interface CommandExecutionRecord {
+  pluginId: string
+  commandId: string
+  durationMs: number
+  ok: boolean
+  /** What the handler threw, when it failed. */
+  error?: unknown
+}
+
+export type CommandExecutionObserver = (record: CommandExecutionRecord) => void
+
+const executionObservers = new Set<CommandExecutionObserver>()
+
+const now = () => globalThis.performance?.now() ?? Date.now()
+
+function notifyExecution(
+  entry: Pick<CommandRegistration, "id" | "pluginId">,
+  startedAt: number,
+  ok: boolean,
+  error?: unknown
+): void {
+  const record: CommandExecutionRecord = {
+    pluginId: entry.pluginId!,
+    commandId: entry.id,
+    durationMs: Math.max(0, now() - startedAt),
+    ok,
+    ...(ok ? {} : { error }),
+  }
+  for (const observer of executionObservers) {
+    try {
+      observer(record)
+    } catch (err) {
+      // An observer never changes what the command returned or threw.
+      console.warn("Command execution observer threw:", err)
+    }
+  }
+}
+
+/**
+ * Observe every finished handler of a plugin-owned registered command, once
+ * per invocation. The host's telemetry installs one. Returns its disposer.
+ */
+export function observeCommandExecutions(observer: CommandExecutionObserver): () => void {
+  executionObservers.add(observer)
+  return () => {
+    executionObservers.delete(observer)
+  }
 }
 
 export function subscribeCommandRegistry(listener: CommandRegistryListener): () => void {
@@ -260,6 +333,7 @@ export function subscribeCommandRegistry(listener: CommandRegistryListener): () 
 export function __resetCommandRegistryForTesting(): void {
   registry.clear()
   listeners.clear()
+  executionObservers.clear()
 }
 
 export class CommandNotFoundError extends Error {

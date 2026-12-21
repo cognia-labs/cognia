@@ -202,6 +202,9 @@ export function registerQuickAction(pluginId: string, action: PluginQuickActionI
     category: action.category ?? "plugins",
     pluginId,
     when: action.when,
+    // A `command` / `slash` target reports its own run; only an inline `run`
+    // is counted here.
+    forwards: !action.run,
     handler: () => runQuickAction(entry),
   })
 

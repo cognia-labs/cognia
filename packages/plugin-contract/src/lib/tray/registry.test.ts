@@ -7,11 +7,37 @@ import {
   getTrayItem,
   subscribeTrayItems,
   __resetTrayRegistryForTesting,
+  trayItemCommandId,
 } from "./registry"
+import {
+  executeCommand,
+  observeCommandExecutions,
+  registerCommand,
+  type CommandExecutionRecord,
+} from "../plugin/commands/registry"
 
 afterEach(() => __resetTrayRegistryForTesting())
 
 describe("plugin tray registry", () => {
+  it("counts a click once: an inline run as the item, a named command at that command (U08)", async () => {
+    const records: CommandExecutionRecord[] = []
+    const stop = observeCommandExecutions((record) => records.push(record))
+    const disposeTarget = registerCommand({ id: "p.target", pluginId: "p", handler: () => {} })
+    try {
+      registerTrayItem({ id: "p:inline", pluginId: "p", label: "Inline", run: () => {} })
+      registerTrayItem({ id: "p:named", pluginId: "p", label: "Named", command: "p.target" })
+      await executeCommand(trayItemCommandId("p:inline"))
+      await executeCommand(trayItemCommandId("p:named"))
+      expect(records.map((record) => record.commandId)).toEqual([
+        trayItemCommandId("p:inline"),
+        "p.target",
+      ])
+    } finally {
+      stop()
+      disposeTarget()
+    }
+  })
+
   it("register / get round-trips", () => {
     registerTrayItem({ id: "p:a", pluginId: "p", label: "A" })
     expect(getTrayItem("p:a")?.label).toBe("A")

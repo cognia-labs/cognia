@@ -6,6 +6,11 @@ import {
 } from "@/lib/plugin/contracts/interface-catalog"
 import type { PluginTelemetryDelta } from "@/lib/db/plugin-telemetry"
 import {
+  __resetCommandRegistryForTesting,
+  executeCommand,
+  registerCommand,
+} from "@/lib/plugin/commands/registry"
+import {
   HOUR_MS,
   MAX_PENDING_TELEMETRY_ROWS,
   PluginTelemetryRecorder,
@@ -323,6 +328,34 @@ describe("singleton lifecycle", () => {
       dataClassification: "internal",
     })
     expect(getPluginTelemetryRecorder().pendingFor("p")).toEqual([])
+  })
+
+  it("records a command a plugin registered itself, once per run, while started (U08)", async () => {
+    startPluginTelemetry()
+    registerCommand({ id: "p.ok", pluginId: "p", handler: () => undefined })
+    registerCommand({
+      id: "p.fail",
+      pluginId: "p",
+      handler: () => {
+        throw new RangeError("out of range")
+      },
+    })
+    await executeCommand("p.ok")
+    await expect(executeCommand("p.fail")).rejects.toThrow("out of range")
+    expect(getPluginTelemetryRecorder().pendingFor("p")).toEqual([
+      expect.objectContaining({ channel: "command", name: "p.ok", calls: 1, failures: 0 }),
+      expect.objectContaining({
+        channel: "command",
+        name: "p.fail",
+        calls: 1,
+        failures: 1,
+        lastErrorCode: "RangeError",
+      }),
+    ])
+    await stopPluginTelemetry()
+    await executeCommand("p.ok")
+    expect(getPluginTelemetryRecorder().pendingFor("p")).toEqual([])
+    __resetCommandRegistryForTesting()
   })
 
   it("deletes a plugin's stored rows and its unwritten deltas", async () => {
