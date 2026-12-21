@@ -136,6 +136,10 @@ pub async fn run_command_handler(
     };
 
     cmd.stdin(Stdio::piped());
+    // Mark child processes spawned by Cognia's own hook runner so Fleet
+    // forwarder scripts (claude-hook.sh / codex-hook.sh) exit immediately
+    // instead of reporting Cognia's own sessions as external agents.
+    cmd.env("COGNIA_HOOK_RUNNER", "1");
     if let Some(dir) = cwd.filter(|dir| !dir.is_empty()) {
         cmd.current_dir(dir);
     }
@@ -843,5 +847,21 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(3)).await;
         assert!(root.path().join("started").exists());
         assert!(!root.path().join("late").exists());
+    }
+
+    #[tokio::test]
+    async fn command_handler_stamps_cognia_hook_runner_env() {
+        let cmd = if cfg!(windows) {
+            "echo runner=%COGNIA_HOOK_RUNNER%"
+        } else {
+            "printf 'runner=%s' \"$COGNIA_HOOK_RUNNER\""
+        };
+        let outcome = run_command_handler(cmd, Some(5), false, None, "{}").await;
+        match outcome {
+            HookOutcome::AllowWithContext { additional_context } => {
+                assert_eq!(additional_context.trim(), "runner=1");
+            }
+            other => panic!("expected AllowWithContext(runner=1), got {other:?}"),
+        }
     }
 }

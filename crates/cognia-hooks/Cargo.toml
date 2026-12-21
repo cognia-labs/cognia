@@ -35,7 +35,8 @@ cognia-net = { path = "../cognia-net" }
 tauri = { workspace = true, optional = true }
 reqwest.workspace = true
 # `rt`: the trust commands read and write the file on the blocking pool.
-tokio = { workspace = true, features = ["io-util", "process", "rt", "time"] }
+# `net`: a loopback webhook resolves `localhost` before it pins the address.
+tokio = { workspace = true, features = ["io-util", "net", "process", "rt", "time"] }
 regex.workspace = true
 # Hook matchers follow JavaScript regex semantics (lookaround, backreferences),
 # as the TypeScript kernel's `RegExp` does (`hooks/matcher-conformance.json`).
@@ -59,7 +60,7 @@ tempfile.workspace = true
 # Tauri's own resource resolver, so the bundle test checks where `bundle.resources`
 # really places the hook scripts rather than restating the `_up_` rule.
 tauri-utils = { version = "2.10", features = ["resources"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
 
 [lints]
 workspace = true

@@ -19,7 +19,8 @@ use super::audit::HookEntryAudit;
 use super::trust::{TrustError, TrustListing, TrustRevocation, TrustStatus, TrustStore};
 use super::{
     hook_event_name, load_effective_settings, managed_events_for, run_session_scoped,
-    run_tool_scoped, HookAgentIdentity, HookDecision, HookEvent,
+    run_tool_scoped, without_native_claude_settings, HookAgentIdentity, HookDecision, HookEvent,
+    NativeClaudeSettingsMode,
 };
 
 /// Wire shape returned to TS. `block` set ⇒ the caller should treat the action
@@ -83,7 +84,13 @@ pub async fn managed_hook_events(
 ///   is tested against. Optional so a caller that genuinely has no identity
 ///   (and accepts never matching a narrowed hook) can omit it.
 /// - `payload`: event-specific fields merged into the hook payload `fields`.
+/// - `native_claude_settings`: when this external agent is Claude Code running
+///   its own Claude settings natively (`"shared"` or `"isolated"`), omit only
+///   the plain Claude settings groups it already runs itself while keeping
+///   `.cognia/config.json`, `plugin`, `builtin`, `managed-failure`, and
+///   Cognia-extended groups.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
+#[allow(clippy::too_many_arguments)]
 pub async fn run_agent_hook(
     event: String,
     session_id: String,
@@ -92,11 +99,16 @@ pub async fn run_agent_hook(
     agent_kind: Option<String>,
     agent_ref: Option<String>,
     payload: Option<Value>,
+    native_claude_settings: Option<NativeClaudeSettingsMode>,
 ) -> Result<HookDecisionDto, String> {
     let Some(hook_event) = parse_event(&event) else {
         return Err(format!("unknown hook event: {event}"));
     };
-    let settings = load_effective_settings(cwd.as_deref());
+    let loaded = load_effective_settings(cwd.as_deref());
+    let settings = match native_claude_settings {
+        Some(mode) => without_native_claude_settings(&loaded, mode),
+        None => loaded,
+    };
     let resolved_cwd = &settings.trusted_cwd;
     let fields = payload.unwrap_or(Value::Null);
     let identity = HookAgentIdentity {
@@ -272,5 +284,69 @@ mod tests {
         assert!(json.contains("additionalContext"));
         assert!(!json.contains("additional_context"));
         assert!(json.contains(r#""audit":[]"#));
+    }
+
+    #[test]
+    fn without_native_claude_settings_keeps_cognia_config_managed_failure_and_extensions() {
+        let mut settings = crate::settings::EffectiveSettings {
+            // What `load_effective_settings_from` records: `$CLAUDE_CONFIG_DIR`
+            // stands in for `~/.claude` here.
+            claude_settings_origins: vec![
+                "/home/u/.config/claude/settings.json".into(),
+                "/repo/.claude/settings.json".into(),
+                "/repo/.claude/settings.local.json".into(),
+            ],
+            ..Default::default()
+        };
+        settings.merged.hooks = Some(serde_json::json!({
+            "PreToolUse": [
+                { "source": "managed", "origin": "managed-failure", "hooks": [{ "type": "managed-failure", "reason": "corrupt" }] },
+                { "source": "managed", "origin": "/etc/claude-code/managed-settings.json", "hooks": [{ "type": "command", "command": "plain-managed" }] },
+                { "source": "managed", "origin": "/etc/claude-code/managed-settings.json", "toolKinds": "execute", "hooks": [{ "type": "command", "command": "cognia-managed" }] },
+                { "source": "user", "origin": "/home/u/.config/claude/settings.json", "hooks": [{ "type": "command", "command": "claude-user" }] },
+                { "source": "user", "origin": "/home/u/.cognia/config.json", "hooks": [{ "type": "command", "command": "cognia-user" }] },
+                // Named settings.json, but not a file the scopes were read from.
+                { "source": "user", "origin": "/home/u/tools/settings.json", "hooks": [{ "type": "command", "command": "other-user" }] },
+                { "source": "project", "origin": "/repo/.claude/settings.json", "hooks": [{ "type": "command", "command": "claude-project" }] },
+                { "source": "project", "origin": "/repo/.cognia/config.json", "hooks": [{ "type": "command", "command": "cognia-project" }] },
+                { "source": "local", "origin": "/repo/.claude/settings.local.json", "hooks": [{ "type": "command", "command": "claude-local" }] },
+                { "source": "plugin", "origin": "sec-plugin", "hooks": [{ "type": "command", "command": "pl" }] },
+                { "source": "builtin", "origin": "command-auth-gate", "hooks": [{ "type": "command", "command": "b" }] }
+            ]
+        }));
+        let shared = without_native_claude_settings(&settings, NativeClaudeSettingsMode::Shared);
+        let shared_hooks = shared.merged.hooks.unwrap();
+        let shared_origins: Vec<&str> = shared_hooks["PreToolUse"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["origin"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            shared_origins,
+            [
+                "managed-failure",
+                "/etc/claude-code/managed-settings.json", // kept because toolKinds is Cognia-only
+                "/home/u/.cognia/config.json",
+                "/home/u/tools/settings.json",
+                "/repo/.cognia/config.json",
+                "sec-plugin",
+                "command-auth-gate",
+            ]
+        );
+
+        let isolated =
+            without_native_claude_settings(&settings, NativeClaudeSettingsMode::Isolated);
+        let isolated_hooks = isolated.merged.hooks.unwrap();
+        let isolated_origins: Vec<&str> = isolated_hooks["PreToolUse"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["origin"].as_str().unwrap())
+            .collect();
+        assert!(isolated_origins.contains(&"/home/u/.config/claude/settings.json"));
+        assert!(isolated_origins.contains(&"/repo/.claude/settings.local.json"));
+        assert!(isolated_origins.contains(&"/repo/.claude/settings.json"));
+        assert!(isolated_origins.contains(&"managed-failure"));
     }
 }

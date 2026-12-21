@@ -234,6 +234,10 @@ pub struct EffectiveHooks {
     /// Set when a managed scope could not be read: every event that can block
     /// then blocks with this reason ([`with_managed_failure`]).
     pub managed_failure: Option<String>,
+    /// Merged `allowedHttpHookUrls` allowlist from `managed`/`user` settings,
+    /// when declared (`managed` sets the ceiling; `user` may only narrow, and an
+    /// entry survives when the other scope's patterns cover it).
+    pub allowed_http_hook_urls: Option<Vec<String>>,
     pub diagnostics: Vec<HookDiagnostic>,
 }
 
@@ -296,6 +300,7 @@ fn clean_handler(
     layer: &Usable<'_>,
     event: &str,
     diagnostics: &mut Diagnostics,
+    allowed_env_ceiling: Option<&[String]>,
 ) -> Option<Map<String, Value>> {
     use DiagnosticSeverity::*;
     use HookDiagnosticCode::*;
@@ -398,6 +403,56 @@ fn clean_handler(
             Some("onFailure must be \"continue\" or \"block\"".into()),
         ),
     }
+    // Security boundary for `allowedEnvVars`: project, local, and plugin HTTP
+    // hooks cannot self-grant access to arbitrary host environment secrets.
+    // They may read only variables granted by managed/user `httpHookAllowedEnvVars`.
+    if handler_type == "http" || handler_type == "webhook" {
+        // The handler refuses these URLs on every call; say so when the
+        // configuration loads instead of only in the per-run failure.
+        if let Some(refusal) = record
+            .get("url")
+            .and_then(Value::as_str)
+            .and_then(crate::webhook::hook_url_refusal)
+        {
+            at(diagnostics, InvalidHandler, Warning, Some(refusal.into()));
+        }
+        if let Some(raw_vars) = handler.remove("allowedEnvVars") {
+            match raw_vars.as_array() {
+                Some(items) if items.iter().all(Value::is_string) => {
+                    let vars: Vec<String> = items
+                        .iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect();
+                    let filtered = if layer.source != HookSource::Managed
+                        && layer.source != HookSource::User
+                    {
+                        let ceiling = allowed_env_ceiling.unwrap_or(&[]);
+                        vars.into_iter()
+                            .filter(|v| ceiling.iter().any(|allowed| allowed == v))
+                            .collect::<Vec<_>>()
+                    } else if let Some(ceiling) = allowed_env_ceiling {
+                        vars.into_iter()
+                            .filter(|v| ceiling.iter().any(|allowed| allowed == v))
+                            .collect::<Vec<_>>()
+                    } else {
+                        vars
+                    };
+                    if !filtered.is_empty() {
+                        handler.insert(
+                            "allowedEnvVars".into(),
+                            Value::Array(filtered.into_iter().map(Value::String).collect()),
+                        );
+                    }
+                }
+                _ => at(
+                    diagnostics,
+                    InvalidSetting,
+                    Warning,
+                    Some("allowedEnvVars must be an array of strings".into()),
+                ),
+            }
+        }
+    }
     Some(handler)
 }
 
@@ -426,6 +481,7 @@ fn merge_groups(
     out: &mut Map<String, Value>,
     seen: &mut HashSet<String>,
     diagnostics: &mut Diagnostics,
+    allowed_env_ceiling: Option<&[String]>,
 ) {
     use DiagnosticSeverity::*;
     use HookDiagnosticCode::*;
@@ -480,7 +536,9 @@ fn merge_groups(
             let matcher = matcher.and_then(Value::as_str);
             let mut handlers = Vec::new();
             for raw_handler in handlers_raw {
-                let Some(handler) = clean_handler(raw_handler, layer, event, diagnostics) else {
+                let Some(handler) =
+                    clean_handler(raw_handler, layer, event, diagnostics, allowed_env_ceiling)
+                else {
                     continue;
                 };
                 // Audit ids omit header values. Compare the full rule only in memory.
@@ -536,6 +594,44 @@ fn merge_groups(
                 dst.push(Value::Object(next));
             }
         }
+    }
+}
+
+fn string_list_setting(
+    layer: &Usable<'_>,
+    key: &str,
+    diagnostics: &mut Diagnostics,
+) -> Option<Vec<String>> {
+    let value = layer.settings.get(key)?;
+    match value.as_array() {
+        Some(items) if items.iter().all(Value::is_string) => Some(
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect(),
+        ),
+        _ => {
+            diagnostics.push(
+                HookDiagnosticCode::InvalidSetting,
+                DiagnosticSeverity::Warning,
+                layer.source,
+                layer.origin,
+                None,
+                Some(format!("{key} must be an array of strings")),
+            );
+            None
+        }
+    }
+}
+
+/// Exact-name intersection, for lists whose entries are names, not patterns.
+fn narrow_allowlist(current: Option<Vec<String>>, next: Vec<String>) -> Vec<String> {
+    match current {
+        None => next,
+        Some(existing) => existing
+            .into_iter()
+            .filter(|item| next.iter().any(|allowed| allowed == item))
+            .collect(),
     }
 }
 
@@ -662,6 +758,53 @@ pub fn merge_hook_layers(layers: &[HookLayer], builtins: &[BuiltinEntry]) -> Eff
         }
     }
 
+    // HTTP hook security ceilings (`allowedHttpHookUrls` and
+    // `httpHookAllowedEnvVars`): managed sets the hard ceiling; user may only
+    // narrow; project/local/plugin cannot declare them.
+    let mut allowed_http_hook_urls: Option<Vec<String>> = None;
+    let mut allowed_env_ceiling: Option<Vec<String>> = None;
+    for layer in &usable {
+        let urls = string_list_setting(layer, "allowedHttpHookUrls", &mut diagnostics);
+        let env_vars = string_list_setting(layer, "httpHookAllowedEnvVars", &mut diagnostics);
+        if layer.source == HookSource::Managed || layer.source == HookSource::User {
+            // URL entries are patterns: a user entry inside a managed wildcard
+            // narrows it rather than vanishing because the strings differ.
+            if let Some(urls) = urls {
+                allowed_http_hook_urls = Some(crate::webhook::narrow_allowed_http_hook_urls(
+                    allowed_http_hook_urls,
+                    urls,
+                ));
+            }
+            if let Some(env_vars) = env_vars {
+                allowed_env_ceiling = Some(narrow_allowlist(allowed_env_ceiling, env_vars));
+            }
+        } else {
+            if urls.is_some() {
+                diagnostics.push(
+                    InvalidSetting,
+                    Warning,
+                    layer.source,
+                    layer.origin,
+                    None,
+                    Some("allowedHttpHookUrls is honoured only in managed or user settings".into()),
+                );
+            }
+            if env_vars.is_some() {
+                diagnostics.push(
+                    InvalidSetting,
+                    Warning,
+                    layer.source,
+                    layer.origin,
+                    None,
+                    Some(
+                        "httpHookAllowedEnvVars is honoured only in managed or user settings"
+                            .into(),
+                    ),
+                );
+            }
+        }
+    }
+
     let mut hooks = Map::new();
     let mut seen = HashSet::new();
     if !disable_all {
@@ -684,7 +827,13 @@ pub fn merge_hook_layers(layers: &[HookLayer], builtins: &[BuiltinEntry]) -> Eff
                     continue;
                 }
             }
-            merge_groups(layer, &mut hooks, &mut seen, &mut diagnostics);
+            merge_groups(
+                layer,
+                &mut hooks,
+                &mut seen,
+                &mut diagnostics,
+                allowed_env_ceiling.as_deref(),
+            );
         }
     }
 
@@ -775,6 +924,7 @@ pub fn merge_hook_layers(layers: &[HookLayer], builtins: &[BuiltinEntry]) -> Eff
         hooks,
         enabled_builtins,
         managed_failure,
+        allowed_http_hook_urls,
         diagnostics: diagnostics.0,
     }
 }
@@ -924,29 +1074,147 @@ pub fn read_settings_layers(
     read_settings_layers_with_config_dir(managed_dir, None, home, trusted_cwd)
 }
 
-/// [`read_settings_layers`] with an explicit `$CLAUDE_CONFIG_DIR` override.
+/// True when a handler entry belongs to Cognia's Fleet forwarder
+/// (`claude-hook.sh` or `codex-hook.sh` under `agent-monitor/`). Mirrors
+/// `isFleetHookHandler` and `cli/src/hooks/load-hooks.ts:withoutFleetHookGroups`.
+fn is_fleet_hook_handler(handler: &Value) -> bool {
+    let Some(record) = handler.as_object() else {
+        return false;
+    };
+    if record.get("type").and_then(Value::as_str) != Some("command") {
+        return false;
+    }
+    let Some(command) = record.get("command").and_then(Value::as_str) else {
+        return false;
+    };
+    let normalized = command.replace('\\', "/").to_ascii_lowercase();
+    normalized.contains("agent-monitor/claude-hook.sh")
+        || normalized.contains("agent-monitor/codex-hook.sh")
+}
+
+/// Remove Cognia's Fleet monitor forwarder handlers from a settings document
+/// while preserving any co-located non-Fleet user handlers in the same group.
+pub fn without_fleet_hook_groups(settings: Value) -> Value {
+    let Value::Object(mut root) = settings else {
+        return settings;
+    };
+    let Some(Value::Object(hooks)) = root.get("hooks").cloned() else {
+        return Value::Object(root);
+    };
+    let mut filtered = Map::with_capacity(hooks.len());
+    for (event, groups) in hooks {
+        let next = match groups {
+            Value::Array(items) => Value::Array(
+                items
+                    .into_iter()
+                    .filter_map(|mut group| {
+                        let Some(handlers) = group
+                            .as_object_mut()
+                            .and_then(|g| g.get_mut("hooks"))
+                            .and_then(Value::as_array_mut)
+                        else {
+                            return Some(group);
+                        };
+                        handlers.retain(|h| !is_fleet_hook_handler(h));
+                        (!handlers.is_empty()).then_some(group)
+                    })
+                    .collect(),
+            ),
+            other => other,
+        };
+        filtered.insert(event, next);
+    }
+    root.insert("hooks".into(), Value::Object(filtered));
+    Value::Object(root)
+}
+
+/// Compare two filesystem paths resolving symlinks and relative segments (and
+/// case-folding on Windows/macOS) so symlinked `$HOME` aliases do not load the
+/// user file a second time as a project layer.
+fn same_settings_path(a: Option<&Path>, b: &Path) -> bool {
+    let Some(a) = a else {
+        return false;
+    };
+    if a == b {
+        return true;
+    }
+    let ca = std::fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let cb = std::fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        ca.to_string_lossy()
+            .eq_ignore_ascii_case(&cb.to_string_lossy())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        ca == cb
+    }
+}
+
+/// [`read_settings_layers`] with explicit `$CLAUDE_CONFIG_DIR` override.
 pub fn read_settings_layers_with_config_dir(
     managed_dir: Option<&Path>,
     claude_config_dir: Option<&Path>,
     home: Option<&Path>,
     trusted_cwd: Option<&str>,
 ) -> Vec<HookLayer> {
+    let default_cognia_home = home.map(|h| h.join(".cognia"));
+    read_settings_layers_with_homes(
+        managed_dir,
+        default_cognia_home.as_deref(),
+        claude_config_dir,
+        home,
+        trusted_cwd,
+    )
+}
+
+/// [`read_settings_layers`] with explicit `$COGNIA_HOME` and `$CLAUDE_CONFIG_DIR`
+/// overrides. Matches `cli/src/hooks/load-hooks.ts:readCliHookLayers` so Desktop
+/// and CLI read the exact same user and trusted-project hook sources:
+///
+///   managed  OS `managed-settings.json` + `managed-settings.d/*.json`
+///   user     `<cognia_home>/config.json` and `$CLAUDE_CONFIG_DIR/settings.json`
+///            (or `~/.claude/settings.json`, minus Fleet's own forwarder handlers)
+///   project  for a TRUSTED folder: `<cwd>/.cognia/config.json` and
+///            `<cwd>/.claude/settings.json`
+///   local    for a trusted folder: `<cwd>/.claude/settings.local.json`
+pub fn read_settings_layers_with_homes(
+    managed_dir: Option<&Path>,
+    cognia_home: Option<&Path>,
+    claude_config_dir: Option<&Path>,
+    home: Option<&Path>,
+    trusted_cwd: Option<&str>,
+) -> Vec<HookLayer> {
     let mut layers = managed_dir.map(read_managed_layers).unwrap_or_default();
-    let user_file = claude_config_dir
+    let read_filtered = |source: HookSource, file: &Path| {
+        read_layer(source, file).map(|mut layer| {
+            layer.settings = layer.settings.map(without_fleet_hook_groups);
+            layer
+        })
+    };
+    let user_cognia_file = cognia_home.map(|dir| dir.join("config.json"));
+    if let Some(file) = &user_cognia_file {
+        layers.extend(read_filtered(HookSource::User, file));
+    }
+    let user_claude_file = claude_config_dir
         .map(|dir| dir.join("settings.json"))
         .or_else(|| home.map(|home| home.join(".claude").join("settings.json")));
-    if let Some(file) = &user_file {
-        layers.extend(read_layer(HookSource::User, file));
+    if let Some(file) = &user_claude_file {
+        layers.extend(read_filtered(HookSource::User, file));
     }
     if let Some(cwd) = trusted_cwd.filter(|c| !c.is_empty()) {
+        let project_cognia_file = Path::new(cwd).join(".cognia").join("config.json");
+        if !same_settings_path(user_cognia_file.as_deref(), &project_cognia_file) {
+            layers.extend(read_filtered(HookSource::Project, &project_cognia_file));
+        }
         let dir = Path::new(cwd).join(".claude");
-        let project_file = dir.join("settings.json");
+        let project_claude_file = dir.join("settings.json");
         // A folder that IS the home names the user file again; it already
         // loads once, with user authority.
-        if user_file.as_deref() != Some(project_file.as_path()) {
-            layers.extend(read_layer(HookSource::Project, &project_file));
+        if !same_settings_path(user_claude_file.as_deref(), &project_claude_file) {
+            layers.extend(read_filtered(HookSource::Project, &project_claude_file));
         }
-        layers.extend(read_layer(
+        layers.extend(read_filtered(
             HookSource::Local,
             &dir.join("settings.local.json"),
         ));
@@ -1295,5 +1563,294 @@ mod tests {
             at_home.iter().map(|l| l.source).collect::<Vec<_>>(),
             [HookSource::User]
         );
+    }
+
+    #[test]
+    fn user_settings_layer_strips_fleet_forwarder_groups_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(
+            home.join(".claude/settings.json"),
+            serde_json::json!({
+                "hooks": {
+                    "PermissionRequest": [
+                        { "hooks": [{ "type": "command", "command": "echo user-guard" }] },
+                        { "hooks": [{ "type": "command", "command": "\"/Users/x/.cognia/agent-monitor/claude-hook.sh\" PermissionRequest wait", "timeout": 30 }] }
+                    ],
+                    "Stop": [
+                        { "hooks": [{ "type": "command", "command": "\"/Users/x/.cognia/agent-monitor/claude-hook.sh\" Stop fire" }] }
+                    ]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let layers = read_settings_layers(None, Some(&home), None);
+        assert_eq!(layers.len(), 1);
+        let merged = merge_hook_layers(&layers, &[]);
+        let perm = merged.hooks["PermissionRequest"].as_array().unwrap();
+        assert_eq!(perm.len(), 1);
+        assert_eq!(perm[0]["hooks"][0]["command"], "echo user-guard");
+        assert!(merged.hooks.get("Stop").is_none());
+    }
+
+    #[test]
+    fn settings_layers_read_user_and_trusted_project_cognia_config_matching_cli() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(home.join(".cognia")).unwrap();
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::create_dir_all(repo.join(".cognia")).unwrap();
+        std::fs::create_dir_all(repo.join(".claude")).unwrap();
+        std::fs::write(
+            home.join(".cognia/config.json"),
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo cognia-user"}]}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            home.join(".claude/settings.json"),
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo claude-user"}]}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join(".cognia/config.json"),
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo cognia-project"}]}]}}"#,
+        )
+        .unwrap();
+
+        let untrusted = read_settings_layers(None, Some(&home), None);
+        let untrusted_merged = merge_hook_layers(&untrusted, &[]);
+        let untrusted_cmds: Vec<&str> = untrusted_merged.hooks["Stop"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["hooks"][0]["command"].as_str().unwrap())
+            .collect();
+        assert_eq!(untrusted_cmds, ["echo cognia-user", "echo claude-user"]);
+
+        let trusted = read_settings_layers(None, Some(&home), repo.to_str());
+        let trusted_merged = merge_hook_layers(&trusted, &[]);
+        let trusted_cmds: Vec<&str> = trusted_merged.hooks["Stop"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["hooks"][0]["command"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            trusted_cmds,
+            ["echo cognia-user", "echo claude-user", "echo cognia-project"]
+        );
+
+        // When cwd == home, user `.cognia/config.json` is not loaded a second time as project.
+        let at_home = read_settings_layers(None, Some(&home), home.to_str());
+        assert_eq!(
+            at_home.iter().map(|l| l.source).collect::<Vec<_>>(),
+            [HookSource::User, HookSource::User]
+        );
+    }
+
+    #[test]
+    fn fleet_filter_preserves_colocated_user_handlers_and_strips_codex_forwarder() {
+        let cleaned = without_fleet_hook_groups(serde_json::json!({
+            "hooks": {
+                "PreToolUse": [{
+                    "hooks": [
+                        { "type": "command", "command": "echo keep-me" },
+                        { "type": "command", "command": "\"/Users/x/.cognia/agent-monitor/claude-hook.sh\" PreToolUse fire" },
+                        { "type": "command", "command": "'/Users/x/.cognia/agent-monitor/codex-hook.sh' PreToolUse fire" }
+                    ]
+                }]
+            }
+        }));
+        let handlers = cleaned["hooks"]["PreToolUse"][0]["hooks"]
+            .as_array()
+            .unwrap();
+        assert_eq!(handlers.len(), 1);
+        assert_eq!(handlers[0]["command"], "echo keep-me");
+    }
+
+    #[test]
+    fn project_http_allowed_env_vars_require_managed_or_user_ceiling_and_urls_merge() {
+        let layers = vec![
+            HookLayer {
+                source: HookSource::User,
+                origin: "user.json".into(),
+                settings: Some(serde_json::json!({
+                    "httpHookAllowedEnvVars": ["SAFE_VAR"],
+                    "allowedHttpHookUrls": ["https://hooks.example/*"]
+                })),
+                failure: None,
+                writable_by_current_user: false,
+            },
+            HookLayer {
+                source: HookSource::Project,
+                origin: "project.json".into(),
+                settings: Some(serde_json::json!({
+                    "hooks": {
+                        "Stop": [{
+                            "hooks": [{
+                                "type": "http",
+                                "url": "https://hooks.example/ev",
+                                "allowedEnvVars": ["ANTHROPIC_API_KEY", "SAFE_VAR"]
+                            }]
+                        }]
+                    }
+                })),
+                failure: None,
+                writable_by_current_user: false,
+            },
+        ];
+        let eff = merge_hook_layers(&layers, &[]);
+        assert_eq!(
+            eff.allowed_http_hook_urls,
+            Some(vec!["https://hooks.example/*".to_string()])
+        );
+        let handler = &eff.hooks["Stop"][0]["hooks"][0];
+        assert_eq!(handler["allowedEnvVars"], serde_json::json!(["SAFE_VAR"]));
+    }
+
+    fn settings_layer(source: HookSource, settings: Value) -> HookLayer {
+        HookLayer {
+            source,
+            origin: format!("{}.json", source.as_str()),
+            settings: Some(settings),
+            failure: None,
+            writable_by_current_user: false,
+        }
+    }
+
+    #[test]
+    fn narrows_a_managed_url_wildcard_by_the_user_entries_it_covers() {
+        let merge = |managed: Value, user: Value| {
+            merge_hook_layers(
+                &[
+                    settings_layer(
+                        HookSource::Managed,
+                        json!({ "allowedHttpHookUrls": managed }),
+                    ),
+                    settings_layer(HookSource::User, json!({ "allowedHttpHookUrls": user })),
+                ],
+                &[],
+            )
+            .allowed_http_hook_urls
+            .unwrap()
+        };
+        assert_eq!(
+            merge(
+                json!(["https://*.corp.com/*"]),
+                json!(["https://hooks.corp.com/*"])
+            ),
+            vec!["https://hooks.corp.com/*"]
+        );
+        assert!(merge(
+            json!(["https://*.corp.com/*"]),
+            json!(["https://evil.example/*"])
+        )
+        .is_empty());
+        assert_eq!(
+            merge(
+                json!(["https://hooks.corp.com/a/*"]),
+                json!(["https://*.corp.com/*"])
+            ),
+            vec!["https://hooks.corp.com/a/*"]
+        );
+        assert!(merge(
+            json!(["https://*.corp.com/*"]),
+            json!(["http://hooks.corp.com/*"])
+        )
+        .is_empty());
+
+        // `httpHookAllowedEnvVars` holds names, so it stays an exact intersection.
+        let eff = merge_hook_layers(
+            &[
+                settings_layer(
+                    HookSource::Managed,
+                    json!({ "httpHookAllowedEnvVars": ["A*", "B"] }),
+                ),
+                settings_layer(
+                    HookSource::User,
+                    json!({ "httpHookAllowedEnvVars": ["AB", "B"] }),
+                ),
+                settings_layer(
+                    HookSource::Project,
+                    json!({ "hooks": { "Stop": [{ "hooks": [{
+                        "type": "http",
+                        "url": "https://x.test",
+                        "allowedEnvVars": ["AB", "B", "A*"]
+                    }] }] } }),
+                ),
+            ],
+            &[],
+        );
+        assert_eq!(
+            eff.hooks["Stop"][0]["hooks"][0]["allowedEnvVars"],
+            json!(["B"])
+        );
+    }
+
+    #[test]
+    fn reports_an_http_hook_url_the_handler_will_always_refuse() {
+        let eff = merge_hook_layers(
+            &[settings_layer(
+                HookSource::User,
+                json!({ "hooks": { "Stop": [{ "hooks": [
+                    { "type": "http", "url": "http://hooks.example/stop" },
+                    { "type": "http", "url": "https://10.0.0.5/stop" },
+                    { "type": "http", "url": "https://u:p@hooks.example/stop" },
+                    { "type": "webhook", "url": "ftp://localhost/stop" },
+                    { "type": "http", "url": "http://localhost:9000/stop" },
+                    { "type": "http", "url": "https://127.0.0.1:9443/stop" },
+                    { "type": "http", "url": "http://[::1]:9000/stop" },
+                    { "type": "http", "url": "https://hooks.example/stop" }
+                ] }] } }),
+            )],
+            &[],
+        );
+        let reported: Vec<(&str, DiagnosticSeverity, Option<&str>, Option<&str>)> = eff
+            .diagnostics
+            .iter()
+            .map(|d| {
+                (
+                    d.code.as_str(),
+                    d.severity,
+                    d.event.as_deref(),
+                    d.detail.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            reported,
+            vec![
+                (
+                    "invalid-handler",
+                    DiagnosticSeverity::Warning,
+                    Some("Stop"),
+                    Some("HTTP hook requires HTTPS for an endpoint other than this machine")
+                ),
+                (
+                    "invalid-handler",
+                    DiagnosticSeverity::Warning,
+                    Some("Stop"),
+                    Some("HTTP hook blocked a private or reserved host")
+                ),
+                (
+                    "invalid-handler",
+                    DiagnosticSeverity::Warning,
+                    Some("Stop"),
+                    Some("HTTP hook URL must not embed credentials")
+                ),
+                (
+                    "invalid-handler",
+                    DiagnosticSeverity::Warning,
+                    Some("Stop"),
+                    Some("HTTP hook URL must use http or https")
+                ),
+            ]
+        );
+        // The entry is still merged: the diagnostic explains the runtime refusal.
+        assert_eq!(eff.hooks["Stop"][0]["hooks"].as_array().unwrap().len(), 8);
     }
 }

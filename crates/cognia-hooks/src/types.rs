@@ -116,6 +116,8 @@ pub enum HookHandler {
         url: String,
         #[serde(default)]
         headers: std::collections::HashMap<String, String>,
+        #[serde(rename = "allowedEnvVars", default)]
+        allowed_env_vars: Vec<String>,
         #[serde(default)]
         timeout: Option<u64>,
         #[serde(rename = "failClosed", default)]
@@ -131,6 +133,8 @@ pub enum HookHandler {
         url: String,
         #[serde(default)]
         headers: std::collections::HashMap<String, String>,
+        #[serde(rename = "allowedEnvVars", default)]
+        allowed_env_vars: Vec<String>,
         #[serde(default)]
         timeout: Option<u64>,
         #[serde(rename = "failClosed", default)]

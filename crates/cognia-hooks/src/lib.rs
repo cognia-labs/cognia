@@ -543,11 +543,22 @@ pub fn if_condition_matches(
 
 /// Run all hooks for `event` whose matcher applies to the event's target, read
 /// from the payload ([`hook_match_target`]).
+#[cfg(test)]
 async fn run_event(
     settings: &ClaudeSettings,
     event: HookEvent,
     identity: &HookAgentIdentity,
     payload: &HookEventPayload,
+) -> HookDecision {
+    run_event_with_allowed_urls(settings, event, identity, payload, None).await
+}
+
+async fn run_event_with_allowed_urls(
+    settings: &ClaudeSettings,
+    event: HookEvent,
+    identity: &HookAgentIdentity,
+    payload: &HookEventPayload,
+    allowed_http_hook_urls: Option<&[String]>,
 ) -> HookDecision {
     let groups = groups_for_event(settings, &payload.hook_event_name);
     if groups.is_empty() {
@@ -625,8 +636,15 @@ async fn run_event(
                     }
                     let started_at = audit::now_ms();
                     let clock = std::time::Instant::now();
-                    let (raw, outcome, detached) =
-                        settle_entry(&entry, policy, handler, payload_json, run_cwd).await;
+                    let (raw, outcome, detached) = settle_entry(
+                        &entry,
+                        policy,
+                        handler,
+                        payload_json,
+                        run_cwd,
+                        allowed_http_hook_urls,
+                    )
+                    .await;
                     let latency_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
                     let record = audit::HookEntryAudit::settled(
                         entry, &raw, &outcome, detached, started_at, latency_ms,
@@ -665,6 +683,7 @@ async fn settle_entry(
     handler: Result<HookHandler, String>,
     payload_json: &str,
     run_cwd: Option<&str>,
+    allowed_http_hook_urls: Option<&[String]>,
 ) -> (HookOutcome, HookOutcome, bool) {
     let handler = match handler {
         Ok(handler) => handler,
@@ -715,15 +734,27 @@ async fn settle_entry(
         HookHandler::Webhook {
             url,
             headers,
+            allowed_env_vars,
             timeout,
             ..
         }
         | HookHandler::Http {
             url,
             headers,
+            allowed_env_vars,
             timeout,
             ..
-        } => webhook::run_webhook_handler(&url, &headers, timeout, payload_json).await,
+        } => {
+            webhook::run_webhook_handler(
+                &url,
+                &headers,
+                &allowed_env_vars,
+                allowed_http_hook_urls,
+                timeout,
+                payload_json,
+            )
+            .await
+        }
         // These need the sidecar's renderer or nested model call, which this
         // rail (external agents, worktree lifecycle) cannot reach; the warning
         // says so instead of a configured hook silently doing nothing.
@@ -784,7 +815,14 @@ pub async fn run_session_scoped(
         agent_ref: identity.agent_ref.clone(),
         fields,
     };
-    run_event(&settings.merged, event, &identity, &payload).await
+    run_event_with_allowed_urls(
+        &settings.merged,
+        event,
+        &identity,
+        &payload,
+        settings.allowed_http_hook_urls.as_deref(),
+    )
+    .await
 }
 
 /// Run a tool-scoped hook whose matcher is tested against `tool_name`. Used for
@@ -823,7 +861,14 @@ pub async fn run_tool_scoped(
         agent_ref: identity.agent_ref.clone(),
         fields: Value::Object(fields),
     };
-    run_event(&settings.merged, event, &identity, &payload).await
+    run_event_with_allowed_urls(
+        &settings.merged,
+        event,
+        &identity,
+        &payload,
+        settings.allowed_http_hook_urls.as_deref(),
+    )
+    .await
 }
 
 /// Where the loader reads settings and trust from. Production uses the OS
@@ -832,6 +877,7 @@ pub async fn run_tool_scoped(
 #[derive(Debug, Clone, Default)]
 pub struct SettingsRoots {
     pub managed_dir: Option<PathBuf>,
+    pub cognia_home: Option<PathBuf>,
     pub claude_config_dir: Option<PathBuf>,
     pub home: Option<PathBuf>,
     pub trust: Option<trust::TrustStore>,
@@ -841,6 +887,7 @@ impl SettingsRoots {
     pub fn system() -> Self {
         SettingsRoots {
             managed_dir: sources::managed_settings_dir(),
+            cognia_home: cognia_core::home::cognia_home(),
             claude_config_dir: settings::claude_config_dir_from_env(),
             home: dirs::home_dir(),
             trust: trust::TrustStore::host(),
@@ -874,6 +921,115 @@ pub fn load_effective_settings(cwd: Option<&str>) -> EffectiveSettings {
     load_effective_settings_from(&SettingsRoots::system(), cwd, plugin_layers)
 }
 
+/// How an external Claude Code process loads Claude settings natively on this
+/// machine, used to deduplicate only the Claude settings files it already runs
+/// itself without ever dropping `.cognia/config.json`, `plugin`, `builtin`,
+/// `managed-failure`, or Cognia-extended groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NativeClaudeSettingsMode {
+    /// Default shared Claude Code state (`~/.claude/settings.json` + project/local + OS managed).
+    Shared,
+    /// Isolated `CLAUDE_CONFIG_DIR` (OS managed only; user/project/local are not assumed shared).
+    Isolated,
+}
+
+fn group_uses_cognia_only_features(group: &serde_json::Map<String, Value>) -> bool {
+    if group
+        .get("agents")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return true;
+    }
+    if group
+        .get("toolKinds")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return true;
+    }
+    group
+        .get("hooks")
+        .and_then(Value::as_array)
+        .is_some_and(|handlers| {
+            handlers.iter().any(|h| {
+                let Some(obj) = h.as_object() else {
+                    return false;
+                };
+                if obj.get("failClosed") == Some(&Value::Bool(true)) {
+                    return true;
+                }
+                matches!(
+                    obj.get("type").and_then(Value::as_str),
+                    Some("plugin" | "mcp_tool" | "managed-failure" | "builtin-unavailable")
+                )
+            })
+        })
+}
+
+/// Return a clone of `settings` omitting ONLY the hook groups that an external
+/// Claude Code process already executes natively (in `Shared` mode, the exact
+/// Claude settings files the scopes were read from,
+/// [`EffectiveSettings::claude_settings_origins`]; in either mode, plain OS
+/// managed groups without Cognia extensions).
+///
+/// Never drops `.cognia/config.json` hooks, `plugin`/`builtin` hooks, synthetic
+/// `managed-failure` blockers, or groups carrying Cognia-only semantics
+/// (`agents`, `toolKinds`, `failClosed`, `plugin`, `mcp_tool`).
+pub fn without_native_claude_settings(
+    settings: &EffectiveSettings,
+    mode: NativeClaudeSettingsMode,
+) -> EffectiveSettings {
+    let mut merged = settings.merged.clone();
+    if let Some(Value::Object(hooks)) = merged.hooks.take() {
+        let mut filtered = serde_json::Map::with_capacity(hooks.len());
+        for (event, groups) in hooks {
+            if let Value::Array(items) = groups {
+                let kept: Vec<Value> = items
+                    .into_iter()
+                    .filter(|group| {
+                        let Some(obj) = group.as_object() else {
+                            return true;
+                        };
+                        let source = obj
+                            .get("source")
+                            .and_then(|s| serde_json::from_value::<HookSource>(s.clone()).ok());
+                        let origin = obj.get("origin").and_then(Value::as_str).unwrap_or("");
+                        if origin == "managed-failure" || group_uses_cognia_only_features(obj) {
+                            return true;
+                        }
+                        let natively_executed = match (mode, source) {
+                            (_, Some(HookSource::Managed)) => true,
+                            (
+                                NativeClaudeSettingsMode::Shared,
+                                Some(HookSource::User | HookSource::Project | HookSource::Local),
+                            ) => settings.claude_settings_origins.iter().any(|o| o == origin),
+                            _ => false,
+                        };
+                        !natively_executed
+                    })
+                    .collect();
+                if !kept.is_empty() {
+                    filtered.insert(event, Value::Array(kept));
+                }
+            }
+        }
+        merged.hooks = (!filtered.is_empty()).then_some(Value::Object(filtered));
+    }
+    EffectiveSettings {
+        trusted_cwd: settings.trusted_cwd.clone(),
+        user: settings.user.clone(),
+        project: settings.project.clone(),
+        local: settings.local.clone(),
+        merged,
+        hook_diagnostics: settings.hook_diagnostics.clone(),
+        allowed_http_hook_urls: settings.allowed_http_hook_urls.clone(),
+        claude_settings_origins: settings.claude_settings_origins.clone(),
+        hook_preview: settings.hook_preview.clone(),
+    }
+}
+
 /// [`load_effective_settings`] over explicit roots and plugin scopes.
 pub fn load_effective_settings_from(
     roots: &SettingsRoots,
@@ -881,22 +1037,62 @@ pub fn load_effective_settings_from(
     plugin_layers: Vec<sources::HookLayer>,
 ) -> EffectiveSettings {
     let trusted = roots.trusted_cwd(cwd);
-    let mut layers = sources::read_settings_layers_with_config_dir(
+    let fallback_cognia_home = roots.home.as_ref().map(|h| h.join(".cognia"));
+    let cognia_home = roots
+        .cognia_home
+        .as_deref()
+        .or(fallback_cognia_home.as_deref());
+    let mut layers = sources::read_settings_layers_with_homes(
         roots.managed_dir.as_deref(),
+        cognia_home,
         roots.claude_config_dir.as_deref(),
         roots.home.as_deref(),
         trusted.as_deref(),
     );
-    let scope = |source: HookSource| -> Option<ClaudeSettings> {
-        layers
-            .iter()
-            .find(|layer| layer.source == source && layer.failure.is_none())
-            .and_then(|layer| layer.settings.clone())
-            .and_then(|value| serde_json::from_value(value).ok())
-    };
-    let user = scope(HookSource::User);
-    let project = scope(HookSource::Project);
-    let local = scope(HookSource::Local);
+    // Only `.claude/settings(.local).json` populates `EffectiveSettings.{user,project,local}`.
+    // `.cognia/config.json` contributes hook layers only and never impersonates Claude settings.
+    let user_claude_origin = roots
+        .claude_config_dir
+        .as_ref()
+        .map(|dir| dir.join("settings.json"))
+        .or_else(|| roots.home.as_ref().map(|h| h.join(".claude").join("settings.json")))
+        .map(|p| p.display().to_string());
+    let project_claude_origin = trusted
+        .as_deref()
+        .filter(|c| !c.is_empty())
+        .map(|c| {
+            PathBuf::from(c)
+                .join(".claude")
+                .join("settings.json")
+                .display()
+                .to_string()
+        });
+    let claude_scope =
+        |source: HookSource, expected_origin: Option<&str>| -> Option<ClaudeSettings> {
+            layers
+                .iter()
+                .find(|layer| {
+                    layer.source == source
+                        && layer.failure.is_none()
+                        && expected_origin.is_none_or(|origin| layer.origin == origin)
+                })
+                .and_then(|layer| layer.settings.clone())
+                .and_then(|value| serde_json::from_value(value).ok())
+        };
+    let user = claude_scope(HookSource::User, user_claude_origin.as_deref());
+    let project = claude_scope(HookSource::Project, project_claude_origin.as_deref());
+    let local = claude_scope(HookSource::Local, None);
+    // The local scope holds only `<trusted>/.claude/settings.local.json`.
+    let claude_settings_origins: Vec<String> = user_claude_origin
+        .into_iter()
+        .chain(project_claude_origin)
+        .chain(
+            layers
+                .iter()
+                .filter(|layer| layer.source == HookSource::Local)
+                .map(|layer| layer.origin.clone()),
+        )
+        .collect();
     layers.extend(plugin_layers);
 
     let mut effective = sources::merge_hook_layers(&layers, &builtin::builtin_entries());
@@ -918,6 +1114,8 @@ pub fn load_effective_settings_from(
         local,
         merged,
         hook_diagnostics: effective.diagnostics,
+        allowed_http_hook_urls: effective.allowed_http_hook_urls,
+        claude_settings_origins,
         hook_preview: None,
     }
 }
@@ -1703,6 +1901,7 @@ mod tests {
         Fixture {
             roots: SettingsRoots {
                 managed_dir: Some(managed),
+                cognia_home: None,
                 claude_config_dir: None,
                 home: Some(home),
                 trust: Some(trust::TrustStore::at(
@@ -1794,6 +1993,26 @@ mod tests {
             .hook_diagnostics
             .iter()
             .any(|d| d.code == sources::HookDiagnosticCode::ManagedWritable));
+        // Exactly the Claude settings files read, so a shared external Claude
+        // Code process drops their groups and nothing else.
+        let origin = |path: std::path::PathBuf| path.display().to_string();
+        assert_eq!(
+            settings.claude_settings_origins,
+            [
+                origin(home.join(".claude").join("settings.json")),
+                origin(f.repo.join(".claude").join("settings.json")),
+                origin(f.repo.join(".claude").join("settings.local.json")),
+            ]
+        );
+        let shared = without_native_claude_settings(&settings, NativeClaudeSettingsMode::Shared);
+        let kept: Vec<String> = sources_of(&shared, "Stop")
+            .into_iter()
+            .map(|(_, command)| command)
+            .collect();
+        for dropped in ["user.sh", "project.sh", "local.sh"] {
+            assert!(!kept.iter().any(|c| c == dropped), "{dropped} in {kept:?}");
+        }
+        assert!(kept.iter().any(|c| c == "plugin.sh"), "{kept:?}");
     }
 
     #[test]
@@ -2062,11 +2281,16 @@ mod tests {
         .unwrap();
         let roots = SettingsRoots {
             managed_dir: None,
+            cognia_home: None,
             claude_config_dir: Some(custom.path().to_path_buf()),
             home: Some(home.path().to_path_buf()),
             trust: None,
         };
         let eff = load_effective_settings_from(&roots, None, Vec::new());
+        assert_eq!(
+            eff.claude_settings_origins,
+            [custom.path().join("settings.json").display().to_string()]
+        );
         let hooks = eff.merged.hooks.unwrap().to_string();
         assert!(hooks.contains("from-custom.sh"));
         assert!(!hooks.contains("from-home.sh"));

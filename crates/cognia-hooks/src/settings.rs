@@ -68,6 +68,18 @@ pub struct EffectiveSettings {
     /// Why a scope, event or hook entry was skipped or changed while the hooks
     /// were combined by the Host.
     pub hook_diagnostics: Vec<crate::sources::HookDiagnostic>,
+    /// Merged `allowedHttpHookUrls` allowlist from `managed`/`user` settings,
+    /// enforced by the Host HTTP runner and injected into the sidecar.
+    #[serde(skip)]
+    pub allowed_http_hook_urls: Option<Vec<String>>,
+    /// Host-only: the Claude Code settings files the user, project and local
+    /// scopes were read from (`$CLAUDE_CONFIG_DIR/settings.json` or
+    /// `~/.claude/settings.json`, and a trusted folder's
+    /// `.claude/settings(.local).json`). An external Claude Code process that
+    /// shares this machine's state runs their hooks itself
+    /// (`crate::without_native_claude_settings`).
+    #[serde(skip)]
+    pub claude_settings_origins: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hook_preview: Option<Value>,
 }
@@ -86,6 +98,7 @@ fn preview_settings(settings: EffectiveSettings, event: &str) -> EffectiveSettin
                 "matcher": group.group.matcher,
                 "agents": group.group.agents,
                 "toolKinds": group.group.tool_kinds,
+                "if": item.handler.as_ref().ok().and_then(|h| h.if_condition()),
                 "handlerType": item.entry.handler_type,
                 "failClosed": item.policy.policy_class == PolicyClass::Managed || item.policy.fail_closed,
                 "detached": matches!(item.handler, Ok(HookHandler::Command { is_async: true, .. })),
@@ -208,6 +221,8 @@ fn settings_for_reader(
         local,
         merged,
         hook_diagnostics: Vec::new(),
+        allowed_http_hook_urls: None,
+        claude_settings_origins: Vec::new(),
     })
 }
 
@@ -423,6 +438,7 @@ mod tests {
         trust.grant(cwd.as_deref().unwrap()).unwrap();
         let roots = crate::SettingsRoots {
             managed_dir: None,
+            cognia_home: None,
             claude_config_dir: None,
             home: None,
             trust: Some(trust),
@@ -458,7 +474,7 @@ mod tests {
                 "source": "managed", "origin": "machine", "toolKinds": "execute",
                 "agents": "worker", "matcher": "Bash",
                 "hooks": [
-                    {"type":"http","url":"https://example.org/hidden", "headers":{"X":"hidden"}},
+                    {"type":"http","url":"https://example.org/hidden", "headers":{"X":"hidden"}, "if": "Bash(git push*)"},
                     {"type":"command","command":"hidden","async":true}
                 ]
             }],
@@ -475,7 +491,9 @@ mod tests {
         assert_eq!(entries[0]["toolKinds"], "execute");
         assert_eq!(entries[0]["matcher"], "Bash");
         assert_eq!(entries[0]["agents"], "worker");
+        assert_eq!(entries[0]["if"], "Bash(git push*)");
         assert_eq!(entries[0]["failClosed"], true);
+        assert!(entries[1]["if"].is_null());
         assert_eq!(entries[1]["detached"], true);
         assert_ne!(entries[0]["entryId"], entries[1]["entryId"]);
     }
