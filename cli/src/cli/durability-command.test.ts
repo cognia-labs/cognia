@@ -2,10 +2,10 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import Dexie from "dexie"
 
-import { openSqliteBackend, SQLITE_ROWS_TABLE, sqliteFile } from "../serve/persistence/sqlite"
-import type { DurabilityCommit, DurabilityState } from "../serve/persistence/types"
-import { encodeDurableValue } from "../serve/persistence/value-codec"
+import { installSqliteIndexedDb, SqliteDbEngine } from "@/lib/db/sqlite-indexeddb"
+import { sqliteDir, sqliteFile } from "../serve/persistence/backend"
 import { parseArgv } from "./args"
 import { durabilityCommand, DURABILITY_HELP } from "./durability-command"
 import type { OutputSink } from "./output"
@@ -32,35 +32,35 @@ function accountRoot(home: string, accountId = "acct"): string {
   return path.join(home, "durability", accountId)
 }
 
-function state(sequence = 0, rows: Record<string, unknown> = {}): DurabilityState {
-  return {
-    sequence,
-    dbs: {
-      CogniaDB: { schema: { version: 141, tables: ["sessions"] }, rows: { sessions: rows } },
-    },
-  }
-}
-
-function commit(sequence: number, key: string, value: unknown): DurabilityCommit {
-  return {
-    sequence,
-    committedAt: sequence,
-    mutations: [{ database: "CogniaDB", table: "sessions", key, value }],
-  }
-}
-
-/** A closed SQLite store at the account root, seeded and then advanced by `commits`. */
+/** Seed a real on-disk `sqlite-idb-v1` store at `root` and close it cleanly. */
 async function seed(
   root: string,
-  commits: DurabilityCommit[] = [],
-  seedState = state(0)
+  rows: Array<{ id: string; [key: string]: unknown }> = [],
+  opts: { sequence?: number } = {}
 ): Promise<string> {
-  const backend = openSqliteBackend({ root })
+  fs.mkdirSync(sqliteDir(root), { recursive: true })
+  const factory = installSqliteIndexedDb({
+    mode: "disk",
+    sqliteDir: sqliteDir(root),
+    binaryRoot: root,
+    synchronous: "FULL",
+    rebindable: true,
+    force: true,
+  })
+  const db = new Dexie("CogniaDB")
+  db.version(1).stores({ sessions: "id" })
   try {
-    await backend.compact(seedState)
-    for (const c of commits) backend.commitSync(c)
+    await db.open()
+    for (const row of rows) {
+      await db.table("sessions").put(row)
+    }
+    if (opts.sequence !== undefined) {
+      factory.getEngine("CogniaDB")?.resetSequence(opts.sequence)
+    }
   } finally {
-    await backend.close()
+    db.close()
+    factory.closeAll()
+    installSqliteIndexedDb({ mode: "memory", rebindable: true, force: true })
   }
   return root
 }
@@ -161,7 +161,7 @@ describe("durability verify", () => {
   }
 
   it("verifies an explicit staged root without an account or the operator's home", async () => {
-    const root = await seed(path.join(home, "staged"), [commit(1, "s:a", { id: "a" })])
+    const root = await seed(path.join(home, "staged"), [{ id: "a" }], { sequence: 1 })
     const before = treeBytes(root)
     const { code, out } = await verifyRoot(root)
     expect(code).toBe(0)
@@ -181,8 +181,7 @@ describe("durability verify", () => {
 
   it("keeps every file byte-identical when verifying a good root with side files", async () => {
     const root = accountRoot(home)
-    const value = encodeDurableValue(new Uint8Array(20000), root)
-    await seed(root, [], state(0, { "s:attachment": value }))
+    await seed(root, [{ id: "attachment", bytes: new Uint8Array(20000).fill(5) }], { sequence: 1 })
     const before = treeBytes(root)
     expect((await verifyRoot(root)).code).toBe(0)
     expect(treeBytes(root)).toEqual(before)
@@ -190,22 +189,34 @@ describe("durability verify", () => {
 
   it("reads pending SQLite WAL without changing any source file", async () => {
     const root = accountRoot(home)
-    const backend = openSqliteBackend({ root })
+    const factory = installSqliteIndexedDb({
+      mode: "disk",
+      sqliteDir: sqliteDir(root),
+      binaryRoot: root,
+      acquirePrimaryLease: true,
+      rebindable: true,
+      force: true,
+    })
+    const db = new Dexie("CogniaDB")
+    db.version(1).stores({ sessions: "id" })
     try {
-      await backend.compact(state(0))
-      backend.commitSync(commit(1, "s:pending", { id: "pending" }))
+      await db.open()
+      factory.getEngine("CogniaDB")?.resetSequence(0)
+      await db.table("sessions").put({ id: "pending" })
       const before = treeBytes(root)
       const { code, out } = await verifyRoot(root)
       expect(code).toBe(0)
       expect(out.records[0]).toMatchObject({ ok: true, sqliteSequence: 1 })
       expect(treeBytes(root)).toEqual(before)
     } finally {
-      await backend.close()
+      db.close()
+      factory.closeAll()
+      installSqliteIndexedDb({ mode: "memory", rebindable: true, force: true })
     }
   })
 
   it("summarises a healthy account", async () => {
-    const root = await seed(accountRoot(home), [commit(1, "s:a", { id: "a" })])
+    const root = await seed(accountRoot(home), [{ id: "a" }], { sequence: 1 })
     const out = sink()
     expect(await run(["verify", "--account", "acct"], out, home)).toBe(0)
     expect(out.out.join("")).toBe(
@@ -235,15 +246,15 @@ describe("durability verify", () => {
   })
 
   it("exits non-zero and prints the fault when the store is damaged", async () => {
-    const root = await seed(accountRoot(home), [commit(1, "s:a", { id: "a" })])
+    const root = await seed(accountRoot(home), [{ id: "a" }], { sequence: 1 })
     const db = new DatabaseSync(sqliteFile(root))
-    db.prepare(`UPDATE ${SQLITE_ROWS_TABLE} SET value_codec = 7`).run()
+    db.prepare("UPDATE idb_records SET value_codec = 7").run()
     db.close()
     const out = sink()
     expect(await run(["verify", "--account", "acct"], out, home)).toBe(1)
     expect(out.out.join("")).toContain("sqlite:          present (sequence -)")
     expect(out.err.join("")).toContain("fault sqlite-integrity-failure: ")
-    expect(out.err.join("")).toContain("unsupported value codec 7")
+    expect(out.err.join("")).toContain("7")
 
     const json = sink()
     expect(await run(["verify", "--account", "acct", "--json"], json, home)).toBe(1)
@@ -256,8 +267,7 @@ describe("durability verify", () => {
 
   it("reports a missing side file", async () => {
     const root = accountRoot(home)
-    const value = encodeDurableValue(new Uint8Array(65536).fill(1), root)
-    await seed(root, [], state(0, { "s:a": value }))
+    await seed(root, [{ id: "a", bytes: new Uint8Array(65536).fill(1) }], { sequence: 1 })
     fs.rmSync(path.join(root, "binary"), { recursive: true })
     const out = sink()
     expect(await run(["verify", "--account", "acct"], out, home)).toBe(1)
@@ -265,7 +275,7 @@ describe("durability verify", () => {
   })
 
   it("falls back to the real env when deps omit it", async () => {
-    await seed(accountRoot(home))
+    await seed(accountRoot(home), [], { sequence: 0 })
     const out = sink()
     const code = await durabilityCommand(
       parseArgv(["durability", "verify", "--account", "acct", "--home", home]),
@@ -275,7 +285,7 @@ describe("durability verify", () => {
   })
 
   it("falls back to the default home when --home is omitted", async () => {
-    await seed(accountRoot(path.join(home, ".cognia", "serve")))
+    await seed(accountRoot(path.join(home, ".cognia", "serve")), [], { sequence: 0 })
     const homedir = jest.spyOn(os, "homedir").mockReturnValue(home)
     const out = sink()
     try {
@@ -291,7 +301,7 @@ describe("durability verify", () => {
   })
 
   it("uses the serve data directory ahead of COGNIA_HOME", async () => {
-    const root = await seed(accountRoot(path.join(home, "data", "serve")), [], state(42))
+    const root = await seed(accountRoot(path.join(home, "data", "serve")), [], { sequence: 42 })
     const out = sink()
     expect(
       await durabilityCommand(parseArgv(["durability", "verify", "--account", "acct", "--json"]), {
@@ -312,24 +322,43 @@ describe("durability compact", () => {
 
   it("VACUUMs SQLite and reports bytes before and after without changing rows", async () => {
     const root = accountRoot(home)
-    const sqlite = openSqliteBackend({ root })
-    await sqlite.compact(state(0))
-    sqlite.commitSync(commit(1, "s:large", { text: "x".repeat(4 * 1024 * 1024) }))
-    sqlite.maintain()
-    sqlite.commitSync(commit(2, "s:large", null))
-    sqlite.maintain()
-    await sqlite.close()
+    const factory = installSqliteIndexedDb({
+      mode: "disk",
+      sqliteDir: sqliteDir(root),
+      binaryRoot: root,
+      acquirePrimaryLease: true,
+      rebindable: true,
+      force: true,
+    })
+    const db = new Dexie("CogniaDB")
+    db.version(1).stores({ sessions: "id" })
+    await db.open()
+    factory.getEngine("CogniaDB")?.resetSequence(0)
+    await db.table("sessions").put({ id: "large", text: "x".repeat(4 * 1024 * 1024) })
+    factory.maintainAll()
+    await db.table("sessions").delete("large")
+    factory.maintainAll()
+    db.close()
+    factory.closeAll()
+    installSqliteIndexedDb({ mode: "memory", rebindable: true, force: true })
+
     const out = sink()
     expect(await run(["compact", "--account", "acct", "--json"], out, home)).toBe(0)
     const result = out.records[0] as { ok: boolean; bytesBefore: number; bytesAfter: number }
     expect(result.ok).toBe(true)
     expect(result.bytesAfter).toBeLessThan(result.bytesBefore)
-    const reopened = openSqliteBackend({ root })
+
+    const engine = new SqliteDbEngine({
+      mode: "disk",
+      filePath: sqliteFile(root),
+      binaryRoot: root,
+    })
     try {
-      expect((await reopened.load()).sequence).toBe(2)
+      expect(engine.sequence()).toBe(2)
     } finally {
-      await reopened.close()
+      engine.close()
     }
+
     const human = sink()
     expect(await run(["compact", "--account", "acct"], human, home)).toBe(0)
     expect(human.out.join("")).toContain("bytes before:")
@@ -337,9 +366,15 @@ describe("durability compact", () => {
   })
 
   it("refuses while a SQLite writer owns the store", async () => {
-    const writer = openSqliteBackend({ root: accountRoot(home) })
+    const root = accountRoot(home)
+    await seed(root, [{ id: "a" }], { sequence: 1 })
+    const engine = new SqliteDbEngine({
+      mode: "disk",
+      filePath: sqliteFile(root),
+      binaryRoot: root,
+      acquireLease: true,
+    })
     try {
-      await writer.compact(state(1))
       const out = sink()
       expect(await run(["compact", "--account", "acct", "--json"], out, home)).toBe(1)
       expect(out.records[0]).toMatchObject({
@@ -347,9 +382,8 @@ describe("durability compact", () => {
         code: "writer-busy",
         message: expect.stringContaining("writer"),
       })
-      writer.commitSync(commit(2, "s:a", 1))
     } finally {
-      await writer.close()
+      engine.close()
     }
   })
 

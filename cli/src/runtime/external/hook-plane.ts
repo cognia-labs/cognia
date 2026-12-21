@@ -6,9 +6,11 @@ import type { AgentHookContext, AgentHookDecision } from "@/lib/ai/agent/externa
 import type { InstalledExternalAgentHookPlane } from "@/lib/ai/agent/external/host/installed-host"
 
 import { resolveHome } from "../../config/load"
+import { isTrusted } from "../../config/trusted-folders"
+import { createPluginHookLayerResolver } from "../../hooks/plugin-hooks"
 import { resolveCliHooksConfig } from "../../hooks/resolve-hooks-config"
 import { runHooks, type Spawn } from "../../hooks/run-hooks"
-import { HOOK_EVENTS, type HookEvent, type HooksConfig } from "../../hooks/types"
+import { HOOK_EVENTS, type HookEvent, type HookGroup, type HooksConfig } from "../../hooks/types"
 
 /**
  * The CLI's external-agent hook plane (ADR-0040, 2026-11-24 amendment, D12):
@@ -31,6 +33,51 @@ export interface CliAgentHookPlaneDeps {
 
 const KNOWN_EVENTS: ReadonlySet<string> = new Set(HOOK_EVENTS)
 
+function isClaudeSettingsOrigin(origin: string | undefined): boolean {
+  if (!origin) return false
+  const normalized = origin.replace(/\\/g, "/").toLowerCase()
+  return (
+    normalized.endsWith("/.claude/settings.json") ||
+    normalized.endsWith("/.claude/settings.local.json") ||
+    (normalized.endsWith("/settings.json") && !normalized.endsWith("/.cognia/config.json"))
+  )
+}
+
+function groupUsesCogniaOnlyFeatures(group: HookGroup): boolean {
+  if (typeof group.agents === "string" && group.agents.trim()) return true
+  if (typeof group.toolKinds === "string" && group.toolKinds.trim()) return true
+  return (group.hooks ?? []).some((h) => {
+    if (!h || typeof h !== "object") return false
+    const record = h as Record<string, unknown>
+    if (record.failClosed === true) return true
+    return (
+      record.type === "plugin" ||
+      record.type === "mcp_tool" ||
+      record.type === "managed-failure" ||
+      record.type === "builtin-unavailable"
+    )
+  })
+}
+
+function filterNativeClaudeSettings(
+  groups: readonly HookGroup[],
+  mode: "shared" | "isolated" | undefined
+): HookGroup[] {
+  if (!mode) return [...groups]
+  return groups.filter((group) => {
+    if (group.origin === "managed-failure" || groupUsesCogniaOnlyFeatures(group)) return true
+    if (group.source === "managed") return false
+    if (
+      mode === "shared" &&
+      (group.source === "user" || group.source === "project" || group.source === "local") &&
+      isClaudeSettingsOrigin(group.origin)
+    ) {
+      return false
+    }
+    return true
+  })
+}
+
 function identityOf(ctx: AgentHookContext) {
   return { agent_kind: ctx.agentKind, agent_ref: ctx.agentRef ?? ctx.agentId }
 }
@@ -38,10 +85,11 @@ function identityOf(ctx: AgentHookContext) {
 export function createCliAgentHookPlane(
   deps: CliAgentHookPlaneDeps = {}
 ): InstalledExternalAgentHookPlane {
-  const resolve =
-    deps.resolve ??
-    ((cwd: string | undefined) =>
-      resolveCliHooksConfig({ home: resolveHome(process.env, os.homedir()), cwd }))
+  const resolvePluginLayers = createPluginHookLayerResolver()
+  const resolve = (cwd: string | undefined, home: string) =>
+    deps.resolve
+      ? { hooks: deps.resolve(cwd), allowedHttpHookUrls: undefined }
+      : resolveCliHooksConfig({ home, cwd, resolvePluginLayers })
   const spawn = deps.spawn ?? (nodeSpawn as unknown as Spawn)
 
   return Object.freeze({
@@ -51,7 +99,12 @@ export function createCliAgentHookPlane(
       opts?: { toolName?: string; payload?: Record<string, unknown> }
     ): Promise<AgentHookDecision | null> {
       if (!KNOWN_EVENTS.has(event)) return null
-      const groups = resolve(ctx.cwd)[event as HookEvent] ?? []
+      const home = resolveHome(process.env, os.homedir())
+      const { hooks: config, allowedHttpHookUrls } = resolve(ctx.cwd, home)
+      const groups = filterNativeClaudeSettings(
+        config[event as HookEvent] ?? [],
+        ctx.nativeClaudeSettings
+      )
       if (groups.length === 0) return null
       const identity = identityOf(ctx)
       const res = await runHooks({
@@ -64,6 +117,8 @@ export function createCliAgentHookPlane(
         },
         groups,
         spawn,
+        allowedHttpHookUrls,
+        isTrustedFolder: (folder) => isTrusted(home, folder),
         identity: { agentKind: identity.agent_kind, agentRef: identity.agent_ref },
         ...(ctx.credentialContext ? { credentialContext: ctx.credentialContext } : {}),
       })
@@ -78,7 +133,7 @@ export function createCliAgentHookPlane(
     },
 
     async managedEvents(ctx: AgentHookContext): Promise<string[]> {
-      const config = resolve(ctx.cwd)
+      const { hooks: config } = resolve(ctx.cwd, resolveHome(process.env, os.homedir()))
       const identity = identityOf(ctx)
       return HOOK_EVENTS.filter((event) =>
         (config[event] ?? []).some(

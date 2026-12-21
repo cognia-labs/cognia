@@ -2,6 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 
 import { hashHex } from "../../runtime/crypto-hasher"
+import { writeAtomicFileSync } from "../../util/fs"
 
 export interface AssetRecord {
   assetId: string
@@ -69,7 +70,6 @@ export function createAssetStore(options: {
 }): AssetStore {
   const root = path.join(options.home, "assets")
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_ASSET_BYTES
-  const now = options.now ?? Date.now
 
   function metaPath(assetId: string): string {
     return path.join(root, `${assetId}.json`)
@@ -81,9 +81,7 @@ export function createAssetStore(options: {
 
   function writeAtomic(target: string, contents: Buffer | string): void {
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 })
-    const temporary = `${target}.${process.pid}.${now()}.tmp`
-    fs.writeFileSync(temporary, contents, { mode: 0o600 })
-    fs.renameSync(temporary, target)
+    writeAtomicFileSync(target, contents, 0o600)
   }
 
   function readRecord(assetId: string): AssetRecord {

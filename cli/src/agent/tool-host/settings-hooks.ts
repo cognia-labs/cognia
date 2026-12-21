@@ -100,14 +100,6 @@ export function createToolHostSettingsHooks(
   deps: ToolHostSettingsHooksDeps
 ): ToolHostSettingsHooks {
   const resolvePluginLayers = createPluginHookLayerResolver()
-  const resolve =
-    deps.resolve ??
-    ((cwd: string) =>
-      resolveCliHooksConfig({
-        home: resolveHome(process.env, os.homedir()),
-        cwd,
-        resolvePluginLayers,
-      }))
   const spawn = deps.spawn ?? (nodeSpawn as unknown as Spawn)
 
   async function fire(
@@ -116,7 +108,14 @@ export function createToolHostSettingsHooks(
     fields: Record<string, unknown>,
     credentialContext: PersonalCredentialContext | undefined
   ): Promise<HookDecision | null> {
-    const groups = resolve(deps.cwd)[event] ?? []
+    const { hooks, allowedHttpHookUrls } = deps.resolve
+      ? { hooks: deps.resolve(deps.cwd), allowedHttpHookUrls: undefined }
+      : resolveCliHooksConfig({
+          home: resolveHome(process.env, os.homedir()),
+          cwd: deps.cwd,
+          resolvePluginLayers,
+        })
+    const groups = hooks[event] ?? []
     if (groups.length === 0) return null
     const mode = deps.permissionMode()
     const provenance = resolveToolProvenance(toolName, deps)
@@ -131,6 +130,7 @@ export function createToolHostSettingsHooks(
         ...(provenance ? { tool_provenance: provenance } : {}),
       },
       groups,
+      allowedHttpHookUrls,
       spawn,
       identity: { agentKind: "external", ...(deps.agentRef ? { agentRef: deps.agentRef } : {}) },
       ...(credentialContext ? { credentialContext } : {}),

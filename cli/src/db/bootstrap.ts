@@ -14,13 +14,23 @@ import os from "node:os"
 import path from "node:path"
 import fs from "node:fs"
 import { createHash, randomUUID } from "node:crypto"
+import { DatabaseSync } from "node:sqlite"
 
 import { fusionDatabaseName } from "@/lib/router-fusion/gate/database-name"
-import { getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb, recreateActiveDatabaseForSchemaUpgrade, whenSeeded } from "@/lib/db/schema"
+import {
+  installSqliteIndexedDb,
+  verifySqliteIdbFile,
+  type SqliteIDBFactory,
+} from "@/lib/db/sqlite-indexeddb"
 import { createLogger } from "@/packages/logging/src/core"
 // Canonical home moved to lib/headless (ADR-0059) so the headless Node backend
 // shares the exact shim; re-exported for the existing CLI import sites.
-import { installFakeIndexedDb } from "@/lib/headless/node-indexeddb"
+import { ensureNodeWindowShim, installFakeIndexedDb } from "@/lib/headless/node-indexeddb"
+import {
+  detectStoreFormat,
+  readSqliteIdbMetadata,
+} from "../serve/persistence/legacy-sqlite-v5-migration"
 
 import { resolveHome } from "../config/load"
 import { installWriteFlush, type DexieLike } from "./write-flush"
@@ -941,7 +951,16 @@ export async function prepareBuiltinPluginSchema(
   // still undeclared, and their rows would be dropped on restore. So a table
   // the snapshot holds and this database does not declare also asks for it.
   const declared = new Set(primary.db.tables.map((table) => table.name))
-  const persistedTables = snapshotTables[primary.name] ?? []
+  const physicalStoreNames = (() => {
+    const maybeBackend = (
+      primary.db as unknown as { backendDB?: () => IDBDatabase | null }
+    ).backendDB?.()
+    return maybeBackend ? Array.from(maybeBackend.objectStoreNames) : []
+  })()
+  const persistedTables =
+    (snapshotTables[primary.name]?.length ?? 0) > 0
+      ? snapshotTables[primary.name]!
+      : physicalStoreNames
   const missingTables = persistedTables.some((name) => !declared.has(name))
   if (snapshotVersion <= primary.db.verno && !missingTables) return
 
@@ -951,12 +970,20 @@ export async function prepareBuiltinPluginSchema(
       import("@/lib/plugin/dexie/bridge"),
       import("../plugin/discover-plugins"),
     ])
+  // A migration target initially contains only core stores. The source
+  // manifest owns the table list until the data has been imported.
+  const persistedPluginTableNames = persistedTables.filter((name) => name.includes(":"))
+  const persistedPluginIds =
+    persistedPluginTableNames.length > 0 || physicalStoreNames.length > 0
+      ? new Set(persistedPluginTableNames.map((name) => name.slice(0, name.indexOf(":"))))
+      : null
+
   const manifestDexie = new Map(
     getBrowserBuiltinRegistry()
       .map((entry) => [entry.manifest.id, entry.manifest.dexie] as const)
       .filter(
         (entry): entry is readonly [string, NonNullable<(typeof entry)[1]>] =>
-          entry[1] !== undefined
+          entry[1] !== undefined && (!persistedPluginIds || persistedPluginIds.has(entry[0]))
       )
   )
 
@@ -994,14 +1021,6 @@ export async function prepareBuiltinPluginSchema(
   // plugin pre-declaration to plugins that actually own at least one table in
   // the snapshot so disabled, purged, or unrelated plugins in cwd/home never
   // leak into isolated stores or poison boot (F3.4-1 / F3.4-3).
-  const persistedPluginIds =
-    persistedTables.length > 0
-      ? new Set(
-          persistedTables
-            .filter((name) => name.includes(":"))
-            .map((name) => name.slice(0, name.indexOf(":")))
-        )
-      : null
   let disabledPlugins: Set<string> | undefined
   if (!persistedPluginIds) {
     try {
@@ -1033,6 +1052,18 @@ export async function prepareBuiltinPluginSchema(
   })
 }
 
+function cliSqliteRoot(home: string): string {
+  return path.join(home, "sqlite-db")
+}
+
+function cliSqliteDir(home: string): string {
+  return path.join(cliSqliteRoot(home), "sqlite")
+}
+
+function cliSqliteFile(home: string): string {
+  return path.join(cliSqliteDir(home), "store.sqlite")
+}
+
 function create(opts: EnsureCliDbOptions): CliDbHandle {
   const home = opts.home ?? resolveHome(process.env, os.homedir())
   const file = path.join(home, opts.fileName ?? "db.json")
@@ -1053,12 +1084,22 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
   const prepareDynamicSchema =
     opts.prepareDynamicSchema ??
     ((sources, versions, tables) => prepareBuiltinPluginSchema(sources, versions, tables, { home }))
-  // Production uses format v3: one file per database table. Injected snapshot
-  // seams retain the format-v2 envelope so focused unit tests and embedders can
-  // keep treating persistence as one opaque read/write operation.
+  // Production uses direct on-disk `node:sqlite` WAL storage when no legacy
+  // custom DB / snapshot / global test seams are injected. Injected-seam tests
+  // keep exercising the table-store and single-file snapshot helpers over
+  // `:memory:` SQLite.
   const useTableStore = opts.readSnapshot === undefined && opts.writeSnapshot === undefined
+  const useDirectDiskSqlite =
+    useTableStore &&
+    usesDefaultDatabase &&
+    opts.installGlobals === undefined &&
+    opts.fileName === undefined
   const tableDirectory = `${file}.tables`
   const manifestFile = path.join(tableDirectory, "manifest.json")
+  const sqliteRoot = cliSqliteRoot(home)
+  const sqliteDirectory = cliSqliteDir(home)
+  const sqliteStorePath = cliSqliteFile(home)
+  let diskFactory: SqliteIDBFactory | null = null
 
   // ── Single-writer store lock (production table store only) ────────────────
   // Injected-seam stores keep their historical lock-free behaviour. A process
@@ -1143,6 +1184,97 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
       )
   }
 
+  async function openDiskWriter(directory: string) {
+    diskFactory = installSqliteIndexedDb({
+      mode: "disk",
+      sqliteDir: directory,
+      binaryRoot: sqliteRoot,
+      synchronous: "NORMAL",
+      rebindable: true,
+      force: true,
+    })
+    // An earlier caller may have opened the singleton on the memory factory.
+    // A freshly published migration also needs a new instance and seed state.
+    recreateActiveDatabaseForSchemaUpgrade()
+    sources = await getDatabases()
+    await waitReady()
+    for (const source of sources) await source.db.open?.()
+  }
+
+  function closeDiskStore() {
+    for (const source of sources) {
+      try {
+        ;(source.db as DbLike & { close?: () => void }).close?.()
+      } catch {
+        // The factory below also force-closes remaining connections.
+      }
+    }
+    sources = []
+    fusionSnapshot = undefined
+    diskFactory?.closeAll()
+    diskFactory = null
+    installSqliteIndexedDb({ mode: "memory", rebindable: true, force: true })
+  }
+
+  async function restoreIntoStaging(
+    staging: string,
+    prepareForManifest: (manifest: TableStoreManifest) => Promise<void>
+  ) {
+    try {
+      await openDiskWriter(staging)
+      const manifest = parseTableStoreManifest(fs.readFileSync(manifestFile, "utf8"))
+      if (manifest) {
+        await prepareForManifest(manifest)
+        const primary = sources[0]
+        const declared = new Set(primary.db.tables.map((table) => table.name))
+        const missing = manifest.dbs[primary.name]?.tables.find(
+          (name) => name.includes(":") && !declared.has(name)
+        )
+        if (missing) {
+          throw new CliDbSnapshotError(
+            `Cannot migrate plugin table ${missing} without its schema. Restore the plugin before retrying.`,
+            manifestFile,
+            null
+          )
+        }
+      }
+      await restoreTableStore(sources, manifestFile, tableDirectory, preserve(manifestFile))
+      await prepareRestoredSessionLists(sources)
+    } finally {
+      closeDiskStore()
+    }
+  }
+
+  async function migrateTableStore(
+    prepareForManifest: (manifest: TableStoreManifest) => Promise<void>
+  ) {
+    // Publish all databases in one rename. A crash or rejected restore
+    // must never make an incomplete store.sqlite take precedence on retry.
+    fs.mkdirSync(sqliteRoot, { recursive: true, mode: 0o700 })
+    const staging = fs.mkdtempSync(path.join(sqliteRoot, "sqlite.migrating-"))
+    try {
+      await restoreIntoStaging(staging, prepareForManifest)
+      const primaryFile = path.join(staging, "store.sqlite")
+      verifySqliteIdbFile(primaryFile, sqliteRoot)
+      for (const name of fs.readdirSync(staging)) {
+        if (name.endsWith(".sqlite") && name !== "store.sqlite") {
+          verifySqliteIdbFile(path.join(staging, name), sqliteRoot)
+        }
+      }
+      syncParentDirectory(primaryFile)
+      if (lockLost || !storeLock || readStoreLock(file)?.token !== storeLock.token) {
+        throw new Error("Lost the CLI database store lock during migration")
+      }
+      // An empty directory may already have been created by a probe.
+      // Never replace existing auxiliary data.
+      if (fs.existsSync(sqliteDirectory)) fs.rmdirSync(sqliteDirectory)
+      fs.renameSync(staging, sqliteDirectory)
+      syncParentDirectory(sqliteDirectory)
+    } finally {
+      fs.rmSync(staging, { recursive: true, force: true })
+    }
+  }
+
   const ready = (async () => {
     if (useTableStore && mode === "read-only") {
       // A follower never mutates the store, so there is no adoption to try:
@@ -1152,13 +1284,6 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
     } else if (!useTableStore) {
       assertNoPendingSnapshotRecovery(file)
     }
-    await installGlobals()
-    sources = await getDatabases()
-    await waitReady()
-    // `whenSeeded` only covers the primary database. Open the rest explicitly so
-    // their `tables` are live before restore/serialize touch them, and so an
-    // open failure surfaces here rather than inside the first debounced flush.
-    for (const source of sources) await source.db.open?.()
 
     let dynamicSchemaPrepared = false
     const prepareForManifest = async (manifest: TableStoreManifest) => {
@@ -1178,6 +1303,111 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
       )
       dynamicSchemaPrepared = true
     }
+
+    if (useDirectDiskSqlite) {
+      ensureNodeWindowShim()
+      if (mode === "writer") {
+        const existingFormat = detectStoreFormat(sqliteStorePath)
+        if (existingFormat === "corrupt") {
+          throw new CliDbSnapshotError(
+            `CLI SQLite database at ${sqliteStorePath} is corrupt; restore a backup or reset before restarting.`,
+            sqliteStorePath,
+            null
+          )
+        }
+        const isFirstDiskBoot = existingFormat === "absent"
+        if (isFirstDiskBoot) assertNoPendingSnapshotRecovery(manifestFile)
+        const hasLegacyTableStore = isFirstDiskBoot && fs.existsSync(manifestFile)
+        if (hasLegacyTableStore) {
+          await migrateTableStore(prepareForManifest)
+        }
+
+        const persistedMeta = readSqliteIdbMetadata(sqliteStorePath)
+        await openDiskWriter(sqliteDirectory)
+        if (persistedMeta) {
+          await prepareDynamicSchema(sources, persistedMeta.versions, persistedMeta.tables)
+          // Clear excluded append-only tables on restart
+          for (const source of sources) {
+            const excluded = new Set(source.excludeTables ?? [])
+            for (const table of source.db.tables) {
+              if (excluded.has(table.name)) await table.clear()
+            }
+          }
+        }
+        if (hasLegacyTableStore) {
+          const archived = `${tableDirectory}.migrated-bak`
+          if (!fs.existsSync(archived)) {
+            try {
+              fs.renameSync(tableDirectory, archived)
+            } catch {
+              // Non-fatal if archive rename fails; store.sqlite is now authoritative.
+            }
+          }
+        }
+        return
+      }
+
+      // Follower (`mode === "read-only"`): serve reads from an isolated disposable
+      // copy of `store.sqlite` (never mutating the writer's directory or files).
+      const followerTmp = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-cli-ro-"))
+      const followerSqliteDir = path.join(followerTmp, "sqlite")
+      fs.mkdirSync(followerSqliteDir, { recursive: true })
+      if (fs.existsSync(sqliteStorePath)) {
+        for (const suffix of ["", "-wal", "-journal"]) {
+          const src = `${sqliteStorePath}${suffix}`
+          if (fs.existsSync(src)) {
+            fs.copyFileSync(src, path.join(followerSqliteDir, `store.sqlite${suffix}`))
+          }
+        }
+      }
+      // Also copy auxiliary sibling SQLite databases (per-plugin & Router+Fusion
+      // `db-*.sqlite*`) so read-only followers can read isolated plugin data too.
+      if (fs.existsSync(sqliteDirectory)) {
+        for (const entry of fs.readdirSync(sqliteDirectory)) {
+          if (!entry.startsWith("db-") || !entry.endsWith(".sqlite")) continue
+          const baseSrc = path.join(sqliteDirectory, entry)
+          for (const suffix of ["", "-wal", "-journal"]) {
+            const src = `${baseSrc}${suffix}`
+            if (fs.existsSync(src)) {
+              fs.copyFileSync(src, path.join(followerSqliteDir, `${entry}${suffix}`))
+            }
+          }
+        }
+      }
+      diskFactory = installSqliteIndexedDb({
+        mode: "disk",
+        sqliteDir: followerSqliteDir,
+        binaryRoot: sqliteRoot,
+        synchronous: "NORMAL",
+        rebindable: true,
+        force: true,
+      })
+      sources = await getDatabases()
+      await waitReady()
+      for (const source of sources) await source.db.open?.()
+      const persistedMeta = readSqliteIdbMetadata(path.join(followerSqliteDir, "store.sqlite"))
+      if (persistedMeta) {
+        await prepareDynamicSchema(sources, persistedMeta.versions, persistedMeta.tables)
+      }
+      // Clean up temp copy on dispose via diskFactory close hook
+      const origCloseAll = diskFactory.closeAll.bind(diskFactory)
+      diskFactory.closeAll = () => {
+        try {
+          origCloseAll()
+        } finally {
+          fs.rmSync(followerTmp, { recursive: true, force: true })
+        }
+      }
+      return
+    }
+
+    await installGlobals()
+    sources = await getDatabases()
+    await waitReady()
+    // `whenSeeded` only covers the primary database. Open the rest explicitly so
+    // their `tables` are live before restore/serialize touch them, and so an
+    // open failure surfaces here rather than inside the first debounced flush.
+    for (const source of sources) await source.db.open?.()
 
     if (useTableStore && mode === "writer" && !fs.existsSync(manifestFile)) {
       // The canonical manifest is gone but a quarantine generation remains.
@@ -1298,7 +1528,13 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
     () => {
       if (usesDefaultDatabase && !disposed) defaultDbWriteSink = writeSink
     },
-    () => releaseStoreLockIfHeld()
+    () => {
+      try {
+        if (diskFactory) closeDiskStore()
+      } finally {
+        releaseStoreLockIfHeld()
+      }
+    }
   )
 
   async function flushOnce(): Promise<void> {
@@ -1307,6 +1543,16 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
       cancelTimer = null
     }
     await ready
+    if (useDirectDiskSqlite) {
+      if (mode !== "writer") {
+        if (!lockLost) warnReadOnly()
+        return
+      }
+      // Every Dexie transaction is already durably committed in SQLite WAL;
+      // checkpoint cleanly on explicit flush.
+      diskFactory?.maintainAll()
+      return
+    }
     if (useTableStore && mode !== "writer") {
       if (!lockLost) warnReadOnly()
       return
@@ -1338,6 +1584,10 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
 
   function scheduleFlush(): void {
     if (disposed) return
+    if (useDirectDiskSqlite) {
+      if (mode !== "writer" && !lockLost) warnReadOnly()
+      return
+    }
     if (useTableStore && mode !== "writer") {
       if (!lockLost) warnReadOnly()
       return
@@ -1348,6 +1598,10 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
 
   function scheduleTableFlush(databaseName: string, tableName: string): void {
     if (disposed) return
+    if (useDirectDiskSqlite) {
+      if (mode !== "writer" && !lockLost) warnReadOnly()
+      return
+    }
     if (useTableStore && mode !== "writer") {
       if (!lockLost) warnReadOnly()
       return
@@ -1385,6 +1639,23 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
     if (disposed) return Promise.resolve()
     return (disposing ??= (async () => {
       try {
+        if (useDirectDiskSqlite) {
+          for (const source of sources) {
+            const excluded = new Set(source.excludeTables ?? [])
+            if (mode === "writer" && excluded.size > 0) {
+              for (const table of source.db.tables) {
+                if (excluded.has(table.name)) {
+                  await table.clear().catch(() => {})
+                }
+              }
+            }
+          }
+          closeDiskStore()
+          disposed = true
+          if (defaultDbWriteSink === writeSink) defaultDbWriteSink = null
+          releaseStoreLockIfHeld()
+          return
+        }
         // A mutation can settle while an earlier snapshot is syncing. Keep it
         // dirty and drain it before detaching the write sink and store lock.
         do {
@@ -1508,6 +1779,35 @@ export function cliStoreMayHoldRows(
 ): boolean {
   if (cached) return true
   const home = opts.home ?? resolveHome(process.env, os.homedir())
+
+  // Fast read-only SQLite probe for direct on-disk CLI stores (<0.2 ms, zero Dexie boot).
+  if (opts.fileName === undefined) {
+    const sqlitePath = cliSqliteFile(home)
+    if (fs.existsSync(sqlitePath)) {
+      let probe: DatabaseSync | undefined
+      try {
+        probe = new DatabaseSync(sqlitePath, { readOnly: true })
+        const row = probe
+          .prepare(
+            "SELECT 1 FROM idb_records r " +
+              "JOIN idb_object_stores s ON s.id = r.object_store_id " +
+              "WHERE s.name = ? LIMIT 1"
+          )
+          .get(tableName)
+        return row !== undefined
+      } catch {
+        // Unreadable or corrupt: let real open diagnose and report.
+        return true
+      } finally {
+        try {
+          probe?.close()
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
   const file = path.join(home, opts.fileName ?? "db.json")
   const tableDirectory = `${file}.tables`
   if (!fs.existsSync(path.join(tableDirectory, "manifest.json"))) return false

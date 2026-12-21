@@ -4,6 +4,9 @@ import path from "node:path"
 import { KNOWN_COMMANDS } from "./known-commands"
 
 describe("KNOWN_COMMANDS", () => {
+  it("reserves the local workflow chat name", () => {
+    expect(KNOWN_COMMANDS.has("workflow-chat")).toBe(true)
+  })
   it("names every arm the dispatcher actually handles", () => {
     // A command added to the switch but not to this set would be treated as a
     // prompt under `-p`, and could be shadowed by a derived resource command.

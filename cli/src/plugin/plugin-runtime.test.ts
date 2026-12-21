@@ -159,6 +159,98 @@ describe("ensurePluginRuntime", () => {
     expect(calls).toEqual(["shims", "idb", "guard", "init", "disabled", "registerDisk", "count"])
   })
 
+  it("refuses remote workspaces without an enabled disk provider and keeps local startup usable", async () => {
+    const deps = {
+      installShims: () => {},
+      installIndexedDb: async () => {},
+      configureGuard: () => {},
+      initManager: async () => {},
+      applyDisabled: () => {},
+      registerDisk: () => {},
+      manifestCount: () => 1,
+    }
+    const local = await ensurePluginRuntime(deps)
+    expect(local.ok).toBe(true)
+    const refused = await ensurePluginRuntime({
+      ...deps,
+      workflowWorkspace: {
+        pluginId: "missing-provider",
+        connection: {
+          signal: new AbortController().signal,
+          expiresAt: Date.now() + 30000,
+        } as never,
+      },
+    })
+    expect(refused.ok).toBe(false)
+    expect(await ensurePluginRuntime()).toBe(local)
+  })
+
+  it("returns a bounded Remote recovery reason without surfacing SDK diagnostics", async () => {
+    await jest.isolateModulesAsync(async () => {
+      const { WorkspaceRecoveryError } = await import("./workflow-journal")
+      const error = new WorkspaceRecoveryError("unconfirmed")
+      jest.doMock("./workflow-transport", () => ({
+        connectWorkflowWorkspace: jest
+          .fn()
+          .mockRejectedValueOnce(error)
+          .mockRejectedValueOnce(new Error("wss://example.invalid?token=private")),
+      }))
+      try {
+        const deps = {
+          installShims: () => {},
+          installIndexedDb: async () => {},
+          configureGuard: () => {},
+          initManager: async () => {},
+          applyDisabled: () => {},
+          registerDisk: () => {},
+          manifestCount: () => 1,
+          workflowWorkspace: {
+            pluginId: "provider",
+            connection: { signal: new AbortController().signal } as never,
+          },
+        }
+        expect((await ensurePluginRuntime(deps)).error).toBe("Remote recovery unconfirmed")
+        expect((await ensurePluginRuntime(deps)).error).toBe("Remote workflow admission failed")
+      } finally {
+        jest.dontMock("./workflow-transport")
+      }
+    })
+  })
+
+  it("keeps Remote leases per session and aborts them on runtime shutdown", async () => {
+    let signal: AbortSignal | undefined
+    jest.doMock("./workflow-transport", () => ({
+      connectWorkflowWorkspace: async (_pluginId: string, connection: { signal: AbortSignal }) => {
+        signal = connection.signal
+        return { proposalKey: "private" }
+      },
+    }))
+    try {
+      const deps = {
+        installShims: () => {},
+        installIndexedDb: async () => {},
+        configureGuard: () => {},
+        initManager: async () => {},
+        applyDisabled: () => {},
+        registerDisk: () => {},
+        manifestCount: () => 1,
+      }
+      const runtime = await ensurePluginRuntime({
+        ...deps,
+        workflowWorkspace: {
+          pluginId: "provider",
+          connection: { signal: new AbortController().signal } as never,
+        },
+      })
+      expect(runtime.workflowWorkspace?.proposalKey).toBe("private")
+      expect((await ensurePluginRuntime()).workflowWorkspace).toBeUndefined()
+      expect(signal?.aborted).toBe(false)
+      await stopPluginRuntime(() => {})
+      expect(signal?.aborted).toBe(true)
+    } finally {
+      jest.dontMock("./workflow-transport")
+    }
+  })
   it("runs registerDev after registerDisk and before counting tools", async () => {
     const calls: string[] = []
     await ensurePluginRuntime({
@@ -191,6 +283,30 @@ describe("ensurePluginRuntime", () => {
       manifestCount: () => 3,
     })
     expect(result).toEqual({ ok: true, toolCount: 3 })
+  })
+
+  it("keeps plugin tools available when the workflow profiles cannot be loaded", async () => {
+    const loadWorkflowCatalog = jest.fn(async () => {
+      throw new Error("Workflow profiles require a private owner file")
+    })
+    const result = await ensurePluginRuntime({
+      installShims: () => {},
+      installIndexedDb: async () => {},
+      configureGuard: () => {},
+      initManager: async () => {},
+      applyDisabled: () => {},
+      registerDisk: () => {},
+      manifestCount: () => 4,
+      loadWorkflowCatalog,
+    })
+    expect(loadWorkflowCatalog).toHaveBeenCalledTimes(1)
+    expect(result).toEqual({
+      ok: true,
+      toolCount: 4,
+      workflowCatalogError: "Workflow profiles require a private owner file",
+    })
+    // The successful start is cached like any other: no retry storm per session.
+    expect(await ensurePluginRuntime()).toBe(result)
   })
 
   it("survives a disk-registration failure (best-effort, never throws)", async () => {
@@ -378,48 +494,57 @@ describe("ensurePluginRuntime", () => {
     expect(runs).toBe(2)
   })
 
-  it("enables the canonical Python runtime only for the supervised headless brain", async () => {
-    jest.resetModules()
-    ;(globalThis as Record<string, unknown>).__COGNIA_HEADLESS__ = true
-    const initializePluginManager = jest.fn(async () => undefined)
-    const frontendImporter = jest.fn()
-    jest.doMock("@/lib/plugin/core/manager", () => ({ initializePluginManager }))
-    jest.doMock("./node-importer", () => ({
-      makeNodeFrontendImporter: () => frontendImporter,
-    }))
+  it.each([false, true])(
+    "uses native plugin services only in a supervised brain (stdio %s)",
+    async (stdio) => {
+      jest.resetModules()
+      ;(globalThis as Record<string, unknown>).__COGNIA_HEADLESS__ = true
+      const initializePluginManager = jest.fn(async () => undefined)
+      const frontendImporter = jest.fn()
+      jest.doMock("@/lib/plugin/core/manager", () => ({ initializePluginManager }))
+      jest.doMock("./node-importer", () => ({
+        makeNodeFrontendImporter: () => frontendImporter,
+      }))
 
-    const fresh = await import("./plugin-runtime")
-    fresh.__resetPluginRuntimeForTesting()
-    const discover = jest.fn()
-    jest.doMock("./host", () => ({ defaultDiscoverDiskPlugins: discover }))
-    const result = await fresh.ensurePluginRuntime({
-      installShims: () => {},
-      installIndexedDb: async () => {},
-      configureGuard: () => {},
-      applyDisabled: () => {},
-      manifestCount: () => 0,
-    })
-
-    expect(discover).not.toHaveBeenCalled()
-    jest.dontMock("./host")
-    expect(result.ok).toBe(true)
-    expect(initializePluginManager).toHaveBeenCalledWith(
-      expect.objectContaining({
-        runtimeProfile: "headless",
-        enablePython: true,
-        frontendImporter,
-        nodeHostInvoker: expect.any(Function),
-        lifecycleStateAdapter: expect.objectContaining({
-          read: expect.any(Function),
-          write: expect.any(Function),
-        }),
+      const fresh = await import("./plugin-runtime")
+      fresh.__resetPluginRuntimeForTesting()
+      const discover = jest.fn()
+      jest.doMock("./host", () => ({ defaultDiscoverDiskPlugins: discover }))
+      const result = await fresh.ensurePluginRuntime({
+        installShims: () => {},
+        installIndexedDb: async () => {},
+        configureGuard: () => {},
+        applyDisabled: () => {},
+        manifestCount: () => 0,
+        ...(stdio ? { hostTransport: "stdio" as const, externalOnly: true } : {}),
       })
-    )
 
-    delete (globalThis as Record<string, unknown>).__COGNIA_HEADLESS__
-    jest.dontMock("@/lib/plugin/core/manager")
-    jest.dontMock("./node-importer")
-  })
+      if (stdio)
+        expect(initializePluginManager).toHaveBeenCalledWith(
+          expect.objectContaining({ externalOnly: true })
+        )
+      expect(discover).not.toHaveBeenCalled()
+      jest.dontMock("./host")
+      expect(result.ok).toBe(true)
+      expect(initializePluginManager).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runtimeProfile: "headless",
+          enablePython: !stdio,
+          frontendImporter,
+          nodeHostInvoker: stdio ? undefined : expect.any(Function),
+          nodeHostSubscriber: stdio ? undefined : expect.any(Function),
+          lifecycleStateAdapter: expect.objectContaining({
+            read: expect.any(Function),
+            write: expect.any(Function),
+          }),
+        })
+      )
+
+      delete (globalThis as Record<string, unknown>).__COGNIA_HEADLESS__
+      jest.dontMock("@/lib/plugin/core/manager")
+      jest.dontMock("./node-importer")
+    }
+  )
 
   it("admits plugins with the start's configured decision from the first bootstrap (ADR-0260)", async () => {
     jest.resetModules()

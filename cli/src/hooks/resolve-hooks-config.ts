@@ -97,6 +97,8 @@ export interface CliHooks {
   hooks: HooksConfig
   /** The built-ins that run, in registry order. */
   enabledBuiltins: string[]
+  /** Merged `allowedHttpHookUrls` allowlist from managed/user settings, when declared. */
+  allowedHttpHookUrls?: string[]
   diagnostics: HookDiagnostic[]
 }
 
@@ -164,19 +166,26 @@ export function resolveCliHooks(deps: ResolveCliHooksDeps): CliHooks {
   return {
     hooks: withManagedFailure(hooks, effective.managedFailure) as unknown as HooksConfig,
     enabledBuiltins: effective.enabledBuiltins,
+    ...(effective.allowedHttpHookUrls !== undefined
+      ? { allowedHttpHookUrls: effective.allowedHttpHookUrls }
+      : {}),
     diagnostics: effective.diagnostics,
   }
 }
 
 /**
- * The hooks this CLI process runs. Each scope already fails on its own; this
- * guards only against a defect in the resolver itself, which must not stop
+ * Keep the executable groups and their HTTP policy from the same read.
+ * Each scope already fails on its own. This guards only against a defect
+ * in the resolver itself, which must not stop
  * the agent — unless managed settings exist, whose guards a crash would
  * otherwise silently drop, so every action they could have guarded blocks.
  */
-export function resolveCliHooksConfig(deps: ResolveCliHooksDeps): HooksConfig {
+export function resolveCliHooksConfig(
+  deps: ResolveCliHooksDeps
+): Pick<CliHooks, "hooks" | "allowedHttpHookUrls"> {
   try {
-    return resolveCliHooks(deps).hooks
+    const { hooks, allowedHttpHookUrls } = resolveCliHooks(deps)
+    return { hooks, allowedHttpHookUrls }
   } catch (error) {
     const managedDir = deps.managedDir === undefined ? managedSettingsDir() : deps.managedDir
     const settingsFs: SettingsFs = { ...nodeSettingsFs, ...deps.settingsFs }
@@ -186,11 +195,11 @@ export function resolveCliHooksConfig(deps: ResolveCliHooksDeps): HooksConfig {
     } catch {
       managed = true
     }
-    if (!managed) return {}
+    if (!managed) return { hooks: {} }
     const reason =
       `Hook settings could not be resolved (${error instanceof Error ? error.message : String(error)}); ` +
       "tool calls and prompts stay blocked while managed settings are present."
-    return withManagedFailure({}, reason) as unknown as HooksConfig
+    return { hooks: withManagedFailure({}, reason) as unknown as HooksConfig }
   }
 }
 

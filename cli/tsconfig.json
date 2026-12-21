@@ -10,6 +10,8 @@
     // dev-cli.test.mjs verifies this parity.
     "paths": {
       "@/*": ["../*"],
+      "fake-indexeddb": ["../lib/db/sqlite-indexeddb/index.ts"],
+      "fake-indexeddb/auto": ["../lib/db/sqlite-indexeddb/auto.ts"],
       "@cognia/brand-assets": ["../packages/brand-assets/src/index.ts"],
       "@cognia/eval-core": ["../packages/eval-core/src/index.ts"],
       "@cognia/eval-core/*": ["../packages/eval-core/src/*"],

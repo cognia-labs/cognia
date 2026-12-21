@@ -28,12 +28,12 @@ export async function readTextFileOrNullAsync(filePath: string): Promise<string 
 }
 
 /**
- * Write a UTF-8 file atomically via a private sibling temp file (`O_EXCL`),
- * `fsyncSync`, and `renameSync`, cleaning up the temp file on failure.
+ * Write a UTF-8 string or raw bytes atomically via a private sibling temp file
+ * (`O_EXCL`), `fsyncSync`, and `renameSync`, cleaning up the temp file on failure.
  */
 export function writeAtomicFileSync(
   target: string,
-  content: string,
+  content: string | Uint8Array,
   mode = 0o600,
   beforePublish?: () => void
 ): void {
@@ -45,7 +45,11 @@ export function writeAtomicFileSync(
       nodeFsSync.constants.O_WRONLY | nodeFsSync.constants.O_CREAT | nodeFsSync.constants.O_EXCL,
       mode
     )
-    nodeFsSync.writeFileSync(fd, content, "utf8")
+    if (typeof content === "string") {
+      nodeFsSync.writeFileSync(fd, content, "utf8")
+    } else {
+      nodeFsSync.writeFileSync(fd, content)
+    }
     nodeFsSync.fsyncSync(fd)
     nodeFsSync.closeSync(fd)
     fd = null
@@ -77,7 +81,7 @@ export function writeAtomicFileSync(
  */
 export async function writeAtomicFileAsync(
   target: string,
-  content: string,
+  content: string | Uint8Array,
   mode = 0o600,
   beforePublish?: () => void | Promise<void>
 ): Promise<void> {
@@ -89,7 +93,11 @@ export async function writeAtomicFileAsync(
       nodeFsSync.constants.O_WRONLY | nodeFsSync.constants.O_CREAT | nodeFsSync.constants.O_EXCL,
       mode
     )
-    await handle.writeFile(content, "utf8")
+    if (typeof content === "string") {
+      await handle.writeFile(content, "utf8")
+    } else {
+      await handle.writeFile(content)
+    }
     await handle.sync()
     await handle.close()
     handle = null

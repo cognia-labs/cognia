@@ -22,7 +22,7 @@
  */
 
 import os from "node:os"
-import { LfFrameDecoder } from "@cognia/agent-runtime-kit"
+import { LfFrameDecoder } from "@cognia/agent-runtime-kit/lf-frame-decoder"
 
 import type { Transport } from "@/lib/tauri/transport-types"
 

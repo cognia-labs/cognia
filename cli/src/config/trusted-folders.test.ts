@@ -284,6 +284,36 @@ describe("the trust file", () => {
     expect(nodeFs.statSync(trustedFoldersPath(root)).mode & 0o777).toBe(0o600)
     expect(nodeFs.readdirSync(root).filter((name) => name.endsWith(".tmp"))).toEqual([])
   })
+
+  ;(unix ? it : it.skip)(
+    "invalidates its read cache when atomically replaced with identical mtime and size",
+    () => {
+      const root = tempRoot()
+      const file = trustedFoldersPath(root)
+      const a = path.join(root, "alpha")
+      const b = path.join(root, "bravo")
+      nodeFs.mkdirSync(a)
+      nodeFs.mkdirSync(b)
+
+      // Both payloads have identical byte length.
+      const firstBody = `${JSON.stringify({ enforce: true, folders: [a] }, null, 2)}\n`
+      const secondBody = `${JSON.stringify({ enforce: true, folders: [b] }, null, 2)}\n`
+      expect(Buffer.byteLength(firstBody)).toBe(Buffer.byteLength(secondBody))
+
+      nodeFs.writeFileSync(file, firstBody)
+      const fixedTime = new Date(1_700_000_000_000)
+      nodeFs.utimesSync(file, fixedTime, fixedTime)
+      expect(readTrustFile(root).folders).toEqual([a])
+
+      // Replace via a distinct inode carrying the exact same mtime and byte size.
+      const replacement = `${file}.swap`
+      nodeFs.writeFileSync(replacement, secondBody)
+      nodeFs.utimesSync(replacement, fixedTime, fixedTime)
+      nodeFs.renameSync(replacement, file)
+
+      expect(readTrustFile(root).folders).toEqual([b])
+    }
+  )
 })
 
 describe("the writers' lock", () => {

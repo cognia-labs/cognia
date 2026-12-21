@@ -13,6 +13,7 @@ export const KNOWN_COMMANDS = new Set([
   "handoff",
   "resume",
   "chat",
+  "workflow-chat",
   "serve",
   "logto",
   "account-sync",

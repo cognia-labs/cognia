@@ -3,11 +3,24 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
+import { createToolHostSettingsHooks } from "../agent/tool-host/settings-hooks"
+import { createCliAgentHookPlane } from "../runtime/external/hook-plane"
+import { createHookRunner } from "../tui/runtime/hook-runner"
+import { createCliLifecycleFirer } from "../tui/runtime/lifecycle-firer"
 import { hasAnyHookGroup, resolveCliHooks, resolveCliHooksConfig } from "./resolve-hooks-config"
 import { nodeSettingsFs, type FileReader } from "./load-hooks"
 import { createPluginHookLayerResolver } from "./plugin-hooks"
 import { setPluginDisabled } from "../plugin/plugin-state"
 import type { HooksConfig } from "./types"
+
+// Exercise the real settings readers and HTTP gate without sending a request.
+const mockFetch = jest.fn(async () => new Response("{}"))
+jest.mock("./run-hooks", () => {
+  const { runHooks } = jest.requireActual<typeof import("./run-hooks")>("./run-hooks")
+  return {
+    runHooks: (opts: Parameters<typeof runHooks>[0]) => runHooks({ ...opts, fetch: mockFetch }),
+  }
+})
 
 const OS_HOME = "/home"
 const HOME = "/home/.cognia"
@@ -44,6 +57,75 @@ function groupsOf(config: HooksConfig, event: keyof HooksConfig): [string, strin
   ])
 }
 
+describe("CLI hook dispatch with a deny-all URL policy", () => {
+  const group = [{ hooks: [{ type: "http", url: "https://93.184.215.14/p", failClosed: true }] }]
+  const settings = {
+    allowedHttpHookUrls: [],
+    hooks: { PreToolUse: group, UserPromptSubmit: group },
+  }
+  const deps = base(files({ [COGNIA]: settings }))
+
+  beforeEach(() => {
+    mockFetch.mockClear()
+  })
+
+  it("enforces the current policy on tool-host and external-agent calls", async () => {
+    let urls: string[] = []
+    const read = jest
+      .spyOn(nodeSettingsFs, "readFile")
+      .mockImplementation((file) =>
+        file.endsWith("config.json")
+          ? JSON.stringify({ ...settings, allowedHttpHookUrls: urls })
+          : null
+      )
+    try {
+      const host = createToolHostSettingsHooks({
+        sessionId: "s",
+        cwd: REPO,
+        permissionMode: () => undefined,
+      })
+      const result = await host.preToolUse({ toolName: "Read", input: {} })
+      const plane = createCliAgentHookPlane()
+      const decision = await plane.run("UserPromptSubmit", {
+        agentId: "codex",
+        agentKind: "external",
+        sessionId: "s",
+        cwd: REPO,
+      })
+      expect(mockFetch).not.toHaveBeenCalled()
+      expect(result.deny).toContain("allowedHttpHookUrls")
+      expect(decision?.block).toContain("allowedHttpHookUrls")
+
+      urls = ["https://93.184.215.14/p"]
+      mockFetch.mockResolvedValueOnce(new Response("{}"))
+      await expect(host.preToolUse({ toolName: "Read", input: {} })).resolves.toEqual({})
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+    } finally {
+      read.mockRestore()
+    }
+  })
+
+  it("enforces the policy on lifecycle decisions", async () => {
+    const fire = createCliLifecycleFirer(deps)
+    const decision = await fire("UserPromptSubmit", {
+      agentId: "goal-judge",
+      agentKind: "goal-judge",
+      sessionId: "s",
+    })
+    expect(mockFetch).not.toHaveBeenCalled()
+    expect(decision?.block).toContain("allowedHttpHookUrls")
+  })
+
+  it("enforces the policy on TUI notifications and tool checks", async () => {
+    const runner = createHookRunner({ ...deps, sdkNativeHooks: false })
+    runner.onPrompt("hello")
+    const result = await runner.preToolUse("Read", {})
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(mockFetch).not.toHaveBeenCalled()
+    expect(result.reason).toContain("allowedHttpHookUrls")
+  })
+})
+
 describe("resolveCliHooks", () => {
   it("reuses unchanged plugin manifests across 100-plugin tool phases, with fresh scope reads", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "hook-scopes-"))
@@ -69,7 +151,7 @@ describe("resolveCliHooks", () => {
         resolvePluginLayers: createPluginHookLayerResolver(),
         readDir: (dir) => (dir === plugins ? fs.readdirSync(dir) : []),
       })
-      const resolve = () => resolveCliHooksConfig(deps)
+      const resolve = () => resolveCliHooksConfig(deps).hooks
       expect(resolve().Stop).toHaveLength(100)
       expect(resolve().Stop).toHaveLength(100)
       expect(read).toHaveBeenCalledTimes(104)
@@ -89,11 +171,11 @@ describe("resolveCliHooks", () => {
       setPluginDisabled(root, "0", false)
       expect(groupsOf(resolve(), "Stop")).toContainEqual(["plugin", "pong"])
       const project = { ...deps, home: path.join(root, "elsewhere"), cwd: root }
-      expect(resolveCliHooksConfig({ ...project, isTrustedFolder: () => true }).Stop).toHaveLength(
-        100
-      )
       expect(
-        resolveCliHooksConfig({ ...project, isTrustedFolder: () => false }).Stop
+        resolveCliHooksConfig({ ...project, isTrustedFolder: () => true }).hooks.Stop
+      ).toHaveLength(100)
+      expect(
+        resolveCliHooksConfig({ ...project, isTrustedFolder: () => false }).hooks.Stop
       ).toBeUndefined()
       fs.unlinkSync(path.join(plugins, "0", "manifest.json"))
       write("0", "plugin.json", "alias")
@@ -142,7 +224,7 @@ describe("resolveCliHooks", () => {
       const deps = base((p) => (p === manifest ? text : read(p)), {
         readDir: (dir) => (dir === root ? ["broken"] : []),
       })
-      const config = resolveCliHooksConfig(deps)
+      const { hooks: config } = resolveCliHooksConfig(deps)
       expect(groupsOf(config, "Stop")).toEqual([["user", "keep"]])
       expect(config.PreToolUse?.[0]?.source).toBe("builtin")
       expect(resolveCliHooks(deps).diagnostics).toContainEqual(
@@ -156,7 +238,7 @@ describe("resolveCliHooks", () => {
   )
 
   it("adds every user scope, tagging each group with its source", () => {
-    const config = resolveCliHooksConfig(
+    const { hooks: config } = resolveCliHooksConfig(
       base(files({ [COGNIA]: stop("cognia.sh"), [CLAUDE]: stop("claude.sh") }))
     )
     expect(groupsOf(config, "Stop")).toEqual([
@@ -166,7 +248,7 @@ describe("resolveCliHooks", () => {
   })
 
   it("adds no built-in until a scope opts one in", () => {
-    expect(hasAnyHookGroup(resolveCliHooksConfig(base(files({}))))).toBe(false)
+    expect(hasAnyHookGroup(resolveCliHooksConfig(base(files({}))).hooks)).toBe(false)
   })
 
   it("carries the built-ins the user turned on, after everything else, as built-ins", () => {
@@ -213,7 +295,7 @@ describe("resolveCliHooks", () => {
       [path.join(REPO, ".claude", "settings.json")]: stop("project.sh"),
       [path.join(REPO, ".claude", "settings.local.json")]: stop("local.sh"),
     }
-    const trusted = resolveCliHooksConfig(
+    const { hooks: trusted } = resolveCliHooksConfig(
       base(files(map), { cwd: REPO, isTrustedFolder: (h, c) => h === HOME && c === REPO })
     )
     expect(groupsOf(trusted, "Stop")).toEqual([
@@ -222,7 +304,7 @@ describe("resolveCliHooks", () => {
       ["project", "project.sh"],
       ["local", "local.sh"],
     ])
-    const untrusted = resolveCliHooksConfig(
+    const { hooks: untrusted } = resolveCliHooksConfig(
       base(files(map), { cwd: REPO, isTrustedFolder: () => false })
     )
     expect(groupsOf(untrusted, "Stop")).toEqual([["user", "user.sh"]])
@@ -303,7 +385,7 @@ describe("resolveCliHooks", () => {
   it("blocks tool calls and prompts when a managed file cannot be parsed", () => {
     const readFile: FileReader = (p) =>
       p === path.join(MANAGED, "managed-settings.json") ? "{ broken" : null
-    const config = resolveCliHooksConfig(base(readFile, { managedDir: MANAGED }))
+    const { hooks: config } = resolveCliHooksConfig(base(readFile, { managedDir: MANAGED }))
     for (const event of ["PreToolUse", "UserPromptSubmit"] as const) {
       expect(config[event]?.[0]).toMatchObject({
         source: "managed",
@@ -332,7 +414,7 @@ describe("resolveCliHooks", () => {
         : p === path.join(pluginDir, "guard", "manifest.json")
           ? manifest
           : null
-    const config = resolveCliHooksConfig(
+    const { hooks: config } = resolveCliHooksConfig(
       base(readFile, { readDir: (dir) => (dir === pluginDir ? ["guard"] : []) })
     )
     expect(groupsOf(config, "PreToolUse")).toEqual([
@@ -362,7 +444,7 @@ describe("resolveCliHooks", () => {
               },
             })
           : null
-      const config = resolveCliHooksConfig(
+      const { hooks: config } = resolveCliHooksConfig(
         base(readFile, { readDir: (dir) => (dir === pluginDir ? ["guard"] : []) })
       )
       expect(groupsOf(config, "SessionStart")).toEqual([["plugin", "echo data-scope"]])
@@ -384,18 +466,18 @@ describe("resolveCliHooks", () => {
           })
         : null
     const readDir = (dir: string) => (dir === projectPlugins ? ["guard"] : [])
-    const untrusted = resolveCliHooksConfig(
+    const { hooks: untrusted } = resolveCliHooksConfig(
       base(readFile, { cwd: REPO, isTrustedFolder: () => false, readDir })
     )
     expect(hasAnyHookGroup(untrusted)).toBe(false)
-    const trusted = resolveCliHooksConfig(
+    const { hooks: trusted } = resolveCliHooksConfig(
       base(readFile, { cwd: REPO, isTrustedFolder: () => true, readDir })
     )
     expect(groupsOf(trusted, "UserPromptSubmit")).toEqual([["plugin", "echo repo-owned"]])
   })
 
   it("strips fleet groups so the monitor's own hooks are not re-run", () => {
-    const config = resolveCliHooksConfig(
+    const { hooks: config } = resolveCliHooksConfig(
       base(
         files({
           [CLAUDE]: {
@@ -414,14 +496,14 @@ describe("resolveCliHooks", () => {
 
 describe("resolveCliHooksConfig", () => {
   it("degrades to an inert config when the resolver itself fails and nothing is managed", () => {
-    const config = resolveCliHooksConfig(
+    const { hooks: config } = resolveCliHooksConfig(
       base(files({}), { home: null as unknown as string, osHome: null as unknown as string })
     )
     expect(hasAnyHookGroup(config)).toBe(false)
   })
 
   it("blocks instead when managed settings exist, whose guards a crash would drop", () => {
-    const config = resolveCliHooksConfig(
+    const { hooks: config } = resolveCliHooksConfig(
       base(files({ [path.join(MANAGED, "managed-settings.json")]: stop("managed.sh") }), {
         home: null as unknown as string,
         osHome: null as unknown as string,

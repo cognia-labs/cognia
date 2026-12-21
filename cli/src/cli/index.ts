@@ -71,6 +71,7 @@ Usage:
   cognia-agent backend remove <backend>                remove an installed runtime
   cognia-agent x <claude|codex> [--model m] [--bypass]  launch an external coding agent
                     [--resume id] [-- <passthrough args>]   through cognia's gateway
+  cognia-agent workflow-chat --trust-frontend <id>       private workflow session (JSONL)
   cognia-agent chat [--continue | --resume [id]]       interactive terminal agent
                     [--backend builtin|codex|claude-code|<preset>]
                     [--plugin-tools] [--dev-plugins] [--bypass]
@@ -236,6 +237,10 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
     return 0
   }
   if (args.help) {
+    if (args.command === "workflow-chat") {
+      out.write((await import("./workflow-chat-command")).WORKFLOW_HELP)
+      return 0
+    }
     if (args.command === "chat") {
       out.write(CHAT_CLI_HELP)
       return 0
@@ -301,6 +306,8 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       return (deps.handoff ?? (await import("./handoff-cmd")).handoffCommand)(args, { out })
     case "resume":
       return (deps.resume ?? (await import("./handoff-cmd")).resumeCommand)(args, { out })
+    case "workflow-chat":
+      return (await import("./workflow-chat-command")).workflowChatCommand(argv.slice(1), out)
     case "chat":
       return (deps.chat ?? (await import("./chat")).chatCommand)(args, { out })
     case "logto":

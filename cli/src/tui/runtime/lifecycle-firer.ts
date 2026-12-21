@@ -17,7 +17,7 @@ import { spawn as nodeSpawn } from "node:child_process"
 
 import { resolveCliHooksConfig, type ResolveCliHooksDeps } from "../../hooks/resolve-hooks-config"
 import { runHooks } from "../../hooks/run-hooks"
-import { HOOK_EVENTS, type HookEvent, type HooksConfig } from "../../hooks/types"
+import { HOOK_EVENTS, type HookEvent } from "../../hooks/types"
 import {
   lifecycleActs,
   type LifecycleHookFirer,
@@ -36,17 +36,18 @@ const KNOWN_EVENTS = new Set<string>(HOOK_EVENTS)
  */
 export function createCliLifecycleFirer(deps: CliLifecycleFirerDeps): LifecycleHookFirer {
   const spawn = deps.spawn ?? nodeSpawn
-  const config: HooksConfig = resolveCliHooksConfig(deps)
+  const { hooks, allowedHttpHookUrls } = resolveCliHooksConfig(deps)
 
   return async (event, ctx, opts) => {
     if (!KNOWN_EVENTS.has(event)) return null
-    const groups = config[event as HookEvent] ?? []
+    const groups = hooks[event as HookEvent] ?? []
     if (groups.length === 0) return null
     const res = await runHooks({
       event: event as HookEvent,
       toolName: opts?.toolName,
       payload: opts?.payload ?? {},
       groups,
+      allowedHttpHookUrls,
       spawn,
       credentialContext: ctx.credentialContext,
       trace: { sessionId: ctx.sessionId, acts: lifecycleActs(event) },

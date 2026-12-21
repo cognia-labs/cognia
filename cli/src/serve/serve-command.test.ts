@@ -16,8 +16,8 @@ import { parseArgv } from "../cli/args"
 import { __resetCliDbForTesting } from "../db/bootstrap"
 import type { WebSocketLike } from "./bridge-client"
 import { HEADLESS_CATALOG_HASH, HEADLESS_CONTRACT_VERSION } from "./headless-contract-identity"
-import { durabilityRoot } from "./persistence/backend"
-import { openSqliteBackend, sqliteFile } from "./persistence/sqlite"
+import { durabilityRoot, sqliteFile } from "./persistence/backend"
+import { inspectSqliteStore } from "./persistence/sqlite"
 import { hasLiveWriter } from "./persistence/writer-lock"
 import { BRIDGE_PROTOCOL_VERSION } from "./protocol"
 import { WorkerRpcPool, type WorkerRpcPoolOptions } from "@/lib/squads/workers/worker-rpc-pool"
@@ -729,20 +729,13 @@ describe("serveCommand", () => {
     const root = durabilityRoot(home, "local_acct_a")
     expect(fs.existsSync(sqliteFile(root))).toBe(true)
     expect(fs.existsSync(path.join(root, "backend-manifest.json"))).toBe(false)
-    const store = openSqliteBackend({ root })
-    try {
-      const persisted = await store.load()
-      const [primaryDatabaseName] = Object.keys(persisted.dbs)
-      expect(primaryDatabaseName).toBeDefined()
-      const sessions = Object.values(
-        persisted.dbs[primaryDatabaseName!].rows.sessions ?? {}
-      ) as Array<{
-        id: string
-      }>
-      expect(sessions.some((session) => session.id === "s-e2e")).toBe(true)
-    } finally {
-      await store.close()
-    }
+    const inspected = inspectSqliteStore(root)
+    const [primaryDatabaseName] = Object.keys(inspected.dbs)
+    expect(primaryDatabaseName).toBeDefined()
+    const sessions = (inspected.dbs[primaryDatabaseName!].rows.sessions ?? []).map(
+      (r) => r.value as { id: string }
+    )
+    expect(sessions.some((session) => session.id === "s-e2e")).toBe(true)
 
     const { __resetDbForTesting } = await import("@/lib/db/schema")
     __resetDbForTesting()

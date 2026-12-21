@@ -127,6 +127,53 @@ describe("CLI external-agent hook plane", () => {
     await expect(plane.managedEvents(ctx)).resolves.toEqual(["PreToolUse", "PostToolUse"])
   })
 
+  it("skips only plain Claude settings files while keeping .cognia/config.json, Cognia extensions, and builtins", async () => {
+    const commands: string[] = []
+    const plane = createCliAgentHookPlane({
+      resolve: () =>
+        ({
+          PreToolUse: [
+            {
+              hooks: [command("claude-user")],
+              source: "user",
+              origin: "/home/u/.claude/settings.json",
+            },
+            {
+              hooks: [command("cognia-user")],
+              source: "user",
+              origin: "/home/u/.cognia/config.json",
+            },
+            {
+              hooks: [command("claude-project")],
+              source: "project",
+              origin: "/repo/.claude/settings.json",
+            },
+            {
+              hooks: [command("cognia-project")],
+              source: "project",
+              origin: "/repo/.cognia/config.json",
+            },
+            {
+              hooks: [command("cognia-managed")],
+              source: "managed",
+              origin: "/etc/claude-code/managed-settings.json",
+              toolKinds: "execute",
+            },
+            { hooks: [command("cognia-builtin")], source: "builtin", origin: "command-auth-gate" },
+          ],
+        }) as HooksConfig,
+      spawn: ((cmd: string) => {
+        commands.push(cmd)
+        return fakeChild(0)
+      }) as never,
+    })
+    await plane.run("PreToolUse", {
+      ...ctx,
+      nativeClaudeSettings: "shared",
+    })
+    expect(commands).toEqual(["cognia-user", "cognia-project", "cognia-builtin"])
+  })
+
   it("installs a plane with no plugin event hooks of its own", () => {
     expect(cliAgentHookPlane.pluginHooks).toBeNull()
     expect(Object.isFrozen(cliAgentHookPlane)).toBe(true)

@@ -53,6 +53,55 @@ accounts and no `default` uses none until one is chosen. The provider id stays
 the same, so the subscription path, models, limits and usage still treat the
 accounts as one provider; `provider limits` names the account it measured.
 
+## Local workflow chat
+
+`cognia-agent workflow-chat --trust-frontend <plugin-id>` explicitly trusts
+one reviewed frontend installed under `<COGNIA_HOME>/.cognia/plugins/`.
+Use a private profile with a configured AI SDK provider. Grant targets in
+an owner-only `workflow-workspaces.json` array as documented by the installed
+workspace plugin. Keep credentials and signed URLs out of this file.
+
+Guarded chat profiles can set `providerBinding` to the lowercase SHA-256
+hex digest of a private UTF-8 JSON file, including any trailing newline.
+Store the file at `<COGNIA_HOME>/workflow-bindings/<digest>.json` with
+exactly two fields. Set `pluginId` to the profile's plugin ID and `binding`
+to the object documented by that plugin. The Host checks the digest and
+owner at selection time. Use an owner-only directory (0700) and a regular
+file (0600, at most 16 KiB) with no symlinks or additional hard links.
+This option requires POSIX ownership checks, `guardedWrites: true`,
+`propose: true`, and a `coordinationDirectory`. Use a separate unbound
+profile for a read-only Squad. Changing the digest invalidates the existing
+session's selection pin.
+
+The Host owns execution, local SQLite state, permissions and writes. The
+child renderer receives one session over inherited IPC. Treat its JSON lines
+as private conversation data. Save the session ID from `paired`. Select an
+advertised workspace and wait for `ready` before sending a plain text turn.
+
+```jsonl
+{"kind":"select","id":"example"}
+{"kind":"turn","text":"Read the current workflow graph"}
+```
+
+For a pending permission, inspect the tool and arguments before sending
+`permit` with its current `id` and a boolean `approved`. For a proposed
+change, send `review` with the advertised action. Compare the path, commit,
+before and after snapshots and hashes. Answer using `decision` with the
+review's `reviewId` and a boolean `approved`. Apply and rollback each
+require a separate decision. A command acknowledgment confirms receipt.
+Check the following state or run event for its actual outcome.
+
+Use `--create-squad <file>` for a read-only Squad. The file is a JSON object
+with `name`, `objective` and 1–16 `members`, each with `name`, `task` and
+`instructions`. Members run in order. Use `--squad <id>` for an existing
+Squad in this profile. Send `control` with the current `runId` and an
+advertised action (`pause`, `resume` or `stop`). Check child tool results
+before treating a completed run as a successful read.
+
+Send `{"kind":"close"}` to close the local connection. Use `--resume <session-id>`
+with the same profile and provider to restore persisted messages and the
+selected workspace. Use a fresh conversation to change targets.
+
 ## Signing in
 
 `cognia-agent logto login` signs in to the official Cognia account (or, with

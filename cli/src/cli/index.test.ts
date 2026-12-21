@@ -359,3 +359,9 @@ describe("the API plane and derived commands", () => {
     expect(s.stderr()).toMatch(/unknown command/)
   })
 })
+
+it("exposes local workflow chat without requiring a live Host for help", async () => {
+  const capture = sink()
+  expect(await main(["workflow-chat", "--help"], { out: capture.out })).toBe(0)
+  expect(capture.stdout()).toContain("--trust-frontend")
+})

@@ -62,7 +62,11 @@ import {
   type LoadableSkill,
 } from "./skill-load-tool"
 import { hashContextVersion } from "./context-version"
-import { hasAnyHookGroup, resolveCliHooksConfig } from "../hooks/resolve-hooks-config"
+import {
+  type CliHooks,
+  hasAnyHookGroup,
+  resolveCliHooksConfig,
+} from "../hooks/resolve-hooks-config"
 import { BUILT_IN_SKILL_CATALOG, builtinSkillId } from "@/lib/skills/built-in-catalog"
 import { resolveSkillDelivery } from "@/lib/skills/delivery"
 import { inferBuiltInSkillIntents } from "@/lib/skills/intent-resolver"
@@ -97,7 +101,7 @@ export interface ResolvedCliSessionContext {
   /** `/add-dir` roots, already deduped. */
   additionalDirectories: string[]
   /** The full desktop-resolved payload — prompt, tools, policy, MCP, model. */
-  sendOptions: SendOptions
+  sendOptions: SendOptions & Pick<CliHooks, "allowedHttpHookUrls">
   /** The MCP rows the user enabled (`.mcp.json` minus the `/mcp` overlay). */
   mcpServers: McpServer[]
   /** Dispatchable subagents backing `dispatch_agent`. */
@@ -218,9 +222,6 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
   const { home, sessionId } = params
   let config = params.config
   const resolveOptions = params.resolveOptions ?? defaultResolveSendOptions
-  const resolveHooks =
-    params.resolveHooks ??
-    (() => resolveCliHooksConfig({ home, cwd: config.cwd }) as SendOptions["hooks"])
   const resolveMcpServers =
     params.resolveMcpServers ??
     (() => applyDisabled(loadMcpServers([config.cwd, home]), readDisabled(home)))
@@ -345,7 +346,7 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
     if (params.capabilityGrants?.length) {
       ctx.capabilityGrants = [...(ctx.capabilityGrants ?? []), ...params.capabilityGrants]
     }
-    const sendOptions = withCliDisabledMcpTools(
+    const sendOptions: ResolvedCliSessionContext["sendOptions"] = withCliDisabledMcpTools(
       withCliAutoApprovedTools(await resolveOptions(ctx), resolveApprovedTools()),
       // Two overlays share this union: the `/mcp` panel's per-tool toggles and
       // the user's config `disabledTools` deny-list (any tool name).
@@ -393,8 +394,13 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
     // host-side after its trust gate; the CLI transport bypasses that, so
     // without this line every CLI turn — TUI, subagent and headless alike —
     // runs with no SDK-native hooks at all.
-    const hooks = resolveHooks()
-    if (hasAnyHookGroup(hooks)) sendOptions.hooks = hooks
+    const resolvedHooks = params.resolveHooks
+      ? { hooks: params.resolveHooks(), allowedHttpHookUrls: undefined }
+      : resolveCliHooksConfig({ home, cwd: config.cwd })
+    if (hasAnyHookGroup(resolvedHooks.hooks)) sendOptions.hooks = resolvedHooks.hooks
+    if (resolvedHooks.allowedHttpHookUrls !== undefined) {
+      sendOptions.allowedHttpHookUrls = resolvedHooks.allowedHttpHookUrls
+    }
     if (params.agentKind) sendOptions.agentKind = params.agentKind
     if (params.agentRef) sendOptions.agentRef = params.agentRef
     // Surface the `dispatch_agent` (Task) tool so the model can launch a

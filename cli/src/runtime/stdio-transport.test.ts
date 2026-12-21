@@ -361,3 +361,21 @@ it("preserves valid JSON frames containing Unicode line separators (U+2028 / U+2
   await flush()
   expect(received).toEqual([{ type: "event", text: "alpha\u2028beta\u2029gamma" }])
 })
+
+it("constructs the stdio decoder before any external agent backend is loaded", async () => {
+  await jest.isolateModulesAsync(async () => {
+    jest.doMock("@cognia/agent-runtime-kit", () => {
+      throw new Error("unexpected eager backend dependency")
+    })
+    try {
+      const { StdioTransport } = await import("./stdio-transport")
+      const io = makeHandle()
+      const transport = new StdioTransport(io.handle)
+      io.emit({ type: "ready" })
+      await transport.whenReady()
+      io.exit()
+    } finally {
+      jest.dontMock("@cognia/agent-runtime-kit")
+    }
+  })
+})

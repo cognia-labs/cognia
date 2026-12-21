@@ -131,7 +131,7 @@ export interface HookRunner {
  */
 export function createHookRunner(deps: HookRunnerDeps): HookRunner {
   const spawn = deps.spawn ?? nodeSpawn
-  const config: HooksConfig = resolveCliHooksConfig(deps)
+  const { hooks: config, allowedHttpHookUrls } = resolveCliHooksConfig(deps)
 
   const ownedBySidecar = resolveSidecarOwnedEvents(deps, config)
 
@@ -152,7 +152,13 @@ export function createHookRunner(deps: HookRunnerDeps): HookRunner {
     if (groups.length === 0) return
     // Observational: run the command handlers for their side effects; deny is
     // meaningless for lifecycle events, so the decision is intentionally ignored.
-    void runHooks({ event, payload: withProvenance(payload), groups, spawn }).catch(() => {})
+    void runHooks({
+      event,
+      payload: withProvenance(payload),
+      groups,
+      allowedHttpHookUrls,
+      spawn,
+    }).catch(() => {})
   }
 
   return {
@@ -174,6 +180,7 @@ export function createHookRunner(deps: HookRunnerDeps): HookRunner {
         toolName,
         payload: withProvenance({ tool_name: toolName, tool_input: input }),
         groups,
+        allowedHttpHookUrls,
         spawn,
       })
       return res.deny ? { deny: true, reason: res.reason } : { deny: false }

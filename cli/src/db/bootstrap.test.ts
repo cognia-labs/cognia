@@ -773,7 +773,10 @@ describe("ensureCliDb", () => {
       expect(JSON.parse(tableJson)[0].blob.$cogniaSnapshotValue.fileRef).toMatch(/^[a-f0-9]{64}$/)
       const binary = path.join(home, "db.json.tables", "binary")
       fs.writeFileSync(path.join(binary, fs.readdirSync(binary)[0]!), "changed data")
-      await expect(row.blob.text()).rejects.toThrow()
+      await database.table("messageMedia").clear()
+      database.close()
+      database = open()
+      await expect(ensureCliDb(options)).rejects.toThrow()
     } finally {
       __resetCliDbForTesting()
       await database.delete()
@@ -1143,24 +1146,32 @@ describe("ensureCliDb — write-triggered flush", () => {
       },
     })
     try {
-      await handle.flush() // settle the boot-time dirty set
+      await handle.flush()
       expect(scheduled).toHaveLength(0)
-      const { getDb } = await import("@/lib/db/schema")
+      const { getDb, __resetDbForTesting } = await import("@/lib/db/schema")
       const db = getDb()
       await db.table("memories").put({ id: "m-write-flush", text: "KESTREL-3957" })
-      await new Promise((r) => setImmediate(r))
-      expect(scheduled).toHaveLength(1)
-      await scheduled[0]!()
+      // Direct on-disk SQLite persists immediately on transaction commit — no debounce timer needed.
+      expect(scheduled).toHaveLength(0)
+      expect(fs.existsSync(path.join(home, "sqlite-db", "sqlite", "store.sqlite"))).toBe(true)
+      await handle.dispose()
+      __resetDbForTesting()
+      __resetCliDbForTesting()
 
-      const tableDir = path.join(home, "db.json.tables")
-      const file = fs
-        .readdirSync(tableDir)
-        .find((name) => name.endsWith(".json") && name.includes("memories"))
-      expect(file).toBeDefined()
-      const rows = JSON.parse(fs.readFileSync(path.join(tableDir, file!), "utf8")) as Array<{
-        id: string
-      }>
-      expect(rows.map((row) => row.id)).toContain("m-write-flush")
+      // Verify fast read-only SQLite probe sees the persisted table without opening Dexie
+      expect(cliStoreMayHoldRows("memories", { home })).toBe(true)
+      expect(cliStoreMayHoldRows("goals", { home })).toBe(false)
+
+      // Reopen on disk and confirm the row survived without any debounced flush
+      const reopened = await ensureCliDb({ home })
+      try {
+        expect(await getDb().table("memories").get("m-write-flush")).toMatchObject({
+          id: "m-write-flush",
+          text: "KESTREL-3957",
+        })
+      } finally {
+        await reopened.dispose()
+      }
     } finally {
       await handle.dispose()
       __resetCliDbForTesting()
@@ -2242,7 +2253,7 @@ describe("prepareBuiltinPluginSchema disk plugin discovery (Fix 3.4)", () => {
       await prepareBuiltinPluginSchema(
         [{ name: fakeDb.name, db: fakeDb as never }],
         { [fakeDb.name]: 101 },
-        { [fakeDb.name]: ["feishu-vc:meetings", "linked-notes:items"] },
+        { [fakeDb.name]: ["feishu-vc:meetings", "linked-notes:items", "plugin-a:x"] },
         { diskPluginRoots: [root] }
       )
       expect(restorePluginTables).toHaveBeenCalledTimes(1)
@@ -2258,7 +2269,7 @@ describe("prepareBuiltinPluginSchema disk plugin discovery (Fix 3.4)", () => {
       })
       expect(manifestDexie.has("broken-dexie")).toBe(false)
       // Built-in plugin-a retains its original table declaration.
-      expect(manifestDexie.get("plugin-a")?.tables.map((t) => t.name)).not.toContain("evil")
+      expect(manifestDexie.get("plugin-a")?.tables).toEqual([{ name: "x", schema: "++id" }])
       expect(restorePluginTables.mock.calls[0][2]).toMatchObject({
         registerMissing: true,
         minimumVersion: 101,
@@ -2346,26 +2357,201 @@ describe("prepareBuiltinPluginSchema disk plugin discovery (Fix 3.4)", () => {
   })
 })
 
-it("persists and restores the account's FusionDB as a separate snapshot source", async () => {
+it("persists and restores the account's FusionDB directly on disk via SqliteIDB", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "cli-fusion-"))
   try {
     const handle = await ensureCliDb({ home })
-    const { getDb } = await import("@/lib/db/schema")
+    const { getDb, __resetDbForTesting } = await import("@/lib/db/schema")
     const { getFusionDb } = await import("@/lib/router-fusion/db/fusion-db")
     const db = getFusionDb(getDb().name)
     expect(await handle.ensureFusionSnapshot?.()).toBe(true)
     const marker = "cli-persistence-" + Date.now()
     await db.fusionRuns.put({ runId: marker } as never)
     await handle.dispose()
-    const manifest = JSON.parse(
-      fs.readFileSync(path.join(home, "db.json.tables", "manifest.json"), "utf8")
-    )
-    expect(manifest.dbs[db.name].tables).toContain("fusionRuns")
-    await db.fusionRuns.clear()
+    __resetDbForTesting()
+    __resetCliDbForTesting()
+
+    // Separate SQLite file exists on disk for FusionDB (avoiding cross-DB writer contention)
+    const sqliteFiles = fs.readdirSync(path.join(home, "sqlite-db", "sqlite"))
+    expect(sqliteFiles.some((f) => f.includes("fusion") && f.endsWith(".sqlite"))).toBe(true)
+
     await ensureCliDb({ home })
-    expect(await db.fusionRuns.get(marker)).toMatchObject({ runId: marker })
+    const dbReopened = getFusionDb(getDb().name)
+    await dbReopened.open()
+    expect(await dbReopened.fusionRuns.get(marker)).toMatchObject({ runId: marker })
   } finally {
     await disposeOpenCliDb()
     fs.rmSync(home, { recursive: true, force: true })
   }
+})
+
+it("automatically migrates a legacy db.json.tables store into on-disk sqlite-db on first writer boot", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cli-legacy-mig-"))
+  const { getDb, LEGACY_COGNIA_DB_NAME, CURRENT_SCHEMA_VERSION, __resetDbForTesting } =
+    await import("@/lib/db/schema")
+  try {
+    const tableDir = path.join(home, "db.json.tables")
+    fs.mkdirSync(tableDir, { recursive: true })
+    const dbName = LEGACY_COGNIA_DB_NAME
+    fs.writeFileSync(
+      path.join(tableDir, "manifest.json"),
+      JSON.stringify({
+        snapshotFormat: 4,
+        dbs: { [dbName]: { version: CURRENT_SCHEMA_VERSION, tables: ["memories"] } },
+      })
+    )
+    fs.writeFileSync(
+      path.join(tableDir, `${encodeURIComponent(dbName)}--memories.json`),
+      JSON.stringify([{ id: "legacy-mem-1", text: "migrated-from-json" }])
+    )
+    __resetDbForTesting()
+    __resetCliDbForTesting()
+
+    const handle = await ensureCliDb({ home })
+    expect(await getDb().table("memories").get("legacy-mem-1")).toMatchObject({
+      id: "legacy-mem-1",
+      text: "migrated-from-json",
+    })
+    expect(fs.existsSync(path.join(home, "sqlite-db", "sqlite", "store.sqlite"))).toBe(true)
+    expect(fs.existsSync(path.join(home, "db.json.tables.migrated-bak"))).toBe(true)
+    await handle.dispose()
+  } finally {
+    await disposeOpenCliDb()
+    __resetDbForTesting()
+    __resetCliDbForTesting()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+describe("publishing the first CLI SQLite store", () => {
+  let home: string
+  let tableDir: string
+  let dbName: string
+  let manifestFile: string
+  let sqliteFile: string
+
+  beforeEach(async () => {
+    const schema = await import("@/lib/db/schema")
+    schema.__resetDbForTesting()
+    __resetCliDbForTesting()
+    dbName = schema.LEGACY_COGNIA_DB_NAME
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "cli-migration-"))
+    tableDir = path.join(home, "db.json.tables")
+    manifestFile = path.join(tableDir, "manifest.json")
+    sqliteFile = path.join(home, "sqlite-db", "sqlite", "store.sqlite")
+    fs.mkdirSync(tableDir)
+  })
+
+  afterEach(async () => {
+    await disposeOpenCliDb()
+    const { __resetDbForTesting } = await import("@/lib/db/schema")
+    __resetDbForTesting()
+    __resetCliDbForTesting()
+    fs.rmSync(home, { recursive: true, force: true })
+  })
+
+  function writeManifest(version: number, tables: string[]) {
+    fs.writeFileSync(
+      manifestFile,
+      JSON.stringify({ snapshotFormat: 4, dbs: { [dbName]: { version, tables } } })
+    )
+  }
+
+  function writeRows(table: string, rows: unknown[]) {
+    fs.writeFileSync(
+      path.join(tableDir, `${encodeURIComponent(dbName)}--${encodeURIComponent(table)}.json`),
+      JSON.stringify(rows)
+    )
+  }
+
+  it("does not publish a partial database and retries after snapshot repair", async () => {
+    const { getDb, CURRENT_SCHEMA_VERSION } = await import("@/lib/db/schema")
+    writeManifest(CURRENT_SCHEMA_VERSION, ["memories"])
+    await expect(ensureCliDb({ home })).rejects.toThrow(/memories/)
+    expect(fs.existsSync(sqliteFile)).toBe(false)
+    await expect(ensureCliDb({ home })).rejects.toThrow(/corrupt|recover/i)
+    expect(fs.existsSync(sqliteFile)).toBe(false)
+
+    writeManifest(CURRENT_SCHEMA_VERSION, ["memories"])
+    writeRows("memories", [{ id: "repaired", text: "survived" }])
+    await ensureCliDb({ home })
+    expect(await getDb().table("memories").get("repaired")).toMatchObject({ text: "survived" })
+    expect(fs.existsSync(sqliteFile)).toBe(true)
+  })
+
+  it("does not publish a completed import after losing the writer lock", async () => {
+    const { CURRENT_SCHEMA_VERSION } = await import("@/lib/db/schema")
+    writeManifest(CURRENT_SCHEMA_VERSION, ["memories"])
+    writeRows("memories", [{ id: "retained" }])
+    await expect(
+      ensureCliDb({
+        home,
+        prepareDynamicSchema: async () => {
+          fs.unlinkSync(path.join(home, "db.json.lock"))
+        },
+      })
+    ).rejects.toThrow(/lost the CLI database store lock/i)
+    expect(fs.existsSync(manifestFile)).toBe(true)
+    expect(fs.existsSync(sqliteFile)).toBe(false)
+  })
+
+  it("publishes the primary and Fusion databases together", async () => {
+    const { CURRENT_SCHEMA_VERSION, getDb } = await import("@/lib/db/schema")
+    const { FUSION_DB_SCHEMA_VERSION, fusionDatabaseName, getFusionDb } =
+      await import("@/lib/router-fusion/db/fusion-db")
+    const fusionName = fusionDatabaseName(dbName)
+    fs.writeFileSync(
+      manifestFile,
+      JSON.stringify({
+        snapshotFormat: 4,
+        dbs: {
+          [dbName]: { version: CURRENT_SCHEMA_VERSION, tables: ["memories"] },
+          [fusionName]: { version: FUSION_DB_SCHEMA_VERSION, tables: ["fusionRuns"] },
+        },
+      })
+    )
+    writeRows("memories", [{ id: "primary" }])
+    fs.writeFileSync(
+      path.join(tableDir, `${encodeURIComponent(fusionName)}--fusionRuns.json`),
+      JSON.stringify([{ runId: "ledger" }])
+    )
+    const handle = await ensureCliDb({ home })
+    expect(await getDb().table("memories").get("primary")).toMatchObject({ id: "primary" })
+    await handle.ensureFusionSnapshot?.()
+    expect(await getFusionDb(dbName).fusionRuns.get("ledger")).toMatchObject({ runId: "ledger" })
+  })
+
+  it("keeps the source intact if a plugin schema cannot be recovered", async () => {
+    const { CURRENT_SCHEMA_VERSION } = await import("@/lib/db/schema")
+    writeManifest(CURRENT_SCHEMA_VERSION, ["absent-plugin:items"])
+    writeRows("absent-plugin:items", [{ id: "keep" }])
+    await expect(ensureCliDb({ home })).rejects.toThrow(/absent-plugin:items/)
+    expect(fs.existsSync(manifestFile)).toBe(true)
+    expect(fs.existsSync(sqliteFile)).toBe(false)
+  })
+
+  it("retains built-in plugin rows across migration and restart without registering unrelated plugins", async () => {
+    const { getDb, CURRENT_SCHEMA_VERSION, __resetDbForTesting } = await import("@/lib/db/schema")
+    const { restorePluginTables } = jest.requireMock("@/lib/plugin/dexie/bridge") as {
+      restorePluginTables: jest.Mock
+    }
+    restorePluginTables.mockImplementation(
+      jest.requireActual("@/lib/plugin/dexie/bridge").restorePluginTables
+    )
+    try {
+      writeManifest(CURRENT_SCHEMA_VERSION, ["plugin-a:x"])
+      writeRows("plugin-a:x", [{ id: 42, text: "retained" }])
+      const handle = await ensureCliDb({ home })
+      expect(await getDb().table("plugin-a:x").get(42)).toMatchObject({ text: "retained" })
+      await handle.dispose()
+      __resetDbForTesting()
+      __resetCliDbForTesting()
+
+      await ensureCliDb({ home })
+      expect(await getDb().table("plugin-a:x").get(42)).toMatchObject({ text: "retained" })
+      expect(getDb().backendDB().objectStoreNames.contains("plugin-b:y")).toBe(false)
+    } finally {
+      restorePluginTables.mockResolvedValue([])
+    }
+  })
 })

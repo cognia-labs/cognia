@@ -115,6 +115,25 @@ it("does not call the twin bridge in minimal and re-resolves after a mode change
 })
 
 describe("createCliContextAssembler — session context", () => {
+  it("injects the HTTP policy together with its hook groups into the sidecar", async () => {
+    const home = mkdtempSync(join(tmpdir(), "cli-hook-settings-"))
+    try {
+      const hook = { type: "http", url: "https://hooks.example/check" }
+      const file = join(home, "config.json")
+      writeFileSync(
+        file,
+        JSON.stringify({ allowedHttpHookUrls: [], hooks: { PreToolUse: [{ hooks: [hook] }] } })
+      )
+      const { sendOptions } = await makeAssembler({ home }).resolveSession()
+      expect(sendOptions.allowedHttpHookUrls).toEqual([])
+      expect(sendOptions.hooks?.PreToolUse).toContainEqual(
+        expect.objectContaining({ origin: file, source: "user", hooks: [hook] })
+      )
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it("offers the pet creation skill only on matching turns and honors its stored status", async () => {
     const db = await import("@/lib/db/skills")
     const rows = jest.mocked(db.listSkillsByIds).mockResolvedValueOnce([])

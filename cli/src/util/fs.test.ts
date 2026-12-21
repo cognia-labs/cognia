@@ -65,4 +65,15 @@ describe("cli/src/util/fs", () => {
     expect(await readTextFileOrNullAsync(asyncFile)).toBe('{"b":1}')
     expect(fs.readdirSync(tmpDir).filter((name) => name.endsWith(".tmp"))).toEqual([])
   })
+
+  it("writes binary Uint8Array payloads atomically (sync & async)", async () => {
+    const payload = new Uint8Array([0, 1, 2, 128, 255])
+    const syncBin = path.join(tmpDir, "blob-sync.bin")
+    writeAtomicFileSync(syncBin, payload, 0o600)
+    expect(Uint8Array.from(fs.readFileSync(syncBin))).toEqual(payload)
+
+    const asyncBin = path.join(tmpDir, "blob-async.bin")
+    await writeAtomicFileAsync(asyncBin, payload, 0o600)
+    expect(Uint8Array.from(fs.readFileSync(asyncBin))).toEqual(payload)
+  })
 })

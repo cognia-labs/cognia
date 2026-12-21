@@ -42,6 +42,7 @@ import os from "node:os"
 import path from "node:path"
 
 import { FileLockTimeoutError, withGuardSync } from "../plugin/file-lock"
+import { writeAtomicFileSync } from "../util/fs"
 import { gitCommonDir, locateGitDir } from "../util/git-dir"
 
 export const TRUST_FILE_NAME = "trusted-folders.json"
@@ -112,12 +113,20 @@ export function readTrustFile(home: string): TrustFile {
 
 interface Stamped {
   file: TrustFile
-  /** `mtimeMs:size`, or `null` when the file does not exist. */
+  /** `ino:mtimeMs:ctimeMs:size`, or `null` when the file does not exist. */
   stamp: string | null
 }
 
+class StampChangedError extends Error {}
+
 const MAX_TRUST_CACHE_ENTRIES = 32
 const trustFileCache = new Map<string, { cacheStamp: string; file: TrustFile }>()
+
+function fileStamp(stat: nodeFs.Stats): string {
+  // Include inode and ctime so atomic rename-replaces within the same mtime tick
+  // and with identical byte length are detected by both cache and update().
+  return `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`
+}
 
 function cloneTrustFile(file: TrustFile): TrustFile {
   return {
@@ -131,23 +140,32 @@ function cloneTrustFile(file: TrustFile): TrustFile {
 function readWithStamp(file: string): Stamped {
   let text: string
   let stamp: string
-  let cacheStamp: string
+  let fd: number | null = null
   try {
-    const stat = nodeFs.statSync(file)
-    stamp = `${stat.mtimeMs}:${stat.size}`
-    // Include inode and ctime so atomic rename-replaces within the same mtime tick miss the cache.
-    cacheStamp = `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`
+    // Open once and fstat/read the same file descriptor so cache stamps and
+    // bytes always belong to the exact same inode (no pathname TOCTOU).
+    fd = nodeFs.openSync(file, "r")
+    const stat = nodeFs.fstatSync(fd)
+    stamp = fileStamp(stat)
     const cached = trustFileCache.get(file)
-    if (cached && cached.cacheStamp === cacheStamp) {
+    if (cached && cached.cacheStamp === stamp) {
       return { file: cloneTrustFile(cached.file), stamp }
     }
-    text = nodeFs.readFileSync(file, "utf8")
+    text = nodeFs.readFileSync(fd, "utf8")
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       trustFileCache.delete(file)
       return { file: defaultFile(), stamp: null }
     }
     throw new TrustFileError(`${TRUST_FILE_NAME} cannot be used: ${(error as Error).message}`)
+  } finally {
+    if (fd !== null) {
+      try {
+        nodeFs.closeSync(fd)
+      } catch {
+        // Ignore close errors.
+      }
+    }
   }
   let parsed: unknown
   try {
@@ -192,7 +210,7 @@ function readWithStamp(file: string): Stamped {
     grants: { ...((record.grants as Record<string, string> | undefined) ?? {}) },
   }
   trustFileCache.delete(file)
-  trustFileCache.set(file, { cacheStamp, file: cloneTrustFile(loaded) })
+  trustFileCache.set(file, { cacheStamp: stamp, file: cloneTrustFile(loaded) })
   if (trustFileCache.size > MAX_TRUST_CACHE_ENTRIES) {
     const oldest = trustFileCache.keys().next().value
     if (oldest !== undefined) trustFileCache.delete(oldest)
@@ -381,28 +399,23 @@ function update(home: string, change: (file: TrustFile) => void, lockWaitMs?: nu
       const { file, stamp } = readWithStamp(target)
       change(file)
       settleGrants(file)
-      const tmp = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`
-      nodeFs.writeFileSync(tmp, serialize(file), { mode: 0o600, flag: "wx" })
-      let now: string | null
       try {
-        const stat = nodeFs.statSync(target)
-        now = `${stat.mtimeMs}:${stat.size}`
-      } catch {
-        now = null
-      }
-      if (now !== stamp) {
-        nodeFs.rmSync(tmp, { force: true })
-        continue
-      }
-      try {
-        // A lock taken over as stale (this writer stalled past it) must not
-        // publish over its successor's decision.
-        assertHeld()
+        writeAtomicFileSync(target, serialize(file), 0o600, () => {
+          let now: string | null
+          try {
+            now = fileStamp(nodeFs.statSync(target))
+          } catch {
+            now = null
+          }
+          if (now !== stamp) throw new StampChangedError()
+          // A lock taken over as stale (this writer stalled past it) must not
+          // publish over its successor's decision.
+          assertHeld()
+        })
       } catch (error) {
-        nodeFs.rmSync(tmp, { force: true })
+        if (error instanceof StampChangedError) continue
         throw error
       }
-      nodeFs.renameSync(tmp, target)
       trustFileCache.delete(target)
       return
     }

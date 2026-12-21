@@ -22,7 +22,9 @@
  * keeps working, the agent just sees no plugin tools.
  */
 import os from "node:os"
+import type { Connection, connectWorkflowWorkspace } from "./workflow-transport"
 
+import { createLogger } from "@cognia/logging"
 import { APP_VERSION } from "@/lib/app-version"
 import { isHeadlessHost } from "@/lib/platform/detect"
 import type { StartupAdmissionPort } from "@/lib/plugin/core/startup-admission"
@@ -147,15 +149,34 @@ export function installPluginRuntimeShims(
 }
 
 export interface PluginRuntimeResult {
+  detachWorkflowChannel?: () => void
+  workflowWorkspace?: Awaited<ReturnType<typeof connectWorkflowWorkspace>>
   ok: boolean
   /** Number of plugin-tool manifest entries available after bootstrap. */
   toolCount: number
   /** Failure reason when `ok` is false. */
   error?: string
+  /**
+   * Why the workflow-workspace profiles (`workflow-workspaces.json`) were not
+   * loaded, when the runtime itself started fine. No workflow choices are
+   * offered then; plugin tools are unaffected.
+   */
+  workflowCatalogError?: string
 }
 
 /** Injectable seams (tests). Defaults wire the real desktop modules. */
 export interface PluginRuntimeDeps {
+  workflowChannel?: import("./workflow-channel").WorkflowChannel
+  /** A dedicated, already spawned local renderer. Never share its channel with an agent. */
+  workflowRenderer?: Omit<import("./workflow-channel").WorkflowChannel, "port"> & {
+    peer: import("@/lib/task-workspace/workflow-channel").WorkflowIpcPeer
+  }
+  workflowReviewer?: import("./workflow-review").WorkspaceReviewer
+  /** Trusted caller only. A live lease is never cached with the shared manager. */
+  workflowWorkspace?: { pluginId: string; connection: Connection }
+  /** Standalone stdio has a sidecar but no native plugin service. */
+  hostTransport?: "stdio"
+  externalOnly?: boolean
   installShims?: (g?: Record<string, unknown>) => void
   installIndexedDb?: () => Promise<void>
   configureGuard?: () => void | Promise<void>
@@ -177,11 +198,14 @@ export interface PluginRuntimeDeps {
   /** Registers the host's OS-tier sandbox executor. Injected in tests. */
   installOsSandbox?: () => void | Promise<void>
   manifestCount?: () => number | Promise<number>
+  /** Load `~/.cognia/workflow-workspaces.json`. Defaults to the real catalog. Injected in tests. */
+  loadWorkflowCatalog?: typeof import("./workflow-catalog").loadWorkflowCatalog
   /** This start's admission port (ADR-0260); defaults to the configured one. */
   startupAdmission?: StartupAdmissionPort
 }
 
 let cached: Promise<PluginRuntimeResult> | null = null
+let lifetime = new AbortController()
 let configuredStartupAdmission: StartupAdmissionPort | undefined
 
 /**
@@ -248,13 +272,14 @@ async function bootstrap(deps: PluginRuntimeDeps): Promise<PluginRuntimeResult> 
         const { makeNodeBuiltinAssetFetcher } = await import("./builtin-asset-fetcher")
         const home = resolveHome(process.env, os.homedir())
         const headless = isHeadlessHost()
-        const nodeHostInvoker = headless
+        const hasNativeService = headless && deps.hostTransport !== "stdio"
+        const nodeHostInvoker = hasNativeService
           ? async <T>(command: string, args: Record<string, unknown>): Promise<T> => {
               const { transport } = await import("@/lib/tauri")
               return transport.call<T>(command, args)
             }
           : undefined
-        const nodeHostSubscriber = headless
+        const nodeHostSubscriber = hasNativeService
           ? async <T>(event: string, handler: (payload: T) => void): Promise<() => void> => {
               // Importing from the same CLI bundle module as nodeHostInvoker
               // keeps calls and subscriptions on the transport instance that
@@ -266,10 +291,11 @@ async function bootstrap(deps: PluginRuntimeDeps): Promise<PluginRuntimeResult> 
         await initializePluginManager({
           pluginDirectory: "",
           runtimeProfile: headless ? "headless" : "browser",
+          externalOnly: deps.externalOnly,
           // The supervised brain owns the host-neutral Python subprocess
           // registry through its service transport. A standalone CLI has no
           // companion service, so it keeps the established browser-only path.
-          enablePython: headless,
+          enablePython: hasNativeService,
           // Read installed bundles from disk and bind their externals to the
           // same SDK / React instances that the host manager uses.
           frontendImporter: makeNodeFrontendImporter(),
@@ -409,7 +435,26 @@ async function bootstrap(deps: PluginRuntimeDeps): Promise<PluginRuntimeResult> 
           await import("@/lib/plugin/bridge/sidecar-tools-bridge")
         return buildPluginToolsManifest({}).length as number
       })
-    return { ok: true, toolCount: await manifestCount() }
+    const toolCount = await manifestCount()
+    // The workflow-workspace profiles are one optional feature of the runtime:
+    // an unreadable or malformed `workflow-workspaces.json` offers no workflow
+    // choices and says why, but never takes every plugin tool down with it.
+    let workflowCatalogError: string | undefined
+    try {
+      const loadCatalog =
+        deps.loadWorkflowCatalog ?? (await import("./workflow-catalog")).loadWorkflowCatalog
+      await loadCatalog(
+        resolveHome(process.env, os.homedir()),
+        lifetime.signal,
+        deps.workflowReviewer
+      )
+    } catch (error) {
+      workflowCatalogError = error instanceof Error ? error.message : String(error)
+      createLogger("cli.plugin-runtime").warn("Workflow workspace profiles were not loaded", {
+        error: workflowCatalogError,
+      })
+    }
+    return { ok: true, toolCount, ...(workflowCatalogError ? { workflowCatalogError } : {}) }
   } catch (err) {
     return { ok: false, toolCount: 0, error: err instanceof Error ? err.message : String(err) }
   }
@@ -421,6 +466,68 @@ async function bootstrap(deps: PluginRuntimeDeps): Promise<PluginRuntimeResult> 
  * every session; successful initialization is reused, failures can be retried.
  */
 export function ensurePluginRuntime(deps: PluginRuntimeDeps = {}): Promise<PluginRuntimeResult> {
+  if (deps.workflowRenderer) {
+    const {
+      workflowRenderer: { peer, ...binding },
+      ...options
+    } = deps
+    return import("@/lib/task-workspace/workflow-channel").then(({ workflowIpcPort }) =>
+      ensurePluginRuntime({
+        ...options,
+        workflowChannel: { ...binding, port: workflowIpcPort(peer) },
+      })
+    )
+  }
+  if (deps.workflowChannel) {
+    const { workflowChannel, ...options } = deps
+    const signal = lifetime.signal
+    return ensurePluginRuntime(options).then(async (runtime) => {
+      if (!runtime.ok) return runtime
+      try {
+        const { bindWorkflowChannel } = await import("./workflow-channel")
+        return {
+          ...runtime,
+          detachWorkflowChannel: await bindWorkflowChannel(workflowChannel, signal),
+        }
+      } catch (error) {
+        const { WorkspaceRecoveryError } = await import("./workflow-journal")
+        return {
+          ok: false,
+          toolCount: 0,
+          error:
+            error instanceof WorkspaceRecoveryError
+              ? error.message
+              : "Workspace channel unavailable",
+        }
+      }
+    })
+  }
+  if (deps.workflowWorkspace) {
+    const { workflowWorkspace, ...bootstrapDeps } = deps
+    const { pluginId, connection } = workflowWorkspace
+    const signal = AbortSignal.any([lifetime.signal, connection.signal])
+    return ensurePluginRuntime(bootstrapDeps).then(async (runtime) => {
+      if (!runtime.ok) return runtime
+      try {
+        const { connectWorkflowWorkspace } = await import("./workflow-transport")
+        const workflowWorkspace = await connectWorkflowWorkspace(pluginId, {
+          ...connection,
+          signal,
+        })
+        return { ...runtime, workflowWorkspace }
+      } catch (error) {
+        const { WorkspaceRecoveryError } = await import("./workflow-journal")
+        return {
+          ok: false,
+          toolCount: 0,
+          error:
+            error instanceof WorkspaceRecoveryError
+              ? error.message
+              : "Remote workflow admission failed",
+        }
+      }
+    })
+  }
   if (!cached) {
     const pending = bootstrap(deps).then((result) => {
       if (!result.ok && cached === pending) cached = null
@@ -454,13 +561,19 @@ export async function stopPluginRuntime(
   // settle so disposal sees that manager instead of refusing mid-boot.
   if (pending) await pending
   await dispose()
-  if (cached === pending) cached = null
+  if (cached === pending) {
+    lifetime.abort()
+    lifetime = new AbortController()
+    cached = null
+  }
   stopObservingUninstalls?.()
   stopObservingUninstalls = null
 }
 
 /** Test-only: forget the cached bootstrap so the next call re-runs. */
 export function __resetPluginRuntimeForTesting(): void {
+  lifetime.abort()
+  lifetime = new AbortController()
   cached = null
   configuredStartupAdmission = undefined
   stopObservingUninstalls?.()

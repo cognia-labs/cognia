@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 
@@ -9,6 +10,7 @@ import {
   type AgentDefinitionInput,
   type AgentDefinitionV1,
 } from "@/packages/agent/src/agent-definition"
+import { writeAtomicFileSync } from "../../util/fs"
 
 export interface AgentDefinitionSummary {
   agentId: string
@@ -89,7 +91,11 @@ export function createAgentDefinitionStore(options: {
 
   function writeAtomic(target: string, contents: string, exclusive: boolean): void {
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 })
-    const temporary = `${target}.${process.pid}.${now()}.tmp`
+    if (!exclusive) {
+      writeAtomicFileSync(target, contents, 0o600)
+      return
+    }
+    const temporary = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`
     try {
       const handle = fs.openSync(temporary, "wx", 0o600)
       try {
@@ -97,10 +103,6 @@ export function createAgentDefinitionStore(options: {
         fs.fsyncSync(handle)
       } finally {
         fs.closeSync(handle)
-      }
-      if (!exclusive) {
-        fs.renameSync(temporary, target)
-        return
       }
 
       // POSIX rename replaces an existing destination, so check-then-rename is

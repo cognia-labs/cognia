@@ -17,9 +17,8 @@ import path from "node:path"
 import { DEFAULT_EXECUTION_CONFIG, DEFAULT_NOTIFICATION_CONFIG } from "@/types/scheduler"
 
 import { startDurability } from "./durability"
-import { durabilityRoot } from "./persistence/backend"
-import { encodeKey } from "./persistence/canonical"
-import { openSqliteBackend, sqliteFile } from "./persistence/sqlite"
+import { durabilityRoot, sqliteFile } from "./persistence/backend"
+import { inspectSqliteStore } from "./persistence/sqlite"
 import { hasLiveWriter } from "./persistence/writer-lock"
 import { __resetCliDbForTesting } from "../db/bootstrap"
 
@@ -283,16 +282,11 @@ describe("startDurability", () => {
       await first.dispose()
 
       // The durable store carries the task but not the execution history.
-      const backend = openSqliteBackend({ root: durabilityRoot(home, "acct_sched") })
-      try {
-        const persisted = (await backend.load()).dbs[name]
-        expect(persisted.schema.tables).toContain("scheduledTasks")
-        expect(persisted.schema.tables).not.toContain("scheduledTaskRuns")
-        expect(persisted.rows.scheduledTasks[encodeKey(task.id)]).toBeDefined()
-        expect(persisted.rows.scheduledTaskRuns).toBeUndefined()
-      } finally {
-        await backend.close()
-      }
+      const inspected = inspectSqliteStore(durabilityRoot(home, "acct_sched"))
+      const persisted = inspected.dbs[name]
+      expect(persisted.tables).toContain("scheduledTasks")
+      expect(persisted.rows.scheduledTasks?.some((r) => r.key === task.id)).toBe(true)
+      expect(persisted.rows.scheduledTaskRuns).toBeUndefined()
 
       // Restart: a fresh in-memory database, restored from disk alone.
       await resetDb()
@@ -342,7 +336,7 @@ describe("ledger restore over built-in plugin tables", () => {
         home,
         accountId: "acct_plugin",
         getSources: sources,
-        compactEveryCommits: 0,
+        checkpointEveryCommits: 0,
       })
       await restorePluginTables(
         () => getDb(),
@@ -359,7 +353,7 @@ describe("ledger restore over built-in plugin tables", () => {
         updatedAt: 1,
       }
       await getDb().table("connectionBindings").put(binding)
-      await first.compact()
+      first.maintain()
       await first.close()
 
       // Restart: a fresh in-memory database at the code version.
@@ -418,7 +412,7 @@ describe("plugin tables after the code version catches up", () => {
         home,
         accountId: "acct_catchup",
         getSources: sources,
-        compactEveryCommits: 0,
+        checkpointEveryCommits: 0,
       })
       await restorePluginTables(
         () => getDb(),
@@ -426,7 +420,7 @@ describe("plugin tables after the code version catches up", () => {
         { registerMissing: true }
       )
       await getDb().table(table).put({ id: "row-1" })
-      await first.compact()
+      first.maintain()
       await first.close()
 
       await getDb().delete()
@@ -590,13 +584,13 @@ describe("disk plugin Dexie schema recovery", () => {
         home,
         accountId: "acct_disk_plugin",
         getSources: sources,
-        compactEveryCommits: 0,
+        checkpointEveryCommits: 0,
       })
       await restorePluginTables(() => getDb(), new Map([["feishu-vc", diskDexie]]), {
         registerMissing: true,
       })
       await getDb().table(table).put({ id: "m-1", meetingId: "7453201511", updatedAt: 42 })
-      await first.compact()
+      first.maintain()
       await first.close()
 
       // Simulate cold restart with fresh in-memory IndexedDB.

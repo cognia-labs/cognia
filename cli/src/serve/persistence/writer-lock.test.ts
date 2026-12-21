@@ -141,8 +141,9 @@ describe("writer leases", () => {
   )
 
   it("a live child sqlite lease blocks offline compaction", async () => {
-    const { openSqliteBackend, compactSqlite } = await import("./sqlite")
-    await openSqliteBackend({ root }).close()
+    const { compactSqlite, sqliteFile } = await import("./sqlite")
+    const { SqliteDbEngine } = await import("@/lib/db/sqlite-indexeddb")
+    new SqliteDbEngine({ mode: "disk", filePath: sqliteFile(root), binaryRoot: root }).close()
     const child = startOwner(root, "sqlite")
     try {
       expect(await nextLine(child)).toBe("ready")

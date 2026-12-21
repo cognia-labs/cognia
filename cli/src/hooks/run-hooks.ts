@@ -60,6 +60,8 @@ interface RunContext {
   cwd?: string
   signal?: AbortSignal
   credentialContext?: PersonalCredentialContext
+  allowedHttpHookUrls?: readonly string[]
+  fetch?: typeof fetch
 }
 
 /** Run one handler kind this rail supports. */
@@ -91,9 +93,14 @@ function runOnThisRail(
   if ((handler.type === "http" || handler.type === "webhook") && typeof handler.url === "string") {
     return runHttpHandler(handler.url, {
       headers: handler.headers,
+      allowedEnvVars: handler.allowedEnvVars,
+      ...(ctx.allowedHttpHookUrls !== undefined
+        ? { allowedHttpHookUrls: ctx.allowedHttpHookUrls }
+        : {}),
       timeout: handler.timeout,
       payloadJson: ctx.payloadJson,
       ...(ctx.signal ? { signal: ctx.signal } : {}),
+      ...(ctx.fetch ? { fetch: ctx.fetch } : {}),
     })
   }
   if (
@@ -164,6 +171,10 @@ export async function runHooks(opts: {
   spawn: Spawn
   /** Cancels the run: a command still going ends with everything it started. */
   signal?: AbortSignal
+  /** Optional `allowedHttpHookUrls` allowlist merged from managed/user settings. */
+  allowedHttpHookUrls?: readonly string[]
+  /** Injectable HTTP fetch implementation (used in tests). */
+  fetch?: typeof fetch
   /** Whether the Host trusts a folder; defaults to the Host trust file. Injected in tests. */
   isTrustedFolder?: (cwd: string) => boolean
   /**
@@ -218,6 +229,10 @@ export async function runHooks(opts: {
       spawn: opts.spawn,
       ...(cwd ? { cwd } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
+      ...(opts.allowedHttpHookUrls !== undefined
+        ? { allowedHttpHookUrls: opts.allowedHttpHookUrls }
+        : {}),
+      ...(opts.fetch ? { fetch: opts.fetch } : {}),
       credentialContext: opts.credentialContext,
     }
   }

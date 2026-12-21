@@ -1,23 +1,27 @@
 /**
- * The read-only inspection behind `cognia-agent durability verify`.
+ * The read-only streaming inspection behind `cognia-agent durability verify`.
  *
  * Verify never changes a byte of the account root: SQLite can create WAL/SHM
- * files even for a read-only connection, so it reads an exact disposable copy.
- * The Host backup runs it over every staged brain root before sealing an
- * archive (`crates/cognia-companion/src/backup.rs`).
+ * files even for a read-only connection, so it copies across a stable interval
+ * into a disposable temp directory and verifies via O(1)-RAM streaming
+ * (`StatementSync.iterate()`), supporting both `sqlite-idb-v1` stores and
+ * legacy `sqlite-v5` stores (so pre-migration Host backup archives remain
+ * verifiable).
  */
 import fs from "node:fs"
-import path from "node:path"
 import os from "node:os"
+import path from "node:path"
+import { DatabaseSync } from "node:sqlite"
 
-import { readSqliteState, sqliteFile } from "./sqlite"
-import { decodeDurableValue } from "./value-codec"
+import { readBinarySync, verifySqliteIdbFile } from "@/lib/db/sqlite-indexeddb"
+import { decodeSnapshotRows } from "../../db/snapshot"
+import { sqliteFile } from "./backend"
 import {
-  DURABILITY_BACKEND,
-  DurabilityFault,
-  type DurabilityBackendId,
-  type DurabilityState,
-} from "./types"
+  assertSqliteIntegrity,
+  detectStoreFormat,
+  LEGACY_V5_ROWS_TABLE,
+} from "./legacy-sqlite-v5-migration"
+import { DURABILITY_BACKEND, DurabilityFault, type DurabilityBackendId } from "./types"
 
 export interface DurabilityStatus {
   root: string
@@ -33,7 +37,7 @@ function recordFault(status: DurabilityStatus, error: unknown): void {
     return
   }
   status.faults.push({
-    code: "store-corrupt",
+    code: "sqlite-integrity-failure",
     message: error instanceof Error ? error.message : String(error),
     sequence: null,
   })
@@ -47,29 +51,27 @@ function fileVersion(file: string): string | undefined {
 }
 
 /**
- * Even a read-only SQLite backup can update the live WAL read marks in -shm.
- * Copy only across a stable interval. A checkpoint that moves pages to the
- * main file invalidates the entire copy, including any previously copied WAL.
+ * Copy the SQLite main file + active WAL/journal across a stable interval into
+ * a disposable temp directory so live files and `-shm` read marks are untouched.
  */
-function readStableCopy(root: string): DurabilityState {
+function withStableCopy<T>(root: string, inspect: (copyFile: string) => T): T {
   const source = sqliteFile(root)
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-verify-"))
     try {
-      const file = sqliteFile(temporary)
-      fs.mkdirSync(path.dirname(file), { recursive: true })
+      const copyFile = sqliteFile(temporary)
+      fs.mkdirSync(path.dirname(copyFile), { recursive: true })
       const before = SQLITE_FILES.map((suffix) => fileVersion(source + suffix))
       try {
         SQLITE_FILES.forEach((suffix, index) => {
-          if (before[index]) fs.copyFileSync(source + suffix, file + suffix)
+          if (before[index]) fs.copyFileSync(source + suffix, copyFile + suffix)
         })
       } catch (error) {
-        // SQLite may remove a journal between stat and copy.
         if ((error as NodeJS.ErrnoException).code === "ENOENT") continue
         throw error
       }
       if (SQLITE_FILES.every((suffix, index) => before[index] === fileVersion(source + suffix))) {
-        return readSqliteState(temporary)
+        return inspect(copyFile)
       }
     } finally {
       fs.rmSync(temporary, { recursive: true, force: true })
@@ -78,9 +80,116 @@ function readStableCopy(root: string): DurabilityState {
   throw new DurabilityFault("writer-busy", "sqlite files changed during verification")
 }
 
+/** Streaming read-only verification for legacy `sqlite-v5` archives (O(1) RAM). */
+function verifyLegacySqliteV5Stream(copyFile: string, binaryRoot: string): number {
+  const db = new DatabaseSync(copyFile, { readOnly: true })
+  try {
+    assertSqliteIntegrity(db)
+    const seqRow = db.prepare("SELECT value FROM durability_meta WHERE key = 'sequence'").get() as
+      { value?: string } | undefined
+    if (!seqRow && !db.prepare("SELECT 1 FROM durability_schema LIMIT 1").get()) return 0
+    const sequence = Number(seqRow?.value)
+    if (!Number.isSafeInteger(sequence) || sequence < 0 || String(sequence) !== seqRow?.value) {
+      throw new DurabilityFault(
+        "sqlite-integrity-failure",
+        "sqlite store has an invalid commit sequence"
+      )
+    }
+
+    const schemaTables = new Map<string, Set<string>>()
+    for (const raw of db
+      .prepare("SELECT database, version, tables FROM durability_schema")
+      .all() as Array<{ database: string; version: number; tables: string }>) {
+      const version = Number(raw.version)
+      if (!Number.isSafeInteger(version) || version <= 0) {
+        throw new DurabilityFault(
+          "sqlite-integrity-failure",
+          `sqlite schema row for ${raw.database} has an invalid version`
+        )
+      }
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(String(raw.tables))
+      } catch {
+        throw new DurabilityFault(
+          "sqlite-integrity-failure",
+          `sqlite schema row for ${raw.database} has an unreadable table list`
+        )
+      }
+      if (!Array.isArray(parsed) || !parsed.every((t) => typeof t === "string")) {
+        throw new DurabilityFault(
+          "sqlite-integrity-failure",
+          `sqlite schema row for ${raw.database} has an unreadable table list`
+        )
+      }
+      schemaTables.set(String(raw.database), new Set(parsed))
+    }
+    if (sequence > 0 && schemaTables.size === 0) {
+      throw new DurabilityFault(
+        "sqlite-integrity-failure",
+        "sqlite committed store has missing schemas"
+      )
+    }
+
+    const binaryStore = {
+      read: (reference: string, byteLength: number) =>
+        readBinarySync(binaryRoot, reference, byteLength),
+    }
+
+    for (const raw of db
+      .prepare(
+        `SELECT database, table_name, row_key, value, value_codec FROM ${LEGACY_V5_ROWS_TABLE}`
+      )
+      .iterate() as Iterable<{
+      database: string
+      table_name: string
+      row_key: string
+      value: string
+      value_codec: number
+    }>) {
+      const dbName = String(raw.database)
+      const tableName = String(raw.table_name)
+      const tables = schemaTables.get(dbName)
+      if (!tables) {
+        throw new DurabilityFault(
+          "sqlite-integrity-failure",
+          `sqlite row references missing schema for ${dbName}`
+        )
+      }
+      if (!tables.has(tableName)) {
+        throw new DurabilityFault(
+          "sqlite-integrity-failure",
+          `sqlite holds rows for ${dbName}.${tableName}, which its schema row does not list`
+        )
+      }
+      const codec = Number(raw.value_codec)
+      if (codec !== 1) {
+        throw new DurabilityFault(
+          "sqlite-integrity-failure",
+          `sqlite row ${dbName}.${tableName} uses unsupported value codec ${codec}`
+        )
+      }
+      let value: unknown
+      try {
+        value = JSON.parse(String(raw.value))
+      } catch {
+        throw new DurabilityFault(
+          "sqlite-integrity-failure",
+          `sqlite row ${dbName}.${tableName} holds unreadable JSON`
+        )
+      }
+      decodeSnapshotRows([value], binaryStore)
+    }
+
+    return sequence
+  } finally {
+    db.close()
+  }
+}
+
 /**
- * Inspect an account's store: SQLite `integrity_check`, a full materialisation
- * and a decode of every value (including its binary side files).
+ * Inspect an account's store: SQLite `integrity_check`, schema verification,
+ * and O(1)-RAM streaming decode of every row (including its binary side files).
  */
 export async function verifyDurability(root: string): Promise<DurabilityStatus> {
   const status: DurabilityStatus = {
@@ -97,19 +206,28 @@ export async function verifyDurability(root: string): Promise<DurabilityStatus> 
     if (!status.sqlitePresent) {
       throw new DurabilityFault("store-corrupt", `no SQLite store at ${sqliteFile(root)}`)
     }
-    const state = readStableCopy(root)
-    assertDecodable(root, state)
-    status.sqliteSequence = state.sequence
+    status.sqliteSequence = withStableCopy(root, (copyFile) => {
+      const format = detectStoreFormat(copyFile)
+      if (format === "sqlite-idb-v1") {
+        const res = verifySqliteIdbFile(copyFile, root)
+        return res.sequence
+      }
+      if (format === "legacy-sqlite-v5") {
+        return verifyLegacySqliteV5Stream(copyFile, root)
+      }
+      if (format === "legacy-pre-codec-1") {
+        throw new DurabilityFault(
+          "sqlite-integrity-failure",
+          "sqlite store has no readable rows table: incompatible pre-codec-1 durability_rows table present"
+        )
+      }
+      throw new DurabilityFault(
+        "sqlite-integrity-failure",
+        "sqlite store has no readable IndexedDB or durability tables"
+      )
+    })
   } catch (error) {
     recordFault(status, error)
   }
   return status
-}
-
-function assertDecodable(root: string, state: DurabilityState): void {
-  for (const entry of Object.values(state.dbs)) {
-    for (const rows of Object.values(entry.rows)) {
-      for (const value of Object.values(rows)) decodeDurableValue(value, root)
-    }
-  }
 }
