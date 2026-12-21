@@ -25,6 +25,12 @@ jest.mock("@/stores/settings", () => ({
     }),
 }))
 
+jest.mock("@/components/plugins/governance/plugin-strict-posture-impact", () => ({
+  PluginStrictPostureImpact: ({ strict }: { strict: boolean }) => (
+    <p data-testid="strict-impact" data-strict={String(strict)} />
+  ),
+}))
+
 import { PluginGovernancePolicyTab } from "./plugin-governance-policy-tab"
 
 beforeEach(() => {
@@ -113,6 +119,22 @@ describe("PluginGovernancePolicyTab", () => {
     expect(screen.getAllByRole("switch")).toHaveLength(4)
     expect(screen.getByTestId("plugin-governance-posture-loading")).toBeInTheDocument()
     expect(screen.getByRole("status")).toHaveTextContent("securityPostureLoading")
+  })
+
+  // ADR-0271 §5: what Strict changes is shown before it is turned on.
+  it("shows Strict's impact under its row: a preview while off, the effect while on", () => {
+    const { unmount } = render(<PluginGovernancePolicyTab />)
+    expect(screen.getByTestId("strict-impact")).toHaveAttribute("data-strict", "false")
+    unmount()
+    mockPluginPosture = "strict"
+    render(<PluginGovernancePolicyTab />)
+    expect(screen.getByTestId("strict-impact")).toHaveAttribute("data-strict", "true")
+  })
+
+  it("holds the impact back until the posture is known", () => {
+    mockSettingsLoaded = false
+    render(<PluginGovernancePolicyTab />)
+    expect(screen.queryByTestId("strict-impact")).toBeNull()
   })
 
   // Flat rows, no card: the pane is already the surface.

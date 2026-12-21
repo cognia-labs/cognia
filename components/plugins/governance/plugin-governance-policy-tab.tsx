@@ -18,7 +18,9 @@
 // The four policy flags come from localStorage synchronously. Strict
 // sandboxing lives in the settings store, which loads asynchronously; until
 // it has, that row shows a placeholder instead of a switch that would read
-// "off" for a user who turned it on.
+// "off" for a user who turned it on. Once it has, the row also says what
+// Strict changes for the installed plugins: a preview while it is off, the
+// current effect while it is on (ADR-0271 §5).
 
 import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
@@ -26,6 +28,7 @@ import type { ReactNode } from "react"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
+import { PluginStrictPostureImpact } from "@/components/plugins/governance/plugin-strict-posture-impact"
 import { useSettingsStore } from "@/stores/settings"
 import { applyPluginPolicyToRuntime } from "@/lib/plugin/core/policy-runtime"
 import {
@@ -108,6 +111,7 @@ export function PluginGovernancePolicyTab() {
           id="plugins-security-posture"
           label={t("securityPosture")}
           hint={t("securityPostureHint")}
+          details={settingsLoaded ? <PluginStrictPostureImpact strict={strictPosture} /> : null}
         >
           {settingsLoaded ? (
             <Switch
@@ -138,11 +142,14 @@ function PolicyRow({
   id,
   label,
   hint,
+  details,
   children,
 }: {
   id: string
   label: string
   hint: string
+  /** More about the setting, under its hint. */
+  details?: ReactNode
   children: ReactNode
 }) {
   return (
@@ -150,6 +157,7 @@ function PolicyRow({
       <div className="min-w-0 space-y-1">
         <Label htmlFor={id}>{label}</Label>
         <p className="text-xs text-muted-foreground">{hint}</p>
+        {details}
       </div>
       <div className="flex shrink-0 items-center pointer-coarse:min-h-10">{children}</div>
     </div>
