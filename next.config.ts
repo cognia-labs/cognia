@@ -307,6 +307,8 @@ const NODE_ONLY_MODULES = [
   // `resolveAlias` panics on an unstubbed external instead of degrading.
   "module",
   "node:module",
+  "sqlite",
+  "node:sqlite",
 ]
 
 // Enable static export for Tauri production builds.

@@ -241,6 +241,97 @@ const eslintConfig = defineConfig([
       "no-console": "error",
     },
   },
+  // Anti-regression performance & duplication guardrails for production code.
+  // 1. No `import * as ... from "lucide-react"` (breaks tree-shaking; ~1.6k icons).
+  // 2. No importing `motion/react` solely for `useReducedMotion` (use `usePrefersReducedMotion`).
+  // 3. No zero-selector `use*Store()` subscriptions (subscribes to the entire store).
+  {
+    files: [
+      "app/**/*.{ts,tsx}",
+      "components/**/*.{ts,tsx}",
+      "hooks/**/*.{ts,tsx}",
+      "lib/**/*.{ts,tsx}",
+      "stores/**/*.{ts,tsx}",
+    ],
+    ignores: [
+      "**/*.test.{ts,tsx}",
+      "**/*.spec.{ts,tsx}",
+      "**/*.stories.{ts,tsx}",
+      "components/ui/**",
+      "components/ai-elements/**",
+    ],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: 'ImportDeclaration[source.value="lucide-react"] ImportNamespaceSpecifier',
+          message:
+            'Avoid namespace imports from "lucide-react" (bundles ~1.6k icons). Use named imports or `lucideIcons` from "@/lib/icons/lucide-catalog".',
+        },
+        {
+          selector:
+            'ImportDeclaration[source.value="motion/react"][specifiers.length=1] > ImportSpecifier[imported.name="useReducedMotion"]',
+          message:
+            'Do not import "motion/react" solely for useReducedMotion; use `usePrefersReducedMotion` from "@/hooks/ui/use-media-query".',
+        },
+        {
+          selector:
+            'CallExpression[arguments.length=0][callee.type="Identifier"][callee.name=/^use[A-Z][A-Za-z0-9]*Store$/]',
+          message:
+            "Do not call a Zustand store without a selector (subscribes to the entire store). Pass a narrow selector or `useShallow(...)`.",
+        },
+      ],
+    },
+  },
+  // Non-vendored component guardrails:
+  // 4. Route clipboard writes through `@/hooks/ui/use-copy` (`useCopy` / `copyTextToClipboard` /
+  //    `writeTextToClipboardOrThrow`) rather than raw `navigator.clipboard.writeText(...)`.
+  // 5. Do not add redundant default `<TooltipProvider>` wrappers (already mounted once at root).
+  {
+    files: ["components/**/*.{ts,tsx}"],
+    ignores: [
+      "**/*.test.{ts,tsx}",
+      "**/*.spec.{ts,tsx}",
+      "**/*.stories.{ts,tsx}",
+      "components/ui/**",
+      "components/ai-elements/**",
+      "components/runtime/app-runtime.tsx",
+      "components/providers/lightweight-providers.tsx",
+    ],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: 'ImportDeclaration[source.value="lucide-react"] ImportNamespaceSpecifier',
+          message:
+            'Avoid namespace imports from "lucide-react" (bundles ~1.6k icons). Use named imports or `lucideIcons` from "@/lib/icons/lucide-catalog".',
+        },
+        {
+          selector:
+            'ImportDeclaration[source.value="motion/react"][specifiers.length=1] > ImportSpecifier[imported.name="useReducedMotion"]',
+          message:
+            'Do not import "motion/react" solely for useReducedMotion; use `usePrefersReducedMotion` from "@/hooks/ui/use-media-query".',
+        },
+        {
+          selector:
+            'CallExpression[arguments.length=0][callee.type="Identifier"][callee.name=/^use[A-Z][A-Za-z0-9]*Store$/]',
+          message:
+            "Do not call a Zustand store without a selector (subscribes to the entire store). Pass a narrow selector or `useShallow(...)`.",
+        },
+        {
+          selector:
+            'CallExpression[optional!=true][callee.type="MemberExpression"][callee.optional!=true][callee.property.name="writeText"][callee.object.type="MemberExpression"][callee.object.optional!=true][callee.object.property.name="clipboard"][callee.object.object.name="navigator"]',
+          message:
+            'Do not call `navigator.clipboard.writeText` directly in components; use `useCopy`, `copyTextToClipboard`, or `writeTextToClipboardOrThrow` from "@/hooks/ui/use-copy".',
+        },
+        {
+          selector: 'JSXOpeningElement[name.name="TooltipProvider"][attributes.length=0]',
+          message:
+            "TooltipProvider is already mounted at the app root (components/runtime/app-runtime.tsx). Do not add redundant default `<TooltipProvider>` wrappers.",
+        },
+      ],
+    },
+  },
 ])
 
 export default eslintConfig
