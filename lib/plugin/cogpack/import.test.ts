@@ -935,3 +935,106 @@ describe("a member installed at its pinned version from elsewhere", () => {
     expect(result.installed).toEqual(["older"])
   })
 })
+
+describe("members that depend on each other (I04)", () => {
+  // `app` needs `lib` ^2; the cogpack carries `lib` 1.0.0.
+  async function pack() {
+    return (
+      await exportCogpack({
+        id: "pair",
+        version: "1.0.0",
+        name: "Pair",
+        minHostVersion: "0.1.0",
+        members: [
+          {
+            id: "app",
+            name: "App",
+            version: "1.0.0",
+            optional: false,
+            source: { kind: "builtin" },
+          },
+          {
+            id: "lib",
+            name: "Lib",
+            version: "1.0.0",
+            optional: false,
+            source: { kind: "builtin" },
+          },
+        ],
+        embedded: new Map(),
+      })
+    ).bytes
+  }
+  const deps = (installedLib?: PluginRow) =>
+    planDeps({
+      resolveMember: async (member) => ({
+        manifest: {
+          id: member.id,
+          ...(member.id === "app" ? { dependencies: { lib: "^2.0.0" } } : {}),
+        } as unknown as PluginManifest,
+        install: jest.fn(async () => undefined),
+      }),
+      listInstalled: async () => (installedLib ? [installedLib] : []),
+    })
+
+  it("reports the member the cogpack installs at a version that does not satisfy another", async () => {
+    const plan = await planCogpackImport(await pack(), deps())
+    expect(plan.missingDependencies).toEqual([
+      { pluginId: "app", dependencyId: "lib", constraint: "^2.0.0", pinnedVersion: "1.0.0" },
+    ])
+  })
+
+  it("hands the review what it needs to recompute for the user's choices", async () => {
+    const plan = await planCogpackImport(
+      await pack(),
+      deps(row("lib", "2.1.0", { manifest: { id: "lib", dependencies: { core: "^1.0.0" } } }))
+    )
+    expect(plan.installedPlugins).toEqual({
+      lib: { version: "2.1.0", dependencies: { core: "^1.0.0" } },
+    })
+  })
+})
+
+describe("previewing members (P02)", () => {
+  it("previews a few members at once and keeps the cogpack's order", async () => {
+    const ids = Array.from({ length: 10 }, (_, i) => `m${i}`)
+    const bytes = (
+      await exportCogpack({
+        id: "many",
+        version: "1.0.0",
+        name: "Many",
+        minHostVersion: "0.1.0",
+        members: ids.map((id) => ({
+          id,
+          name: id,
+          version: "1.0.0",
+          optional: false,
+          source: { kind: "builtin" as const },
+        })),
+        embedded: new Map(),
+      })
+    ).bytes
+    let inFlight = 0
+    let peak = 0
+    const plan = await planCogpackImport(
+      bytes,
+      planDeps({
+        listInstalled: async () => [],
+        resolveMember: async (member) => {
+          inFlight += 1
+          peak = Math.max(peak, inFlight)
+          // Later members answer first, so order cannot come from completion.
+          await new Promise((resolve) => setTimeout(resolve, 20 - Number(member.id.slice(1))))
+          inFlight -= 1
+          return {
+            manifest: { id: member.id } as PluginManifest,
+            install: jest.fn(async () => undefined),
+          }
+        },
+      })
+    )
+    expect(peak).toBe(4)
+    expect(plan.members.map((m) => m.member.id)).toEqual(ids)
+    expect(plan.members.every((m) => m.status === "new" && m.installByDefault)).toBe(true)
+  })
+})

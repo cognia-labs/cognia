@@ -43,12 +43,13 @@ import {
 import { piPackageSourceString } from "@/lib/pi-packages/types"
 import { detectOsFamily } from "@/lib/platform/os"
 import { planCogsetActivation, type InstalledPluginView } from "@/lib/plugin/cogset/plan"
+import { runWithConcurrency } from "@/lib/plugin/core/concurrency"
 import { listSecretConfigFields } from "@/lib/plugin/core/config-secrets"
 import type {
   PreInstallBinaryPayload,
   PreInstallConflict,
 } from "@/lib/plugin/marketplace/install-flow"
-import { compareVersions, satisfiesConstraint } from "@/lib/plugin/package/dependency-resolver"
+import { compareVersions } from "@/lib/plugin/package/dependency-resolver"
 import type { WasmCapabilityGrantDecision } from "@/lib/plugin/security/wasm-grant"
 import type { PluginManifest, PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import type {
@@ -62,6 +63,12 @@ import type {
   PluginInstallOrigin,
 } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
+import {
+  dependenciesOf,
+  unmetCogpackDependencies,
+  type CogpackInstalledPlugin,
+  type CogpackMissingDependency,
+} from "./dependencies"
 import {
   compareInstalledRevision,
   installedOriginOf,
@@ -140,20 +147,20 @@ export interface CogpackAgentPackagePlan {
   installByDefault: boolean
 }
 
-export interface CogpackMissingDependency {
-  /** The member that requires it. */
-  pluginId: string
-  dependencyId: string
-  constraint: string
-  /** Installed at a version that does not satisfy the constraint. */
-  installedVersion?: string
-}
+export type { CogpackMissingDependency } from "./dependencies"
 
 export interface CogpackImportPlan {
   inspected: InspectedCogpack
   trust: CogpackTrustResult
   compatibility: { minHostVersion: string; hostVersion: string; satisfied: boolean }
   members: CogpackImportMemberPlan[]
+  /**
+   * The installed plugins the members are or require, with their own
+   * requirements: what {@link unmetCogpackDependencies} checks the review's
+   * choices against.
+   */
+  installedPlugins: Record<string, CogpackInstalledPlugin>
+  /** Requirements left unmet by the pre-selected choices; the review recomputes as they change. */
   missingDependencies: CogpackMissingDependency[]
   /**
    * Installed plugins that activating the imported cogset would turn off.
@@ -345,6 +352,9 @@ function viewOf(row: PluginRow): InstalledPluginView {
   }
 }
 
+/** How many member previews (fetches, staging, conflict and binary checks) run at once. */
+const COGPACK_PREVIEW_CONCURRENCY = 4
+
 export interface CogpackImportPlanOptions {
   /** The open workspace, where project-scope Pi packages are installed. */
   workspaceRoot?: string | null
@@ -365,8 +375,10 @@ export async function planCogpackImport(
   const installed = new Map(installedRows.map((row) => [row.id, row]))
   const memberIds = new Set(manifest.members.map((member) => member.id))
 
-  const members: CogpackImportMemberPlan[] = []
-  for (const member of manifest.members) {
+  // Each member's preview is read-only and independent of the others, so a
+  // few run at once; the review keeps the cogpack's order.
+  const members: CogpackImportMemberPlan[] = new Array(manifest.members.length)
+  await runWithConcurrency(manifest.members, COGPACK_PREVIEW_CONCURRENCY, async (member, index) => {
     const row = installed.get(member.id)
     const resolution = await d.resolveMember(member, inspected.embedded.get(member.id))
     const manifestForReview =
@@ -386,11 +398,14 @@ export async function planCogpackImport(
     else status = "new"
     const installs =
       status === "new" || status === "different-version" || status === "different-source"
-    const conflict =
+    const [conflict, missingBinaries] =
       installs && resolution.manifest
-        ? await d.detectConflicts(member.id, resolution.manifest)
-        : null
-    members.push({
+        ? await Promise.all([
+            d.detectConflicts(member.id, resolution.manifest),
+            d.missingBinaries(resolution.manifest),
+          ])
+        : [null, []]
+    members[index] = {
       member,
       status,
       ...(row ? { installedVersion: row.version } : {}),
@@ -405,8 +420,7 @@ export async function planCogpackImport(
       ...(installs && resolution.manifest?.networkAccess
         ? { networkAccess: resolution.manifest.networkAccess }
         : {}),
-      missingBinaries:
-        installs && resolution.manifest ? await d.missingBinaries(resolution.manifest) : [],
+      missingBinaries,
       // Already installed under that id is expected for an update; only other clashes matter.
       conflicts: (conflict?.reasons ?? []).filter(
         (reason) => !reason.message.startsWith("alreadyInstalled:")
@@ -416,29 +430,28 @@ export async function planCogpackImport(
       ].sort(),
       reviewAfterInstall: installs && !resolution.manifest && !!resolution.install,
       ...(resolution.install ? { install: resolution.install } : {}),
-    })
-  }
-
-  // Required dependencies the cogpack does not carry, and installed ones it
-  // does not satisfy. Shown, never installed behind the user's back.
-  const missingDependencies: CogpackMissingDependency[] = []
-  for (const plan of members) {
-    const deps = (plan.manifest?.dependencies ?? {}) as Record<string, string>
-    for (const [dependencyId, constraint] of Object.entries(deps)) {
-      if (memberIds.has(dependencyId)) continue
-      const row = installed.get(dependencyId)
-      if (!row) {
-        missingDependencies.push({ pluginId: plan.member.id, dependencyId, constraint })
-      } else if (!satisfiesConstraint(row.version, constraint)) {
-        missingDependencies.push({
-          pluginId: plan.member.id,
-          dependencyId,
-          constraint,
-          installedVersion: row.version,
-        })
-      }
     }
+  })
+
+  // The installed plugins the members are or require: requirements are
+  // checked against them, the members' own and other plugins' alike.
+  const installedPlugins: Record<string, CogpackInstalledPlugin> = {}
+  const relevant = new Set(memberIds)
+  for (const plan of members)
+    for (const id of Object.keys(dependenciesOf(plan.manifest))) relevant.add(id)
+  for (const id of memberIds)
+    for (const dependency of Object.keys(dependenciesOf(installed.get(id)?.manifest)))
+      relevant.add(dependency)
+  for (const id of relevant) {
+    const row = installed.get(id)
+    if (row)
+      installedPlugins[id] = { version: row.version, dependencies: dependenciesOf(row.manifest) }
   }
+  const missingDependencies = unmetCogpackDependencies(
+    members,
+    installedPlugins,
+    new Set(members.filter((plan) => plan.installByDefault).map((plan) => plan.member.id))
+  )
 
   const agentOnly = isAgentOnlyCogpack(manifest)
   let disabledOnActivation: string[] = []
@@ -492,6 +505,7 @@ export async function planCogpackImport(
       satisfied: compareVersions(d.appVersion, manifest.compatibility.minHostVersion) >= 0,
     },
     members,
+    installedPlugins,
     missingDependencies,
     disabledOnActivation,
     ...(update ? { update } : {}),

@@ -110,11 +110,11 @@ Member sources: `builtin`, `github`, `git`, `registry`, `url`, `openvsx`, `embed
 - **"Signatures required"** refuses an unsigned cogpack.
 - **"Trusted publishers only"** also refuses an unknown signer.
 
-It then previews each member at its pinned revision with the installer that already exists for its source, and compares it with what is installed. The review shows everything in one dialog:
+It then previews each member at its pinned revision with the installer that already exists for its source (a few members at a time, read-only), and compares it with what is installed. The review shows everything in one dialog:
 
 - each member's permissions, missing binaries and conflicts;
 - the secret fields to fill in;
-- required dependencies the cogpack does not carry;
+- required plugins that would be missing or at another version once the ticked choices are applied, members needing another member at a version the cogpack does not carry included (`unmetCogpackDependencies`, recomputed as choices change);
 - which installed plugins activating it would turn off;
 - an update diff, if this cogpack was imported before.
 

@@ -27,6 +27,7 @@ import { useWasmCapabilityGrant } from "@/hooks/plugins/use-wasm-capability-gran
 import { packageFormatErrorCode, type PackageFormatErrorCode } from "@/lib/packaging/archive-path"
 import { requestPythonPreparePrompt } from "@/lib/plugin/python/prepare-prompt-requests"
 import { shortFingerprint } from "@/lib/plugin/security/signature"
+import { unmetCogpackDependencies } from "@/lib/plugin/cogpack/dependencies"
 import {
   applyCogpackImport,
   planCogpackImport,
@@ -248,6 +249,11 @@ export function CogpackImportDialog({
       ? stage.plan
       : null
   const manifest = plan?.inspected.manifest
+  // What is left unmet by the choices ticked now, not only by the defaults.
+  const missingDependencies = useMemo(
+    () => (plan ? unmetCogpackDependencies(plan.members, plan.installedPlugins, install) : []),
+    [plan, install]
+  )
   const importedCogsetId = stage.kind === "result" ? stage.result.cogsetId : null
   const names = useMemo(
     () => (ids: readonly string[]) => ids.map(pluginName).join(", "),
@@ -645,13 +651,20 @@ export function CogpackImportDialog({
                   </div>
                 )}
 
-                {plan.missingDependencies.length > 0 && (
+                {missingDependencies.length > 0 && (
                   <div className="space-y-1 text-sm" data-testid="cogpack-import-dependencies">
                     <h3 className="font-medium">{t("missingDependencies")}</h3>
                     <ul className="list-disc pl-5 text-xs text-muted-foreground">
-                      {plan.missingDependencies.map((dependency) => (
+                      {missingDependencies.map((dependency) => (
                         <li key={`${dependency.pluginId}:${dependency.dependencyId}`}>
-                          {dependency.installedVersion
+                          {dependency.pinnedVersion
+                            ? t("dependencyPinned", {
+                                plugin: pluginName(dependency.pluginId),
+                                dependency: dependency.dependencyId,
+                                constraint: dependency.constraint,
+                                version: dependency.pinnedVersion,
+                              })
+                            : dependency.installedVersion
                             ? t("dependencyVersion", {
                                 plugin: pluginName(dependency.pluginId),
                                 dependency: dependency.dependencyId,

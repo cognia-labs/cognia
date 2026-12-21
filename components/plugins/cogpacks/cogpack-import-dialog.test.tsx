@@ -57,6 +57,7 @@ function plan(overrides: Record<string, unknown> = {}) {
     members: [
       {
         member: { id: "gh", name: "GH", version: "2.0.0", optional: false },
+        manifest: { id: "gh", dependencies: { docs: "^1.0.0" } },
         status: "different-version",
         installedVersion: "1.0.0",
         installByDefault: true,
@@ -83,6 +84,7 @@ function plan(overrides: Record<string, unknown> = {}) {
     ],
     agentPackages: [],
     piContext: null,
+    installedPlugins: { gh: { version: "1.0.0", dependencies: {} } },
     missingDependencies: [{ pluginId: "gh", dependencyId: "docs", constraint: "^1.0.0" }],
     disabledOnActivation: ["games"],
     ...overrides,
@@ -505,6 +507,48 @@ describe("CogpackImportDialog", () => {
     expect((await screen.findByTestId("cogpack-import-difference-mine")).textContent).toBe(
       'revisionDifference.unknownyourCopyunrecordedSourcecogpackCopysource.registry:{"version":"1.0.0"}'
     )
+  })
+
+  it("recomputes unmet dependencies as the user ticks and unticks members (I04)", async () => {
+    const member = (id: string, version: string, dependencies: Record<string, string> = {}) => ({
+      member: { id, name: id, version, optional: false },
+      manifest: { id, dependencies },
+      status: "different-version",
+      installedVersion: "0.9.0",
+      installByDefault: true,
+      install: jest.fn(),
+      permissions: [],
+      optionalPermissions: [],
+      missingBinaries: [],
+      conflicts: [],
+      secretFields: [],
+      reviewAfterInstall: false,
+    })
+    planCogpackImport.mockResolvedValue(
+      plan({
+        // `app` needs `lib` ^2: the cogpack carries lib 1.0.0, this device has 2.1.0.
+        members: [member("app", "1.0.0", { lib: "^2.0.0" }), member("lib", "1.0.0")],
+        installedPlugins: {
+          app: { version: "0.9.0", dependencies: {} },
+          lib: { version: "2.1.0", dependencies: {} },
+        },
+        disabledOnActivation: [],
+      })
+    )
+    render(
+      <CogpackImportDialog
+        file={file}
+        onOpenChange={jest.fn()}
+        pluginName={(id) => id}
+        onSwitch={jest.fn()}
+      />
+    )
+    const pinned =
+      'dependencyPinned:{"plugin":"app","dependency":"lib","constraint":"^2.0.0","version":"1.0.0"}'
+    expect(await screen.findByText(pinned)).toBeTruthy()
+    // Keeping lib 2.1.0 satisfies it.
+    fireEvent.click(screen.getAllByLabelText('installPinned:{"version":"1.0.0"}')[1])
+    expect(screen.queryByTestId("cogpack-import-dependencies")).toBeNull()
   })
 
   it("blocks what the policy refuses", async () => {
