@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { render } from "@testing-library/react"
+import { act, render } from "@testing-library/react"
 import type { AppSettings } from "@cognia/agent-config-types"
 
 const push = jest.fn()
@@ -17,6 +17,7 @@ let bridgeDeps: {
   onOpenSettings: () => void
 } | null = null
 jest.mock("@/lib/pet/figure/bridge", () => ({
+  ...jest.requireActual("@/lib/pet/figure/bridge"),
   startMainFigureBridge: (deps: typeof bridgeDeps) => {
     bridgeDeps = deps
     return { publish, dispose: disposeBridge }
@@ -67,16 +68,61 @@ let tauri = true
 jest.mock("@/lib/platform/detect", () => ({ isTauri: () => tauri }))
 jest.mock("./pet-card-host", () => ({ PetCardHost: () => <div data-testid="pet-card-host" /> }))
 
+let topic: { conversationId: string | null } | undefined = undefined
+jest.mock("@/hooks/use-topic", () => ({ useTopic: () => topic }))
+const getSession = jest.fn()
+jest.mock("@/lib/db/sessions", () => ({ getSession: (id: string) => getSession(id) }))
+const getSessionState = jest.fn()
+jest.mock("@/lib/db/session-state", () => ({
+  getSessionState: (id: string) => getSessionState(id),
+}))
+/** Open live queries; `rerunLive` re-reads them the way a Dexie write would. */
+const live: Array<{
+  query: () => Promise<unknown>
+  next: (value: unknown) => void
+  open: boolean
+}> = []
+jest.mock("dexie", () => ({
+  __esModule: true,
+  ...jest.requireActual("dexie"),
+  default: jest.requireActual("dexie").default ?? jest.requireActual("dexie"),
+  liveQuery: (query: () => Promise<unknown>) => ({
+    subscribe: ({ next }: { next: (value: unknown) => void }) => {
+      const entry = { query, next, open: true }
+      live.push(entry)
+      void query().then((value) => entry.open && next(value))
+      return {
+        unsubscribe: () => {
+          entry.open = false
+        },
+      }
+    },
+  }),
+}))
+async function rerunLive() {
+  await act(async () => {
+    for (const entry of live.filter((candidate) => candidate.open)) {
+      entry.next(await entry.query())
+    }
+  })
+}
+
 import { PetMainRuntime, runFigureDndRequest } from "./pet-main-runtime"
 
 const bones = { species: "cat" }
 const settings = {} as AppSettings
+
+const NOTHING_UNREAD = { count: 0, reply: null }
 
 beforeEach(() => {
   jest.clearAllMocks()
   bridgeDeps = null
   tauri = true
   lookResult = { look: null, state: undefined }
+  topic = undefined
+  live.length = 0
+  getSession.mockResolvedValue(undefined)
+  getSessionState.mockResolvedValue(undefined)
 })
 
 describe("PetMainRuntime", () => {
@@ -89,11 +135,42 @@ describe("PetMainRuntime", () => {
     expect(publish).toHaveBeenLastCalledWith({
       look: { bones, selection: { skinId: "svg" } },
       dndUntil: 42,
+      unread: NOTHING_UNREAD,
     })
     expect(bridgeDeps?.current()).toEqual({
       look: { bones, selection: { skinId: "svg" } },
       dndUntil: 42,
+      unread: NOTHING_UNREAD,
     })
+  })
+
+  it("tells the figure what is unread in the pet conversation, and follows it", async () => {
+    lookResult = { look: { bones, selection: { skinId: "svg" } }, state: { dndUntil: null } }
+    topic = { conversationId: "pet-chat" }
+    getSession.mockResolvedValue({ lastMessagePreview: "Your build finished.", lastMessageAt: 50 })
+    getSessionState.mockResolvedValue({ unreadCount: 2 })
+    render(<PetMainRuntime settings={settings} />)
+    await act(async () => {})
+    expect(getSession).toHaveBeenCalledWith("pet-chat")
+    expect(publish).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        unread: { count: 2, reply: { at: 50, text: "Your build finished." } },
+      })
+    )
+
+    // Read in the main window: the badge and bubble go away.
+    getSessionState.mockResolvedValue({ unreadCount: 0 })
+    await rerunLive()
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ unread: NOTHING_UNREAD }))
+  })
+
+  it("shows nothing unread without a pet conversation", async () => {
+    lookResult = { look: { bones, selection: { skinId: "svg" } }, state: { dndUntil: null } }
+    topic = { conversationId: null }
+    render(<PetMainRuntime settings={settings} />)
+    await act(async () => {})
+    expect(getSession).not.toHaveBeenCalled()
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ unread: NOTHING_UNREAD }))
   })
 
   it("publishes nothing to draw before the look resolves", () => {

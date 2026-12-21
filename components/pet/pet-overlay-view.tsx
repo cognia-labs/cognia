@@ -16,6 +16,8 @@
 //    booted with.
 //  - A tap plays a local flourish and opens the pet conversation; right-click
 //    opens the native menu.
+//  - Show what is unread in the pet conversation: a count badge on the figure
+//    and the latest message's bubble in the headroom above it.
 
 "use client"
 
@@ -53,6 +55,7 @@ import { isMacOs } from "@/lib/platform/os"
 import { LIVE2D_ONE_SHOT_HOLD_MS } from "@/lib/pet/live2d/constants"
 import { reactionForZone, resolveHitZone } from "@/lib/pet/interaction/hit-zones"
 import { PetRenderer } from "./pet-renderer"
+import { PetFigureBadge, PetFigureBubble } from "./pet-figure-unread"
 
 /** Keyboard nudge, in CSS pixels; Shift moves farther. */
 const KEY_STEP = 16
@@ -428,13 +431,20 @@ export function PetOverlayView() {
       className="relative flex h-screen w-screen select-none flex-col items-center justify-end overflow-hidden bg-transparent"
     >
       {figure ? (
+        <PetFigureBubble
+          unread={figure.unread}
+          resting={dnd.active}
+          onOpen={() => bridgeRef.current?.openConversation()}
+        />
+      ) : null}
+      {figure ? (
         <div
           data-testid="pet-overlay-pet"
           data-dnd={dnd.active ? "on" : undefined}
           role="img"
           tabIndex={0}
           aria-label={dnd.active ? t("labelResting") : t("label")}
-          className="shrink-0 cursor-grab touch-none rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
+          className="relative shrink-0 cursor-grab touch-none rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
           style={containerStyle}
           onKeyDown={handlePetKeyDown}
           onPointerDown={handlePointerDown}
@@ -467,6 +477,7 @@ export function PetOverlayView() {
               (dnd.active && !dragging && oneShot === null)
             }
           />
+          <PetFigureBadge count={figure.unread.count} />
         </div>
       ) : null}
     </div>

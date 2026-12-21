@@ -89,6 +89,11 @@
       },
       "hide": "隐藏桌宠",
       "settings": "桌宠设置…"
+    },
+    "unread": "{count, plural, other {桌宠有 # 条未读消息}}",
+    "bubble": {
+      "open": "打开桌宠对话",
+      "dismiss": "关闭"
     }
   },
   "conversation": {

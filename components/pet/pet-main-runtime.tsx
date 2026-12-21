@@ -1,25 +1,32 @@
 // The pet's main-window runtime (ADR-0273). Only the main window opens the
 // account database, so this is where the figure's look is resolved and handed
-// over: it publishes the figure snapshot (look and do not disturb) on the
-// figure bridge, answers the figure's skin-asset requests, and runs what the
+// over: it publishes the figure snapshot (look, do not disturb, and what is
+// unread in the pet conversation) on the figure bridge, answers the figure's skin-asset requests, and runs what the
 // figure asks for (open the pet conversation, do not disturb, open Settings).
 // On the desktop it also mounts the pet card's bridge host (`PetCardHost`).
 // It draws nothing; `PetMount` mounts it while the pet is on.
 
 "use client"
 
-import { useEffect, useMemo, useRef } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { liveQuery } from "dexie"
 import type { AppSettings } from "@cognia/agent-config-types"
 import { usePetLook } from "@/hooks/pet/use-pet-look"
+import { useTopic } from "@/hooks/use-topic"
 import { getPetModel } from "@/lib/db/pet-models"
 import { getPetSpritePack } from "@/lib/db/pet-sprite-packs"
+import { getSessionState } from "@/lib/db/session-state"
+import { getSession } from "@/lib/db/sessions"
 import {
+  NO_PET_FIGURE_UNREAD,
+  petFigureUnreadOf,
+  samePetFigureUnread,
   startMainFigureBridge,
   type MainFigureBridge,
   type PetFigureDndRequest,
   type PetFigureSnapshot,
+  type PetFigureUnread,
 } from "@/lib/pet/figure/bridge"
 import { startMainLive2dAssets } from "@/lib/pet/live2d/asset-bridge"
 import { startMainMediaAssets } from "@/lib/pet/media-packs/asset-bridge"
@@ -48,13 +55,48 @@ function watchRow<T>(read: (id: string) => Promise<T | undefined>) {
   }
 }
 
+/**
+ * What is unread in the pet conversation: its `sessionState` unread count and
+ * the session row's last-message preview, followed live.
+ */
+function usePetConversationUnread(conversationId: string | null): PetFigureUnread {
+  const [watched, setWatched] = useState<{ id: string; unread: PetFigureUnread } | null>(null)
+  useEffect(() => {
+    if (conversationId === null) return
+    const subscription = liveQuery(async () => {
+      const [session, pointer] = await Promise.all([
+        getSession(conversationId),
+        getSessionState(conversationId),
+      ])
+      return petFigureUnreadOf({
+        unreadCount: pointer?.unreadCount,
+        lastMessagePreview: session?.lastMessagePreview,
+        lastMessageAt: session?.lastMessageAt,
+      })
+    }).subscribe({
+      next: (unread) =>
+        setWatched((current) =>
+          current?.id === conversationId && samePetFigureUnread(current.unread, unread)
+            ? current
+            : { id: conversationId, unread }
+        ),
+      error: (error: unknown) =>
+        console.warn("pet figure could not follow the pet conversation's unread", error),
+    })
+    return () => subscription.unsubscribe()
+  }, [conversationId])
+  return watched !== null && watched.id === conversationId ? watched.unread : NO_PET_FIGURE_UNREAD
+}
+
 export function PetMainRuntime({ settings }: { settings: Readonly<AppSettings> }) {
   const router = useRouter()
   const { look, state } = usePetLook(settings)
   const dndUntil = state?.dndUntil ?? null
+  const conversationId = useTopic("pet.conversation")?.conversationId ?? null
+  const unread = usePetConversationUnread(conversationId)
   const snapshot = useMemo<PetFigureSnapshot | null>(
-    () => (look ? { look, dndUntil } : null),
-    [look, dndUntil]
+    () => (look ? { look, dndUntil, unread } : null),
+    [look, dndUntil, unread]
   )
   const snapshotRef = useRef(snapshot)
   const bridgeRef = useRef<MainFigureBridge | null>(null)

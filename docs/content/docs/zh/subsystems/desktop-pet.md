@@ -187,6 +187,7 @@ flowchart LR
 - **轻点。** 轻点会解析出身体部位（`lib/pet/interaction/hit-zones.ts`：头 → `love`，肚子 → `happy`，尾巴 → `surprised`，身体 → `petted`）在本地播放对应动作，然后请主窗口打开桌宠对话（经立绘桥发送 `open-conversation`）。拖动从不算作轻点。
 - **拖拽与投掷。** 超过一个小的移动阈值后开始拖动系统窗口，按 rAF 节流并换算成桌面单位（macOS 为点，其他平台为物理像素）。快速甩出会投掷它：`lib/pet/behavior/ballistics.ts` 逐帧计算重力、逐次衰减的地面弹跳、墙面弹跳和地面摩擦，由 `hooks/pet/use-pet-locomotion.ts` 驱动；落地时播放 `land`。`PetLocomotion` 只有 `resting` 和 `falling` 两种。轻柔的拖动则把窗口放在松手的地方，停靠位置持久化到 `PetSettings.desktopPet.position`。自主游走和攀爬窗口都已删除。
 - **原生菜单。** 与桌宠对话、勿扰（预设，或结束正在进行的勿扰）、隐藏桌宠、设置 → 桌宠（`lib/pet/figure/context-menu.ts`）。
+- **未读。** 立绘快照带着 `unread`（`PetFigureUnread`）：桌宠对话 `sessionState` 里的未读数，以及未读不为零时会话行的 `lastMessagePreview` / `lastMessageAt`（截到 200 个字符）。`PetMainRuntime` 对 `pet.conversation` 话题指明的对话实时跟随这两行。立绘把未读数画成角上的角标（超过 9 显示「9+」），把预览画成头顶留白处的气泡（`components/pet/pet-figure-unread.tsx`）。点气泡和轻点立绘一样打开桌宠对话；气泡上的 × 把它收起，直到有更新的消息。勿扰期间气泡暂不显示，角标保留。读过对话后两者都消失。
 - **键盘。** 焦点落在立绘上时，Enter 或空格打开菜单，方向键挪动窗口（按住 Shift 挪得更远），限制在工作区内并持久化。`pet.move-*` 命令可以从已绑定的快捷键做同样的事。
 - **视线。** `hooks/pet/use-pet-look-target.ts` 通过原生光标命令跟随光标，只在本地进行。关闭视线跟随、减少动效或勿扰期间它不工作；窗口隐藏或挂起、开启点击穿透时它暂停。
 - **勿扰**让立绘安静下来：没有待机动作，也没有视线跟随；但用户对它做的事（拖动、轻点的动作）照样显示。

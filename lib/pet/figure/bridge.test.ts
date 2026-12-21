@@ -1,6 +1,10 @@
 import { generateBones } from "@/lib/pet/bones/generate"
 import {
   decodePetFigureMessage,
+  NO_PET_FIGURE_UNREAD,
+  PET_FIGURE_REPLY_MAX,
+  petFigureUnreadOf,
+  samePetFigureUnread,
   startFigureBridge,
   startMainFigureBridge,
   type BroadcastChannelLike,
@@ -33,6 +37,7 @@ function linkedChannels(): [
 const snapshot: PetFigureSnapshot = {
   look: { bones: generateBones("acct"), selection: { skinId: "svg" } },
   dndUntil: 99,
+  unread: { count: 2, reply: { at: 7, text: "Here is the summary you asked for." } },
 }
 
 describe("decodePetFigureMessage", () => {
@@ -77,6 +82,63 @@ describe("decodePetFigureMessage", () => {
         snapshot: { ...snapshot, look: { ...snapshot.look, selection: { skinId: "gif" } } },
       })
     ).toBeNull()
+  })
+
+  it("decodes the unread view and refuses a malformed one", () => {
+    const withUnread = (unread: unknown) =>
+      decodePetFigureMessage({ v: 1, t: "snapshot", snapshot: { ...snapshot, unread } })
+    expect(withUnread({ count: 0, reply: null })).toMatchObject({
+      snapshot: { unread: { count: 0, reply: null } },
+    })
+    expect(withUnread(undefined)).toBeNull()
+    expect(withUnread({ count: -1, reply: null })).toBeNull()
+    expect(withUnread({ count: 1.5, reply: null })).toBeNull()
+    expect(withUnread({ count: 1, reply: { at: 1, text: "" } })).toBeNull()
+    expect(withUnread({ count: 1, reply: { at: Number.NaN, text: "hi" } })).toBeNull()
+    expect(
+      withUnread({ count: 1, reply: { at: 1, text: "x".repeat(PET_FIGURE_REPLY_MAX + 1) } })
+    ).toBeNull()
+  })
+})
+
+describe("petFigureUnreadOf", () => {
+  it("shows nothing while the conversation is read", () => {
+    expect(petFigureUnreadOf({ unreadCount: 0, lastMessagePreview: "hi", lastMessageAt: 3 })).toBe(
+      NO_PET_FIGURE_UNREAD
+    )
+    expect(
+      petFigureUnreadOf({ unreadCount: undefined, lastMessagePreview: "hi", lastMessageAt: 3 })
+    ).toBe(NO_PET_FIGURE_UNREAD)
+  })
+
+  it("carries the count and the latest message's preview, clipped", () => {
+    expect(
+      petFigureUnreadOf({ unreadCount: 3, lastMessagePreview: "  Done.  ", lastMessageAt: 9 })
+    ).toEqual({ count: 3, reply: { at: 9, text: "Done." } })
+    const long = petFigureUnreadOf({
+      unreadCount: 1,
+      lastMessagePreview: "y".repeat(PET_FIGURE_REPLY_MAX + 50),
+      lastMessageAt: 1,
+    })
+    expect(long.reply?.text).toHaveLength(PET_FIGURE_REPLY_MAX)
+  })
+
+  it("keeps the badge without a bubble when there is no preview", () => {
+    expect(
+      petFigureUnreadOf({ unreadCount: 2, lastMessagePreview: undefined, lastMessageAt: 4 })
+    ).toEqual({ count: 2, reply: null })
+    expect(
+      petFigureUnreadOf({ unreadCount: 2, lastMessagePreview: "hi", lastMessageAt: undefined })
+    ).toEqual({ count: 2, reply: null })
+  })
+
+  it("compares by what is drawn", () => {
+    const a = { count: 1, reply: { at: 1, text: "a" } }
+    expect(samePetFigureUnread(a, { count: 1, reply: { at: 1, text: "a" } })).toBe(true)
+    expect(samePetFigureUnread(a, { count: 2, reply: { at: 1, text: "a" } })).toBe(false)
+    expect(samePetFigureUnread(a, { count: 1, reply: { at: 2, text: "a" } })).toBe(false)
+    expect(samePetFigureUnread(a, { count: 1, reply: null })).toBe(false)
+    expect(samePetFigureUnread(NO_PET_FIGURE_UNREAD, { count: 0, reply: null })).toBe(true)
   })
 })
 

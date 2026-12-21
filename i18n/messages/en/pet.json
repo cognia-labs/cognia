@@ -89,6 +89,11 @@
       },
       "hide": "Hide the pet",
       "settings": "Pet settings…"
+    },
+    "unread": "{count, plural, one {# unread message from your pet} other {# unread messages from your pet}}",
+    "bubble": {
+      "open": "Open the pet conversation",
+      "dismiss": "Dismiss"
     }
   },
   "conversation": {

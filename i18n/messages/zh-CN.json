@@ -38407,6 +38407,10 @@
       "openFailed": "无法打开桌宠对话"
     },
     "figure": {
+      "bubble": {
+        "dismiss": "关闭",
+        "open": "打开桌宠对话"
+      },
       "label": "桌宠",
       "labelResting": "桌宠（勿扰中）",
       "menu": {
@@ -38421,7 +38425,8 @@
         },
         "hide": "隐藏桌宠",
         "settings": "桌宠设置…"
-      }
+      },
+      "unread": "{count, plural, other {桌宠有 # 条未读消息}}"
     },
     "hatchImport": {
       "detail": "文件位于 {dir}",

@@ -38407,6 +38407,10 @@
       "openFailed": "The pet conversation could not be opened"
     },
     "figure": {
+      "bubble": {
+        "dismiss": "Dismiss",
+        "open": "Open the pet conversation"
+      },
       "label": "Desktop pet",
       "labelResting": "Desktop pet, do not disturb",
       "menu": {
@@ -38421,7 +38425,8 @@
         },
         "hide": "Hide the pet",
         "settings": "Pet settings…"
-      }
+      },
+      "unread": "{count, plural, one {# unread message from your pet} other {# unread messages from your pet}}"
     },
     "hatchImport": {
       "detail": "Its files are in {dir}",

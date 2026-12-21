@@ -4,7 +4,9 @@
 // native menu opening the pet conversation, do not disturb, Settings → Pet.
 // The pet card's conversation bridge is a separate channel.
 //
-// Main → figure: `snapshot` (null when the pet goes away).
+// Main → figure: `snapshot` (null when the pet goes away): the look, do not
+// disturb, and the pet conversation's unread count with the latest message's
+// preview for the figure's badge and bubble.
 // Figure → main: `request-snapshot` on connect, `open-conversation`, `dnd`,
 // `open-settings`.
 //
@@ -14,11 +16,59 @@
 import type { PetSkinSelection } from "@cognia/plugin-contract/types/pet/index"
 import { isPetBones, parsePetSkinSelection, type PetFigureLook } from "./look"
 
+/** Longest reply preview the figure's bubble carries. */
+export const PET_FIGURE_REPLY_MAX = 200
+
+/** What is unread in the pet conversation, for the figure's badge and bubble. */
+export interface PetFigureUnread {
+  /** Unread messages in the pet conversation. */
+  count: number
+  /**
+   * The conversation's latest message while something is unread: when it was
+   * written (epoch ms, also what a dismissed bubble remembers) and its text.
+   */
+  reply: { at: number; text: string } | null
+}
+
+export const NO_PET_FIGURE_UNREAD: PetFigureUnread = Object.freeze({ count: 0, reply: null })
+
 /** What the figure window draws. */
 export interface PetFigureSnapshot {
   look: PetFigureLook
   /** When do not disturb ends (epoch ms), or null. */
   dndUntil: number | null
+  unread: PetFigureUnread
+}
+
+/**
+ * The figure's unread view of the pet conversation from its session row's
+ * last-message preview and its `sessionState` unread count.
+ */
+export function petFigureUnreadOf(input: {
+  unreadCount: number | undefined
+  lastMessagePreview: string | undefined
+  lastMessageAt: number | undefined
+}): PetFigureUnread {
+  const count = Math.max(0, Math.floor(input.unreadCount ?? 0))
+  if (count === 0) return NO_PET_FIGURE_UNREAD
+  const text = (input.lastMessagePreview ?? "").trim().slice(0, PET_FIGURE_REPLY_MAX)
+  const at = input.lastMessageAt
+  return {
+    count,
+    reply: text && typeof at === "number" && Number.isFinite(at) ? { at, text } : null,
+  }
+}
+
+/** Whether two unread views draw the same badge and bubble. */
+export function samePetFigureUnread(a: PetFigureUnread, b: PetFigureUnread): boolean {
+  return (
+    a.count === b.count &&
+    (a.reply === b.reply ||
+      (a.reply !== null &&
+        b.reply !== null &&
+        a.reply.at === b.reply.at &&
+        a.reply.text === b.reply.text))
+  )
 }
 
 export type PetFigureDndRequest = { action: "start"; durationMs: number } | { action: "end" }
@@ -44,6 +94,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
+function decodeUnread(value: unknown): PetFigureUnread | undefined {
+  if (!isRecord(value)) return undefined
+  const { count, reply } = value
+  if (typeof count !== "number" || !Number.isInteger(count) || count < 0) return undefined
+  if (reply === null) return { count, reply: null }
+  if (
+    !isRecord(reply) ||
+    typeof reply.at !== "number" ||
+    !Number.isFinite(reply.at) ||
+    typeof reply.text !== "string" ||
+    reply.text.length === 0 ||
+    reply.text.length > PET_FIGURE_REPLY_MAX
+  ) {
+    return undefined
+  }
+  return { count, reply: { at: reply.at, text: reply.text } }
+}
+
 function decodeSnapshot(value: unknown): PetFigureSnapshot | null | undefined {
   if (value === null) return null
   if (!isRecord(value) || !isRecord(value.look)) return undefined
@@ -53,7 +121,9 @@ function decodeSnapshot(value: unknown): PetFigureSnapshot | null | undefined {
   if (dndUntil !== null && (typeof dndUntil !== "number" || !Number.isFinite(dndUntil))) {
     return undefined
   }
-  return { look: { bones: value.look.bones, selection }, dndUntil }
+  const unread = decodeUnread(value.unread)
+  if (!unread) return undefined
+  return { look: { bones: value.look.bones, selection }, dndUntil, unread }
 }
 
 /** Anything malformed (wrong version, unknown type, bad payload) → `null`. */

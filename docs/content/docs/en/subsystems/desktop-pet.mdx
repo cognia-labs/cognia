@@ -294,6 +294,13 @@ while that Agent is the pet.
   and the resting spot persists into `PetSettings.desktopPet.position`. Wandering and window climbing are gone.
 - **Native menu.** Talk to the pet, do not disturb (presets, or end a running session), hide the pet, and Settings →
   Pet (`lib/pet/figure/context-menu.ts`).
+- **Unread.** The figure snapshot carries `unread` (`PetFigureUnread`): the pet conversation's `sessionState` unread
+  count and, while it is non-zero, the session row's `lastMessagePreview` / `lastMessageAt` clipped to 200 characters.
+  `PetMainRuntime` follows both rows live for the conversation the `pet.conversation` topic names. The figure draws the
+  count as a badge on its corner (capped at "9+") and the preview as a bubble in the headroom above it
+  (`components/pet/pet-figure-unread.tsx`). The bubble opens the pet conversation like a tap; its × puts it away until
+  a newer message arrives. Do not disturb holds the bubble back and keeps the badge. Reading the conversation clears
+  both.
 - **Keyboard.** When focus reaches the figure, Enter or Space opens the menu and the arrow keys nudge the window
   (Shift moves farther), clamped to the work area and persisted. The `pet.move-*` commands do the same from a bound
   shortcut.

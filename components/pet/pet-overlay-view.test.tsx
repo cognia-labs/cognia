@@ -111,8 +111,9 @@ import { usePetStore } from "@/stores/pet/pet-store"
 const BONES = { species: "cat" }
 const LOOK = { bones: BONES, selection: { skinId: "svg" } }
 
-function sendSnapshot(snapshot: unknown) {
-  act(() => figureDeps?.onSnapshot(snapshot))
+/** Send what the main window publishes; nothing unread unless the test says so. */
+function sendSnapshot(snapshot: object | null) {
+  act(() => figureDeps?.onSnapshot(snapshot && { unread: { count: 0, reply: null }, ...snapshot }))
 }
 
 function lastRendererProps(): Record<string, unknown> {
@@ -381,6 +382,33 @@ describe("PetOverlayView", () => {
       act(() => args.onLand())
       expect(saveMock).toHaveBeenCalledWith({ position: { x: 300, y: 400, space: "desktop" } })
       expect(usePetStore.getState().oneShotQueue).toContain("land")
+    })
+  })
+  describe("unread pet conversation", () => {
+    const unread = { count: 3, reply: { at: 5, text: "Your build finished." } }
+
+    it("shows the count on the figure and the latest message above it", () => {
+      render(<PetOverlayView />)
+      sendSnapshot({ look: LOOK, dndUntil: null, unread })
+      expect(screen.getByTestId("pet-figure-badge")).toHaveTextContent("3")
+      expect(screen.getByTestId("pet-figure-bubble")).toHaveTextContent("Your build finished.")
+      fireEvent.click(screen.getByTestId("pet-figure-bubble-open"))
+      expect(openConversation).toHaveBeenCalledTimes(1)
+    })
+
+    it("holds the bubble back during do not disturb and keeps the badge", () => {
+      render(<PetOverlayView />)
+      sendSnapshot({ look: LOOK, dndUntil: Date.now() + 60_000, unread })
+      expect(screen.getByTestId("pet-figure-badge")).toBeInTheDocument()
+      expect(screen.queryByTestId("pet-figure-bubble")).toBeNull()
+    })
+
+    it("draws neither once the conversation is read", () => {
+      render(<PetOverlayView />)
+      sendSnapshot({ look: LOOK, dndUntil: null, unread })
+      sendSnapshot({ look: LOOK, dndUntil: null })
+      expect(screen.queryByTestId("pet-figure-badge")).toBeNull()
+      expect(screen.queryByTestId("pet-figure-bubble")).toBeNull()
     })
   })
 })
