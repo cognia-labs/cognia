@@ -8718,12 +8718,19 @@ export class PluginManager {
         }>
       >("plugin_python_get_tools", { pluginId, generation: pythonGeneration })
 
-      // Register Python tools
+      // Register Python tools. The interpreter says what the tool is; a
+      // manifest declaration of the same name carries its policy (retry,
+      // timeout, confinement, approval), which the invoker reads from the
+      // definition.
+      const declaredTools = new Map(
+        (plugin.manifest.tools ?? []).map((declared) => [declared.name, declared])
+      )
       for (const toolDef of pythonTools) {
         const tool: PluginTool = {
           name: `${pluginId}:${toolDef.name}`,
           pluginId,
           definition: {
+            ...declaredTools.get(toolDef.name),
             name: toolDef.name,
             description: toolDef.description,
             parametersSchema: toolDef.parameters,

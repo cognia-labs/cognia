@@ -41,6 +41,7 @@ import {
   buildWasmNodeDefs,
   updateWasmPluginConfig,
 } from "./wasm-loader"
+import { TOOL_TIMEOUT_SLACK_MS, resolveResilienceConfig } from "@/lib/plugin/resilience/config"
 import type { PluginToolContext } from "@cognia/plugin-contract/types/plugin/index"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
@@ -208,6 +209,36 @@ describe("buildWasmToolDefinitions", () => {
       }),
     })
     expect(result).toEqual({ formatted: "fn main() {}" })
+  })
+
+  it("keeps the declared tool policy the invoker resolves retry and timeout from", () => {
+    const manifest: PluginManifest = {
+      ...baseManifest,
+      resilience: { retryable: true, maxRetries: 2 },
+      tools: [
+        {
+          name: "charge_card",
+          description: "Charges a card once",
+          parametersSchema: { type: "object" },
+          retryable: false,
+          timeoutMs: 80_000,
+          access: "write",
+          pathParams: ["receipt"],
+          requiresApproval: true,
+        },
+      ],
+    }
+    const [tool] = buildWasmToolDefinitions(manifest, "wasm-gen-1")
+    expect(tool.definition).toMatchObject({
+      retryable: false,
+      timeoutMs: 80_000,
+      access: "write",
+      pathParams: ["receipt"],
+      requiresApproval: true,
+    })
+    const policy = resolveResilienceConfig(manifest, tool.definition)
+    expect(policy.maxRetries).toBe(0)
+    expect(policy.timeoutMs).toBe(80_000 + TOOL_TIMEOUT_SLACK_MS)
   })
 
   it("returns an empty list when the manifest declares no tools", () => {

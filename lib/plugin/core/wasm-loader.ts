@@ -292,11 +292,10 @@ export function buildWasmToolDefinitions(
   return tools.map((toolDef) => ({
     name: `${pluginId}:${toolDef.name}`,
     pluginId,
-    definition: {
-      name: toolDef.name,
-      description: toolDef.description,
-      parametersSchema: toolDef.parametersSchema,
-    },
+    // The whole declaration: retry and timeout policy, confinement class,
+    // path params, approval and cross-plugin permissions all ride on the
+    // definition the invoker resolves its policy from.
+    definition: { ...toolDef },
     execute: async (args: Record<string, unknown>) => {
       if (!boundGeneration) {
         throw new Error(

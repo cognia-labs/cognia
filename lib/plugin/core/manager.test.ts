@@ -7853,6 +7853,46 @@ describe("PluginManager", () => {
       )
     })
 
+    it("loadPythonPlugin keeps a manifest declaration's tool policy", async () => {
+      const plugin = createTypedPlugin("py-plugin", "python")
+      plugin.manifest.tools = [
+        {
+          name: "double",
+          description: "declared",
+          parametersSchema: {},
+          retryable: false,
+          timeoutMs: 80_000,
+          access: "read",
+        },
+      ]
+      const store = createLoadStore(plugin)
+      mockGetState.mockReturnValue(store)
+      mockInvoke.mockImplementation(async (cmd: string) => {
+        if (cmd === "plugin_python_load") {
+          return { tool_count: 1, hook_count: 0, generation: "python-gen-1" }
+        }
+        if (cmd === "plugin_python_get_tools") {
+          return [{ name: "double", description: "Doubles a number", parameters: { x: {} } }]
+        }
+        return undefined
+      })
+
+      const manager = new PluginManager({ pluginDirectory: "/plugins", enablePython: true })
+      await manager.loadPythonPlugin("py-plugin")
+
+      const registered = (store.registerPluginTool as jest.Mock).mock.calls.find(
+        ([, tool]) => tool.name === "py-plugin:double"
+      )?.[1]
+      expect(registered.definition).toEqual({
+        name: "double",
+        description: "Doubles a number",
+        parametersSchema: { x: {} },
+        retryable: false,
+        timeoutMs: 80_000,
+        access: "read",
+      })
+    })
+
     it("loadPythonPlugin registers declared @hook handlers as call_hook RPCs", async () => {
       const plugin = createTypedPlugin("py-plugin", "python")
       // onMessageSend is a chat-interception hook — the W3.2 gate requires
