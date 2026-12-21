@@ -24,6 +24,9 @@ import {
   deriveContextPhases,
   indexDeltasByBoundary,
 } from "@/lib/usage/compaction-metrics"
+import { type CompactBoundaryPartData, isCompactBoundaryMessage } from "@/lib/chat/compact-boundary"
+
+export { type CompactBoundaryPartData, isCompactBoundaryMessage }
 
 const compactNum = new Intl.NumberFormat("en-US", { notation: "compact" })
 
@@ -61,27 +64,6 @@ function boundaryMetrics(messages: UIMessage[]): Map<string, BoundaryMetric> {
   }
   metricsByTranscript.set(messages, metrics)
   return metrics
-}
-
-export interface CompactBoundaryPartData {
-  type: "compact-boundary"
-  trigger?: string
-  preTokens?: number
-  postTokens?: number
-  strategy?: string
-  /** Present when a live undo snapshot exists for this boundary. */
-  undoToken?: string
-  checkpointId?: string
-  checkpointState?: "stored" | "locked" | "failed"
-}
-
-/** True when a message is the synthetic compact-boundary marker. */
-export function isCompactBoundaryMessage(message: UIMessage): boolean {
-  return (
-    message.role === "system" &&
-    message.parts.length === 1 &&
-    (message.parts[0] as { type?: string }).type === "compact-boundary"
-  )
 }
 
 export function CompactBoundaryMarker({ message }: { message: UIMessage }) {

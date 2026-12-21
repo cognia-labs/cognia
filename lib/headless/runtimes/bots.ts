@@ -13,17 +13,22 @@
  * in one process, or a restarted host picking up after itself.
  */
 
-import { recoverStaleBotAttempts, startBotDeliveryRunner } from "@/lib/bot/runtime/delivery-runner"
-import { markBotRunnerOwned } from "@/lib/bot/runtime/runner-owner"
-import { reconcileAllBotSchedules } from "@/lib/bot/schedule/reconcile-timed-triggers"
-
 import { registerHeadlessRuntime } from "../registry"
 
 registerHeadlessRuntime({
   name: "bot-delivery-runner",
   criticality: "required",
   hosts: ["brain"],
-  start: (ctx) => {
+  start: async (ctx) => {
+    const [
+      { recoverStaleBotAttempts, startBotDeliveryRunner },
+      { markBotRunnerOwned },
+      { reconcileAllBotSchedules },
+    ] = await Promise.all([
+      import("@/lib/bot/runtime/delivery-runner"),
+      import("@/lib/bot/runtime/runner-owner"),
+      import("@/lib/bot/schedule/reconcile-timed-triggers"),
+    ])
     // Namespaced by host kind AND account, so two brains serving different
     // accounts never contend for one another's leases.
     const owner = `brain:${ctx.localAccountId}`

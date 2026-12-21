@@ -118,8 +118,14 @@ async function boot(): Promise<number> {
     // SHOULD surface as a process failure to the supervisor.
     installClosedPipeHandler(process)
 
+    const isServe = process.argv[2] === "serve"
+    const isPersonBrain =
+      isServe && process.env.COGNIA_BRAIN_PROFILE?.trim().toLowerCase() === "person"
+
     // React's build mode is decided by whichever module evaluates it first;
     // decide it here, under the production default, for every lazy command.
+    // `serve` renders no UI but still loads React (every zustand store imports
+    // `zustand/react`), so it needs the production build pinned as much as any.
     await loadCliReactRuntime()
 
     // Before the preamble, and before anything from `@/lib`: this process owns a
@@ -137,8 +143,12 @@ async function boot(): Promise<number> {
     installVectorRuntimeAdapters()
     // The shared external-agent code reaches this process's own process table,
     // PTY terminals and hook policy through the host installed here (ADR-0217).
-    const { installCliExternalAgentHost } = await import("../runtime/external/host-branch")
-    installCliExternalAgentHost()
+    // A person brain runs no local external agents; skip installing it only to
+    // uninstall it inside `serveCommand`.
+    if (!isPersonBrain) {
+      const { installCliExternalAgentHost } = await import("../runtime/external/host-branch")
+      installCliExternalAgentHost()
+    }
     return (await import("./index")).main
   })
   try {
@@ -165,7 +175,10 @@ if (BUILTIN_HOOK_FLAG && process.argv[2] === BUILTIN_HOOK_FLAG) {
     // loop alive, so only the public CLI may terminate at this boundary.
     forceExitOnSuccess:
       selectRole(process.env) === "cli" &&
-      Boolean(
-        (globalThis as { Bun?: { isStandaloneExecutable?: boolean } }).Bun?.isStandaloneExecutable
-      ),
+      // Both halves of workflow-chat drain their streams and dispose the
+      // Host before returning. UI store timers must not keep either alive.
+      (process.argv[2] === "workflow-chat" ||
+        Boolean(
+          (globalThis as { Bun?: { isStandaloneExecutable?: boolean } }).Bun?.isStandaloneExecutable
+        )),
   })

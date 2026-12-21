@@ -24,7 +24,6 @@ import { notify } from "@/lib/tauri/notification"
 import { notify as centerNotify } from "@/lib/notifications/runtime"
 import { COALESCE_UNTIL_ARCHIVED } from "@/lib/notifications/dedup"
 import { truncateInline } from "@/lib/error/serialize-error"
-import { toast } from "sonner"
 import { loggers } from "@cognia/logging"
 import { SchedulerError } from "./errors"
 import { formatDuration } from "./format-utils"
@@ -624,7 +623,12 @@ async function sendDesktopNotification(title: string, body: string): Promise<voi
  * Send toast notification — sonner uses (message, options) shape, with the
  * descriptive body passed as `description` rather than as a positional arg.
  */
-function sendToastNotification(title: string, body: string, eventType: TaskEventType): void {
+async function sendToastNotification(
+  title: string,
+  body: string,
+  eventType: TaskEventType
+): Promise<void> {
+  const { toast } = await import("sonner")
   switch (eventType) {
     case "complete":
       toast.success(title, { description: body })
@@ -779,7 +783,7 @@ export async function testNotificationChannel(
         break
 
       case "toast":
-        sendToastNotification(
+        await sendToastNotification(
           "Notification Test",
           "This is a test notification from the scheduler.",
           "start"

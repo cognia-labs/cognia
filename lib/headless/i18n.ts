@@ -57,3 +57,33 @@ export async function loadMessageResolver(locale: HeadlessLocale = "en"): Promis
       : ((await import("@/i18n/messages/en.json")).default as unknown as MessageTree)
   return createMessageResolver(messages)
 }
+
+/**
+ * Load ONLY the split message namespaces that headless runtimes consume
+ * (`issues.*` and `settings.data.*`, ~97 KB instead of the full 3.7 MB UI
+ * aggregate), keeping the Brain's heap and cold-start bundle lean.
+ */
+export async function loadHeadlessRuntimeMessageResolver(
+  locale: HeadlessLocale = "en"
+): Promise<MessageResolver> {
+  const [issues, settingsData] =
+    locale === "zh-CN"
+      ? await Promise.all([
+          import("@/i18n/messages/zh-CN/issues.json").then(
+            (m) => m.default as unknown as MessageTree
+          ),
+          import("@/i18n/messages/zh-CN/settings/data.json").then(
+            (m) => m.default as unknown as MessageTree
+          ),
+        ])
+      : await Promise.all([
+          import("@/i18n/messages/en/issues.json").then((m) => m.default as unknown as MessageTree),
+          import("@/i18n/messages/en/settings/data.json").then(
+            (m) => m.default as unknown as MessageTree
+          ),
+        ])
+  return createMessageResolver({
+    issues,
+    settings: { data: settingsData },
+  })
+}

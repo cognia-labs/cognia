@@ -6,10 +6,6 @@
  * context, so `sync_pull` answers from the brain's Dexie exactly as the
  * desktop WebView answers from its own.
  */
-import { installDesktopSyncSource } from "@/lib/sync/desktop-sync-source"
-import { installHostTableInvalidation } from "@/lib/sync/host-table-invalidation"
-import { installAgentTeamProjection } from "@/lib/db/agent-team-projection"
-
 import { registerHeadlessRuntime } from "../registry"
 
 registerHeadlessRuntime({
@@ -17,6 +13,15 @@ registerHeadlessRuntime({
   criticality: "required",
   hosts: ["brain", "person-brain"],
   start: async (ctx) => {
+    const [
+      { installDesktopSyncSource },
+      { installHostTableInvalidation },
+      { installAgentTeamProjection },
+    ] = await Promise.all([
+      import("@/lib/sync/desktop-sync-source"),
+      import("@/lib/sync/host-table-invalidation"),
+      import("@/lib/db/agent-team-projection"),
+    ])
     // The board projection (store → `agentTeamBoard`, v104) must run wherever
     // the sync source answers pulls, or the brain would serve an empty board.
     const uninstallProjection = installAgentTeamProjection()

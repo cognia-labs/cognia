@@ -21,10 +21,7 @@
  *   frame, so a change of tool with no change of status is published too.
  */
 
-import { getHostRoomRunner } from "@/lib/chat/room/runner-host"
-import { onClaudeMessage } from "@/lib/ai/agent/execution/sidecar-client"
-import { publishHostEvent } from "@/lib/companion/host-event-publisher"
-import { useUIStore, type MemberStatus } from "@/stores/ui"
+import type { MemberStatus } from "@/stores/ui"
 import { registerHeadlessRuntime } from "../registry"
 
 export const ROOM_MEMBER_STATUS_TOPIC = "room://member-status"
@@ -80,6 +77,13 @@ registerHeadlessRuntime({
   criticality: "optional",
   hosts: ["brain"],
   start: async (ctx) => {
+    const [{ getHostRoomRunner }, { onClaudeMessage }, { publishHostEvent }, { useUIStore }] =
+      await Promise.all([
+        import("@/lib/chat/room/runner-host"),
+        import("@/lib/ai/agent/execution/sidecar-client"),
+        import("@/lib/companion/host-event-publisher"),
+        import("@/stores/ui"),
+      ])
     const runner = getHostRoomRunner()
     const unlisten = await onClaudeMessage((evt) => runner.handleEvent(evt))
 

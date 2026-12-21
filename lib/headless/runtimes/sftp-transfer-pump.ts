@@ -17,13 +17,14 @@
  * path and is untouched by what the brain does with its OWN queue.
  */
 
-import { startSftpTransferPump } from "@/lib/sftp/transfer-queue"
-
 import { registerHeadlessRuntime } from "../registry"
 
 registerHeadlessRuntime({
   name: "sftp-transfer-pump",
   criticality: "optional",
   hosts: ["brain"],
-  start: () => startSftpTransferPump({ requiresApproval: false }),
+  start: async () => {
+    const { startSftpTransferPump } = await import("@/lib/sftp/transfer-queue")
+    return startSftpTransferPump({ requiresApproval: false })
+  },
 })

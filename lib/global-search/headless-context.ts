@@ -23,7 +23,6 @@ import { filterExposedSessions } from "@/lib/chat/session-exposure"
 import { loadMessageResolver, type HeadlessLocale } from "@/lib/headless/i18n"
 import { detectPlatform } from "@/lib/platform/detect"
 import { isTauri } from "@/lib/tauri"
-import { registerBuiltinGlobalSearchProviders } from "./providers"
 import { registerModuleGlobalSearchProviders } from "./providers/module-providers"
 import type { GlobalSearchContext, GlobalSearchKind, GlobalSearchScope } from "./types"
 
@@ -80,8 +79,16 @@ let providersRegistered: Promise<void> | null = null
  */
 export function ensureBuiltinSearchProviders(): Promise<void> {
   if (!providersRegistered) {
-    registerBuiltinGlobalSearchProviders()
-    providersRegistered = registerModuleGlobalSearchProviders().then(() => undefined)
+    providersRegistered = import("./providers/headless")
+      .then(({ registerHeadlessBuiltinGlobalSearchProviders }) => {
+        registerHeadlessBuiltinGlobalSearchProviders()
+        return registerModuleGlobalSearchProviders()
+      })
+      .then(() => undefined)
+      .catch((error) => {
+        providersRegistered = null
+        throw error
+      })
   }
   return providersRegistered
 }

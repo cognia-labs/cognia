@@ -27,10 +27,7 @@
  * lifetime to tie that to; the host bundle is the stable part.
  */
 
-import { createTranslator } from "next-intl"
-
 import { defaultLocale, type Locale } from "@/i18n/config"
-import { defaultMessages, loadMessages } from "@/i18n/messages"
 import { readBootLocalePreference, resolveLocalePreference } from "./locale-preference"
 
 export type RuntimeTranslator = (key: string, values?: Record<string, unknown>) => string
@@ -55,11 +52,18 @@ function bundleFor(locale: Locale): Promise<Record<string, unknown>> {
   if (cached) return cached
   // Both full catalogs are lazy. Failed requests must remain retryable; only
   // background translations use English as a fallback, also loaded on demand.
-  const loading = loadMessages(locale).catch(async () => {
-    bundles.delete(locale)
-    if (locale === defaultLocale) return defaultMessages
-    return loadMessages(defaultLocale).catch(() => defaultMessages)
-  })
+  const loading = import("@/i18n/messages")
+    .then(({ defaultMessages, loadMessages }) =>
+      loadMessages(locale).catch(async () => {
+        bundles.delete(locale)
+        if (locale === defaultLocale) return defaultMessages
+        return loadMessages(defaultLocale).catch(() => defaultMessages)
+      })
+    )
+    .catch(() => {
+      bundles.delete(locale)
+      return {}
+    })
   bundles.set(locale, loading)
   return loading
 }
@@ -76,7 +80,10 @@ export function __resetRuntimeTranslatorCache(): void {
  */
 export async function getRuntimeTranslator(namespace?: string): Promise<RuntimeTranslator> {
   const locale = await currentLocale()
-  const messages = await bundleFor(locale)
+  const [{ createTranslator }, messages] = await Promise.all([
+    import("next-intl"),
+    bundleFor(locale),
+  ])
   const translate = createTranslator({
     locale,
     messages: messages as Record<string, unknown>,

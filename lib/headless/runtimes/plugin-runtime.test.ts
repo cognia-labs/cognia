@@ -35,7 +35,8 @@ jest.mock("@/lib/plugin/messaging/chat-lifecycle-hook-source", () => ({
   installChatLifecycleHookSource: jest.fn(() => jest.fn()),
 }))
 
-import { startPluginHookSources } from "./plugin-runtime"
+import { startPluginHookSources } from "@/lib/plugin/messaging/start-plugin-hook-sources"
+import "./plugin-runtime"
 import { registerHeadlessRuntime } from "../registry"
 import { sweepTombstoned } from "@/lib/plugin/auth/connection-manager"
 

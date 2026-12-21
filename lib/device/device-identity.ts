@@ -11,7 +11,7 @@
 // it (see `BackupManifestV3.device`).
 
 import { isTauri } from "@/lib/tauri"
-import { getDevicePlatform } from "@/components/connectivity/pair/pair-helpers"
+import { getDevicePlatform } from "@/lib/connectivity/device-platform"
 import { getDeviceInfo } from "@/lib/capacitor/device"
 
 const WEB_DEVICE_ID_STORAGE = "cognia-device-id-v1"

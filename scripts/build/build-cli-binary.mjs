@@ -77,7 +77,9 @@ const mcpHostBridgePlugin = createMcpHostBridgePlugin(mcpBridgeRuntime)
 const sidecarNodeModules = path.join(root, "sidecar/node_modules")
 const vscodeHostRoot = path.join(root, "sidecar/vscode-ext-host")
 const binDir = path.join(root, "cli/dist/bin")
-const cliBundle = path.join(binDir, "cli.mjs")
+const cliBundleDir = path.join(binDir, "cli-bundle")
+const cliBundle = path.join(cliBundleDir, "cli.mjs")
+const cliChunksDir = path.join(cliBundleDir, "chunks")
 const pkgBootstrap = path.join(binDir, "pkg-bootstrap.cjs")
 const sidecarOutDir = path.join(binDir, "sidecar")
 const vscodeHostOutDir = path.join(sidecarOutDir, "vscode-ext-host")
@@ -128,7 +130,13 @@ const VSCODE_HOST_RUNTIME_DEPS = [
 // the binary's TUI behaves exactly like a normal `node` install. `react/jsx-*`
 // are externalised too (jsx:react-jsx → the bundle imports the runtime), else a
 // second inlined React copy sneaks in. Pinned to the repo's resolved versions.
-const TUI_EXTERNALS = ["react", "react/jsx-runtime", "react/jsx-dev-runtime", "ink", "ink-spinner"]
+const TUI_EXTERNALS = [
+  "react",
+  "react/jsx-runtime",
+  "react/jsx-dev-runtime",
+  "ink",
+  "ink-spinner",
+]
 const TUI_DEPS = ["react@19.2.7", "ink@7.0.5", "ink-spinner@5.0.0"]
 
 // Node 26 (matches the repo's >=26 engine). pkg-fetch ships node26 base binaries
@@ -260,23 +268,29 @@ function safeRm(p) {
 const CREATE_REQUIRE_BANNER =
   "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);"
 
-// 1. CLI → self-contained ESM single file. ESM (not CJS) because the TUI graph
-// reaches Ink / yoga-layout, which use top-level await — illegal in CJS output
-// but fine in ESM. pkg (@yao-pkg) packages an ESM entry directly.
+// 1. CLI → code-split ESM layout (cli.mjs + chunks/*.mjs). ESM (not CJS)
+// because the TUI graph reaches Ink / yoga-layout, which use top-level await.
+// Splitting lets `cognia-agent serve` (the headless Brain) parse only its slim
+// ~550-file boot closure instead of a ~70 MB monolithic bundle containing the
+// TUI, 27 other commands, and lazy browser/artifact modules.
 safeRm(binDir)
 fs.mkdirSync(binDir, { recursive: true })
 // These pins are imported into the CLI core. Verify/stage before compilation,
 // then preserve the exact bridge + SDK/assets closure in every copied sidecar.
 const nativeBridges = stageNativeAgentBridges({ root, sidecarOutDir })
 await esbuild.build({
-  entryPoints: [cliEntry],
-  outfile: cliBundle,
+  entryPoints: { cli: cliEntry },
+  outdir: cliBundleDir,
   bundle: true,
+  splitting: true,
+  chunkNames: "chunks/[name]-[hash]",
+  entryNames: "[name]",
+  outExtension: { ".js": ".mjs" },
   platform: "node",
   format: "esm",
   target: "node26",
   tsconfig: path.join(root, "tsconfig.json"),
-  banner: { js: nativeBridgePinsHeader(nativeBridges.manifest) + CREATE_REQUIRE_BANNER },
+  banner: { js: CREATE_REQUIRE_BANNER },
   // Inline every npm dep EXCEPT the TUI stack (which breaks when bundled — see
   // TUI_EXTERNALS); those resolve from the adjacent node_modules at runtime.
   external: TUI_EXTERNALS,
@@ -286,7 +300,16 @@ await esbuild.build({
   plugins: [nativeBridgePinsPlugin, stubNextPlugin, jsonDefaultOnlyPlugin, createPreferEsmEntryPlugin({ packages: ["jsonc-parser"] })],
   logLevel: "info",
 })
-console.log(`build-cli-binary: wrote ${path.relative(root, cliBundle)}`)
+// Keep the native-bridge pins at byte 0 of `cli.mjs` (the exact byte-range
+// anchor `package-host-archive.mjs` patches after signing Mach-O helpers) and
+// publish them on `globalThis` so split dynamic chunks read the signed pins.
+fs.writeFileSync(
+  cliBundle,
+  nativeBridgePinsHeader(nativeBridges.manifest) +
+    "globalThis.__cogniaNativePins=__cogniaNativePins;\n" +
+    fs.readFileSync(cliBundle, "utf8")
+)
+console.log(`build-cli-binary: wrote ${path.relative(root, cliBundle)} (+ split chunks)`)
 
 // 1b. Build the adjacent TUI node_modules (react/ink/ink-spinner + closure) via
 // a clean npm install — npm produces a flat, portable, self-contained tree,
@@ -303,7 +326,7 @@ execFileSync(
   { cwd: tuiDepsDir, stdio: "inherit", shell: true }
 )
 const tuiNodeModules = path.join(tuiDepsDir, "node_modules")
-console.log(`build-cli-binary: built TUI node_modules → ${path.relative(root, tuiNodeModules)}`)
+console.log(`build-cli-binary: built TUI + runtime node_modules → ${path.relative(root, tuiNodeModules)}`)
 
 // 2. Sidecar → ESM bundle (heavy/native deps left external).
 fs.mkdirSync(sidecarOutDir, { recursive: true })
@@ -519,6 +542,9 @@ if (LAYOUT_ONLY) {
   safeRm(layoutDir)
   fs.mkdirSync(layoutDir, { recursive: true })
   fs.cpSync(cliBundle, path.join(layoutDir, "cli.mjs"))
+  if (fs.existsSync(cliChunksDir)) {
+    fs.cpSync(cliChunksDir, path.join(layoutDir, "chunks"), { recursive: true })
+  }
   fs.cpSync(tuiNodeModules, path.join(layoutDir, "node_modules"), {
     recursive: true,
     dereference: true,
@@ -597,9 +623,12 @@ for (const t of TARGETS) {
     // The binary wrote successfully — now refresh the support files next to it.
     // The CJS snapshot entry imports cli.mjs from here, and cli.mjs resolves
     // react/ink from the adjacent node_modules at runtime.
-    for (const child of ["cli.mjs", "node_modules", "sidecar", "_cognia", "hooks"])
+    for (const child of ["cli.mjs", "chunks", "node_modules", "sidecar", "_cognia", "hooks"])
       safeRm(path.join(distDir, child))
     fs.cpSync(cliBundle, path.join(distDir, "cli.mjs"))
+    if (fs.existsSync(cliChunksDir)) {
+      fs.cpSync(cliChunksDir, path.join(distDir, "chunks"), { recursive: true })
+    }
     fs.cpSync(tuiNodeModules, path.join(distDir, "node_modules"), {
       recursive: true,
       dereference: true,

@@ -48,7 +48,7 @@ export interface NotifyDeps {
   loadPrefs: () => NotificationPreferences | Promise<NotificationPreferences>
   db: NotifyDbPort
   /** In-app toast fan-out (sonner). */
-  toast?: (rec: NotificationRecord) => void
+  toast?: (rec: NotificationRecord) => void | Promise<void>
   /** OS notification fan-out (Tauri / Capacitor). */
   osNotify?: (opts: {
     title: string

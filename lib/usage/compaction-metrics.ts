@@ -19,10 +19,7 @@
 
 import type { UIMessage } from "ai"
 
-import {
-  type CompactBoundaryPartData,
-  isCompactBoundaryMessage,
-} from "@/components/chat/message-parts/compact-boundary-part"
+import { type CompactBoundaryPartData, isCompactBoundaryMessage } from "@/lib/chat/compact-boundary"
 import { tokensInWindow } from "@/lib/usage/context-usage"
 import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 

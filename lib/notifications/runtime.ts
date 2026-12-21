@@ -9,8 +9,6 @@ import {
   personalSinkContextForRun,
   withPersonalSinkAttempt,
 } from "@/lib/execution/personal-sink"
-import { createElement } from "react"
-import { toast } from "sonner"
 import type {
   NotificationInput,
   NotificationPreferences,
@@ -22,13 +20,6 @@ import { createImDeliver } from "./im-deliver"
 import { resolvePersonalNoticeI18n } from "@/lib/execution/personal-notice-i18n"
 import { resolvePreferences } from "./preferences"
 import { playNotificationChime } from "./sound"
-import {
-  dispatchNotificationCommand,
-  notificationActionFailureMessageKey,
-  type NotificationActionContext,
-} from "./action-registry"
-import { FunctionalToastCard } from "./functional-toast/card"
-import { resolveFunctionalToastFactory } from "./functional-toast/registry"
 import { useNotificationStore } from "@/stores/notifications/notification-store"
 import { useSettingsStore } from "@/stores/settings"
 import { resolveUserTimeZone } from "@/lib/profile/timezone"
@@ -233,28 +224,6 @@ export async function publishRemoteNotification(record: NotificationRecord): Pro
   }
 }
 
-/**
- * The card tier of the toast channel gets a longer dwell than sonner's
- * default — a timeline and two actions need more reading time than a title +
- * description, and a swipe still dismisses early.
- */
-const FUNCTIONAL_TOAST_DURATION_MS = 8_000
-
-/**
- * Run a toast's action and say when it took no effect, the way the center
- * does: a click that met an approval already decided elsewhere, or one past
- * its deadline, must not vanish as if it had decided anything.
- */
-async function dispatchToastAction(ctx: NotificationActionContext): Promise<void> {
-  const result = await dispatchNotificationCommand(ctx)
-  if (result.ok) return
-  const key = notificationActionFailureMessageKey(result)
-  const { getRuntimeTranslator } = await import("@/lib/i18n/runtime-translator")
-  const t = await getRuntimeTranslator("notificationCenter.center")
-  if (key === "actionFailed") toast.error(t(key))
-  else toast.info(t(key))
-}
-
 /** Read the resolved notification preferences from the live settings store. */
 export function getNotificationPreferences(): NotificationPreferences {
   return resolvePreferences(useSettingsStore.getState().settings?.notificationPreferences)
@@ -265,55 +234,11 @@ export function getNotificationTimeZone(): string {
   return resolveUserTimeZone(useSettingsStore.getState().settings?.profile)
 }
 
-/** Map a record to a sonner toast, wiring its first action button. */
-function showToast(rec: NotificationRecord): void {
+/** Map a record to a sonner toast lazily so headless hosts never pull UI bundles. */
+async function showToast(rec: NotificationRecord): Promise<void> {
   playNotificationChime(rec, getNotificationPreferences())
-  // Functional toasts claim their producers through the registry; everything
-  // else keeps the plain title + description treatment below.
-  if (resolveFunctionalToastFactory(rec)) {
-    toast.custom(
-      (id) =>
-        createElement(FunctionalToastCard, {
-          rec,
-          onAction: (action) => {
-            if (action.notificationAction) {
-              void dispatchToastAction({
-                notificationId: rec.id,
-                command: action.notificationAction.command,
-                args: action.notificationAction.args,
-              })
-            }
-            toast.dismiss(id)
-          },
-          onDismiss: () => toast.dismiss(id),
-        }),
-      { unstyled: true, duration: FUNCTIONAL_TOAST_DURATION_MS }
-    )
-    return
-  }
-  const fn =
-    rec.level === "success"
-      ? toast.success
-      : rec.level === "warning"
-        ? toast.warning
-        : rec.level === "error" || rec.level === "critical"
-          ? toast.error
-          : toast.info
-  const first = rec.actions?.[0]
-  fn(rec.title, {
-    description: rec.body,
-    action: first
-      ? {
-          label: first.label,
-          onClick: () =>
-            void dispatchToastAction({
-              notificationId: rec.id,
-              command: first.command,
-              args: first.args,
-            }),
-        }
-      : undefined,
-  })
+  const { showBrowserToast } = await import("./toast-sink")
+  showBrowserToast(rec)
 }
 
 function buildDeps(store: ScopedNotificationStore): NotifyDeps {

@@ -1,4 +1,8 @@
-import { createMessageResolver, loadMessageResolver } from "./i18n"
+import {
+  createMessageResolver,
+  loadHeadlessRuntimeMessageResolver,
+  loadMessageResolver,
+} from "./i18n"
 
 describe("headless message resolution", () => {
   const resolve = createMessageResolver({
@@ -39,5 +43,17 @@ describe("headless message resolution", () => {
     expect(en(probe)).not.toBe(probe)
     expect(zh(probe)).not.toBe(probe)
     expect(en(probe)).not.toBe(zh(probe))
+  })
+
+  it("loads the slim headless runtime namespaces for both locales", async () => {
+    const en = await loadHeadlessRuntimeMessageResolver("en")
+    const zh = await loadHeadlessRuntimeMessageResolver("zh-CN")
+    const backupKey = "settings.data.webdav.startup.scheduledMissingDestination"
+    const issueKey = "issues.title"
+    expect(en(backupKey)).not.toBe(backupKey)
+    expect(zh(backupKey)).not.toBe(backupKey)
+    expect(en(backupKey)).not.toBe(zh(backupKey))
+    expect(en(issueKey)).not.toBe(issueKey)
+    expect(zh(issueKey)).not.toBe(issueKey)
   })
 })

@@ -28,7 +28,8 @@ export const nativeBridgePinsPlugin = {
   name: "native-bridge-pins",
   setup(build) {
     build.onLoad({ filter: /sidecar[\\/]native-agents[\\/]pins\.json$/ }, () => ({
-      contents: "export default __cogniaNativePins",
+      contents:
+        "export default (typeof __cogniaNativePins !== 'undefined' ? __cogniaNativePins : globalThis.__cogniaNativePins)",
       loader: "js",
     }))
   },

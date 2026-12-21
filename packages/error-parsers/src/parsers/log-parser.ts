@@ -3,7 +3,7 @@
  * Assigns extracted log levels to matching lines and indented continuation lines.
  */
 
-import { ALL_LEVELS } from "@cognia/logging/level-theme"
+import { ALL_LEVELS } from "@cognia/logging/levels"
 import type { ParsedError, ParsedNode } from "../types"
 
 const LEVEL_PATTERN = new RegExp(`^\\s*(${ALL_LEVELS.join("|")})[\\s:]`, "i")

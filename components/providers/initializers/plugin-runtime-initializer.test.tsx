@@ -53,7 +53,7 @@ jest.mock("@/lib/plugin/character-pack/warning-refresh-wiring", () => ({
 
 // Keep the initializer test at the existing lifecycle seam rather than loading
 // the unrelated chat/execution runtime through the headless hook aggregator.
-jest.mock("@/lib/headless/runtimes/plugin-runtime", () => ({
+jest.mock("@/lib/plugin/messaging/start-plugin-hook-sources", () => ({
   startPluginHookSources: () => {
     const external = mockInstallExternalAgentConfigHookSource()
     const glance = mockInstallGlanceVisibilityHookSource()

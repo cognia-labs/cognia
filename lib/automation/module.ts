@@ -8,7 +8,7 @@ export default defineHostModule({
   kind: "module",
   stage: "stable",
   acceptance: { realSmoke: "pending" },
-  dependsOn: ["companion", "remote-desktop", "skill-recorder"],
+  dependsOn: ["remote-desktop", "skill-recorder"],
   // Screen OCR reads through the port and fails typed without a provider.
   requires: ["ocr?"],
   // Computer use's client, types and action schemas, the picture-in-picture

@@ -370,6 +370,7 @@
     "audit:pro-ide-perf:test": "node --test scripts/gates/check-pro-ide-perf.test.mjs scripts/test/run-pro-ide-e2e.test.mjs",
     "audit:root-loading": "node scripts/gates/check-root-loading-boundaries.mjs",
     "audit:public-entry": "node scripts/gates/check-public-entry-closure.mjs",
+    "audit:brain-bundle": "node scripts/gates/check-brain-bundle.mjs",
     "audit:package-boundaries": "node scripts/gates/check-package-boundaries.mjs",
     "audit:rpc-semantic-parity": "node scripts/gates/check-rpc-semantic-parity.mjs",
     "audit:rpc-semantic-parity:baseline": "node scripts/gates/check-rpc-semantic-parity.mjs --write-baseline",

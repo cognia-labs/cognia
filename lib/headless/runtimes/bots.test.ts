@@ -78,7 +78,7 @@ describe("bot-delivery-runner headless runtime", () => {
     startBotDeliveryRunner.mockImplementationOnce(() => {
       throw new Error("start failed")
     })
-    expect(() => runtime.start(context())).toThrow("start failed")
+    await expect(runtime.start(context())).rejects.toThrow("start failed")
     expect(isBotRunnerOwnedHere()).toBe(false)
     startBotDeliveryRunner.mockReturnValue({
       stop: () => {
@@ -96,7 +96,7 @@ it("reclaims the rows this brain abandoned before it starts draining", async () 
   startBotDeliveryRunner.mockReturnValue({ stop: jest.fn() })
   const runtime = await loadRuntime()
 
-  runtime.start(context())
+  await runtime.start(context())
 
   expect(recoverStaleBotAttempts).toHaveBeenCalledWith({ owner: "brain:acct_1" })
 })

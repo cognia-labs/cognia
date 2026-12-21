@@ -10,7 +10,7 @@ import {
   type HostAdminLease,
 } from "@/lib/tauri/admin-lease"
 import type { Transport } from "@/lib/tauri/transport-types"
-import { effectiveConnectionState } from "@/hooks/companion/use-connection-state"
+import { effectiveConnectionState } from "@/lib/connectivity/connection-state"
 import {
   loadCompanionConfig,
   getCompanionConfigGeneration,

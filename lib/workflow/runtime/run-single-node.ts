@@ -10,7 +10,7 @@
  */
 
 import { runWorkflow, type RunWorkflowResult } from "./orchestrator"
-import { getLatestRunOutputs } from "@/hooks/workflow/use-latest-run-outputs"
+import { getLatestRunOutputs } from "./latest-run-outputs"
 import type { SecretResolver } from "./secret-resolver"
 import type {
   TriggerEvent,

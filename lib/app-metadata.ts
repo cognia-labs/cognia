@@ -11,7 +11,6 @@
  * `next.config.ts` → `process.env.NEXT_PUBLIC_GIT_COMMIT` / `_BUILD_TIME`.
  */
 
-import { version as reactVersion } from "react"
 import pkg from "../package.json" with { type: "json" }
 
 import { APP_VERSION } from "@/lib/app-version"
@@ -118,7 +117,14 @@ export async function getRuntimeVersions(): Promise<RuntimeVersions> {
     }
   }
   const engine = typeof navigator !== "undefined" ? parseEngine(navigator.userAgent) : null
-  return { tauri, react: reactVersion, engine }
+  let react: string = pkg.dependencies.react ?? "unknown"
+  try {
+    const mod = await import("react")
+    if (typeof mod.version === "string" && mod.version.length > 0) react = mod.version
+  } catch {
+    // Headless bundles may omit React; fall back to declared dependency spec.
+  }
+  return { tauri, react, engine }
 }
 
 /**

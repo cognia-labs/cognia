@@ -7,6 +7,7 @@
  * occupancy) so accounting readers do not pull the model-window table.
  */
 
+import type { SDKResultMessage } from "@cognia/agent-config-types"
 import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 
 /**
@@ -163,4 +164,32 @@ export function usageInfoFromRecord(raw: Record<string, unknown>): UsageInfo | n
     return { ...raw } as UsageInfo
   }
   return usageInfoFromUsageBlock(raw)
+}
+
+/**
+ * Extract {@link UsageInfo} from an SDK `result` message (or nested
+ * `message.usage` shape). Kept alongside `usageInfoFromUsageBlock` so DB
+ * ledger writers (`lib/db/session-usage.ts`) never pull in the full message
+ * adapter or plugin attachment graph.
+ */
+export function extractUsage(
+  result: SDKResultMessage,
+  scope: "main" | "accounting" = "main"
+): UsageInfo | null {
+  const top = result as unknown as {
+    usage?: Record<string, unknown>
+    message?: { usage?: Record<string, unknown> }
+    duration_ms?: number
+    total_cost_usd?: number
+  }
+  const usage = top.usage ?? top.message?.usage
+  return usageInfoFromUsageBlock(
+    scope === "accounting" && result.accounting_usage
+      ? { ...usage, ...result.accounting_usage }
+      : usage,
+    {
+      totalCostUsd: top.total_cost_usd,
+      durationMs: top.duration_ms,
+    }
+  )
 }

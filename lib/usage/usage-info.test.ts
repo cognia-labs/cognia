@@ -1,5 +1,6 @@
 import {
   externalTokenUsageToUsageInfo,
+  extractUsage,
   usageInfoFromRecord,
   usageInfoFromUsageBlock,
 } from "./usage-info"
@@ -120,4 +121,37 @@ it("carries partial accounting through the SDK result without treating the place
   expect(
     usageInfoFromUsageBlock({ input_tokens: 20, incomplete: true }, { totalCostUsd: 0 })
   ).not.toHaveProperty("totalCostUsd", 0)
+})
+
+describe("extractUsage", () => {
+  it("reads top-level or nested usage and overlays accounting_usage when scoped to accounting", () => {
+    expect(
+      extractUsage({
+        type: "result",
+        usage: { input_tokens: 100, output_tokens: 50 },
+        accounting_usage: { input_tokens: 120 },
+        total_cost_usd: 0.01,
+        duration_ms: 400,
+      } as never)
+    ).toEqual({
+      inputTokens: 100,
+      outputTokens: 50,
+      totalCostUsd: 0.01,
+      durationMs: 400,
+    })
+
+    expect(
+      extractUsage(
+        {
+          type: "result",
+          usage: { input_tokens: 100, output_tokens: 50 },
+          accounting_usage: { input_tokens: 120 },
+        } as never,
+        "accounting"
+      )
+    ).toEqual({
+      inputTokens: 120,
+      outputTokens: 50,
+    })
+  })
 })

@@ -5,18 +5,19 @@
  * `ctx.accountSync` (account sync on, `cli/src/serve/serve-command.ts`).
  */
 
-import { startHeadlessAccountSync } from "@/lib/account-sync/data/headless-host"
-import { ownAccountDatabase } from "@/lib/account-sync/data/own-database"
-
 import { registerHeadlessRuntime } from "../registry"
 
 registerHeadlessRuntime({
   name: "account-sync",
   criticality: "optional",
   hosts: ["brain"],
-  start: (ctx) => {
+  start: async (ctx) => {
     const host = ctx.accountSync
     if (!host) return
+    const [{ startHeadlessAccountSync }, { ownAccountDatabase }] = await Promise.all([
+      import("@/lib/account-sync/data/headless-host"),
+      import("@/lib/account-sync/data/own-database"),
+    ])
     const sync = startHeadlessAccountSync({
       host,
       db: () => ownAccountDatabase(ctx.localAccountId),

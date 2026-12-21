@@ -277,6 +277,10 @@ const REGISTRY = [
   // lean root layout reach no application runtime module through a static
   // import, or the whole app lands back in the share and status pages' scripts.
   { script: "audit:public-entry", group: "audit" },
+  // Headless Brain static-closure gate: `serve-command.ts` and
+  // `lib/headless/runtimes/index.ts` reach no UI components, React hooks, UI
+  // libraries, or multi-megabyte UI catalogs statically.
+  { script: "audit:brain-bundle", group: "audit" },
   { script: "audit:package-boundaries", group: "audit" },
   { script: "lint:static-export", group: "audit" },
   { script: "lint:plugin-sdk-wit", group: "audit" },

@@ -1,6 +1,10 @@
 /** @jest-environment node */
 const mockOrder: string[] = []
 let mockBoot: () => Promise<number>
+let mockForceExit: boolean | undefined
+
+const loadReactSpy = jest.fn(async () => undefined)
+const installExternalHostSpy = jest.fn(() => mockOrder.push("external-host"))
 
 jest.mock("./role", () => ({
   BUILTIN_HOOK_FLAG: "--builtin-hook",
@@ -12,11 +16,19 @@ jest.mock("./entry-runtime", () => ({
     mockOrder.push("environment")
     return load()
   },
-  loadCliReactRuntime: jest.fn(async () => undefined),
+  loadCliReactRuntime: () => loadReactSpy(),
   installClosedPipeHandler: jest.fn(),
-  runProcessEntrypoint: (boot: () => Promise<number>) => {
+  runProcessEntrypoint: (
+    boot: () => Promise<number>,
+    _proc: unknown,
+    options: { forceExitOnSuccess?: boolean }
+  ) => {
+    mockForceExit = options.forceExitOnSuccess
     mockBoot = boot
   },
+}))
+jest.mock("../runtime/external/host-branch", () => ({
+  installCliExternalAgentHost: () => installExternalHostSpy(),
 }))
 jest.mock("../runtime/cli-host-marker", () => ({
   markCliHostProcess: () => mockOrder.push("marker"),
@@ -53,9 +65,37 @@ test("installs vector capabilities after the database preamble and before CLI co
     "marker",
     "indexeddb",
     "vector",
+    "external-host",
     "main",
     "close-code-search",
   ])
+})
+
+test("serve pins the React runtime and skips the local external-agent host on person-brain", async () => {
+  const argv = process.argv
+  const prevProfile = process.env.COGNIA_BRAIN_PROFILE
+  try {
+    process.argv = [argv[0], "cognia-agent", "serve", "--server-url", "http://127.0.0.1:1"]
+    delete process.env.COGNIA_BRAIN_PROFILE
+    mockOrder.length = 0
+    loadReactSpy.mockClear()
+    installExternalHostSpy.mockClear()
+    await expect(mockBoot()).resolves.toBe(0)
+    expect(loadReactSpy).toHaveBeenCalledTimes(1)
+    expect(installExternalHostSpy).toHaveBeenCalledTimes(1)
+
+    process.env.COGNIA_BRAIN_PROFILE = "person"
+    mockOrder.length = 0
+    loadReactSpy.mockClear()
+    installExternalHostSpy.mockClear()
+    await expect(mockBoot()).resolves.toBe(0)
+    expect(loadReactSpy).toHaveBeenCalledTimes(1)
+    expect(installExternalHostSpy).not.toHaveBeenCalled()
+  } finally {
+    process.argv = argv
+    if (prevProfile === undefined) delete process.env.COGNIA_BRAIN_PROFILE
+    else process.env.COGNIA_BRAIN_PROFILE = prevProfile
+  }
 })
 
 test.each(["--version", "-v", "version"])("%s avoids loading the host runtime", async (flag) => {
@@ -144,5 +184,18 @@ test("catches and exits 1 when the built-in hook runner rejects instead of leavi
     process.argv = argv
     stderrWrite.mockRestore()
     exitSpy.mockRestore()
+  }
+})
+
+test("a paired terminal can finish after cleanup even with timers in shared UI stores", async () => {
+  const argv = process.argv
+  try {
+    process.argv = [argv[0], "cognia-agent", "workflow-chat", "--renderer"]
+    await jest.isolateModulesAsync(async () => {
+      await import("./entry")
+    })
+    expect(mockForceExit).toBe(true)
+  } finally {
+    process.argv = argv
   }
 })

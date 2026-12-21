@@ -6,13 +6,14 @@
  * `useA2UIStore.processMessage` pipeline the desktop uses, so connector
  * A2UI projections (`lib/connectors/a2ui-bridge`) work server-side.
  */
-import { subscribeA2UIDispatch } from "@/lib/a2ui/ipc"
-
 import { registerHeadlessRuntime } from "../registry"
 
 registerHeadlessRuntime({
   name: "a2ui-dispatch",
   criticality: "optional",
   hosts: ["brain"],
-  start: (ctx) => subscribeA2UIDispatch({ bridge: ctx.bridge }),
+  start: async (ctx) => {
+    const { subscribeA2UIDispatch } = await import("@/lib/a2ui/ipc")
+    return subscribeA2UIDispatch({ bridge: ctx.bridge })
+  },
 })

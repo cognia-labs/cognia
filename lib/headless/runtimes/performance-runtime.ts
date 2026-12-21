@@ -1,5 +1,3 @@
-import { createNativeNodePerformanceProvider, NodePerformanceHost } from "@/lib/perf/node-host"
-import { registerPerformanceHostAdapter } from "@/lib/perf/host-adapter"
 import { registerHeadlessRuntime } from "../registry"
 
 registerHeadlessRuntime({
@@ -7,6 +5,10 @@ registerHeadlessRuntime({
   criticality: "optional",
   hosts: ["brain"],
   start: async (ctx) => {
+    const [
+      { createNativeNodePerformanceProvider, NodePerformanceHost },
+      { registerPerformanceHostAdapter },
+    ] = await Promise.all([import("@/lib/perf/node-host"), import("@/lib/perf/host-adapter")])
     const provider = await createNativeNodePerformanceProvider()
     const host = new NodePerformanceHost(provider, {
       // Braces discard the bridge's resolved value: the `emit` seam promises

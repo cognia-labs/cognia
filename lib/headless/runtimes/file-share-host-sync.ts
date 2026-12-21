@@ -11,17 +11,22 @@
  * or delete is pushed at once (`lib/filespace/lifecycle.ts`).
  */
 
-import { createFileShareHostSync, defaultLoadPolicy } from "@/lib/filespace/host-sync"
-import { registerFileSpaceLifecycleSink } from "@/lib/filespace/lifecycle"
-import { defaultMountTableDeps } from "@/lib/filespace/mount-table"
-
 import { registerHeadlessRuntime } from "../registry"
 
 registerHeadlessRuntime({
   name: "file-share-host-sync",
   criticality: "optional",
   hosts: ["brain"],
-  start: (ctx) => {
+  start: async (ctx) => {
+    const [
+      { createFileShareHostSync, defaultLoadPolicy },
+      { registerFileSpaceLifecycleSink },
+      { defaultMountTableDeps },
+    ] = await Promise.all([
+      import("@/lib/filespace/host-sync"),
+      import("@/lib/filespace/lifecycle"),
+      import("@/lib/filespace/mount-table"),
+    ])
     const sync = createFileShareHostSync({
       ...defaultMountTableDeps,
       // The brain's transport is its own server's service plane.

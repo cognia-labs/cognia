@@ -1,52 +1,8 @@
 /** Headless registration for the live Node PluginManager (ADR-0059). */
 
-import { transport } from "@/lib/tauri"
 import type { HeadlessPluginChange } from "@/lib/headless/types"
-import { SystemEvents, emitSystemBusEvent } from "@/lib/plugin/messaging/message-bus"
-import { disposeOsSandboxExec } from "@/lib/sandbox/os-exec-bridge"
-import { disposeMicrovmAdapters } from "@/lib/sandbox/microvm-bridge"
-import { installExternalAgentConfigHookSource } from "@/lib/plugin/messaging/external-agent-config-hook-source"
-import { installGlanceVisibilityHookSource } from "@/lib/plugin/messaging/glance-visibility-hook-source"
-import { installChatLifecycleHookSource } from "@/lib/plugin/messaging/chat-lifecycle-hook-source"
-import { installStreamHookSource } from "@/lib/plugin/messaging/stream-hook-source"
-import { installWorkflowRegistryHookSource } from "@/lib/plugin/messaging/workflow-registry-hook-source"
 
 import { registerHeadlessRuntime } from "../registry"
-
-/**
- * Plugin hooks follow the runtime, including Python plugins on a brain.
- * Glance still reports the initial invisible state when no surface exists;
- * installing its hook does not advertise headless glance snapshot support.
- */
-export function startPluginHookSources(): () => void {
-  const stops: Array<() => void> = []
-  const stop = () => {
-    let firstError: unknown
-    for (const dispose of stops.splice(0).reverse()) {
-      try {
-        dispose()
-      } catch (error) {
-        firstError ??= error
-      }
-    }
-    if (firstError) throw firstError
-  }
-  try {
-    stops.push(installExternalAgentConfigHookSource())
-    stops.push(installGlanceVisibilityHookSource())
-    stops.push(installWorkflowRegistryHookSource())
-    stops.push(installChatLifecycleHookSource())
-    stops.push(installStreamHookSource())
-  } catch (error) {
-    try {
-      stop()
-    } catch {
-      /* Preserve the installation error. */
-    }
-    throw error
-  }
-  return stop
-}
 
 function parsePluginChange(payload: unknown): HeadlessPluginChange | null {
   if (!payload || typeof payload !== "object") return null
@@ -78,6 +34,19 @@ registerHeadlessRuntime({
   start: async (ctx) => {
     const runtime = ctx.pluginRuntime
     if (!runtime) throw new Error("plugin-runtime requires a Node plugin host adapter")
+    const [
+      { transport },
+      { startPluginHookSources },
+      { SystemEvents, emitSystemBusEvent },
+      { disposeOsSandboxExec },
+      { disposeMicrovmAdapters },
+    ] = await Promise.all([
+      import("@/lib/tauri"),
+      import("@/lib/plugin/messaging/start-plugin-hook-sources"),
+      import("@/lib/plugin/messaging/message-bus"),
+      import("@/lib/sandbox/os-exec-bridge"),
+      import("@/lib/sandbox/microvm-bridge"),
+    ])
     const stopHookSources = startPluginHookSources()
     try {
       await runtime.start()

@@ -20,13 +20,8 @@
  */
 
 import { transport } from "@/lib/tauri"
-import {
-  setConnectorCommandInvoker,
-  type ConnectorCommandInvoker,
-} from "@/lib/connectors/tauri/commands"
-import { setConnectorListen, type ConnectorListenFn } from "@/lib/connectors/events"
-import { installConnectorRuntime } from "@/lib/connectors/bootstrap/install-connector-runtime"
-import { installLarkIntentHandler } from "@/lib/connectors/adapters/lark/entry/consumed-handler"
+import type { ConnectorCommandInvoker } from "@/lib/connectors/tauri/commands"
+import type { ConnectorListenFn } from "@/lib/connectors/events"
 
 import {
   createConnectorRuntimeLease,
@@ -292,6 +287,17 @@ registerHeadlessRuntime({
   criticality: "required",
   hosts: ["brain"],
   start: async (ctx) => {
+    const [
+      { setConnectorCommandInvoker },
+      { setConnectorListen },
+      { installConnectorRuntime },
+      { installLarkIntentHandler },
+    ] = await Promise.all([
+      import("@/lib/connectors/tauri/commands"),
+      import("@/lib/connectors/events"),
+      import("@/lib/connectors/bootstrap/install-connector-runtime"),
+      import("@/lib/connectors/adapters/lark/entry/consumed-handler"),
+    ])
     const prevInvoker = setConnectorCommandInvoker(headlessConnectorInvoker)
     const prevListen = setConnectorListen(headlessConnectorListen)
     let dispose: () => Promise<void> = async () => undefined

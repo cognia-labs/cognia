@@ -26,7 +26,7 @@ describe("Integration headless runtime", () => {
       })
     )
     const runtime = registerHeadlessRuntime.mock.calls[0][0]
-    runtime.start()
+    await runtime.start()
     expect(startIntegrationRuntime).toHaveBeenCalledTimes(1)
   })
 })

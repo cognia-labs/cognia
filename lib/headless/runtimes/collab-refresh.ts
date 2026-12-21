@@ -18,19 +18,20 @@
  * gives.
  */
 
-import {
-  collabRefreshDelay,
-  getCollabRefreshState,
-  requestCollabRefresh,
-} from "@/lib/collab/refresh-scheduler"
-import { pullCollabNotifications } from "@/lib/collab/notifications-sync"
 import { registerHeadlessRuntime } from "../registry"
 
 registerHeadlessRuntime({
   name: "collab-refresh",
   criticality: "optional",
   hosts: ["brain"],
-  start: (ctx) => {
+  start: async (ctx) => {
+    const [
+      { collabRefreshDelay, getCollabRefreshState, requestCollabRefresh },
+      { pullCollabNotifications },
+    ] = await Promise.all([
+      import("@/lib/collab/refresh-scheduler"),
+      import("@/lib/collab/notifications-sync"),
+    ])
     let stopped = false
     let timer: ReturnType<typeof setTimeout> | undefined
 

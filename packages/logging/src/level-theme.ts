@@ -16,8 +16,10 @@
 
 import { Bug, Info, AlertTriangle, AlertCircle, XCircle } from "lucide-react"
 import type { LogLevel, LevelTheme } from "./types"
+import { ALL_LEVELS } from "./levels"
 
 export type { LevelTheme, ThemeColorKey } from "./types"
+export { ALL_LEVELS }
 
 export const LEVEL_THEME: Record<LogLevel, LevelTheme> = {
   trace: {
@@ -69,5 +71,3 @@ export const LEVEL_THEME: Record<LogLevel, LevelTheme> = {
     chartColor: "destructive",
   },
 }
-
-export const ALL_LEVELS: LogLevel[] = ["trace", "debug", "info", "warn", "error", "fatal"]

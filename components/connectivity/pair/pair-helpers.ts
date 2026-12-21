@@ -1,6 +1,9 @@
 "use client"
 
 import { isLoopbackHostname } from "@/lib/connectivity/origin-reachability"
+import { getDevicePlatform } from "@/lib/connectivity/device-platform"
+
+export { getDevicePlatform }
 
 /**
  * Pure helpers shared by the mobile pair coordinator and its child step
@@ -68,15 +71,6 @@ export function classifyPairNetworkError(
     return "unreachable"
   }
   return "unknown"
-}
-
-export function getDevicePlatform(): string {
-  if (typeof window === "undefined") return "unknown"
-  const cap = (window as { Capacitor?: { getPlatform?: () => string } }).Capacitor
-  if (cap?.getPlatform) {
-    return cap.getPlatform()
-  }
-  return "web"
 }
 
 export async function safeText(response: Response): Promise<string> {

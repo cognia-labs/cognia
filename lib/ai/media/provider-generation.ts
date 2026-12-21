@@ -1,14 +1,9 @@
 import { createFal } from "@ai-sdk/fal"
-import { createDeepInfra } from "@ai-sdk/deepinfra"
-import { createFireworks } from "@ai-sdk/fireworks"
 import { createReplicate } from "@ai-sdk/replicate"
-import { createTogetherAI } from "@ai-sdk/togetherai"
 import { createXai } from "@ai-sdk/xai"
 import { createByteDance } from "@ai-sdk/bytedance"
-import { createOpenAI } from "@ai-sdk/openai"
 import { createAlibaba } from "@ai-sdk/alibaba"
 import type { Experimental_VideoModelV4, ImageModelV4, LanguageModelV4 } from "@ai-sdk/provider"
-import { generateImage } from "ai"
 import { z } from "zod"
 import { getBuiltInProviderDefaultBaseURL } from "@cognia/provider-types/built-in-provider-catalog"
 import { resolveModelLifecycle } from "@cognia/provider-types/model-catalog"
@@ -73,7 +68,7 @@ function instrumentedMediaFetch(fetchImpl?: typeof globalThis.fetch): typeof glo
   )
 }
 
-function createProviderImageModel(resolved: ResolvedProvider, requestedModel?: string) {
+async function createProviderImageModel(resolved: ResolvedProvider, requestedModel?: string) {
   const providerId = resolved.providerId as ImageGenerationProviderId
   const modelId =
     providerId === "azure" && requestedModel?.trim()
@@ -93,12 +88,18 @@ function createProviderImageModel(resolved: ResolvedProvider, requestedModel?: s
   switch (providerId) {
     case "xai":
       return createXai({ ...clientSettings(resolved), baseURL, fetch }).image(modelId)
-    case "togetherai":
+    case "togetherai": {
+      const { createTogetherAI } = await import("@ai-sdk/togetherai")
       return createTogetherAI({ ...clientSettings(resolved), baseURL, fetch }).image(modelId)
-    case "fireworks":
+    }
+    case "fireworks": {
+      const { createFireworks } = await import("@ai-sdk/fireworks")
       return createFireworks({ ...clientSettings(resolved), baseURL, fetch }).image(modelId)
-    case "deepinfra":
+    }
+    case "deepinfra": {
+      const { createDeepInfra } = await import("@ai-sdk/deepinfra")
       return createDeepInfra({ ...clientSettings(resolved), baseURL, fetch }).image(modelId)
+    }
     case "fal":
       return createFal({ ...clientSettings(resolved), baseURL, fetch }).image(modelId)
     case "replicate":
@@ -117,6 +118,7 @@ function createProviderImageModel(resolved: ResolvedProvider, requestedModel?: s
           providerId
         )
       }
+      const { createOpenAI } = await import("@ai-sdk/openai")
       return createOpenAI({ ...clientSettings(resolved), fetch }).image(modelId)
     }
     case "doubao":
@@ -586,7 +588,10 @@ export async function generateProviderImage(request: ProviderImageGenerationRequ
     )
   }
   const resolved = resolveMediaProvider(request.snapshot, "image", request.providerId)
-  const model = createProviderImageModel(resolved, request.model)
+  const [{ generateImage }, model] = await Promise.all([
+    import("ai"),
+    createProviderImageModel(resolved, request.model),
+  ])
 
   return generateImage({
     model,

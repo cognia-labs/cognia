@@ -1,11 +1,6 @@
 /** Headless registration for the shared scheduled-backup runtime. */
 
-import { startBackupScheduler, type ScheduledBackupMessages } from "@/lib/data/backup-scheduler"
-import { getDeviceId } from "@/lib/device/device-identity"
-import {
-  createInjectedBackupHost,
-  setBackupHostFilesystem,
-} from "@/lib/data/backup-host-filesystem"
+import type { ScheduledBackupMessages } from "@/lib/data/backup-scheduler"
 
 import { registerHeadlessRuntime } from "../registry"
 
@@ -13,10 +8,19 @@ registerHeadlessRuntime({
   name: "backup-scheduler",
   criticality: "optional",
   hosts: ["brain"],
-  start: (ctx) => {
+  start: async (ctx) => {
     if (!ctx.backupFilesystem) {
       throw new Error("backup-scheduler requires a host filesystem adapter")
     }
+    const [
+      { startBackupScheduler },
+      { getDeviceId },
+      { createInjectedBackupHost, setBackupHostFilesystem },
+    ] = await Promise.all([
+      import("@/lib/data/backup-scheduler"),
+      import("@/lib/device/device-identity"),
+      import("@/lib/data/backup-host-filesystem"),
+    ])
     const messages: ScheduledBackupMessages = {
       missingDestination: ctx.resolveMessage(
         "settings.data.webdav.startup.scheduledMissingDestination"

@@ -6,10 +6,6 @@
  * the generic desktop-write channel, and the External Bridge orchestration
  * proxy. Composed teardown runs in reverse order.
  */
-import { installDesktopMessageSource } from "@/lib/companion/desktop-message-source"
-import { installDesktopWriteSource } from "@/lib/companion/desktop-write-source"
-import { installOrchestrationDispatchSource } from "@/lib/external-bridge/orchestration-ipc"
-
 import { registerHeadlessRuntime } from "../registry"
 
 registerHeadlessRuntime({
@@ -17,6 +13,10 @@ registerHeadlessRuntime({
   criticality: "required",
   hosts: ["brain", "person-brain"],
   start: async (ctx) => {
+    const [{ installDesktopMessageSource }, { installDesktopWriteSource }] = await Promise.all([
+      import("@/lib/companion/desktop-message-source"),
+      import("@/lib/companion/desktop-write-source"),
+    ])
     const unsubMessages = await installDesktopMessageSource({
       bridge: ctx.bridge,
       partition: ctx.host === "person-brain",
@@ -26,19 +26,21 @@ registerHeadlessRuntime({
       ...(ctx.host === "person-brain" ? { partition: true } : {}),
     })
     // A person brain is data-only: it never proxies orchestration.
-    const unsubOrchestration =
-      ctx.host === "person-brain"
-        ? () => undefined
-        : await installOrchestrationDispatchSource({
-            bridge: ctx.bridge,
-            onError: (error) =>
-              ctx.log(
-                "error",
-                `orchestration proxy response failed: ${
-                  error instanceof Error ? error.message : String(error)
-                }`
-              ),
-          })
+    let unsubOrchestration: () => void = () => undefined
+    if (ctx.host !== "person-brain") {
+      const { installOrchestrationDispatchSource } =
+        await import("@/lib/external-bridge/orchestration-ipc")
+      unsubOrchestration = await installOrchestrationDispatchSource({
+        bridge: ctx.bridge,
+        onError: (error) =>
+          ctx.log(
+            "error",
+            `orchestration proxy response failed: ${
+              error instanceof Error ? error.message : String(error)
+            }`
+          ),
+      })
+    }
     return () => {
       unsubOrchestration()
       unsubWrites()

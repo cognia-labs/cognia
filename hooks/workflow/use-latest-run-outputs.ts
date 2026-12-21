@@ -14,44 +14,13 @@
  * Extracted from the previously-private copy inside `expression-field.tsx`.
  */
 
-import { getDb } from "@/lib/db/index"
+import {
+  getLatestRunOutputs,
+  type LatestRunOutputsOptions,
+} from "@/lib/workflow/runtime/latest-run-outputs"
 import { useGatedLiveQuery } from "./use-gated-live-query"
 
-export interface LatestRunOutputsOptions {
-  /** Use the latest run of any status (default false = latest succeeded run). */
-  anyStatus?: boolean
-}
-
-/**
- * Non-hook async accessor. Returns `{}` when the workflow has no matching run.
- */
-export async function getLatestRunOutputs(
-  workflowId: string | undefined,
-  options?: LatestRunOutputsOptions
-): Promise<Record<string, unknown>> {
-  if (!workflowId) return {}
-  const db = getDb()
-  const rows = await db.workflowRuns
-    .where("[workflowId+startedAt]")
-    .between([workflowId, 0], [workflowId, Number.POSITIVE_INFINITY])
-    .reverse()
-    .limit(options?.anyStatus ? 1 : 5)
-    .toArray()
-  const run = options?.anyStatus ? rows[0] : rows.find((r) => r.status === "succeeded")
-  if (!run) return {}
-  const events = await db.workflowRunEvents
-    .where("[runId+ts]")
-    .between([run.id, 0], [run.id, Number.POSITIVE_INFINITY])
-    .toArray()
-  const out: Record<string, unknown> = {}
-  for (const ev of events) {
-    if (ev.type === "step_completed" && ev.stepId) {
-      const payload = ev.payload as { output?: unknown } | undefined
-      if (payload && "output" in payload) out[ev.stepId] = payload.output
-    }
-  }
-  return out
-}
+export { getLatestRunOutputs, type LatestRunOutputsOptions }
 
 /**
  * Live hook wrapper. `enabled` gates the Dexie liveQuery (paused while dragging

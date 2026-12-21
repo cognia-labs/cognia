@@ -10,11 +10,6 @@
  * already sees them.
  */
 
-import {
-  defaultHostProviderKeyDeps,
-  installHostProviderKeys,
-} from "@/lib/host-secrets/provider-key-overlay"
-
 import { registerHeadlessRuntime } from "../registry"
 
 registerHeadlessRuntime({
@@ -22,6 +17,8 @@ registerHeadlessRuntime({
   criticality: "required",
   hosts: ["brain"],
   start: async (ctx) => {
+    const { defaultHostProviderKeyDeps, installHostProviderKeys } =
+      await import("@/lib/host-secrets/provider-key-overlay")
     const deps = defaultHostProviderKeyDeps()
     if (!deps) {
       ctx.log("warn", "host provider keys: no host secret store in this process")

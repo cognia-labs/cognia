@@ -19,7 +19,7 @@
  * file of the one they left.
  */
 
-import { captureChatNavigation } from "@/components/chat/message-parts/chat-navigation-guard"
+import { captureChatNavigation } from "@/lib/chat/navigation-guard"
 import { revealArtifactInWorkspace, revealSessionPanel } from "@/lib/artifacts/reveal"
 import { statWorkspaceFile } from "@/lib/files/workspace-fs"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"

@@ -40,7 +40,7 @@ import type { ProjectHistoryEvidence } from "@/lib/chat/history-evidence-registr
 import type { ProjectKnowledgeRetrievalSources } from "@/types/project-knowledge"
 import type { AgentKnowledgeRetrievalSources } from "@/types/knowledge-base"
 import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
-import { usageInfoFromUsageBlock } from "@/lib/usage/usage-info"
+import { extractUsage } from "@/lib/usage/usage-info"
 import { VIDEO_ATTACHMENT_PART_KEY } from "@/lib/chat/attachments/video/attachment-info"
 import { attachUsageToLastAssistant } from "@/lib/chat/message-run-metadata"
 import { mainChainEntryOf, withEngineEntry } from "@/lib/chat/native-rewind"
@@ -1535,27 +1535,7 @@ function attachSdkUsageToLastAssistant(
   return attachUsageToLastAssistant(messages, usage as unknown as Record<string, unknown>)
 }
 
-export function extractUsage(
-  result: SDKResultMessage,
-  scope: "main" | "accounting" = "main"
-): UsageInfo | null {
-  const top = result as unknown as {
-    usage?: Record<string, unknown>
-    message?: { usage?: Record<string, unknown> }
-    duration_ms?: number
-    total_cost_usd?: number
-  }
-  const usage = top.usage ?? top.message?.usage
-  return usageInfoFromUsageBlock(
-    scope === "accounting" && result.accounting_usage
-      ? { ...usage, ...result.accounting_usage }
-      : usage,
-    {
-      totalCostUsd: top.total_cost_usd,
-      durationMs: top.duration_ms,
-    }
-  )
-}
+export { extractUsage }
 
 /**
  * Helper for pushing a freshly-typed user prompt into the UI history.

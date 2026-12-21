@@ -8,11 +8,6 @@ import type {
   Experimental_DecisionModelV4 as DecisionModel,
   Experimental_DecisionModelV4CallOptions as DecisionCallOptions,
 } from "@ai-sdk/provider"
-import { createGateway, experimental_decide } from "ai"
-import { createTypeSafeAi } from "@ai-sdk/typesafe-ai"
-import { createOpenAI } from "@ai-sdk/openai"
-import { createAnthropic } from "@ai-sdk/anthropic"
-import { createGoogleGenerativeAI } from "@ai-sdk/google"
 import {
   DECISION_HTTP_PRESETS,
   attributionHeaders,
@@ -41,7 +36,11 @@ function resolveSystemOneSessionId(explicit?: string): string {
   return fallbackSystemOneSessionId
 }
 
-function createModel(endpoint: Endpoint, apiKey: string, fetch: PlatformFetch): DecisionModel {
+async function createModel(
+  endpoint: Endpoint,
+  apiKey: string,
+  fetch: PlatformFetch
+): Promise<DecisionModel> {
   const adapter = DECISION_HTTP_PRESETS[endpoint.preset].adapter
   const options = { apiKey, baseURL: endpoint.url, fetch }
   // Settings store the full POST URL for native TypeSafe and SystemOne gateways
@@ -63,6 +62,7 @@ function createModel(endpoint: Endpoint, apiKey: string, fetch: PlatformFetch): 
   }
   switch (adapter) {
     case "typesafe": {
+      const { createTypeSafeAi } = await import("@ai-sdk/typesafe-ai")
       return createTypeSafeAi({
         ...options,
         headers: attributionHeaders(endpoint.url),
@@ -70,21 +70,26 @@ function createModel(endpoint: Endpoint, apiKey: string, fetch: PlatformFetch): 
       }).decisionModel(endpoint.model)
     }
     case "systemone": {
+      const { createGoogleGenerativeAI } = await import("@ai-sdk/google")
       return createGoogleGenerativeAI({
         ...options,
         fetch: exactEndpoint.fetch,
       }).decisionModel(endpoint.model)
     }
     case "openai": {
+      const { createOpenAI } = await import("@ai-sdk/openai")
       return createOpenAI(options).decisionModel(endpoint.model)
     }
     case "anthropic": {
+      const { createAnthropic } = await import("@ai-sdk/anthropic")
       return createAnthropic(options).decisionModel(endpoint.model)
     }
     case "google": {
+      const { createGoogleGenerativeAI } = await import("@ai-sdk/google")
       return createGoogleGenerativeAI(options).decisionModel(endpoint.model)
     }
     case "gateway": {
+      const { createGateway } = await import("ai")
       return createGateway(options).decisionModel(endpoint.model)
     }
     case "legacy":
@@ -107,7 +112,10 @@ export async function decideWithSdk(
       error: { kind: "pii", message: "the decision request contains personal data" },
     }
   }
-  const model = createModel(endpoint, apiKey, fetch)
+  const [{ experimental_decide }, model] = await Promise.all([
+    import("ai"),
+    createModel(endpoint, apiKey, fetch),
+  ])
   const questions: DecisionCallOptions["questions"] = Object.fromEntries(
     Object.entries(request.questions).map(([id, question]) => [
       id,

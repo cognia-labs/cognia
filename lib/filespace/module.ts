@@ -10,7 +10,6 @@ export default defineHostModule({
   dependsOn: [
     "account-sync",
     "artifact",
-    "chat",
     "collab",
     "context-workbench",
     "data",

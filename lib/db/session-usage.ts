@@ -11,12 +11,12 @@
  * captures per-turn data the SDK itself reports.
  */
 
-import { extractUsage, type UsageInfo } from "@/lib/chat/sdk-message-adapter"
+import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import type { SDKResultMessage } from "@cognia/agent-config-types"
 import { getDb } from "./schema"
 import { commitUsageRow } from "@/lib/usage/usage-ledger"
 import { isUnpricedUsageRow } from "@/lib/usage/session-analytics"
-import { externalTokenUsageToUsageInfo } from "@/lib/usage/usage-info"
+import { externalTokenUsageToUsageInfo, extractUsage } from "@/lib/usage/usage-info"
 import type { ExternalAgentTokenUsage } from "@cognia/plugin-contract/types/agent/external-agent"
 import type {
   SessionUsageRow,

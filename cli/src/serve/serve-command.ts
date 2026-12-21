@@ -30,22 +30,15 @@ import { readFile } from "node:fs/promises"
 import "../db/install-indexeddb"
 
 import { getExecutionBroker } from "@/lib/execution/broker"
-import { getStorageRetentionSnapshot } from "@/lib/storage/retention"
+import type { getStorageRetentionSnapshot as GetStorageRetentionSnapshot } from "@/lib/storage/retention"
 import { bootstrapHeadlessRuntimes, type HeadlessRuntimeStatus } from "@/lib/headless/bootstrap"
-import {
-  installRemoteWorkerRuntime,
-  type RemoteWorkerDescriptor,
-} from "@/lib/squads/workers/remote-worker-runtime"
-import { WorkerRpcPool } from "@/lib/squads/workers/worker-rpc-pool"
+import type { RemoteWorkerDescriptor } from "@/lib/squads/workers/remote-worker-runtime"
 import { clearPartitionArtifactKeyBase } from "@/lib/accounts/partition-artifact-keys"
-import { loadMessageResolver } from "@/lib/headless/i18n"
+import { createMessageResolver, loadHeadlessRuntimeMessageResolver } from "@/lib/headless/i18n"
 import { installFakeIndexedDb } from "@/lib/headless/node-indexeddb"
 import { setTransport } from "@/lib/tauri"
-import { setExtensionHostFileReader } from "@/lib/browser/extension-engine"
 import { CompanionTransport, type CompanionConfig } from "@/lib/tauri/transport-companion"
 
-import { brainAccountSyncHost, brainBackup } from "../account-sync/headless-sync"
-import { installCodeSearchBackend } from "../runtime/code-search-backend"
 import type { ParsedArgs } from "../cli/args"
 import { stringFlag } from "../cli/args"
 import type { OutputSink } from "../cli/output"
@@ -71,11 +64,9 @@ import {
 } from "./backup-filesystem"
 import { resolveBrainProfile } from "./brain-profile"
 import { BridgeClient, type BridgeClientOptions, type WebSocketLike } from "./bridge-client"
-import { startHeadlessCollabReader } from "./collab-reader"
 import { startDurability } from "./durability"
 import { resolveServeHome } from "./persistence/backend"
 import { configurePluginStartupAdmission } from "../plugin/plugin-runtime"
-import { createNodePluginRuntimeAdapter } from "./plugin-runtime-adapter"
 import { installRuntimeControl } from "./runtime-control"
 import {
   brainStartupAdmission,
@@ -259,16 +250,20 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
   // account's 0600 Logto session; no bearer token is accepted in env.
   const collabConfig = personBrain ? null : resolveServeCollabConfig(env, cliHome)
   const collabReader = collabConfig
-    ? await startHeadlessCollabReader({
-        localAccountId,
-        cliHome,
-        config: collabConfig,
-        person,
-        env,
-      }).catch((cause) => {
-        out.error(`serve: collaboration reader failed: ${String(cause)}\n`)
-        return null
-      })
+    ? await import("./collab-reader")
+        .then(({ startHeadlessCollabReader }) =>
+          startHeadlessCollabReader({
+            localAccountId,
+            cliHome,
+            config: collabConfig,
+            person,
+            env,
+          })
+        )
+        .catch((cause) => {
+          out.error(`serve: collaboration reader failed: ${String(cause)}\n`)
+          return null
+        })
     : null
   if (collabReader?.rebound) {
     out.write(
@@ -299,29 +294,35 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
     eventsPath: "/internal/events",
   })
   setTransport(transport)
+  const { setExtensionHostFileReader } = await import("@/lib/browser/extension-engine")
   setExtensionHostFileReader(async (file) => new Uint8Array(await readFile(file)))
-  installCodeSearchBackend()
+  if (!personBrain) {
+    const { installCodeSearchBackend } = await import("../runtime/code-search-backend")
+    installCodeSearchBackend()
+  }
 
   // ── 5. Data plane: the bridge WS ───────────────────────────────────────────
   const bridgeRef: { current: BridgeClient | null } = { current: null }
-  const workerPool = new WorkerRpcPool({
-    sendFrame: (connectionId, _frame, finalize) => {
-      const frame = finalize()
-      if (frame === undefined) return
-      if (!bridgeRef.current) throw new Error("brain bridge is not connected")
-      bridgeRef.current.sendWorkerFrame(connectionId, frame)
-    },
-    onWorkersChanged: (workers) => {
-      void transport
-        .call("fleet_project_worker_load", {
-          loads: workers.map(projectWorkerPlacement),
-        })
-        .catch((err: unknown) => {
-          const message = err instanceof Error ? err.message : String(err)
-          out.error(`serve: fleet_project_worker_load failed: ${message}\n`)
-        })
-    },
-  })
+  const workerPool = personBrain
+    ? null
+    : new (await import("@/lib/squads/workers/worker-rpc-pool")).WorkerRpcPool({
+        sendFrame: (connectionId, _frame, finalize) => {
+          const frame = finalize()
+          if (frame === undefined) return
+          if (!bridgeRef.current) throw new Error("brain bridge is not connected")
+          bridgeRef.current.sendWorkerFrame(connectionId, frame)
+        },
+        onWorkersChanged: (workers) => {
+          void transport
+            .call("fleet_project_worker_load", {
+              loads: workers.map(projectWorkerPlacement),
+            })
+            .catch((err: unknown) => {
+              const message = err instanceof Error ? err.message : String(err)
+              out.error(`serve: fleet_project_worker_load failed: ${message}\n`)
+            })
+        },
+      })
   // Hello advertises runtime-health before bootstrap; publish changes immediately.
   let bootstrapped = false
   let currentRuntimeStatus: HeadlessRuntimeStatus[] = []
@@ -330,7 +331,7 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
   const workerHandlers: Pick<
     BridgeClientOptions,
     "onWorkerAttach" | "onWorkerFrame" | "onWorkerDetach"
-  > = personBrain
+  > = !workerPool
     ? {}
     : {
         onWorkerAttach: ({ connectionId, hostRef, manifest }) =>
@@ -342,6 +343,11 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
         onWorkerFrame: (connectionId, frame) => workerPool.receive(connectionId, frame),
         onWorkerDetach: ({ connectionId, reason }) => workerPool.detach(connectionId, reason),
       }
+  let readStorageRetentionSnapshot: typeof GetStorageRetentionSnapshot = () => null
+  if (!personBrain) {
+    readStorageRetentionSnapshot = (await import("@/lib/storage/retention"))
+      .getStorageRetentionSnapshot
+  }
   // ADR-0260: the start's decision from cognia-server. Plugins are admitted
   // with it from their first activation, and its boot replay gate is shut
   // before anything that replays left-over work starts. A person brain runs
@@ -388,7 +394,7 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
       if (backupFailure) failed.push("backup-scheduler")
       if (
         !personBrain &&
-        getStorageRetentionSnapshot()?.results.some(
+        readStorageRetentionSnapshot()?.results.some(
           (result) =>
             ["failed", "partial", "blocked", "unknown"].includes(result.status) ||
             (result.failed ?? 0) > 0
@@ -407,33 +413,44 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
   // released before its hello right after that hello.
   const stopBootGate = startup ? await installBrainBootGate(startup.decision, bridge) : () => {}
   await bridge.connect()
-  const uninstallWorkerRuntime = personBrain
+  const uninstallWorkerRuntime = !workerPool
     ? () => undefined
-    : installRemoteWorkerRuntime(workerPool)
+    : (await import("@/lib/squads/workers/remote-worker-runtime")).installRemoteWorkerRuntime(
+        workerPool
+      )
   out.write(`serve: bridge connected (${bridgeUrl})\n`)
 
   // ── 6. Runtimes ────────────────────────────────────────────────────────────
   await import("@/lib/headless/runtimes")
   const locale = env.COGNIA_LOCALE?.trim().toLowerCase().startsWith("zh") ? "zh-CN" : "en"
-  const resolveMessage = await loadMessageResolver(locale)
+  const resolveMessage = personBrain
+    ? createMessageResolver({})
+    : await loadHeadlessRuntimeMessageResolver(locale)
   const backupFilesystem = backupFailure
     ? createUnavailableBackupFilesystem(backupFailure)
     : createNodeBackupFilesystem(backupInstallationId)
   // Account sync (ADR-0215): the account's own `logto login` and the
   // key store `cognia-agent account-sync` enrolls into; absent unless
   // COGNIA_ACCOUNT_SYNC is on.
-  const accountSync = personBrain
-    ? null
-    : brainAccountSyncHost({
-        cliHome,
-        localAccountId,
-        env,
-        person,
-        backup: brainBackup({
-          filesystem: backupFilesystem,
-          fallbackDir: path.join(home, "backups"),
-        }),
-      })
+  const [accountSync, pluginRuntime] = personBrain
+    ? [null, undefined]
+    : await Promise.all([
+        import("../account-sync/headless-sync").then(({ brainAccountSyncHost, brainBackup }) =>
+          brainAccountSyncHost({
+            cliHome,
+            localAccountId,
+            env,
+            person,
+            backup: brainBackup({
+              filesystem: backupFilesystem,
+              fallbackDir: path.join(home, "backups"),
+            }),
+          })
+        ),
+        import("./plugin-runtime-adapter").then(({ createNodePluginRuntimeAdapter }) =>
+          createNodePluginRuntimeAdapter()
+        ),
+      ])
   const runtimes = await bootstrapHeadlessRuntimes(
     {
       host: profile.host,
@@ -443,7 +460,7 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
       ...(personBrain ? {} : { backupFilesystem }),
       ...(accountSync ? { accountSync } : {}),
       ...(collabReader?.runtime ? { collab: collabReader.runtime } : {}),
-      ...(personBrain ? {} : { pluginRuntime: createNodePluginRuntimeAdapter() }),
+      ...(pluginRuntime ? { pluginRuntime } : {}),
       resolveMessage,
       log: (level, message) => {
         if (level === "error") out.error(`serve: ${message}\n`)
@@ -528,7 +545,7 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
   if (personBrain) clearPartitionArtifactKeyBase()
   collabReader?.stop()
   uninstallWorkerRuntime()
-  workerPool.close()
+  workerPool?.close()
   bridge.close()
   transport.destroy()
   await durability.dispose()
