@@ -1,4 +1,5 @@
 import {
+  isChatTurnBusyError,
   registerChatRetryBridge,
   registerChatSendBridge,
   retryChatTurn,
@@ -6,6 +7,7 @@ import {
   sendChatMessage,
   submitAutomatedChatMessage,
   __resetChatSendBridgeForTesting,
+  type ChatSendOutcome,
 } from "./chat-send-bridge"
 
 describe("chat-send-bridge", () => {
@@ -68,7 +70,7 @@ describe("submitAutomatedChatMessage", () => {
     const send = jest.fn((_text: string, _sessionId: string, _producer, onInputAccepted) => {
       accept = onInputAccepted!
       // A lane whose promise settles only when the turn ends.
-      return new Promise<boolean>(() => undefined)
+      return new Promise<ChatSendOutcome>(() => undefined)
     })
     registerChatSendBridge(send)
     const admission = submitAutomatedChatMessage("s-1", "brief", "project-coordinator")
@@ -78,7 +80,7 @@ describe("submitAutomatedChatMessage", () => {
   })
 
   it("settles false for a send refused before the transcript, a rejection or a throw", async () => {
-    registerChatSendBridge(jest.fn(async () => false))
+    registerChatSendBridge(jest.fn(async () => "refused" as const))
     await expect(submitAutomatedChatMessage("s-1", "brief", "project-coordinator")).resolves.toBe(
       false
     )
@@ -100,7 +102,7 @@ describe("submitAutomatedChatMessage", () => {
     registerChatSendBridge(
       jest.fn(async (_text: string, _sessionId: string, _producer, onInputAccepted) => {
         onInputAccepted?.()
-        return false
+        return "refused" as const
       })
     )
     await expect(submitAutomatedChatMessage("s-1", "brief", "project-coordinator")).resolves.toBe(
@@ -115,6 +117,14 @@ describe("submitAutomatedChatMessage", () => {
     expect(submitAutomatedChatMessage("", "brief", "project-coordinator")).toBeNull()
     expect(submitAutomatedChatMessage("s-1", "  ", "project-coordinator")).toBeNull()
     expect(send).not.toHaveBeenCalled()
+  })
+})
+
+describe("isChatTurnBusyError", () => {
+  it("recognises only the turn lock's busy rejection", () => {
+    expect(isChatTurnBusyError(new Error("session_turn_busy"))).toBe(true)
+    expect(isChatTurnBusyError(new Error("other"))).toBe(false)
+    expect(isChatTurnBusyError("session_turn_busy")).toBe(false)
   })
 })
 

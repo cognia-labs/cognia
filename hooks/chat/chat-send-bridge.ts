@@ -17,17 +17,30 @@
 import type { AutomatedTurnProducer } from "@cognia/agent-config-types/automated-turn"
 
 /**
- * The chat hook's send, as registered. Settles with whether the input reached
- * the transcript (false: refused before it; never rejects). `onInputAccepted`
- * runs once, the moment a user or steer row takes the input — for some lanes
- * well before the promise settles, which may wait for the turn itself.
+ * What a send did with the input: it reached the transcript (`accepted`), the
+ * conversation was stopping or preparing a turn and took no input (`busy`), or
+ * the send refused it for any other reason (`refused`: a paused project, a
+ * failed gate, an unusable input).
+ */
+export type ChatSendOutcome = "accepted" | "busy" | "refused"
+
+/**
+ * The chat hook's send, as registered. Settles with what happened to the input
+ * (never rejects). `onInputAccepted` runs once, the moment a user or steer row
+ * takes the input — for some lanes well before the promise settles, which may
+ * wait for the turn itself.
  */
 export type ChatSendBridge = (
   text: string,
   sessionId: string,
   automatedTurn?: AutomatedTurnProducer,
   onInputAccepted?: () => void
-) => Promise<boolean>
+) => Promise<ChatSendOutcome>
+
+/** Whether a send's rejection is the turn lock's "busy" (`use-agent-chat-controller.ts`). */
+export function isChatTurnBusyError(error: unknown): boolean {
+  return error instanceof Error && error.message === "session_turn_busy"
+}
 
 let bridge: ChatSendBridge | undefined
 
@@ -86,7 +99,7 @@ export function submitAutomatedChatMessage(
   return new Promise<boolean>((resolve) => {
     try {
       Promise.resolve(send(text, sessionId, producer, () => resolve(true))).then(
-        (reached) => resolve(reached === true),
+        (outcome) => resolve(outcome === "accepted"),
         () => resolve(false)
       )
     } catch {
