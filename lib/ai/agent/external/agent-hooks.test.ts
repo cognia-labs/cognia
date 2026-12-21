@@ -36,6 +36,7 @@ import {
   startExternalAgentSession,
   stopFailureKind,
   managedHookEvents,
+  nativeClaudeSettingsMode,
   observeExternalAgentEvent,
   gateExternalAgentPermission,
   noticeFromDecision,
@@ -886,6 +887,33 @@ describe("stopFailureKind", () => {
     [undefined, "the agent crashed", "unknown"],
   ])("%s / %s reads as %s", (code, message, kind) => {
     expect(stopFailureKind(code, message)).toBe(kind)
+  })
+})
+
+describe("nativeClaudeSettingsMode & nativeClaudeSettings forwarding", () => {
+  it("resolves shared vs isolated native Claude settings mode only for nativeManagedSettings agents", () => {
+    expect(nativeClaudeSettingsMode({ nativeManagedSettings: false })).toBeUndefined()
+    expect(nativeClaudeSettingsMode({ nativeManagedSettings: true, stateIsolated: false })).toBe(
+      "shared"
+    )
+    expect(nativeClaudeSettingsMode({ nativeManagedSettings: true, stateIsolated: true })).toBe(
+      "isolated"
+    )
+  })
+
+  it("forwards nativeClaudeSettings to run_agent_hook when configured on context", async () => {
+    invoke.mockResolvedValue({ block: null, additionalContext: null, warnings: [] })
+    await fireAgentHook("PreToolUse", {
+      ...ctx,
+      nativeClaudeSettings: "shared",
+    })
+    expect(invoke).toHaveBeenCalledWith(
+      "run_agent_hook",
+      expect.objectContaining({
+        event: "PreToolUse",
+        nativeClaudeSettings: "shared",
+      })
+    )
   })
 })
 

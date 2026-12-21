@@ -67,6 +67,7 @@ export interface HookPreviewEntry {
   matcher: string | null
   agents: string | null
   toolKinds: string | null
+  if?: string | null
   handlerType: string
   failClosed: boolean
   detached: boolean

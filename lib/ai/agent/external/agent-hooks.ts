@@ -126,6 +126,29 @@ export interface AgentHookContext {
    * also matched by the `agents` selector. Defaults to `agentId` when omitted.
    */
   agentRef?: string
+  /**
+   * When this external agent is Claude Code running its own Claude settings
+   * natively (`"shared"` for default shared `~/.claude/settings.json`, or
+   * `"isolated"` for private `CLAUDE_CONFIG_DIR`), the Host Bridge omits ONLY
+   * the plain `.claude/settings(.local).json` / plain OS managed groups that
+   * Claude Code already runs itself — never dropping `.cognia/config.json`,
+   * `plugin`, `builtin`, `managed-failure`, or Cognia-extended groups.
+   */
+  nativeClaudeSettings?: "shared" | "isolated"
+}
+
+/**
+ * Determine whether an external agent runs Claude Code's native settings files
+ * itself, so Cognia's Host Bridge deduplicates only those Claude settings files
+ * without ever dropping `.cognia/config.json`, `plugin`, `builtin`,
+ * `managed-failure`, or Cognia-extended hooks.
+ */
+export function nativeClaudeSettingsMode(options: {
+  nativeManagedSettings?: boolean
+  stateIsolated?: boolean
+}): "shared" | "isolated" | undefined {
+  if (!options.nativeManagedSettings) return undefined
+  return options.stateIsolated ? "isolated" : "shared"
 }
 
 /**
@@ -402,6 +425,7 @@ async function runAgentHook(
       agentKind: ctx.agentKind,
       agentRef: ctx.agentRef ?? ctx.agentId,
       payload: opts?.payload ?? null,
+      ...(ctx.nativeClaudeSettings ? { nativeClaudeSettings: ctx.nativeClaudeSettings } : {}),
     })
     return decision ? piiSafeAgentDecision(decision) : null
   } catch (e) {

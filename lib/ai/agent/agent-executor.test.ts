@@ -1,9 +1,33 @@
+jest.mock("@/lib/task-workspace/remote-workflow", () => ({
+  bindRemoteWorkflowChild: jest.fn(),
+  remoteWorkflowSession: jest.fn(),
+}))
 const mockResolveConsumingRun = jest.fn(
   async (_sessionId: string) => undefined as { id: string } | undefined
 )
+const mockStartChildSessionRun = jest.fn(async (..._args: unknown[]) => ({
+  id: "bound",
+  parentRunId: "execution:job:child",
+  sessionId: "s1",
+  actingIdentity: { rootRunId: "root" },
+}))
+const mockFinishChildSessionRun = jest.fn(async (..._args: unknown[]) => {})
+const mockResolveJob = jest.fn(async (..._args: unknown[]) => ({
+  kind: "job",
+  id: "execution:job:child",
+  sessionId: "parent",
+  actingIdentity: { rootRunId: "root" },
+}))
+jest.mock("@/lib/execution/run-authority", () => ({
+  ...jest.requireActual("@/lib/execution/run-authority"),
+  resolveRunAuthority: async () => ({}),
+}))
 jest.mock("@/lib/execution/acting-authority", () => ({
   ...jest.requireActual("@/lib/execution/acting-authority"),
-  resolveExecutingRun: (sessionId: string) => mockResolveConsumingRun(sessionId),
+  resolveExecutingRun: (sessionId: string, runId?: string) =>
+    runId ? mockResolveJob(sessionId, runId) : mockResolveConsumingRun(sessionId),
+  startToolExecutionRun: (...args: unknown[]) => mockStartChildSessionRun(...args),
+  finishToolExecutionRun: (...args: unknown[]) => mockFinishChildSessionRun(...args),
 }))
 jest.mock("@/lib/plugin/core/module-plugin-api", () => ({
   ...jest.requireActual("@/lib/plugin/core/module-plugin-api"),
@@ -1545,6 +1569,104 @@ describe("executeAgent", () => {
       // Absent for a plain (non-dispatched) plugin run.
       await executeAgent("x", { toolsEnabled: true })
       expect(mockResolveSendOptions.mock.calls[1][0]).not.toHaveProperty("isDispatchedSubagent")
+    })
+
+    const childConfig = {
+      toolsEnabled: true,
+      isDispatchedSubagent: true,
+      executionIdentity: { runId: "execution:job:child" },
+      approvalRoute: {
+        parentSessionId: "parent",
+        runId: "child",
+        subagentId: "workflow-designer",
+        backgrounded: false,
+      },
+    }
+    it("opens and settles the ephemeral subagent under its own dispatch job", async () => {
+      await executeAgent("read", childConfig)
+      expect(mockResolveJob).toHaveBeenCalledWith("parent", "execution:job:child")
+      expect(mockStartChildSessionRun).toHaveBeenCalledWith(
+        "s1",
+        expect.objectContaining({ parentRunId: "execution:job:child" })
+      )
+      expect(mockResolveSendOptions).toHaveBeenCalledWith(
+        expect.objectContaining({ executionIdentity: { runId: "bound", sessionId: "s1" } })
+      )
+      expect(mockFinishChildSessionRun).toHaveBeenCalledWith("bound", false)
+    })
+    it("settles a remote child as failed when its final workspace check fails", async () => {
+      const { bindRemoteWorkflowChild } = await import("@/lib/task-workspace/remote-workflow")
+      const release = jest.fn(async () => {
+        throw new Error("lease revoked")
+      })
+      jest.mocked(bindRemoteWorkflowChild).mockResolvedValueOnce(release)
+      await expect(executeAgent("read", childConfig)).rejects.toThrow("lease revoked")
+      expect(bindRemoteWorkflowChild).toHaveBeenCalledWith(
+        "parent",
+        "execution:job:child",
+        "s1",
+        "bound"
+      )
+      expect(release).toHaveBeenCalledTimes(1)
+      expect(mockFinishChildSessionRun).toHaveBeenCalledWith("bound", true)
+    })
+    it("rejects a mismatched job before dispatch", async () => {
+      await expect(
+        executeAgent("read", {
+          ...childConfig,
+          executionIdentity: { runId: "execution:job:other" },
+        })
+      ).rejects.toThrow()
+      expect(mockRunAndCapture).not.toHaveBeenCalled()
+      expect(mockDeleteSession).toHaveBeenCalledWith("s1")
+    })
+    it("refuses a dispatch job bound to another session", async () => {
+      await expect(
+        executeAgent("read", {
+          ...childConfig,
+          executionIdentity: { ...childConfig.executionIdentity, sessionId: "other" },
+        })
+      ).rejects.toThrow("invalid dispatch job")
+      expect(mockRunAndCapture).not.toHaveBeenCalled()
+    })
+    it("settles a rejected child when its admitted root differs from the dispatch job", async () => {
+      mockStartChildSessionRun.mockResolvedValueOnce({
+        id: "bad-root",
+        sessionId: "s1",
+        parentRunId: "execution:job:child",
+        actingIdentity: { rootRunId: "other" },
+      })
+      await expect(executeAgent("read", childConfig)).rejects.toThrow("dispatch root changed")
+      expect(mockRunAndCapture).not.toHaveBeenCalled()
+      expect(mockFinishChildSessionRun).toHaveBeenCalledWith("bad-root", true)
+      expect(mockDeleteSession).toHaveBeenCalledWith("s1")
+    })
+    it("settles a cancelled child when the parent aborts during preparation", async () => {
+      const controller = new AbortController()
+      mockResolveSendOptions.mockImplementationOnce(async () => {
+        controller.abort()
+        throw new Error("parent aborted")
+      })
+      await expect(
+        executeAgent("read", { ...childConfig, abortSignal: controller.signal })
+      ).rejects.toThrow()
+      expect(mockFinishChildSessionRun).toHaveBeenCalledWith("bound", "cancelled")
+    })
+    it("does not record a stopped child as successfully completed", async () => {
+      mockRunAndCapture.mockResolvedValueOnce({
+        text: "partial",
+        resultSubtype: "error_max_turns",
+        messageId: "partial",
+        a2uiSurfaces: {},
+        a2uiSurfaceOrder: [],
+      })
+      await executeAgent("read", childConfig)
+      expect(mockFinishChildSessionRun).toHaveBeenCalledWith("bound", true)
+    })
+    it("settles child failure when preparation fails", async () => {
+      mockResolveSendOptions.mockRejectedValueOnce(new Error("preparation failed"))
+      await expect(executeAgent("read", childConfig)).rejects.toThrow("preparation failed")
+      expect(mockFinishChildSessionRun).toHaveBeenCalledWith("bound", true)
     })
 
     it("preserves the dispatched role identity for checkpoint delivery policy", async () => {

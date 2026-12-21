@@ -15,6 +15,7 @@
  */
 
 import type { z } from "zod"
+import { query } from "./jobs-shared"
 import type {
   filesContentOutput,
   filesDeleteInput,
@@ -69,15 +70,6 @@ function fileHandle(context: WireContext, id: string, createdAt?: number): Provi
     deploymentRef: context.deploymentRef,
     createdAt,
   })
-}
-
-function query(params: Record<string, string | number | undefined>): string {
-  const pairs = Object.entries(params).filter(
-    (entry): entry is [string, string | number] => entry[1] !== undefined
-  )
-  return pairs.length
-    ? `?${pairs.map(([key, value]) => `${key}=${encodeURIComponent(String(value))}`).join("&")}`
-    : ""
 }
 
 // ---- OpenAI wire (also Azure OpenAI and the compatible vendors) ------------------

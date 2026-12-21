@@ -99,6 +99,10 @@ export interface TeamDispatchContext {
   teammateId: string
   teammateName: string
   runId?: string
+  /** Logical task-board task id being executed by this teammate turn. */
+  taskId?: string
+  /** Isolated worktree / execution root assigned to this teammate turn. */
+  executionRoot?: string
 }
 
 const teamContexts = new Map<string, TeamDispatchContext>()

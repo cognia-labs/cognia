@@ -72,7 +72,6 @@ export const DORMANT_HOOK_HANDLER_FIELDS: readonly string[] = [
   "once",
   "asyncRewake",
   "shell",
-  "allowedEnvVars",
 ]
 
 /**

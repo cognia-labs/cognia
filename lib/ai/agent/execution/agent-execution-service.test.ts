@@ -106,6 +106,38 @@ import { runAgentRail, runCompletionRail } from "@/lib/ai/agent/agent-executor"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 
 const agentRail = runAgentRail as jest.Mock
+jest.mock("@/lib/task-workspace/remote-workflow", () => ({ remoteWorkflowSession: jest.fn() }))
+it("runs a remote graph reader without acquiring a local directory or allowing other tools", async () => {
+  const { remoteWorkflowSession } = await import("@/lib/task-workspace/remote-workflow")
+  const scope = jest.mocked(remoteWorkflowSession)
+  const check = jest.fn(async () => undefined)
+  scope.mockReturnValue({ check } as never)
+  try {
+    const reader = "mcp__cognia-plugin-tools__wf_read_graph"
+    await executeAgentTurn(
+      "inspect",
+      {
+        toolsEnabled: true,
+        cwd: "/not-a-workspace",
+        allowedTools: [reader, "Bash"],
+        isDispatchedSubagent: true,
+        approvalRoute: {
+          runId: "job",
+          parentSessionId: "parent",
+          subagentId: "designer",
+          backgrounded: false,
+        },
+        executionIdentity: { runId: "execution:job:job" },
+      },
+      { isTauri: false, isHeadlessHost: true }
+    )
+    expect(agentRail.mock.calls[0][1].cwd).toBeUndefined()
+    expect(agentRail.mock.calls[0][1].allowedTools).toEqual([reader])
+    expect(acquireWorkspaceBundle).not.toHaveBeenCalled()
+  } finally {
+    scope.mockReset()
+  }
+})
 const completionRail = runCompletionRail as jest.Mock
 
 beforeEach(() => {

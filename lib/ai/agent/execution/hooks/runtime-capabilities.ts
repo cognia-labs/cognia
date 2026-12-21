@@ -46,8 +46,8 @@ export interface HookRuntimeCapabilities {
 /**
  * The Cognia events Codex runs natively from `~/.codex/hooks.json`: the
  * entries of `hooks/codex-hook-events.json` with a Cognia equivalent, in its
- * order. Codex also runs `PreModelRequest`, `PostModelRequest` and
- * `Interrupt`, which Cognia has no event for. The test pins this to the table.
+ * order. Codex also runs `PreModelRequest` and `PostModelRequest`, which
+ * Cognia has no event for. The test pins this to the table.
  */
 export const CODEX_HOOK_EVENTS: readonly HookEvent[] = [
   "SessionStart",
@@ -56,6 +56,7 @@ export const CODEX_HOOK_EVENTS: readonly HookEvent[] = [
   "PostToolUse",
   "PermissionRequest",
   "Stop",
+  "Interrupt",
   "SessionEnd",
   "SubagentStart",
   "SubagentStop",

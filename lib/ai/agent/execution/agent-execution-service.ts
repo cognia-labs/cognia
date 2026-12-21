@@ -341,6 +341,41 @@ async function executeAgentTurnPrepared(
       },
     }
   const surface = options?.surface ?? "agent-executor"
+  const remoteWorkspace =
+    config.isDispatchedSubagent && config.approvalRoute
+      ? (await import("@/lib/task-workspace/remote-workflow")).remoteWorkflowSession(
+          config.approvalRoute.parentSessionId
+        )
+      : undefined
+  if (remoteWorkspace) {
+    const read = "mcp__cognia-plugin-tools__wf_read_graph"
+    if (
+      !config.executionIdentity?.runId ||
+      config.sessionId ||
+      config.remoteWorkspace ||
+      config.additionalDirectories?.length ||
+      !config.allowedTools?.includes(read)
+    )
+      throw new Error("Remote workflow dispatch requires a session-bound graph reader")
+    // This lease provides graph access only. A local checkout or default
+    // completion fallback would silently switch the resource being read.
+    config = {
+      ...config,
+      cwd: undefined,
+      allowedTools: [read],
+      mcpServerIds: [],
+      dispatchContext: undefined,
+    }
+    options = {
+      ...options,
+      policy: {
+        executionKind: "agent",
+        runtimePolicy: "ai-sdk",
+        ...options?.policy,
+        fallbackPolicy: "none",
+      },
+    }
+  }
   const resolution = await resolveExecution(config, environment, options, getAgentExecutionFlags())
   const { spec } = resolution
 
@@ -400,6 +435,12 @@ async function executeAgentTurnPrepared(
     throw new AgentHostUnavailableError(spec.hostRef)
   }
 
+  if (remoteWorkspace) {
+    if (!hostAvailable || spec.executionKind !== "agent" || spec.runtimeAdapter !== "ai-sdk")
+      throw new Error("Remote workflow dispatch requires a tool-enabled Host")
+    await remoteWorkspace.check()
+    return executeResolved(config)
+  }
   const tracking =
     options?.taskWorkspace ??
     (config.cwd ? { enabled: true, agentId: spec.identity.runId, agentKind: surface } : undefined)

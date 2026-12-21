@@ -160,6 +160,7 @@ import {
   endExternalAgentSession,
   liveExternalAgentHookSessions,
   managedHookEvents,
+  nativeClaudeSettingsMode,
   observeExternalAgentEvent,
   gateExternalAgentPermission,
   startExternalAgentSession,
@@ -1743,6 +1744,7 @@ export class ExternalAgentManager {
         agentKind: "external",
         agentRef: target.agentId,
         managedEvents: this.managedEventsByAgent.get(target.agentId),
+        nativeClaudeSettings: this.nativeClaudeSettingsForConfig(target.instance.config),
         cwd: typeof sessionCwd === "string" ? sessionCwd : target.instance.config.process?.cwd,
       },
       {
@@ -1820,6 +1822,9 @@ export class ExternalAgentManager {
         agentKind: "external" as const,
         agentRef: agentId,
         managedEvents: this.managedEventsByAgent.get(agentId),
+        nativeClaudeSettings: this.nativeClaudeSettingsForConfig(
+          this.instances.get(agentId)?.config
+        ),
         cwd:
           typeof current.metadata?.cwd === "string"
             ? current.metadata.cwd
@@ -1903,6 +1908,7 @@ export class ExternalAgentManager {
       agentKind: "external",
       agentRef: agentId,
       managedEvents: this.managedEventsByAgent.get(agentId),
+      nativeClaudeSettings: this.nativeClaudeSettingsForConfig(instance?.config),
       cwd: typeof cwd === "string" ? cwd : instance?.config.process?.cwd,
     }
     const emit: EmitHookNotice = (notice) =>
@@ -4766,6 +4772,25 @@ export class ExternalAgentManager {
   }
 
   /**
+   * Native Claude settings deduplication mode for `config` (when external
+   * Claude Code already runs its own `.claude/settings(.local).json` / OS
+   * managed files natively).
+   */
+  private nativeClaudeSettingsForConfig(config: ExternalAgentConfig | undefined) {
+    if (!config) return undefined
+    const presetId = externalAgentPresetIdOf(config)
+    const effects = externalHookEffects(config.protocol, presetId)
+    const stateIsolated =
+      config.stateIsolation === "isolated" ||
+      Boolean(config.metadata?.cogniaGatewayTask) ||
+      isIsolatedLaunch(config.process?.env)
+    return nativeClaudeSettingsMode({
+      nativeManagedSettings: effects.nativeManagedSettings,
+      stateIsolated,
+    })
+  }
+
+  /**
    * Run the `UserPromptSubmit` hooks on `prompt` before the agent receives it
    * (`admitExternalAgentPrompt`); a consequential fire shows as a hook row.
    * A block throws `ExternalPromptBlockedError` and the turn never starts.
@@ -5331,6 +5356,7 @@ export class ExternalAgentManager {
       agentKind: "external",
       agentRef: agentId,
       managedEvents: this.managedEventsByAgent.get(agentId),
+      nativeClaudeSettings: this.nativeClaudeSettingsForConfig(instance.config),
       sessionId: session.id,
       cwd: options?.workingDirectory || instance.config.process?.cwd || undefined,
     }
@@ -5939,6 +5965,7 @@ export class ExternalAgentManager {
         agentKind: "external",
         agentRef: agentId,
         managedEvents: this.managedEventsByAgent.get(agentId),
+        nativeClaudeSettings: this.nativeClaudeSettingsForConfig(instance.config),
         sessionId: session.id,
         cwd: options?.workingDirectory || instance.config.process?.cwd || undefined,
       }

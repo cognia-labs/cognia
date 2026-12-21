@@ -56,6 +56,10 @@ const MUST_DENY = [
   "echo `git push`",
   "(git push)",
   "echo $(echo $(git push))",
+  'echo "$(echo "a;b" && git push)"',
+  'echo "$(echo `echo ")"` && git push)"',
+  'echo "a\\" $(git push)"',
+  'echo \\" && git push',
   // Respellings. The shell runs `git push`; the segment text does not say so.
   "gi\\t push",
   '"git" push',

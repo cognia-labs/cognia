@@ -47,11 +47,11 @@ describe("hook runtime capabilities", () => {
     expect([...knownHookRuntimeCapabilities("claude").events].sort()).toEqual(firing.sort())
   })
 
-  it("publishes the eleven events and command/mcp_tool handlers proven by the current Codex runtime", () => {
+  it("publishes the twelve events and command/mcp_tool handlers proven by the current Codex runtime", () => {
     const capabilities = knownHookRuntimeCapabilities("codex")
 
     expect(capabilities.events).toEqual(CODEX_HOOK_EVENTS)
-    expect(capabilities.events).toHaveLength(11)
+    expect(capabilities.events).toHaveLength(12)
     expect(capabilities.handlerTypes).toEqual(["command", "mcp_tool"])
   })
 

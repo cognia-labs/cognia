@@ -44,7 +44,10 @@ import {
   type CapabilityGrantSourceKind,
 } from "@cognia/agent-config-types/agent-capability-grant"
 import { resolveAgentModel } from "@/lib/agent/agent-profile-policy"
-import type { CaptureStreamEvent } from "@/lib/ai/agent/execution/capture-types"
+import {
+  capturedTurnUnfinished,
+  type CaptureStreamEvent,
+} from "@/lib/ai/agent/execution/capture-types"
 import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import type { DispatchContext } from "@/lib/ai/agent/execution/delegation/dispatch-context-registry"
 import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
@@ -673,7 +676,45 @@ async function runToolEnabledStandalone(
       await import("@/lib/ai/agent/execution/delegation/subagent-approval-routes")
     registerSubagentApprovalRoute(session.id, config.approvalRoute)
   }
+  let releaseRemoteWorkspace: (() => Promise<void>) | undefined
+  let childRunId: string | undefined
+  let childFailed = true
   try {
+    let executionIdentity = config.executionIdentity
+    const route = config.approvalRoute
+    // The dispatch job belongs to the parent chat. Its ephemeral worker must
+    // present a run owned by its own session at the tool IPC boundary.
+    if (!persistent && config.isDispatchedSubagent && route && executionIdentity) {
+      const expected = `execution:job:${route.runId}`
+      const { resolveExecutingRun, startToolExecutionRun } =
+        await import("@/lib/execution/acting-authority")
+      const job = await resolveExecutingRun(route.parentSessionId, expected)
+      if (
+        executionIdentity.runId !== expected ||
+        (executionIdentity.sessionId && executionIdentity.sessionId !== route.parentSessionId) ||
+        !job ||
+        job.kind !== "job" ||
+        !job.actingIdentity
+      ) {
+        throw new Error("executeAgent: invalid dispatch job identity")
+      }
+      const child = await startToolExecutionRun(session.id, {
+        parentRunId: job.id,
+        title: route.subagentId,
+      })
+      childRunId = child.id
+      if (child.actingIdentity?.rootRunId !== job.actingIdentity.rootRunId) {
+        throw new Error("executeAgent: dispatch root changed")
+      }
+      const { bindRemoteWorkflowChild } = await import("@/lib/task-workspace/remote-workflow")
+      releaseRemoteWorkspace = await bindRemoteWorkflowChild(
+        route.parentSessionId,
+        job.id,
+        session.id,
+        child.id
+      )
+      executionIdentity = { runId: child.id, sessionId: session.id }
+    }
     const appSettings = await settingsDb.getSettings().catch(() => undefined)
     const baseSessionRow = (await sessionsDb.getSession(session.id)) ?? session
     // Cross-provider override: route THIS run through the requested provider via
@@ -694,7 +735,7 @@ async function runToolEnabledStandalone(
     // stays a chat-surface feature and is not recalled here.
     const boundContext = await buildAgentBoundContext(prompt, character, capabilityGrants)
     const sendOptions = await buildOpts.resolveSendOptions({
-      ...(config.executionIdentity ? { executionIdentity: config.executionIdentity } : {}),
+      ...(executionIdentity ? { executionIdentity } : {}),
       session: sessionRow,
       character,
       appSettings: appSettings ?? null,
@@ -930,6 +971,12 @@ async function runToolEnabledStandalone(
     }
     // Surface usage (best-effort) for the caller's result and trace. The SDK
     // result carries it at `session_ended`.
+    if (releaseRemoteWorkspace) {
+      const release = releaseRemoteWorkspace
+      releaseRemoteWorkspace = undefined
+      await release()
+    }
+    childFailed = capturedTurnUnfinished(result) !== null
     const usage = result.usage ? sidecarUsage(result.usage) : undefined
     // The options of the attempt that answered: a routing fallback swaps the
     // provider and model the run started with.
@@ -971,6 +1018,14 @@ async function runToolEnabledStandalone(
         .catch(() => undefined)
       // Join the cascade before callers can close or replace the turn database.
       await sessionsDb.deleteSession(session.id).catch(() => undefined)
+    }
+    if (releaseRemoteWorkspace) await releaseRemoteWorkspace().catch(() => undefined)
+    if (childRunId) {
+      const { finishToolExecutionRun } = await import("@/lib/execution/acting-authority")
+      await finishToolExecutionRun(
+        childRunId,
+        config.abortSignal?.aborted ? "cancelled" : childFailed
+      )
     }
   }
 }

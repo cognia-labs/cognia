@@ -149,6 +149,7 @@ describe("dormant handler fields", () => {
     expect(DORMANT_HOOK_HANDLER_FIELDS).not.toContain("failClosed")
     expect(DORMANT_HOOK_HANDLER_FIELDS).not.toContain("onFailure")
     expect(DORMANT_HOOK_HANDLER_FIELDS).not.toContain("if")
+    expect(DORMANT_HOOK_HANDLER_FIELDS).not.toContain("allowedEnvVars")
     expect(DORMANT_HOOK_HANDLER_FIELDS).not.toContain("command")
     expect(DORMANT_HOOK_HANDLER_FIELDS).not.toContain("url")
     // `async` graduated out of dormancy when every rail started honouring it.
