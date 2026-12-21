@@ -111,9 +111,13 @@ import { usePetStore } from "@/stores/pet/pet-store"
 const BONES = { species: "cat" }
 const LOOK = { bones: BONES, selection: { skinId: "svg" } }
 
-/** Send what the main window publishes; nothing unread unless the test says so. */
+/** Send what the main window publishes; idle and nothing unread unless the test says so. */
 function sendSnapshot(snapshot: object | null) {
-  act(() => figureDeps?.onSnapshot(snapshot && { unread: { count: 0, reply: null }, ...snapshot }))
+  act(() =>
+    figureDeps?.onSnapshot(
+      snapshot && { activity: "idle", unread: { count: 0, reply: null }, ...snapshot }
+    )
+  )
 }
 
 function lastRendererProps(): Record<string, unknown> {
@@ -384,6 +388,48 @@ describe("PetOverlayView", () => {
       expect(usePetStore.getState().oneShotQueue).toContain("land")
     })
   })
+  describe("the pet conversation's expression", () => {
+    it("thinks while a turn runs and moves its mouth while the reply streams", () => {
+      render(<PetOverlayView />)
+      sendSnapshot({ look: LOOK, dndUntil: null, activity: "thinking" })
+      expect(animationArgs).toHaveBeenLastCalledWith("thinking", false, {})
+      expect(lastRendererProps().speaking).toBe(false)
+      expect(screen.getByTestId("pet-overlay-pet")).toHaveAttribute("aria-label", "labelThinking")
+
+      sendSnapshot({ look: LOOK, dndUntil: null, activity: "speaking" })
+      expect(animationArgs).toHaveBeenLastCalledWith("idle", false, {})
+      expect(lastRendererProps().speaking).toBe(true)
+      expect(screen.getByTestId("pet-overlay-pet")).toHaveAttribute("aria-label", "labelSpeaking")
+    })
+
+    it("waits on an approval and shows a failed turn", () => {
+      render(<PetOverlayView />)
+      sendSnapshot({ look: LOOK, dndUntil: null, activity: "waiting" })
+      expect(animationArgs).toHaveBeenLastCalledWith("waiting", false, {})
+      expect(screen.getByTestId("pet-overlay-pet")).toHaveAttribute("aria-label", "labelWaiting")
+      sendSnapshot({ look: LOOK, dndUntil: null, activity: "error" })
+      expect(animationArgs).toHaveBeenLastCalledWith("error", false, {})
+      expect(screen.getByTestId("pet-overlay-pet")).toHaveAttribute("aria-label", "labelError")
+    })
+
+    it("rests under do not disturb whatever the conversation does", () => {
+      render(<PetOverlayView />)
+      sendSnapshot({ look: LOOK, dndUntil: Date.now() + 60_000, activity: "speaking" })
+      expect(animationArgs).toHaveBeenLastCalledWith("sleeping", false, {})
+      expect(lastRendererProps().speaking).toBe(false)
+      expect(screen.getByTestId("pet-overlay-pet")).toHaveAttribute("aria-label", "labelResting")
+    })
+
+    it("waves when a new unread message arrives", () => {
+      render(<PetOverlayView />)
+      const reply = (count: number) => ({ count, reply: { at: count, text: `reply ${count}` } })
+      sendSnapshot({ look: LOOK, dndUntil: null, unread: reply(1) })
+      expect(usePetStore.getState().oneShotQueue).toEqual([])
+      sendSnapshot({ look: LOOK, dndUntil: null, unread: reply(2) })
+      expect(usePetStore.getState().oneShotQueue).toEqual(["wave"])
+    })
+  })
+
   describe("unread pet conversation", () => {
     const unread = { count: 3, reply: { at: 5, text: "Your build finished." } }
 

@@ -4,6 +4,7 @@ import { usePetStore } from "./pet-store"
 const figure = {
   look: { bones: generateBones("acct"), selection: { skinId: "svg" as const } },
   dndUntil: null,
+  activity: "idle" as const,
   unread: { count: 0, reply: null },
 }
 

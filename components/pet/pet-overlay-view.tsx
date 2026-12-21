@@ -6,7 +6,9 @@
 //
 // Responsibilities:
 //  - Make the window paint through to the desktop (`data-pet-overlay` on <html>).
-//  - Render the figure, bottom-anchored, resting while do not disturb runs.
+//  - Render the figure, bottom-anchored, with the expression of what the pet
+//    conversation is doing (thinking, speaking, waiting on an approval, a
+//    failed turn) and resting while do not disturb runs.
 //  - Drag the OS window with a small movement threshold (rAF-throttled),
 //    converting the pointer's CSS-pixel deltas to the desktop units every
 //    window coordinate uses (points on macOS, physical pixels elsewhere);
@@ -31,6 +33,7 @@ import {
   type PetSettings,
 } from "@cognia/plugin-contract/types/pet/index"
 import { usePetAnimationState } from "@/hooks/pet/use-pet-animation-state"
+import { usePetFigureExpression } from "@/hooks/pet/use-pet-figure-expression"
 import { usePetDnd } from "@/hooks/pet/use-pet-dnd"
 import { useDocumentHidden } from "@/hooks/use-document-hidden"
 import { usePetLookTarget } from "@/hooks/pet/use-pet-look-target"
@@ -38,6 +41,7 @@ import { usePetLocomotion } from "@/hooks/pet/use-pet-locomotion"
 import { usePetDragGesture } from "@/hooks/pet/use-pet-drag-gesture"
 import { usePetStore } from "@/stores/pet/pet-store"
 import { startFigureBridge, type FigureBridge } from "@/lib/pet/figure/bridge"
+import type { PetFigureActivity } from "@/lib/pet/figure/activity"
 import { showPetFigureMenu } from "@/lib/pet/figure/context-menu"
 import { hideDesktopPetWindow, moveDesktopPetBy } from "@/lib/pet/commands"
 import { startPetSettingsFollower, updateDesktopPetSettings } from "@/lib/pet/settings-sync"
@@ -57,6 +61,15 @@ import { reactionForZone, resolveHitZone } from "@/lib/pet/interaction/hit-zones
 import { PetRenderer } from "./pet-renderer"
 import { PetFigureBadge, PetFigureBubble } from "./pet-figure-unread"
 
+/** The figure's accessible name for what the pet conversation is doing. */
+const FIGURE_LABEL = {
+  idle: "label",
+  thinking: "labelThinking",
+  speaking: "labelSpeaking",
+  waiting: "labelWaiting",
+  error: "labelError",
+} as const satisfies Record<PetFigureActivity, string>
+
 /** Keyboard nudge, in CSS pixels; Shift moves farther. */
 const KEY_STEP = 16
 const KEY_STEP_LARGE = 48
@@ -75,10 +88,12 @@ export function PetOverlayView() {
   const osReduced = useReducedMotion()
   const reduced = pet.motion === "reduced" || (pet.motion === "auto" && Boolean(osReduced))
 
-  // Do not disturb rests the figure: no idle motion, no gaze. What the person
-  // does to it (a drag, a tap's flourish) still shows.
+  // The expression follows the pet conversation. Do not disturb rests the
+  // figure: no idle motion, no gaze. What the person does to it (a drag, a
+  // tap's flourish) still shows.
+  const expression = usePetFigureExpression(figure, dnd.active)
   const { state, oneShot } = usePetAnimationState(
-    dnd.active ? "sleeping" : "idle",
+    expression.state,
     reduced,
     // Cubism motions run longer than the SVG specs — hold shots so they finish.
     selection.skinId === "live2d" ? { holdFloorMs: LIVE2D_ONE_SHOT_HOLD_MS } : {}
@@ -443,7 +458,7 @@ export function PetOverlayView() {
           data-dnd={dnd.active ? "on" : undefined}
           role="img"
           tabIndex={0}
-          aria-label={dnd.active ? t("labelResting") : t("label")}
+          aria-label={dnd.active ? t("labelResting") : t(FIGURE_LABEL[figure.activity])}
           className="relative shrink-0 cursor-grab touch-none rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
           style={containerStyle}
           onKeyDown={handlePetKeyDown}
@@ -462,6 +477,7 @@ export function PetOverlayView() {
             selection={selection}
             renderPriority="interactive"
             lookTarget={lookTarget}
+            speaking={expression.speaking}
             lowPower={pet.lowPower}
             locomotion={locomotion}
             held={dragging}

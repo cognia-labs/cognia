@@ -3,6 +3,19 @@ import { useLiveQuery } from "dexie-react-hooks"
 import type { PetBones } from "@cognia/plugin-contract/types/pet/index"
 
 jest.mock("dexie-react-hooks", () => ({ useLiveQuery: jest.fn() }))
+
+const quiescenceArgs = jest.fn()
+jest.mock("@/hooks/pet/use-idle-quiescence", () => {
+  const actual = jest.requireActual<typeof import("@/hooks/pet/use-idle-quiescence")>(
+    "@/hooks/pet/use-idle-quiescence"
+  )
+  return {
+    useIdleQuiescence: (...args: Parameters<typeof actual.useIdleQuiescence>) => {
+      quiescenceArgs(...args)
+      return actual.useIdleQuiescence(...args)
+    },
+  }
+})
 jest.mock("@/lib/db/pet-models", () => ({ getPetModel: jest.fn() }))
 
 // pixi.js and the engine loader are WebGL/Cubism runtimes jsdom can't host.
@@ -149,6 +162,12 @@ describe("Live2dCanvas", () => {
         expect.any(Function)
       )
     )
+  })
+
+  it("keeps the full frame rate while speaking, so the lip sync never quiesces", () => {
+    load.mockResolvedValue({ ok: true, model: makeLoadedModel(), dispose: jest.fn() })
+    renderCanvas({ speaking: true })
+    expect(quiescenceArgs).toHaveBeenLastCalledWith("idle", null, false, true)
   })
 
   it("does not register lip-sync while paused even when speaking", async () => {

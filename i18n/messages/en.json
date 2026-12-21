@@ -38412,7 +38412,11 @@
         "open": "Open the pet conversation"
       },
       "label": "Desktop pet",
+      "labelError": "Desktop pet, its last reply failed",
       "labelResting": "Desktop pet, do not disturb",
+      "labelSpeaking": "Desktop pet, replying",
+      "labelThinking": "Desktop pet, working on a reply",
+      "labelWaiting": "Desktop pet, waiting for your approval",
       "menu": {
         "conversation": "Talk to the pet",
         "dnd": "Do not disturb",

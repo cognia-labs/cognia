@@ -5,8 +5,9 @@
 // The pet card's conversation bridge is a separate channel.
 //
 // Main → figure: `snapshot` (null when the pet goes away): the look, do not
-// disturb, and the pet conversation's unread count with the latest message's
-// preview for the figure's badge and bubble.
+// disturb, what the pet conversation is doing (`PetFigureActivity`, which
+// drives the figure's expression), and its unread count with the latest
+// message's preview for the figure's badge and bubble.
 // Figure → main: `request-snapshot` on connect, `open-conversation`, `dnd`,
 // `open-settings`.
 //
@@ -14,6 +15,7 @@
 // runtimes), so callers never feature-check.
 
 import type { PetSkinSelection } from "@cognia/plugin-contract/types/pet/index"
+import { isPetFigureActivity, type PetFigureActivity } from "./activity"
 import { isPetBones, parsePetSkinSelection, type PetFigureLook } from "./look"
 
 /** Longest reply preview the figure's bubble carries. */
@@ -37,6 +39,8 @@ export interface PetFigureSnapshot {
   look: PetFigureLook
   /** When do not disturb ends (epoch ms), or null. */
   dndUntil: number | null
+  /** What the pet conversation is doing. */
+  activity: PetFigureActivity
   unread: PetFigureUnread
 }
 
@@ -121,9 +125,15 @@ function decodeSnapshot(value: unknown): PetFigureSnapshot | null | undefined {
   if (dndUntil !== null && (typeof dndUntil !== "number" || !Number.isFinite(dndUntil))) {
     return undefined
   }
+  if (!isPetFigureActivity(value.activity)) return undefined
   const unread = decodeUnread(value.unread)
   if (!unread) return undefined
-  return { look: { bones: value.look.bones, selection }, dndUntil, unread }
+  return {
+    look: { bones: value.look.bones, selection },
+    dndUntil,
+    activity: value.activity,
+    unread,
+  }
 }
 
 /** Anything malformed (wrong version, unknown type, bad payload) → `null`. */

@@ -77,6 +77,10 @@
   "figure": {
     "label": "桌宠",
     "labelResting": "桌宠（勿扰中）",
+    "labelThinking": "桌宠（正在处理）",
+    "labelSpeaking": "桌宠（正在回复）",
+    "labelWaiting": "桌宠（等你批准）",
+    "labelError": "桌宠（上一条回复失败）",
     "menu": {
       "conversation": "与桌宠对话",
       "dnd": "勿扰",

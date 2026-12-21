@@ -1,0 +1,119 @@
+import type { UIMessage } from "ai"
+import {
+  PET_FIGURE_ACTIVITIES,
+  isPetFigureActivity,
+  petFigureActivityOf,
+  petFigureExpressionOf,
+  type PetFigureActivity,
+} from "./activity"
+
+const user: UIMessage = { id: "u1", role: "user", parts: [{ type: "text", text: "hi" }] }
+
+function assistant(parts: UIMessage["parts"]): UIMessage {
+  return { id: "a1", role: "assistant", parts }
+}
+
+describe("petFigureActivityOf", () => {
+  it("is idle without a slice or with an idle one", () => {
+    expect(petFigureActivityOf(undefined)).toBe("idle")
+    expect(petFigureActivityOf({ status: "idle", messages: [user] })).toBe("idle")
+  })
+
+  it("is thinking while a turn runs before any reply text", () => {
+    expect(petFigureActivityOf({ status: "streaming", messages: [user] })).toBe("thinking")
+    expect(petFigureActivityOf({ status: "streaming", messages: [] })).toBe("thinking")
+    expect(
+      petFigureActivityOf({
+        status: "streaming",
+        messages: [user, assistant([{ type: "reasoning", text: "hmm", state: "streaming" }])],
+      })
+    ).toBe("thinking")
+  })
+
+  it("is speaking while the reply's text streams in", () => {
+    expect(
+      petFigureActivityOf({
+        status: "streaming",
+        messages: [user, assistant([{ type: "text", text: "Sure", state: "streaming" }])],
+      })
+    ).toBe("speaking")
+  })
+
+  it("goes back to thinking once the text is done or a tool call follows it", () => {
+    expect(
+      petFigureActivityOf({
+        status: "streaming",
+        messages: [user, assistant([{ type: "text", text: "Let me look.", state: "done" }])],
+      })
+    ).toBe("thinking")
+    expect(
+      petFigureActivityOf({
+        status: "streaming",
+        messages: [
+          user,
+          assistant([
+            { type: "text", text: "Let me look.", state: "streaming" },
+            {
+              type: "tool-Read",
+              toolCallId: "t1",
+              state: "input-available",
+              input: { path: "a.md" },
+            } as UIMessage["parts"][number],
+          ]),
+        ],
+      })
+    ).toBe("thinking")
+  })
+
+  it("reads an idle slice as idle even when its last text part never closed", () => {
+    expect(
+      petFigureActivityOf({
+        status: "idle",
+        messages: [user, assistant([{ type: "text", text: "cut", state: "streaming" }])],
+      })
+    ).toBe("idle")
+  })
+
+  it("is waiting on an approval and error after a failed turn", () => {
+    expect(petFigureActivityOf({ status: "awaiting_approval", messages: [user] })).toBe("waiting")
+    expect(petFigureActivityOf({ status: "error", messages: [user] })).toBe("error")
+  })
+})
+
+describe("petFigureExpressionOf", () => {
+  it("maps each activity to a resting state, moving the mouth only while speaking", () => {
+    const expressions = Object.fromEntries(
+      PET_FIGURE_ACTIVITIES.map((activity) => [
+        activity,
+        petFigureExpressionOf({ activity, dndActive: false }),
+      ])
+    )
+    expect(expressions).toEqual({
+      idle: { state: "idle", speaking: false },
+      thinking: { state: "thinking", speaking: false },
+      speaking: { state: "idle", speaking: true },
+      waiting: { state: "waiting", speaking: false },
+      error: { state: "error", speaking: false },
+    })
+  })
+
+  it("rests the figure under do not disturb whatever the conversation does", () => {
+    for (const activity of PET_FIGURE_ACTIVITIES) {
+      expect(petFigureExpressionOf({ activity, dndActive: true })).toEqual({
+        state: "sleeping",
+        speaking: false,
+      })
+    }
+  })
+})
+
+describe("isPetFigureActivity", () => {
+  it("accepts the five activities and nothing else", () => {
+    for (const activity of PET_FIGURE_ACTIVITIES) expect(isPetFigureActivity(activity)).toBe(true)
+    for (const value of ["listening", "review", "", null, 1, undefined] as unknown[]) {
+      expect(isPetFigureActivity(value)).toBe(false)
+    }
+    const typed: PetFigureActivity[] = [...PET_FIGURE_ACTIVITIES]
+    expect(typed).toHaveLength(5)
+  })
+})

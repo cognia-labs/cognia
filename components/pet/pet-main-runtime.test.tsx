@@ -68,6 +68,11 @@ let tauri = true
 jest.mock("@/lib/platform/detect", () => ({ isTauri: () => tauri }))
 jest.mock("./pet-card-host", () => ({ PetCardHost: () => <div data-testid="pet-card-host" /> }))
 
+jest.mock("@/stores/chat/chat-store", () => {
+  const { create } = jest.requireActual<typeof import("zustand")>("zustand")
+  return { useChatStore: create(() => ({ sessions: {} as Record<string, unknown> })) }
+})
+
 let topic: { conversationId: string | null } | undefined = undefined
 jest.mock("@/hooks/use-topic", () => ({ useTopic: () => topic }))
 const getSession = jest.fn()
@@ -107,7 +112,15 @@ async function rerunLive() {
   })
 }
 
+import { useChatStore } from "@/stores/chat/chat-store"
 import { PetMainRuntime, runFigureDndRequest } from "./pet-main-runtime"
+
+/** Put the given chat slices in the (stubbed) chat store. */
+function setSlices(sessions: Record<string, { status: string; messages: unknown[] }>) {
+  act(() => {
+    ;(useChatStore as unknown as { setState: (state: unknown) => void }).setState({ sessions })
+  })
+}
 
 const bones = { species: "cat" }
 const settings = {} as AppSettings
@@ -123,6 +136,7 @@ beforeEach(() => {
   live.length = 0
   getSession.mockResolvedValue(undefined)
   getSessionState.mockResolvedValue(undefined)
+  ;(useChatStore as unknown as { setState: (state: unknown) => void }).setState({ sessions: {} })
 })
 
 describe("PetMainRuntime", () => {
@@ -135,13 +149,54 @@ describe("PetMainRuntime", () => {
     expect(publish).toHaveBeenLastCalledWith({
       look: { bones, selection: { skinId: "svg" } },
       dndUntil: 42,
+      activity: "idle",
       unread: NOTHING_UNREAD,
     })
     expect(bridgeDeps?.current()).toEqual({
       look: { bones, selection: { skinId: "svg" } },
       dndUntil: 42,
+      activity: "idle",
       unread: NOTHING_UNREAD,
     })
+  })
+
+  it("drives the figure's expression from the pet conversation's run", async () => {
+    lookResult = { look: { bones, selection: { skinId: "svg" } }, state: { dndUntil: null } }
+    topic = { conversationId: "pet-chat" }
+    const user = { id: "u", role: "user", parts: [{ type: "text", text: "hi" }] }
+    render(<PetMainRuntime settings={settings} />)
+    await act(async () => {})
+    const lastActivity = () => (publish.mock.lastCall?.[0] as { activity: string }).activity
+
+    setSlices({ "pet-chat": { status: "streaming", messages: [user] } })
+    expect(lastActivity()).toBe("thinking")
+
+    const reply = {
+      id: "a",
+      role: "assistant",
+      parts: [{ type: "text", text: "Su", state: "streaming" }],
+    }
+    setSlices({ "pet-chat": { status: "streaming", messages: [user, reply] } })
+    expect(lastActivity()).toBe("speaking")
+
+    setSlices({ "pet-chat": { status: "awaiting_approval", messages: [user, reply] } })
+    expect(lastActivity()).toBe("waiting")
+
+    setSlices({ "pet-chat": { status: "error", messages: [user] } })
+    expect(lastActivity()).toBe("error")
+
+    // Another conversation's run is not the pet's.
+    setSlices({ other: { status: "streaming", messages: [user] } })
+    expect(lastActivity()).toBe("idle")
+  })
+
+  it("keeps the figure idle without a pet conversation, whatever else runs", async () => {
+    lookResult = { look: { bones, selection: { skinId: "svg" } }, state: { dndUntil: null } }
+    topic = { conversationId: null }
+    render(<PetMainRuntime settings={settings} />)
+    await act(async () => {})
+    setSlices({ other: { status: "streaming", messages: [] } })
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ activity: "idle" }))
   })
 
   it("tells the figure what is unread in the pet conversation, and follows it", async () => {

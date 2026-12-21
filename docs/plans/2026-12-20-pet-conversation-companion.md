@@ -94,7 +94,7 @@ flowchart LR
   SC -->|"claude://message 广播"| CV
   SC -->|"claude://message"| CH
   PR -->|"runAndCaptureAssistantReply"| SC
-  PR -->|"pet://figure-state"| FG
+  PR -->|"立绘快照 cognia-pet-figure"| FG
   AT -->|"pet://activity"| TR
 ```
 
@@ -152,7 +152,7 @@ flowchart LR
 
 错误码：`no-pet`、`conversation-changed`、`busy`、`already-resolved`、`not-permitted`、`not-found`、`transcript`（带原错误码）、`unavailable`、`failed`。计划初稿里的 `pii-blocked` 不存在：用户打的字不过门禁（§6）。`send` 不返回 `userMessageId`：发送参数没有调用方指定 id 的入口，卡片显示待发气泡，直到时间线修订号越过受理时的修订号。
 
-主窗口发往卡片的事件：`ready`（主窗口桥启动）、`conversation-changed`（换桌宠、清空、桌宠 Character 改名或换头像）、`state`（运行状态、错误、排队的追问、未读与水位、转写修订号；去重后才发）、`approvals`、`activity`（P3）。发往立绘的 `pet://figure-state`（`speaking`、`listening`、`unread`、托盘最高状态、勿扰）随 WP6。旧的 `cross-window-bridge` 已在 WP1 删除。
+主窗口发往卡片的事件：`ready`（主窗口桥启动）、`conversation-changed`（换桌宠、清空、桌宠 Character 改名或换头像）、`state`（运行状态、错误、排队的追问、未读与水位、转写修订号；去重后才发）、`approvals`、`activity`（P3）。发往立绘的状态走立绘桥 `cognia-pet-figure` 的快照（WP6，不另设 Tauri 事件）：`activity`（`idle`、`thinking`、`speaking`、`waiting`、`error`，由主窗口从桌宠对话的聊天切片算出）、未读、勿扰。`listening` 随 WP13、托盘最高状态随 WP12 并入同一个 `activity`。旧的 `cross-window-bridge` 已在 WP1 删除。
 
 **卡片的绘制。** 卡片没有本地库：账户数据库只在主窗口解锁，未启动运行时的窗口打开 `getDb` 会读到旧库。所以卡片用主聊天的共用渲染器，在消息渲染上下文里打开 `storeless`：读写本地库的部件（子代理、Squad、派生任务、项目线程、建议线程、视频任务）画成一行“在主窗口查看”，其余部件跳过本地读取，媒体只经 `media` 请求取字节。输入框是卡片自己的紧凑输入框（Enter 发送、Shift+Enter 换行、输入法组合中不发送、失败退回文字），`ComposerBox` 依赖主输入框的状态与 Dexie 草稿，不在卡片里用；附件、截屏、听写随 P2。
 
@@ -320,7 +320,7 @@ stateDiagram-v2
 | WP3 桌宠与对话 | 首次选择页与内置桌宠模板（注册到 Prompt Center）、`petState.characterId` / `conversationId`、侧栏置顶与标识、「清空对话」、换桌宠规则                                                                                                                                                                                                                                                                                                                                                                                                  | WP2      | 单元测试 + 浏览器验收                                    |
 | WP4 桥与卡片   | 桌宠桥服务与客户端（§4.2）、卡片路由与视图（时间线分页 + `applySdkEvent` 帧缓存重放）、无本地库渲染、紧凑输入框、审批窗格租约、未读角标与立绘气泡、`markRead`                                                                                                                                                                                                                                                                                                                                                                          | WP3      | 桥契约测试、审批不被自动拒绝的测试                       |
 | WP5 窗口       | `pet-card` 窗口与 `PetCardPanel`、毛玻璃分级、降低透明度、卡片定位与钉住、Esc 收起、原生右键菜单、删 `popup.rs` 与 `pet-popup` 路由、`pet-card.json`、快捷键默认不绑定与首次提示、全屏设置、点击穿透默认关                                                                                                                                                                                                                                                                                                                             | P0       | Rust 测试、Tauri 冒烟                                    |
-| WP6 立绘       | 用 `pet://figure-state` 驱动表情；保留拖拽投掷与视线；删游走与攀爬；遮挡判断保留 `surfaces.rs`（Q5）                                                                                                                                                                                                                                                                                                                                                                                                                                   | WP4      | `cursor-position.spec.ts`                                |
+| WP6 立绘       | 用立绘快照的 `activity` 驱动表情（新未读挥手，等你处理的表情 30 秒后静止）；保留拖拽投掷与视线；删游走与攀爬；遮挡见 §12 Q5 注                                                                                                                                                                                                                                                                                                                                                                                                         | WP4      | `cursor-position.spec.ts`                                |
 | WP7 设置与远程 | 设置 → 桌宠按 ADR-0273 §13 重做；文案统一为「桌宠」；配对协议按 §4.5 删改；远程页缩为立绘、勿扰、打开桌宠对话；ADR-0219 页面与 `me/pet` 路由改写                                                                                                                                                                                                                                                                                                                                                                                       | WP2、WP3 | `companion-api:check`、远程分派测试                      |
 
 ### P2 输入能力
@@ -368,6 +368,8 @@ stateDiagram-v2
 | Q5  | `surfaces.rs`                | A 删攀爬、保留给遮挡判断；B 全删，放弃遮挡优化                          | A：遮挡时停止动画能省渲染                   |
 | Q6  | 兴趣简报怎么跑               | A 两步（临时会话研究，有新内容才推送）；B 直接在桌宠对话里跑            | A：对话里不出现“没有新消息”                 |
 | Q7  | 桌宠音效                     | A 删除（ADR 未保留项，提示靠气泡）；B 保留作为新消息提示音              | A                                           |
+
+Q5 实施注（WP6，2026-12-21）：立绘总在最上层，`surfaces.rs` 给出的窗口几何看不到 z 序，最大化窗口在几何上“包住”立绘时立绘其实浮在它上面，所以几何遮挡判断会误停动画，没有接线。遮挡时停止绘制由平台信号承担：macOS 上 WebKit 自己跟踪窗口遮挡（wry 未关闭 `_windowOcclusionDetectionEnabled`），被盖住或在另一个 Space 的立绘读到 `document.hidden`，已有的暂停逻辑随之停下；Windows 的 WebView2 不跟踪遮挡，能盖住置顶立绘的只有全屏应用和其他置顶窗口，全屏由 WP5 的全屏检测隐藏立绘。`surfaces.rs` 保留，给灵动岛判断全屏 Space。另一个置顶窗口在 Windows 上完全盖住立绘的情形不处理，剩余开销由静止策略兜底。
 
 ## 13. 默认值
 
@@ -417,7 +419,8 @@ stateDiagram-v2
 | P1 WP7 远程页与配对协议部分（`pet_get` 缩减、`pet_dnd_set`）           | 已提交 | 0d0877b749                         |
 | P1 WP3 桌宠与对话（含远程页「打开桌宠对话」）                          | 已提交 | a4eb93a0df                         |
 | P1 WP4 桥与卡片（卡片窗口由 WP5 建，在此之前没有窗口加载 `/pet-card`） | 已提交 | 06d2977501、9ea96a62db、2253bc9c32 |
-| P1 WP4 立绘未读角标与气泡                                              | 已提交 | 见 git log                         |
+| P1 WP4 立绘未读角标与气泡                                              | 已提交 | e75f8d2e58                         |
+| P1 WP6 立绘表情跟随桌宠对话                                            | 已提交 | 见 git log                         |
 | P2 输入能力                                                            | 未开始 | —                                  |
 | P3 推送、投递、活动托盘                                                | 未开始 | —                                  |
 | P4 实时语音                                                            | 未开始 | —                                  |

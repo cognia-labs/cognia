@@ -37,6 +37,7 @@ function linkedChannels(): [
 const snapshot: PetFigureSnapshot = {
   look: { bones: generateBones("acct"), selection: { skinId: "svg" } },
   dndUntil: 99,
+  activity: "speaking",
   unread: { count: 2, reply: { at: 7, text: "Here is the summary you asked for." } },
 }
 
@@ -82,6 +83,17 @@ describe("decodePetFigureMessage", () => {
         snapshot: { ...snapshot, look: { ...snapshot.look, selection: { skinId: "gif" } } },
       })
     ).toBeNull()
+  })
+
+  it("decodes each activity and refuses a missing or unknown one", () => {
+    const withActivity = (activity: unknown) =>
+      decodePetFigureMessage({ v: 1, t: "snapshot", snapshot: { ...snapshot, activity } })
+    for (const activity of ["idle", "thinking", "speaking", "waiting", "error"]) {
+      expect(withActivity(activity)).toMatchObject({ snapshot: { activity } })
+    }
+    expect(withActivity(undefined)).toBeNull()
+    expect(withActivity("listening")).toBeNull()
+    expect(withActivity(3)).toBeNull()
   })
 
   it("decodes the unread view and refuses a malformed one", () => {

@@ -1,8 +1,9 @@
 // The pet's main-window runtime (ADR-0273). Only the main window opens the
 // account database, so this is where the figure's look is resolved and handed
-// over: it publishes the figure snapshot (look, do not disturb, and what is
-// unread in the pet conversation) on the figure bridge, answers the figure's skin-asset requests, and runs what the
-// figure asks for (open the pet conversation, do not disturb, open Settings).
+// over: it publishes the figure snapshot (look, do not disturb, what the pet
+// conversation is doing, and what is unread in it) on the figure bridge,
+// answers the figure's skin-asset requests, and runs what the figure asks for
+// (open the pet conversation, do not disturb, open Settings).
 // On the desktop it also mounts the pet card's bridge host (`PetCardHost`).
 // It draws nothing; `PetMount` mounts it while the pet is on.
 
@@ -28,6 +29,7 @@ import {
   type PetFigureSnapshot,
   type PetFigureUnread,
 } from "@/lib/pet/figure/bridge"
+import { petFigureActivityOf } from "@/lib/pet/figure/activity"
 import { startMainLive2dAssets } from "@/lib/pet/live2d/asset-bridge"
 import { startMainMediaAssets } from "@/lib/pet/media-packs/asset-bridge"
 import { startMainSpriteAssets } from "@/lib/pet/sprite-v2/asset-bridge"
@@ -37,6 +39,7 @@ import { petSettingsHref } from "@/lib/pet/settings-panes"
 import { loadLive2dSkinAsset } from "@/lib/pet/skin-assets"
 import { isTauri } from "@/lib/platform/detect"
 import { showMainWindow } from "@/lib/tauri/overlay-windows"
+import { useChatStore } from "@/stores/chat/chat-store"
 import { PetCardHost } from "./pet-card-host"
 
 /** Run a do-not-disturb request from the figure's menu. */
@@ -94,9 +97,14 @@ export function PetMainRuntime({ settings }: { settings: Readonly<AppSettings> }
   const dndUntil = state?.dndUntil ?? null
   const conversationId = useTopic("pet.conversation")?.conversationId ?? null
   const unread = usePetConversationUnread(conversationId)
+  // The figure's expression follows the pet conversation's run, read from its
+  // chat slice; the selector returns a string, so only a change re-renders.
+  const activity = useChatStore((s) =>
+    petFigureActivityOf(conversationId === null ? undefined : s.sessions[conversationId])
+  )
   const snapshot = useMemo<PetFigureSnapshot | null>(
-    () => (look ? { look, dndUntil, unread } : null),
-    [look, dndUntil, unread]
+    () => (look ? { look, dndUntil, activity, unread } : null),
+    [look, dndUntil, activity, unread]
   )
   const snapshotRef = useRef(snapshot)
   const bridgeRef = useRef<MainFigureBridge | null>(null)

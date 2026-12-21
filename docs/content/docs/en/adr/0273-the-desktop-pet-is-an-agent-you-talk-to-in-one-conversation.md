@@ -5,7 +5,7 @@ description: "Supersedes ADR-0058 and amends ADR-0219. The desktop pet talked th
 
 # ADR 0273 — The desktop pet is an Agent you talk to in one conversation
 
-**Status:** Accepted (2026-12-20). Partly implemented: P1 work packages WP1, WP2 and the remote part of WP7 (nurture deleted, `petState`, the native figure menu, the slim remote page), and WP3 (the first-open pick with the built-in template, the pet conversation pinned at the head of the lists, Clear conversation, the change-pet rule, and the remote page's way into the conversation); plan `docs/plans/2026-12-20-pet-conversation-companion.md` (stages P1–P4).
+**Status:** Accepted (2026-12-20). Partly implemented: P1 work packages WP1, WP2 and the remote part of WP7 (nurture deleted, `petState`, the native figure menu, the slim remote page), WP3 (the first-open pick with the built-in template, the pet conversation pinned at the head of the lists, Clear conversation, the change-pet rule, and the remote page's way into the conversation), WP4 (the pet card's bridge and view, which no window loads until WP5 builds the card window; the store-less message renderer; the figure's unread badge and bubble), and WP6 (the figure's expression follows the pet conversation); plan `docs/plans/2026-12-20-pet-conversation-companion.md` (stages P1–P4).
 **Date:** 2026-12-20
 **Supersedes:** [ADR-0058](./0058-desktop-pet-subsystem). Its skin, renderer, drag-and-throw, hatch-import and skin-backup records stay true and are restated below where they still bind.
 **Amends:** [ADR-0219](./0219-pet-console-remote-care). Remote care becomes a slim remote pet page (§12).

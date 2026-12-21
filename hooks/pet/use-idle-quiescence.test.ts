@@ -1,6 +1,10 @@
 import { renderHook, act } from "@testing-library/react"
 import type { PetVisualState } from "@cognia/plugin-contract/types/pet/index"
-import { QUIESCE_MS, QUIESCE_MS_LOW_POWER } from "@/lib/pet/animation/idle-quiescence"
+import {
+  ATTENTION_QUIESCE_MS,
+  QUIESCE_MS,
+  QUIESCE_MS_LOW_POWER,
+} from "@/lib/pet/animation/idle-quiescence"
 import { useIdleQuiescence } from "./use-idle-quiescence"
 
 beforeEach(() => jest.useFakeTimers())
@@ -14,10 +18,18 @@ describe("useIdleQuiescence", () => {
     expect(result.current).toBe(true)
   })
 
-  it("never quiesces a non-idle state", () => {
+  it("never quiesces a state that ends on its own", () => {
     const { result } = renderHook(() => useIdleQuiescence("thinking", null, false))
+    act(() => jest.advanceTimersByTime(ATTENTION_QUIESCE_MS * 2))
+    expect(result.current).toBe(false)
+  })
+
+  it("holds a waiting face still after the longer dwell", () => {
+    const { result } = renderHook(() => useIdleQuiescence("waiting", null, false))
     act(() => jest.advanceTimersByTime(QUIESCE_MS + 10))
     expect(result.current).toBe(false)
+    act(() => jest.advanceTimersByTime(ATTENTION_QUIESCE_MS))
+    expect(result.current).toBe(true)
   })
 
   it("never quiesces while a one-shot plays", () => {

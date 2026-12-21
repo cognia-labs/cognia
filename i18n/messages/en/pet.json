@@ -77,6 +77,10 @@
   "figure": {
     "label": "Desktop pet",
     "labelResting": "Desktop pet, do not disturb",
+    "labelThinking": "Desktop pet, working on a reply",
+    "labelSpeaking": "Desktop pet, replying",
+    "labelWaiting": "Desktop pet, waiting for your approval",
+    "labelError": "Desktop pet, its last reply failed",
     "menu": {
       "conversation": "Talk to the pet",
       "dnd": "Do not disturb",

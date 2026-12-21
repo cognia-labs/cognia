@@ -11,8 +11,9 @@ description: A figure on the desktop backed by a Character, with one pet convers
   ADR-0273 replaced the nurture game with a figure backed by a Character (Agent). What has shipped so far: nurture,
   the click popup, the pet console and the old pet chat are deleted. The pet is one transparent, always-on-top Tauri
   window (label `pet`, role `overlay`, route `/pet-overlay`) that holds no data of its own: the main window, the only
-  one that opens the account database, resolves the look and do not disturb and hands them over the
-  `cognia-pet-figure` BroadcastChannel. Right-click opens a native menu. Do not disturb is one field of the `petState`
+  one that opens the account database, resolves the look, do not disturb and what the pet conversation is doing, and
+  hands them over the `cognia-pet-figure` BroadcastChannel, so the figure thinks while a turn runs, moves its mouth
+  while the reply streams, and shows an approval wait or a failed turn. Right-click opens a native menu. Do not disturb is one field of the `petState`
   row. The pet is one Agent the person picks on first open (an existing one, or one made from the built-in pet
   template) with one long-lived conversation in the main chat, pinned at the head of every conversation list with a
   paw; its Delete is Clear conversation. A tap on the figure opens that conversation in the main window. Settings →
@@ -44,7 +45,7 @@ what the code does today.
 | Conversation | One pet conversation in the main chat, pinned at the head of the lists; a tap on the figure opens it in the main window. The card's bridge and view (`/pet-card`) are built | Shown and continued in the glass pet card (§2, §4, §5) |
 | Windows | The figure window only; the card's route and role exist, its native window is plan WP5 | A glass pet card beside the figure (§4–§7) |
 | Right-click | Native menu: talk to the pet, do not disturb, hide the pet, Settings → Pet | An "open the card" item (§4) |
-| Attention | None on the pet | Activity tray of work that needs you, is unread or is working (§8) |
+| Attention | The figure's expression, unread badge and bubble follow the pet conversation | Activity tray of work that needs you, is unread or is working, its highest state on the figure (§8) |
 | Proactive messages | None | Greetings, watch-list briefs, schedule reminders (§9) |
 | Plugins, workflows, agents | Read-only `ctx.pet`; the agent tool `pet_show` | `ctx.pet.deliver`, a delivery agent tool, `action.pet.deliver` (§10) |
 | Voice | None on the pet | Live voice in the card (§11) |
@@ -78,7 +79,7 @@ flowchart LR
   end
   DB --> RT
   DB --> PUB
-  RT -- "snapshot (look, dndUntil)" --> VIEW
+  RT -- "snapshot (look, dndUntil, activity, unread)" --> VIEW
   RT -- "selected skin asset only" --> VIEW
   MENU -- "dnd · open-settings · open-conversation" --> RT
   PUB --> TRAY["Tray menu"]
@@ -94,7 +95,8 @@ flowchart LR
   is switched off by any route, and teardown on an account lock or database switch. Capacitor builds a `null` variant
   (`pet-mount.mobile.tsx`).
 - **`PetMainRuntime`** (`components/pet/pet-main-runtime.tsx`) renders nothing. It resolves the look through
-  `usePetLook`, publishes a `PetFigureSnapshot` (look plus `dndUntil`) over the figure bridge, runs the do-not-disturb
+  `usePetLook`, publishes a `PetFigureSnapshot` (the look, `dndUntil`, the pet conversation's `activity` and `unread`)
+  over the figure bridge, runs the do-not-disturb
   and open-settings requests the figure's menu sends back, and starts the three asset bridges.
 - **The figure bridge** (`lib/pet/figure/bridge.ts`, channel `"cognia-pet-figure"`, messages versioned `v: 1`): main
   to figure sends `snapshot` (null when the pet goes away); figure to main sends `request-snapshot` on connect, `dnd`
@@ -282,8 +284,20 @@ while that Agent is the pet.
 
 - **Visual states.** `packages/plugin-contract/src/types/pet/visual-state.ts` defines `PetVisualState` (`idle`,
   `thinking`, `waiting`, `review`, `happy`, `error`, `sleeping`, `greeting`, `interacting`) and `PetOneShot` (`wave`,
-  `happy`, `petted`, `surprised`, `love`, `land`). Today the figure drives two states: `idle`, and `sleeping` while do
-  not disturb runs. The others are the slots the pet conversation and the activity tray will fill.
+  `happy`, `petted`, `surprised`, `love`, `land`). The pet conversation drives `idle`, `thinking`, `waiting`, `error`
+  and `sleeping`; `review` is the slot the activity tray will fill (plan WP12).
+- **Expression.** `PetMainRuntime` reduces the pet conversation's chat slice to one `PetFigureActivity`
+  (`lib/pet/figure/activity.ts`) and sends it in the snapshot: `thinking` while a turn runs and no reply text arrives
+  (reasoning, a tool call, the wait for the first token), `speaking` while the last assistant part is text still
+  streaming, `waiting` while the turn waits on an approval, `error` while the conversation's run is in error (until the
+  next send, as every other run surface reports it), else `idle`. The figure maps it with `petFigureExpressionOf`
+  (`hooks/pet/use-pet-figure-expression.ts`): `speaking` keeps the idle body and sets the renderer's `speaking` (the
+  SVG mouth flaps, Live2D lip-syncs and keeps its full frame rate, sprite packs brighten), so the eyes still follow the
+  pointer; the other three are the visual states of the same names. Do not disturb wins over all of them. The figure's
+  accessible name says the same ("Desktop pet, replying"). Unread is not an expression: a newly arrived unread message
+  plays the `wave` one-shot (never the messages already unread when the figure connects, and not during do not
+  disturb), and the badge and bubble hold it, so a figure with something to read keeps following the pointer.
+  Listening in a voice call joins in WP13.
 - **Taps.** A tap resolves a body zone (`lib/pet/interaction/hit-zones.ts`: head → `love`, belly → `happy`, tail →
   `surprised`, body → `petted`), plays that flourish locally, then asks the main window to open the pet conversation
   (`open-conversation` over the figure bridge). A drag never counts as a tap.
@@ -309,6 +323,16 @@ while that Agent is the pet.
   hidden or suspended or click-through is on.
 - **Do not disturb** rests the figure: no idle motion and no gaze, while what the person does to it (a drag, a tap's
   flourish) still shows.
+- **Rendering cost.** `lib/pet/animation/idle-quiescence.ts` stills a figure that has nothing to show: plain `idle`
+  after 12 s (6 s in low power), and a state that waits on the person (`waiting`, `review`, `error`), which can last
+  hours, after 30 s (15 s), keeping its face. States that end on their own (`thinking`, `greeting`, ...) keep moving.
+  The SVG skin then holds a still frame; Live2D drops its ticker to 12 fps. A hidden window pauses through
+  `pet://suspend` and `document.hidden`. Covered windows: the figure is always on top, so only another always-on-top
+  window or a full-screen app can cover it. On macOS WebKit tracks the window's occlusion itself (wry leaves
+  `_windowOcclusionDetectionEnabled` on): a covered figure, or one on another Space, reads `document.hidden` and stops
+  drawing. WebView2 on Windows does not; there the figure hides over full-screen apps (ADR-0273 §4, plan WP5). Window
+  geometry from `src-tauri/src/pet_window/surfaces.rs` cannot see z-order, which is why no geometric occlusion check is
+  wired; the enumeration stays for the fleet island's full-screen Space probe.
 
 ## Do not disturb
 

@@ -428,8 +428,9 @@ export default function Live2dCanvas({
 
   // FPS cap follows the low-power setting live (unlike antialias), dropping
   // further after a quiet idle stretch (same trigger as the SVG skin's
-  // quiescence) — the Cubism update + render both ride this ticker.
-  const quiescent = useIdleQuiescence(state, oneShot, lowPower)
+  // quiescence) — the Cubism update + render both ride this ticker. Speaking
+  // keeps the full rate: the lip sync rides the same ticker.
+  const quiescent = useIdleQuiescence(state, oneShot, lowPower, speaking)
   useEffect(() => {
     const app = appRef.current
     if (!app) return
