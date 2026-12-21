@@ -1118,4 +1118,19 @@ describe("no-op bailouts", () => {
       splitRatio: 65,
     })
   })
+
+  it("memoizes partialize layouts projection while a scope is in focus mode", () => {
+    const partialize = useContextWorkbenchStore.persist.getOptions().partialize
+    expect(partialize).toBeDefined()
+    const key = "window-a::session:focus-memo"
+    useContextWorkbenchStore.getState().navigatePanel(key, "comments", "narrow")
+    useContextWorkbenchStore.getState().setMode(key, "focus")
+
+    const state = useContextWorkbenchStore.getState()
+    const first = partialize!(state) as { layouts?: Record<string, ContextWorkbenchLayout> }
+    const second = partialize!(state) as { layouts?: Record<string, ContextWorkbenchLayout> }
+
+    expect(first.layouts?.[key]).toMatchObject({ mode: "narrow", splitPanelId: null })
+    expect(second.layouts).toBe(first.layouts)
+  })
 })

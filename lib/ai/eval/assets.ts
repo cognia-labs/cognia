@@ -8,6 +8,8 @@ import {
   type EvalArtifactKeyDependencies,
 } from "./artifact-crypto"
 import { markEvalAssetCleared, saveEvalAsset } from "@/lib/db/eval-lab"
+import { bytesToBase64 } from "@/lib/utils/base64"
+import { sha256Bytes } from "@/lib/utils/hash"
 
 const DEFAULT_RETENTION_DAYS = 30
 const DAY_MS = 24 * 60 * 60 * 1_000
@@ -46,23 +48,8 @@ const defaultDependencies: IngestEvalAssetDependencies = {
   now: Date.now,
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
-  if (typeof btoa === "function") {
-    let binary = ""
-    for (const byte of bytes) binary += String.fromCharCode(byte)
-    return btoa(binary)
-  }
-  return Buffer.from(bytes).toString("base64")
-}
-
 async function contentDigest(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
-  )
-  return `sha256:${Array.from(new Uint8Array(digest))
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("")}`
+  return `sha256:${await sha256Bytes(bytes)}`
 }
 
 function validateClearance(clearance: EvalAssetClearance | undefined): void {

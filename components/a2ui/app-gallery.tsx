@@ -207,6 +207,12 @@ export function AppGallery({
     setNewName(app.name)
   }, [])
 
+  const handleCloseDeleteConfirm = useCallback(() => setDeleteConfirmId(null), [])
+  const handleConfirmDelete = useCallback(
+    () => (deleteConfirmId ? handleDelete(deleteConfirmId) : Promise.resolve()),
+    [deleteConfirmId, handleDelete]
+  )
+
   // Get column class
   const getGridClass = () => {
     if (viewMode === "list") return "grid-cols-1"
@@ -438,8 +444,8 @@ export function AppGallery({
 
       <DeleteConfirmDialog
         open={!!deleteConfirmId}
-        onOpenChange={() => setDeleteConfirmId(null)}
-        onConfirm={() => (deleteConfirmId ? handleDelete(deleteConfirmId) : Promise.resolve())}
+        onOpenChange={handleCloseDeleteConfirm}
+        onConfirm={handleConfirmDelete}
       />
 
       {/* Rename dialog */}

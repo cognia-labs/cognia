@@ -57,11 +57,15 @@ export async function findSessionByConversationKey(
     return indexed.sort((a, b) => b.updatedAt - a.updatedAt)[0]
   }
   // Legacy fallback: rows that pre-date v85 and weren't reached by the
-  // backfill (defensive — the upgrade hook normally covers them).
-  const all = await db.sessions.toArray()
-  return all
-    .filter((s) => !s.agentTurnOwner && s.platformBinding?.conversationKey === conversationKey)
-    .sort((a, b) => b.updatedAt - a.updatedAt)[0]
+  // backfill (defensive — the upgrade hook normally covers them). Stream via
+  // `.each()` to avoid materializing every session row into memory.
+  let best: ChatSession | undefined
+  await db.sessions.each((s) => {
+    if (s.agentTurnOwner || s.platformConversationKey) return
+    if (s.platformBinding?.conversationKey !== conversationKey) return
+    if (!best || s.updatedAt > best.updatedAt) best = s
+  })
+  return best
 }
 
 /**
@@ -80,10 +84,12 @@ export async function listSessionsByConversationKey(
   if (indexed.length > 0) {
     return indexed.sort((a, b) => b.updatedAt - a.updatedAt)
   }
-  const all = await db.sessions.toArray()
-  return all
-    .filter((s) => !s.agentTurnOwner && s.platformBinding?.conversationKey === conversationKey)
-    .sort((a, b) => b.updatedAt - a.updatedAt)
+  const matches: ChatSession[] = []
+  await db.sessions.each((s) => {
+    if (s.agentTurnOwner || s.platformConversationKey) return
+    if (s.platformBinding?.conversationKey === conversationKey) matches.push(s)
+  })
+  return matches.sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
 /**
@@ -347,14 +353,18 @@ export async function listCrossChannelContinuableSessions(
     .slice(0, Math.max(1, limit))
   if (recent.length === 0) return []
 
-  const sessionIds = new Set(recent.map((s) => s.id))
+  const sessionIdList = recent.map((s) => s.id)
   const [goals, runs] = await Promise.all([
     db.chatGoals
-      .filter((g) => sessionIds.has(g.sessionId) && ACTIVE_CONTINUITY_GOAL_STATUSES.has(g.status))
+      .where("sessionId")
+      .anyOf(sessionIdList)
+      .filter((g) => ACTIVE_CONTINUITY_GOAL_STATUSES.has(g.status))
       .toArray()
       .catch(() => []),
     db.executionRuns
-      .filter((r) => Boolean(r.sessionId && sessionIds.has(r.sessionId) && r.status === "running"))
+      .where("sessionId")
+      .anyOf(sessionIdList)
+      .filter((r) => r.status === "running")
       .toArray()
       .catch(() => []),
   ])

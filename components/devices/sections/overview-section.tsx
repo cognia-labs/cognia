@@ -28,6 +28,7 @@
 import { ActivityIcon, CopyIcon, IdCardIcon, RadioIcon, RefreshCwIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useState } from "react"
+import { copyTextToClipboard } from "@/hooks/ui/use-copy"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -57,8 +58,8 @@ export function IdentitySection({ row }: { row: DeviceRow }) {
 
   const copyFingerprint = async () => {
     if (!row.fingerprint) return
-    await navigator.clipboard.writeText(row.fingerprint)
-    toast.success(t("overview.fingerprintCopied"))
+    const ok = await copyTextToClipboard(row.fingerprint, { scope: "devices" })
+    if (ok) toast.success(t("overview.fingerprintCopied"))
   }
 
   return (

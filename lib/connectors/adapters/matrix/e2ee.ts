@@ -18,6 +18,8 @@ import {
   markMatrixPendingEventFailed,
   persistMatrixPendingEncryptedEvent,
 } from "@/lib/db/matrix-pending-events"
+import { abortableDelay } from "../_shared/reconnect-backoff"
+import { unlessAborted } from "@/lib/utils/abort"
 import type { MatrixSyncResponse, MatrixTimelineEvent } from "./parse"
 
 type MatrixMethod = "GET" | "POST" | "PUT"
@@ -47,40 +49,8 @@ export interface MatrixE2EERuntimeOptions {
   }
 }
 
-function delay(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      reject(new DOMException("Aborted", "AbortError"))
-      return
-    }
-    const timeout = setTimeout(resolve, ms)
-    signal.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timeout)
-        reject(new DOMException("Aborted", "AbortError"))
-      },
-      { once: true }
-    )
-  })
-}
-
 function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"))
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(new DOMException("Aborted", "AbortError"))
-    signal.addEventListener("abort", onAbort, { once: true })
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort)
-        resolve(value)
-      },
-      (error) => {
-        signal.removeEventListener("abort", onAbort)
-        reject(error)
-      }
-    )
-  })
+  return unlessAborted(promise, signal, () => new DOMException("Aborted", "AbortError"))
 }
 
 function errorMessage(error: unknown): string {
@@ -451,7 +421,8 @@ export class MatrixE2EERuntime {
         return
       } catch (error) {
         lastError = error
-        if (attempt < 5) await delay(retryDelay(error, attempt), this.abortController.signal)
+        if (attempt < 5)
+          await abortableDelay(retryDelay(error, attempt), this.abortController.signal)
       }
     }
     if (this.stopped) return

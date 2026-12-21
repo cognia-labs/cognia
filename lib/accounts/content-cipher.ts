@@ -1,5 +1,6 @@
 import { decodeBase64Url, encodeBase64Url } from "@/lib/share/encoding"
 import { assertAccountId } from "@/lib/runtime/account-database-name"
+import { isPluginDatabaseOf } from "@/lib/runtime/plugin-database-name"
 
 export interface EncryptedContentEnvelope {
   version: 1
@@ -86,6 +87,7 @@ export class AccountContentCipher implements AccountContentCipherContract {
   private readonly sessionListCache = new Map<string, CachedDecryptedPayload>()
   private readonly sessionListPool: PayloadLruPool
   private readonly hotTablePool: PayloadLruPool
+  private readonly siblings = new Map<string, AccountContentCipher>()
 
   constructor(
     readonly localAccountId: string,
@@ -286,12 +288,37 @@ export class AccountContentCipher implements AccountContentCipherContract {
     return undefined
   }
 
+  /**
+   * Derive a sibling cipher bound to `siblingDatabaseName` sharing this
+   * cipher's non-extractable AES-256-GCM CryptoKey. Strictly scoped to
+   * `${this.databaseName}-*`. Locking this parent cipher synchronously locks
+   * every derived sibling and clears its caches.
+   */
+  deriveSiblingCipher(siblingDatabaseName: string): AccountContentCipher {
+    if (!siblingDatabaseName.startsWith(`${this.databaseName}-`)) {
+      throw new Error(
+        `Sibling database "${siblingDatabaseName}" does not belong to "${this.databaseName}".`
+      )
+    }
+    const existing = this.siblings.get(siblingDatabaseName)
+    if (existing) {
+      this.requireKey()
+      return existing
+    }
+    const key = this.requireKey()
+    const sibling = new AccountContentCipher(this.localAccountId, siblingDatabaseName, key)
+    this.siblings.set(siblingDatabaseName, sibling)
+    return sibling
+  }
+
   lock(): void {
     this.key = null
     this.sessionListPool.entries.clear()
     this.sessionListPool.bytes = 0
     this.hotTablePool.entries.clear()
     this.hotTablePool.bytes = 0
+    for (const sibling of this.siblings.values()) sibling.lock()
+    this.siblings.clear()
   }
 
   private cachePayload(
@@ -342,7 +369,12 @@ export function activateAccountContentCipher(cipher: AccountContentCipher): void
 }
 
 export function getActiveAccountContentCipher(databaseName: string): AccountContentCipher | null {
-  return activeContentCipher?.databaseName === databaseName ? activeContentCipher : null
+  if (!activeContentCipher) return null
+  if (activeContentCipher.databaseName === databaseName) return activeContentCipher
+  if (isPluginDatabaseOf(databaseName, activeContentCipher.databaseName)) {
+    return activeContentCipher.deriveSiblingCipher(databaseName)
+  }
+  return null
 }
 
 export function lockAccountContentCipher(): void {

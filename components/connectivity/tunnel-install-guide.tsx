@@ -25,6 +25,7 @@ import {
   type InstallStep,
 } from "@/lib/connectivity/tunnel-install"
 import { detectDesktopOsFamily, type DesktopOsFamily } from "@/lib/platform/os"
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { openExternal } from "@/lib/tauri/opener"
 import { cn } from "@/lib/utils"
 
@@ -42,9 +43,7 @@ export interface TunnelInstallGuideProps {
   open?: (url: string) => Promise<void>
 }
 
-const defaultCopy = async (text: string) => {
-  await navigator.clipboard.writeText(text)
-}
+const defaultCopy = (text: string) => writeTextToClipboardOrThrow(text)
 
 export function TunnelInstallGuide({
   tool,

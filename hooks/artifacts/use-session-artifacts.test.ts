@@ -150,5 +150,15 @@ describe("useArtifactTabSummaries", () => {
     })
     expect(renders).toBe(rendersAfterMount + 1)
     expect(result.current[a.id]?.title).toBe("Renamed Title")
+
+    act(() => {
+      useArtifactStore.getState().updateArtifact(a.id, { title: "With\0NullByte" })
+    })
+    expect(result.current[a.id]).toMatchObject({
+      id: a.id,
+      type: "code",
+      messageId: "m",
+      title: "With\0NullByte",
+    })
   })
 })

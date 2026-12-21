@@ -49,6 +49,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react"
+import { copyTextToClipboard } from "@/hooks/ui/use-copy"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -509,14 +510,12 @@ function ErrorPageShell({
 
   const handleCopyErrorId = useCallback(async () => {
     if (!error?.digest) return
-    try {
-      await navigator.clipboard.writeText(error.digest)
+    const ok = await copyTextToClipboard(error.digest, { scope: "error" })
+    if (ok) {
       flashCopiedId()
       if (toastsEnabled) {
         toast.success(copy.copyErrorIdSuccess)
       }
-    } catch {
-      /* clipboard denied — silent */
     }
   }, [copy.copyErrorIdSuccess, error, flashCopiedId, toastsEnabled])
 

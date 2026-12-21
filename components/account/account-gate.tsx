@@ -1,5 +1,6 @@
 "use client"
 
+import { toErrorMessage } from "@/lib/utils/common-helpers"
 import type { FormEvent, ReactNode } from "react"
 import { useId, useMemo, useState, useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
@@ -556,12 +557,6 @@ function ErrorText({ children }: { children: ReactNode }) {
       {children}
     </p>
   )
-}
-
-function toErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error) return error.message
-  if (typeof error === "string") return error
-  return fallback
 }
 
 function downloadRecoveryKey(recoveryKey: string): void {

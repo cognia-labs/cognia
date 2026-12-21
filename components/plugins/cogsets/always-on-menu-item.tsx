@@ -1,5 +1,6 @@
 "use client"
 
+import { NOOP_SUBSCRIBE as NEVER_CHANGES } from "@/hooks/ui/use-is-client"
 import { useSyncExternalStore } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
@@ -12,7 +13,6 @@ import { setPluginAlwaysOn } from "@/lib/plugin/cogset/actions"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 import { COGSET_STATE_ID } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
-const NEVER_CHANGES = () => () => {}
 
 /**
  * "Keep always on" for one plugin (ADR-0209): an always-on plugin stays on

@@ -627,16 +627,18 @@ export class EvalProjectService {
   async report(experimentId: string) {
     const db = this.database()
     const status = await this.status(experimentId)
-    const [samples, scores, recommendations, reviewBatches, votes, adjudications] =
-      await Promise.all([
-        db.evalSamples.where("experimentId").equals(experimentId).toArray(),
-        db.evalScores.where("experimentId").equals(experimentId).toArray(),
-        loadCurrentEvalRecommendations(experimentId, db),
-        db.evalReviewBatches.where("experimentId").equals(experimentId).toArray(),
-        db.evalReviewVotes.where("experimentId").equals(experimentId).toArray(),
-        db.evalAdjudications.toArray(),
-      ])
-    const batchIds = new Set(reviewBatches.map((batch) => batch.id))
+    const [samples, scores, recommendations, reviewBatches, votes] = await Promise.all([
+      db.evalSamples.where("experimentId").equals(experimentId).toArray(),
+      db.evalScores.where("experimentId").equals(experimentId).toArray(),
+      loadCurrentEvalRecommendations(experimentId, db),
+      db.evalReviewBatches.where("experimentId").equals(experimentId).toArray(),
+      db.evalReviewVotes.where("experimentId").equals(experimentId).toArray(),
+    ])
+    const batchIds = reviewBatches.map((batch) => batch.id)
+    const adjudications =
+      batchIds.length > 0
+        ? await db.evalAdjudications.where("batchId").anyOf(batchIds).toArray()
+        : []
     return {
       ...status,
       samples,
@@ -645,7 +647,7 @@ export class EvalProjectService {
       review: {
         batches: reviewBatches,
         votes,
-        adjudications: adjudications.filter((item) => batchIds.has(item.batchId)),
+        adjudications,
       },
     }
   }

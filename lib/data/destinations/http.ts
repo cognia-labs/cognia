@@ -11,6 +11,7 @@
 
 import { isTauri } from "@/lib/platform/detect"
 import { connectorsHttpRequest } from "@/lib/connectors/tauri/commands"
+import { lowerHeaders } from "@/lib/utils/headers"
 
 export interface BackupHttpRequest {
   url: string
@@ -29,18 +30,6 @@ export interface BackupHttpResponse {
 export type BackupHttpFn = (request: BackupHttpRequest) => Promise<BackupHttpResponse>
 
 const DEFAULT_TIMEOUT_MS = 60_000
-
-function lowerHeaders(
-  headers: Iterable<[string, string]> | Record<string, unknown>
-): Record<string, string> {
-  const out: Record<string, string> = {}
-  const entries: Iterable<[string, unknown]> =
-    typeof (headers as Iterable<[string, string]>)[Symbol.iterator] === "function"
-      ? (headers as Iterable<[string, string]>)
-      : Object.entries(headers as Record<string, unknown>)
-  for (const [k, v] of entries) out[k.toLowerCase()] = typeof v === "string" ? v : String(v)
-  return out
-}
 
 async function fetchTransport(request: BackupHttpRequest): Promise<BackupHttpResponse> {
   const controller = new AbortController()

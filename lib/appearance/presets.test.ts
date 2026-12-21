@@ -99,4 +99,22 @@ describe("findActiveWallpaper", () => {
     expect(findActiveWallpaper({ enabled: true, activeId: null }, [user])).toBeNull()
     expect(findActiveWallpaper({ enabled: true, activeId: "wp_deleted" }, [user])).toBeNull()
   })
+
+  it("prefers paired activeIds for the requested light/dark variant and falls back to activeId", () => {
+    const paired = {
+      enabled: true,
+      activeId: "preset-gradient-glacier-dark",
+      activeIds: {
+        dark: "preset-gradient-glacier-dark",
+        light: "preset-gradient-glacier-light",
+      },
+    }
+    expect(findActiveWallpaper(paired, [], undefined, "light")?.id).toBe(
+      "preset-gradient-glacier-light"
+    )
+    expect(findActiveWallpaper(paired, [], undefined, "dark")?.id).toBe(
+      "preset-gradient-glacier-dark"
+    )
+    expect(findActiveWallpaper(paired, [], undefined)?.id).toBe("preset-gradient-glacier-dark")
+  })
 })

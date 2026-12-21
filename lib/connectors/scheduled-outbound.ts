@@ -70,7 +70,7 @@ import {
 import { createUnattendedPark } from "@/lib/ai/agent/execution/permissions/unattended-park"
 import type { CapturePermissionDecision } from "@/lib/ai/agent/execution/capture-types"
 import type { OutboundToolPlannerOptions } from "@/lib/policy/action-review/plan-tool-call"
-import { holdExecutionClock } from "@/lib/scheduler/execution-clock"
+import { holdExecutionClock } from "@/lib/execution/execution-clock"
 import {
   AGENT_CAPABILITY_GRANT_SCHEMA_VERSION,
   type AgentCapabilityGrantV1,

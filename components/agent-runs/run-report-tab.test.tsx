@@ -70,10 +70,10 @@ describe("RunReportTab", () => {
    * here and never render, with `audit:slots` green because it scans files
    * rather than the render graph.
    */
-  it("renders the report and its plugin slot", () => {
+  it("renders the report and its plugin slot", async () => {
     render(<RunReportTab row={row()} />)
     expect(screen.getByTestId("report-kpi")).toBeInTheDocument()
-    expect(screen.getByTestId("report-burn")).toBeInTheDocument()
+    expect(await screen.findByTestId("report-burn")).toBeInTheDocument()
     expect(screen.getByTestId("report-taskline")).toBeInTheDocument()
     expect(screen.getByTestId("report-plugin-slot")).toBeInTheDocument()
   })

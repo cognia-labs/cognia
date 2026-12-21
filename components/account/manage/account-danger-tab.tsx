@@ -15,6 +15,7 @@
  *      nothing is destroyed.
  */
 
+import { toErrorMessage } from "@/lib/utils/common-helpers"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
@@ -206,12 +207,6 @@ export function AccountDangerTab({ account, accounts, activeAccountId }: Account
       </div>
     </div>
   )
-}
-
-function toErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error) return error.message
-  if (typeof error === "string") return error
-  return fallback
 }
 
 export default AccountDangerTab

@@ -136,8 +136,7 @@ function outcomeFrom(result: RunControlResult): RunControlOutcome {
   }
 }
 
-export async function dispatchRunControl(input: RunControlDispatch): Promise<RunControlOutcome> {
-  const { action } = input
+function captureDispatchTransport(hostProfile: RunControlDispatch["hostProfile"]) {
   const initialTransport = transport
   const initialRemote = getActiveRemoteTransport()
   const configGeneration = getCompanionConfigGeneration()
@@ -146,9 +145,17 @@ export async function dispatchRunControl(input: RunControlDispatch): Promise<Run
     getActiveRemoteTransport() === initialRemote &&
     getCompanionConfigGeneration() === configGeneration
   const remoteHost =
-    input.hostProfile === "mobile-companion" ||
-    input.hostProfile === "cloud-companion" ||
+    hostProfile === "mobile-companion" ||
+    hostProfile === "cloud-companion" ||
     initialRemote !== null
+  return { initialTransport, initialRemote, sameHost, remoteHost }
+}
+
+export async function dispatchRunControl(input: RunControlDispatch): Promise<RunControlOutcome> {
+  const { action } = input
+  const { initialTransport, initialRemote, sameHost, remoteHost } = captureDispatchTransport(
+    input.hostProfile
+  )
   try {
     const reviewing = action === "approve" || action === "deny"
     if (reviewing && input.reviewedRun && input.reviewedRun.id !== input.runId) {
@@ -257,17 +264,9 @@ const KNOWN_CONTROL_OUTCOME_REASONS: ReadonlySet<RunControlOutcomeReason> = new 
 export async function dispatchInterruptApproval(
   input: InterruptApprovalDispatch
 ): Promise<RunControlOutcome> {
-  const initialTransport = transport
-  const initialRemote = getActiveRemoteTransport()
-  const configGeneration = getCompanionConfigGeneration()
-  const sameHost = () =>
-    transport === initialTransport &&
-    getActiveRemoteTransport() === initialRemote &&
-    getCompanionConfigGeneration() === configGeneration
-  const remoteHost =
-    input.hostProfile === "mobile-companion" ||
-    input.hostProfile === "cloud-companion" ||
-    initialRemote !== null
+  const { initialTransport, initialRemote, sameHost, remoteHost } = captureDispatchTransport(
+    input.hostProfile
+  )
   if (!remoteHost) {
     return dispatchRunControl({
       runId: input.runId,

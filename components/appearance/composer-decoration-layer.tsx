@@ -61,43 +61,15 @@ export interface ComposerDecorationLayerProps {
 }
 
 /**
- * Resolve the active composer decoration's subtle focus-within halo color for
- * the current theme variant, or `undefined` when inactive / under High Contrast.
+ * Shared reactive hook resolving the active composer decoration + resolved theme
+ * variant for both `<ComposerCornerFrost />` (inside `<ComposerBox>`) and
+ * `<ComposerDecorationLayer />` (on `ComposerFusedWrapper`).
  */
-export function useComposerDecorationGlow(
+function useActiveComposerDecoration(
   seasonalEffects: Partial<SeasonalEffectsSettings> | null | undefined,
   highContrast: "off" | "light" | "dark" = "off"
-): string | undefined {
+) {
   const { resolvedTheme } = useTheme()
-  const decorations = useSyncExternalStore(
-    subscribeComposerDecorations,
-    listComposerDecorations,
-    getServerDecorations
-  )
-
-  const merged = { ...DEFAULT_SEASONAL_EFFECTS, ...(seasonalEffects ?? {}) }
-  if (!merged.enabled || !merged.composerDecorationId) return undefined
-  if (highContrast === "light" || highContrast === "dark") return undefined
-
-  const decoration = decorations.find((item) => item.id === merged.composerDecorationId)
-  if (!decoration?.focusGlowColor) return undefined
-  const variant: "light" | "dark" = resolvedTheme === "light" ? "light" : "dark"
-  return decoration.focusGlowColor[variant]
-}
-
-export function ComposerDecorationLayer({
-  seasonalEffects,
-  highContrast = "off",
-  onToggleHideSnow,
-  radiusPx,
-  contextFraction,
-  suppressTopCap = false,
-}: ComposerDecorationLayerProps) {
-  const t = useTranslations("settings.appearance.seasonal")
-  const { resolvedTheme } = useTheme()
-  const { reduce } = useFlowMotion()
-  const canvasRef = useRef<HTMLCanvasElement | null>(null)
-
   const decorations = useSyncExternalStore(
     subscribeComposerDecorations,
     listComposerDecorations,
@@ -118,7 +90,95 @@ export function ComposerDecorationLayer({
   const isHighContrast = highContrast === "light" || highContrast === "dark"
   const active = merged.enabled && Boolean(decoration) && !isHighContrast
   const variant: "light" | "dark" = resolvedTheme === "light" ? "light" : "dark"
-  const snowVisible = active && !merged.hideComposerSnow
+
+  return { merged, decoration, active, variant }
+}
+
+/**
+ * Resolve the active composer decoration's subtle focus-within halo color for
+ * the current theme variant, or `undefined` when inactive / under High Contrast.
+ */
+export function useComposerDecorationGlow(
+  seasonalEffects: Partial<SeasonalEffectsSettings> | null | undefined,
+  highContrast: "off" | "light" | "dark" = "off"
+): string | undefined {
+  const { decoration, active, variant } = useActiveComposerDecoration(seasonalEffects, highContrast)
+  if (!active || !decoration?.focusGlowColor) return undefined
+  return decoration.focusGlowColor[variant]
+}
+
+export interface ComposerCornerFrostProps {
+  seasonalEffects?: Partial<SeasonalEffectsSettings> | null
+  highContrast?: "off" | "light" | "dark"
+  radiusPx: number
+}
+
+/**
+ * Layer 1 corner frost rendered inside `<ComposerBox>` at `z-0` so frost art
+ * clips to `<ComposerBox>`'s own rounded corners, stays behind the textarea and
+ * send/draft buttons, and never stretches over fused decision/work decks.
+ */
+export function ComposerCornerFrost({
+  seasonalEffects,
+  highContrast = "off",
+  radiusPx,
+}: ComposerCornerFrostProps) {
+  const { decoration, active, variant } = useActiveComposerDecoration(seasonalEffects, highContrast)
+  if (!active || !decoration?.corners) return null
+
+  return (
+    <div
+      aria-hidden="true"
+      data-testid="composer-corner-frost"
+      className="pointer-events-none absolute inset-0 z-0 overflow-hidden select-none"
+      style={{ borderRadius: `${radiusPx}px` }}
+    >
+      {decoration.corners.topRight ? (
+        // eslint-disable-next-line @next/next/no-img-element -- static data URL or contained plugin asset
+        <img
+          src={decoration.corners.topRight[variant]}
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute top-0 right-0 select-none"
+          style={{
+            width: `${decoration.corners.topRight.width}px`,
+            height: `${decoration.corners.topRight.height}px`,
+          }}
+        />
+      ) : null}
+      {decoration.corners.bottomLeft ? (
+        // eslint-disable-next-line @next/next/no-img-element -- static data URL or contained plugin asset
+        <img
+          src={decoration.corners.bottomLeft[variant]}
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute bottom-0 left-0 select-none"
+          style={{
+            width: `${decoration.corners.bottomLeft.width}px`,
+            height: `${decoration.corners.bottomLeft.height}px`,
+          }}
+        />
+      ) : null}
+    </div>
+  )
+}
+
+export function ComposerDecorationLayer({
+  seasonalEffects,
+  highContrast = "off",
+  onToggleHideSnow,
+  contextFraction,
+  suppressTopCap = false,
+}: ComposerDecorationLayerProps) {
+  const t = useTranslations("settings.appearance.seasonal")
+  const { reduce } = useFlowMotion()
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const { merged, decoration, active, variant } = useActiveComposerDecoration(
+    seasonalEffects,
+    highContrast
+  )
+
+  const snowVisible = active && !merged.hideComposerSnow && !suppressTopCap
   const particlesActive = Boolean(snowVisible && decoration?.localParticles && !reduce)
 
   // Keep live render params in a ref so slider/theme updates adjust smoothly
@@ -246,49 +306,15 @@ export function ComposerDecorationLayer({
 
   return (
     <>
-      {/* Layer 1: Corner art clipped cleanly to the composer card radius */}
-      {decoration.corners ? (
-        <div
-          aria-hidden="true"
-          data-testid="composer-corner-frost"
-          className="pointer-events-none absolute inset-0 z-[1] overflow-hidden select-none"
-          style={{ borderRadius: `${radiusPx}px` }}
-        >
-          {decoration.corners.topRight ? (
-            // eslint-disable-next-line @next/next/no-img-element -- static data URL or contained plugin asset
-            <img
-              src={decoration.corners.topRight[variant]}
-              alt=""
-              aria-hidden="true"
-              className="pointer-events-none absolute top-0 right-0 select-none"
-              style={{
-                width: `${decoration.corners.topRight.width}px`,
-                height: `${decoration.corners.topRight.height}px`,
-              }}
-            />
-          ) : null}
-          {decoration.corners.bottomLeft ? (
-            // eslint-disable-next-line @next/next/no-img-element -- static data URL or contained plugin asset
-            <img
-              src={decoration.corners.bottomLeft[variant]}
-              alt=""
-              aria-hidden="true"
-              className="pointer-events-none absolute bottom-0 left-0 select-none"
-              style={{
-                width: `${decoration.corners.bottomLeft.width}px`,
-                height: `${decoration.corners.bottomLeft.height}px`,
-              }}
-            />
-          ) : null}
-        </div>
-      ) : null}
-
-      {/* Layer 2: Top-rim snowdrift / cap seated flush on the composer top edge */}
-      {topCap && snowVisible && !suppressTopCap ? (
+      {/* Layer 2: Top-rim snowdrift / cap seated flush on the composer top edge.
+          Suppressed cleanly via CSS :has() whenever a host run-status bar or
+          plugin deck renders visible content above the composer, as well as
+          explicit decision/work decks. */}
+      {topCap && snowVisible ? (
         <div
           aria-hidden="true"
           data-testid="composer-top-rim-cap"
-          className="pointer-events-none absolute z-10 origin-bottom transition-transform duration-200 select-none"
+          className="pointer-events-none absolute z-10 origin-bottom transition-transform duration-200 select-none group-has-[[data-slot='composer-plugin-deck']>*]/composer:hidden group-has-[[data-slot='composer-run-status']>*]/composer:hidden"
           style={{
             left: `${topCap.insetPx ?? 10}px`,
             right: `${topCap.insetPx ?? 10}px`,
@@ -313,16 +339,16 @@ export function ComposerDecorationLayer({
           ref={canvasRef}
           aria-hidden="true"
           data-testid="composer-local-snow-canvas"
-          className="pointer-events-none absolute -top-[116px] -right-[22px] -left-[22px] z-[9] h-[136px] w-[calc(100%+44px)] select-none"
+          className="pointer-events-none absolute -top-[116px] -right-[22px] -left-[22px] z-[9] h-[136px] w-[calc(100%+44px)] select-none group-has-[[data-slot='composer-plugin-deck']>*]/composer:hidden group-has-[[data-slot='composer-run-status']>*]/composer:hidden"
         />
       ) : null}
 
       {/* Hover-reveal Hide snow / Show snow pill (Antigravity signature control).
-          When hidden on fine-pointer desktops the button stays pointer-events-none
-          so clicks above the composer pass through to chat messages; hover over
-          the composer (or touch devices via hover:none) enables interaction cleanly. */}
-      {decoration.localParticles && allowHoverHide && onToggleHideSnow ? (
-        <div className="pointer-events-none absolute -top-10 right-0 z-20 flex h-10 items-start justify-end pt-1 pr-1 group-hover/composer:pointer-events-auto">
+          Outer wrapper stays permanently pointer-events-none so it never blocks
+          clicks in the band above the composer; only the tight button itself
+          becomes interactive on hover, keyboard focus, or touch (hover:none). */}
+      {decoration.localParticles && allowHoverHide && onToggleHideSnow && !suppressTopCap ? (
+        <div className="pointer-events-none absolute right-1 bottom-full z-20 flex w-fit items-end justify-end pb-1.5 group-has-[[data-slot='composer-plugin-deck']>*]/composer:hidden group-has-[[data-slot='composer-run-status']>*]/composer:hidden">
           <Button
             type="button"
             variant="outline"

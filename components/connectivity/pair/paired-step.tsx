@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import {
   ActivityIcon,
@@ -160,19 +160,39 @@ export function PairedStep({
     }
   }, [recordFailure, recordSuccess])
 
+  const smokeCleanupRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    return () => {
+      smokeCleanupRef.current?.()
+      smokeCleanupRef.current = null
+    }
+  }, [])
+
   const onSubscribeSmoke = useCallback(() => {
+    smokeCleanupRef.current?.()
     let lastFrame: unknown = null
+    let settled = false
     const unsub = transport.subscribe(SMOKE_WS_CHANNEL, (payload) => {
       lastFrame = payload
       setSmoke((prev) => ({ ...prev, ws: payload }))
     })
-    setTimeout(() => {
+    const timer = window.setTimeout(() => {
+      if (settled) return
+      settled = true
       unsub()
+      smokeCleanupRef.current = null
       setSmoke((prev) => ({
         ...prev,
         ws: prev.ws ?? lastFrame ?? "(no frame within 5s — connection alone counts as smoke)",
       }))
     }, 5000)
+    smokeCleanupRef.current = () => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timer)
+      unsub()
+    }
   }, [])
 
   const onSignOut = useCallback(async () => {

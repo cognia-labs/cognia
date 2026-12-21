@@ -14,11 +14,11 @@ import {
   getLocalDeviceConsoleLabel,
 } from "./device-identity"
 
-jest.mock("@/lib/tauri", () => ({
+jest.mock("@/lib/platform/detect", () => ({
   isTauri: jest.fn(() => false),
 }))
 
-import { isTauri } from "@/lib/tauri"
+import { isTauri } from "@/lib/platform/detect"
 
 const mockIsTauri = isTauri as jest.Mock
 

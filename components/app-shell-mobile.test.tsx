@@ -809,10 +809,10 @@ describe("<AppShellMobile />", () => {
   })
 
   describe("non-chat guilds picked in the drawer's rail", () => {
-    it("renders the canvas in place of the chat pane, titled Canvas", () => {
+    it("renders the canvas in place of the chat pane, titled Canvas", async () => {
       selectedGuild = { kind: "canvas" }
       render(<AppShellMobile />)
-      expect(screen.getByTestId("canvas-shell-stub")).toBeInTheDocument()
+      expect(await screen.findByTestId("canvas-shell-stub")).toBeInTheDocument()
       expect(screen.queryByTestId("chat-pane")).toBeNull()
       expect(screen.getByTestId("mobile-active-title")).toHaveTextContent("canvas")
     })
@@ -1468,7 +1468,7 @@ describe("<AppShellMobile />", () => {
     expect(welcomeNoticesRef.current).toBe(true)
   })
 
-  it("renders the active session title in the top bar", () => {
+  it("renders the active session title in the top bar without mounting closed share controls", () => {
     sessionsRef.current = [
       {
         id: "s-1",
@@ -1481,7 +1481,7 @@ describe("<AppShellMobile />", () => {
     activeSessionId = "s-1"
     render(<AppShellMobile />)
     expect(screen.getByTestId("mobile-active-title")).toHaveTextContent("Greetings")
-    expect(screen.getByTestId("shared-mobile-controls")).toHaveTextContent("s-1")
+    expect(screen.queryByTestId("shared-mobile-controls")).toBeNull()
   })
 
   it("spends no row on a private conversation's sharing — ⋮ → Share… → Invite people opens its sheet", async () => {
@@ -1492,17 +1492,15 @@ describe("<AppShellMobile />", () => {
     const user = userEvent.setup()
     render(<AppShellMobile />)
     expect(screen.queryByTestId("mobile-shared-session-strip")).not.toBeInTheDocument()
-    const panel = screen.getByTestId("shared-mobile-controls")
-    expect(panel).toHaveAttribute("data-trigger", "none")
-    expect(panel).toHaveAttribute("data-open", "false")
+    expect(screen.queryByTestId("shared-mobile-controls")).toBeNull()
     await user.click(screen.getByTestId("mobile-actions-trigger"))
     await user.click(await screen.findByTestId("mobile-action-share"))
     expect(await screen.findByTestId("mobile-share-sheet-stub")).toBeInTheDocument()
     expect(screen.getByTestId("mobile-share-invite-reason")).toHaveTextContent("")
     await user.click(screen.getByTestId("mobile-share-invite-stub"))
-    await waitFor(() =>
-      expect(screen.getByTestId("shared-mobile-controls")).toHaveAttribute("data-open", "true")
-    )
+    const panel = await screen.findByTestId("shared-mobile-controls")
+    expect(panel).toHaveAttribute("data-trigger", "none")
+    expect(panel).toHaveAttribute("data-open", "true")
     expect(screen.queryByTestId("single-export-dialog")).toBeNull()
   })
 
@@ -1527,7 +1525,7 @@ describe("<AppShellMobile />", () => {
     const user = userEvent.setup()
     render(<AppShellMobile />)
     const strip = screen.getByTestId("mobile-shared-session-strip")
-    expect(within(strip).getByTestId("shared-mobile-controls")).toHaveAttribute(
+    expect(await within(strip).findByTestId("shared-mobile-controls")).toHaveAttribute(
       "data-trigger",
       "inline"
     )
@@ -1785,9 +1783,12 @@ describe("<AppShellMobile />", () => {
       expect(await screen.findByTestId("char-picker")).toBeInTheDocument()
     })
 
-    it("hands a picked character to the welcome draft instead of creating a conversation", () => {
+    it("hands a picked character to the welcome draft instead of creating a conversation", async () => {
       characterPickerProps.length = 0
+      const user = userEvent.setup()
       render(<AppShellMobile />)
+      await user.click(screen.getByTestId("welcome-character-entry"))
+      await screen.findByTestId("char-picker")
       expect(characterPickerProps.at(-1)?.onPick).toBe(mockPickWelcomeCharacter)
     })
   })

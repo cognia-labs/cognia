@@ -10,7 +10,7 @@
 // snapshot so the restore dialog and history can show which device produced
 // it (see `BackupManifestV3.device`).
 
-import { isTauri } from "@/lib/tauri"
+import { isTauri } from "@/lib/platform/detect"
 import { getDevicePlatform } from "@/lib/connectivity/device-platform"
 import { getDeviceInfo } from "@/lib/capacitor/device"
 

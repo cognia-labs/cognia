@@ -1,6 +1,6 @@
 "use client"
 
-import { useSyncExternalStore } from "react"
+import { useCallback, useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -21,6 +21,14 @@ export function ProjectFileReviewPanel({ resourceKey }: { resourceKey: string })
     subscribeProjectFileProposals,
     () => getProjectFileProposal(resourceKey),
     () => null
+  )
+  const handleAccept = useCallback(
+    (id: string) => setProjectFileProposalItemStatus(resourceKey, id, "accepted"),
+    [resourceKey]
+  )
+  const handleReject = useCallback(
+    (id: string) => setProjectFileProposalItemStatus(resourceKey, id, "rejected"),
+    [resourceKey]
   )
 
   if (!proposal) {
@@ -47,8 +55,8 @@ export function ProjectFileReviewPanel({ resourceKey }: { resourceKey: string })
               key={item.id}
               item={item}
               disabled={proposal.review.isStale || applied}
-              onAccept={(id) => setProjectFileProposalItemStatus(resourceKey, id, "accepted")}
-              onReject={(id) => setProjectFileProposalItemStatus(resourceKey, id, "rejected")}
+              onAccept={handleAccept}
+              onReject={handleReject}
             />
           ))}
         </div>

@@ -95,6 +95,7 @@ class Calculator:
       const cls = symbols.find((s) => s.name === "Calculator")
       expect(cls).toBeDefined()
       expect(cls?.kind).toBe("class")
+      expect(symbols.find((s) => s.name === "__init__")).toBeUndefined()
     })
 
     it("should parse variables", () => {

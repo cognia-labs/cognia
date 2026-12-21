@@ -1377,6 +1377,28 @@ export async function resolveSessionAsideReadOnly(
 }
 
 export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<SendOptions> {
+  const remoteWorkspace = ctx.session?.id
+    ? (await import("@/lib/task-workspace/remote-workflow")).remoteWorkflowSession(ctx.session.id)
+    : undefined
+  if (remoteWorkspace) {
+    // A graph lease carries no local filesystem or external server authority.
+    ctx = {
+      ...ctx,
+      activeProject: null,
+      referencedPaths: [],
+      bundleRoots: [],
+      trustedWorkspaceRoots: [],
+      capabilityGrants: [
+        ...(ctx.capabilityGrants ?? []),
+        {
+          schemaVersion: 1,
+          source: { kind: "workflow" },
+          tools: { restrictTo: [...remoteWorkspace.tools] },
+          mcpServers: { only: [] },
+        },
+      ],
+    }
+  }
   if (ctx.executionIdentity?.runId === "") {
     ctx = { ...ctx, executionIdentity: { ...ctx.executionIdentity, runId: undefined } }
   }
@@ -2725,8 +2747,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // (ahead of the system-prompt assembly) because project instruction discovery
   // below keys off it. The composer / settings UI resolve through the same
   // helper so what the user sees always matches what the send uses.
-  let cwd =
-    scratchWorkspace && session?.executionContext
+  let cwd = remoteWorkspace
+    ? undefined
+    : scratchWorkspace && session?.executionContext
       ? resolveSessionWorkspaceRoot(session.executionContext)
       : resolveEffectiveCwd({
           // A lightweight SSH workspace has no directory here (ADR-0082 D1.2):
@@ -2746,7 +2769,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
           characterWorkingDir: character?.workingDir,
           defaultWorkingDir: appSettings?.defaultWorkingDir,
         })
-  if (scratchWorkspace && !cwd) {
+  if (!remoteWorkspace && scratchWorkspace && !cwd) {
     throw new Error("The session scratch workspace has no materialized primary root.")
   }
   // On an always-on Host a workspace whose folder is not here runs in a clone
@@ -3661,6 +3684,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     }
   }
 
+  // The lease exposes at most three graph tools and a dispatcher. Keep them
+  // discoverable without a second, ungranted tool-search call.
+  if (remoteWorkspace?.providerId) opts.alwaysLoadTools = [...remoteWorkspace.tools]
   if (a2uiEnabled && !minimal) {
     // The a2ui module's section: the protocol, plus the component types the
     // agent's own catalog (`Character.a2uiCatalogId`) or app default catalog adds.
@@ -4158,6 +4184,16 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
           present.add(entry.name)
           combined.push(entry)
         }
+      }
+      if (remoteWorkspace?.providerId) {
+        const { workflowManifest } = await import("@/lib/plugin/bridge/remote-workflow-tools")
+        const dispatch = combined.filter(
+          (entry) =>
+            entry.name === "dispatch_agent" &&
+            entry.pluginId === "cognia-dispatch-agent" &&
+            remoteWorkspace.tools.includes("mcp__cognia-plugin-tools__dispatch_agent")
+        )
+        combined.splice(0, combined.length, ...dispatch, ...workflowManifest(remoteWorkspace))
       }
       if (combined.length > 0) opts.pluginTools = combined
     } catch (err) {
@@ -5202,6 +5238,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         console.warn("workflow-editor copilot not installed: no module provides it")
       }
     } catch (err) {
+      if (remoteWorkspace) throw err
       console.warn("workflow-editor copilot prompt installation failed:", err)
     }
   } else if (session?.kind === "team") {
@@ -6047,7 +6084,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     }
   }
 
-  if (asideBinding && asideRuntime?.runtimeRef.kind === "builtin") {
+  if (remoteWorkspace || (asideBinding && asideRuntime?.runtimeRef.kind === "builtin")) {
     // Standalone executes this manifest directly instead of consuming the
     // resolved tool filters, including when this aside has been unlocked.
     const allowed = opts.allowedTools ? new Set(opts.allowedTools) : undefined
@@ -6061,6 +6098,13 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     })
   }
 
+  if (
+    remoteWorkspace?.providerId &&
+    !opts.pluginTools?.some(
+      (tool) => tool.name === "wf_read_graph" && tool.pluginId === remoteWorkspace.providerId
+    )
+  )
+    throw new Error("Workflow reader unavailable under this turn's tool policy")
   if (readOnlyAside && asideRuntime?.runtimeRef.kind === "builtin") {
     // The standalone engine executes the manifest directly; it does not read
     // allowedTools. The native SDK treats allowedTools as auto-approval, so
@@ -6827,6 +6871,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     ctx.onLocalRunAdmission(async (preflight) => {
       // Resolve a fresh dispatch snapshot from the Host's narrowed authority.
       // The preflight may already be retained by other consumers.
+      remoteWorkspace?.assertLive()
       const admitted = {
         ...preflight,
         personalEgressFenced:
@@ -6842,5 +6887,6 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   } else {
     finalizeWindowTurn?.(opts)
   }
+  remoteWorkspace?.assertLive()
   return opts
 }

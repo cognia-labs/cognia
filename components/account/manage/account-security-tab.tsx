@@ -11,6 +11,7 @@
  *   explanation instead: locking it would be undone by the next reload.
  */
 
+import { toErrorMessage } from "@/lib/utils/common-helpers"
 import { useState, type FormEvent } from "react"
 import { useTranslations } from "next-intl"
 import { KeyRoundIcon, LockKeyholeIcon } from "lucide-react"
@@ -309,12 +310,6 @@ export function AccountSecurityTab({ account }: AccountSecurityTabProps) {
       )}
     </div>
   )
-}
-
-function toErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error) return error.message
-  if (typeof error === "string") return error
-  return fallback
 }
 
 export default AccountSecurityTab

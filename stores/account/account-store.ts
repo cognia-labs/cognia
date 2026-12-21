@@ -76,6 +76,7 @@ import { withLockoutCleared } from "@/lib/accounts/quick-unlock/types"
 import type { QuickUnlockMethod } from "@/lib/accounts/quick-unlock/types"
 import { removeNativeBiometricSecret } from "@/lib/accounts/quick-unlock/native-biometric"
 import { withFusionDatabase } from "@/lib/router-fusion/gate/database-name"
+import { deletePluginDatabasesForMain } from "@/lib/db/plugin-databases"
 import { purgeAccountAppData } from "@/lib/tauri/account-app-data"
 import {
   AccountUnlockError,
@@ -2365,8 +2366,14 @@ function assertPasswordProvided(password: string | undefined): asserts password 
   }
 }
 
-/** Delete an account's databases, the Router + Fusion ledger beside the encrypted one included. */
+/** Delete an account's databases, including per-plugin siblings and the Router + Fusion ledger. */
 export async function dropDexieAccountDatabase(localAccountId: string): Promise<void> {
+  for (const mainName of [
+    accountDatabaseName(localAccountId),
+    encryptedAccountDatabaseName(localAccountId),
+  ]) {
+    await deletePluginDatabasesForMain(mainName, { verifyDeleted: true })
+  }
   for (const databaseName of [
     accountDatabaseName(localAccountId),
     ...withFusionDatabase(encryptedAccountDatabaseName(localAccountId)),

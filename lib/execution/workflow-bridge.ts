@@ -338,25 +338,72 @@ let stopAgentStateBridge: (() => void) | null = null
 export function startWorkflowExecutionBridge(): () => void {
   if (subscription) return stopWorkflowExecutionBridge
   stopAgentStateBridge = startAgentStateExecutionBridge()
+  // Track terminal runs whose terminal event has ALREADY been projected so
+  // liveQuery ticks do not re-read every historical run's event log or re-query
+  // subscriptions. Pruned against live run ids on each tick.
+  const settledTerminalSignatures = new Map<string, string>()
+  const TERMINAL_EVENT_TYPES = new Set(["run_completed", "run_failed", "run_cancelled"])
   // `Dexie.liveQuery`, not a named `liveQuery` import: dexie's CJS build makes
   // `liveQuery` non-enumerable, so SWC's wildcard interop drops it the moment a
   // module also imports the `Dexie` default. See `lib/db/outbound-jobs.ts`.
   subscription = Dexie.liveQuery(async () => {
-    const runs = await getDb().workflowRuns.toArray()
-    const rows = await Promise.all(
-      runs.map(async (run) => ({
-        run,
-        events: await getDb().workflowRunEvents.where("runId").equals(run.id).toArray(),
-        subscriptions: await listForWorkflow(run.workflowId),
-      }))
+    const db = getDb()
+    const runs = await db.workflowRuns.toArray()
+    const activeRunIds = new Set(runs.map((run) => run.id))
+    for (const id of settledTerminalSignatures.keys()) {
+      if (!activeRunIds.has(id)) settledTerminalSignatures.delete(id)
+    }
+    const uniqueWorkflowIds = [...new Set(runs.map((run) => run.workflowId))]
+    const subsByWorkflow = new Map<string, Awaited<ReturnType<typeof listForWorkflow>>>()
+    await Promise.all(
+      uniqueWorkflowIds.map(async (workflowId) => {
+        subsByWorkflow.set(workflowId, await listForWorkflow(workflowId))
+      })
+    )
+    const rows: Array<{
+      run: WorkflowRunRow
+      events: WorkflowRunEventRow[]
+      subscriptions: WorkflowFanoutSubscriptionRow[]
+      terminalSignature?: string
+    }> = []
+    await Promise.all(
+      runs.map(async (run) => {
+        const subscriptions = subsByWorkflow.get(run.workflowId) ?? []
+        const isTerminal =
+          run.status === "succeeded" || run.status === "failed" || run.status === "cancelled"
+        const candidateSignature = isTerminal
+          ? `${run.status}:${run.completedAt ?? ""}:${subscriptions.map((s) => `${s.id}:${s.updatedAt}`).join(",")}`
+          : undefined
+        if (candidateSignature && settledTerminalSignatures.get(run.id) === candidateSignature) {
+          return
+        }
+        const events = await db.workflowRunEvents.where("runId").equals(run.id).toArray()
+        // Only cache the terminal signature once the durable terminal event is
+        // present — orchestrator/cancel-run commit `workflowRuns.status` before
+        // appending `run_completed`/`run_failed`/`run_cancelled`.
+        const hasTerminalEvent =
+          isTerminal && events.some((ev) => TERMINAL_EVENT_TYPES.has(ev.type))
+        rows.push({
+          run,
+          events,
+          subscriptions,
+          terminalSignature: hasTerminalEvent ? candidateSignature : undefined,
+        })
+      })
     )
     return rows
   }).subscribe({
     next(rows) {
       for (const row of rows) {
-        void syncWorkflowExecutionRun(row.run, row.events, row.subscriptions).catch((error) => {
-          console.error(`[workflow-execution-bridge] sync failed for run=${row.run.id}`, error)
-        })
+        void syncWorkflowExecutionRun(row.run, row.events, row.subscriptions)
+          .then(() => {
+            if (row.terminalSignature) {
+              settledTerminalSignatures.set(row.run.id, row.terminalSignature)
+            }
+          })
+          .catch((error) => {
+            console.error(`[workflow-execution-bridge] sync failed for run=${row.run.id}`, error)
+          })
       }
     },
     error(error) {

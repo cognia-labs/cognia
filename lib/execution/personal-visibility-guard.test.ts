@@ -39,7 +39,6 @@ const REVIEWED_SITES: Record<string, string> = {
   "cli/src/cli/handoff-cmd.ts":
     "buildHandoffContext:2;complete:1;prepareCliPersonalMessages:1;prepareHandoffContext:1;readTranscript:3",
   "cli/src/cli/run-command.ts": "resume:sdkSessionId:2",
-  "cli/src/serve/persistence/binary-prefetch.ts": "complete:1",
   "cli/src/tui/clipboard-image.ts": "complete:1",
   "cli/src/tui/components/App.tsx": "iterTranscriptEntries:1",
   "cli/src/tui/components/app/use-apply-effect.ts": "resumeSession:1",

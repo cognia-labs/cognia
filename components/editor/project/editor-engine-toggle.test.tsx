@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { TooltipProvider } from "@/components/ui/tooltip"
 
 jest.mock("next-intl", () => ({ useTranslations: () => (k: string) => k }))
 jest.mock("sonner", () => ({ toast: { error: jest.fn(), info: jest.fn() } }))
@@ -61,18 +62,18 @@ const renderToggle = (
   // means the caller wants the selector.
   const onProIdeProfileChange =
     props.onProIdeProfileChange === null ? undefined : (props.onProIdeProfileChange ?? jest.fn())
-  // Rendered bare on purpose: the toggle carries its own TooltipProvider, so a
-  // host that forgot to mount one gets a working tooltip rather than a crash.
   render(
-    <EditorEngineToggle
-      value={props.value ?? "monaco"}
-      onChange={onChange}
-      proIdeSupport={props.proIdeSupport ?? "supported"}
-      projectRoot="/work/proj"
-      proIdeProfile={props.proIdeProfile ?? "managed"}
-      onProIdeProfileChange={onProIdeProfileChange}
-      labelClassName={props.labelClassName}
-    />
+    <TooltipProvider>
+      <EditorEngineToggle
+        value={props.value ?? "monaco"}
+        onChange={onChange}
+        proIdeSupport={props.proIdeSupport ?? "supported"}
+        projectRoot="/work/proj"
+        proIdeProfile={props.proIdeProfile ?? "managed"}
+        onProIdeProfileChange={onProIdeProfileChange}
+        labelClassName={props.labelClassName}
+      />
+    </TooltipProvider>
   )
   return { onChange, onProIdeProfileChange }
 }

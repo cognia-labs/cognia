@@ -22,7 +22,8 @@
 
 import { connectorsHttpRequest } from "@/lib/connectors/tauri/commands"
 import { parseRetryAfter } from "@/lib/updates/backoff"
-import { reconnectBackoffMs } from "../_shared/reconnect-backoff"
+import { unlessAborted } from "@/lib/utils/abort"
+import { abortableDelay, reconnectBackoffMs } from "../_shared/reconnect-backoff"
 import { normalizeHomeserver } from "./auth"
 import type { MatrixSyncResponse, MatrixTimelineEvent } from "./parse"
 
@@ -88,42 +89,9 @@ export interface MatrixRoomEvent {
   event: MatrixTimelineEvent
 }
 
-/** Delay `ms`; rejects if `signal` fires first. */
-function delay(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    if (signal.aborted) {
-      reject(new DOMException("Aborted", "AbortError"))
-      return
-    }
-    const onAbort = () => {
-      clearTimeout(tid)
-      reject(new DOMException("Aborted", "AbortError"))
-    }
-    const tid = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort)
-      resolve()
-    }, ms)
-    signal.addEventListener("abort", onAbort, { once: true })
-  })
-}
-
 /** Stop awaiting a non-cancellable Tauri request as soon as the adapter stops. */
 function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"))
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(new DOMException("Aborted", "AbortError"))
-    signal.addEventListener("abort", onAbort, { once: true })
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort)
-        resolve(value)
-      },
-      (error) => {
-        signal.removeEventListener("abort", onAbort)
-        reject(error)
-      }
-    )
-  })
+  return unlessAborted(promise, signal, () => new DOMException("Aborted", "AbortError"))
 }
 
 /** Retry a local admission step without advancing /sync or blocking stop(). */
@@ -142,7 +110,7 @@ export async function retrySyncStep<T>(
     } catch (error) {
       if (signal.aborted || error instanceof MatrixSyncAuthError) throw error
       onRetry(error)
-      await delay(reconnectBackoffMs(300, attempts), signal)
+      await abortableDelay(reconnectBackoffMs(300, attempts), signal)
     }
   }
 }
@@ -189,7 +157,7 @@ async function backfillGap(
   for (let page = 0; !signal.aborted; page += 1) {
     if (cursors.has(from)) throw new Error("Matrix gap backfill made no progress")
     cursors.add(from)
-    if (page > 0 && page % BACKFILL_PAGE_CAP === 0) await delay(backoffBaseMs, signal)
+    if (page > 0 && page % BACKFILL_PAGE_CAP === 0) await abortableDelay(backoffBaseMs, signal)
     const params = new URLSearchParams({ from, dir: "b", limit: String(BACKFILL_PAGE_LIMIT) })
     if (since) params.set("to", since)
     const resp = await abortable(
@@ -308,7 +276,7 @@ export async function* startMatrixSync(opts: MatrixSyncOptions): AsyncGenerator<
             // Transient (network, keyring): back off and retry rather than
             // pushing the user into re-authentication over a flaky connection.
             attempts += 1
-            await delay(reconnectBackoffMs(backoffBaseMs, attempts), opts.signal)
+            await abortableDelay(reconnectBackoffMs(backoffBaseMs, attempts), opts.signal)
             continue
           }
           throw new MatrixSyncAuthError(`Matrix sync auth failed: ${detail} — ${refreshed.error}`)
@@ -324,7 +292,7 @@ export async function* startMatrixSync(opts: MatrixSyncOptions): AsyncGenerator<
         const retryAfterMs =
           parseRetryAfter(retryAfter, Date.now()) ??
           (typeof body.retry_after_ms === "number" ? body.retry_after_ms : 5_000)
-        await delay(retryAfterMs, opts.signal)
+        await abortableDelay(retryAfterMs, opts.signal)
         continue
       }
       if (!body.next_batch) throw new Error(`Matrix sync: ${body.error ?? "missing next_batch"}`)
@@ -415,7 +383,7 @@ export async function* startMatrixSync(opts: MatrixSyncOptions): AsyncGenerator<
         opts.logger?.warn("matrix:sync cursor held for encrypted-event recovery", {
           nextBatch,
         })
-        await delay(1_000, opts.signal)
+        await abortableDelay(1_000, opts.signal)
       } else {
         since = nextBatch
         opts.onNextBatch?.(nextBatch)
@@ -427,7 +395,7 @@ export async function* startMatrixSync(opts: MatrixSyncOptions): AsyncGenerator<
       attempts += 1
       const backoffMs = reconnectBackoffMs(backoffBaseMs, attempts)
       try {
-        await delay(backoffMs, opts.signal)
+        await abortableDelay(backoffMs, opts.signal)
       } catch {
         return
       }

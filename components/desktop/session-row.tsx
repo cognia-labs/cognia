@@ -1048,30 +1048,45 @@ function sameSubject(a: AvatarSubject | undefined, b: AvatarSubject | undefined)
  * those by value keeps a row that did not change from re-rendering just
  * because its container did. Exported for its tests.
  */
+function propEqual(key: keyof SessionRowProps, a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  switch (key) {
+    case "nodeStyle":
+      return sameStyle(a as CSSProperties | undefined, b as CSSProperties | undefined)
+    case "metadata":
+      return sameMetadata(a as SessionRowMetadataItem[], b as SessionRowMetadataItem[])
+    case "iconSubject":
+      return sameSubject(a as AvatarSubject | undefined, b as AvatarSubject | undefined)
+    case "settleFlash": {
+      const x = a as SessionRowProps["settleFlash"]
+      const y = b as SessionRowProps["settleFlash"]
+      return Boolean(x && y && x.nonce === y.nonce && x.holdMs === y.holdMs)
+    }
+    default:
+      return false
+  }
+}
+
 export function sessionRowPropsEqual(prev: SessionRowProps, next: SessionRowProps): boolean {
-  const keys = new Set([...Object.keys(prev), ...Object.keys(next)]) as Set<keyof SessionRowProps>
-  for (const key of keys) {
-    const a = prev[key]
-    const b = next[key]
-    if (Object.is(a, b)) continue
-    switch (key) {
-      case "nodeStyle":
-        if (sameStyle(a as CSSProperties | undefined, b as CSSProperties | undefined)) continue
-        return false
-      case "metadata":
-        if (sameMetadata(a as SessionRowMetadataItem[], b as SessionRowMetadataItem[])) continue
-        return false
-      case "iconSubject":
-        if (sameSubject(a as AvatarSubject | undefined, b as AvatarSubject | undefined)) continue
-        return false
-      case "settleFlash": {
-        const x = a as SessionRowProps["settleFlash"]
-        const y = b as SessionRowProps["settleFlash"]
-        if (x && y && x.nonce === y.nonce && x.holdMs === y.holdMs) continue
-        return false
-      }
-      default:
-        return false
+  for (const key in prev) {
+    if (
+      Object.prototype.hasOwnProperty.call(prev, key) &&
+      !propEqual(
+        key as keyof SessionRowProps,
+        prev[key as keyof SessionRowProps],
+        next[key as keyof SessionRowProps]
+      )
+    ) {
+      return false
+    }
+  }
+  for (const key in next) {
+    if (
+      Object.prototype.hasOwnProperty.call(next, key) &&
+      !Object.prototype.hasOwnProperty.call(prev, key) &&
+      !propEqual(key as keyof SessionRowProps, undefined, next[key as keyof SessionRowProps])
+    ) {
+      return false
     }
   }
   return true

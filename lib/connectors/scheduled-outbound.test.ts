@@ -169,7 +169,7 @@ jest.mock("@/lib/ai/agent/execution/permissions/unattended-park", () => ({
 }))
 const mockClockRelease = jest.fn()
 const mockHoldExecutionClock = jest.fn((_signal?: AbortSignal) => mockClockRelease)
-jest.mock("@/lib/scheduler/execution-clock", () => ({
+jest.mock("@/lib/execution/execution-clock", () => ({
   holdExecutionClock: (signal?: AbortSignal) => mockHoldExecutionClock(signal),
 }))
 const mockImResponderContexts: Array<Record<string, unknown>> = []

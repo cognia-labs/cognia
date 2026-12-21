@@ -29,7 +29,12 @@ import { useTranslations } from "next-intl"
 import { ReportKpiCards } from "@/components/squads/activity-report/report-kpi-cards"
 import { ReportPluginSlot } from "@/components/squads/activity-report/report-plugin-slot"
 import { ReportTaskline } from "@/components/squads/activity-report/report-taskline"
-import { ReportTokenBurn } from "@/components/squads/activity-report/report-token-burn"
+import dynamic from "next/dynamic"
+const ReportTokenBurn = dynamic(
+  () =>
+    import("@/components/squads/activity-report/report-token-burn").then((m) => m.ReportTokenBurn),
+  { ssr: false }
+)
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { useClientLiveQuery } from "@/hooks/data"
 import { getAgentTeamRun } from "@/lib/db/agent-team-runtime"

@@ -42,7 +42,15 @@ export async function publicationReferences(
     const publicationKeys = keys.filter((key) =>
       String(key).includes("::__host:publication:")
     ) as string[]
+    if (publicationKeys.length === 0) continue
     const checkpoints = await db.botRunSteps.bulkGet(publicationKeys)
+    const candidates: Array<{
+      runId: string
+      repository: string
+      branch: string
+      headSha: string
+      snapshotId: string
+    }> = []
     for (const checkpoint of checkpoints) {
       if (!checkpoint) continue
       const artifact = checkpoint.output as Record<string, unknown> | null | undefined
@@ -63,28 +71,64 @@ export async function publicationReferences(
         artifact.repository.toLowerCase() !== repository.toLowerCase()
       )
         continue
-      const run = await db.executionRuns.get(checkpoint.runId)
-      if (!run || run.kind !== "bot" || run.sourceId !== installationId) continue
-      const delivery = await db.botEventDeliveries
-        .where("runId")
-        .equals(run.id)
-        .filter((row) => row.installationId === installationId && !row.syncedFromHost)
-        .first()
-      if (!delivery) continue
-      const snapshot = await db.botRunSteps.get(`${run.id}::__host:snapshot:${artifact.snapshotId}`)
-      const snapshotValue = snapshot?.output as { id?: unknown; runId?: unknown } | undefined
-      if (
-        snapshot?.status !== "completed" ||
-        snapshotValue?.id !== artifact.snapshotId ||
-        snapshotValue.runId !== run.id
-      )
-        continue
-      references.push({
-        sourceRunId: run.id,
+      candidates.push({
+        runId: checkpoint.runId,
         repository: artifact.repository,
         branch: artifact.branch,
         headSha: artifact.headSha,
         snapshotId: artifact.snapshotId,
+      })
+    }
+    if (candidates.length === 0) continue
+    const uniqueRunIds = [...new Set(candidates.map((c) => c.runId))]
+    const runRows =
+      uniqueRunIds.length === 1
+        ? [await db.executionRuns.get(uniqueRunIds[0]!)]
+        : await db.executionRuns.bulkGet(uniqueRunIds)
+    const validRunIds = new Set<string>()
+    for (const run of runRows) {
+      if (run && run.kind === "bot" && run.sourceId === installationId) validRunIds.add(run.id)
+    }
+    if (validRunIds.size === 0) continue
+    const matchingCandidates = candidates.filter((c) => validRunIds.has(c.runId))
+    const validRunIdList = [...validRunIds]
+    const snapshotKeys = matchingCandidates.map(
+      (c) => `${c.runId}::__host:snapshot:${c.snapshotId}`
+    )
+    const [deliveryRows, snapshotRows] = await Promise.all([
+      db.botEventDeliveries
+        .where("runId")
+        .anyOf(validRunIdList)
+        .filter((row) => row.installationId === installationId && !row.syncedFromHost)
+        .toArray(),
+      snapshotKeys.length === 1
+        ? Promise.all([db.botRunSteps.get(snapshotKeys[0]!)])
+        : db.botRunSteps.bulkGet(snapshotKeys),
+    ])
+    const deliveryByRunId = new Map<string, (typeof deliveryRows)[number]>()
+    for (const delivery of deliveryRows) {
+      if (delivery.runId && !deliveryByRunId.has(delivery.runId)) {
+        deliveryByRunId.set(delivery.runId, delivery)
+      }
+    }
+    for (let i = 0; i < matchingCandidates.length; i += 1) {
+      const candidate = matchingCandidates[i]!
+      const delivery = deliveryByRunId.get(candidate.runId)
+      if (!delivery) continue
+      const snapshot = snapshotRows[i]
+      const snapshotValue = snapshot?.output as { id?: unknown; runId?: unknown } | undefined
+      if (
+        snapshot?.status !== "completed" ||
+        snapshotValue?.id !== candidate.snapshotId ||
+        snapshotValue.runId !== candidate.runId
+      )
+        continue
+      references.push({
+        sourceRunId: candidate.runId,
+        repository: candidate.repository,
+        branch: candidate.branch,
+        headSha: candidate.headSha,
+        snapshotId: candidate.snapshotId,
         sourcePayload: delivery.envelope.payload,
       })
       if (references.length === 256) return references
@@ -103,17 +147,24 @@ export async function projectBotInstallationSnapshot(
   definition: ResolvedBotDefinition
 ): Promise<BotInstallationSnapshot> {
   const db = getDb()
-  const accounts = Object.values(installation.credentialBindings).flatMap((binding) =>
-    binding.integrationAccountId ? [binding.integrationAccountId] : []
-  )
-  const subscriptions = await db.integrationSubscriptions.toArray()
-  const boundSubscriptions = subscriptions.filter((subscription) =>
-    accounts.includes(subscription.accountId)
-  )
+  const accounts = [
+    ...new Set(
+      Object.values(installation.credentialBindings).flatMap((binding) =>
+        binding.integrationAccountId ? [binding.integrationAccountId] : []
+      )
+    ),
+  ]
+  const boundSubscriptions =
+    accounts.length > 0
+      ? await db.integrationSubscriptions.where("accountId").anyOf(accounts).toArray()
+      : []
   const endpoints = await Promise.all(
     boundSubscriptions.map((subscription) =>
       getIntegrationIngressEndpoint(subscription.pluginId, subscription.accountId)
     )
+  )
+  const enabledEndpointAccounts = new Set(
+    endpoints.filter((endpoint) => endpoint?.enabled).map((endpoint) => endpoint!.accountId)
   )
   const config = {
     ...defaultsFromConfigSchema(definition.configSchema),
@@ -127,13 +178,8 @@ export async function projectBotInstallationSnapshot(
     triggerState: installation.triggerState ?? {},
     monitor: installation.monitor,
     publications: await publicationReferences(installation.id, config.repository),
-    webhookEnabled: subscriptions.some(
-      (subscription) =>
-        accounts.includes(subscription.accountId) &&
-        subscription.enabled &&
-        endpoints.some(
-          (endpoint) => endpoint?.enabled && endpoint.accountId === subscription.accountId
-        )
+    webhookEnabled: boundSubscriptions.some(
+      (subscription) => subscription.enabled && enabledEndpointAccounts.has(subscription.accountId)
     ),
     definitionId: installation.definitionId,
     pinnedVersion: installation.pinnedVersion,

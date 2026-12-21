@@ -4,6 +4,7 @@
  * SuggestionsPanel - Displays AI-generated suggestions for Canvas documents
  */
 
+import { useCallback, useEffect, useMemo, useRef } from "react"
 import { useTranslations } from "next-intl"
 import { Loader2 } from "lucide-react"
 import { toast } from "sonner"
@@ -32,28 +33,50 @@ export function SuggestionsPanel({
   const updateSuggestionStatus = useArtifactStore((state) => state.updateSuggestionStatus)
   const proposeCanvasReview = useArtifactStore((state) => state.proposeCanvasReview)
   const document = useArtifactStore((state) => state.canvasDocuments[documentId])
+  const documentRef = useRef(document)
+  useEffect(() => {
+    documentRef.current = document
+  }, [document])
 
-  const apply = (suggestion: CanvasSuggestion) => {
-    flushPendingCanvasEdits(documentId)
-    const liveDoc = useArtifactStore.getState?.()?.canvasDocuments?.[documentId] ?? document
-    if (!proposalFirst || !liveDoc) {
-      applySuggestion(documentId, suggestion.id)
-      return
-    }
-    const proposedContent = applyCanvasSuggestionToContent(liveDoc.content, suggestion)
-    if (proposedContent === null) {
-      toast.warning(t("suggestionOutdated"))
-      return
-    }
-    proposeCanvasReview(documentId, proposedContent, {
-      requestId: suggestion.id,
-      actionType: "improve",
-      baselineContent: liveDoc.content,
-      sourceSuggestionId: suggestion.id,
-    })
-  }
+  const pendingSuggestions = useMemo(
+    () => suggestions.filter((s) => s.status === "pending"),
+    [suggestions]
+  )
+  const pendingSuggestionsRef = useRef(pendingSuggestions)
+  useEffect(() => {
+    pendingSuggestionsRef.current = pendingSuggestions
+  }, [pendingSuggestions])
 
-  const pendingSuggestions = suggestions.filter((s) => s.status === "pending")
+  const handleApply = useCallback(
+    (id: string) => {
+      const suggestion = pendingSuggestionsRef.current.find((s) => s.id === id)
+      if (!suggestion) return
+      flushPendingCanvasEdits(documentId)
+      const liveDoc =
+        useArtifactStore.getState?.()?.canvasDocuments?.[documentId] ?? documentRef.current
+      if (!proposalFirst || !liveDoc) {
+        applySuggestion(documentId, suggestion.id)
+        return
+      }
+      const proposedContent = applyCanvasSuggestionToContent(liveDoc.content, suggestion)
+      if (proposedContent === null) {
+        toast.warning(t("suggestionOutdated"))
+        return
+      }
+      proposeCanvasReview(documentId, proposedContent, {
+        requestId: suggestion.id,
+        actionType: "improve",
+        baselineContent: liveDoc.content,
+        sourceSuggestionId: suggestion.id,
+      })
+    },
+    [applySuggestion, documentId, proposalFirst, proposeCanvasReview, t]
+  )
+
+  const handleReject = useCallback(
+    (id: string) => updateSuggestionStatus(documentId, id, "rejected"),
+    [documentId, updateSuggestionStatus]
+  )
 
   if (pendingSuggestions.length === 0 && !isGenerating) return null
 
@@ -77,8 +100,8 @@ export function SuggestionsPanel({
             <SuggestionItem
               key={suggestion.id}
               suggestion={suggestion}
-              onApply={() => apply(suggestion)}
-              onReject={(id) => updateSuggestionStatus(documentId, id, "rejected")}
+              onApply={handleApply}
+              onReject={handleReject}
             />
           ))}
         </div>

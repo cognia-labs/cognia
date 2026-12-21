@@ -471,8 +471,10 @@ export class EvalExecutionRuntime {
   private async recoverOnce() {
     this.controls++
     try {
+      const activeStates: EvalExperimentState[] = ["queued", "running", "paused", "interrupted"]
       const candidates = await this.options.db.evalExperiments
-        .filter((row) => ["queued", "running", "paused", "interrupted"].includes(row.state))
+        .where("state")
+        .anyOf(activeStates)
         .toArray()
       this.assertActive()
       // Observers remain useful while another window owns the live queue.
@@ -486,7 +488,8 @@ export class EvalExecutionRuntime {
           .sort((a, b) => b.updatedAt - a.updatedAt)
           .map((row) => ({ experimentId: row.id, state: row.state }))
       const current = await this.options.db.evalExperiments
-        .filter((row) => ["queued", "running", "paused", "interrupted"].includes(row.state))
+        .where("state")
+        .anyOf(activeStates)
         .toArray()
       this.assertActive()
       const recovered = await recoverEvalQueueOnStartup({

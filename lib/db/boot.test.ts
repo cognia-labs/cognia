@@ -1,20 +1,17 @@
+/** @jest-environment jsdom */
 import "fake-indexeddb/auto"
 import Dexie from "dexie"
+import { CogniaDB, CURRENT_SCHEMA_VERSION } from "./schema"
 import { ensureSessionListReady } from "./session-list"
-import type { PluginManifestDexieBlock } from "@cognia/plugin-contract/types/plugin/index"
-
-import {
-  assertPluginSchemaReady,
-  collectPersistedPluginDexieManifests,
-  ensureActiveDatabaseReady,
-} from "./boot"
+import { assertStorageLayoutSupported, writeStorageLayoutMarker } from "./storage-layout"
+import { assertCoreSchemaReady, ensureActiveDatabaseReady } from "./boot"
 
 describe("database boot coordination", () => {
   afterEach(() => {
     delete (navigator as unknown as { locks?: unknown }).locks
   })
 
-  it("holds a database-scoped Web Lock for the complete boot sequence", async () => {
+  it("holds a database-scoped Web Lock and opens CogniaDB exactly once on a healthy boot", async () => {
     const order: string[] = []
     const request = jest.fn(async (_name: string, callback: () => Promise<unknown>) => {
       order.push("lock")
@@ -23,65 +20,68 @@ describe("database boot coordination", () => {
       return result
     })
     Object.defineProperty(navigator, "locks", { value: { request }, configurable: true })
+
     const database = {
       name: "cognia-account-locked",
+      verno: CURRENT_SCHEMA_VERSION,
       tables: [{ name: "settings" }, { name: "plugins" }],
+      backendDB: () => ({
+        version: CURRENT_SCHEMA_VERSION * 10,
+        objectStoreNames: ["settings", "plugins"],
+      }),
       open: jest.fn(async () => order.push("open")),
-      plugins: { toArray: jest.fn(async () => []) },
+      close: jest.fn(),
     }
-    const restorePluginSchema = jest.fn(async () => {
-      order.push("restore")
-      return []
-    })
     const recreateDatabase = jest.fn(() => database)
 
-    await ensureActiveDatabaseReady({
+    const result = await ensureActiveDatabaseReady({
       getDatabase: () => database,
-      getBuiltinPluginManifests: () => new Map(),
-      restorePluginSchema,
       recreateDatabase,
-      verifySchema: jest.fn(() => undefined),
-      assertLayoutSupported: jest.fn(async () => undefined),
-      markLayout: jest.fn(async () => undefined),
+      verifyCoreSchema: jest.fn(() => order.push("verify")),
+      assertLayoutSupported: jest.fn(async () => order.push("assert")),
+      markLayout: jest.fn(async () => order.push("mark")),
       prepareSessionList: jest.fn(async () => order.push("projection")),
       seed: jest.fn(async () => order.push("seed")),
     } as never)
 
+    expect(result).toEqual({
+      databaseName: "cognia-account-locked",
+      repairedCoreSchema: false,
+    })
     expect(request).toHaveBeenCalledWith(
       "cognia-database-boot:cognia-account-locked",
       expect.any(Function)
     )
-    expect(restorePluginSchema).toHaveBeenCalledWith(expect.any(Function), new Map(), {
-      registerMissing: true,
-      requiredStoreNames: ["settings", "plugins"],
-      retiredStoreNames: expect.arrayContaining(["opticalArchives", "agentCanonicalSessions"]),
-      recreateDatabase,
-    })
-    expect(order).toEqual(["lock", "open", "restore", "projection", "seed", "unlock"])
+    // CRITICAL INVARIANT (G1): healthy boot opens CogniaDB ONCE — zero close, zero recreate!
+    expect(database.open).toHaveBeenCalledTimes(1)
+    expect(database.close).not.toHaveBeenCalled()
+    expect(recreateDatabase).not.toHaveBeenCalled()
+    expect(order).toEqual([
+      "lock",
+      "assert",
+      "open",
+      "mark",
+      "verify",
+      "projection",
+      "seed",
+      "unlock",
+    ])
   })
 
   it("refuses an unsupported storage layout before the database is opened", async () => {
-    // Ordering is the whole point. Opening is what upgrades an older database
-    // past the version where its layout can still be identified, so a check
-    // that ran afterwards would always find a database that looks current.
     const order: string[] = []
     const database = {
       name: "cognia-account-refused",
       tables: [],
-      open: jest.fn(async () => {
-        order.push("open")
-      }),
-      plugins: { toArray: jest.fn(async () => []) },
+      open: jest.fn(async () => order.push("open")),
     }
     const refusal = new Error("Local database was not written by this build (missing-marker).")
 
     await expect(
       ensureActiveDatabaseReady({
         getDatabase: () => database,
-        getBuiltinPluginManifests: () => new Map(),
-        restorePluginSchema: jest.fn(async () => []),
         recreateDatabase: jest.fn(() => database),
-        verifySchema: jest.fn(() => undefined),
+        verifyCoreSchema: jest.fn(() => undefined),
         assertLayoutSupported: jest.fn(async () => {
           order.push("assert")
           throw refusal
@@ -96,167 +96,184 @@ describe("database boot coordination", () => {
     expect(database.open).not.toHaveBeenCalled()
   })
 
-  it("opens, restores plugin schema, then seeds exactly once for concurrent callers", async () => {
-    const order: string[] = []
+  it("shares one ordered open -> verify -> seed attempt across concurrent callers", async () => {
     const database = {
-      name: "cognia-account-test",
+      name: "cognia-account-concurrent",
+      verno: CURRENT_SCHEMA_VERSION,
       tables: [{ name: "settings" }],
-      open: jest.fn(async () => {
-        order.push("open")
+      backendDB: () => ({
+        version: CURRENT_SCHEMA_VERSION * 10,
+        objectStoreNames: ["settings"],
       }),
-      plugins: {
-        toArray: jest.fn(async () => [
-          {
-            manifest: {
-              id: "plugin-with-table",
-              dexie: { tables: [{ name: "rows", schema: "&id" }] },
-            },
-          },
-        ]),
-      },
+      open: jest.fn(async () => undefined),
     }
-    const restorePluginSchema = jest.fn(async (_source, manifests) => {
-      order.push(`restore:${manifests.size}`)
-      return ["plugin-with-table:rows"]
-    })
-    const seed = jest.fn(async () => {
-      order.push("seed")
-    })
-    const dependencies = {
+    const seed = jest.fn(async () => undefined)
+    const deps = {
       getDatabase: () => database,
-      getBuiltinPluginManifests: () => new Map(),
-      restorePluginSchema,
-      verifySchema: jest.fn(() => undefined),
+      recreateDatabase: jest.fn(() => database),
+      verifyCoreSchema: jest.fn(() => undefined),
       assertLayoutSupported: jest.fn(async () => undefined),
       markLayout: jest.fn(async () => undefined),
-      prepareSessionList: jest.fn(async () => order.push("projection")),
+      prepareSessionList: jest.fn(async () => undefined),
       seed,
-    }
+    } as never
 
-    const first = ensureActiveDatabaseReady(dependencies as never)
-    const second = ensureActiveDatabaseReady(dependencies as never)
-    await Promise.all([first, second])
+    const [first, second] = await Promise.all([
+      ensureActiveDatabaseReady(deps),
+      ensureActiveDatabaseReady(deps),
+    ])
 
-    expect(order).toEqual(["open", "restore:1", "projection", "seed"])
+    expect(first).toEqual({ databaseName: "cognia-account-concurrent", repairedCoreSchema: false })
+    expect(second).toEqual(first)
     expect(database.open).toHaveBeenCalledTimes(1)
-    expect(restorePluginSchema).toHaveBeenCalledTimes(1)
     expect(seed).toHaveBeenCalledTimes(1)
   })
 
-  it("allows a failed boot to be retried without reusing the rejected promise", async () => {
+  it("evicts a rejected boot promise so a subsequent unlock attempt can retry", async () => {
+    let failOnce = true
     const database = {
       name: "cognia-account-retry",
-      tables: [],
-      open: jest.fn().mockRejectedValueOnce(new Error("open failed")).mockResolvedValue(undefined),
-      plugins: { toArray: jest.fn(async () => []) },
+      verno: CURRENT_SCHEMA_VERSION,
+      tables: [{ name: "settings" }],
+      backendDB: () => ({
+        version: CURRENT_SCHEMA_VERSION * 10,
+        objectStoreNames: ["settings"],
+      }),
+      open: jest.fn(async () => {
+        if (failOnce) {
+          failOnce = false
+          throw new Error("open failed")
+        }
+      }),
     }
-    const dependencies = {
+    const deps = {
       getDatabase: () => database,
-      getBuiltinPluginManifests: () => new Map(),
-      restorePluginSchema: jest.fn(async () => []),
-      verifySchema: jest.fn(() => undefined),
+      recreateDatabase: jest.fn(() => database),
+      verifyCoreSchema: jest.fn(() => undefined),
       assertLayoutSupported: jest.fn(async () => undefined),
       markLayout: jest.fn(async () => undefined),
       prepareSessionList: jest.fn(async () => undefined),
       seed: jest.fn(async () => undefined),
-    }
+    } as never
 
-    await expect(ensureActiveDatabaseReady(dependencies as never)).rejects.toThrow("open failed")
-    await expect(ensureActiveDatabaseReady(dependencies as never)).resolves.toMatchObject({
+    await expect(ensureActiveDatabaseReady(deps)).rejects.toThrow("open failed")
+    await expect(ensureActiveDatabaseReady(deps)).resolves.toMatchObject({
       databaseName: "cognia-account-retry",
+      repairedCoreSchema: false,
     })
-
-    expect(database.open).toHaveBeenCalledTimes(2)
   })
-})
 
-describe("collectPersistedPluginDexieManifests", () => {
-  it("keeps only valid persisted Dexie declarations", () => {
-    const expected: PluginManifestDexieBlock = {
-      tables: [{ name: "records", schema: "&id, createdAt" }],
+  it("self-heals an elevated legacy CogniaDB missing core stores while preserving legacy plugin stores", async () => {
+    const name = `boot-legacy-elevated-${Math.random().toString(36).slice(2)}`
+    const elevatedVersion = CURRENT_SCHEMA_VERSION + 3
+    const legacy = new Dexie(name)
+    legacy.version(elevatedVersion).stores({
+      storageLayout: "id",
+      sessions: "id",
+      opticalArchives: "id", // retired core store
+      "sre-agent:incidents": "&id", // legacy plugin store that must be preserved for lazy cutover
+    })
+    await legacy.open()
+    await legacy.table("storageLayout").put({
+      id: "singleton",
+      layout: "single-database",
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      writtenAt: 1,
+    })
+    await legacy.table("sessions").put({ id: "s1", title: "Keep", updatedAt: 5 })
+    await legacy.table("sre-agent:incidents").put({ id: "inc-1", title: "Preserved" })
+    legacy.close()
+
+    let active = new CogniaDB(name)
+    const recreateDatabase = jest.fn(() => {
+      active = new CogniaDB(name)
+      return active
+    })
+    const seed = jest.fn(async () => undefined)
+
+    try {
+      const result = await ensureActiveDatabaseReady({
+        getDatabase: () => active,
+        recreateDatabase,
+        verifyCoreSchema: assertCoreSchemaReady,
+        assertLayoutSupported: assertStorageLayoutSupported,
+        markLayout: writeStorageLayoutMarker,
+        prepareSessionList: ensureSessionListReady,
+        seed,
+      })
+
+      expect(result).toEqual({ databaseName: name, repairedCoreSchema: true })
+      expect(recreateDatabase).toHaveBeenCalledTimes(1)
+      expect(seed).toHaveBeenCalledTimes(1)
+
+      const stores = new Set(Array.from(active.backendDB().objectStoreNames))
+      expect(stores.has("sessionList")).toBe(true)
+      expect(stores.has("opticalArchives")).toBe(false)
+      // Legacy plugin store survived untouched for later zero-reopen lazy cutover.
+      expect(stores.has("sre-agent:incidents")).toBe(true)
+      expect(await active.sessions.get("s1")).toMatchObject({ title: "Keep" })
+    } finally {
+      active.close()
+      await Dexie.delete(name)
     }
+  })
 
-    const manifests = collectPersistedPluginDexieManifests([
-      { manifest: { id: "valid", dexie: expected } },
-      { manifest: { id: "missing-dexie" } },
-      { manifest: { id: "invalid", dexie: { tables: "not-an-array" } } },
-      { manifest: null },
-    ])
+  it("opens a brand-new real CogniaDB exactly once without recreating", async () => {
+    const name = `boot-fresh-real-${Math.random().toString(36).slice(2)}`
+    const active = new CogniaDB(name)
+    const openSpy = jest.spyOn(active, "open")
+    const closeSpy = jest.spyOn(active, "close")
+    const recreateDatabase = jest.fn(() => active)
 
-    expect([...manifests.entries()]).toEqual([["valid", expected]])
+    try {
+      const result = await ensureActiveDatabaseReady({
+        getDatabase: () => active,
+        recreateDatabase,
+        verifyCoreSchema: assertCoreSchemaReady,
+        assertLayoutSupported: assertStorageLayoutSupported,
+        markLayout: writeStorageLayoutMarker,
+        prepareSessionList: ensureSessionListReady,
+        seed: jest.fn(async () => undefined),
+      })
+
+      expect(result).toEqual({ databaseName: name, repairedCoreSchema: false })
+      expect(openSpy).toHaveBeenCalledTimes(1)
+      expect(closeSpy).not.toHaveBeenCalled()
+      expect(recreateDatabase).not.toHaveBeenCalled()
+      expect(active.verno).toBe(CURRENT_SCHEMA_VERSION)
+    } finally {
+      active.close()
+      await Dexie.delete(name)
+    }
   })
 })
 
-describe("assertPluginSchemaReady", () => {
-  it("refuses to seed when a retired core store is still present physically", () => {
+describe("assertCoreSchemaReady", () => {
+  it("rejects explicitly retired stores that survived on disk", () => {
     const database = {
-      name: "retired-core",
-      verno: 280,
-      tables: [],
+      name: "cognia-retired",
+      verno: CURRENT_SCHEMA_VERSION,
+      tables: [{ name: "sessions" }],
       backendDB: () => ({
-        version: 2800,
-        objectStoreNames: ["opticalArchives", "plugin:opticalArchives"],
+        version: CURRENT_SCHEMA_VERSION * 10,
+        objectStoreNames: ["sessions", "opticalArchives"],
       }),
     }
-    expect(() => assertPluginSchemaReady(database as never, new Map())).toThrow("opticalArchives")
-    database.backendDB = () => ({ version: 2800, objectStoreNames: ["plugin:opticalArchives"] })
-    expect(() => assertPluginSchemaReady(database as never, new Map())).not.toThrow()
+    expect(() => assertCoreSchemaReady(database as never, ["sessions"])).toThrow("opticalArchives")
   })
 
-  it("rejects a declaration missing from the Dexie or native schema", () => {
+  it("rejects missing required core stores", () => {
     const database = {
-      name: "cognia-schema-check",
-      verno: 144,
-      tables: [{ name: "pluginDexieMeta" }],
-      backendDB: () => ({ version: 1440, objectStoreNames: ["pluginDexieMeta"] }),
+      name: "cognia-missing",
+      verno: CURRENT_SCHEMA_VERSION,
+      tables: [{ name: "sessions" }, { name: "sessionList" }],
+      backendDB: () => ({
+        version: CURRENT_SCHEMA_VERSION * 10,
+        objectStoreNames: ["sessions"],
+      }),
     }
-    const manifests = new Map<string, PluginManifestDexieBlock>([
-      ["plugin-a", { tables: [{ name: "rows", schema: "&id" }] }],
-    ])
-
-    expect(() => assertPluginSchemaReady(database as never, manifests)).toThrow("plugin-a:rows")
+    expect(() => assertCoreSchemaReady(database as never, ["sessions", "sessionList"])).toThrow(
+      "sessionList"
+    )
   })
-})
-
-it("backfills sessions after a higher plugin version materializes a skipped core store", async () => {
-  const database = new Dexie("boot-plugin-higher-session-list")
-  database.version(245).stores({ storageLayout: "id", sessions: "id", plugins: "id" })
-  await database.open()
-  await database.table("sessions").put({ id: "kept", title: "Existing", updatedAt: 1 })
-  const prepareSessionList = jest.fn(ensureSessionListReady)
-  const seed = jest.fn(async () => {
-    expect(await database.table("sessionList").get("kept")).toMatchObject({
-      id: "kept",
-      title: "Existing",
-      workspaceKey: "",
-    })
-  })
-  try {
-    await ensureActiveDatabaseReady({
-      getDatabase: () => database,
-      getBuiltinPluginManifests: () => new Map(),
-      restorePluginSchema: async () => {
-        database.close()
-        database
-          .version(246)
-          .stores({ sessionList: "id, updatedAt, workspaceKey, [workspaceKey+updatedAt]" })
-        await database.open()
-        return []
-      },
-      recreateDatabase: () => database,
-      verifySchema: () => undefined,
-      assertLayoutSupported: async () => undefined,
-      markLayout: async () => undefined,
-      prepareSessionList,
-      seed,
-    } as never)
-    expect(prepareSessionList).toHaveBeenCalledWith(database)
-    expect(seed).toHaveBeenCalledTimes(1)
-    expect(await database.table("storageLayout").get("session-list-v241")).toEqual({
-      id: "session-list-v241",
-      version: 1,
-    })
-  } finally {
-    await database.delete()
-  }
 })

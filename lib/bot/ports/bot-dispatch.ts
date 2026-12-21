@@ -49,15 +49,18 @@ export const port: BotDispatchPort = {
   // cancel. Each one is cancelled through the runtime, which also stops a run
   // it already started.
   cancelConversationDeliveries: async ({ adapterId, conversationKey, cutoff }) => {
-    const deliveries = await getDb()
-      .botEventDeliveries.filter(
-        (row) =>
-          !row.syncedFromHost &&
-          (row.envelope.receivedAt ?? row.receivedAt) <= cutoff &&
-          row.envelope.binding?.adapterId === adapterId &&
-          row.envelope.binding.conversationKey === conversationKey
-      )
-      .toArray()
+    const deliveries: Array<{ id: string; installationId: string }> = []
+    await getDb().botEventDeliveries.each((row) => {
+      if (row.syncedFromHost) return
+      if (row.status === "succeeded" || row.status === "dismissed") return
+      if ((row.envelope.receivedAt ?? row.receivedAt) > cutoff) return
+      if (
+        row.envelope.binding?.adapterId === adapterId &&
+        row.envelope.binding.conversationKey === conversationKey
+      ) {
+        deliveries.push({ id: row.id, installationId: row.installationId })
+      }
+    })
     if (deliveries.length === 0) return 0
     const { cancelAcceptedBotDeliveries } = await import("../runtime/run")
     let cancelled = 0

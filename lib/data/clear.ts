@@ -25,6 +25,7 @@ import {
 } from "@/lib/storage/cleanup-ownership"
 import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
 import { fusionDatabaseName } from "@/lib/router-fusion/gate/database-name"
+import { deletePluginDatabasesForMain } from "@/lib/db/plugin-databases"
 import { recordTombstones } from "@/lib/db/tombstones"
 import { purgeDatabaseAppData } from "@/lib/tauri/account-app-data"
 import { loggers } from "@cognia/logging"
@@ -430,6 +431,9 @@ export async function clearAll(options: ClearAllOptions = {}): Promise<ClearAllR
   const mcpServers = await db.mcpServers.toArray().catch(() => [] as McpServer[])
   lastClearAllContext = { databaseName: mainName, localAccountId, mcpServers }
   const fusionName = fusionDatabaseName(mainName)
+  // Delete per-plugin sibling DBs BEFORE deleting `mainName` so the best-effort
+  // directory probe can still discover them if `indexedDB.databases()` is limited.
+  await deletePluginDatabasesForMain(mainName, { verifyDeleted: true })
   await db.delete()
   clearLocalTelemetryState()
   clearTemporarySessionAssets()

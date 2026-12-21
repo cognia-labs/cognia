@@ -28,8 +28,6 @@
   "cli/src/serve/bridge-client.ts | respondMedia | send | 1",
   "cli/src/serve/bridge-client.ts | respondMedia | send | 2",
   "cli/src/serve/bridge-client.ts | sendWorkerFrame | send | 1",
-  "cli/src/serve/persistence/binary-prefetch.ts | retire | notify | 1",
-  "cli/src/serve/persistence/binary-prefetch.ts | retire | notify | 2",
   "cli/src/team/desktop-client.ts | fetchDesktopTeamRunStatus | post | 1",
   "cli/src/team/desktop-client.ts | listDesktopTeams | post | 1",
   "cli/src/team/desktop-client.ts | startDesktopTeamRun | post | 1",

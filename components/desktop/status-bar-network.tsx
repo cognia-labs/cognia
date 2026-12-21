@@ -16,6 +16,7 @@
  * whose counters cannot be read shows no dead chip.
  */
 
+import { hostOf } from "@/lib/utils/common-helpers"
 import { useTranslations } from "next-intl"
 import { ArrowDownIcon, ArrowUpIcon, Settings2Icon } from "lucide-react"
 
@@ -207,14 +208,6 @@ function latencyLabel(sample: LatencySample | null, t: (key: string) => string):
   if (!sample) return t("measuring")
   if (!sample.ok || sample.latencyMs == null) return t("unreachable")
   return ms(sample.latencyMs)
-}
-
-function hostOf(url: string): string {
-  try {
-    return new URL(url).host
-  } catch {
-    return url
-  }
 }
 
 function RateRow({

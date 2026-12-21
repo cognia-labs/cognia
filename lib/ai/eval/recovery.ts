@@ -16,9 +16,8 @@ export interface EvalStartupRecoveryDependencies {
 const defaultDependencies: EvalStartupRecoveryDependencies = {
   async listCandidates() {
     const rows = await getDb()
-      .evalExperiments.filter((item) =>
-        ["queued", "running", "paused", "interrupted"].includes(item.state)
-      )
+      .evalExperiments.where("state")
+      .anyOf(["queued", "running", "paused", "interrupted"])
       .toArray()
     return rows.map(({ id, state, updatedAt }) => ({ id, state, updatedAt }))
   },

@@ -51,17 +51,24 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import dynamic from "next/dynamic"
 import { ChatPane } from "@/components/chat/chat-view"
 import { ArtifactWorkspaceDock } from "@/components/artifacts/artifact-workspace-dock"
 import { ArtifactDockToggle } from "@/components/artifacts/artifact-dock-toggle"
-import { CharacterPicker } from "@/components/chat/character-picker"
+const CharacterPicker = dynamic(
+  () => import("@/components/chat/character-picker").then((m) => m.CharacterPicker),
+  { ssr: false }
+)
 import { WelcomeCharacterControl } from "@/components/chat/composer/welcome-character-control"
 import type { ComposerMoreItem } from "@/components/chat/composer/bottom-toolbar"
 import { MobileShareSheet } from "@/components/mobile/chat/mobile-share-sheet"
 import { onChatTabReselect } from "@/lib/shell/chat-tab-reselect"
 import { GuildRail } from "@/components/shell/guild-rail"
 import { PluginViewContainerPanel } from "@/components/shell/plugin-view-container-panel"
-import { CanvasShell } from "@/components/canvas/canvas-shell"
+const CanvasShell = dynamic(
+  () => import("@/components/canvas/canvas-shell").then((m) => m.CanvasShell),
+  { ssr: false }
+)
 import { TeamMembersPanel } from "@/components/context-workbench/panels/team-members-panel"
 import { RoomSettingsPanel } from "@/components/context-workbench/panels/room-settings-section"
 import { roomKindOf } from "@/lib/chat/room/kind"
@@ -78,9 +85,18 @@ import { MobileCredentialWarning } from "@/components/mobile/shell/mobile-creden
 import { useEdgeSwipe } from "@/hooks/ui/use-edge-swipe"
 import { useMediaQuery } from "@/hooks/ui/use-media-query"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
-import { SingleExportDialog } from "@/components/data/export/single-export-dialog"
-import { SessionSettingsSheet } from "@/components/chat/session-settings-sheet"
-import { SharedSessionPanel } from "@/components/chat/shared-session-panel"
+const SingleExportDialog = dynamic(
+  () => import("@/components/data/export/single-export-dialog").then((m) => m.SingleExportDialog),
+  { ssr: false }
+)
+const SessionSettingsSheet = dynamic(
+  () => import("@/components/chat/session-settings-sheet").then((m) => m.SessionSettingsSheet),
+  { ssr: false }
+)
+const SharedSessionPanel = dynamic(
+  () => import("@/components/chat/shared-session-panel").then((m) => m.SharedSessionPanel),
+  { ssr: false }
+)
 import { useSharedChatAvailability } from "@/hooks/collab/use-shared-chat-enabled"
 import { sharedChatInertMessageKey } from "@/lib/collab/shared-chat-availability"
 import { MobileGlanceDrawer } from "@/components/mobile/glance/mobile-glance-drawer"
@@ -1188,14 +1204,14 @@ export function AppShellMobile() {
             >
               <SharedSessionPanel session={activeSession} />
             </div>
-          ) : (
+          ) : sharePanelOpen ? (
             <SharedSessionPanel
               session={activeSession}
               trigger="none"
               open={sharePanelOpen}
               onOpenChange={setSharePanelOpen}
             />
-          )
+          ) : null
         ) : null}
 
         <PerfCaptureShellStatus className="flex min-h-8 shrink-0 items-center gap-2 border-b border-border bg-destructive/5 px-3 text-xs" />
@@ -1216,7 +1232,7 @@ export function AppShellMobile() {
 
         {/* Conversation export / share-link dialog (reuses the desktop flow;
           its download now writes to the device Files app on Capacitor). */}
-        {activeSession ? (
+        {activeSession && exportOpen ? (
           <SingleExportDialog
             session={activeSession}
             open={exportOpen}
@@ -1228,7 +1244,7 @@ export function AppShellMobile() {
           `showHeader={false}` below). `showAmbientStatus` surfaces the live
           cost badge, plan-mode tasks, and the `chat.header` plugin slot at the
           top of the sheet — the affordances the dropped header used to host. */}
-        {activeSession ? (
+        {activeSession && sessionSettingsOpen ? (
           <SessionSettingsSheet
             session={activeSession}
             open={sessionSettingsOpen}
@@ -1378,12 +1394,14 @@ export function AppShellMobile() {
         ) : null}
 
         {/* ── Cross-cutting dialogs (mirrored from DesktopChatWorkspace) ── */}
-        <CharacterPicker
-          open={characterPickerOpen}
-          onOpenChange={setCharacterPickerOpen}
-          // The character the next conversation starts as (ADR-0270 §7).
-          onPick={pickWelcomeCharacter}
-        />
+        {characterPickerOpen ? (
+          <CharacterPicker
+            open={characterPickerOpen}
+            onOpenChange={setCharacterPickerOpen}
+            // The character the next conversation starts as (ADR-0270 §7).
+            onPick={pickWelcomeCharacter}
+          />
+        ) : null}
 
         <MobileCommandPalette
           open={searchOpen}

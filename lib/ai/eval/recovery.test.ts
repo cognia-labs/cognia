@@ -5,13 +5,14 @@ const mockRecoverInterrupted = jest.fn(async (..._args: unknown[]) => ({
 const mockToArray = jest.fn(async () => [
   { id: "default-running", state: "running", updatedAt: 10 },
 ])
-const mockFilter = jest.fn(() => ({ toArray: mockToArray }))
+const mockAnyOf = jest.fn(() => ({ toArray: mockToArray }))
+const mockWhere = jest.fn(() => ({ anyOf: mockAnyOf }))
 
 jest.mock("@/lib/db/eval-lab", () => ({
   recoverInterruptedEvalWork: (...args: unknown[]) => mockRecoverInterrupted(...args),
 }))
 jest.mock("@/lib/db/schema", () => ({
-  getDb: () => ({ evalExperiments: { filter: mockFilter } }),
+  getDb: () => ({ evalExperiments: { where: mockWhere } }),
 }))
 
 import { recoverEvalQueueOnStartup } from "./recovery"
@@ -20,7 +21,8 @@ describe("evaluation queue startup recovery", () => {
   beforeEach(() => {
     mockRecoverInterrupted.mockClear()
     mockToArray.mockClear()
-    mockFilter.mockClear()
+    mockAnyOf.mockClear()
+    mockWhere.mockClear()
   })
 
   it("recovers running experiments and returns the latest resumable state", async () => {
@@ -49,7 +51,8 @@ describe("evaluation queue startup recovery", () => {
     await expect(recoverEvalQueueOnStartup()).resolves.toEqual([
       { experimentId: "default-running", state: "interrupted" },
     ])
-    expect(mockFilter).toHaveBeenCalled()
+    expect(mockWhere).toHaveBeenCalledWith("state")
+    expect(mockAnyOf).toHaveBeenCalledWith(["queued", "running", "paused", "interrupted"])
     expect(mockRecoverInterrupted).toHaveBeenCalledWith("default-running")
   })
 })

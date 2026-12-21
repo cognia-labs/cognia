@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 
 import "fake-indexeddb/auto"
+import { waitFor } from "@testing-library/dom"
 
 const mockAnnounceRunApprovalResolved = jest.fn(async (..._args: unknown[]) => undefined)
 jest.mock("@/lib/execution/run-approval-push", () => {
@@ -1605,5 +1606,87 @@ describe("in-process approval clock holds and descendant cancellation", () => {
     } finally {
       unregisterChild?.()
     }
+  })
+
+  it("attaches verified originThread to beginBotOutboundRun for bound PR integration triggers", async () => {
+    const { dispatchBotRunToBots } = await import("@/lib/bot/sources/bot-run")
+    const { repositoryTarget } = await import("@/lib/policy/action-review/outbound-targets")
+
+    const installation = await installBot({
+      id: "boti_origin",
+      definitionId: "acme:reviewer",
+      definitionSource: "plugin",
+      pinnedVersion: "1.0.0",
+      scope: { kind: "account" },
+      credentialBindings: { gh: { integrationAccountId: "acct-gh-1" } },
+      now: NOW,
+    })
+    const delivery = await enqueueBotDelivery({
+      envelope: {
+        ...envelope(),
+        eventId: "bev_origin",
+        deliveryId: "bdl_origin",
+        installationId: installation.id,
+        triggerId: "pr_opened",
+        binding: { integrationAccountId: "acct-gh-1" },
+        resource: { kind: "repository", id: "acme/web" },
+        payload: { pull_request: { number: 12 } },
+      },
+      now: NOW,
+    })
+    const resolved: InstalledBot = {
+      installation,
+      definition: {
+        id: "acme:reviewer",
+        name: "Reviewer",
+        version: "1.0.0",
+        executor: "handler",
+        requires: { credentials: [{ id: "gh", label: "GitHub" }] },
+        triggers: [
+          {
+            id: "pr_opened",
+            kind: "event",
+            source: "integration",
+            types: ["pull_request.opened"],
+            inputCredentialSlot: "gh",
+          },
+        ],
+        source: "plugin",
+      },
+      policy: {},
+      policyResolution: { policy: {}, provenance: {}, refusals: [] },
+      problems: [],
+    }
+
+    let seenOriginThread: unknown
+    const outcome = await runBotDelivery({
+      delivery,
+      resolved,
+      now,
+      executors: {
+        handler: async (ctx) => {
+          seenOriginThread = liveBotRun("acme", ctx.runId)?.origin.originThread
+          return { summary: "replied" }
+        },
+      },
+    })
+
+    expect(outcome).toEqual({
+      status: "completed",
+      runId: botRunId(delivery.id),
+      result: { summary: "replied" },
+    })
+    expect(seenOriginThread).toEqual(repositoryTarget("acme/web", 12))
+    expect(liveBotRun("acme", outcome.runId)).toBeUndefined()
+    // Publication runs after the delivery commits. Wait for its acknowledgement
+    // before tearing down the module registry and the database.
+    await waitFor(async () => {
+      expect(dispatchBotRunToBots).toHaveBeenCalledWith(
+        expect.objectContaining({ runId: outcome.runId, status: "completed", summary: "replied" })
+      )
+      const row = await getDb().botEventDeliveries.get(delivery.id)
+      expect(row?.runId).toBe(outcome.runId)
+      expect(row?.runPublication).toBeUndefined()
+    })
   })
 })

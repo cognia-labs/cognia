@@ -86,6 +86,7 @@ import { unlessAborted } from "@/lib/utils/abort"
 import { clearPendingPark } from "./host-step"
 import { bindImPresentationForBotDelivery } from "./im-presentation"
 import { beginBotOutboundRun } from "@/lib/policy/action-review/configured-grants"
+import { resolveVerifiedBotOriginThread } from "./origin-thread"
 import { parseBotDefinitionId } from "@/lib/plugin/registries/bot-registry"
 import { recordedRunMetadata, recordRunAuthority } from "@/lib/execution/acting-authority"
 import { declareRootRunBudget } from "@/lib/execution/run-ledger"
@@ -121,6 +122,7 @@ export function recordedBotRunMetadata(delivery: BotEventDeliveryRow) {
 async function runWithOutboundRecipients(
   runId: string,
   resolved: InstalledBot,
+  envelope: BotEventDeliveryRow["envelope"],
   signal: AbortSignal,
   execute: () => Promise<BotHandlerResultV1 | void> | BotHandlerResultV1 | void
 ): Promise<BotHandlerResultV1 | undefined> {
@@ -128,8 +130,19 @@ async function runWithOutboundRecipients(
     resolved.definition.source === "plugin"
       ? parseBotDefinitionId(resolved.definition.id)?.pluginId
       : undefined
+  const originThread = pluginId
+    ? await resolveVerifiedBotOriginThread({
+        installation: resolved.installation,
+        definition: resolved.definition,
+        envelope,
+      })
+    : undefined
   const end = pluginId
-    ? beginBotOutboundRun(runId, { pluginId, installation: resolved.installation })
+    ? beginBotOutboundRun(runId, {
+        pluginId,
+        installation: resolved.installation,
+        ...(originThread ? { originThread } : {}),
+      })
     : () => undefined
   try {
     // Settled the moment the run's signal aborts, not when the handler
@@ -202,13 +215,28 @@ export async function cancelAcceptedBotDeliveries(
       const installation = await db.botInstallations.get(installationId)
       if (installation?.syncedFromHost || installation?.owner?.kind === "remote-host")
         throw new Error("Bot cancellation must execute on its owning host")
-      const candidates = await db.botEventDeliveries
-        .where("installationId")
-        .equals(installationId)
-        .toArray()
       const previous = operationId && installation?.automationCancellations?.[operationId]
-      if (previous) return candidates.filter((row) => previous.includes(row.id))
-      const accepted = candidates.filter(
+      if (previous) {
+        return (await db.botEventDeliveries.bulkGet(previous)).filter(
+          (row): row is NonNullable<typeof row> =>
+            Boolean(row && row.installationId === installationId)
+        )
+      }
+      const candidates = deliveryId
+        ? (() => {
+            return db.botEventDeliveries
+              .get(deliveryId)
+              .then((row) => (row && row.installationId === installationId ? [row] : []))
+          })()
+        : db.botEventDeliveries
+            .where("[installationId+status]")
+            .anyOf(
+              (["pending", "leased", "running", "parked", "failed", "deadletter"] as const).map(
+                (status) => [installationId, status]
+              )
+            )
+            .toArray()
+      const accepted = (await candidates).filter(
         (row) =>
           !row.syncedFromHost &&
           (!deliveryId || row.id === deliveryId) &&
@@ -269,37 +297,39 @@ export async function cancelAcceptedBotDeliveries(
       return accepted
     }
   )
-  for (const delivery of rows) {
-    await stopBotExecution(delivery.runId ?? botRunId(delivery.id), expiredRootInterrupts)
-  }
+  const runIds = rows.map((delivery) => delivery.runId ?? botRunId(delivery.id))
+  await stopBotExecutions(runIds, expiredRootInterrupts)
   return rows.length
 }
 
-async function stopBotExecution(
-  runId: string,
+async function stopBotExecutions(
+  runIds: readonly string[],
   expiredRootInterrupts: readonly { runId: string; interruptId: string }[] = []
 ): Promise<void> {
+  if (runIds.length === 0) return
   const db = getDb()
-  cancelLiveBotRun(runId)
-  // Admission records survive a crashed/parked parent. Do not rely on a live controller.
-  const workflows = await db.workflowInvocations
-    .filter((row) => row.idempotencyKey === runId)
-    .toArray()
-  const legacy = await db.workflowRuns
-    .filter((row) => row.executionBinding?.idempotencyKey === runId)
-    .toArray()
-  const workflowIds = new Set([
-    ...workflows.flatMap((row) => (row.runId ? [row.runId] : [])),
-    ...legacy.map((row) => row.id),
+  const runIdSet = new Set(runIds)
+  for (const runId of runIdSet) cancelLiveBotRun(runId)
+
+  // Single streaming pass over both workflow tables across ALL cancelled runIds
+  // (instead of 2×N full scans + materializing full workflowRun snapshots).
+  const workflowIds = new Set<string>()
+  await Promise.all([
+    db.workflowInvocations.each((row) => {
+      if (row.runId && row.idempotencyKey && runIdSet.has(row.idempotencyKey)) {
+        workflowIds.add(row.runId)
+      }
+    }),
+    db.workflowRuns.each((row) => {
+      const key = row.executionBinding?.idempotencyKey
+      if (key && runIdSet.has(key)) {
+        workflowIds.add(row.id)
+      }
+    }),
   ])
   if (workflowIds.size > 0) {
     const { cancelWorkflowRun } = await import("@/lib/workflow/runtime/cancel-run")
     for (const id of workflowIds) await cancelWorkflowRun(id, "Bot cancelled")
-  }
-  const squad = await getBotRunStep(runId, "squad-start")
-  if (squad) {
-    const { controlSquadRun } = await import("@/lib/squads/durable/durable-control")
-    await controlSquadRun({ runId }, "stop")
   }
   const [{ stopRunTree }, { flattenTree, readRunSubtree }, { announceRunApprovalResolved }] =
     await Promise.all([
@@ -307,82 +337,89 @@ async function stopBotExecution(
       import("@/lib/execution/run-tree"),
       import("@/lib/execution/run-approval-push"),
     ])
-  const subtree = await readRunSubtree(runId).catch(() => undefined)
-  if (subtree) {
-    // Stop live direct children (and their subtrees) BEFORE settling rows so
-    // `stopRunTree` reaches active `agent-turn` controllers and `job` stops
-    // without re-entering the `bot` root handler.
-    for (const directChild of subtree.children) {
-      await stopRunTree(directChild.item.id, {
-        idempotencyKey: `bot-cancel-child:${runId}:${directChild.item.id}`,
-        actor: { remoteUserId: "bot:cancel" },
-      }).catch(() => undefined)
+  for (const runId of runIdSet) {
+    const squad = await getBotRunStep(runId, "squad-start")
+    if (squad) {
+      const { controlSquadRun } = await import("@/lib/squads/durable/durable-control")
+      await controlSquadRun({ runId }, "stop")
     }
-    for (const node of flattenTree(subtree.children)) {
-      const child = node.item
-      const childInterrupts = await db.executionRunInterrupts
-        .where("runId")
-        .equals(child.id)
-        .toArray()
-      for (const interrupt of childInterrupts) {
-        if (interrupt.status !== "pending") continue
-        await expireRunInterruptFromSource(child.id, interrupt.id).catch(() => undefined)
-        await announceRunApprovalResolved({
-          interruptId: interrupt.id,
-          runId: child.id,
-          status: "expired",
+    const subtree = await readRunSubtree(runId).catch(() => undefined)
+    if (subtree) {
+      // Stop live direct children (and their subtrees) BEFORE settling rows so
+      // `stopRunTree` reaches active `agent-turn` controllers and `job` stops
+      // without re-entering the `bot` root handler.
+      for (const directChild of subtree.children) {
+        await stopRunTree(directChild.item.id, {
+          idempotencyKey: `bot-cancel-child:${runId}:${directChild.item.id}`,
+          actor: { remoteUserId: "bot:cancel" },
         }).catch(() => undefined)
       }
-      const latestChild = await getExecutionRun(child.id)
-      if (
-        latestChild &&
-        !isTerminalRunStatus(latestChild.status) &&
-        latestChild.kind === "agent-turn"
-      ) {
-        await runEventJournal
-          .append(
-            child.id,
-            semanticRunEvent(
-              "run.cancelled",
-              {},
-              { ts: Date.now(), sourceEventId: `cancel:${child.id}` }
+      for (const node of flattenTree(subtree.children)) {
+        const child = node.item
+        const childInterrupts = await db.executionRunInterrupts
+          .where("runId")
+          .equals(child.id)
+          .toArray()
+        for (const interrupt of childInterrupts) {
+          if (interrupt.status !== "pending") continue
+          await expireRunInterruptFromSource(child.id, interrupt.id).catch(() => undefined)
+          await announceRunApprovalResolved({
+            interruptId: interrupt.id,
+            runId: child.id,
+            status: "expired",
+          }).catch(() => undefined)
+        }
+        const latestChild = await getExecutionRun(child.id)
+        if (
+          latestChild &&
+          !isTerminalRunStatus(latestChild.status) &&
+          latestChild.kind === "agent-turn"
+        ) {
+          await runEventJournal
+            .append(
+              child.id,
+              semanticRunEvent(
+                "run.cancelled",
+                {},
+                { ts: Date.now(), sourceEventId: `cancel:${child.id}` }
+              )
             )
-          )
-          .catch(() => undefined)
-        await settleRun(child.id, "cancelled", Date.now())
+            .catch(() => undefined)
+          await settleRun(child.id, "cancelled", Date.now())
+        }
       }
     }
-  }
-  const announcedInterruptIds = new Set<string>()
-  for (const expired of expiredRootInterrupts) {
-    if (expired.runId !== runId || announcedInterruptIds.has(expired.interruptId)) continue
-    announcedInterruptIds.add(expired.interruptId)
-    await announceRunApprovalResolved({
-      interruptId: expired.interruptId,
-      runId,
-      status: "expired",
-    }).catch(() => undefined)
-  }
-  const interrupts = await db.executionRunInterrupts.where("runId").equals(runId).toArray()
-  for (const interrupt of interrupts) {
-    if (interrupt.status !== "pending") continue
-    await expireRunInterruptFromSource(runId, interrupt.id)
-    if (!announcedInterruptIds.has(interrupt.id)) {
-      announcedInterruptIds.add(interrupt.id)
+    const announcedInterruptIds = new Set<string>()
+    for (const expired of expiredRootInterrupts) {
+      if (expired.runId !== runId || announcedInterruptIds.has(expired.interruptId)) continue
+      announcedInterruptIds.add(expired.interruptId)
       await announceRunApprovalResolved({
-        interruptId: interrupt.id,
+        interruptId: expired.interruptId,
         runId,
         status: "expired",
       }).catch(() => undefined)
     }
-  }
-  const run = await getExecutionRun(runId)
-  if (run && !isTerminalRunStatus(run.status)) {
-    await runEventJournal.append(
-      runId,
-      semanticRunEvent("run.cancelled", {}, { ts: Date.now(), sourceEventId: `cancel:${runId}` })
-    )
-    await settleRun(runId, "cancelled", Date.now())
+    const interrupts = await db.executionRunInterrupts.where("runId").equals(runId).toArray()
+    for (const interrupt of interrupts) {
+      if (interrupt.status !== "pending") continue
+      await expireRunInterruptFromSource(runId, interrupt.id)
+      if (!announcedInterruptIds.has(interrupt.id)) {
+        announcedInterruptIds.add(interrupt.id)
+        await announceRunApprovalResolved({
+          interruptId: interrupt.id,
+          runId,
+          status: "expired",
+        }).catch(() => undefined)
+      }
+    }
+    const run = await getExecutionRun(runId)
+    if (run && !isTerminalRunStatus(run.status)) {
+      await runEventJournal.append(
+        runId,
+        semanticRunEvent("run.cancelled", {}, { ts: Date.now(), sourceEventId: `cancel:${runId}` })
+      )
+      await settleRun(runId, "cancelled", Date.now())
+    }
   }
 }
 
@@ -917,8 +954,12 @@ export async function runBotDelivery(input: RunBotDeliveryInput): Promise<BotRun
       controller.signal.aborted
     )
       throw new BotRunCancelledError(runId)
-    const result = await runWithOutboundRecipients(runId, resolved, controller.signal, () =>
-      executor(ctx)
+    const result = await runWithOutboundRecipients(
+      runId,
+      resolved,
+      delivery.envelope,
+      controller.signal,
+      () => executor(ctx)
     )
     if (controller.signal.aborted || !(await stillOwnsDelivery()))
       throw new BotRunCancelledError(runId)

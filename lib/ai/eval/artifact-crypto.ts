@@ -5,8 +5,8 @@ import {
   hasPartitionArtifactKeys,
 } from "@/lib/accounts/partition-artifact-keys"
 import { getActiveBrowserVault } from "@/lib/runtime/browser-vault"
-import { isHeadlessHost } from "@/lib/platform/detect"
-import { isTauri } from "@/lib/tauri"
+import { isHeadlessHost, isTauri } from "@/lib/platform/detect"
+import { base64ToBytes as decodeBase64, bytesToBase64 as encodeBase64 } from "@/lib/utils/base64"
 
 const AES_KEY_BYTES = 32
 const IV_BYTES = 12
@@ -119,23 +119,6 @@ function randomBytes(size: number): Uint8Array {
 
 function bufferSource(bytes: Uint8Array): BufferSource {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
-}
-
-function encodeBase64(bytes: Uint8Array): string {
-  if (typeof btoa === "function") {
-    let binary = ""
-    for (const byte of bytes) binary += String.fromCharCode(byte)
-    return btoa(binary)
-  }
-  return Buffer.from(bytes).toString("base64")
-}
-
-function decodeBase64(value: string): Uint8Array {
-  if (typeof atob === "function") {
-    const binary = atob(value)
-    return Uint8Array.from(binary, (character) => character.charCodeAt(0))
-  }
-  return new Uint8Array(Buffer.from(value, "base64"))
 }
 
 async function importDataKey(rawKey: Uint8Array, usages: KeyUsage[]): Promise<CryptoKey> {

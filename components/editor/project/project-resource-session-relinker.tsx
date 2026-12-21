@@ -22,11 +22,10 @@ export function ProjectResourceSessionRelinker({
   const setSessionOverride = useContextWorkbenchStore((state) => state.setSessionOverride)
   const candidates =
     useLiveQuery(async () => {
-      const sessions = await getDb().sessions.toArray()
+      const sessions = await getDb().sessions.where("kind").equals("resource-workbench").toArray()
       return sessions.filter((session) => {
         const binding = session.surfaceBinding
         return (
-          session.kind === "resource-workbench" &&
           binding?.kind === "project-file" &&
           binding.projectId === projectId &&
           binding.rootId === rootId &&

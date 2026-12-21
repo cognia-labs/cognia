@@ -4,6 +4,7 @@
  * CollaborationPanel - Real-time collaborative editing UI for Canvas
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useState, useCallback } from "react"
 import { useTranslations } from "next-intl"
 import { buildCanvasShareUrl } from "@/lib/canvas/collaboration/share-link"
@@ -191,7 +192,7 @@ function CollaborationPanelView({
     }
 
     try {
-      await navigator.clipboard.writeText(shareUrl)
+      await writeTextToClipboardOrThrow(shareUrl)
       setCopyError(null)
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)

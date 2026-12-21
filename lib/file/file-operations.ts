@@ -19,7 +19,7 @@
  * meaningful and mutating paths reject with a clear error.
  */
 
-import { isTauri } from "@/lib/tauri"
+import { isTauri } from "@/lib/platform/detect"
 import type { FileStat } from "@/types/files"
 
 export interface ReadOptions {

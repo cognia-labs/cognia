@@ -149,13 +149,23 @@ export function createAgentTurnBotExecutor(deps: AgentTurnExecutorDeps = {}): Bo
     const run =
       deps.run ??
       (async ({ usage, ...input }) => {
-        const [{ runPluginAgentTurn }, { botPlanOrigin }, { botRecipientGrants }] =
-          await Promise.all([
-            import("@/lib/plugin/api/agent-turn"),
-            import("@/lib/policy/action-review/plan-context"),
-            import("@/lib/policy/action-review/configured-grants"),
-          ])
+        const [
+          { runPluginAgentTurn },
+          { botPlanOrigin },
+          { botRecipientGrants },
+          { resolveVerifiedBotOriginThread },
+        ] = await Promise.all([
+          import("@/lib/plugin/api/agent-turn"),
+          import("@/lib/policy/action-review/plan-context"),
+          import("@/lib/policy/action-review/configured-grants"),
+          import("../origin-thread"),
+        ])
         const platformBinding = eventPlatformBinding(ctx)
+        const originThread = await resolveVerifiedBotOriginThread({
+          installation: ctx.installation,
+          definition: ctx.definition,
+          envelope: ctx.event,
+        })
         return runPluginAgentTurn(input, {
           operationId: usage.operationId,
           ...(platformBinding ? { platformBinding } : {}),
@@ -167,8 +177,9 @@ export function createAgentTurnBotExecutor(deps: AgentTurnExecutorDeps = {}): Bo
           unattendedLabel: `Bot: ${ctx.definition.name}`,
           usage,
           // ADR-0239: a Bot's outbound calls are planned in its installation's
-          // origin; it has no origin thread, only its recipient list.
-          outboundOrigin: botPlanOrigin(ctx.installation),
+          // origin, carrying a verified originThread only when the bound trigger
+          // permits replying back to the originating thread.
+          outboundOrigin: botPlanOrigin(ctx.installation, originThread),
           // …and may reach the recipients a person listed for it.
           outboundPolicyGrants: botRecipientGrants(ctx.installation),
         })

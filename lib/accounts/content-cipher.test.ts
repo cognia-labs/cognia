@@ -7,6 +7,7 @@ import {
   type EncryptedContentEnvelope,
 } from "./content-cipher"
 import { encodeBase64Url } from "@/lib/share/encoding"
+import { pluginDatabaseName } from "@/lib/runtime/plugin-database-name"
 
 const ACCOUNT_ID = "acct_cipher"
 const DATABASE_NAME = "cognia-account-acct_cipher"
@@ -599,6 +600,76 @@ describe("AccountContentCipher", () => {
       await cipher.decrypt("sessionList", "large", "payload", 1, oversized)
       await cipher.decrypt("sessionList", "large", "payload", 1, oversized)
       expect(decrypt).toHaveBeenCalledTimes(3)
+    })
+  })
+
+  describe("sibling plugin database cipher derivation", () => {
+    it("derives domain-separated sibling ciphers for plugin DBs and locks them synchronously with parent", async () => {
+      const mainDb = `${DATABASE_NAME}-encrypted-v1`
+      const parent = await AccountContentCipher.createForTesting(ACCOUNT_ID, mainDb)
+      activateAccountContentCipher(parent)
+
+      const meetingsDb = pluginDatabaseName(mainDb, "cognia-meetings")
+      const strixDb = pluginDatabaseName(mainDb, "strix-security")
+      const meetingsCipher = getActiveAccountContentCipher(meetingsDb)
+      const strixCipher = getActiveAccountContentCipher(strixDb)
+
+      expect(meetingsCipher).not.toBeNull()
+      expect(strixCipher).not.toBeNull()
+      expect(meetingsCipher!.databaseName).toBe(meetingsDb)
+      expect(getActiveAccountContentCipher(meetingsDb)).toBe(meetingsCipher)
+
+      // AAD domain separation: ciphertext for meetingsDb cannot decrypt under strixDb or mainDb.
+      const envelope = await meetingsCipher!.encrypt(
+        "pluginDataSnapshotRows",
+        ["s1", "t", 0],
+        "payload",
+        1,
+        {
+          secret: "meeting transcript",
+        }
+      )
+      await expect(
+        meetingsCipher!.decrypt("pluginDataSnapshotRows", ["s1", "t", 0], "payload", 1, envelope)
+      ).resolves.toEqual({ secret: "meeting transcript" })
+      await expect(
+        strixCipher!.decrypt("pluginDataSnapshotRows", ["s1", "t", 0], "payload", 1, envelope)
+      ).rejects.toThrow()
+      await expect(
+        parent.decrypt("pluginDataSnapshotRows", ["s1", "t", 0], "payload", 1, envelope)
+      ).rejects.toThrow()
+
+      // Locking parent synchronously locks every derived sibling.
+      lockAccountContentCipher()
+      expect(getActiveAccountContentCipher(meetingsDb)).toBeNull()
+      await expect(
+        meetingsCipher!.decrypt("pluginDataSnapshotRows", ["s1", "t", 0], "payload", 1, envelope)
+      ).rejects.toThrow(/locked/)
+      await expect(
+        strixCipher!.encrypt("strix-security:runs", "r1", "payload", 1, { ok: true })
+      ).rejects.toThrow(/locked/)
+    })
+
+    it("rejects sibling derivation for unrelated databases or other accounts", async () => {
+      const mainDb = `${DATABASE_NAME}-encrypted-v1`
+      const parent = await AccountContentCipher.createForTesting(ACCOUNT_ID, mainDb)
+      activateAccountContentCipher(parent)
+
+      expect(() =>
+        parent.deriveSiblingCipher(
+          "cognia-account-acct_other-encrypted-v1-plugin-x-0000000000000000-v1"
+        )
+      ).toThrow(/does not belong/)
+      expect(
+        getActiveAccountContentCipher(
+          pluginDatabaseName("cognia-account-acct_other-encrypted-v1", "cognia-meetings")
+        )
+      ).toBeNull()
+      expect(
+        getActiveAccountContentCipher(
+          pluginDatabaseName(`${DATABASE_NAME}-target-host_a-encrypted-v1`, "cognia-meetings")
+        )
+      ).toBeNull()
     })
   })
 })

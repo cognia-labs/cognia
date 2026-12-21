@@ -49,7 +49,14 @@ import { SessionInsightsSheet } from "@/components/chat/session-insights/session
 import { UsageAttributionRow } from "@/components/usage/usage-attribution-row"
 import { UsageEfficiencyPanel } from "@/components/usage/usage-efficiency-panel"
 import { ContextCompositionDonut } from "@/components/context-workbench/session-usage/context-composition-donut"
-import { ContextGrowthChart } from "@/components/context-workbench/session-usage/context-growth-chart"
+import dynamic from "next/dynamic"
+const ContextGrowthChart = dynamic(
+  () =>
+    import("@/components/context-workbench/session-usage/context-growth-chart").then(
+      (m) => m.ContextGrowthChart
+    ),
+  { ssr: false }
+)
 import { TokenMixBar } from "@/components/context-workbench/session-usage/token-mix-bar"
 import { ToolCallsChart } from "@/components/context-workbench/session-usage/tool-calls-chart"
 import { useSessionReport } from "@/hooks/analysis/use-session-report"

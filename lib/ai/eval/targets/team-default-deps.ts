@@ -1,9 +1,7 @@
 /** Isolated text evaluation wiring. Real Squad state is never used as scratch. */
-import { queryByTrace } from "@/lib/db/agent-traces"
 import type { TeamTargetDeps } from "./team"
 import type { EvalPersistenceScope } from "@/lib/db/eval-lab"
-import Dexie from "dexie"
-import { waitForEvalTracePersistence } from "./trace-persistence"
+import { fetchEvalSpansByTrace } from "./fetch-trace-spans"
 
 /** Pull a human-readable final text from the team run's terminal output. */
 export function extractTeamText(output: unknown): string {
@@ -30,18 +28,8 @@ export function defaultTeamTargetDeps(scope?: EvalPersistenceScope): TeamTargetD
       scope?.assertActive()
       return { ...result, text: extractTeamText(result.output), executionProfile: "isolated-text" }
     },
-    async fetchSpansByTrace(traceId: string) {
-      scope?.assertActive()
-      await waitForEvalTracePersistence()
-      scope?.assertActive()
-      const spans = await (scope
-        ? scope.db.agentTraces
-            .where("[traceId+startTime]")
-            .between([traceId, Dexie.minKey], [traceId, Dexie.maxKey])
-            .toArray()
-        : queryByTrace(traceId))
-      scope?.assertActive()
-      return spans
+    fetchSpansByTrace(traceId: string) {
+      return fetchEvalSpansByTrace(traceId, scope)
     },
     isToolCapable: () => false,
   }

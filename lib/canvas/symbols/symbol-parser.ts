@@ -53,6 +53,7 @@ export class SymbolParser {
     const patterns = this.languagePatterns[language] || this.languagePatterns["javascript"]
     const symbols: DocumentSymbol[] = []
     const lines = content.split("\n")
+    const lineStarts = this.buildLineStarts(content)
 
     try {
       for (const pattern of patterns) {
@@ -60,8 +61,10 @@ export class SymbolParser {
         let match
 
         while ((match = pattern.regex.exec(content)) !== null) {
-          const startLine = this.getLineNumber(content, match.index)
+          const startLine = this.lineNumberAt(lineStarts, match.index)
           const endLine = this.findBlockEnd(lines, startLine - 1, pattern.kind)
+          const lineStartOffset = lineStarts[startLine - 1] ?? 0
+          const startColumn = match.index - lineStartOffset + 1
 
           const symbol: DocumentSymbol = {
             name: match[1],
@@ -74,9 +77,9 @@ export class SymbolParser {
             },
             selectionRange: {
               startLine,
-              startColumn: match.index - content.lastIndexOf("\n", match.index),
+              startColumn,
               endLine: startLine,
-              endColumn: match.index - content.lastIndexOf("\n", match.index) + match[0].length,
+              endColumn: startColumn + match[0].length,
             },
             detail: pattern.getDetail?.(match),
           }
@@ -107,13 +110,14 @@ export class SymbolParser {
     const childPatterns = this.getChildPatterns(language)
     const symbols: DocumentSymbol[] = []
     const lines = content.split("\n")
+    const lineStarts = this.buildLineStarts(content)
 
     for (const pattern of childPatterns) {
       pattern.regex.lastIndex = 0
       let match
 
       while ((match = pattern.regex.exec(content)) !== null) {
-        const localLine = this.getLineNumber(content, match.index)
+        const localLine = this.lineNumberAt(lineStarts, match.index)
         const startLine = localLine + lineOffset - 1
         const localEndLine = pattern.hasChildren
           ? this.findBlockEnd(lines, localLine - 1, pattern.kind)
@@ -142,8 +146,28 @@ export class SymbolParser {
     return symbols
   }
 
-  private getLineNumber(content: string, index: number): number {
-    return content.substring(0, index).split("\n").length
+  private buildLineStarts(content: string): number[] {
+    const starts = [0]
+    let pos = content.indexOf("\n")
+    while (pos !== -1) {
+      starts.push(pos + 1)
+      pos = content.indexOf("\n", pos + 1)
+    }
+    return starts
+  }
+
+  private lineNumberAt(lineStarts: readonly number[], index: number): number {
+    let low = 0
+    let high = lineStarts.length - 1
+    while (low <= high) {
+      const mid = (low + high) >>> 1
+      if (lineStarts[mid]! <= index) {
+        low = mid + 1
+      } else {
+        high = mid - 1
+      }
+    }
+    return Math.max(1, low)
   }
 
   private findBlockEnd(lines: string[], startLine: number, kind: SymbolKind): number {
@@ -284,12 +308,12 @@ export class SymbolParser {
   private getPythonPatterns(): SymbolPattern[] {
     return [
       {
-        regex: /^(?:@\w+(?:\([^)]*\))?[\s\S]*?)?(?:async\s+)?def\s+(\w+)/gm,
+        regex: /^(?:@[\w.]+(?:\([^)\n]*\))?[ \t]*\r?\n)*(?:async\s+)?def\s+(\w+)/gm,
         kind: "function",
         hasChildren: true,
       },
       {
-        regex: /^(?:@\w+(?:\([^)]*\))?[\s\S]*?)?class\s+(\w+)/gm,
+        regex: /^(?:@[\w.]+(?:\([^)\n]*\))?[ \t]*\r?\n)*class\s+(\w+)/gm,
         kind: "class",
         hasChildren: true,
       },

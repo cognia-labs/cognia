@@ -7,6 +7,7 @@
  * shared `PASSWORD_MIN_LENGTH` policy.
  */
 
+import { toErrorMessage } from "@/lib/utils/common-helpers"
 import { useState, type FormEvent } from "react"
 import { useTranslations } from "next-intl"
 import { PlusIcon } from "lucide-react"
@@ -132,12 +133,6 @@ export function AccountCreateForm({ onCreated }: AccountCreateFormProps) {
       </div>
     </form>
   )
-}
-
-function toErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error) return error.message
-  if (typeof error === "string") return error
-  return fallback
 }
 
 export default AccountCreateForm

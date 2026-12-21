@@ -7,6 +7,7 @@ import type {
 import type { StreamReplyRequest } from "@cognia/plugin-contract/types/connectors/adapter"
 import type { QQStreamCheckpoint, InboundLedgerRow } from "@/lib/db/connector-types"
 import { getDb } from "@/lib/db/schema"
+import { sha256String } from "@/lib/utils/hash"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { ConnectorDeliveryNotStartedError } from "@/lib/connectors/delivery-receipts"
 import {
@@ -664,19 +665,13 @@ export function createQQStreamManager(options: {
           .join("\n")
         if (!hasNoLeakingPii(body))
           throw new QQValidationError("QQ stream final text was rejected by the PII gate")
-        const fingerprint = await crypto.subtle.digest(
-          "SHA-256",
-          new TextEncoder().encode(
-            JSON.stringify({
-              segments: req.segments,
-              replyTo: req.replyTo,
-              sendOptions: req.sendOptions,
-            })
-          )
+        const digest = await sha256String(
+          JSON.stringify({
+            segments: req.segments,
+            replyTo: req.replyTo,
+            sendOptions: req.sendOptions,
+          })
         )
-        const digest = [...new Uint8Array(fingerprint)]
-          .map((b) => b.toString(16).padStart(2, "0"))
-          .join("")
         if (state?.finalKey) {
           if (state.finalKey !== req.metadata.idempotencyKey || state.finalFingerprint !== digest)
             throw new QQValidationError("QQ stream final request changed after completion")

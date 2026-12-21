@@ -22,7 +22,13 @@ jest.mock("dexie-react-hooks", () => ({
   },
 }))
 jest.mock("@/lib/db/schema", () => ({
-  getDb: () => ({ sessions: { toArray: jest.fn().mockResolvedValue([]) } }),
+  getDb: () => ({
+    sessions: {
+      where: jest.fn(() => ({
+        equals: jest.fn(() => ({ toArray: jest.fn().mockResolvedValue([]) })),
+      })),
+    },
+  }),
 }))
 
 it("lets the user reassociate an old repository-scoped embedded thread", async () => {

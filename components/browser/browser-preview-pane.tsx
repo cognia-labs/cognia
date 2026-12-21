@@ -6,6 +6,7 @@
  * devtools panels, element selection, autofill prompts, and session recording.
  */
 
+import { hostOf } from "@/lib/utils/common-helpers"
 import { useLiveQuery } from "dexie-react-hooks"
 import {
   CameraIcon,
@@ -115,16 +116,6 @@ function defaultBackendPreference(value: string | undefined): BrowserBackend | n
       return value
     default:
       return null
-  }
-}
-
-/** Host of a URL for display, or the raw string / "" if it can't be parsed. */
-function hostOf(url: string | null): string {
-  if (!url) return ""
-  try {
-    return new URL(url).host
-  } catch {
-    return url
   }
 }
 

@@ -1407,6 +1407,8 @@ export function buildLarkRunFallbackSegment(
   }
 }
 
+const LARK_CARD_TEXT_ENCODER = new TextEncoder()
+
 function serializeCard(
   snapshot: RunProjectionSnapshot,
   streaming: boolean,
@@ -1418,7 +1420,7 @@ function serializeCard(
   let json = JSON.stringify(
     cardJson(snapshot, streaming, webBase, cotActive, presentation, workflowDisplay)
   )
-  if (new TextEncoder().encode(json).byteLength <= CARD_LIMIT_BYTES) return json
+  if (LARK_CARD_TEXT_ENCODER.encode(json).byteLength <= CARD_LIMIT_BYTES) return json
   json = JSON.stringify(
     cardJson(
       trimCardSnapshot(snapshot),
@@ -1429,7 +1431,7 @@ function serializeCard(
       workflowDisplay
     )
   )
-  if (new TextEncoder().encode(json).byteLength > CARD_LIMIT_BYTES) {
+  if (LARK_CARD_TEXT_ENCODER.encode(json).byteLength > CARD_LIMIT_BYTES) {
     throw new Error("Lark CardKit projection exceeds 30KB after safe trimming")
   }
   return json
@@ -1474,7 +1476,7 @@ function cardNeedsTrimming(
     presentation,
     workflowDisplay
   )
-  return new TextEncoder().encode(JSON.stringify(card)).byteLength > CARD_LIMIT_BYTES
+  return LARK_CARD_TEXT_ENCODER.encode(JSON.stringify(card)).byteLength > CARD_LIMIT_BYTES
 }
 
 function summaryContent(

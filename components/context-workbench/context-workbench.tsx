@@ -2043,7 +2043,26 @@ function ContextWorkbenchView({
       observer?.disconnect()
       fonts?.removeEventListener("loadingdone", measure)
     }
-  })
+  }, [
+    bodyHidden,
+    externalSelectedTabId,
+    externalTabs,
+    focusTakeover,
+    headerLeading,
+    headerOutlet,
+    layout.activatedPanelIds,
+    layout.activePanelId,
+    layout.splitPanelId,
+    leadingKey,
+    onHeaderMinimumWidthChange,
+    panelHistory.canGoBack,
+    panelHistory.canGoForward,
+    resolvedMode,
+    resolvedPanels,
+    splitActive,
+    t,
+    useTabs,
+  ])
 
   // The header row — either drawn above the panel body or, when the host hands
   // over `headerOutlet`, rendered into the shell's title bar so the workbench

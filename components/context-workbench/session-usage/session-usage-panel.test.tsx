@@ -120,7 +120,7 @@ beforeEach(() => {
 })
 
 describe("SessionUsagePanelView", () => {
-  it("draws every section for a conversation with billed turns", () => {
+  it("draws every section for a conversation with billed turns", async () => {
     render(
       <SessionUsagePanelView
         sessionId="s1"
@@ -133,7 +133,7 @@ describe("SessionUsagePanelView", () => {
     expect(screen.getByTestId("session-usage-kpis")).toHaveTextContent("Turns3")
     expect(screen.getByTestId("window-header")).toHaveAttribute("data-used", "48000")
     expect(screen.getByTestId("context-composition-center")).toHaveTextContent("24%")
-    expect(screen.getByTestId("context-growth")).toBeInTheDocument()
+    expect(await screen.findByTestId("context-growth")).toBeInTheDocument()
     expect(screen.getByTestId("session-cost-timeline")).toBeInTheDocument()
     expect(screen.getByTestId("session-cost-rank")).toHaveTextContent("72%")
     expect(screen.getByTestId("token-mix")).toBeInTheDocument()

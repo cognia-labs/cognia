@@ -429,12 +429,19 @@ export function startAgentStateExecutionBridge(): () => void {
     assertCurrent(isCurrent)
     // Schema upgrades can replace the Dexie connection without changing scope.
     const database = getDb()
-    const [goals, plans, sessions] = await Promise.all([
+    const [goals, plans] = await Promise.all([
       database.chatGoals.toArray(),
       database.agentPlans.toArray(),
-      database.sessions.toArray(),
     ])
-    const sessionsById = new Map(sessions.map((session) => [session.id, session]))
+    const sessionIds = [
+      ...new Set([...goals.map((goal) => goal.sessionId), ...plans.map((plan) => plan.sessionId)]),
+    ]
+    const sessionRows = sessionIds.length > 0 ? await database.sessions.bulkGet(sessionIds) : []
+    const sessionsById = new Map<string, (typeof sessionRows)[number]>()
+    for (let i = 0; i < sessionIds.length; i += 1) {
+      const session = sessionRows[i]
+      if (session) sessionsById.set(sessionIds[i]!, session)
+    }
     return {
       goals: goals.flatMap((goal) => {
         const session = sessionsById.get(goal.sessionId)

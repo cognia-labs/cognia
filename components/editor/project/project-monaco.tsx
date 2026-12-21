@@ -21,8 +21,17 @@
 // their callbacks through refs so they never see a stale prop.
 
 import { useEffect, useRef, useState } from "react"
-import Editor, { type OnMount } from "@monaco-editor/react"
+import dynamic from "next/dynamic"
+import type { OnMount } from "@monaco-editor/react"
 import { configureMonacoLoader } from "@/lib/canvas/monaco-loader"
+
+const Editor = dynamic(
+  () => {
+    configureMonacoLoader()
+    return import("@monaco-editor/react")
+  },
+  { ssr: false }
+)
 import { useMonacoActiveTheme } from "@/hooks/git/use-monaco-active-theme"
 import { getExternalAgentManager } from "@/lib/ai/agent/external/manager"
 import {

@@ -6,6 +6,7 @@
  */
 
 import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
+import Dexie from "dexie"
 import { getDb } from "@/lib/db/schema"
 import { withNamedLock } from "@/lib/locks/named-lock"
 import type { ExternalSyncTarget } from "./sync/types"
@@ -169,7 +170,12 @@ async function purgeExternalSync(target: DerivedDataTarget, mirrorOnly = false) 
         detail: { targets: rows, generation },
         createdAt: new Date().toISOString(),
       })
-      await db.externalSyncSeen.filter((row) => keys.has(row.key)).delete()
+      for (const key of keys) {
+        await db.externalSyncSeen
+          .where("[key+generation]")
+          .between([key, Dexie.minKey], [key, Dexie.maxKey])
+          .delete()
+      }
       await db.externalSyncCursors.bulkDelete([...keys])
     }
   )

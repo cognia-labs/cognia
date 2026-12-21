@@ -3,6 +3,7 @@
 // Soft "back up your data" reminder banner. Driven by the user's
 // `backupReminderDays` setting and the latest successful backup row.
 
+import { NOOP_SUBSCRIBE as noopSubscribe } from "@/hooks/ui/use-is-client"
 import { useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
@@ -13,7 +14,6 @@ import { useLatestSuccessfulBackup } from "@/hooks/data/use-backup-history"
 import { shouldShowReminder } from "@/lib/data/scheduler"
 
 const DAY_MS = 24 * 60 * 60 * 1000
-const noopSubscribe = () => () => {}
 
 export function ReminderBanner() {
   const t = useTranslations("settings.data.backup.reminder")

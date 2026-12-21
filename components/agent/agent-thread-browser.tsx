@@ -22,6 +22,7 @@
 import { useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
+import { useShallow } from "zustand/react/shallow"
 import { BotIcon, CopyPlusIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -124,13 +125,13 @@ export function AgentThreadBrowser() {
   const t = useTranslations("agentThreadBrowser")
   const [open, setOpen] = useState(false)
   const sessions = useLiveQuery(() => listAgentThreadSessions(), [], [])
-  // Select only the primitive status key so streaming tokens never re-render
-  // this status-bar widget or rebuild the thread forest on every chunk.
-  const runningKey = useChatStore((state) => inFlightSessionIds(state.sessions).join("\0"))
+  // Select shallow-equal in-flight session ids so streaming tokens never
+  // re-render this status-bar widget or rebuild the thread forest on every chunk.
+  const runningIds = useChatStore(useShallow((state) => inFlightSessionIds(state.sessions)))
   const forest = useMemo(() => {
-    const running = new Set(runningKey ? runningKey.split("\0") : [])
+    const running = new Set(runningIds)
     return buildAgentThreadForest(sessions ?? [], running)
-  }, [sessions, runningKey])
+  }, [sessions, runningIds])
   const runningCount = useMemo(() => countRunning(forest), [forest])
 
   const openNode = (node: AgentThreadNode) => {

@@ -8,6 +8,7 @@
  * selection changes (no set-state-in-effect).
  */
 
+import { toErrorMessage } from "@/lib/utils/common-helpers"
 import { useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 
@@ -127,12 +128,6 @@ export function AccountProfileTab({ account }: AccountProfileTabProps) {
       </dl>
     </div>
   )
-}
-
-function toErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error) return error.message
-  if (typeof error === "string") return error
-  return fallback
 }
 
 export default AccountProfileTab

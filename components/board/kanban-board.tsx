@@ -242,29 +242,30 @@ export function KanbanBoard<TId extends string, TItem>({
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const edgeScroll = useBoardEdgeScroll(scrollerRef)
 
-  const itemsById = useMemo(() => {
-    const map = new Map<string, TItem>()
-    for (const column of columns) for (const item of column.items) map.set(itemId(item), item)
-    return map
-  }, [columns, itemId])
+  const { itemsById, columnByItemId, columnByDropId } = useMemo(() => {
+    const itemsMap = new Map<string, TItem>()
+    const colByItem = new Map<string, TId>()
+    const colByDrop = new Map<string, TId>()
+    for (const column of columns) {
+      colByDrop.set(dropId(column.id), column.id)
+      for (const item of column.items) {
+        const id = itemId(item)
+        itemsMap.set(id, item)
+        colByItem.set(id, column.id)
+      }
+    }
+    return { itemsById: itemsMap, columnByItemId: colByItem, columnByDropId: colByDrop }
+  }, [columns, dropId, itemId])
 
   const columnIdOfItem = useCallback(
-    (id: string): TId | null => {
-      for (const column of columns) {
-        if (column.items.some((item) => itemId(item) === id)) return column.id
-      }
-      return null
-    },
-    [columns, itemId]
+    (id: string): TId | null => columnByItemId.get(id) ?? null,
+    [columnByItemId]
   )
 
   /** A drop target is either a column's droppable or a card inside one. */
   const columnOfTarget = useCallback(
-    (targetId: string): TId | null => {
-      const asColumn = columns.find((column) => dropId(column.id) === targetId)
-      return asColumn ? asColumn.id : columnIdOfItem(targetId)
-    },
-    [columns, dropId, columnIdOfItem]
+    (targetId: string): TId | null => columnByDropId.get(targetId) ?? columnIdOfItem(targetId),
+    [columnByDropId, columnIdOfItem]
   )
 
   /**
@@ -378,7 +379,10 @@ export function KanbanBoard<TId extends string, TItem>({
       }}
       onDragStart={(event: DragStartEvent) => setActiveId(String(event.active.id))}
       onDragMove={handleDragMove}
-      onDragOver={(event: DragOverEvent) => setOverId(event.over ? String(event.over.id) : null)}
+      onDragOver={(event: DragOverEvent) => {
+        const next = event.over ? String(event.over.id) : null
+        setOverId((prev) => (prev === next ? prev : next))
+      }}
       onDragCancel={endDrag}
       onDragEnd={handleDragEnd}
     >

@@ -2224,18 +2224,17 @@ export class ConnectorBus {
    */
   async enqueueAutomatedRoomTurn(input: AutomatedRoomTurnInput): Promise<boolean> {
     // The bot's own id, as the conversation's newest platform message named it.
-    const jobs = await getDb()
+    // Stream through the conversation's rows with `.each()` instead of
+    // materializing every historical inbound job into an array.
+    let latest: ConnectorInboundJobRow | undefined
+    await getDb()
       .connectorInboundJobs.where("conversationKey")
       .equals(input.binding.conversationKey)
-      .filter(
-        (job) => job.adapterId === input.binding.adapterId && !claimsAutomatedRoomTurn(job.event)
-      )
-      .toArray()
-      .catch(() => [] as ConnectorInboundJobRow[])
-    const latest = jobs.reduce<ConnectorInboundJobRow | undefined>(
-      (newest, job) => (!newest || job.receivedAt > newest.receivedAt ? job : newest),
-      undefined
-    )
+      .each((job) => {
+        if (job.adapterId !== input.binding.adapterId || claimsAutomatedRoomTurn(job.event)) return
+        if (!latest || job.receivedAt > latest.receivedAt) latest = job
+      })
+      .catch(() => undefined)
     const event = buildAutomatedRoomTurnEvent(input, latest?.event.selfId ?? "", Date.now())
     return this.runAutomatedRoomTurn(event)
   }

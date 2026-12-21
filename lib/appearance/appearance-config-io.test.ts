@@ -192,4 +192,12 @@ describe("appearance-config-io", () => {
     expect(diffs.find((d) => d.key === "colorTheme")?.changed).toBe(true)
     expect(diffs.find((d) => d.key === "accentColor")?.changed).toBe(true)
   })
+
+  it("sanitizes corrupted seasonalEffects rows during row recovery", () => {
+    const { settings, repairedKeys } = sanitizeAppearanceSettingsRow({
+      seasonalEffects: { enabled: "yes", intensity: 99 } as never,
+    })
+    expect(settings.seasonalEffects).toBeUndefined()
+    expect(repairedKeys).toContain("seasonalEffects")
+  })
 })

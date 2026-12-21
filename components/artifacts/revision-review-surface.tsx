@@ -129,6 +129,15 @@ export function RevisionReviewSurface({
     [diff, mobile]
   )
 
+  const handleAcceptItem = useCallback(
+    (itemId: string) => onSetItemStatus(itemId, "accepted"),
+    [onSetItemStatus]
+  )
+  const handleRejectItem = useCallback(
+    (itemId: string) => onSetItemStatus(itemId, "rejected"),
+    [onSetItemStatus]
+  )
+
   if (!review) {
     return <>{emptyFallback}</>
   }
@@ -221,8 +230,8 @@ export function RevisionReviewSurface({
                   key={item.id}
                   item={item}
                   disabled={isStale}
-                  onAccept={(itemId) => onSetItemStatus(itemId, "accepted")}
-                  onReject={(itemId) => onSetItemStatus(itemId, "rejected")}
+                  onAccept={handleAcceptItem}
+                  onReject={handleRejectItem}
                   onReveal={revealItem}
                 />
               ))}

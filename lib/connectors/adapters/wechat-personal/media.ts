@@ -252,14 +252,33 @@ export function encryptIlinkMedia(plain: Uint8Array, key: Uint8Array): Uint8Arra
     for (let i = 0; i < 16; i++) state[i] ^= expanded[i]
     for (let round = 1; round <= 10; round++) {
       for (let i = 0; i < 16; i++) state[i] = SBOX[state[i]]
-      for (let row = 1; row < 4; row++) {
-        const values = [state[row], state[row + 4], state[row + 8], state[row + 12]]
-        for (let col = 0; col < 4; col++) state[row + 4 * col] = values[(col + row) % 4]
-      }
+      // ShiftRows in-place (zero temporary array allocations per block/round):
+      // Row 1: shift left by 1
+      const r1 = state[1]!
+      state[1] = state[5]!
+      state[5] = state[9]!
+      state[9] = state[13]!
+      state[13] = r1
+      // Row 2: shift left by 2
+      const r2a = state[2]!
+      const r2b = state[6]!
+      state[2] = state[10]!
+      state[6] = state[14]!
+      state[10] = r2a
+      state[14] = r2b
+      // Row 3: shift left by 3 (right by 1)
+      const r3 = state[15]!
+      state[15] = state[11]!
+      state[11] = state[7]!
+      state[7] = state[3]!
+      state[3] = r3
       if (round < 10) {
         for (let col = 0; col < 4; col++) {
           const i = col * 4
-          const [a, b, c, d] = state.slice(i, i + 4)
+          const a = state[i]!
+          const b = state[i + 1]!
+          const c = state[i + 2]!
+          const d = state[i + 3]!
           state[i] = gmul(a, 2) ^ gmul(b, 3) ^ c ^ d
           state[i + 1] = a ^ gmul(b, 2) ^ gmul(c, 3) ^ d
           state[i + 2] = a ^ b ^ gmul(c, 2) ^ gmul(d, 3)

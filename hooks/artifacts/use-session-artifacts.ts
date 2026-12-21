@@ -39,33 +39,31 @@ export interface ArtifactTabSummary {
 export function useArtifactTabSummaries(
   ids: readonly string[]
 ): Record<string, ArtifactTabSummary> {
-  const encoded = useArtifactStore(
+  const flat = useArtifactStore(
     useShallow((state) => {
-      const next: Record<string, string> = {}
+      const entries: string[] = []
       for (const id of ids) {
         const artifact = state.artifacts[id]
         if (artifact) {
-          next[id] = `${artifact.type}\0${artifact.messageId}\0${artifact.title}`
+          entries.push(id, artifact.type, artifact.messageId, artifact.title)
         }
       }
-      return next
+      return entries
     })
   )
   return useMemo(() => {
     const out: Record<string, ArtifactTabSummary> = {}
-    for (const id of Object.keys(encoded)) {
-      const raw = encoded[id]
-      const sep1 = raw.indexOf("\0")
-      const sep2 = raw.indexOf("\0", sep1 + 1)
+    for (let i = 0; i < flat.length; i += 4) {
+      const id = flat[i]!
       out[id] = {
         id,
-        type: raw.slice(0, sep1) as ArtifactType,
-        messageId: raw.slice(sep1 + 1, sep2),
-        title: raw.slice(sep2 + 1),
+        type: flat[i + 1] as ArtifactType,
+        messageId: flat[i + 2]!,
+        title: flat[i + 3]!,
       }
     }
     return out
-  }, [encoded])
+  }, [flat])
 }
 
 /** The session whose artifact tabs the dock is showing. */

@@ -446,9 +446,13 @@ export function pruneContextWorkbenchLayouts(
  * would be normalized while still legal and only then rewritten into an
  * illegal narrow+split. The function that creates the violation owns it.
  */
+let lastTakeoverLayoutsInput: Record<string, ContextWorkbenchLayout> | null = null
+let lastTakeoverLayoutsOutput: Record<string, ContextWorkbenchLayout> = {}
+
 function withoutTakeoverModes(
   layouts: Record<string, ContextWorkbenchLayout>
 ): Record<string, ContextWorkbenchLayout> {
+  if (layouts === lastTakeoverLayoutsInput) return lastTakeoverLayoutsOutput
   let hasFocus = false
   for (const layout of Object.values(layouts)) {
     if (layout.mode === "focus") {
@@ -456,13 +460,19 @@ function withoutTakeoverModes(
       break
     }
   }
-  if (!hasFocus) return layouts
-  return Object.fromEntries(
-    Object.entries(layouts).map(([scopeKey, layout]) => [
-      scopeKey,
-      layout.mode === "focus" ? { ...layout, mode: "narrow" as const, splitPanelId: null } : layout,
-    ])
-  )
+  const result = hasFocus
+    ? Object.fromEntries(
+        Object.entries(layouts).map(([scopeKey, layout]) => [
+          scopeKey,
+          layout.mode === "focus"
+            ? { ...layout, mode: "narrow" as const, splitPanelId: null }
+            : layout,
+        ])
+      )
+    : layouts
+  lastTakeoverLayoutsInput = layouts
+  lastTakeoverLayoutsOutput = result
+  return result
 }
 
 function updateLayout(

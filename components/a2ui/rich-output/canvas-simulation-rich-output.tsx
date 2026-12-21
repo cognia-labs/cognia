@@ -3,6 +3,7 @@
 import { memo, useEffect, useRef } from "react"
 import { cn } from "@/lib/utils"
 import { useThemeCssVars } from "@/lib/appearance/use-theme-css-vars"
+import { usePrefersReducedMotion } from "@/hooks/ui/use-media-query"
 
 interface CanvasSimulationRichOutputProps {
   config?: Record<string, unknown> | null
@@ -27,6 +28,7 @@ export const CanvasSimulationRichOutput = memo(function CanvasSimulationRichOutp
   // the legacy-WebView fallback so old engines without oklch get hex.
   const themeVars = useThemeCssVars(VAR_KEYS, VAR_DEFAULTS, { canvasSafe: true })
   const primary = themeVars["--primary"]
+  const prefersReducedMotion = usePrefersReducedMotion()
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -38,9 +40,11 @@ export const CanvasSimulationRichOutput = memo(function CanvasSimulationRichOutp
     const amplitude = Number(config?.amplitude ?? 24)
     const frequency = Number(config?.frequency ?? 2)
     let frame = 0
-    let rafId = 0
+    let rafId: number | null = null
+    let visible = typeof document === "undefined" ? true : !document.hidden
+    let inViewport = true
 
-    const renderFrame = () => {
+    const drawFrame = () => {
       frame += 1
       const { width, height: canvasHeight } = canvas
       context.clearRect(0, 0, width, canvasHeight)
@@ -61,13 +65,59 @@ export const CanvasSimulationRichOutput = memo(function CanvasSimulationRichOutp
         }
       }
       context.stroke()
+    }
 
+    if (prefersReducedMotion) {
+      drawFrame()
+      return
+    }
+
+    const stop = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId)
+        rafId = null
+      }
+    }
+
+    const renderFrame = () => {
+      if (!visible || !inViewport) {
+        rafId = null
+        return
+      }
+      drawFrame()
       rafId = window.requestAnimationFrame(renderFrame)
     }
 
-    rafId = window.requestAnimationFrame(renderFrame)
-    return () => window.cancelAnimationFrame(rafId)
-  }, [config, primary])
+    const start = () => {
+      if (rafId === null && visible && inViewport) {
+        rafId = window.requestAnimationFrame(renderFrame)
+      }
+    }
+
+    const onVisibility = () => {
+      visible = !document.hidden
+      if (visible) start()
+      else stop()
+    }
+    document.addEventListener("visibilitychange", onVisibility)
+
+    let io: IntersectionObserver | null = null
+    if (typeof IntersectionObserver !== "undefined") {
+      io = new IntersectionObserver((entries) => {
+        inViewport = entries[entries.length - 1]?.isIntersecting ?? true
+        if (inViewport) start()
+        else stop()
+      })
+      io.observe(canvas)
+    }
+
+    start()
+    return () => {
+      stop()
+      document.removeEventListener("visibilitychange", onVisibility)
+      io?.disconnect()
+    }
+  }, [config, prefersReducedMotion, primary])
 
   return (
     <div

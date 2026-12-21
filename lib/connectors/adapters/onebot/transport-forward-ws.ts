@@ -16,7 +16,7 @@
  */
 
 import { connectorListen } from "@/lib/connectors/events"
-import { reconnectBackoffMs } from "../_shared/reconnect-backoff"
+import { abortableDelay, reconnectBackoffMs } from "../_shared/reconnect-backoff"
 import {
   connectorsWsOpen,
   connectorsWsSend,
@@ -34,24 +34,6 @@ export interface ForwardWsOptions {
   token?: () => Promise<string>
   /** Override reconnect backoff base ms (tests). Default 1000. */
   _backoffBaseMs?: number
-}
-
-function delay(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    if (signal.aborted) {
-      reject(new DOMException("Aborted", "AbortError"))
-      return
-    }
-    const onAbort = () => {
-      clearTimeout(tid)
-      reject(new DOMException("Aborted", "AbortError"))
-    }
-    const tid = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort)
-      resolve()
-    }, ms)
-    signal.addEventListener("abort", onAbort, { once: true })
-  })
 }
 
 export function createForwardWsTransport(opts: ForwardWsOptions): OneBotTransport {
@@ -183,7 +165,7 @@ export function createForwardWsTransport(opts: ForwardWsOptions): OneBotTranspor
     cleanupListeners()
     attempts += 1
     try {
-      await delay(reconnectBackoffMs(backoffBaseMs, attempts), abort.signal)
+      await abortableDelay(reconnectBackoffMs(backoffBaseMs, attempts), abort.signal)
     } catch {
       return
     }

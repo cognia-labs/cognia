@@ -18,7 +18,8 @@
  */
 
 import { makeDefaultLoader } from "@/lib/capacitor/_shared"
-import { isTauri } from "@/lib/platform/detect"
+import { defaultTauriInvoker, type TauriInvoker } from "./tunnel-resolver"
+export type { TauriInvoker }
 
 export interface DiscoveredService {
   /** Display name pulled from the service instance, e.g. `cognia-AB12CD`. */
@@ -289,24 +290,9 @@ export interface BroadcastOptions {
   instanceName?: string
 }
 
-export interface TauriInvoker {
-  invoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>
-}
-
-const tauriInvoker: () => Promise<TauriInvoker | null> = async () => {
-  try {
-    if (!isTauri()) return null
-    const moduleId = "@tauri-apps/api/core"
-    const mod = (await import(/* webpackIgnore: true */ moduleId)) as TauriInvoker
-    return mod
-  } catch {
-    return null
-  }
-}
-
 export async function startBroadcast(
   opts: BroadcastOptions,
-  loader: () => Promise<TauriInvoker | null> = tauriInvoker
+  loader: () => Promise<TauriInvoker | null> = defaultTauriInvoker
 ): Promise<
   | { kind: "started"; fullname: string }
   | { kind: "unsupported" }
@@ -331,7 +317,7 @@ export async function startBroadcast(
 }
 
 export async function stopBroadcast(
-  loader: () => Promise<TauriInvoker | null> = tauriInvoker
+  loader: () => Promise<TauriInvoker | null> = defaultTauriInvoker
 ): Promise<{ kind: "stopped" } | { kind: "unsupported" }> {
   const invoker = await loader()
   if (!invoker) return { kind: "unsupported" }

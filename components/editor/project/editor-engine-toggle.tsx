@@ -21,7 +21,7 @@ import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Surface } from "@/components/surface/surface"
 import { type CodeServerProfile, codeServerClient } from "@/lib/codeserver/client"
 import { useCodeServerBrokerProgress } from "@/hooks/codeserver/use-code-server-broker-progress"
@@ -182,30 +182,28 @@ export function EditorEngineToggle({
           // control ships in two hosts and several test harnesses, and a
           // missing ancestor provider is a hard crash, not a degraded tooltip.
           // Radix nests providers without complaint.
-          <TooltipProvider>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span
-                  className="inline-flex"
-                  tabIndex={0}
-                  data-testid="editor-mode-codeserver-disabled"
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span
+                className="inline-flex"
+                tabIndex={0}
+                data-testid="editor-mode-codeserver-disabled"
+              >
+                <ToggleGroupItem
+                  value="codeserver"
+                  data-testid="editor-mode-codeserver"
+                  aria-label={t("proIde.toggleVsCode")}
+                  aria-describedby={disabledTooltipId}
+                  disabled
+                  className="gap-1 px-2 text-xs"
                 >
-                  <ToggleGroupItem
-                    value="codeserver"
-                    data-testid="editor-mode-codeserver"
-                    aria-label={t("proIde.toggleVsCode")}
-                    aria-describedby={disabledTooltipId}
-                    disabled
-                    className="gap-1 px-2 text-xs"
-                  >
-                    <SquareCodeIcon className="size-3.5" />
-                    <span className={labelClassName}>{t("proIde.toggleVsCode")}</span>
-                  </ToggleGroupItem>
-                </span>
-              </TooltipTrigger>
-              <TooltipContent id={disabledTooltipId}>{disabledTooltip}</TooltipContent>
-            </Tooltip>
-          </TooltipProvider>
+                  <SquareCodeIcon className="size-3.5" />
+                  <span className={labelClassName}>{t("proIde.toggleVsCode")}</span>
+                </ToggleGroupItem>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent id={disabledTooltipId}>{disabledTooltip}</TooltipContent>
+          </Tooltip>
         )}
       </ToggleGroup>
 
@@ -213,50 +211,44 @@ export function EditorEngineToggle({
           controls, and a banner here would push the editor down every time the
           user drives a remote host. The tooltip carries the whole explanation. */}
       {remoteWorkbench ? (
-        <TooltipProvider>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Surface asChild layer="raised" radius="pill">
-                <span
-                  className="inline-flex h-7 items-center gap-1 border border-warning/40 bg-warning/10 px-2 text-xs text-muted-foreground"
-                  data-testid="pro-ide-remote-workbench"
-                  tabIndex={0}
-                  aria-label={t("proIde.remoteWorkbenchTooltip")}
-                >
-                  <InfoIcon className="size-3.5 shrink-0 text-warning" aria-hidden />
-                  <span className={labelClassName}>{t("proIde.remoteWorkbenchLabel")}</span>
-                </span>
-              </Surface>
-            </TooltipTrigger>
-            <TooltipContent className="max-w-sm">
-              {t("proIde.remoteWorkbenchTooltip")}
-            </TooltipContent>
-          </Tooltip>
-        </TooltipProvider>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Surface asChild layer="raised" radius="pill">
+              <span
+                className="inline-flex h-7 items-center gap-1 border border-warning/40 bg-warning/10 px-2 text-xs text-muted-foreground"
+                data-testid="pro-ide-remote-workbench"
+                tabIndex={0}
+                aria-label={t("proIde.remoteWorkbenchTooltip")}
+              >
+                <InfoIcon className="size-3.5 shrink-0 text-warning" aria-hidden />
+                <span className={labelClassName}>{t("proIde.remoteWorkbenchLabel")}</span>
+              </span>
+            </Surface>
+          </TooltipTrigger>
+          <TooltipContent className="max-w-sm">{t("proIde.remoteWorkbenchTooltip")}</TooltipContent>
+        </Tooltip>
       ) : null}
 
       {brokerOffReason ? (
-        <TooltipProvider>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Surface asChild layer="raised" radius="pill">
-                <span
-                  className="inline-flex h-7 items-center gap-1 border border-warning/40 bg-warning/10 px-2 text-xs text-muted-foreground"
-                  data-testid="pro-ide-broker-disabled"
-                  data-reason={brokerOffReason}
-                  tabIndex={0}
-                  aria-label={t(`proIde.brokerDisabled.reason.${brokerOffReason}`)}
-                >
-                  <UnplugIcon className="size-3.5 shrink-0 text-warning" aria-hidden />
-                  <span className={labelClassName}>{t("proIde.brokerDisabled.label")}</span>
-                </span>
-              </Surface>
-            </TooltipTrigger>
-            <TooltipContent className="max-w-sm">
-              {t(`proIde.brokerDisabled.reason.${brokerOffReason}`)}
-            </TooltipContent>
-          </Tooltip>
-        </TooltipProvider>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Surface asChild layer="raised" radius="pill">
+              <span
+                className="inline-flex h-7 items-center gap-1 border border-warning/40 bg-warning/10 px-2 text-xs text-muted-foreground"
+                data-testid="pro-ide-broker-disabled"
+                data-reason={brokerOffReason}
+                tabIndex={0}
+                aria-label={t(`proIde.brokerDisabled.reason.${brokerOffReason}`)}
+              >
+                <UnplugIcon className="size-3.5 shrink-0 text-warning" aria-hidden />
+                <span className={labelClassName}>{t("proIde.brokerDisabled.label")}</span>
+              </span>
+            </Surface>
+          </TooltipTrigger>
+          <TooltipContent className="max-w-sm">
+            {t(`proIde.brokerDisabled.reason.${brokerOffReason}`)}
+          </TooltipContent>
+        </Tooltip>
       ) : null}
 
       {currentOperation ? (
@@ -294,71 +286,67 @@ export function EditorEngineToggle({
           question ("which editor am I looking at"), and only while Pro IDE is
           the live engine: it means nothing to Monaco. */}
       {value === "codeserver" && proIdeSupported && onProIdeProfileChange ? (
-        <TooltipProvider>
-          <ToggleGroup
-            type="single"
-            value={proIdeProfile}
-            onValueChange={(next) => {
-              if (!next || next === proIdeProfile) return
-              // The consequence is worth stating at the moment it happens
-              // rather than in a tooltip nobody opens: the two profiles are
-              // separate processes with separate user-data and extension
-              // directories, so switching does not reconfigure the workbench,
-              // it replaces it and leaves the open editors and terminals
-              // behind in the other one.
-              toast.info(t("proIde.profileSwitchRestarts"))
-              onProIdeProfileChange(next as CodeServerProfile)
-            }}
-            variant="outline"
-            size="sm"
-            aria-label={t("proIde.profileLabel")}
-            className="h-7 shrink-0"
-            data-testid="pro-ide-profile-toggle"
-          >
-            {/* The trigger hangs on a wrapping span rather than on the item
+        <ToggleGroup
+          type="single"
+          value={proIdeProfile}
+          onValueChange={(next) => {
+            if (!next || next === proIdeProfile) return
+            // The consequence is worth stating at the moment it happens
+            // rather than in a tooltip nobody opens: the two profiles are
+            // separate processes with separate user-data and extension
+            // directories, so switching does not reconfigure the workbench,
+            // it replaces it and leaves the open editors and terminals
+            // behind in the other one.
+            toast.info(t("proIde.profileSwitchRestarts"))
+            onProIdeProfileChange(next as CodeServerProfile)
+          }}
+          variant="outline"
+          size="sm"
+          aria-label={t("proIde.profileLabel")}
+          className="h-7 shrink-0"
+          data-testid="pro-ide-profile-toggle"
+        >
+          {/* The trigger hangs on a wrapping span rather than on the item
                 itself: `asChild` merges the tooltip's own `data-state`
                 (open/closed) onto its child, which would overwrite the
                 ToggleGroupItem's on/off state — the attribute Radix styles the
                 selected profile from. Same reason the disabled engine item
                 above wraps. */}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span className="inline-flex">
-                  <ToggleGroupItem
-                    value="managed"
-                    data-testid="pro-ide-profile-managed"
-                    aria-label={t("proIde.profileManaged")}
-                    className="gap-1 px-2 text-xs"
-                  >
-                    <ShieldCheckIcon className="size-3.5" />
-                    <span className={labelClassName}>{t("proIde.profileManaged")}</span>
-                  </ToggleGroupItem>
-                </span>
-              </TooltipTrigger>
-              <TooltipContent className="max-w-xs">
-                {t("proIde.profileManagedTooltip")}
-              </TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span className="inline-flex">
-                  <ToggleGroupItem
-                    value="native"
-                    data-testid="pro-ide-profile-native"
-                    aria-label={t("proIde.profileNative")}
-                    className="gap-1 px-2 text-xs"
-                  >
-                    <PuzzleIcon className="size-3.5" />
-                    <span className={labelClassName}>{t("proIde.profileNative")}</span>
-                  </ToggleGroupItem>
-                </span>
-              </TooltipTrigger>
-              <TooltipContent className="max-w-xs">
-                {t("proIde.profileNativeTooltip")}
-              </TooltipContent>
-            </Tooltip>
-          </ToggleGroup>
-        </TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className="inline-flex">
+                <ToggleGroupItem
+                  value="managed"
+                  data-testid="pro-ide-profile-managed"
+                  aria-label={t("proIde.profileManaged")}
+                  className="gap-1 px-2 text-xs"
+                >
+                  <ShieldCheckIcon className="size-3.5" />
+                  <span className={labelClassName}>{t("proIde.profileManaged")}</span>
+                </ToggleGroupItem>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent className="max-w-xs">
+              {t("proIde.profileManagedTooltip")}
+            </TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className="inline-flex">
+                <ToggleGroupItem
+                  value="native"
+                  data-testid="pro-ide-profile-native"
+                  aria-label={t("proIde.profileNative")}
+                  className="gap-1 px-2 text-xs"
+                >
+                  <PuzzleIcon className="size-3.5" />
+                  <span className={labelClassName}>{t("proIde.profileNative")}</span>
+                </ToggleGroupItem>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent className="max-w-xs">{t("proIde.profileNativeTooltip")}</TooltipContent>
+          </Tooltip>
+        </ToggleGroup>
       ) : null}
 
       {proIdeSupport === "unsupported" && localVsCode ? (

@@ -18,7 +18,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useChatStore } from "@/stores/chat"
 import type { ArtifactType } from "@cognia/plugin-contract/types/artifact/artifact"
@@ -158,27 +158,21 @@ export function ArtifactCreateButton({
 
   // Icon variant (default)
   return (
-    <TooltipProvider>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            size="icon"
-            variant="ghost"
-            className={className}
-            onClick={() => handleCreate()}
-            aria-label={t("createArtifact")}
-          >
-            {created ? (
-              <Check className="h-4 w-4 text-green-500" />
-            ) : (
-              <Layers className="h-4 w-4" />
-            )}
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>
-          <p>{t("createArtifact")}</p>
-        </TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          size="icon"
+          variant="ghost"
+          className={className}
+          onClick={() => handleCreate()}
+          aria-label={t("createArtifact")}
+        >
+          {created ? <Check className="h-4 w-4 text-green-500" /> : <Layers className="h-4 w-4" />}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>
+        <p>{t("createArtifact")}</p>
+      </TooltipContent>
+    </Tooltip>
   )
 }

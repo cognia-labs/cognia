@@ -5,11 +5,9 @@
  * LLM spans under it. Spans are read back by trace via `queryByTrace`.
  */
 
-import { queryByTrace } from "@/lib/db/agent-traces"
 import type { WorkflowTargetDeps } from "./workflow"
 import type { EvalPersistenceScope } from "@/lib/db/eval-lab"
-import Dexie from "dexie"
-import { waitForEvalTracePersistence } from "./trace-persistence"
+import { fetchEvalSpansByTrace } from "./fetch-trace-spans"
 
 export function defaultWorkflowTargetDeps(scope?: EvalPersistenceScope): WorkflowTargetDeps {
   return {
@@ -82,18 +80,8 @@ export function defaultWorkflowTargetDeps(scope?: EvalPersistenceScope): Workflo
         traceId,
       }
     },
-    async fetchSpansByTrace(traceId: string) {
-      scope?.assertActive()
-      await waitForEvalTracePersistence()
-      scope?.assertActive()
-      const spans = await (scope
-        ? scope.db.agentTraces
-            .where("[traceId+startTime]")
-            .between([traceId, Dexie.minKey], [traceId, Dexie.maxKey])
-            .toArray()
-        : queryByTrace(traceId))
-      scope?.assertActive()
-      return spans
+    fetchSpansByTrace(traceId: string) {
+      return fetchEvalSpansByTrace(traceId, scope)
     },
   }
 }

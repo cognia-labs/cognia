@@ -1,4 +1,4 @@
-jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn() }))
+jest.mock("@/lib/platform/detect", () => ({ isTauri: jest.fn() }))
 
 const fsMock = {
   readTextFile: jest.fn(),
@@ -15,7 +15,7 @@ const fsMock = {
 }
 jest.mock("@tauri-apps/plugin-fs", () => fsMock, { virtual: true })
 
-import { isTauri } from "@/lib/tauri"
+import { isTauri } from "@/lib/platform/detect"
 import {
   readTextFile,
   writeTextFile,

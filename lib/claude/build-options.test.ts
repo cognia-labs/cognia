@@ -635,7 +635,53 @@ const COGNIA_WEB_SETTINGS = {
   },
 } as unknown as AppSettings
 
+jest.mock("@/lib/task-workspace/remote-workflow", () => ({ remoteWorkflowSession: jest.fn() }))
 describe("resolveSendOptions — editor workspace tool", () => {
+  it("keeps local folders and unrelated tools out of a remote session and refuses expired leases", async () => {
+    const { remoteWorkflowSession } = await import("@/lib/task-workspace/remote-workflow")
+    const lookup = jest.mocked(remoteWorkflowSession)
+    const assertLive = jest.fn()
+    lookup.mockReturnValue({
+      tools: ["mcp__cognia-plugin-tools__wf_read_graph"],
+      assertLive,
+    } as never)
+    const ctx = {
+      session: makeSession({ id: "kit", workingDir: "/session" }),
+      character: makeChar({ workingDir: "/character" }),
+      activeProject: makeProject([{ path: "/primary" }, { path: "/other" }]),
+      appSettings: { defaultWorkingDir: "/app-dir" } as AppSettings,
+      referencedPaths: [{ absolute: "/local/file", isDir: false }],
+      bundleRoots: ["/bundle"],
+    }
+    try {
+      const opts = await resolveSendOptions(ctx)
+      expect(opts.cwd).toBeUndefined()
+      expect(opts.additionalDirectories ?? []).toEqual([])
+      expect(opts.allowedTools?.every((t) => t === "mcp__cognia-plugin-tools__wf_read_graph")).toBe(
+        true
+      )
+      expect(opts.pluginTools?.filter((t) => t.name !== "wf_read_graph") ?? []).toEqual([])
+      expect(assertLive).toHaveBeenCalled()
+      lookup.mockReturnValue({
+        providerId: "external",
+        tools: ["mcp__cognia-plugin-tools__wf_read_graph"],
+        assertLive,
+      } as never)
+      const provider = await resolveSendOptions(ctx)
+      expect(provider.pluginTools).toEqual([
+        expect.objectContaining({ name: "wf_read_graph", pluginId: "external" }),
+      ])
+      expect(provider.cwd).toBeUndefined()
+      lookup.mockReturnValue({ providerId: "external", tools: [], assertLive } as never)
+      await expect(resolveSendOptions(ctx)).rejects.toThrow("Workflow reader unavailable")
+      lookup.mockImplementation(() => {
+        throw new Error("retired")
+      })
+      await expect(resolveSendOptions(ctx)).rejects.toThrow("retired")
+    } finally {
+      lookup.mockReset()
+    }
+  })
   it("exposes read_active_editor only when an active workspace is present", async () => {
     const withoutWorkspace = await resolveSendOptions({ character: makeChar() })
     expect(toolNames(withoutWorkspace)).not.toContain("read_active_editor")

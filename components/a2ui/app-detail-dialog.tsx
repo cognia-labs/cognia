@@ -54,6 +54,7 @@ import {
   ExternalLink,
 } from "lucide-react"
 import { toast } from "sonner"
+import { copyTextToClipboard } from "@/hooks/ui/use-copy"
 import { loggers } from "@cognia/logging"
 import type { A2UIAppInstance } from "@/hooks/a2ui/use-app-builder"
 import type { AppDetailDialogProps } from "@/types/a2ui/app"
@@ -191,12 +192,8 @@ export function AppDetailDialog({
 
   const handleCopyPublishedUrl = useCallback(async () => {
     if (!publishedUrl) return
-    try {
-      await navigator.clipboard.writeText(publishedUrl)
-      toast.success(t("copied"))
-    } catch (error) {
-      loggers.ui.error("[AppDetailDialog] clipboard write failed:", error)
-    }
+    const ok = await copyTextToClipboard(publishedUrl, { scope: "a2ui" })
+    if (ok) toast.success(t("copied"))
   }, [publishedUrl, t])
 
   const formatDate = formatAbsoluteTime

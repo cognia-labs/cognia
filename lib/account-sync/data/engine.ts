@@ -254,12 +254,13 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
   }
 
   async function refreshCounts(): Promise<void> {
-    const [pending, quarantinedRows, parked, capture] = await Promise.all([
-      db.accountSyncOutbox.filter((entry) => entry.state !== "quarantined").count(),
+    const [total, quarantinedRows, parked, capture] = await Promise.all([
+      db.accountSyncOutbox.count(),
       db.accountSyncOutbox.where("state").equals("quarantined").toArray(),
       parkedCounts(db),
       db.accountSyncState.get("capture") as Promise<AccountSyncCaptureState | undefined>,
     ])
+    const pending = Math.max(0, total - quarantinedRows.length)
     const tooLarge = quarantinedRows
       .filter((entry) => entry.quarantineReason === "too_large")
       .map((entry) => `${entry.table}:${entry.rowId}`)
@@ -370,9 +371,13 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
 
   function watchOutbox(): void {
     let first = true
-    outboxWatch = liveQuery(() =>
-      db.accountSyncOutbox.filter((entry) => entry.state !== "quarantined").count()
-    ).subscribe({
+    outboxWatch = liveQuery(async () => {
+      const [total, quarantined] = await Promise.all([
+        db.accountSyncOutbox.count(),
+        db.accountSyncOutbox.where("state").equals("quarantined").count(),
+      ])
+      return Math.max(0, total - quarantined)
+    }).subscribe({
       next: (count) => {
         publish({ pending: count })
         if (count === 0) return

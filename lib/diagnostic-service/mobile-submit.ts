@@ -23,6 +23,7 @@
 import { redactText } from "@cognia/redact"
 
 import { readMobileCrashReport, recordMobileCrashReceipt } from "@/lib/capacitor/crash-diagnostics"
+import { sha256Bytes } from "@/lib/utils/hash"
 
 import { DiagnosticServiceClient, type DiagnosticFetch } from "./client"
 import type { StoredDiagnosticConnection } from "./connection"
@@ -49,8 +50,7 @@ export class SubmissionCodeError extends Error {
 
 /** Hex SHA-256 over the bytes as sent — the service recomputes and compares. */
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes as BufferSource)
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
+  return sha256Bytes(bytes)
 }
 
 /** Seams for the tests; production passes nothing. */

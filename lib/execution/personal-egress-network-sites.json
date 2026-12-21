@@ -12803,17 +12803,117 @@
       ]
     },
     {
-      "key": "packages/hooks-kernel/src/http.ts::runHttpHandler>res::network::3d398cf0137d:1",
+      "key": "packages/hooks-kernel/src/http.ts::openDirect>socket::network::2edad99095f0:1",
       "file": "packages/hooks-kernel/src/http.ts",
-      "owner": "runHttpHandler>res",
+      "owner": "openDirect>socket",
       "kind": "network",
-      "primitive": "fetch",
-      "line": 40,
+      "primitive": "node:net => nodeNet.connect",
+      "line": 289,
       "lexicalGate": null,
       "classification": "tool-gated",
       "authority": "sidecar/src/hooks/handlers/index.ts#runHandlerUnchecked; cli/src/hooks/run-hooks.ts#execute",
       "entry": "sidecar/src/hooks/handlers/index.ts#runHandler; cli/src/hooks/run-hooks.ts#runHooks",
-      "reason": "The shared hook kernel's HTTP handler. It posts only what gateHookPayload returns (redacted, withheld when the deep check still finds PII), and both runners skip it behind the personal-egress fence.",
+      "reason": "The shared hook kernel's HTTP handler transport: a direct, HTTP CONNECT or SOCKS5 socket to the address the destination check pinned, then TLS and the HTTP request. It posts only what gateHookPayload returns (redacted, withheld when the deep check still finds PII), and both runners skip it behind the personal-egress fence.",
+      "basis": [
+        "packages/hooks-kernel/src/http.ts#runHttpHandler",
+        "sidecar/src/hooks/handlers/index.ts#runHandler",
+        "sidecar/src/runtimes/claude-agent-sdk/options.ts#buildAnthropicOptions",
+        "cli/src/hooks/run-hooks.ts#runHooks",
+        "cli/src/tui/runtime/lifecycle-firer.ts#createCliLifecycleFirer"
+      ]
+    },
+    {
+      "key": "packages/hooks-kernel/src/http.ts::openConnectTunnel>socket::network::5c3c31d233d4:1",
+      "file": "packages/hooks-kernel/src/http.ts",
+      "owner": "openConnectTunnel>socket",
+      "kind": "network",
+      "primitive": "node:tls => nodeTls.connect",
+      "line": 310,
+      "lexicalGate": null,
+      "classification": "tool-gated",
+      "authority": "sidecar/src/hooks/handlers/index.ts#runHandlerUnchecked; cli/src/hooks/run-hooks.ts#execute",
+      "entry": "sidecar/src/hooks/handlers/index.ts#runHandler; cli/src/hooks/run-hooks.ts#runHooks",
+      "reason": "The shared hook kernel's HTTP handler transport: a direct, HTTP CONNECT or SOCKS5 socket to the address the destination check pinned, then TLS and the HTTP request. It posts only what gateHookPayload returns (redacted, withheld when the deep check still finds PII), and both runners skip it behind the personal-egress fence.",
+      "basis": [
+        "packages/hooks-kernel/src/http.ts#runHttpHandler",
+        "sidecar/src/hooks/handlers/index.ts#runHandler",
+        "sidecar/src/runtimes/claude-agent-sdk/options.ts#buildAnthropicOptions",
+        "cli/src/hooks/run-hooks.ts#runHooks",
+        "cli/src/tui/runtime/lifecycle-firer.ts#createCliLifecycleFirer"
+      ]
+    },
+    {
+      "key": "packages/hooks-kernel/src/http.ts::openConnectTunnel>socket::network::feecba8a3526:1",
+      "file": "packages/hooks-kernel/src/http.ts",
+      "owner": "openConnectTunnel>socket",
+      "kind": "network",
+      "primitive": "node:net => nodeNet.connect",
+      "line": 316,
+      "lexicalGate": null,
+      "classification": "tool-gated",
+      "authority": "sidecar/src/hooks/handlers/index.ts#runHandlerUnchecked; cli/src/hooks/run-hooks.ts#execute",
+      "entry": "sidecar/src/hooks/handlers/index.ts#runHandler; cli/src/hooks/run-hooks.ts#runHooks",
+      "reason": "The shared hook kernel's HTTP handler transport: a direct, HTTP CONNECT or SOCKS5 socket to the address the destination check pinned, then TLS and the HTTP request. It posts only what gateHookPayload returns (redacted, withheld when the deep check still finds PII), and both runners skip it behind the personal-egress fence.",
+      "basis": [
+        "packages/hooks-kernel/src/http.ts#runHttpHandler",
+        "sidecar/src/hooks/handlers/index.ts#runHandler",
+        "sidecar/src/runtimes/claude-agent-sdk/options.ts#buildAnthropicOptions",
+        "cli/src/hooks/run-hooks.ts#runHooks",
+        "cli/src/tui/runtime/lifecycle-firer.ts#createCliLifecycleFirer"
+      ]
+    },
+    {
+      "key": "packages/hooks-kernel/src/http.ts::openSocks5Tunnel>socket::network::65e67069f1bd:1",
+      "file": "packages/hooks-kernel/src/http.ts",
+      "owner": "openSocks5Tunnel>socket",
+      "kind": "network",
+      "primitive": "node:net => nodeNet.connect",
+      "line": 372,
+      "lexicalGate": null,
+      "classification": "tool-gated",
+      "authority": "sidecar/src/hooks/handlers/index.ts#runHandlerUnchecked; cli/src/hooks/run-hooks.ts#execute",
+      "entry": "sidecar/src/hooks/handlers/index.ts#runHandler; cli/src/hooks/run-hooks.ts#runHooks",
+      "reason": "The shared hook kernel's HTTP handler transport: a direct, HTTP CONNECT or SOCKS5 socket to the address the destination check pinned, then TLS and the HTTP request. It posts only what gateHookPayload returns (redacted, withheld when the deep check still finds PII), and both runners skip it behind the personal-egress fence.",
+      "basis": [
+        "packages/hooks-kernel/src/http.ts#runHttpHandler",
+        "sidecar/src/hooks/handlers/index.ts#runHandler",
+        "sidecar/src/runtimes/claude-agent-sdk/options.ts#buildAnthropicOptions",
+        "cli/src/hooks/run-hooks.ts#runHooks",
+        "cli/src/tui/runtime/lifecycle-firer.ts#createCliLifecycleFirer"
+      ]
+    },
+    {
+      "key": "packages/hooks-kernel/src/http.ts::exchange>transport::network::55b35e621eec:1",
+      "file": "packages/hooks-kernel/src/http.ts",
+      "owner": "exchange>transport",
+      "kind": "network",
+      "primitive": "node:tls => nodeTls.connect",
+      "line": 462,
+      "lexicalGate": null,
+      "classification": "tool-gated",
+      "authority": "sidecar/src/hooks/handlers/index.ts#runHandlerUnchecked; cli/src/hooks/run-hooks.ts#execute",
+      "entry": "sidecar/src/hooks/handlers/index.ts#runHandler; cli/src/hooks/run-hooks.ts#runHooks",
+      "reason": "The shared hook kernel's HTTP handler transport: a direct, HTTP CONNECT or SOCKS5 socket to the address the destination check pinned, then TLS and the HTTP request. It posts only what gateHookPayload returns (redacted, withheld when the deep check still finds PII), and both runners skip it behind the personal-egress fence.",
+      "basis": [
+        "packages/hooks-kernel/src/http.ts#runHttpHandler",
+        "sidecar/src/hooks/handlers/index.ts#runHandler",
+        "sidecar/src/runtimes/claude-agent-sdk/options.ts#buildAnthropicOptions",
+        "cli/src/hooks/run-hooks.ts#runHooks",
+        "cli/src/tui/runtime/lifecycle-firer.ts#createCliLifecycleFirer"
+      ]
+    },
+    {
+      "key": "packages/hooks-kernel/src/http.ts::exchange>req::network::aecb0b97b016:1",
+      "file": "packages/hooks-kernel/src/http.ts",
+      "owner": "exchange>req",
+      "kind": "network",
+      "primitive": "node:http => nodeHttp.request",
+      "line": 472,
+      "lexicalGate": null,
+      "classification": "tool-gated",
+      "authority": "sidecar/src/hooks/handlers/index.ts#runHandlerUnchecked; cli/src/hooks/run-hooks.ts#execute",
+      "entry": "sidecar/src/hooks/handlers/index.ts#runHandler; cli/src/hooks/run-hooks.ts#runHooks",
+      "reason": "The shared hook kernel's HTTP handler transport: a direct, HTTP CONNECT or SOCKS5 socket to the address the destination check pinned, then TLS and the HTTP request. It posts only what gateHookPayload returns (redacted, withheld when the deep check still finds PII), and both runners skip it behind the personal-egress fence.",
       "basis": [
         "packages/hooks-kernel/src/http.ts#runHttpHandler",
         "sidecar/src/hooks/handlers/index.ts#runHandler",

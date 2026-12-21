@@ -1,5 +1,6 @@
 "use client"
 
+import { copyTextToClipboard } from "@/hooks/ui/use-copy"
 import { useLiveQuery } from "dexie-react-hooks"
 import { Circle, Download, Pencil, Play, Plus, Save, Square, Trash2 } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -242,8 +243,8 @@ function FlowReview({
         onSendToChat(artifact)
         return
       }
-      await navigator.clipboard.writeText(artifact)
-      toast.success(t("record.exported"))
+      const ok = await copyTextToClipboard(artifact, { scope: "browser" })
+      if (ok) toast.success(t("record.exported"))
     },
     [named, onSendToChat, t]
   )

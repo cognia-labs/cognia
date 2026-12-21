@@ -39,7 +39,7 @@ export interface TauriInvoker {
   invoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>
 }
 
-const tauriInvoker: () => Promise<TauriInvoker | null> = async () => {
+export const defaultTauriInvoker: () => Promise<TauriInvoker | null> = async () => {
   try {
     if (!isTauri()) return null
     const moduleId = "@tauri-apps/api/core"
@@ -49,6 +49,8 @@ const tauriInvoker: () => Promise<TauriInvoker | null> = async () => {
     return null
   }
 }
+
+const tauriInvoker = defaultTauriInvoker
 
 export type StartOutcome =
   | { kind: "started"; info: TunnelInfo }
