@@ -44,11 +44,18 @@ describe("mapBounded", () => {
     await expect(mapBounded([], 8, async () => 1)).resolves.toEqual([])
   })
 
-  it("propagates item failures", async () => {
+  it("propagates item failures and stops sibling workers from starting remaining items", async () => {
+    const started: number[] = []
     await expect(
-      mapBounded([1], 1, async () => {
-        throw new Error("boom")
+      mapBounded([0, 1, 2, 3, 4, 5, 6, 7], 2, async (item) => {
+        started.push(item)
+        if (item === 0) throw new Error("boom")
+        await tick()
+        return item
       })
     ).rejects.toThrow("boom")
+    await tick()
+    // Only the initial 2 concurrent lanes should have started; items 2..7 must not drain.
+    expect(started.length).toBeLessThanOrEqual(2)
   })
 })

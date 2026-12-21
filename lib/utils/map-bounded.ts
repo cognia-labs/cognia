@@ -9,13 +9,19 @@ export async function mapBounded<T, R>(
 ): Promise<R[]> {
   const out = new Array<R>(items.length)
   let next = 0
+  let failed = false
   const lanes = Math.max(1, Math.min(limit, items.length))
   await Promise.all(
     Array.from({ length: lanes }, async () => {
-      while (next < items.length) {
+      while (!failed && next < items.length) {
         const index = next
         next += 1
-        out[index] = await fn(items[index], index)
+        try {
+          out[index] = await fn(items[index], index)
+        } catch (error) {
+          failed = true
+          throw error
+        }
       }
     })
   )
