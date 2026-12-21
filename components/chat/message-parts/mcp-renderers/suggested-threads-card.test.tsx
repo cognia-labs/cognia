@@ -25,6 +25,7 @@ jest.mock("@/lib/project-coordinator/user-actions", () => ({
 
 import { startProposedThread } from "@/lib/project-coordinator/user-actions"
 import { SuggestedThreadsCard } from "./suggested-threads-card"
+import { MessageRenderProvider } from "@/components/chat/message-render-context"
 
 const proposal = (title: string, extra = {}) => ({
   title,
@@ -118,5 +119,20 @@ describe("SuggestedThreadsCard", () => {
       expect(toastError).toHaveBeenCalledWith("This proposal names an unsupported thread runtime.")
     })
     expect(startProposedThread).not.toHaveBeenCalled()
+  })
+})
+
+describe("SuggestedThreadsCard in a store-less window", () => {
+  it("draws the compact row and offers no start", () => {
+    render(
+      <MessageRenderProvider value={{ storeless: true }}>
+        <SuggestedThreadsCard part={part} sessionId="coord" />
+      </MessageRenderProvider>
+    )
+    expect(screen.getByTestId("storeless-part-suggestedThreads")).toBeInTheDocument()
+    expect(startProposedThread).not.toHaveBeenCalled()
+    expect(
+      screen.queryAllByRole("button").filter((b) => b.dataset.testid !== "storeless-part-open")
+    ).toHaveLength(0)
   })
 })

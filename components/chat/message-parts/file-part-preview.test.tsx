@@ -5,6 +5,7 @@ import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { useTranslations } from "next-intl"
 import { FilePartCard, FilePartPreview, filePreviewKind } from "./file-part-preview"
+import { MessageRenderProvider } from "@/components/chat/message-render-context"
 import { __resetFileViewersForTesting, registerFileViewer } from "@/lib/file-viewer/registry"
 import type { FileViewerProbe } from "@/lib/file-viewer/types"
 
@@ -481,5 +482,32 @@ describe("F05 cognia-media audio and video playback and downloads", () => {
       expect(screen.getByTestId("code-block")).toHaveTextContent("hello stored text")
     })
     expect(fetchMock).toHaveBeenCalledWith(`blob:resolved/${"c".repeat(64)}`)
+  })
+})
+
+describe("FilePartPreview in a store-less window", () => {
+  it("fetches no remote file, since the egress check needs the local store", async () => {
+    render(
+      <MessageRenderProvider value={{ storeless: true }}>
+        <FilePartPreview
+          url="https://example.com/x.txt"
+          mediaType="text/plain"
+          filename="x.txt"
+          messageId="m1"
+        />
+      </MessageRenderProvider>
+    )
+    await waitFor(() => expect(screen.getByTestId("file-download-link")).toBeInTheDocument())
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("still shows a file already in hand", async () => {
+    fetchMock.mockResolvedValue({ ok: true, text: () => Promise.resolve("hello") } as Response)
+    render(
+      <MessageRenderProvider value={{ storeless: true }}>
+        <FilePartPreview url="blob:local" mediaType="text/plain" filename="x.txt" />
+      </MessageRenderProvider>
+    )
+    await waitFor(() => expect(screen.getByTestId("code-block")).toHaveTextContent("hello"))
   })
 })

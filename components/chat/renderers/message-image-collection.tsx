@@ -45,6 +45,7 @@ import { ImageWorkbench } from "@/components/chat/image-workbench/image-workbenc
 import { railItemsFromLineages } from "@/components/chat/image-workbench/version-rail"
 
 import { ImageLightbox, type ImageLightboxItem } from "./image-lightbox"
+import { useStorelessRender } from "@/components/chat/message-render-context"
 
 export interface MessageImageCollection {
   /** Add an image to this message's set. Returns an unregister callback. */
@@ -183,12 +184,17 @@ function MessageImageWorkbench({
    * then fail. The database guard stays authoritative either way: this only
    * decides whether to offer the button.
    */
+  // A store-less window (the pet card) saves nothing: it reads no lock and
+  // offers no save.
+  const storeless = useStorelessRender()
   const lockedSession = useLiveQuery(
     async () =>
-      open ? ((await getDb().sessions.get(target.sessionId))?.handoffLock ?? null) : null,
-    [open, target.sessionId]
+      open && !storeless
+        ? ((await getDb().sessions.get(target.sessionId))?.handoffLock ?? null)
+        : null,
+    [open, storeless, target.sessionId]
   )
-  const writable = !lockedSession
+  const writable = !storeless && !lockedSession
 
   const lineages = useMemo(() => groupImageLineages(target.parts), [target.parts])
 

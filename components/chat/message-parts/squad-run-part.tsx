@@ -38,6 +38,8 @@ import { squadRunSteps, type SquadRunStep } from "@/lib/squads/squad/squad-run-s
 import type { SquadRunPart as SquadRunPartType } from "@/lib/chat/parts-extensions"
 import type { ExecutionRunStatus } from "@cognia/plugin-contract/types/execution/run"
 import { cn } from "@/lib/utils"
+import { useStorelessRender } from "@/components/chat/message-render-context"
+import { StorelessPartRow } from "@/components/chat/message-parts/storeless-part-row"
 
 interface Props {
   part: SquadRunPartType
@@ -62,7 +64,16 @@ const RUN_DOT: Record<ExecutionRunStatus, ToolDotStatus> = {
   cancelled: "output-denied",
 }
 
-export const SquadRunPart = memo(function SquadRunPart({ part }: Props) {
+/**
+ * A Squad run's card. Its run, events and controls are the account database's,
+ * so a store-less window (the pet card) draws the compact row instead.
+ */
+export const SquadRunPart = memo(function SquadRunPart(props: Props) {
+  if (useStorelessRender()) return <StorelessPartRow kind="squadRun" />
+  return <SquadRunPartBody {...props} />
+})
+
+const SquadRunPartBody = memo(function SquadRunPartBody({ part }: Props) {
   const t = useTranslations("squadRun")
   const [open, setOpen] = useState(false)
 

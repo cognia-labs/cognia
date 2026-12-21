@@ -3762,5 +3762,16 @@
       "resetUnknown": "服务方没有给出恢复时间",
       "switchModel": "换个模型"
     }
+  },
+  "storeless": {
+    "openInMain": "在主窗口打开",
+    "kinds": {
+      "subagent": "子代理运行",
+      "squadRun": "Squad 运行",
+      "spawnTask": "已发起的任务",
+      "projectThread": "项目线程",
+      "suggestedThreads": "建议的线程",
+      "videoJob": "视频生成"
+    }
   }
 }

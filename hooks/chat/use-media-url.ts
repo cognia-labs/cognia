@@ -10,6 +10,7 @@ import {
   type ResolvedMedia,
 } from "@/lib/chat/media/resolve-media"
 import { useSessionMediaLoader } from "./session-media-provider"
+import { useStorelessRender } from "@/components/chat/message-render-context"
 
 export type MediaUrlStatus = "inactive" | "loading" | "ready" | "missing"
 
@@ -63,6 +64,8 @@ export function useMediaUrl(
   const [settled, setSettled] = useState<Settled | null>(null)
   const [attempt, setAttempt] = useState(0)
   const loadMissing = useSessionMediaLoader()
+  // A store-less window (the pet card) asks the main window for every image.
+  const storeless = useStorelessRender()
   const retry = useCallback(() => setAttempt((value) => value + 1), [])
   const active = Boolean(ref) && isMediaRef(ref)
 
@@ -83,7 +86,7 @@ export function useMediaUrl(
       releaseMedia(ref, { thumbnail })
     }
 
-    void acquireMedia(ref, { thumbnail, loadMissing })
+    void acquireMedia(ref, { thumbnail, loadMissing, ...(storeless ? { localStore: false } : {}) })
       .then((resolved: ResolvedMedia | null) => {
         // A null resolve never registered a holder, so there is nothing to own.
         if (resolved) owns = true
@@ -123,7 +126,7 @@ export function useMediaUrl(
       cancelled = true
       release()
     }
-  }, [attempt, loadMissing, ref, retry, thumbnail])
+  }, [attempt, loadMissing, ref, retry, storeless, thumbnail])
 
   if (!active) return { ...BASE_STATE, status: "inactive", retry }
   // Nothing settled yet, or settled for a different reference: still in flight.

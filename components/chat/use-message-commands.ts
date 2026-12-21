@@ -31,6 +31,7 @@ import { getSession } from "@/lib/db/sessions"
 import { useChatStore } from "@/stores/chat"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
 import { useProjectStore } from "@/stores/project/project-store"
+import { useStorelessRender } from "@/components/chat/message-render-context"
 
 export interface MessageCommandTarget {
   /** Null while a sheet is closed: every command is then a no-op. */
@@ -75,9 +76,13 @@ export function useMessageCommands({
   const asideTargetSessionId = useAsideTarget()
   // An aside hands back to the main conversation; a branch hands back to the
   // one it was cut from. Both are "up one level", so one command covers both.
+  // A store-less window (the pet card) reads no session row: it offers no
+  // hand-back.
+  const storeless = useStorelessRender()
   const branchParentId = useLiveQuery(
-    async () => (sessionId ? ((await getSession(sessionId))?.parentSessionId ?? null) : null),
-    [sessionId]
+    async () =>
+      sessionId && !storeless ? ((await getSession(sessionId))?.parentSessionId ?? null) : null,
+    [sessionId, storeless]
   )
   const handBackTargetId = asideTargetSessionId ?? branchParentId ?? null
   const templateRun = useMemo(

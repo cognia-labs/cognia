@@ -84,12 +84,23 @@ export interface MessageRenderContextValue {
    * Supplied by the transcript timeline.
    */
   expandTurn?: (turnKey: string, revision: number, detailRevision: number) => void
+  /**
+   * The window drawing these rows has no local store (the pet card, ADR-0273
+   * §5: the account database is only unlocked in the main window). A part
+   * that reads or writes the store draws its compact row instead, and the
+   * row's own store reads (avatars, memories, branch markers, turn changes)
+   * are skipped. Nested providers cannot turn it off.
+   */
+  storeless?: boolean
+  /** Open the conversation in the main window: what a store-less compact row offers. */
+  openInMain?: () => void
 }
 
 /**
  * `child` inside `parent`: every key the child sets wins, except
  * {@link MessageRenderContextValue.canMutate} and
- * {@link MessageRenderContextValue.allowedCommands}, where both must allow.
+ * {@link MessageRenderContextValue.allowedCommands}, where both must allow,
+ * and {@link MessageRenderContextValue.storeless}, which stays on once set.
  */
 export function mergeMessageRenderContext(
   parent: MessageRenderContextValue,
@@ -104,6 +115,7 @@ export function mergeMessageRenderContext(
     const inner = child.canMutate
     merged.canMutate = (messageId, kind) => outer(messageId, kind) && inner(messageId, kind)
   }
+  if (parent.storeless) merged.storeless = true
   if (parent.allowedCommands && child.allowedCommands) {
     const outer = parent.allowedCommands
     merged.allowedCommands = new Set([...child.allowedCommands].filter((id) => outer.has(id)))

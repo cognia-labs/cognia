@@ -2335,6 +2335,45 @@ describe("team speaker display", () => {
     expect(container.querySelector(`img[src="${avatarUrl}"]`)).toBeInTheDocument()
   })
 
+  it("reads no adapter row for a remote sender's portrait in a store-less window", async () => {
+    const { getDb } = await import("@/lib/db/schema")
+    const { MessageRenderProvider } = jest.requireActual(
+      "./message-render-context"
+    ) as typeof import("./message-render-context")
+    const adapterRead = jest.spyOn(getDb().adapterInstances, "get")
+    try {
+      render(
+        <MessageRenderProvider value={{ storeless: true }}>
+          <MessageRenderer
+            message={
+              {
+                id: "platform-avatar-remote",
+                role: "user",
+                parts: [{ type: "text", text: "hello" }],
+                metadata: {
+                  platformMessage: {
+                    sender: {
+                      id: "onebot:12345",
+                      platform: "onebot",
+                      adapterId: "qq-adapter",
+                      remoteUserId: "12345",
+                      displayName: "Remote author",
+                    },
+                  },
+                },
+              } as UIMessage
+            }
+          />
+        </MessageRenderProvider>
+      )
+      await act(async () => {})
+      expect(screen.getByText("hello")).toBeInTheDocument()
+      expect(adapterRead).not.toHaveBeenCalled()
+    } finally {
+      adapterRead.mockRestore()
+    }
+  })
+
   function sharedMessage(author: Record<string, unknown>): UIMessage {
     return {
       id: "shared-message",

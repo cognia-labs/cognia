@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { AttachmentSourceActions } from "./attachment-source-actions"
+import { MessageRenderProvider } from "@/components/chat/message-render-context"
 import { getSessionAsset, deleteSessionAsset } from "@/lib/db/session-assets"
 import { downloadBlob } from "@/lib/files/download"
 
@@ -65,4 +66,13 @@ it("handles an original disappearing between metadata lookup and download", asyn
     expect(screen.getByText("Original unavailable on this device")).toBeInTheDocument()
   )
   expect(downloadBlob).not.toHaveBeenCalled()
+})
+
+it("offers no source actions in a store-less window", () => {
+  const { container } = render(
+    <MessageRenderProvider value={{ storeless: true }}>
+      <AttachmentSourceActions sessionId="session" assetId="asset" />
+    </MessageRenderProvider>
+  )
+  expect(container).toBeEmptyDOMElement()
 })

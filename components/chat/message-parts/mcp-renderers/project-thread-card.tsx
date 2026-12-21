@@ -18,13 +18,21 @@ import {
 } from "@/hooks/project-coordinator/use-project-threads"
 import { ProjectThreadRow } from "@/components/project-coordinator/thread-row"
 import { useParsedOutput } from "./common"
+import { useStorelessRender } from "@/components/chat/message-render-context"
+import { StorelessPartRow } from "@/components/chat/message-parts/storeless-part-row"
 
 interface ThreadToolOutput {
   ok?: boolean
   threadId?: string
 }
 
-export function ProjectThreadCard({ part }: { part: ToolUIPart; sessionId?: string }) {
+/** A project thread's card; a store-less window (the pet card) draws the compact row. */
+export function ProjectThreadCard(props: { part: ToolUIPart; sessionId?: string }) {
+  if (useStorelessRender()) return <StorelessPartRow kind="projectThread" />
+  return <ProjectThreadCardBody part={props.part} />
+}
+
+function ProjectThreadCardBody({ part }: { part: ToolUIPart }) {
   const t = useTranslations("projectCoordinator.threadCard")
   const now = useNow({ updateInterval: 60_000 }).getTime()
   const output = useParsedOutput<ThreadToolOutput>(part.output)

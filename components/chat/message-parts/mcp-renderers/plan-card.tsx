@@ -26,6 +26,7 @@ import { SESSION_TASKS_PANEL_ID } from "@/lib/artifacts/session-workbench-scope-
 import { listPlansBySession } from "@/lib/db/plans"
 import { cn } from "@/lib/utils"
 import { DEFAULT_PLAN_CONFIG, type AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
+import { useStorelessRender } from "@/components/chat/message-render-context"
 
 /** The plan captured from this call: by its tool call id, else by its body. */
 export function findCapturedPlan(
@@ -75,9 +76,13 @@ export function PlanCard({ part, sessionId }: { part: ToolUIPart; sessionId?: st
   const [open, setOpen] = useState(false)
   const input = (part.input ?? {}) as { plan?: unknown }
   const planText = typeof input.plan === "string" ? input.plan.trim() : ""
+  // A store-less window (the pet card) has no plan store: the card shows the
+  // plan's own text, without the captured copy's title.
+  const storeless = useStorelessRender()
   const plans = useLiveQuery(
-    () => (sessionId && planText ? listPlansBySession(sessionId) : Promise.resolve([])),
-    [sessionId, planText]
+    () =>
+      sessionId && planText && !storeless ? listPlansBySession(sessionId) : Promise.resolve([]),
+    [sessionId, planText, storeless]
   )
   const captured = findCapturedPlan(plans, part.toolCallId, planText)
   const title = planDocTitle(planText) ?? captured?.title ?? t("card.untitled")

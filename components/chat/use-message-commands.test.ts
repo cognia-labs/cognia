@@ -64,6 +64,8 @@ jest.mock("next-intl", () => ({
 }))
 
 import { useMessageCommands } from "./use-message-commands"
+import { MessageRenderProvider } from "@/components/chat/message-render-context"
+import { createElement, type ComponentProps } from "react"
 
 const message = (text = "line one\nline two", metadata?: unknown): UIMessage =>
   ({ id: "m1", role: "assistant", parts: [{ type: "text", text }], metadata }) as UIMessage
@@ -161,4 +163,21 @@ it("reruns the template the turn recorded, and nothing for a turn without one", 
   expect(plain.result.current.templateRun).toBeNull()
   plain.result.current.rerunTemplate()
   expect(mockRerun).not.toHaveBeenCalled()
+})
+
+const storelessWrapper = ({ children }: { children: React.ReactNode }) =>
+  createElement(
+    MessageRenderProvider,
+    { value: { storeless: true } } as ComponentProps<typeof MessageRenderProvider>,
+    children
+  )
+
+it("reads no session row and offers no hand-back in a store-less window", async () => {
+  mockGetSession.mockResolvedValue({ id: "s1", parentSessionId: "parent" })
+  const { result } = renderHook(() => useMessageCommands({ message: message(), sessionId: "s1" }), {
+    wrapper: storelessWrapper,
+  })
+  await act(async () => {})
+  expect(mockGetSession).not.toHaveBeenCalled()
+  expect(result.current.handBackTargetId).toBeNull()
 })

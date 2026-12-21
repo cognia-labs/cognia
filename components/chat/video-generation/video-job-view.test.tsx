@@ -37,6 +37,7 @@ let liveRow: MediaGenerationJobRow | undefined | null = null
 jest.mock("dexie-react-hooks", () => ({ useLiveQuery: () => liveRow }))
 
 import { VideoJobCard, VideoJobView } from "./video-job-view"
+import { MessageRenderProvider } from "@/components/chat/message-render-context"
 
 function job(overrides: Partial<MediaGenerationJobRow> = {}): MediaGenerationJobRow {
   return {
@@ -210,5 +211,18 @@ describe("VideoJobCard when settled", () => {
     })
     expect(screen.getByText(/retryFailed/)).toHaveTextContent("errors.noProvider")
     expect(postVideoJobCard).not.toHaveBeenCalled()
+  })
+})
+
+describe("VideoJobView in a store-less window", () => {
+  it("draws the compact row instead of the job's card", () => {
+    liveRow = job()
+    render(
+      <MessageRenderProvider value={{ storeless: true }}>
+        <VideoJobView jobId="vjob_1" />
+      </MessageRenderProvider>
+    )
+    expect(screen.getByTestId("storeless-part-videoJob")).toBeInTheDocument()
+    expect(screen.queryByTestId("video-job-card")).toBeNull()
   })
 })

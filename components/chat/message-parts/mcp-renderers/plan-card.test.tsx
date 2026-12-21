@@ -8,6 +8,7 @@ import type { ToolUIPart } from "ai"
 import { DEFAULT_PLAN_CONFIG, type AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 
 import { findCapturedPlan, PlanCard } from "./plan-card"
+import { MessageRenderProvider } from "@/components/chat/message-render-context"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
@@ -15,7 +16,13 @@ jest.mock("next-intl", () => ({
 }))
 
 let mockPlans: AgentPlan[] = []
-jest.mock("dexie-react-hooks", () => ({ useLiveQuery: () => mockPlans }))
+let mockLastQuery: (() => Promise<unknown>) | null = null
+jest.mock("dexie-react-hooks", () => ({
+  useLiveQuery: (query: () => Promise<unknown>) => {
+    mockLastQuery = query
+    return mockPlans
+  },
+}))
 jest.mock("@/lib/db/plans", () => ({ listPlansBySession: jest.fn() }))
 jest.mock("@/components/agent/plan/plan-document", () => ({
   PlanDocument: ({ plan }: { plan: AgentPlan }) => (
@@ -104,5 +111,21 @@ describe("findCapturedPlan", () => {
     expect(findCapturedPlan([byText], "other", "same body")?.id).toBe("b")
     expect(findCapturedPlan([byText], "other", "different")).toBeUndefined()
     expect(findCapturedPlan(undefined, "t1", "x")).toBeUndefined()
+  })
+})
+
+describe("PlanCard in a store-less window", () => {
+  it("shows the plan's own text and reads no plan store", async () => {
+    const { listPlansBySession } = jest.requireMock<{ listPlansBySession: jest.Mock }>(
+      "@/lib/db/plans"
+    )
+    render(
+      <MessageRenderProvider value={{ storeless: true }}>
+        <PlanCard part={part({ plan: "# Ship it\n\n- step one" })} sessionId="s1" />
+      </MessageRenderProvider>
+    )
+    expect(screen.getByTestId("mcp-plan-toggle")).toHaveTextContent("Ship it")
+    await expect(mockLastQuery?.()).resolves.toEqual([])
+    expect(listPlansBySession).not.toHaveBeenCalled()
   })
 })

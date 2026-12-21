@@ -3,7 +3,11 @@ import { render } from "@testing-library/react"
 
 import type { MessageRenderContextValue } from "@/lib/chat/message-render-context"
 
-import { MessageRenderProvider, useMessageRenderContext } from "./message-render-context"
+import {
+  MessageRenderProvider,
+  useMessageRenderContext,
+  useStorelessRender,
+} from "./message-render-context"
 
 function capture() {
   const seen: MessageRenderContextValue[] = []
@@ -58,4 +62,22 @@ it("passes the parent through for an empty value, so nothing below re-renders", 
   )
   expect(seen[0]).toBe(seen.at(-1))
   expect(seen[0]).toBe(outer)
+})
+
+it("reports a store-less window to the rows below it", () => {
+  const seen: boolean[] = []
+  function Probe() {
+    seen.push(useStorelessRender())
+    return null
+  }
+  render(<Probe />)
+  expect(seen.at(-1)).toBe(false)
+  render(
+    <MessageRenderProvider value={{ storeless: true }}>
+      <MessageRenderProvider value={{ projectRoot: "/repo" }}>
+        <Probe />
+      </MessageRenderProvider>
+    </MessageRenderProvider>
+  )
+  expect(seen.at(-1)).toBe(true)
 })

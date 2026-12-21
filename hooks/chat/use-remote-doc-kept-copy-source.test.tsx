@@ -3,6 +3,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { registerDocsProvider } from "@/lib/docs-providers/registry"
 import { useKeptCopySource } from "./use-remote-doc-kept-copy-source"
+import { MessageRenderProvider } from "@/components/chat/message-render-context"
 
 const fixture = createDbTestFixture()
 beforeAll(fixture.initialize)
@@ -71,4 +72,22 @@ it("reacts to local capture, connection and provider changes without publishing 
   } finally {
     dispose()
   }
+})
+
+it("leaves a connection-scoped copy unresolved in a store-less window", async () => {
+  await getDb().remoteDocumentConnections.put({
+    captureId: provenance.captureId,
+    providerId: provenance.providerId,
+    connectionRef: "original",
+    identityKey: "identity",
+    capturedAt: 1,
+  } as never)
+  const { result } = renderHook(() => useKeptCopySource(provenance), {
+    wrapper: ({ children }) => (
+      <MessageRenderProvider value={{ storeless: true }}>{children}</MessageRenderProvider>
+    ),
+  })
+  await waitFor(() =>
+    expect(result.current).toEqual({ status: "not-on-this-device", canReopen: false })
+  )
 })

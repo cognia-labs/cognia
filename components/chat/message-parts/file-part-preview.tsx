@@ -49,6 +49,7 @@ import {
   resolveFileViewer,
   subscribeFileViewers,
 } from "@/lib/file-viewer/registry"
+import { useStorelessRender } from "@/components/chat/message-render-context"
 
 export interface FilePartPreviewProps {
   /** Host message identity for automatic remote previews. */
@@ -250,11 +251,16 @@ function useFileText(url: string, enabled: boolean, messageId?: string): string 
   // Key the result by the URL it belongs to so a URL change reads as loading
   // (null) during render — no synchronous state reset inside the effect.
   const [result, setResult] = useState<{ url: string; value: string | false } | null>(null)
+  // A remote file is fetched under the message's personal-egress check, which
+  // reads the account database: a store-less window (the pet card) cannot make
+  // it, so it fetches only what is already in hand.
+  const storeless = useStorelessRender()
   useEffect(() => {
     if (!enabled || !effectiveUrl) return
     let cancelled = false
     ;(async () => {
       if (/^(?:data|blob):/i.test(effectiveUrl)) return fetch(effectiveUrl)
+      if (storeless) throw new Error("personal egress check unavailable")
       return runPersonalEgressOperation(await personalMessageEgressSource(messageId), () =>
         fetch(effectiveUrl)
       )
@@ -269,7 +275,7 @@ function useFileText(url: string, enabled: boolean, messageId?: string): string 
     return () => {
       cancelled = true
     }
-  }, [effectiveUrl, enabled, messageId])
+  }, [effectiveUrl, enabled, messageId, storeless])
   if (mediaRef) {
     if (storedMedia.status === "missing") return false
     if (!effectiveUrl) return null
@@ -286,8 +292,10 @@ function useMediaPreviewUrl(
   const storedMedia = useMediaUrl(enabled && mediaRef ? url : null)
   const local = /^(?:data|blob):/i.test(url)
   const [result, setResult] = useState<{ url: string; objectUrl: string } | null>(null)
+  // See `useFileText`: no personal-egress check in a store-less window.
+  const storeless = useStorelessRender()
   useEffect(() => {
-    if (!enabled || local || mediaRef || !messageId) return
+    if (!enabled || local || mediaRef || !messageId || storeless) return
     let cancelled = false
     let objectUrl: string | undefined
     void (async () => {
@@ -307,7 +315,7 @@ function useMediaPreviewUrl(
       cancelled = true
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [url, enabled, messageId, local, mediaRef])
+  }, [url, enabled, messageId, local, mediaRef, storeless])
   if (mediaRef) {
     return { url: storedMedia.url, loading: storedMedia.status === "loading" }
   }

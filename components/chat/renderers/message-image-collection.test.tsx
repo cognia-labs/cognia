@@ -8,6 +8,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 
 import { ImageBlock } from "./image-block"
 import { MessageImageGallery } from "./message-image-gallery"
+import { MessageRenderProvider } from "@/components/chat/message-render-context"
 import {
   MessageImageCollectionProvider,
   useMessageImageCollection,
@@ -313,5 +314,27 @@ describe("MessageImageCollectionProvider with a message target", () => {
     renderWithTarget()
     openFirstImage()
     expect(workbenchProps.saveBlockedReason).toBe("read-only")
+  })
+})
+
+describe("MessageImageCollectionProvider in a store-less window", () => {
+  it("offers no save and reads no handoff lock", () => {
+    liveQueryValue.current = null
+    workbenchProps = {}
+    render(
+      <MessageRenderProvider value={{ storeless: true }}>
+        <NextIntlClientProvider locale="en" messages={messages}>
+          <TooltipProvider>
+            <MessageImageCollectionProvider
+              target={{ sessionId: "s1", messageId: "m1", parts, isStreaming: false }}
+            >
+              <ImageBlock src="https://example.com/origin.png" alt="first" />
+            </MessageImageCollectionProvider>
+          </TooltipProvider>
+        </NextIntlClientProvider>
+      </MessageRenderProvider>
+    )
+    openFirstImage()
+    expect(workbenchProps.target).toMatchObject({ canSave: false })
   })
 })

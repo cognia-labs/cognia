@@ -5,6 +5,7 @@ import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import { SquadRunPart } from "./squad-run-part"
+import { MessageRenderProvider } from "@/components/chat/message-render-context"
 import type { SquadRunPart as SquadRunPartType } from "@/lib/chat/parts-extensions"
 import { getDb } from "@/lib/db/schema"
 import { createExecutionRun, runEventJournal, semanticRunEvent } from "@/lib/db/execution-runs"
@@ -100,5 +101,17 @@ describe("SquadRunPart", () => {
     render(<SquadRunPart part={PART} />)
     await waitFor(() => expect(screen.getByTestId("squad-run-part")).toHaveTextContent("Queued"))
     expect(screen.queryByTestId("squad-run-activity-toggle")).not.toBeInTheDocument()
+  })
+})
+
+describe("SquadRunPart in a store-less window", () => {
+  it("draws the compact row and reads no run", () => {
+    render(
+      <MessageRenderProvider value={{ storeless: true }}>
+        <SquadRunPart part={PART} />
+      </MessageRenderProvider>
+    )
+    expect(screen.getByTestId("storeless-part-squadRun")).toBeInTheDocument()
+    expect(screen.queryByTestId("squad-run-open")).toBeNull()
   })
 })

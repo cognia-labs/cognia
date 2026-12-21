@@ -10,9 +10,19 @@ import { parseMessageRefId } from "@/lib/chat/mentions/message-reference"
 import type { ContextRef } from "@/lib/chat/mentions/types"
 import { withScopedAsides } from "@/lib/chat/session-exposure"
 import { revealSideChat } from "@/lib/slash-commands/actions/side-chat"
+import { useStorelessRender } from "@/components/chat/message-render-context"
 
-/** A persisted source link, visible only in the side chat's owning conversation. */
-export function SideChatSourceChip({
+/**
+ * A persisted source link, visible only in the side chat's owning conversation.
+ * Whether it is depends on both conversations' rows, so a store-less window
+ * (the pet card) draws no link.
+ */
+export function SideChatSourceChip(props: { citation: ContextRef; parentId: string }) {
+  if (useStorelessRender()) return null
+  return <StoredSideChatSourceChip {...props} />
+}
+
+function StoredSideChatSourceChip({
   citation,
   parentId,
 }: {

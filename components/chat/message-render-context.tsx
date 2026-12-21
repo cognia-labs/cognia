@@ -48,3 +48,8 @@ export function MessageRenderProvider({
 export function useMessageRenderContext(): MessageRenderContextValue {
   return useContext(MessageRenderContext)
 }
+
+/** Whether these rows are drawn in a window with no local store (see `storeless`). */
+export function useStorelessRender(): boolean {
+  return useContext(MessageRenderContext).storeless === true
+}

@@ -3762,5 +3762,16 @@
       "resetUnknown": "The provider did not say when it resets",
       "switchModel": "Pick another model"
     }
+  },
+  "storeless": {
+    "openInMain": "Open in main window",
+    "kinds": {
+      "subagent": "Subagent run",
+      "squadRun": "Squad run",
+      "spawnTask": "Started task",
+      "projectThread": "Project thread",
+      "suggestedThreads": "Suggested threads",
+      "videoJob": "Video generation"
+    }
   }
 }

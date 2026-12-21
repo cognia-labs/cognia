@@ -50,6 +50,8 @@ import { childJobExecutionRunId } from "@/lib/execution/launch-child-run"
 import { MarkdownRenderer } from "@/components/chat/markdown-renderer"
 import { cancelSubagentRun } from "@/lib/ai/agent/execution/delegation/cancel-subagent"
 import { cn, formatDurationShort } from "@/lib/utils"
+import { useStorelessRender } from "@/components/chat/message-render-context"
+import { StorelessPartRow } from "@/components/chat/message-parts/storeless-part-row"
 
 /** Sub-agent run status → the shared status-dot colour language. */
 const DOT_STATUS: Record<string, ToolDotStatus> = {
@@ -274,7 +276,18 @@ const SubagentLogBody = memo(function SubagentLogBody({
   )
 })
 
-export const SubagentPart = memo(function SubagentPart({
+/**
+ * A subagent's run. Its outcome after a reload is read from the account
+ * database, so a store-less window (the pet card) draws the compact row.
+ */
+export const SubagentPart = memo(function SubagentPart(props: Props) {
+  if (useStorelessRender()) {
+    return <StorelessPartRow kind="subagent" detail={props.part.name || undefined} />
+  }
+  return <SubagentPartBody {...props} />
+})
+
+const SubagentPartBody = memo(function SubagentPartBody({
   part,
   mode = "standard",
   open,

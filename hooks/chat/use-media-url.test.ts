@@ -6,6 +6,8 @@
 import { act, renderHook, waitFor } from "@testing-library/react"
 
 import { useMediaUrl } from "./use-media-url"
+import { MessageRenderProvider } from "@/components/chat/message-render-context"
+import { createElement, type ComponentProps } from "react"
 import { __TESTING__, acquireMedia } from "@/lib/chat/media/resolve-media"
 import { getMessageMedia, mediaRef } from "@/lib/db/message-media"
 
@@ -146,5 +148,20 @@ describe("useMediaUrl", () => {
     await waitFor(() => expect(result.current.status).toBe("ready"))
     expect(result.current.isThumbnail).toBe(true)
     expect(result.current.width).toBe(512)
+  })
+})
+
+const storelessWrapper = ({ children }: { children: React.ReactNode }) =>
+  createElement(
+    MessageRenderProvider,
+    { value: { storeless: true } } as ComponentProps<typeof MessageRenderProvider>,
+    children
+  )
+
+describe("useMediaUrl in a store-less window", () => {
+  it("reads no local media store", async () => {
+    const { result } = renderHook(() => useMediaUrl(mediaRef("h")), { wrapper: storelessWrapper })
+    await waitFor(() => expect(result.current.status).toBe("missing"))
+    expect(getMedia).not.toHaveBeenCalled()
   })
 })

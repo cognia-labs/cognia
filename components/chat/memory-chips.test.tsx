@@ -5,6 +5,7 @@ import { NextIntlClientProvider } from "next-intl"
 
 import enMessages from "@/i18n/messages/en.json"
 import { MemoryLearnedChip, MemoryRecalledChip } from "./memory-chips"
+import { MessageRenderProvider } from "@/components/chat/message-render-context"
 import { useLearnedMemories, useRecalledMemories } from "@/hooks/memory/use-message-memories"
 import { manageMemory } from "@/lib/memory/control-plane/manage"
 import { usePlatform } from "@/hooks/use-platform"
@@ -234,5 +235,25 @@ describe("MemoryRecalledChip", () => {
   it("renders the chip for a degraded turn even with zero recalled items", () => {
     renderIntl(<MemoryRecalledChip part={{ type: "sources", sources: [], memoryDegraded: true }} />)
     expect(screen.getByText("No memories recalled")).toBeInTheDocument()
+  })
+})
+
+describe("memory chips in a store-less window", () => {
+  const storeless = (ui: React.ReactElement) =>
+    renderIntl(<MessageRenderProvider value={{ storeless: true }}>{ui}</MessageRenderProvider>)
+
+  it("shows no learned memories and reads none", () => {
+    mockLearned.mockReturnValue([memory()])
+    const { container } = storeless(<MemoryLearnedChip messageId="msg-1" />)
+    expect(container.firstChild).toBeNull()
+    expect(mockLearned).not.toHaveBeenCalled()
+  })
+
+  it("lists recalled memories from the persisted snippets without reading live rows", async () => {
+    const user = userEvent.setup()
+    storeless(<MemoryRecalledChip part={sourcesPart()} />)
+    expect(mockRecalled).toHaveBeenCalledWith([])
+    await user.click(screen.getByTestId("memory-recalled-chip"))
+    expect(await screen.findByText("User prefers pnpm")).toBeInTheDocument()
   })
 })

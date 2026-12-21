@@ -19,6 +19,7 @@ jest.mock("@/components/project-coordinator/thread-row", () => ({
 }))
 
 import { ProjectThreadCard } from "./project-thread-card"
+import { MessageRenderProvider } from "@/components/chat/message-render-context"
 
 const part = (output: unknown) =>
   ({
@@ -47,5 +48,16 @@ describe("ProjectThreadCard", () => {
     unmount()
     const { container } = render(<ProjectThreadCard part={part({ ok: false, error: "x" })} />)
     expect(container).toBeEmptyDOMElement()
+  })
+})
+
+describe("ProjectThreadCard in a store-less window", () => {
+  it("draws the compact row instead of the live thread", () => {
+    render(
+      <MessageRenderProvider value={{ storeless: true }}>
+        <ProjectThreadCard part={part({ ok: true, threadId: "t1" })} />
+      </MessageRenderProvider>
+    )
+    expect(screen.getByTestId("storeless-part-projectThread")).toBeInTheDocument()
   })
 })

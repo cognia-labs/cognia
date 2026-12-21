@@ -4,6 +4,7 @@
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { SubagentPart } from "./subagent-part"
+import { MessageRenderProvider } from "@/components/chat/message-render-context"
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
 import type { SubagentPart as SubagentPartType } from "@/lib/chat/parts-extensions"
 import type { SubAgent } from "@cognia/plugin-contract/types/agent/sub-agent"
@@ -756,4 +757,18 @@ it("keeps the single subagent tool row and focus while changing its mode default
   expect(screen.getByTestId("tool-call-row")).toBe(row)
   expect(document.activeElement).toBe(row)
   expect(row.getAttribute("data-expanded")).toBe("true")
+})
+
+describe("SubagentPart in a store-less window", () => {
+  it("draws the compact row named after the subagent and reads no run row", () => {
+    render(
+      <MessageRenderProvider value={{ storeless: true }}>
+        <SubagentPart part={basePart} />
+      </MessageRenderProvider>
+    )
+    expect(screen.getByTestId("storeless-part-subagent")).toHaveTextContent(basePart.name)
+    expect(screen.queryByTestId("subagent-part-sa-1")).toBeNull()
+    expect(getExecutionRun).not.toHaveBeenCalled()
+    expect(getSession).not.toHaveBeenCalled()
+  })
 })

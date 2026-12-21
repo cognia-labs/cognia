@@ -12091,6 +12091,17 @@
       "queuedHint": "Will be sent when the current turn finishes",
       "restoredOnStop": "{count, plural, =1 {Stopped. Your queued follow-up is back in the message box.} other {Stopped. Your # queued follow-ups are back in the message box.}}"
     },
+    "storeless": {
+      "kinds": {
+        "projectThread": "Project thread",
+        "spawnTask": "Started task",
+        "squadRun": "Squad run",
+        "subagent": "Subagent run",
+        "suggestedThreads": "Suggested threads",
+        "videoJob": "Video generation"
+      },
+      "openInMain": "Open in main window"
+    },
     "subagentPart": {
       "abort": "Stop sub-agent",
       "backgroundRunning": "Running in background…",

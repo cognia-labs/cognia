@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
 import type { ChatSession } from "@cognia/agent-config-types"
+import { useStorelessRender } from "@/components/chat/message-render-context"
 
 export function isConversationBranch(session: ChatSession): boolean {
   if (session.importTombstonedAt || session.visibility === "embedded" || session.attachedChild) {
@@ -107,7 +108,18 @@ export function BranchChildrenChip({
  * where the decision was made — scrolling a long thread shows exactly where it
  * forked. Clicking jumps into the (most recent) branch.
  */
-export function BranchPointMarker({
+export function BranchPointMarker(props: {
+  sessionId: string
+  messageId: string
+  className?: string
+}) {
+  // Branches are rows of the account database; a store-less window (the pet
+  // card) marks none.
+  if (useStorelessRender()) return null
+  return <StoredBranchPointMarker {...props} />
+}
+
+function StoredBranchPointMarker({
   sessionId,
   messageId,
   className,

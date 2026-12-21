@@ -40,7 +40,7 @@ import {
 import { A2UIPart } from "@/components/chat/message-parts/a2ui-part"
 import { AsyncQuestionsCard } from "@/components/chat/message-parts/async-questions-card"
 import { InboundA2UIRenderer } from "@/components/chat/message-parts/inbound-a2ui-renderer"
-import { messagePlatformAvatarTarget } from "@/lib/connectors/platform-avatar"
+import { inlineAvatarUrl, messagePlatformAvatarTarget } from "@/lib/connectors/platform-avatar"
 import { usePlatformAvatar } from "@/hooks/connectors/use-platform-avatar"
 import {
   inboundA2UIBlockCoversParts,
@@ -365,7 +365,7 @@ function MessageRendererInner({
   const tActivity = useTranslations("inbox.activity.kind")
   // The commands this surface can carry out, when it supports only some,
   // and how a Host turn's folded reply opens the turn.
-  const { allowedCommands, expandTurn } = useMessageRenderContext()
+  const { allowedCommands, expandTurn, storeless } = useMessageRenderContext()
   const tTurnFold = useTranslations("chat.turnFold")
   const isWithdrawn =
     (suppliedMessage as { metadata?: Record<string, unknown> }).metadata?.deletedAt !== undefined
@@ -491,7 +491,11 @@ function MessageRendererInner({
     resolvedSpeaker && !resolvedSpeaker.redacted ? resolvedSpeaker.label : undefined
   const speakerName = resolvedName ?? speaker?.name ?? resolvedSpeaker?.label
   const platformAvatarTarget = useMemo(() => messagePlatformAvatarTarget(message), [message])
-  const platformAvatarImageUrl = usePlatformAvatar(platformAvatarTarget)
+  // A store-less window (the pet card) cannot read the connector that fetches
+  // an avatar: it shows only one the message carries inline.
+  const platformAvatarImageUrl = usePlatformAvatar(
+    storeless && !inlineAvatarUrl(platformAvatarTarget?.avatarUrl) ? null : platformAvatarTarget
+  )
   // The character's own portrait when we have one. Otherwise a colour seeded
   // from the speaker's stable ID rather than its name, because two people in
   // one group really can share a display name, and seeding from the name would

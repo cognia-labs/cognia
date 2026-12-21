@@ -52,6 +52,7 @@ import type { ManageMemoryResult } from "@/lib/memory/control-plane/manage"
 import { runMemoryCommand, type RoutedMemoryResult } from "@/lib/memory/control-plane/routed-manage"
 import { cn } from "@/lib/utils"
 import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
+import { useStorelessRender } from "@/components/chat/message-render-context"
 
 const CHIP_MOTION = {
   initial: { opacity: 0, scale: 0.92 },
@@ -107,8 +108,16 @@ function surfaceMutationError(
   return true
 }
 
-/** "Learned N" — memories extracted from this assistant reply. */
+/**
+ * "Learned N" — memories extracted from this assistant reply. The memories are
+ * the account database's, so a store-less window (the pet card) shows none.
+ */
 export function MemoryLearnedChip({ messageId }: { messageId: string }) {
+  if (useStorelessRender()) return null
+  return <StoredMemoryLearnedChip messageId={messageId} />
+}
+
+function StoredMemoryLearnedChip({ messageId }: { messageId: string }) {
   const t = useTranslations("chat")
   const memories = useLearnedMemories(messageId)
   if (memories.length === 0) return null
@@ -258,13 +267,17 @@ function LearnedRow({ memory }: { memory: Memory }) {
   )
 }
 
+const NO_IDS: readonly string[] = []
+
 /** "Referenced N memories" — stored memories injected into this turn's context. */
 export function MemoryRecalledChip({ part }: { part: SourcesPart }) {
   const t = useTranslations("chat")
   const router = useRouter()
   const items = part.sources.filter((source) => source.origin === "memory")
   const ids = items.map((source) => source.id.replace(/^memory-/, ""))
-  const resolved = useRecalledMemories(ids)
+  // A store-less window (the pet card) reads no live rows: every entry shows
+  // the snippet the turn persisted, as for a memory deleted since.
+  const resolved = useRecalledMemories(useStorelessRender() ? NO_IDS : ids)
   if (items.length === 0 && !part.memoryDegraded) return null
 
   return (

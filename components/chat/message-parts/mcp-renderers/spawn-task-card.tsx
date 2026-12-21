@@ -11,6 +11,8 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { getDb } from "@/lib/db/schema"
 import { revealSpawnedTask } from "@/lib/tasks/spawn-task-dispatch"
 import { useParsedOutput } from "./common"
+import { useStorelessRender } from "@/components/chat/message-render-context"
+import { StorelessPartRow } from "@/components/chat/message-parts/storeless-part-row"
 
 interface SpawnTaskOutput {
   ok?: boolean
@@ -44,7 +46,13 @@ function DetailSection({ label, children }: { label: string; children: ReactNode
   )
 }
 
-export function SpawnTaskCard({ part, sessionId }: { part: ToolUIPart; sessionId?: string }) {
+/** A spawned task's card; a store-less window (the pet card) draws the compact row. */
+export function SpawnTaskCard(props: { part: ToolUIPart; sessionId?: string }) {
+  if (useStorelessRender()) return <StorelessPartRow kind="spawnTask" />
+  return <SpawnTaskCardBody {...props} />
+}
+
+function SpawnTaskCardBody({ part, sessionId }: { part: ToolUIPart; sessionId?: string }) {
   const t = useTranslations("chat.mcp.spawnTask")
   const output = useParsedOutput<SpawnTaskOutput>(part.output)
   const taskId = output?.taskSessionId

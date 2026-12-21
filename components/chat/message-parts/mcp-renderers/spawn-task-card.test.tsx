@@ -2,6 +2,7 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import type { ToolUIPart } from "ai"
 import { SpawnTaskCard } from "./spawn-task-card"
+import { MessageRenderProvider } from "@/components/chat/message-render-context"
 
 const revealSpawnedTask = jest.fn()
 let sessionRow: { lastMessageAt?: number } | undefined = {}
@@ -84,5 +85,17 @@ describe("SpawnTaskCard", () => {
     expect(screen.getByText("inherit")).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "situation" })).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "solution" })).not.toBeInTheDocument()
+  })
+})
+
+describe("SpawnTaskCard in a store-less window", () => {
+  it("draws the compact row instead of the task's card", () => {
+    const { container } = render(
+      <MessageRenderProvider value={{ storeless: true }}>
+        <SpawnTaskCard part={part()} sessionId="parent-1" />
+      </MessageRenderProvider>
+    )
+    expect(screen.getByTestId("storeless-part-spawnTask")).toBeInTheDocument()
+    expect(container.querySelectorAll("button")).toHaveLength(0)
   })
 })

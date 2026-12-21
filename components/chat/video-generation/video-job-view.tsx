@@ -35,6 +35,8 @@ import { getDb } from "@/lib/db/schema"
 import { postVideoJobCard } from "@/lib/chat/video-job-card"
 import { cn, formatVideoTime } from "@/lib/utils"
 import { loggers } from "@cognia/logging"
+import { useStorelessRender } from "@/components/chat/message-render-context"
+import { StorelessPartRow } from "@/components/chat/message-parts/storeless-part-row"
 
 /** Every failure code has a localized line; the provider's text is shown under it. */
 export const VIDEO_JOB_ERROR_KEYS: Record<VideoJobErrorCode, string> = {
@@ -74,7 +76,13 @@ function engine() {
   return getVideoJobEngine()
 }
 
+/** A video job's card; a store-less window (the pet card) draws the compact row. */
 export function VideoJobView({ jobId }: { jobId: string }) {
+  if (useStorelessRender()) return <StorelessPartRow kind="videoJob" />
+  return <StoredVideoJobView jobId={jobId} />
+}
+
+function StoredVideoJobView({ jobId }: { jobId: string }) {
   const row = useLiveQuery(() => getDb().mediaGenerationJobs.get(jobId), [jobId], null)
   // `null` is the live query's loading value; `undefined` is a job that is gone.
   if (row === null) return null

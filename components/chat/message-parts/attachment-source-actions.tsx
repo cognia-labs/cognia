@@ -22,9 +22,19 @@ import {
   deleteSessionAsset,
 } from "@/lib/db/session-assets"
 import { downloadBlob } from "@/lib/files/download"
+import { useStorelessRender } from "@/components/chat/message-render-context"
 
 /** Shared source controls for documents, images, audio, and grouped video frames. */
-export function AttachmentSourceActions({
+/**
+ * A stored attachment's source actions (download, remove). The asset is the
+ * account database's, so a store-less window (the pet card) offers none.
+ */
+export function AttachmentSourceActions(props: { sessionId: string; assetId: string }) {
+  if (useStorelessRender()) return null
+  return <StoredAttachmentSourceActions {...props} />
+}
+
+function StoredAttachmentSourceActions({
   sessionId,
   assetId,
 }: {

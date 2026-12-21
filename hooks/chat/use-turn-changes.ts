@@ -12,18 +12,22 @@ import { useLiveQuery } from "dexie-react-hooks"
 
 import { getCodeAdoptionTurnForMessage } from "@/lib/code-adoption/persist"
 import type { CodeAdoptionTurnRow } from "@/lib/code-adoption/types"
+import { useStorelessRender } from "@/components/chat/message-render-context"
 
 export function useTurnChanges(
   sessionId: string | null | undefined,
   messageId: string,
   enabled: boolean
 ): CodeAdoptionTurnRow | null {
+  // The turn record is the account database's: a store-less window (the pet
+  // card) reads none and shows no changes card.
+  const storeless = useStorelessRender()
   const row = useLiveQuery(
     async () =>
-      enabled && sessionId
+      enabled && sessionId && !storeless
         ? ((await getCodeAdoptionTurnForMessage(sessionId, messageId)) ?? null)
         : null,
-    [enabled, sessionId, messageId]
+    [enabled, sessionId, messageId, storeless]
   )
   return row ?? null
 }

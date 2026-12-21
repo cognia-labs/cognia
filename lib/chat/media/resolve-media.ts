@@ -73,6 +73,12 @@ export interface AcquireOptions {
    * offline-capable and no network request is made for already-ingested media.
    */
   loadMissing?: MissingMediaLoader
+  /**
+   * False in a window with no local store (the pet card, ADR-0273 §5): the
+   * media store is neither read nor written, and `loadMissing` supplies every
+   * reference. Defaults to true.
+   */
+  localStore?: boolean
 }
 
 export interface MissingMediaRequest {
@@ -92,7 +98,7 @@ export type MissingMediaLoader = (request: MissingMediaRequest) => Promise<Messa
  */
 export async function acquireMedia(
   ref: string,
-  { thumbnail = false, loadMissing }: AcquireOptions = {}
+  { thumbnail = false, loadMissing, localStore = true }: AcquireOptions = {}
 ): Promise<ResolvedMedia | null> {
   const hash = parseMediaRef(ref)
   if (!hash) return null
@@ -121,13 +127,13 @@ export async function acquireMedia(
 
   const task = (async (): Promise<ResolvedMedia | null> => {
     try {
-      let row = await getMessageMedia(hash)
+      let row = localStore ? await getMessageMedia(hash) : undefined
       const needsRemoteVariant = !row || (!thumbnail && row.canonicalAvailable === false)
       if (needsRemoteVariant && loadMissing) {
         row =
           (await loadMissing({ hash, variant: thumbnail ? "thumbnail" : "canonical" })) ?? undefined
         if (row && row.hash !== hash) return null
-        if (row) {
+        if (row && localStore) {
           // Rendering should still succeed if a quota/transient IndexedDB
           // failure prevents the offline cache write.
           try {

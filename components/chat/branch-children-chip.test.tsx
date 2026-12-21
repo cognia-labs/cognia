@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { BranchChildrenChip, BranchPointMarker } from "./branch-children-chip"
+import { MessageRenderProvider } from "@/components/chat/message-render-context"
 
 let branches: ChatSession[] = []
 jest.mock("dexie-react-hooks", () => ({
@@ -142,5 +143,21 @@ describe("BranchPointMarker", () => {
 
     await user.click(screen.getByTestId("branch-point-marker"))
     await waitFor(() => expect(setActiveSession).toHaveBeenCalledWith("newest"))
+  })
+})
+
+describe("BranchPointMarker in a store-less window", () => {
+  it("marks no branch and reads no branch rows", async () => {
+    const { listSessionBranches } = jest.requireMock<{ listSessionBranches: jest.Mock }>(
+      "@/lib/db/sessions"
+    )
+    branches = [branch("b1", "A", 2, "m1")]
+    const { container } = wrap(
+      <MessageRenderProvider value={{ storeless: true }}>
+        <BranchPointMarker sessionId="parent-1" messageId="m1" />
+      </MessageRenderProvider>
+    )
+    expect(container.firstChild).toBeNull()
+    expect(listSessionBranches).not.toHaveBeenCalled()
   })
 })

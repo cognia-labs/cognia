@@ -334,3 +334,22 @@ describe("releaseAllMedia", () => {
     URL.revokeObjectURL = real
   })
 })
+
+describe("acquireMedia in a window with no local store", () => {
+  it("neither reads nor writes the media store and loads every reference", async () => {
+    const remoteRow = row({ hash: "remote" })
+    const loadMissing = jest.fn(async () => remoteRow)
+
+    const resolved = await acquireMedia(mediaRef("remote"), { loadMissing, localStore: false })
+
+    expect(getMedia).not.toHaveBeenCalled()
+    expect(loadMissing).toHaveBeenCalledWith({ hash: "remote", variant: "canonical" })
+    expect(putMedia).not.toHaveBeenCalled()
+    expect(resolved).toMatchObject({ mediaType: "image/jpeg", byteSize: 1_000 })
+  })
+
+  it("resolves nothing without a loader", async () => {
+    await expect(acquireMedia(mediaRef("remote"), { localStore: false })).resolves.toBeNull()
+    expect(getMedia).not.toHaveBeenCalled()
+  })
+})

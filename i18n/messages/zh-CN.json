@@ -12091,6 +12091,17 @@
       "queuedHint": "会在当前回合结束后发送",
       "restoredOnStop": "{count, plural, =1 {已停止。排队的追加消息已放回输入框。} other {已停止。# 条排队的追加消息已放回输入框。}}"
     },
+    "storeless": {
+      "kinds": {
+        "projectThread": "项目线程",
+        "spawnTask": "已发起的任务",
+        "squadRun": "Squad 运行",
+        "subagent": "子代理运行",
+        "suggestedThreads": "建议的线程",
+        "videoJob": "视频生成"
+      },
+      "openInMain": "在主窗口打开"
+    },
     "subagentPart": {
       "abort": "停止子 Agent",
       "backgroundRunning": "后台运行中…",

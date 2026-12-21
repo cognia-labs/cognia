@@ -10,6 +10,7 @@ import { useChatStore } from "@/stores/chat"
 import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
 import { getMessageMentions } from "@/lib/chat/mentions/read"
 import { SideChatSourceChip } from "./side-chat-source-chip"
+import { MessageRenderProvider } from "@/components/chat/message-render-context"
 
 jest.mock("@/lib/slash-commands/actions/side-chat", () => ({ revealSideChat: jest.fn() }))
 let mockLocale = "en"
@@ -176,4 +177,15 @@ it("persists a sent user row's side-chat source once through the real controller
     unmount()
     useChatStore.getState().clear()
   }
+})
+
+it("draws no source link in a store-less window", async () => {
+  mockLocale = "en"
+  const { container } = render(
+    <MessageRenderProvider value={{ storeless: true }}>
+      <SideChatSourceChip citation={citation} parentId={parent.id} />
+    </MessageRenderProvider>
+  )
+  await act(async () => {})
+  expect(container).toBeEmptyDOMElement()
 })

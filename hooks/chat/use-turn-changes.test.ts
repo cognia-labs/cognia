@@ -3,12 +3,14 @@
  */
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
-import { renderHook, waitFor } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
 
 import { persistCodeAdoptionTurn } from "@/lib/code-adoption/persist"
 import type { CodeAdoptionTurnRow } from "@/lib/code-adoption/types"
 
 import { useTurnChanges } from "./use-turn-changes"
+import { MessageRenderProvider } from "@/components/chat/message-render-context"
+import { createElement, type ComponentProps } from "react"
 
 const SETTLE = { timeout: 5000 }
 
@@ -57,6 +59,24 @@ describe("useTurnChanges", () => {
     await persistCodeAdoptionTurn(row())
     const { result } = renderHook(() => useTurnChanges("s1", "other", true))
     await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(result.current).toBeNull()
+  })
+})
+
+const storelessWrapper = ({ children }: { children: React.ReactNode }) =>
+  createElement(
+    MessageRenderProvider,
+    { value: { storeless: true } } as ComponentProps<typeof MessageRenderProvider>,
+    children
+  )
+
+describe("useTurnChanges in a store-less window", () => {
+  it("reads no turn record", async () => {
+    await persistCodeAdoptionTurn(row())
+    const { result } = renderHook(() => useTurnChanges("s1", "m1", true), {
+      wrapper: storelessWrapper,
+    })
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
     expect(result.current).toBeNull()
   })
 })

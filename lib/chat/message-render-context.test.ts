@@ -35,6 +35,14 @@ describe("mergeMessageRenderContext", () => {
     expect([...merged.allowedCommands!]).toEqual(["share"])
   })
 
+  it("keeps storeless on once a parent set it", () => {
+    expect(mergeMessageRenderContext({ storeless: true }, { storeless: false }).storeless).toBe(
+      true
+    )
+    expect(mergeMessageRenderContext({}, { storeless: true }).storeless).toBe(true)
+    expect(mergeMessageRenderContext({}, {}).storeless).toBeUndefined()
+  })
+
   it("keeps a single level's canMutate as it is", () => {
     const canMutate = () => false
     expect(mergeMessageRenderContext({ canMutate }, {}).canMutate).toBe(canMutate)
