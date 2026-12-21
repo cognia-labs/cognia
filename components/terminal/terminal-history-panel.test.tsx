@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import { render, screen, fireEvent } from "@testing-library/react"
+import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 import {
   HOVER_REVEAL_FORBIDDEN_CLASSES,
   HOVER_REVEAL_REQUIRED_VARIANTS,
@@ -75,13 +75,13 @@ describe("TerminalHistoryPanel", () => {
     expect(rows[1].textContent).toContain("ls")
   })
 
-  it("Copy button writes the command to navigator.clipboard", () => {
+  it("Copy button writes the command to navigator.clipboard", async () => {
     useTerminalStore.getState().registerSession(info())
     useTerminalStore.getState().setHistoryOpen("s-1", true)
     useTerminalStore.getState().pushCommand("s-1", { cmd: "pwd", exitCode: 0, endedAt: 1 })
     render(<TerminalHistoryPanel sessionId="s-1" />)
     fireEvent.click(screen.getByTestId("terminal-history-copy"))
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith("pwd")
+    await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith("pwd"))
   })
 
   it("Re-run button calls session.write with the command + CR", () => {

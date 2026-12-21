@@ -7,7 +7,6 @@
 
 import { useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
-import html2canvas from "html2canvas-pro"
 import { ImageDownIcon, Link2Icon, MessageSquareQuoteIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
@@ -32,6 +31,20 @@ import { saveExport } from "@/lib/files/save-export"
 import { createLogger } from "@cognia/logging"
 
 const log = createLogger("quote-card-share")
+
+/** Fast synchronous dual-32-bit FNV-1a content fingerprint so `sourceKey` stays small without equal-length collisions. */
+function fingerprintString(value: string): string {
+  let h1 = 0x811c9dc5
+  let h2 = 0x9e3779b9
+  for (let i = 0; i < value.length; i++) {
+    const ch = value.charCodeAt(i)
+    h1 ^= ch
+    h1 = Math.imul(h1, 0x01000193)
+    h2 ^= ch
+    h2 = Math.imul(h2, 0x85ebca6b)
+  }
+  return `${value.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`
+}
 
 interface Props {
   sessionId?: string
@@ -82,6 +95,33 @@ export function QuoteCardDialog({
     [role, authorName, text, model, timestamp, sessionTitle, theme, wallpaperDataUrl]
   )
   const html = useMemo(() => buildQuoteCardHtml(cardOptions), [cardOptions])
+  const sourceKey = useMemo(
+    () =>
+      JSON.stringify([
+        sessionId ?? null,
+        messageId ?? null,
+        theme,
+        withWallpaper,
+        wallpaperDataUrl ? fingerprintString(wallpaperDataUrl) : null,
+        role,
+        authorName ?? null,
+        fingerprintString(text),
+        model ?? null,
+        sessionTitle ?? null,
+      ]),
+    [
+      sessionId,
+      messageId,
+      theme,
+      withWallpaper,
+      wallpaperDataUrl,
+      role,
+      authorName,
+      text,
+      model,
+      sessionTitle,
+    ]
+  )
 
   const onDownloadPng = async () => {
     setDownloading(true)
@@ -93,6 +133,7 @@ export function QuoteCardDialog({
     host.innerHTML = renderQuoteCardFragment(cardOptions)
     document.body.appendChild(host)
     try {
+      const { default: html2canvas } = await import("html2canvas-pro")
       const canvas = await html2canvas(host, {
         backgroundColor: THEMES[theme].bg,
         scale: 2,
@@ -191,18 +232,7 @@ export function QuoteCardDialog({
                   })
                 : quoteCardPayload(html, sessionTitle || t("cardTitle"))
             }
-            sourceKey={JSON.stringify([
-              sessionId ?? null,
-              messageId ?? null,
-              theme,
-              withWallpaper,
-              wallpaperDataUrl ?? null,
-              role,
-              authorName ?? null,
-              text,
-              model ?? null,
-              sessionTitle ?? null,
-            ])}
+            sourceKey={sourceKey}
             trigger={
               <Button data-testid="quote-card-share-link">
                 <Link2Icon className="mr-1.5 size-4" />

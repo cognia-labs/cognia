@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
 import { loggers } from "@cognia/logging"
 import { writeText as capWriteText } from "@/lib/capacitor/clipboard"
@@ -31,6 +31,62 @@ export interface UseCopyResult {
   copy: (value: string) => Promise<boolean>
 }
 
+export interface CopyTextOptions {
+  logger?: { warn: (message: string, data?: Record<string, unknown>) => void }
+  scope?: string
+}
+
+/**
+ * Low-level cross-platform clipboard writer that throws on failure.
+ * Routes Capacitor native clipboard → `navigator.clipboard.writeText` → `execCommand("copy")`,
+ * never imports `@/lib/tauri` (public-route safe), and cleans up any fallback `<textarea>`.
+ */
+export async function writeTextToClipboardOrThrow(value: string): Promise<void> {
+  const cap = await capWriteText(value)
+  if (cap?.kind === "ok") return
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(value)
+    return
+  }
+  if (typeof document !== "undefined") {
+    const ta = document.createElement("textarea")
+    ta.value = value
+    ta.style.position = "fixed"
+    ta.style.opacity = "0"
+    document.body.appendChild(ta)
+    try {
+      ta.select()
+      const copied = typeof document.execCommand === "function" && document.execCommand("copy")
+      if (!copied) throw new Error("execCommand('copy') returned false")
+      return
+    } finally {
+      ta.remove()
+    }
+  }
+  throw new Error("clipboard_unavailable")
+}
+
+/**
+ * Non-React clipboard writer shared by `useCopy` and stateless callbacks/utilities.
+ * Returns `false` and logs a warning on failure instead of throwing.
+ */
+export async function copyTextToClipboard(
+  value: string,
+  options: CopyTextOptions = {}
+): Promise<boolean> {
+  const logger = options.logger ?? loggers.ui
+  const scope = options.scope ?? "ui"
+  try {
+    await writeTextToClipboardOrThrow(value)
+    return true
+  } catch (err) {
+    logger.warn(`${scope} clipboard write failed`, {
+      err: err instanceof Error ? err.message : String(err),
+    })
+    return false
+  }
+}
+
 /**
  * Tiny clipboard helper. Returns a `copied` flag that auto-resets after `resetMs`.
  * Failures are logged through the supplied logger (defaults to the `ui` module).
@@ -45,39 +101,22 @@ export function useCopy(options: UseCopyOptions | number = {}): UseCopyResult {
   const [isCopying, setIsCopying] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
+  useEffect(() => {
+    return () => {
+      if (timer.current) clearTimeout(timer.current)
+    }
+  }, [])
+
   const copy = useCallback(
     async (value: string) => {
       setIsCopying(true)
       try {
-        // Native mobile clipboard first — Capacitor's WebView frequently blocks
-        // `navigator.clipboard`. The wrapper self-gates to mobile, so this is a
-        // fast no-op (`unsupported`) on web / Tauri and the web paths below run.
-        const cap = await capWriteText(value)
-        if (cap.kind === "ok") {
-          // fall through to the shared success bookkeeping below.
-        } else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(value)
-        } else if (typeof document !== "undefined") {
-          const ta = document.createElement("textarea")
-          ta.value = value
-          ta.style.position = "fixed"
-          ta.style.opacity = "0"
-          document.body.appendChild(ta)
-          ta.select()
-          document.execCommand("copy")
-          ta.remove()
-        } else {
-          return false
-        }
+        const ok = await copyTextToClipboard(value, { logger, scope })
+        if (!ok) return false
         setCopied(true)
         if (timer.current) clearTimeout(timer.current)
         timer.current = setTimeout(() => setCopied(false), resetMs)
         return true
-      } catch (err) {
-        logger.warn(`${scope} clipboard write failed`, {
-          err: err instanceof Error ? err.message : String(err),
-        })
-        return false
       } finally {
         setIsCopying(false)
       }

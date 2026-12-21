@@ -10,8 +10,9 @@ jest.mock("@/lib/tauri/selection-toolbar", () => ({
 }))
 
 let reduceMotion = false
-jest.mock("motion/react", () => ({
-  useReducedMotion: () => reduceMotion,
+jest.mock("@/hooks/ui/use-media-query", () => ({
+  ...jest.requireActual("@/hooks/ui/use-media-query"),
+  usePrefersReducedMotion: () => reduceMotion,
 }))
 
 import { useSelectionToolbarGeometry } from "./use-selection-toolbar-geometry"

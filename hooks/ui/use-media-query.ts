@@ -25,3 +25,12 @@ export function useMediaQuery(query: string): boolean {
 export function useIsNarrow(): boolean {
   return useMediaQuery("(max-width: 767.98px)")
 }
+
+/**
+ * True when the user's OS/browser prefers reduced motion.
+ * Multiplexed onto a single shared `MediaQueryList` via `viewport-store` —
+ * zero `motion/react` bundle cost.
+ */
+export function usePrefersReducedMotion(): boolean {
+  return useMediaQuery("(prefers-reduced-motion: reduce)")
+}

@@ -13,6 +13,7 @@ import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { BanIcon, CopyIcon } from "lucide-react"
 import { toast } from "sonner"
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 
 import {
   AlertDialog,
@@ -64,8 +65,7 @@ function PayloadBlock({ label, value }: { label: string; value: unknown }) {
           size="sm"
           className="h-6 gap-1 px-2 text-xs"
           onClick={() => {
-            void navigator.clipboard
-              .writeText(text)
+            void writeTextToClipboardOrThrow(text)
               .then(() => toast.success(t("operations.copied")))
               .catch(() => toast.error(t("operations.copyFailed")))
           }}

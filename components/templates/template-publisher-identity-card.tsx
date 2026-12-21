@@ -16,6 +16,7 @@
  * this device can never sign under it again.
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useCallback, useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { KeyRoundIcon, RotateCcwIcon } from "lucide-react"
@@ -97,7 +98,7 @@ export function TemplatePublisherIdentityCard({
   const copyPublicKey = useCallback(async () => {
     if (!identity) return
     try {
-      await navigator.clipboard.writeText(identity.publicKey)
+      await writeTextToClipboardOrThrow(identity.publicKey)
       toast.success(t("copied"))
     } catch {
       toast.error(t("copyFailed"))

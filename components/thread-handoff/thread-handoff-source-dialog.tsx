@@ -75,6 +75,7 @@ export function ThreadHandoffSourceDialog({
   const activeHostId = useRemoteHostStore((state) => state.activeHostId)
   const remoteHosts = hosts.filter((host) => host.id !== activeHostId)
   const snapshot = useLiveQuery(async () => {
+    if (!open) return undefined
     const devices = await listPairedDevices()
     const ticket = session.handoffLock
       ? await getThreadHandoffTicket(session.handoffLock.ticketId, "source")
@@ -83,7 +84,7 @@ export function ThreadHandoffSourceDialog({
       ? await getDb().hostDispatchQueue.get(session.handoffLock.ticketId)
       : undefined
     return { devices, ticket, dispatch }
-  }, [session.handoffLock?.ticketId])
+  }, [open, session.handoffLock?.ticketId])
   const devices = useMemo(() => snapshot?.devices ?? [], [snapshot?.devices])
   const eligible = useMemo(
     () => devices.filter((device) => threadHandoffTargetUnavailableReason(device) === null),

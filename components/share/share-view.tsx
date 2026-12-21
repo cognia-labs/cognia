@@ -31,6 +31,7 @@
  * namespaces load them after decryption. The app copy has every namespace.
  */
 
+import { NOOP_SUBSCRIBE as NEVER_CHANGES } from "@/hooks/ui/use-is-client"
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import Image from "next/image"
 import Link from "next/link"
@@ -250,8 +251,6 @@ export function ShareView({ source }: { source: ShareViewSource }) {
     </div>
   )
 }
-
-const NEVER_CHANGES = () => () => {}
 
 /**
  * Whether the app serves this origin (a self-hosted deployment, a development

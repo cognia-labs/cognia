@@ -155,7 +155,7 @@ export async function runEntityMergeAgent(
   const minBucket = input.minBucket ?? MERGE_MIN_BUCKET
   const buckets = bucketByRole(input.entities)
   const collapsed: Partial<Record<EntityRole, number>> = {}
-  let merged: ProfileEntity[] = []
+  const merged: ProfileEntity[] = []
   // Carry through entities whose role is empty / invalid — the merger
   // only touches the 5 known buckets.
   for (const entity of input.entities) {
@@ -168,9 +168,9 @@ export async function runEntityMergeAgent(
     // a pinned entity can't be silently renamed to a cluster canonical.
     const pinned = fullBucket.filter((e) => e.pinned)
     const bucket = fullBucket.filter((e) => !e.pinned)
-    merged = [...merged, ...pinned]
+    merged.push(...pinned)
     if (bucket.length < minBucket) {
-      merged = [...merged, ...bucket]
+      merged.push(...bucket)
       continue
     }
     try {
@@ -183,17 +183,17 @@ export async function runEntityMergeAgent(
       const parsed = extractJson<{ clusters?: RawClusterRow[] }>(response)
       const rawClusters = Array.isArray(parsed.clusters) ? parsed.clusters : []
       if (rawClusters.length === 0) {
-        merged = [...merged, ...bucket]
+        merged.push(...bucket)
         continue
       }
       const clusters = buildClusters(role, rawClusters)
       const before = bucket.length
       const mergedBucket = applyClusters(bucket, clusters)
-      merged = [...merged, ...mergedBucket]
+      merged.push(...mergedBucket)
       collapsed[role] = before - mergedBucket.length
     } catch {
       // Merge failure is non-fatal — fall back to the un-merged bucket.
-      merged = [...merged, ...bucket]
+      merged.push(...bucket)
     }
   }
   return { merged, collapsed }

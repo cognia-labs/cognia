@@ -77,11 +77,8 @@ import {
 } from "@/lib/stack/model"
 import { canRestack, type StackProblem } from "@/lib/stack/validate"
 import { cn } from "@/lib/utils"
-import {
-  asGitError,
-  type GitBranch,
-  type GitIdentity,
-} from "@cognia/plugin-contract/types/git/index"
+import { type GitBranch, type GitIdentity } from "@cognia/plugin-contract/types/git/index"
+import { gitErrorDetail as errorDetail } from "@/lib/utils/git-error"
 
 export interface StackListProps {
   /**
@@ -101,13 +98,6 @@ export interface StackListProps {
   createBranch?: typeof gitCreateBranch
   /** Applied to the scroll container, so a host can size it. */
   className?: string
-}
-
-function errorDetail(err: unknown): string {
-  const payload = asGitError(err)
-  if (payload?.detail) return payload.detail
-  if (payload?.kind) return payload.kind
-  return err instanceof Error ? err.message : String(err)
 }
 
 /** The message parameters each problem kind carries. */

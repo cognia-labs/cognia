@@ -23,11 +23,18 @@ export function ShareSettingsCard() {
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
+    let cancelled = false
     void (async () => {
       const settings = await getSettings()
+      if (cancelled) return
       setUrl(settings.shareUrl ?? "")
-      setSecretSaved(await hasShareUploadSecret())
+      const saved = await hasShareUploadSecret()
+      if (cancelled) return
+      setSecretSaved(saved)
     })()
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   const onSave = async () => {

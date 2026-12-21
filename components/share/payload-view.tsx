@@ -818,26 +818,23 @@ function ImageView({
 
 function BackupCard({ payload, className }: { payload: SharePayload; className?: string }) {
   const t = useTranslations("share.view")
-  const href = useMemo(() => {
+  const filename = `${slug(payload.title) || "cognia-backup"}.json`
+  const onDownload = () => {
     const bytes =
       payload.encoding === "base64"
         ? base64ToBytes(payload.data)
         : new TextEncoder().encode(payload.data)
     const blob = new Blob([bytes as BlobPart], { type: payload.mime || "application/json" })
-    return URL.createObjectURL(blob)
-  }, [payload])
+    downloadBlob(blob, filename)
+  }
 
   return (
     <div className={cn("mx-auto flex max-w-md flex-col items-center gap-4 text-center", className)}>
       <h1 className="text-xl font-semibold text-foreground">{payload.title ?? t("backupTitle")}</h1>
       <p className="text-sm text-muted-foreground">{t("backupBody")}</p>
-      <a
-        className="inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90"
-        href={href}
-        download={`${slug(payload.title) || "cognia-backup"}.json`}
-      >
+      <Button type="button" onClick={onDownload}>
         {t("download")}
-      </a>
+      </Button>
     </div>
   )
 }

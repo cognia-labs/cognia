@@ -370,10 +370,10 @@ describe("SkillPanel", () => {
     expect(screen.getByTestId("editor-workspace")).toBeInTheDocument()
   })
 
-  it("renders the analytics surface for the 'analytics' tab", () => {
+  it("renders the analytics surface for the 'analytics' tab", async () => {
     storeState.activeTab = "analytics"
     render(<SkillPanel />)
-    expect(screen.getByTestId("analytics")).toBeInTheDocument()
+    expect(await screen.findByTestId("analytics")).toBeInTheDocument()
   })
 
   it("calls createSkill when the editor host saves in create mode", async () => {

@@ -16,6 +16,7 @@
  * collapse/expand itself.
  */
 
+import { copyTextToClipboard } from "@/hooks/ui/use-copy"
 import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { CopyIcon, MessageSquareIcon, PlayIcon } from "lucide-react"
@@ -71,11 +72,7 @@ export function TerminalHistoryPanel({
     void session.write(cmd + "\r")
   }
   const handleCopy = (cmd: string) => {
-    if (navigator.clipboard) {
-      void navigator.clipboard.writeText(cmd).catch(() => {
-        /* noop */
-      })
-    }
+    void copyTextToClipboard(cmd, { scope: "terminal" })
   }
 
   return (

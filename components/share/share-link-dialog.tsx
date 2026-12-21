@@ -13,6 +13,7 @@
 // allows. With `picked` files (the Files page, ADR-0223) the share is those
 // files and nothing else, under the same checks.
 
+import { copyTextToClipboard } from "@/hooks/ui/use-copy"
 import { useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import { useTranslations } from "next-intl"
@@ -555,7 +556,8 @@ export function ShareLinkDialog({
 
   const onCopy = async () => {
     if (!created) return
-    await navigator.clipboard.writeText(created.url)
+    const ok = await copyTextToClipboard(created.url, { scope: "share" })
+    if (!ok) return
     setCopied(true)
     setTimeout(() => setCopied(false), 1500)
   }

@@ -52,7 +52,7 @@ export function isThreadHandoffCommand(value: string): value is ThreadHandoffCom
   return (THREAD_HANDOFF_COMMANDS as readonly string[]).includes(value)
 }
 
-function credentialRefId(ref: CredentialReference): string {
+export function credentialRefId(ref: CredentialReference): string {
   switch (ref.kind) {
     case "legacy-provider-settings":
       return `legacy-provider-settings:${ref.providerId}`

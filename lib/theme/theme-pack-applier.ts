@@ -139,6 +139,8 @@ function applyThemeId(
 ): string {
   if ((COLOR_PRESETS as readonly string[]).includes(themeId)) {
     patch.colorTheme = themeId
+    patch.activeCustomThemeId = null
+    patch.activePluginThemeId = null
     void deps.setActiveCustomTheme(null)
     return "theme:preset"
   }
@@ -151,6 +153,8 @@ function applyThemeId(
         ct.sourceBuiltinName === builtIn.name || (!ct.sourcePluginId && ct.name === builtIn.name)
     )
     if (existing) {
+      patch.activeCustomThemeId = existing.id
+      patch.activePluginThemeId = null
       void deps.setActiveCustomTheme(existing.id)
       return "theme:builtin"
     }
@@ -160,6 +164,8 @@ function applyThemeId(
       tokens: builtIn.tokens,
       sourceBuiltinName: builtIn.name,
     })
+    patch.activeCustomThemeId = id
+    patch.activePluginThemeId = null
     void deps.setActiveCustomTheme(id)
     return "theme:builtin"
   }
@@ -175,6 +181,8 @@ function applyThemeId(
     (ct) => ct.sourcePluginId === pt.pluginId && ct.name === pt.name
   )
   if (existing) {
+    patch.activeCustomThemeId = existing.id
+    patch.activePluginThemeId = null
     void deps.setActiveCustomTheme(existing.id)
     return "theme:plugin"
   }
@@ -206,6 +214,8 @@ function applyThemeId(
     sourcePluginId: pt.pluginId,
     ...(extraCssVars && Object.keys(extraCssVars).length > 0 ? { cssVars: extraCssVars } : {}),
   })
+  patch.activeCustomThemeId = id
+  patch.activePluginThemeId = null
   void deps.setActiveCustomTheme(id)
   return "theme:plugin"
 }
@@ -351,6 +361,14 @@ export function applyThemePack(
         ambientEffectId: nextAmbientId,
       }
       applied.push("seasonalEffects")
+    }
+  } else if (deps.settings.seasonalEffects?.enabled) {
+    // Switching from a seasonal pack (e.g. Glacier Winter) to a non-seasonal
+    // pack disables seasonal effects so snow/frost do not stay stuck on.
+    patch.seasonalEffects = {
+      ...DEFAULT_SEASONAL_EFFECTS,
+      ...deps.settings.seasonalEffects,
+      enabled: false,
     }
   }
 

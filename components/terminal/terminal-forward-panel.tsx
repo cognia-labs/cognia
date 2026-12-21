@@ -98,7 +98,11 @@ export function TerminalForwardPanel({
   useEffect(() => {
     if (!isSsh) return
     let cancelled = false
-    const poll = async () => {
+    let inFlight = false
+    const poll = async (forceInitial = false) => {
+      if (inFlight) return
+      if (!forceInitial && typeof document !== "undefined" && document.hidden) return
+      inFlight = true
       const seq = (requestSeq.current += 1)
       try {
         const next = await read(sessionId)
@@ -107,19 +111,28 @@ export function TerminalForwardPanel({
         if (!cancelled) {
           setError(cause instanceof Error ? cause.message : String(cause))
         }
+      } finally {
+        inFlight = false
       }
     }
-    void poll()
+    // Always run the initial one-shot probe even if mounted while hidden so a
+    // collapsed rail reveals its entry point once the tab becomes visible.
+    void poll(true)
     // Poll only while the rail is open. A collapsed rail still runs one read so
     // the entry point can hide itself for a session with no tunnels at all.
     if (!open)
       return () => {
         cancelled = true
       }
-    const timer = window.setInterval(() => void poll(), POLL_INTERVAL_MS)
+    const timer = window.setInterval(() => void poll(false), POLL_INTERVAL_MS)
+    const onVisibility = () => {
+      if (!document.hidden) void poll(false)
+    }
+    document.addEventListener("visibilitychange", onVisibility)
     return () => {
       cancelled = true
       window.clearInterval(timer)
+      document.removeEventListener("visibilitychange", onVisibility)
     }
   }, [apply, isSsh, open, read, sessionId])
 

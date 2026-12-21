@@ -10,17 +10,9 @@ import { updateSharedLinkExpiry } from "@/lib/db/shared-links"
 import { assertFileShareRenewalAllowed } from "@/lib/filespace/share-files"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 
+import { readShareResponseError } from "./blobs"
 import { resolveShareOwnerRequest, ShareRequestError } from "./client"
 import type { ShareEndpoint } from "./config"
-
-async function readError(res: Response): Promise<string> {
-  try {
-    const body = (await res.json()) as { error?: string }
-    return body?.error ?? res.statusText
-  } catch {
-    return res.statusText
-  }
-}
 
 /**
  * Extend a share's lifetime to at least `ttlSeconds` from now (the worker clamps to its
@@ -43,7 +35,7 @@ export async function extendShareLink(
     headers,
     body: JSON.stringify({ ttlSeconds }),
   })
-  if (!res.ok) throw new ShareRequestError(res.status, await readError(res))
+  if (!res.ok) throw new ShareRequestError(res.status, await readShareResponseError(res))
   const { expiresAt } = (await res.json()) as { expiresAt?: number }
   if (expiresAt !== undefined && dbScope.isActive()) {
     await updateSharedLinkExpiry(code, expiresAt, dbScope)

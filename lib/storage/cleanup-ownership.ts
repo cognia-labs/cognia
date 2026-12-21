@@ -129,38 +129,42 @@ export async function readCleanupRowOwnership(
       id,
     ])
   )
+  // Build O(N) directed/undirected adjacency maps once rather than re-scanning
+  // all `sessions` in nested `do { for ... } while (expanded)` loops.
   const propagateProtected = () => {
-    // Protect attached descendants and bound side chats, and any ancestor whose
-    // deletion would delete or reparent a protected row. Ordinary local branches
-    // under a mirror are independent and remain cleanable.
-    let expanded: boolean
-    do {
-      expanded = false
-      const protect = (id: string | undefined) => {
-        if (id && !protectedSessions.has(id)) {
-          protectedSessions.add(id)
-          expanded = true
+    const neighbors = new Map<string, string[]>()
+    const addEdge = (from: string | undefined, to: string | undefined) => {
+      if (!from || !to) return
+      const list = neighbors.get(from)
+      if (list) list.push(to)
+      else neighbors.set(from, [to])
+    }
+    for (const row of sessions) {
+      const sideChatOwner = bindingOwners.get(row.surfaceBindingKey ?? "")
+      const attachedOwner =
+        row.parentSessionId &&
+        row.attachedChild?.parentSessionId === row.parentSessionId &&
+        row.attachedChild.lifecycleOwnerSessionId === row.parentSessionId
+          ? row.parentSessionId
+          : undefined
+      // If attachedOwner or sideChatOwner is protected -> row is protected
+      addEdge(attachedOwner, row.id)
+      addEdge(sideChatOwner, row.id)
+      // If row is protected -> parentSessionId & sideChatOwner are protected
+      addEdge(row.id, row.parentSessionId)
+      addEdge(row.id, sideChatOwner)
+    }
+    const queue = [...protectedSessions]
+    for (let i = 0; i < queue.length; i += 1) {
+      const next = neighbors.get(queue[i]!)
+      if (!next) continue
+      for (const target of next) {
+        if (!protectedSessions.has(target)) {
+          protectedSessions.add(target)
+          queue.push(target)
         }
       }
-      for (const row of sessions) {
-        const sideChatOwner = bindingOwners.get(row.surfaceBindingKey ?? "")
-        const attachedOwner =
-          row.parentSessionId &&
-          row.attachedChild?.parentSessionId === row.parentSessionId &&
-          row.attachedChild.lifecycleOwnerSessionId === row.parentSessionId
-            ? row.parentSessionId
-            : undefined
-        if (
-          (attachedOwner && protectedSessions.has(attachedOwner)) ||
-          (sideChatOwner && protectedSessions.has(sideChatOwner))
-        )
-          protect(row.id)
-        if (protectedSessions.has(row.id)) {
-          protect(row.parentSessionId)
-          protect(sideChatOwner)
-        }
-      }
-    } while (expanded)
+    }
   }
 
   propagateProtected()
@@ -171,37 +175,45 @@ export async function readCleanupRowOwnership(
   // databases decrypt pages in parallel rather than spinning a serial cursor.
   if (options.scopeSessionIds !== undefined) {
     const component = new Set(options.scopeSessionIds)
-    let grew: boolean
-    do {
-      grew = false
-      const include = (id: string | undefined) => {
-        if (id && !component.has(id)) {
-          component.add(id)
-          grew = true
+    const undirected = new Map<string, string[]>()
+    const linkBoth = (a: string | undefined, b: string | undefined) => {
+      if (!a || !b) return
+      let la = undirected.get(a)
+      if (!la) {
+        la = []
+        undirected.set(a, la)
+      }
+      la.push(b)
+      let lb = undirected.get(b)
+      if (!lb) {
+        lb = []
+        undirected.set(b, lb)
+      }
+      lb.push(a)
+    }
+    for (const row of sessions) {
+      const sideChatOwner = bindingOwners.get(row.surfaceBindingKey ?? "")
+      const attachedOwner =
+        row.parentSessionId &&
+        row.attachedChild?.parentSessionId === row.parentSessionId &&
+        row.attachedChild.lifecycleOwnerSessionId === row.parentSessionId
+          ? row.parentSessionId
+          : undefined
+      linkBoth(row.id, row.parentSessionId)
+      linkBoth(row.id, sideChatOwner)
+      linkBoth(row.id, attachedOwner)
+    }
+    const queue = [...component]
+    for (let i = 0; i < queue.length; i += 1) {
+      const next = undirected.get(queue[i]!)
+      if (!next) continue
+      for (const target of next) {
+        if (!component.has(target)) {
+          component.add(target)
+          queue.push(target)
         }
       }
-      for (const row of sessions) {
-        const sideChatOwner = bindingOwners.get(row.surfaceBindingKey ?? "")
-        const attachedOwner =
-          row.parentSessionId &&
-          row.attachedChild?.parentSessionId === row.parentSessionId &&
-          row.attachedChild.lifecycleOwnerSessionId === row.parentSessionId
-            ? row.parentSessionId
-            : undefined
-        if (component.has(row.id)) {
-          include(row.parentSessionId)
-          include(sideChatOwner)
-          include(attachedOwner)
-        }
-        if (
-          (row.parentSessionId && component.has(row.parentSessionId)) ||
-          (sideChatOwner && component.has(sideChatOwner)) ||
-          (attachedOwner && component.has(attachedOwner))
-        ) {
-          include(row.id)
-        }
-      }
-    } while (grew)
+    }
     for (const sessionId of component) {
       if (protectedSessions.has(sessionId)) continue
       // Include legacy messages without createdAt. Only materialize one

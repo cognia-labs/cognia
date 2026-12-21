@@ -4,6 +4,7 @@
  */
 
 import { startExecutionClock } from "./execution-clock"
+import { isDeliveryUncertainError } from "./delivery-errors"
 import { nanoid } from "nanoid"
 import { computeBackoffDelay } from "@cognia/primitives"
 import {
@@ -58,21 +59,7 @@ function isSchedulerOverlapConflictError(error: unknown): boolean {
   return error instanceof Error && error.name === "SchedulerOverlapConflictError"
 }
 
-function isDeliveryUncertainError(error: unknown): boolean {
-  if (typeof error !== "object" || error === null) return false
-  const candidate = error as {
-    deliveryUncertain?: unknown
-    errorCode?: unknown
-    code?: unknown
-    message?: unknown
-  }
-  return (
-    candidate.deliveryUncertain === true ||
-    candidate.errorCode === "turn_delivery_uncertain" ||
-    candidate.code === "turn_delivery_uncertain" ||
-    (typeof candidate.message === "string" && /turn_delivery_uncertain/i.test(candidate.message))
-  )
-}
+export { isDeliveryUncertainError }
 import { registerPendingAccountWriteFlusher } from "@/lib/accounts/pending-write-flush"
 import { unlessAborted } from "@/lib/utils/abort"
 import {

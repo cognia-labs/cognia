@@ -333,17 +333,15 @@ export async function commitUsageRows(
   if (frozen.length === 0 && opts.retireSource === undefined) return { written: 0, removed: 0 }
   const db = getDb()
 
-  const dailies = new Map<string, UsageCommitDaily>()
-  const keep = (daily: UsageCommitDaily | null) => {
-    if (!daily) return
-    const key = `${daily.providerId}\u0000${daily.day}`
-    const prior = dailies.get(key)
-    dailies.set(key, { ...daily, deltaUsd: (prior?.deltaUsd ?? 0) + daily.deltaUsd })
-  }
+  const dailies: UsageCommitDaily[] = []
   let removed = 0
   await db.transaction("rw", db.sessionUsage, db.providerCostDaily, async () => {
     assertDatabase(db, opts.expectDatabase)
     opts.assertCurrent?.()
+    const transitions: Array<{
+      prior: SessionUsageRow | null | undefined
+      next: SessionUsageRow | null
+    }> = []
     if (opts.retireSource !== undefined) {
       const source = opts.retireSource
       const present = new Set(frozen.map((row) => row.messageId))
@@ -357,8 +355,7 @@ export async function commitUsageRows(
         : await db.sessionUsage.where("sourceId").equals(source).toArray()
       const stale = existing.filter((row) => !present.has(row.messageId))
       if (stale.length > 0) await db.sessionUsage.bulkDelete(stale.map((row) => row.messageId))
-      for (const row of stale)
-        for (const daily of await moveProjection(db, row, null, now)) keep(daily)
+      for (const row of stale) transitions.push({ prior: row, next: null })
       removed = stale.length
     }
     // Bulk reads and writes: a scan commits thousands of rows, and only the
@@ -366,11 +363,12 @@ export async function commitUsageRows(
     const priors = await db.sessionUsage.bulkGet(frozen.map((row) => row.messageId))
     if (frozen.length > 0) await db.sessionUsage.bulkPut(frozen)
     for (const [index, row] of frozen.entries()) {
-      for (const daily of await moveProjection(db, priors[index], row, now)) keep(daily)
+      transitions.push({ prior: priors[index], next: row })
     }
+    dailies.push(...(await moveProjectionBatch(db, transitions, now)))
   })
 
-  for (const daily of dailies.values()) pushToMirror(daily)
+  for (const daily of dailies) pushToMirror(daily)
   return { written: frozen.length, removed }
 }
 
@@ -388,7 +386,7 @@ export async function retractUsageRows(
   if (ids.length === 0) return { removed: 0 }
   const now = opts.now ?? Date.now()
   const db = getDb()
-  const dailies = new Map<string, UsageCommitDaily>()
+  const dailies: UsageCommitDaily[] = []
   let removed = 0
   await db.transaction("rw", db.sessionUsage, db.providerCostDaily, async () => {
     assertDatabase(db, opts.expectDatabase)
@@ -398,16 +396,16 @@ export async function retractUsageRows(
     )
     if (rows.length === 0) return
     await db.sessionUsage.bulkDelete(rows.map((row) => row.messageId))
-    for (const row of rows) {
-      for (const daily of await moveProjection(db, row, null, now)) {
-        const key = `${daily.providerId}\u0000${daily.day}`
-        const prior = dailies.get(key)
-        dailies.set(key, { ...daily, deltaUsd: (prior?.deltaUsd ?? 0) + daily.deltaUsd })
-      }
-    }
+    dailies.push(
+      ...(await moveProjectionBatch(
+        db,
+        rows.map((row) => ({ prior: row, next: null })),
+        now
+      ))
+    )
     removed = rows.length
   })
-  for (const daily of dailies.values()) pushToMirror(daily)
+  for (const daily of dailies) pushToMirror(daily)
   return { removed }
 }
 
@@ -510,6 +508,107 @@ async function moveProjection(
     out.push({
       day: target.key.day,
       providerId: target.key.providerId,
+      providerTotalUsd: dayRows.reduce((sum, r) => sum + (r.totalCostUsd ?? 0), 0),
+      deltaUsd: target.deltaUsd,
+    })
+  }
+  return out
+}
+
+/**
+ * Batched equivalent of {@link moveProjection}: aggregates all rollup deltas
+ * per distinct `(day, providerId, modelId)` bucket in memory before issuing
+ * one `applyRollupDelta` per bucket and one `[providerId+day]` read per
+ * touched provider-day, avoiding N×3 IndexedDB round-trips on large imports.
+ */
+async function moveProjectionBatch(
+  db: LedgerDb,
+  transitions: ReadonlyArray<{
+    prior: SessionUsageRow | null | undefined
+    next: SessionUsageRow | null
+  }>,
+  now: number
+): Promise<UsageCommitDaily[]> {
+  if (transitions.length === 0) return []
+  type BucketAcc = {
+    key: NonNullable<ReturnType<typeof rollupContribution>["key"]>
+    costUsd: number
+    inputTokens: number
+    outputTokens: number
+    requestCount: number
+  }
+  const buckets = new Map<string, BucketAcc>()
+  const dayTargets = new Map<string, { day: string; providerId: string; deltaUsd: number }>()
+
+  const addBucket = (
+    key: BucketAcc["key"],
+    delta: { costUsd: number; inputTokens: number; outputTokens: number; requestCount: number }
+  ) => {
+    const id = `${key.day}\u0000${key.providerId}\u0000${key.modelId}`
+    const existing = buckets.get(id)
+    if (existing) {
+      existing.costUsd += delta.costUsd
+      existing.inputTokens += delta.inputTokens
+      existing.outputTokens += delta.outputTokens
+      existing.requestCount += delta.requestCount
+    } else {
+      buckets.set(id, { key, ...delta })
+    }
+  }
+  const addDayDelta = (day: string, providerId: string, deltaUsd: number) => {
+    const id = `${providerId}\u0000${day}`
+    const existing = dayTargets.get(id)
+    if (existing) existing.deltaUsd += deltaUsd
+    else dayTargets.set(id, { day, providerId, deltaUsd })
+  }
+
+  for (const { prior, next } of transitions) {
+    const before = rollupContribution(prior)
+    const after = rollupContribution(next)
+    if (!before.key && !after.key) continue
+    if (before.key) {
+      addBucket(before.key, {
+        costUsd: -before.costUsd,
+        inputTokens: -before.inputTokens,
+        outputTokens: -before.outputTokens,
+        requestCount: -before.requestCount,
+      })
+      addDayDelta(before.key.day, before.key.providerId, -before.costUsd)
+    }
+    if (after.key) {
+      addBucket(after.key, {
+        costUsd: after.costUsd,
+        inputTokens: after.inputTokens,
+        outputTokens: after.outputTokens,
+        requestCount: after.requestCount,
+      })
+      addDayDelta(after.key.day, after.key.providerId, after.costUsd)
+    }
+  }
+
+  for (const bucket of buckets.values()) {
+    await applyRollupDelta(
+      db.providerCostDaily,
+      bucket.key,
+      {
+        costUsd: bucket.costUsd,
+        inputTokens: bucket.inputTokens,
+        outputTokens: bucket.outputTokens,
+        requestCount: bucket.requestCount,
+      },
+      now
+    )
+  }
+
+  const out: UsageCommitDaily[] = []
+  for (const target of dayTargets.values()) {
+    const dayRows = await db.providerCostDaily
+      .where("[providerId+day]")
+      .equals([target.providerId, target.day])
+      .toArray()
+    out.push({
+      day: target.day,
+      providerId: target.providerId,
       providerTotalUsd: dayRows.reduce((sum, r) => sum + (r.totalCostUsd ?? 0), 0),
       deltaUsd: target.deltaUsd,
     })

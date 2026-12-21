@@ -7,6 +7,7 @@
  * sharing policy.
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useFormatter, useTranslations } from "next-intl"
@@ -314,7 +315,7 @@ export function TeamFilesSettingsSection({
   const copySecret = async () => {
     if (!issuedSecret) return
     try {
-      await navigator.clipboard.writeText(issuedSecret.secret)
+      await writeTextToClipboardOrThrow(issuedSecret.secret)
       toast.success(t("settings.tokens.copied"))
     } catch {
       toast.error(tFiles("errors.unknown"))

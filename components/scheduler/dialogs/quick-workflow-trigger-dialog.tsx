@@ -113,9 +113,10 @@ export function QuickWorkflowTriggerDialog({
     (() => "trigger_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6))
 
   const workflows = useLiveQuery(async () => {
+    if (!open) return []
     const realDb = db ?? getDb()
     return selectableWorkflows(await realDb.workflows.toArray())
-  }, [open])
+  }, [open, db])
 
   const [workflowId, setWorkflowId] = useState<string>("")
   const [presetId, setPresetId] = useState<string>("daily-9am")

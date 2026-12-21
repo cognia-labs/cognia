@@ -15,8 +15,12 @@ import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { InfoIcon } from "lucide-react"
 
+import dynamic from "next/dynamic"
 import { JsonTree } from "@/components/shared/json-tree"
-import { SiteAnalyticsPanel } from "../observability/site-analytics-view"
+const SiteAnalyticsPanel = dynamic(
+  () => import("../observability/site-analytics-view").then((m) => m.SiteAnalyticsPanel),
+  { ssr: false }
+)
 import { SiteLogTable } from "../observability/site-log-table"
 import { TimeRangePicker } from "@/components/observability/time-range-picker"
 import { Button } from "@/components/ui/button"

@@ -8,7 +8,12 @@ jest.mock("@/lib/capacitor/clipboard", () => ({
   writeText: (value: string) => capWriteText(value),
 }))
 
-import { COPY_FEEDBACK_MS, useCopy } from "./use-copy"
+import {
+  COPY_FEEDBACK_MS,
+  copyTextToClipboard,
+  useCopy,
+  writeTextToClipboardOrThrow,
+} from "./use-copy"
 
 describe("useCopy", () => {
   let originalClipboard: typeof navigator.clipboard | undefined
@@ -142,5 +147,23 @@ describe("useCopy", () => {
       jest.advanceTimersByTime(500)
     })
     expect(result.current.copied).toBe(false)
+  })
+
+  it("returns false and removes fallback textarea when execCommand('copy') fails or throws", async () => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined })
+    const origExec = document.execCommand
+    document.execCommand = jest.fn(() => false)
+    try {
+      await expect(copyTextToClipboard("secret")).resolves.toBe(false)
+      expect(document.querySelectorAll("textarea")).toHaveLength(0)
+
+      document.execCommand = jest.fn(() => {
+        throw new Error("blocked")
+      })
+      await expect(writeTextToClipboardOrThrow("secret")).rejects.toThrow("blocked")
+      expect(document.querySelectorAll("textarea")).toHaveLength(0)
+    } finally {
+      document.execCommand = origExec
+    }
   })
 })

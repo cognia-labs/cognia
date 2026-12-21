@@ -18,7 +18,7 @@
  */
 
 import { useCallback, useLayoutEffect, useRef, useState } from "react"
-import { useReducedMotion } from "motion/react"
+import { usePrefersReducedMotion } from "@/hooks/ui/use-media-query"
 
 import {
   resizeSelectionToolbar,
@@ -110,7 +110,7 @@ export function useSelectionToolbarGeometry(
   const capsuleRef = useRef<HTMLDivElement | null>(null)
   const panelRef = useRef<HTMLElement | null>(null)
   const ghostRef = useRef<HTMLDivElement | null>(null)
-  const reduceMotion = useReducedMotion()
+  const reduceMotion = usePrefersReducedMotion()
 
   const [placement, setPlacement] = useState<SelectionToolbarPlacement>("above")
   const [measuredLayout, setMeasuredLayout] = useState<{

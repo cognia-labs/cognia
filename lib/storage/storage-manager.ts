@@ -10,7 +10,12 @@
 // full row count. Breakdown results are cached in memory for 60s per active
 // database and invalidated on cleanup, wipe, restore, or database switch.
 
+import Dexie from "dexie"
 import { activeDatabaseName, getDb, onActiveDatabaseChange } from "@/lib/db/schema"
+import {
+  deletePluginDatabasesForMain,
+  listPluginDatabaseNamesForMain,
+} from "@/lib/db/plugin-databases"
 import { invalidateBuiltInSeedState } from "@/lib/db/seed"
 import { getNativeVectorStoreSize } from "@cognia/vector/store"
 import {
@@ -211,6 +216,44 @@ async function buildBreakdown(): Promise<StorageCategoryInfo[]> {
     }
   }
 
+  // Include per-plugin sibling IndexedDB footprints in the "other" bucket so
+  // Settings → Storage stays accurate after plugin tables move out of CogniaDB.
+  const otherBucket = buckets.get("other")
+  if (otherBucket) {
+    const pluginDbNames = await listPluginDatabaseNamesForMain(db.name)
+    for (const pluginDbName of pluginDbNames) {
+      if (!(await Dexie.exists(pluginDbName))) continue
+      const probe = new Dexie(pluginDbName)
+      probe.on("versionchange", () => probe.close())
+      try {
+        await probe.open()
+        for (const table of probe.tables) {
+          if (
+            !table.name.includes(":") &&
+            table.name !== "pluginDataSnapshots" &&
+            table.name !== "pluginDataSnapshotRows"
+          )
+            continue
+          const footprint = await estimateTableFootprint(table)
+          if (footprint.incomplete) otherBucket.incomplete = true
+          otherBucket.itemCount += footprint.count
+          otherBucket.totalSize += footprint.bytes
+          if (!otherBucket.sources.includes(table.name)) {
+            otherBucket.sources.push(table.name)
+          }
+        }
+      } catch {
+        otherBucket.incomplete = true
+      } finally {
+        try {
+          probe.close()
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
   return Array.from(buckets.values()).sort((a, b) => b.totalSize - a.totalSize)
 }
 
@@ -347,6 +390,7 @@ export class StorageManagerImpl {
         }
       }
     })
+    await deletePluginDatabasesForMain(db.name)
     invalidateStorageStatsCache()
     await invalidateBuiltInSeedState(db)
   }

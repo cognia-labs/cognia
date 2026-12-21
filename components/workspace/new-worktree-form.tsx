@@ -27,7 +27,7 @@ import { useDirectoryPicker } from "@/hooks/files/use-directory-picker"
 import { gitWorktreeAdd, runGitUserAction } from "@/lib/git/commands"
 import { isRemoteGitTarget } from "@/lib/git/target"
 import { cn } from "@/lib/utils"
-import { asGitError } from "@cognia/plugin-contract/types/git/index"
+import { gitErrorDetail as errorDetail } from "@/lib/utils/git-error"
 
 export interface NewWorktreeFormProps {
   rootDir: string
@@ -36,13 +36,6 @@ export interface NewWorktreeFormProps {
   /** The caller's own policy veto, ANDed with the host's. */
   canMutate?: (command: string) => boolean
   className?: string
-}
-
-function errorDetail(err: unknown): string {
-  const payload = asGitError(err)
-  if (payload?.detail) return payload.detail
-  if (payload?.kind) return payload.kind
-  return err instanceof Error ? err.message : String(err)
 }
 
 export function NewWorktreeForm({

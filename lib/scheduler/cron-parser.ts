@@ -26,6 +26,7 @@
  */
 
 import { CronExpressionParser } from "cron-parser"
+import { LruCache } from "@/lib/utils/lru"
 
 import type { CronParts } from "@/types/scheduler"
 
@@ -316,7 +317,7 @@ export function getNextCronTimes(
   }
 }
 
-const wallClockFormats = new Map<string, Intl.DateTimeFormat>()
+const wallClockFormats = new LruCache<string, Intl.DateTimeFormat>({ maxEntries: 64 })
 
 /** A sortable wall-clock reading of `date` in `timeZone`: `YYYY-MM-DD HH:MM:SS`. */
 function wallClock(date: Date, timeZone: string): string {
@@ -334,8 +335,35 @@ function wallClock(date: Date, timeZone: string): string {
     })
     wallClockFormats.set(timeZone, format)
   }
-  const part = Object.fromEntries(format.formatToParts(date).map((p) => [p.type, p.value]))
-  return `${part.year}-${part.month}-${part.day} ${part.hour}:${part.minute}:${part.second}`
+  let year = ""
+  let month = ""
+  let day = ""
+  let hour = ""
+  let minute = ""
+  let second = ""
+  for (const p of format.formatToParts(date)) {
+    switch (p.type) {
+      case "year":
+        year = p.value
+        break
+      case "month":
+        month = p.value
+        break
+      case "day":
+        day = p.value
+        break
+      case "hour":
+        hour = p.value
+        break
+      case "minute":
+        minute = p.value
+        break
+      case "second":
+        second = p.value
+        break
+    }
+  }
+  return `${year}-${month}-${day} ${hour}:${minute}:${second}`
 }
 
 /**

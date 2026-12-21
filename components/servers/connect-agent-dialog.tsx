@@ -10,6 +10,8 @@
  */
 
 import { useCallback, useEffect, useState } from "react"
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
+import { useVisibilityAwareInterval } from "@/hooks/ui/use-visibility-aware-interval"
 import { useTranslations } from "next-intl"
 import { CheckIcon, CopyIcon, LoaderCircleIcon, PlugZapIcon } from "lucide-react"
 import { toast } from "sonner"
@@ -76,8 +78,7 @@ function CopyableCommand({ step, index }: { step: AgentEnrollmentStep; index: nu
           className="absolute top-1.5 right-1.5 size-7"
           aria-label={t("enroll.copyCommand")}
           onClick={() => {
-            void navigator.clipboard
-              .writeText(step.command)
+            void writeTextToClipboardOrThrow(step.command)
               .then(() => setCopied(true))
               .catch(() => toast.error(t("operations.copyFailed")))
           }}
@@ -149,12 +150,10 @@ function ConnectAgentBody({
   }, [onIssueToken, target?.lastSeenAt, targetId])
 
   // Watch for the agent's first heartbeat. Refreshing the fleet is what moves
-  // `lastSeenAt`; nothing here sets state directly.
-  useEffect(() => {
-    if (!grant || connected) return
-    const timer = setInterval(() => void onRefresh(), ONLINE_POLL_MS)
-    return () => clearInterval(timer)
-  }, [connected, grant, onRefresh])
+  // `lastSeenAt`; pauses when hidden and skips overlapping refreshes.
+  useVisibilityAwareInterval(() => onRefresh(), grant && !connected ? ONLINE_POLL_MS : null, {
+    fireOnVisible: true,
+  })
 
   const steps = grant
     ? buildAgentEnrollmentSteps({

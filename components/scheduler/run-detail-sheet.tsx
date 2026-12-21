@@ -10,6 +10,7 @@
  * fraction is shown when the executor reported one.
  */
 
+import { safeStringify } from "@/lib/utils/common-helpers"
 import { Surface } from "@/components/surface/surface"
 import { useState } from "react"
 import { useTranslations } from "next-intl"
@@ -60,15 +61,6 @@ const LOG_LEVEL_CLASS: Record<
   info: "text-blue-500",
   warn: "text-yellow-500",
   error: "text-red-500",
-}
-
-/** A payload that `JSON.stringify` refuses (a cycle) still gets shown. */
-function safeStringify(value: unknown): string {
-  try {
-    return JSON.stringify(value, null, 2) ?? String(value)
-  } catch {
-    return String(value)
-  }
 }
 
 export interface RunDetailSheetProps {

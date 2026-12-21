@@ -1753,7 +1753,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
     },
 
     setColorTheme: async (preset) => {
-      const next = await saveSettings({ colorTheme: preset })
+      const next = await saveSettings({ colorTheme: preset, activeThemePackId: null })
       set({ settings: next })
       emitSystemBusEvent(SystemEvents.THEME_CHANGED, { colorTheme: preset })
     },
@@ -1801,13 +1801,14 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       const list = Array.isArray(cur?.customThemes) ? cur.customThemes : []
       const next = list.filter((t) => t.id !== id)
       if (next.length === list.length) return
-      const activeCustomThemeId =
-        cur?.activeCustomThemeId === id ? null : (cur?.activeCustomThemeId ?? null)
+      const deletedActive = cur?.activeCustomThemeId === id
+      const activeCustomThemeId = deletedActive ? null : (cur?.activeCustomThemeId ?? null)
       const imported = Array.isArray(cur?.importedVscodeThemes) ? cur.importedVscodeThemes : []
       const nextImported = imported.filter((r) => r.customThemeId !== id)
       const patch: Partial<Omit<AppSettings, "id">> = {
         customThemes: next,
         activeCustomThemeId,
+        ...(deletedActive ? { activeThemePackId: null } : {}),
         ...(nextImported.length !== imported.length ? { importedVscodeThemes: nextImported } : {}),
       }
       set({
@@ -1822,8 +1823,12 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
     setActiveCustomTheme: (id) => {
       const cur = get().settings
       // Activating a custom theme (or a preset via null) clears any live
-      // plugin theme so the two active pointers never both apply.
-      const patch = { activeCustomThemeId: id, activePluginThemeId: null }
+      // plugin theme and theme-pack pointer so active state stays truthful.
+      const patch = {
+        activeCustomThemeId: id,
+        activePluginThemeId: null,
+        activeThemePackId: null,
+      }
       set({ settings: { ...(cur ?? DEFAULTS), ...patch } })
       persistOptimistic(patch, "Persisting active custom theme failed.")
     },
@@ -1831,7 +1836,11 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
     setActivePluginTheme: (id) => {
       const cur = get().settings
       // Mutually exclusive with the custom-theme pointer (see above).
-      const patch = { activePluginThemeId: id, activeCustomThemeId: null }
+      const patch = {
+        activePluginThemeId: id,
+        activeCustomThemeId: null,
+        activeThemePackId: null,
+      }
       set({ settings: { ...(cur ?? DEFAULTS), ...patch } })
       persistOptimistic(patch, "Persisting active plugin theme failed.")
       emitSystemBusEvent(SystemEvents.THEME_CHANGED, { activePluginThemeId: id })
@@ -2304,10 +2313,15 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
 
     setBackground: async (patch) => {
       const cur = get().settings
+      // Selecting a single wallpaper through rotation / daily wallpaper / manual
+      // pick must clear any stale paired `activeIds` from a prior theme pack so
+      // `resolveEffectiveWallpaperId` honors the new `activeId` immediately.
+      const clearsPairedIds = patch.activeId !== undefined && !("activeIds" in patch)
       const merged: BackgroundSettings = {
         ...DEFAULT_BACKGROUND_SETTINGS,
         ...(cur?.background ?? {}),
         ...patch,
+        ...(clearsPairedIds ? { activeIds: undefined } : {}),
       }
       const next = await saveSettings({ background: merged })
       set({ settings: next })

@@ -12,6 +12,7 @@ import {
   supportsHostFeatureOperation,
 } from "@/lib/platform/host-feature-manifest"
 import { externalLink, sidecarNativeId } from "@/lib/chat/engine-session"
+import { credentialRefId } from "./host-dispatch"
 import { isContextClearedMessage } from "@/lib/chat/handoff-context"
 import { presetFamilyOf } from "@/lib/ai/agent/external/config/agent-binding"
 import {
@@ -34,10 +35,7 @@ import type {
   ThreadHandoffTicket,
 } from "@cognia/agent-config-types/thread-handoff"
 import type { ChatSession } from "@cognia/agent-config-types"
-import type {
-  CredentialReference,
-  DeploymentProfile,
-} from "@cognia/provider-types/provider-profile"
+import type { DeploymentProfile } from "@cognia/provider-types/provider-profile"
 
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { enqueueHostDispatch } from "@/lib/db/host-dispatch-queue"
@@ -211,19 +209,6 @@ async function enqueueThreadHandoffOffer(
     expiresAt: frozen.expiresAt,
     now,
   })
-}
-
-function credentialRefId(ref: CredentialReference): string {
-  switch (ref.kind) {
-    case "legacy-provider-settings":
-      return `legacy-provider-settings:${ref.providerId}`
-    case "subscription-vault":
-      return `subscription-vault:${ref.providerId}`
-    case "secret-store":
-      return `secret-store:${ref.secretId}`
-    case "env":
-      return `env:${ref.var}`
-  }
 }
 
 function sourceHostKind(): ThreadHandoffHostRef["kind"] {

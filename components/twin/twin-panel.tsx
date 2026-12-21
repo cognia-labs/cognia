@@ -217,6 +217,8 @@ function TwinPanelInner() {
 
   // The twin the header's controls act on: none while loading or empty.
   const headerTwinId = twins !== undefined ? effectiveTwinId : null
+  const handleAfterCreate = useCallback((twin: { id: string }) => selectTwin(twin.id), [selectTwin])
+  const handleGuidedCreate = useCallback(() => setWizardOpen(true), [])
 
   return (
     <FeaturePageShell
@@ -261,9 +263,9 @@ function TwinPanelInner() {
                   twins={twinList}
                   activeTwinId={headerTwinId}
                   onSelect={selectTwin}
-                  onAfterCreate={(twin) => selectTwin(twin.id)}
+                  onAfterCreate={handleAfterCreate}
                   onAfterDelete={handleAfterDelete}
-                  onGuidedCreate={() => setWizardOpen(true)}
+                  onGuidedCreate={handleGuidedCreate}
                 />
                 <TwinHeaderPluginSlot twinId={headerTwinId} tab={tab} />
               </div>

@@ -23,6 +23,7 @@ import { formatBytes } from "@/lib/perf/backend/format"
 import { revokeShareLink, getShareStats } from "@/lib/share/client"
 import { extendShareLink } from "@/lib/share/renew"
 import { FileShareRefusedError, type FileShareRefusal } from "@/lib/filespace/share-files"
+import { copyTextToClipboard } from "@/hooks/ui/use-copy"
 import { toast } from "sonner"
 import { createLogger } from "@cognia/logging"
 
@@ -72,15 +73,12 @@ export function MySharesPanel() {
   )
 
   const onCopy = async (url: string, code: string) => {
-    try {
-      await navigator.clipboard.writeText(url)
-      setCopiedCode(code)
-      if (copyResetRef.current) clearTimeout(copyResetRef.current)
-      copyResetRef.current = setTimeout(() => setCopiedCode(null), 1500)
-      toast.success(t("copy"))
-    } catch (err) {
-      log.error("copy-failed", { error: err instanceof Error ? err.message : String(err) })
-    }
+    const ok = await copyTextToClipboard(url, { scope: "share", logger: log })
+    if (!ok) return
+    setCopiedCode(code)
+    if (copyResetRef.current) clearTimeout(copyResetRef.current)
+    copyResetRef.current = setTimeout(() => setCopiedCode(null), 1500)
+    toast.success(t("copy"))
   }
 
   const onStats = async (code: string) => {

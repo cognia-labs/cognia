@@ -7,6 +7,7 @@
 // back to `settings`).
 
 import type { AppSettings } from "@cognia/agent-config-types"
+import { stableJson } from "@/lib/utils/stable-json"
 import {
   deriveProfiles,
   type DerivedProfiles,
@@ -23,17 +24,6 @@ export function touchesProviderConfiguration(
   patch: Partial<Record<keyof AppSettings, unknown>>
 ): boolean {
   return "providerSettings" in patch || "customProviders" in patch
-}
-
-function stableStringify(value: unknown): string {
-  return JSON.stringify(value, function replacerSortKeys(this: unknown, _key, val) {
-    if (val && typeof val === "object" && !Array.isArray(val)) {
-      return Object.fromEntries(
-        Object.entries(val as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b))
-      )
-    }
-    return val
-  })
 }
 
 /**
@@ -72,7 +62,7 @@ async function currentStoreHash(db: ProfileDb): Promise<string> {
     transportProfiles: byId(transports),
     legacyAliases,
   }
-  return stableStringify(derived)
+  return stableJson(derived)
 }
 
 /**
@@ -89,7 +79,7 @@ export async function syncProviderProfilesFromSettings(
       Record<string, LegacyProviderSettingsRow> | undefined,
     customProviders: settings.customProviders as LegacyCustomProviderRow[] | undefined,
   })
-  const nextHash = stableStringify(derived)
+  const nextHash = stableJson(derived)
 
   const db = getDb()
   const dbKey = db.name

@@ -80,21 +80,21 @@ beforeEach(() => {
 })
 
 describe("SkillMonacoEditor", () => {
-  it("renders Monaco with the requested language", () => {
+  it("renders Monaco with the requested language", async () => {
     render(<SkillMonacoEditor value="body" language="markdown" onChange={jest.fn()} />)
-    expect(screen.getByTestId("monaco-mock")).toHaveAttribute("data-language", "markdown")
+    expect(await screen.findByTestId("monaco-mock")).toHaveAttribute("data-language", "markdown")
   })
 
-  it("renders the diagnostics bar once the editor mounts", () => {
+  it("renders the diagnostics bar once the editor mounts", async () => {
     render(<SkillMonacoEditor value="body" language="typescript" onChange={jest.fn()} />)
-    expect(screen.getByTestId("monaco-diagnostics-bar")).toBeInTheDocument()
+    expect(await screen.findByTestId("monaco-diagnostics-bar")).toBeInTheDocument()
     expect(screen.getByText("No problems")).toBeInTheDocument()
   })
 
-  it("forwards changes to onChange", () => {
+  it("forwards changes to onChange", async () => {
     const onChange = jest.fn()
     render(<SkillMonacoEditor value="body" language="markdown" onChange={onChange} />)
-    fireEvent.change(screen.getByTestId("monaco-mock"), { target: { value: "edited" } })
+    fireEvent.change(await screen.findByTestId("monaco-mock"), { target: { value: "edited" } })
     expect(onChange).toHaveBeenCalledWith("edited")
   })
 

@@ -140,7 +140,10 @@ export function ThreadHandoffInboundPromptProvider() {
     []
   )
   const recovery = useMemo(
-    () => recoveryTickets?.sort((left, right) => right.updatedAt - left.updatedAt)[0] ?? null,
+    () =>
+      recoveryTickets
+        ? ([...recoveryTickets].sort((left, right) => right.updatedAt - left.updatedAt)[0] ?? null)
+        : null,
     [recoveryTickets]
   )
   // Always prioritize an interrupted `accepted` recovery ticket over a new

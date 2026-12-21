@@ -76,12 +76,14 @@ export function useProviderLimits(
   const snapshot =
     useLiveQuery(async () => {
       if (!providerAccountId) return null
-      const rows = await getDb()
+      let newest: ProviderLimitsRow | null = null
+      await getDb()
         .providerLimits.where("[provider+accountId]")
         .equals([provider, providerAccountId])
-        .toArray()
-      if (rows.length === 0) return null
-      return rows.reduce((newest, r) => (r.fetchedAt > newest.fetchedAt ? r : newest))
+        .each((r) => {
+          if (!newest || r.fetchedAt > newest.fetchedAt) newest = r
+        })
+      return newest
     }, [provider, providerAccountId]) ?? null
 
   const refresh = useCallback(

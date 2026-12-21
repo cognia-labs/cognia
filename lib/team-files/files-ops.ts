@@ -33,11 +33,12 @@ import { parseTeamFolderId, teamFolderId, teamParentPath } from "@/lib/files-lib
 import type { FilesEntry } from "@/lib/files-library/types"
 import { resolveUseInChatTarget } from "@/lib/files-library/use-in-chat"
 import { mediaTypeForFileName } from "@/lib/utils/media-type"
+import { blobByteSink } from "./native-download"
 import { useComposerTeamInputsStore } from "@/stores/chat/composer-team-inputs-store"
 import type { TeamFilePrecondition, TeamFileRunInput } from "@/types/team-files"
 
 import type { TeamFilesClient } from "./client"
-import { downloadTeamFile, TeamFileIntegrityError, type TeamFileByteSink } from "./download"
+import { downloadTeamFile, TeamFileIntegrityError } from "./download"
 import { isTeamFilesError } from "./errors"
 import {
   inFilesTerms,
@@ -88,24 +89,6 @@ interface UploadTaskAttemptState {
   precondition?: TeamFilePrecondition
   sha256?: string
   uploadId?: string
-}
-
-/** Collects a download into a `Blob` without copying it twice. */
-function blobByteSink(): TeamFileByteSink & { blob(type: string): Blob } {
-  let chunks: Uint8Array[] = []
-  return {
-    held: async () => chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0),
-    async *readHeld() {
-      yield* chunks
-    },
-    append: async (chunk) => {
-      chunks.push(chunk)
-    },
-    reset: async () => {
-      chunks = []
-    },
-    blob: (type) => new Blob(chunks as BlobPart[], { type }),
-  }
 }
 
 /** A held-back action reached the ops anyway (the page draws it disabled). */

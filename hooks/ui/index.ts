@@ -2,10 +2,11 @@
  * Generic UI hooks: clipboard, viewport / breakpoint observers.
  */
 
-export { useCopy } from "./use-copy"
+export { useCopy, copyTextToClipboard, writeTextToClipboardOrThrow } from "./use-copy"
+export { useIsClient, NOOP_SUBSCRIBE } from "./use-is-client"
 export { useIsMobile } from "./use-mobile"
 export { useCompactLayout } from "./use-compact-layout"
-export { useMediaQuery, useIsNarrow } from "./use-media-query"
+export { useMediaQuery, useIsNarrow, usePrefersReducedMotion } from "./use-media-query"
 export { useBreakpoint, type Breakpoint } from "./use-breakpoint"
 export {
   useRangeSelection,
@@ -36,4 +37,8 @@ export {
   type LoadingPhaseName,
   type LoadingPhaseOptions,
 } from "./use-loading-phase"
+export {
+  useVisibilityAwareInterval,
+  type VisibilityAwareIntervalOptions,
+} from "./use-visibility-aware-interval"
 export { useLiveQueryState, type LiveQueryState } from "./use-live-query-state"

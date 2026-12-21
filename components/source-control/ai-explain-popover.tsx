@@ -8,6 +8,7 @@
  * renders when mounted.
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useCallback, useState } from "react"
 import { useTranslations } from "next-intl"
 import { CopyIcon, RefreshCwIcon, SparklesIcon } from "lucide-react"
@@ -45,7 +46,7 @@ export function AiExplainPopover({ subject, diffText, testId = "ai-explain" }: P
   const handleCopy = useCallback(async () => {
     if (!text) return
     try {
-      await navigator.clipboard.writeText(text)
+      await writeTextToClipboardOrThrow(text)
       toast.success(t("explain.copied"))
     } catch {
       toast.error(t("explain.copyFailed"))

@@ -6,6 +6,7 @@
  * `git_remote_add` / `git_remote_remove` (mutations via `useGitActions`).
  */
 
+import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
@@ -65,7 +66,7 @@ export function RemotePanel({ open, onOpenChange, rootDir, actions }: RemotePane
 
   const copyUrl = async (value: string) => {
     try {
-      await navigator.clipboard.writeText(value)
+      await writeTextToClipboardOrThrow(value)
       toast.success(t("remotes.copied"))
     } catch {
       toast.error(t("remotes.copyFailed"))

@@ -203,6 +203,17 @@ export function UsageHeatmap({
     () => new Intl.DateTimeFormat(locale, { dateStyle: "medium" }),
     [locale]
   )
+  const edgeFormat = useMemo(
+    () => new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }),
+    [locale]
+  )
+  const graphLabels = useMemo(
+    () => ({
+      months: monthLabels,
+      legend: { less: t("heatmap.less"), more: t("heatmap.more") },
+    }),
+    [monthLabels, t]
+  )
 
   // Every date reaching here came out of `cells`, and the calendar skips its
   // week-padding slots (`ContributionGraphCalendar` never yields an undefined
@@ -225,7 +236,6 @@ export function UsageHeatmap({
   })
 
   if (layout === "strip") {
-    const edgeFormat = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" })
     const first = cells[0]
     const last = cells[cells.length - 1]
     return (
@@ -239,43 +249,46 @@ export function UsageHeatmap({
             className="grid gap-[3px]"
             style={{ gridTemplateColumns: `repeat(${stripColumns(cells.length)}, minmax(0, 1fr))` }}
           >
-            {activities.map((activity) => (
-              <UiTooltip key={activity.date}>
-                <TooltipTrigger asChild>
-                  <Surface
-                    className={cn(
-                      "h-6 rounded-sm bg-muted outline-none ring-inset ring-border/70 focus-visible:ring-2 focus-visible:ring-ring data-[level='0']:ring-1",
-                      interactive && "cursor-pointer",
-                      isDateSelected(activity.date) && "ring-2 ring-primary"
-                    )}
-                    style={stripLevelStyle(activity.level, accent)}
-                    data-level={activity.level}
-                    data-selected={isDateSelected(activity.date) ? "true" : undefined}
-                    role={interactive ? "button" : "img"}
-                    aria-pressed={interactive ? isDateSelected(activity.date) : undefined}
-                    tabIndex={0}
-                    aria-label={cellLabel(activity.date)}
-                    data-testid={`${testIdPrefix}-cell-${activity.date}`}
-                    onClick={
-                      interactive
-                        ? (event) => handleCellSelect(activity.date, event.shiftKey)
-                        : undefined
-                    }
-                    onKeyDown={
-                      interactive
-                        ? (event) => {
-                            if (event.key === "Enter" || event.key === " ") {
-                              event.preventDefault()
-                              handleCellSelect(activity.date, event.shiftKey)
+            {activities.map((activity) => {
+              const label = cellLabel(activity.date)
+              return (
+                <UiTooltip key={activity.date}>
+                  <TooltipTrigger asChild>
+                    <Surface
+                      className={cn(
+                        "h-6 rounded-sm bg-muted outline-none ring-inset ring-border/70 focus-visible:ring-2 focus-visible:ring-ring data-[level='0']:ring-1",
+                        interactive && "cursor-pointer",
+                        isDateSelected(activity.date) && "ring-2 ring-primary"
+                      )}
+                      style={stripLevelStyle(activity.level, accent)}
+                      data-level={activity.level}
+                      data-selected={isDateSelected(activity.date) ? "true" : undefined}
+                      role={interactive ? "button" : "img"}
+                      aria-pressed={interactive ? isDateSelected(activity.date) : undefined}
+                      tabIndex={0}
+                      aria-label={label}
+                      data-testid={`${testIdPrefix}-cell-${activity.date}`}
+                      onClick={
+                        interactive
+                          ? (event) => handleCellSelect(activity.date, event.shiftKey)
+                          : undefined
+                      }
+                      onKeyDown={
+                        interactive
+                          ? (event) => {
+                              if (event.key === "Enter" || event.key === " ") {
+                                event.preventDefault()
+                                handleCellSelect(activity.date, event.shiftKey)
+                              }
                             }
-                          }
-                        : undefined
-                    }
-                  />
-                </TooltipTrigger>
-                <TooltipContent>{cellLabel(activity.date)}</TooltipContent>
-              </UiTooltip>
-            ))}
+                          : undefined
+                      }
+                    />
+                  </TooltipTrigger>
+                  <TooltipContent>{label}</TooltipContent>
+                </UiTooltip>
+              )
+            })}
           </div>
           {first && last ? (
             <div className="flex justify-between text-[11px] tabular-nums" aria-hidden>
@@ -316,53 +329,53 @@ export function UsageHeatmap({
         blockMargin={3}
         fontSize={11}
         totalCount={totals.requests}
-        labels={{
-          months: monthLabels,
-          legend: { less: t("heatmap.less"), more: t("heatmap.more") },
-        }}
+        labels={graphLabels}
         className={cn("text-muted-foreground", className)}
         data-testid={testIdPrefix}
       >
         <ContributionGraphCalendar>
-          {({ activity, dayIndex, weekIndex }) => (
-            <UiTooltip>
-              <TooltipTrigger asChild>
-                <ContributionGraphBlock
-                  activity={activity}
-                  dayIndex={dayIndex}
-                  weekIndex={weekIndex}
-                  className={cn(
-                    "stroke-[1px] stroke-border outline-none focus-visible:stroke-ring focus-visible:stroke-2",
-                    interactive && "cursor-pointer",
-                    isDateSelected(activity.date) && "stroke-primary stroke-2"
-                  )}
-                  style={levelStyle(activity.level, accent)}
-                  data-selected={isDateSelected(activity.date) ? "true" : undefined}
-                  role={interactive ? "button" : "img"}
-                  aria-pressed={interactive ? isDateSelected(activity.date) : undefined}
-                  tabIndex={0}
-                  aria-label={cellLabel(activity.date)}
-                  data-testid={`${testIdPrefix}-cell-${activity.date}`}
-                  onClick={
-                    interactive
-                      ? (event) => handleCellSelect(activity.date, event.shiftKey)
-                      : undefined
-                  }
-                  onKeyDown={
-                    interactive
-                      ? (event) => {
-                          if (event.key === "Enter" || event.key === " ") {
-                            event.preventDefault()
-                            handleCellSelect(activity.date, event.shiftKey)
+          {({ activity, dayIndex, weekIndex }) => {
+            const label = cellLabel(activity.date)
+            return (
+              <UiTooltip>
+                <TooltipTrigger asChild>
+                  <ContributionGraphBlock
+                    activity={activity}
+                    dayIndex={dayIndex}
+                    weekIndex={weekIndex}
+                    className={cn(
+                      "stroke-[1px] stroke-border outline-none focus-visible:stroke-ring focus-visible:stroke-2",
+                      interactive && "cursor-pointer",
+                      isDateSelected(activity.date) && "stroke-primary stroke-2"
+                    )}
+                    style={levelStyle(activity.level, accent)}
+                    data-selected={isDateSelected(activity.date) ? "true" : undefined}
+                    role={interactive ? "button" : "img"}
+                    aria-pressed={interactive ? isDateSelected(activity.date) : undefined}
+                    tabIndex={0}
+                    aria-label={label}
+                    data-testid={`${testIdPrefix}-cell-${activity.date}`}
+                    onClick={
+                      interactive
+                        ? (event) => handleCellSelect(activity.date, event.shiftKey)
+                        : undefined
+                    }
+                    onKeyDown={
+                      interactive
+                        ? (event) => {
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault()
+                              handleCellSelect(activity.date, event.shiftKey)
+                            }
                           }
-                        }
-                      : undefined
-                  }
-                />
-              </TooltipTrigger>
-              <TooltipContent>{cellLabel(activity.date)}</TooltipContent>
-            </UiTooltip>
-          )}
+                        : undefined
+                    }
+                  />
+                </TooltipTrigger>
+                <TooltipContent>{label}</TooltipContent>
+              </UiTooltip>
+            )
+          }}
         </ContributionGraphCalendar>
         <ContributionGraphFooter className="items-center text-xs">
           <ContributionGraphTotalCount>

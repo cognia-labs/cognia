@@ -11,20 +11,12 @@
  */
 
 import type { InboxTelemetryEventRow } from "@/lib/db/inbox-telemetry-types"
+import { csvEscape } from "@/lib/utils/csv"
 import { downloadBlob } from "@cognia/plugin-sdk/api/download"
 
 const CSV_COLUMNS = ["at", "kind", "adapterId", "conversationKey", "fields"] as const
 
 type CsvColumn = (typeof CSV_COLUMNS)[number]
-
-function csvEscape(value: unknown): string {
-  if (value === null || value === undefined) return ""
-  const s = typeof value === "string" ? value : String(value)
-  if (s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
-    return `"${s.replace(/"/g, '""')}"`
-  }
-  return s
-}
 
 function pickColumn(row: InboxTelemetryEventRow, col: CsvColumn): unknown {
   switch (col) {

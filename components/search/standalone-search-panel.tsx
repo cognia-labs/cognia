@@ -5,6 +5,7 @@
 // (with clickable `[n]` references), provider diagnostics, and numbered
 // sources with snippets and optional credibility badges.
 
+import { hostOf as hostOfUrl, safeHttpUrl } from "@/lib/utils/common-helpers"
 import Link from "next/link"
 import { useTranslations } from "next-intl"
 import { AlertTriangleIcon, ClockIcon, SearchIcon } from "lucide-react"
@@ -35,25 +36,7 @@ const SETUP_ROUTE_BY_CODE: Partial<Record<StandaloneSearchErrorCode, string>> = 
 const SEARCH_VERTICALS: readonly StandaloneSearchVertical[] = ["general", "news", "academic"]
 const RECENCY_OPTIONS: readonly SearchRecency[] = ["any", "day", "week", "month", "year"]
 
-/** Allow only http(s) URLs in clickable links; refuse `javascript:`, `data:`, `file:`, etc. */
-function safeHttpUrl(raw: string | undefined): string | null {
-  if (!raw) return null
-  try {
-    const parsed = new URL(raw)
-    if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed.href
-    return null
-  } catch {
-    return null
-  }
-}
-
-function hostOf(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./, "")
-  } catch {
-    return url
-  }
-}
+const hostOf = (url: string): string => hostOfUrl(url, { includePort: false, stripWww: true })
 
 /** Render answer prose with valid `[n]` markers linked directly to safe http(s) sources. */
 function CitedAnswerText({ answer, sources }: { answer: string; sources: SearchResult[] }) {

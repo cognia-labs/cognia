@@ -109,7 +109,7 @@ interface RetryOptions {
   retryDelayMs?: number
 }
 
-async function errorText(res: Response): Promise<string> {
+export async function readShareResponseError(res: Response): Promise<string> {
   try {
     const body = (await res.json()) as { error?: string }
     return body?.error ?? res.statusText
@@ -233,7 +233,7 @@ export async function uploadShareBlob(input: UploadShareBlobInput): Promise<void
       { signal, retryDelayMs: input.retryDelayMs }
     )
     if (res.status === 404) throw new ShareFileUnavailableError(entry.path)
-    if (!res.ok) throw new ShareBlobRequestError(res.status, await errorText(res))
+    if (!res.ok) throw new ShareBlobRequestError(res.status, await readShareResponseError(res))
     done += plainLength
     input.onProgress?.(done, entry.size)
   }
@@ -290,7 +290,7 @@ export async function uploadShareBlob(input: UploadShareBlobInput): Promise<void
       { signal, retryDelayMs: input.retryDelayMs }
     )
     if (res.status === 404) throw new ShareFileUnavailableError(entry.path)
-    if (!res.ok) throw new ShareBlobRequestError(res.status, await errorText(res))
+    if (!res.ok) throw new ShareBlobRequestError(res.status, await readShareResponseError(res))
   } catch (error) {
     controller.abort()
     await Promise.allSettled(inflight)
@@ -349,7 +349,7 @@ export async function downloadShareBlob(input: DownloadShareBlobInput): Promise<
     )
     if (res.status === 401) throw new ShareTicketExpiredError()
     if (res.status === 404) throw new ShareFileUnavailableError(entry.path)
-    if (!res.ok) throw new ShareBlobRequestError(res.status, await errorText(res))
+    if (!res.ok) throw new ShareBlobRequestError(res.status, await readShareResponseError(res))
     const bytes = new Uint8Array(await res.arrayBuffer())
     const expected = shareBlobChunkLength(entry.size, index) + SHARE_BLOB_CHUNK_OVERHEAD_BYTES
     if (bytes.length !== expected) throw new ShareFileIntegrityError(entry.path)

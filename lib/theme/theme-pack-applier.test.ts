@@ -292,4 +292,25 @@ describe("applyThemePack", () => {
       })
     )
   })
+
+  it("disables previously active seasonal effects when switching to a non-seasonal pack", () => {
+    const deps = makeDeps({
+      settings: {
+        seasonalEffects: {
+          enabled: true,
+          composerDecorationId: "glacier-frost",
+          ambientEffectId: "glacier-snowfall",
+          intensity: 1,
+          hideComposerSnow: false,
+          scaleSnowdriftWithContext: true,
+        },
+      },
+    })
+    applyThemePack(makePack({ themeId: "ocean" }), deps)
+    expect(deps.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        seasonalEffects: expect.objectContaining({ enabled: false }),
+      })
+    )
+  })
 })

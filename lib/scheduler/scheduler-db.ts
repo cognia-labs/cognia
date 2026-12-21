@@ -759,16 +759,16 @@ class SchedulerDatabase {
    */
   async getUpcomingTasks(limit: number = 10): Promise<ScheduledTask[]> {
     const now = new Date().toISOString()
+    // Uses the existing `[status+nextRunAt]` compound index (`schema.ts`) to
+    // read at most `limit` active upcoming rows in chronological order without
+    // scanning or sorting every active task.
     const dbTasks = await this.tasks
-      .where("status")
-      .equals("active")
-      .filter((t) => t.nextRunAt !== undefined && t.nextRunAt > now)
-      .sortBy("nextRunAt")
+      .where("[status+nextRunAt]")
+      .between(["active", now], ["active", "\uffff"], false, true)
+      .limit(limit)
+      .toArray()
 
-    return dbTasks
-      .slice(0, limit)
-      .map(safeDeserializeTask)
-      .filter((t): t is ScheduledTask => t !== null)
+    return dbTasks.map(safeDeserializeTask).filter((t): t is ScheduledTask => t !== null)
   }
 
   // ========== Execution Operations ==========

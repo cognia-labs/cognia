@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import { act, renderHook } from "@testing-library/react"
-import { useIsNarrow, useMediaQuery } from "./use-media-query"
+import { useIsNarrow, useMediaQuery, usePrefersReducedMotion } from "./use-media-query"
 
 function installMatchMedia(matches: boolean): {
   mq: {
@@ -81,5 +81,14 @@ describe("useIsNarrow", () => {
     const { result } = renderHook(() => useIsNarrow())
     expect(result.current).toBe(true)
     expect(matchMediaSpy).toHaveBeenCalledWith("(max-width: 767.98px)")
+  })
+})
+
+describe("usePrefersReducedMotion", () => {
+  it("delegates to the (prefers-reduced-motion: reduce) media query", () => {
+    const { matchMediaSpy } = installMatchMedia(true)
+    const { result } = renderHook(() => usePrefersReducedMotion())
+    expect(result.current).toBe(true)
+    expect(matchMediaSpy).toHaveBeenCalledWith("(prefers-reduced-motion: reduce)")
   })
 })

@@ -9,7 +9,6 @@
  * something it never claimed to do.
  */
 
-import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
@@ -27,6 +26,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
 import type { UpdateItem } from "@/lib/updates/adapter"
+import { useCopy } from "@/hooks/ui/use-copy"
 import { cn } from "@/lib/utils"
 import { ReleaseNotesPreview } from "./release-notes-preview"
 
@@ -52,7 +52,7 @@ export function UpdateRow({
   highlighted,
 }: UpdateRowProps) {
   const t = useTranslations("updates")
-  const [copied, setCopied] = useState(false)
+  const { copied, copy } = useCopy({ scope: "updates" })
   const candidate = item.candidate
   const critical = candidate?.criticality === "critical"
   const working = busy || BUSY_STATES.has(item.state)
@@ -65,13 +65,8 @@ export function UpdateRow({
 
   const copyCommand = async () => {
     if (!item.command) return
-    try {
-      await navigator.clipboard.writeText(item.command)
-      setCopied(true)
-      toast.success(t("commandCopied"))
-    } catch {
-      setCopied(false)
-    }
+    const ok = await copy(item.command)
+    if (ok) toast.success(t("commandCopied"))
   }
 
   return (

@@ -27,13 +27,7 @@
  * has no "never": a repository can ask for more ceremony, not less.
  */
 
-import {
-  parseTree,
-  getNodeValue,
-  printParseErrorCode,
-  type Node,
-  type ParseError,
-} from "jsonc-parser"
+import { parseStrictJsonObjectBlock } from "@/lib/utils/strict-json-ast"
 
 import {
   jsonPointer,
@@ -261,76 +255,18 @@ export function parseReviewPolicyValue(
   return problems.length > 0 ? { ok: false, problems } : { ok: true, policy }
 }
 
-function duplicateKeyProblems(node: Node, pointer: string, problems: ReviewPolicyProblem[]): void {
-  if (node.type === "object") {
-    const seen = new Set<string>()
-    for (const property of node.children ?? []) {
-      const [keyNode, valueNode] = property.children ?? []
-      if (!keyNode) continue
-      const key = String(keyNode.value)
-      const at = jsonPointer(pointer, key)
-      if (seen.has(key)) {
-        problems.push({
-          code: "review_policy_key_duplicate",
-          pointer: at,
-          message: `duplicate key "${key}": JSON readers disagree on which one wins`,
-        })
-      }
-      seen.add(key)
-      if (valueNode) duplicateKeyProblems(valueNode, at, problems)
-    }
-  } else if (node.type === "array") {
-    ;(node.children ?? []).forEach((child, index) =>
-      duplicateKeyProblems(child, jsonPointer(pointer, index), problems)
-    )
-  }
-}
-
 /** The `review` block of a `.cognia/workspace.json` text; defaults when absent. */
 export function parseWorkspaceReviewPolicy(source: string): WorkspaceReviewPolicyParseResult {
-  const errors: ParseError[] = []
-  const root = parseTree(source, errors, {
-    disallowComments: true,
-    allowTrailingComma: false,
-    allowEmptyContent: false,
+  const block = parseStrictJsonObjectBlock<ReviewPolicyProblemCode>({
+    source,
+    blockKey: REVIEW_POLICY_KEY,
+    documentName: "workspace.json",
+    invalidDocumentCode: "review_policy_document_invalid",
+    duplicateKeyCode: "review_policy_key_duplicate",
   })
-  if (errors.length > 0 || !root || root.type !== "object") {
-    const [first] = errors
-    return {
-      ok: false,
-      problems: [
-        {
-          code: "review_policy_document_invalid",
-          pointer: "",
-          message: first
-            ? `workspace.json is not valid JSON: ${printParseErrorCode(first.error)} at offset ${first.offset}`
-            : "workspace.json must be an object",
-        },
-      ],
-    }
-  }
-  const pointer = jsonPointer("", REVIEW_POLICY_KEY)
-  const blocks = (root.children ?? []).filter(
-    (property) => property.children?.[0]?.value === REVIEW_POLICY_KEY
-  )
-  if (blocks.length === 0) return { ok: true, policy: defaultReviewPolicy(), declared: false }
-  if (blocks.length > 1) {
-    return {
-      ok: false,
-      problems: [
-        {
-          code: "review_policy_key_duplicate",
-          pointer,
-          message: `duplicate key "${REVIEW_POLICY_KEY}": JSON readers disagree on which one wins`,
-        },
-      ],
-    }
-  }
-  const valueNode = blocks[0].children?.[1]
-  const duplicates: ReviewPolicyProblem[] = []
-  if (valueNode) duplicateKeyProblems(valueNode, pointer, duplicates)
-  if (duplicates.length > 0) return { ok: false, problems: duplicates }
-  const parsed = parseReviewPolicyValue(valueNode ? getNodeValue(valueNode) : null, pointer)
+  if (!block.ok) return block
+  if (!block.present) return { ok: true, policy: defaultReviewPolicy(), declared: false }
+  const parsed = parseReviewPolicyValue(block.value, block.pointer)
   return parsed.ok ? { ...parsed, declared: true } : parsed
 }
 

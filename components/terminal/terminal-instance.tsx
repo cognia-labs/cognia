@@ -49,6 +49,7 @@
  *     `TerminalSearchOverlay` to drive.
  */
 
+import { copyTextToClipboard, writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 import {
   forwardRef,
   useCallback,
@@ -676,7 +677,7 @@ function TerminalInstanceImpl(
   // a denied/absent clipboard must never throw into the menu handlers.
   const copyText = async (text: string): Promise<void> => {
     try {
-      if (text && navigator.clipboard) await navigator.clipboard.writeText(text)
+      if (text) await writeTextToClipboardOrThrow(text)
     } catch {
       /* noop */
     }
@@ -792,8 +793,8 @@ function TerminalInstanceImpl(
         if (!term) return
         try {
           const sel = term.getSelection()
-          if (sel && navigator.clipboard) {
-            await navigator.clipboard.writeText(sel)
+          if (sel) {
+            await writeTextToClipboardOrThrow(sel)
           }
         } catch {
           /* noop */
@@ -1073,8 +1074,8 @@ function TerminalInstanceImpl(
         }
         if (mod && e.shiftKey && (e.key === "C" || e.key === "c")) {
           const sel = term.getSelection()
-          if (sel && navigator.clipboard) {
-            void navigator.clipboard.writeText(sel)
+          if (sel) {
+            void copyTextToClipboard(sel)
             return false
           }
         }
@@ -1106,10 +1107,8 @@ function TerminalInstanceImpl(
       const selectionDisposable = term.onSelectionChange(() => {
         if (!copyOnSelect) return
         const sel = term.getSelection()
-        if (!sel || !navigator.clipboard) return
-        navigator.clipboard.writeText(sel).catch(() => {
-          /* noop */
-        })
+        if (!sel) return
+        void copyTextToClipboard(sel, { scope: "terminal" })
       })
 
       // Terminal bell (BEL / 0x07). xterm swallows the character and fires

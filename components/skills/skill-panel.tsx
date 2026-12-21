@@ -37,7 +37,10 @@ import { useLiveQuery } from "dexie-react-hooks"
 import { SkillEditor } from "./skill-editor"
 import { SkillPanelProvider } from "./skill-panel-context"
 import { SkillMarketplace } from "./skill-marketplace"
-import { SkillAnalytics } from "./skill-analytics"
+import dynamic from "next/dynamic"
+const SkillAnalytics = dynamic(() => import("./skill-analytics").then((m) => m.SkillAnalytics), {
+  ssr: false,
+})
 import { SkillEditorWorkspace } from "./editor/skill-editor-workspace"
 import { useSkillAi, useSkillPanelPrefs } from "@/hooks/skills"
 import { isTauri } from "@/lib/tauri"

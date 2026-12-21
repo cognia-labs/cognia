@@ -115,7 +115,23 @@ async function readLocalSpend(
   sessionId: string | null
 ): Promise<{ calendar: SessionUsageRow[]; session: SessionUsageRow[] } | null> {
   try {
-    const all = (await getDb().sessionUsage.toArray()).filter(isLocalSpend)
+    const table = getDb().sessionUsage
+    if (typeof table.where === "function") {
+      // Safe 1-day cushion covers any local-midnight / DST offset before exact
+      // `filterByRange` trimming, avoiding a full-table scan over all history.
+      const lowerBound = now - (LOCAL_SPEND_RANGE_DAYS + 1) * 86_400_000
+      const [recent, sessionRows] = await Promise.all([
+        table.where("at").aboveOrEqual(lowerBound).filter(isLocalSpend).toArray(),
+        sessionId
+          ? table.where("sessionId").equals(sessionId).filter(isLocalSpend).toArray()
+          : Promise.resolve([]),
+      ])
+      return {
+        calendar: filterByRange(recent, LOCAL_SPEND_RANGE_DAYS, now),
+        session: sessionRows,
+      }
+    }
+    const all = (await table.toArray()).filter(isLocalSpend)
     return {
       calendar: filterByRange(all, LOCAL_SPEND_RANGE_DAYS, now),
       // Deliberately NOT date-filtered: a chat older than the calendar window is

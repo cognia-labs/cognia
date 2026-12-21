@@ -52,9 +52,14 @@ export function useAccountBalance(
 
   const snapshot =
     useLiveQuery(async () => {
-      const rows = await getDb().subscriptionBalance.where("accountId").equals(accountId).toArray()
-      if (rows.length === 0) return null
-      return rows.reduce((newest, r) => (r.fetchedAt > newest.fetchedAt ? r : newest))
+      let newest: SubscriptionBalanceRow | null = null
+      await getDb()
+        .subscriptionBalance.where("accountId")
+        .equals(accountId)
+        .each((r) => {
+          if (!newest || r.fetchedAt > newest.fetchedAt) newest = r
+        })
+      return newest
     }, [accountId]) ?? null
 
   const refresh = useCallback(

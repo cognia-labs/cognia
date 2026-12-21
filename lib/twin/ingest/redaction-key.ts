@@ -19,7 +19,8 @@
  * the first wrote.
  */
 
-import { isTauri } from "@/lib/tauri"
+import { isTauri } from "@/lib/platform/detect"
+import { base64ToBytes as decodeBase64, bytesToBase64 as encodeBase64 } from "@/lib/utils/base64"
 import { getDb } from "@/lib/db/schema"
 import { getSecret, setSecret, clearSecret } from "@/lib/keyring"
 import type { AppSettings } from "@cognia/agent-config-types"
@@ -76,25 +77,6 @@ function toBufferSource(bytes: Uint8Array): BufferSource {
     return Buffer.from(bytes) as unknown as BufferSource
   }
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
-}
-
-function encodeBase64(bytes: Uint8Array): string {
-  if (typeof btoa === "function") {
-    let binary = ""
-    for (const byte of bytes) binary += String.fromCharCode(byte)
-    return btoa(binary)
-  }
-  return Buffer.from(bytes).toString("base64")
-}
-
-function decodeBase64(value: string): Uint8Array {
-  if (typeof atob === "function") {
-    const binary = atob(value)
-    const bytes = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-    return bytes
-  }
-  return new Uint8Array(Buffer.from(value, "base64"))
 }
 
 function randomBytes(n: number): Uint8Array {

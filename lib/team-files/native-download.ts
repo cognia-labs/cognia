@@ -114,7 +114,7 @@ export async function revealSavedDownload(
   await invoke<void>("browser_download_reveal", { path: savedPath })
 }
 
-function blobByteSink(): TeamFileByteSink & { blob(type: string): Blob } {
+export function blobByteSink(): TeamFileByteSink & { blob(type: string): Blob } {
   let chunks: Uint8Array[] = []
   return {
     held: async () => chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0),

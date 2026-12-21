@@ -8,6 +8,7 @@
  */
 
 import type { AppSettings } from "@cognia/agent-config-types"
+import { stableJson } from "@/lib/utils/stable-json"
 import {
   joinProviderSecrets,
   splitProviderSecrets,
@@ -285,24 +286,10 @@ function normalizeSecretSetForCompare(
   }
 }
 
-function stableStringify(value: unknown): string {
-  return JSON.stringify(value, (_key, val: unknown) => {
-    if (val && typeof val === "object" && !Array.isArray(val)) {
-      return Object.fromEntries(
-        Object.entries(val as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b))
-      )
-    }
-    return val
-  })
-}
-
 /** Content equality, independent of key order. */
 export function secretSetsEqual(
   a: SettingsSecretSet | null | undefined,
   b: SettingsSecretSet | null | undefined
 ): boolean {
-  return (
-    stableStringify(normalizeSecretSetForCompare(a)) ===
-    stableStringify(normalizeSecretSetForCompare(b))
-  )
+  return stableJson(normalizeSecretSetForCompare(a)) === stableJson(normalizeSecretSetForCompare(b))
 }

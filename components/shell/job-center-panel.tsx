@@ -11,6 +11,7 @@ import {
 } from "lucide-react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
+import { useVisibilityAwareInterval } from "@/hooks/ui/use-visibility-aware-interval"
 import { toast } from "sonner"
 
 import type {
@@ -140,14 +141,11 @@ export function JobCenterPanel({
     sshJobs.some((job) => job.status === "running") ||
     monitors.some((monitor) => monitor.status === "waiting")
 
-  // The elapsed read-outs only exist inside the sheet, and only move while
-  // something is live. Ticking regardless woke the renderer once a second for
-  // the entire session to recompute text nobody was looking at.
-  useEffect(() => {
-    if (hidden || !open || !anyRunning) return
-    const id = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(id)
-  }, [hidden, open, anyRunning])
+  // The elapsed read-outs only exist inside the sheet, move only while
+  // something is live, and pause while the window is hidden.
+  useVisibilityAwareInterval(() => setNow(Date.now()), open && anyRunning ? 1000 : null, {
+    fireOnVisible: true,
+  })
 
   const refreshSupervisor = useCallback(async (signal?: AbortSignal) => {
     try {

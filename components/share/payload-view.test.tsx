@@ -310,27 +310,57 @@ describe("PayloadView", () => {
     )
   })
 
-  it("renders a backup as a download card", () => {
-    render(
-      <PayloadView
-        payload={payload({ kind: "backup", mime: "application/json", data: "{}", title: "Snap" })}
-      />
-    )
-    expect(screen.getByText("Snap")).toBeInTheDocument()
-    const link = screen.getByText("Download").closest("a") as HTMLAnchorElement
-    expect(link.getAttribute("download")).toBe("snap.json")
+  it("renders a backup as a download card without leaking object URLs on mount", () => {
+    ;(URL.createObjectURL as jest.Mock).mockClear()
+    ;(URL.revokeObjectURL as jest.Mock).mockClear()
+    const createdAnchors: HTMLAnchorElement[] = []
+    const origCreateElement = document.createElement.bind(document)
+    const createSpy = jest.spyOn(document, "createElement").mockImplementation((tag: string) => {
+      const el = origCreateElement(tag)
+      if (tag === "a") createdAnchors.push(el as HTMLAnchorElement)
+      return el
+    })
+    try {
+      render(
+        <PayloadView
+          payload={payload({ kind: "backup", mime: "application/json", data: "{}", title: "Snap" })}
+        />
+      )
+      expect(screen.getByText("Snap")).toBeInTheDocument()
+      expect(URL.createObjectURL).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole("button", { name: "Download" }))
+      expect(URL.createObjectURL).toHaveBeenCalledTimes(1)
+      expect(createdAnchors.at(-1)?.download).toBe("snap.json")
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:mock")
+    } finally {
+      createSpy.mockRestore()
+    }
   })
 
   it("decodes a base64 backup and falls back to a default filename", () => {
-    render(
-      <PayloadView
-        payload={payload({ kind: "backup", mime: "", data: "e30=", encoding: "base64" })}
-      />
-    )
-    // No title → fallback heading + filename slug; empty mime → json default.
-    expect(screen.getByText("Shared backup")).toBeInTheDocument()
-    const link = screen.getByText("Download").closest("a") as HTMLAnchorElement
-    expect(link.getAttribute("download")).toBe("cognia-backup.json")
+    ;(URL.createObjectURL as jest.Mock).mockClear()
+    ;(URL.revokeObjectURL as jest.Mock).mockClear()
+    const createdAnchors: HTMLAnchorElement[] = []
+    const origCreateElement = document.createElement.bind(document)
+    const createSpy = jest.spyOn(document, "createElement").mockImplementation((tag: string) => {
+      const el = origCreateElement(tag)
+      if (tag === "a") createdAnchors.push(el as HTMLAnchorElement)
+      return el
+    })
+    try {
+      render(
+        <PayloadView
+          payload={payload({ kind: "backup", mime: "", data: "e30=", encoding: "base64" })}
+        />
+      )
+      // No title → fallback heading + filename slug; empty mime → json default.
+      expect(screen.getByText("Shared backup")).toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: "Download" }))
+      expect(createdAnchors.at(-1)?.download).toBe("cognia-backup.json")
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:mock")
+    } finally {
+      createSpy.mockRestore()
+    }
   })
 
   it("renders a workflow image with its title", () => {

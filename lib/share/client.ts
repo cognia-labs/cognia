@@ -25,7 +25,7 @@ import { abortError } from "@/lib/network/http-retry"
 import { generateShareKey, encodeShareKey } from "./keys"
 import { encryptSharePayloadWithMaterial, prepareShareKeyMaterial } from "./crypto"
 import { resolveShareEndpoint, type ShareEndpoint } from "./config"
-import { prepareShareFileEntry, uploadShareBlob } from "./blobs"
+import { prepareShareFileEntry, readShareResponseError, uploadShareBlob } from "./blobs"
 import { assertPersonalShareSnapshot } from "./personal-snapshot"
 import { checkShareSelectionLimits, type ShareSelectionLimitViolation } from "./file-selection"
 import {
@@ -172,15 +172,6 @@ export interface ShareBuild {
    * build without rebuilding its content.
    */
   revalidate?: () => Promise<void>
-}
-
-async function readError(res: Response): Promise<string> {
-  try {
-    const body = (await res.json()) as { error?: string }
-    return body?.error ?? res.statusText
-  } catch {
-    return res.statusText
-  }
 }
 
 function authHeaders(endpoint: ShareEndpoint): HeadersInit {
@@ -360,7 +351,7 @@ export async function createShareLink(
     body: serializedBody,
     signal: input.signal,
   })
-  if (!res.ok) throw new ShareRequestError(res.status, await readError(res))
+  if (!res.ok) throw new ShareRequestError(res.status, await readShareResponseError(res))
 
   const { code, ownerToken, expiresAt } = (await res.json()) as CreateShareResponse
   const url = `${ep.baseUrl}/share/view?c=${code}#k=${encodeShareKey(key)}`
@@ -514,7 +505,7 @@ export async function revokeShareLink(
   )
   // 404 means it's already gone (expired/burned) — treat as success.
   if (!res.ok && res.status !== 404) {
-    throw new ShareRequestError(res.status, await readError(res))
+    throw new ShareRequestError(res.status, await readShareResponseError(res))
   }
   if (dbScope.isActive()) {
     await markSharedLinkRevoked(code, dbScope)
@@ -538,6 +529,6 @@ export async function getShareStats(
     })
   )
   if (res.status === 404) return null
-  if (!res.ok) throw new ShareRequestError(res.status, await readError(res))
+  if (!res.ok) throw new ShareRequestError(res.status, await readShareResponseError(res))
   return (await res.json()) as ShareStats
 }

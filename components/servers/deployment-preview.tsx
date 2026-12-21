@@ -15,10 +15,11 @@
  * agree, never a source of truth the agent consumes.
  */
 
-import { useMemo, useState } from "react"
+import { useMemo } from "react"
 import { useTranslations } from "next-intl"
 import { CheckIcon, CopyIcon } from "lucide-react"
 import { toast } from "sonner"
+import { useCopy } from "@/hooks/ui/use-copy"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -31,7 +32,7 @@ const PREVIEW_REVISION = "1"
 
 function CopyBlock({ label, content }: { label: string; content: string }) {
   const t = useTranslations("servers")
-  const [copied, setCopied] = useState(false)
+  const { copied, copy } = useCopy({ resetMs: 2000, scope: "servers" })
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
@@ -42,13 +43,9 @@ function CopyBlock({ label, content }: { label: string; content: string }) {
           size="sm"
           className="h-6 gap-1 px-2 text-xs"
           onClick={() => {
-            void navigator.clipboard
-              .writeText(content)
-              .then(() => {
-                setCopied(true)
-                setTimeout(() => setCopied(false), 2000)
-              })
-              .catch(() => toast.error(t("operations.copyFailed")))
+            void copy(content).then((ok) => {
+              if (!ok) toast.error(t("operations.copyFailed"))
+            })
           }}
         >
           {copied ? (

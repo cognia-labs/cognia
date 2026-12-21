@@ -189,4 +189,14 @@ describe("QuoteCardDialog", () => {
     )
     expect(result).toBe(built)
   })
+
+  it("produces distinct sourceKeys for equal-length but different quote texts", () => {
+    open({ text: "Hello A" })
+    const keyA = capturedSourceKey
+    open({ text: "Hello B" })
+    const keyB = capturedSourceKey
+    expect(keyA).toBeDefined()
+    expect(keyB).toBeDefined()
+    expect(keyA).not.toBe(keyB)
+  })
 })

@@ -1,7 +1,8 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import Editor, { type OnMount } from "@monaco-editor/react"
+import dynamic from "next/dynamic"
+import type { OnMount } from "@monaco-editor/react"
 import { useTheme } from "next-themes"
 import { configureMonacoLoader } from "@/lib/canvas/monaco-loader"
 import {
@@ -21,7 +22,13 @@ import { LspServerHint } from "@/components/editor/lsp-server-hint"
 import { MonacoDiagnosticsBar } from "@/components/editor/monaco-diagnostics-bar"
 import type { MonacoLike, EditorLike } from "@/hooks/use-monaco-markers"
 
-configureMonacoLoader()
+const Editor = dynamic(
+  () => {
+    configureMonacoLoader()
+    return import("@monaco-editor/react")
+  },
+  { ssr: false }
+)
 
 interface Props {
   value: string

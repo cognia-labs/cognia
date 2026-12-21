@@ -74,6 +74,7 @@ import {
 import { measurePhase, recordPhase } from "../execution-phases"
 import { registerTaskPrewarmer } from "../prewarm"
 import { resolveEnvironmentForRun } from "@/lib/project-environment/resolve-environment"
+import { isDeliveryUncertainError } from "../delivery-errors"
 import { registerTaskExecutor, type TaskExecutor } from "../task-scheduler"
 import { BUILT_IN_EXECUTOR_TASK_TYPES, type BuiltInExecutorTaskType } from "../executor-owners"
 import { executePluginTask } from "./plugin-executor"
@@ -1605,22 +1606,6 @@ async function executeScriptTask(
     },
     error: result.error,
   }
-}
-
-function isDeliveryUncertainError(err: unknown): boolean {
-  if (typeof err !== "object" || err === null) return false
-  const candidate = err as {
-    deliveryUncertain?: unknown
-    errorCode?: unknown
-    code?: unknown
-    message?: unknown
-  }
-  return (
-    candidate.deliveryUncertain === true ||
-    candidate.errorCode === "turn_delivery_uncertain" ||
-    candidate.code === "turn_delivery_uncertain" ||
-    (typeof candidate.message === "string" && /turn_delivery_uncertain/i.test(candidate.message))
-  )
 }
 
 async function executeExternalAgentTask(
