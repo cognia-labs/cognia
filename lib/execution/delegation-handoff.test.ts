@@ -14,6 +14,7 @@ import {
   handOffDelegationToHuman,
   markOverdueParkedInterrupts,
   renderHandoffBrief,
+  type DelegationHandoffBrief,
   resumeDelegationHandoff,
 } from "./delegation-handoff"
 import { recoverPendingRunInterrupts } from "./run-control"
@@ -109,6 +110,61 @@ describe("delegation handoff", () => {
 
     expect(renderHandoffBrief(withError, { imSafe: true })).not.toContain("at Object.<anonymous>")
     expect(renderHandoffBrief(withError)).toContain("at Object.<anonymous>")
+  })
+
+  it("lets someone with only the brief find the result, the owner and the next step (G07)", async () => {
+    const { runId } = await acceptDelegation({
+      delegationId: "d-brief",
+      title: "Task",
+      milestones: [{ id: "m1", title: "Cut over" }],
+    })
+    await bind(runId)
+    let brief: DelegationHandoffBrief | undefined
+    await handOffDelegationToHuman({
+      runId,
+      assignee: { kind: "human", label: "Dana" },
+      deliverBrief: async (input) => {
+        brief = input.brief
+      },
+    })
+    expect(brief?.heldBy).toBe("Dana")
+    // The handoff is not itself a question to answer.
+    expect(brief?.awaitingDecision).toBeUndefined()
+
+    const artifact = (over: object) => ({ id: "a", title: "Tests", ...over })
+    const done = {
+      ...brief!,
+      artifacts: [
+        artifact({ title: "PR", url: "https://github.com/acme/app/pull/7" }),
+        artifact({ title: "Notes", url: "/Users/dana/notes.md" }),
+        artifact({
+          kind: "verification",
+          verification: { conclusion: "failed", passed: 3, failed: 1, skipped: 0, total: 4 },
+        }),
+      ],
+    } as DelegationHandoffBrief
+    const text = renderHandoffBrief(done, { imSafe: true })
+    expect(text).toContain("Now with Dana")
+    expect(text).toContain("  - PR: https://github.com/acme/app/pull/7")
+    expect(text).toContain("  - Tests (failed 3/4)")
+    expect(text).not.toContain("/Users/dana")
+    expect(text).toContain("Next: Fix: Tests")
+    expect(renderHandoffBrief(brief!)).toContain("Next: Start: Cut over")
+    expect(renderHandoffBrief({ ...brief!, notStarted: [] }, { zh: true })).toContain(
+      "下一步：核对结果"
+    )
+    expect(
+      renderHandoffBrief({
+        ...brief!,
+        awaitingDecision: {
+          id: "i",
+          title: "Which region?",
+          type: "delivery_decision",
+          createdAt: 1,
+          expiresAt: 2,
+        },
+      })
+    ).toContain("Next: Decide: Which region?")
   })
 
   it("parks the delegation without terminating it", async () => {

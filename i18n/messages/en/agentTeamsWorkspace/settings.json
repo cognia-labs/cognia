@@ -133,7 +133,7 @@
     "progressLedger": {
       "allowAutonomousConsensus": "Allow autonomously opening a consensus on stall",
       "allowAutonomousDelegation": "Allow autonomously delegating work on stall",
-      "description": "After a wave stalls (no new completed tasks or output), a judge diagnoses the run and can re-plan, open a consensus, or delegate to break the stall.",
+      "description": "After a wave stalls (no new completed tasks or output), a judge diagnoses the run and can re-plan, open a consensus, or delegate to break the stall. A task that adds nothing new for several minutes while a wave runs is reported to you; it is never stopped for that.",
       "enabled": "Enable progress ledger",
       "heading": "Autonomous progress ledger"
     },

@@ -20,6 +20,7 @@ import type { TeamRunContext } from "./team-run-context"
 import { synthesizeTeamWorkflow, validateTeamTaskGraph } from "./synthesize-workflow"
 import { runReplanCheckpoint, type ReplanCheckpointOutcome } from "./durable/replan-checkpoint"
 import { continueDecision } from "./gates/replan-schema"
+import { watchWaveProgress } from "./ledger/wave-progress-watch"
 
 export type WaveRunStatus = "succeeded" | "failed" | "cancelled"
 
@@ -39,6 +40,8 @@ export interface TeamWaveRunnerDeps {
     remaining: AgentTeamTask[]
     signal: AbortSignal
   }) => Promise<ReplanCheckpointOutcome>
+  /** Watches a wave while it runs, with the progress ledger on. Injectable. */
+  watchWave?: typeof watchWaveProgress
   /** Injectable synthesizer (defaults to `synthesizeTeamWorkflow`). For tests. */
   synthesize?: typeof synthesizeTeamWorkflow
 }
@@ -160,6 +163,10 @@ async function runWaves(
     }
 
     let result: RunWorkflowResult
+    const stopWatching =
+      teamCtx.team.config?.progressLedger?.enabled === true
+        ? (deps.watchWave ?? watchWaveProgress)({ ctx: teamCtx, tasks: ready })
+        : undefined
     try {
       result = await deps.runWave(workflow, signal)
     } catch (error) {
@@ -169,6 +176,8 @@ async function runWaves(
         lastResult,
         error: { message: error instanceof Error ? error.message : String(error) },
       }
+    } finally {
+      stopWatching?.()
     }
     waves += 1
     lastResult = result

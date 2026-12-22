@@ -54,6 +54,8 @@ export interface DelegationHandoffBrief {
   status: ExecutionRunStatus
   /** Who asked for the work, if the run recorded an initiator. */
   requestedBy?: ExecutionRunInitiator
+  /** Who it is handed to now, while a handoff is pending. */
+  heldBy?: string
   startedAt: number
   elapsedMs: number
   progress: RunProgressSnapshot
@@ -106,7 +108,11 @@ export async function buildDelegationHandoffBrief(
     .equals([runId, "pending"])
     .toArray()
   // Oldest pending decision first: it is the one that has been blocking longest.
-  const decision = pending.sort((left, right) => left.createdAt - right.createdAt)[0]
+  // The handoff itself is recorded the same way, and names the new owner.
+  pending.sort((left, right) => left.createdAt - right.createdAt)
+  const decision = pending.find((interrupt) => interrupt.type !== "human_handoff")
+  const heldBy = pending.find((interrupt) => interrupt.type === "human_handoff")?.subject
+    ?.assigneeLabel
   const children = await listChildExecutionRuns(runId)
 
   return {
@@ -114,6 +120,7 @@ export async function buildDelegationHandoffBrief(
     title: sanitizeActivityLabel(run.title, "Delegated task"),
     status: snapshot?.status ?? run.status,
     ...(run.initiator ? { requestedBy: run.initiator } : {}),
+    ...(typeof heldBy === "string" && heldBy ? { heldBy } : {}),
     startedAt: run.startedAt,
     elapsedMs: snapshot?.elapsedMs ?? Math.max(0, run.updatedAt - run.startedAt),
     progress: snapshot?.progress ?? { completed: 0, total: 0, trustworthy: false },
@@ -163,6 +170,56 @@ function stepLines(steps: readonly RunStepSnapshot[], limit = 6): string[] {
   return steps.slice(0, limit).map((step) => `  - ${step.title}`)
 }
 
+const WEB_URL = /^https?:\/\//i
+
+/** An artifact with where to open it and what checking it found. */
+function artifactLine(artifact: RunArtifactSnapshot, zh: boolean): string {
+  const checked = artifact.verification
+  const verdict = checked
+    ? {
+        passed: zh ? "通过" : "passed",
+        failed: zh ? "未通过" : "failed",
+        inconclusive: zh ? "无结论" : "inconclusive",
+      }[checked.conclusion]
+    : undefined
+  const counts = checked && checked.total > 0 ? ` ${checked.passed}/${checked.total}` : ""
+  return [
+    `  - ${artifact.title}`,
+    ...(verdict ? [` (${verdict}${counts})`] : []),
+    // A link only: anything else could be a path on the machine that ran it.
+    ...(artifact.url && WEB_URL.test(artifact.url) ? [`: ${artifact.url}`] : []),
+  ].join("")
+}
+
+/** The one thing to do first, read off the state the sections below list in full. */
+function nextStep(brief: DelegationHandoffBrief, zh: boolean): string {
+  const say = (en: string, cn: string) => (zh ? cn : en)
+  if (brief.awaitingDecision) {
+    return say(
+      `Decide: ${brief.awaitingDecision.title}`,
+      `先作出决定：${brief.awaitingDecision.title}`
+    )
+  }
+  const failed =
+    brief.blockedOn.failedSteps[0]?.title ??
+    brief.artifacts.find((artifact) => artifact.verification?.conclusion === "failed")?.title
+  if (failed) return say(`Fix: ${failed}`, `先解决：${failed}`)
+  const open = brief.inFlight[0] ?? brief.notStarted[0]
+  if (open) {
+    return brief.inFlight[0]
+      ? say(`Continue: ${open.title}`, `继续：${open.title}`)
+      : say(`Start: ${open.title}`, `开始：${open.title}`)
+  }
+  // Once handed over, the run waits for the handoff itself.
+  if (brief.blockedOn.waitingReason && !brief.heldBy) {
+    return say(
+      `Unblock: ${brief.blockedOn.waitingReason}`,
+      `先解除阻塞：${brief.blockedOn.waitingReason}`
+    )
+  }
+  return say("Check the result, then finish it.", "核对结果，确认后完成。")
+}
+
 /** One builder, two renderings — desktop keeps full fidelity, IM does not. */
 export function renderHandoffBrief(
   brief: DelegationHandoffBrief,
@@ -180,12 +237,15 @@ export function renderHandoffBrief(
       : t(`Running ${minutes} min`, `已运行 ${minutes} 分钟`)
   )
 
+  if (brief.heldBy) lines.push(t(`Now with ${brief.heldBy}`, `当前负责人：${brief.heldBy}`))
+
   const { completed, total, trustworthy } = brief.progress
   lines.push(
     trustworthy
       ? t(`Progress: ${completed}/${total}`, `进度：${completed}/${total}`)
       : t(`Progress: ${completed} done`, `进度：已完成 ${completed} 项`)
   )
+  lines.push(`${t("Next:", "下一步：")}${zh ? "" : " "}${nextStep(brief, zh)}`)
 
   if (brief.done.length > 0) {
     lines.push("", t("## Done", "## 已完成"), ...stepLines(brief.done))
@@ -217,7 +277,7 @@ export function renderHandoffBrief(
     lines.push(
       "",
       t("## Produced", "## 产出"),
-      ...brief.artifacts.slice(0, 6).map((artifact) => `  - ${artifact.title}`)
+      ...brief.artifacts.slice(0, 6).map((artifact) => artifactLine(artifact, zh))
     )
   }
 

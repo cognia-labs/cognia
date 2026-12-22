@@ -29,6 +29,34 @@ function makeCtx() {
 const ok = (): RunWorkflowResult => ({ runId: "run1", status: "succeeded" })
 
 describe("runTeamWaves", () => {
+  it("watches each wave while it runs when the progress ledger is on (G05)", async () => {
+    const log: string[] = []
+    const run = (enabled: boolean) =>
+      runTeamWaves({
+        teamCtx: {
+          ...makeCtx(),
+          team: { id: "team1", config: { progressLedger: { enabled } } },
+        } as unknown as TeamRunContext,
+        tasks: [task("a")],
+        initialConcurrency: 1,
+        signal: new AbortController().signal,
+        synthesize: (() => ({ workflow: {} })) as never,
+        runWave: async () => {
+          log.push("wave")
+          throw new Error("lost")
+        },
+        watchWave: ({ tasks }) => {
+          log.push(`watch ${tasks.map((t) => t.id).join()}`)
+          return () => log.push("stop")
+        },
+      })
+    await run(true)
+    expect(log).toEqual(["watch a", "wave", "stop"])
+    log.length = 0
+    await run(false)
+    expect(log).toEqual(["wave"])
+  })
+
   it("rejects a disconnected cycle before running an otherwise ready task", async () => {
     const runWave = jest.fn(async () => ok())
     const result = await runTeamWaves({
