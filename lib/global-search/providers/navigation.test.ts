@@ -6,10 +6,12 @@ describe("navigation provider", () => {
     const rows = navigationCandidates(makeTestContext({ platform: "tauri" }))
     expect(rows[0]!.title).toBe("desktop.guildRail.directMessages")
     expect(rows[1]!.title).toBe("desktop.guildRail.canvas")
-    expect(rows.some((r) => r.id === "page:browser")).toBe(true)
-    // Mobile drops desktop-only destinations.
+    expect(rows.some((r) => r.id === "page:source-control")).toBe(true)
+    // An unpaired phone has no desktop-only destinations. The in-app browser is
+    // not one: its lightweight preview runs on the device.
     const mobile = navigationCandidates(makeTestContext({ platform: "mobile" }))
-    expect(mobile.some((r) => r.id === "page:browser")).toBe(false)
+    expect(mobile.some((r) => r.id === "page:source-control")).toBe(false)
+    expect(mobile.some((r) => r.id === "page:browser")).toBe(true)
   })
 
   it("offers no pet page: the pet lives in Settings → Pet (ADR-0273 §13)", () => {

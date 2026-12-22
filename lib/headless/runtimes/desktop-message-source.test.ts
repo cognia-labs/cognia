@@ -26,6 +26,7 @@ const mockHost = {
   settlePassthroughCall: jest.fn(),
 }
 jest.mock("@/lib/router-fusion/gate/load-engine", () => ({
+  ...jest.requireActual("@/lib/router-fusion/gate/load-engine"),
   loadRouterFusionHost: async () => mockHost as unknown as RouterFusionHost,
 }))
 

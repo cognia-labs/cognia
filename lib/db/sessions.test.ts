@@ -1820,7 +1820,7 @@ describe("bulkDeleteSessions", () => {
     expect(subjects).toEqual(new Set([`project-root:${converted.projectId}`]))
     const executed = await ensureExecutionPortLease({
       cwd: root,
-      project: { id: converted.projectId, rootDir: root },
+      project: { id: converted.projectId, roots: [{ id: "root", path: root }] },
     })
     expect(executed).toEqual(initial)
     expect(allocationCount).toBe(1)

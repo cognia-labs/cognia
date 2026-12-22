@@ -89,11 +89,11 @@ function context(pluginRuntime?: HeadlessRuntimeContext["pluginRuntime"]) {
 }
 
 it("starts once, serializes same-account changes, and tears down the adapter", async () => {
-  const unsubscribe = jest.fn()
+  const released: string[] = []
   let onChange: ((payload: unknown) => void) | undefined
-  mockSubscribe.mockImplementation((_event: string, handler: (payload: unknown) => void) => {
-    onChange = handler
-    return unsubscribe
+  mockSubscribe.mockImplementation((event: string, handler: (payload: unknown) => void) => {
+    if (event === "plugin://runtime-changed") onChange = handler
+    return () => void released.push(event)
   })
   const adapter = {
     start: jest.fn(async () => undefined),
@@ -131,7 +131,8 @@ it("starts once, serializes same-account changes, and tears down the adapter", a
     accountId: "account-a",
   })
   expect(logs).toContainEqual(["warn", "plugin runtime ignored a malformed change event"])
-  expect(unsubscribe).toHaveBeenCalledTimes(1)
+  // Its own changes, and the stream the plugin hook sources follow.
+  expect(released.sort()).toEqual(["claude://message", "plugin://runtime-changed"])
   expect(adapter.stop).toHaveBeenCalledTimes(1)
   expect(mockDisposePluginLogs).toHaveBeenCalledTimes(1)
   expect(mockEmitSystemBusEvent).toHaveBeenCalledWith("app:closing", {})

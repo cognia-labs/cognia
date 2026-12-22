@@ -145,6 +145,8 @@ const prepareTranscriptRuntimeSendMock = jest.fn(async (...args: unknown[]) => a
 const buildSendOptionsMock = jest.fn().mockResolvedValue({ model: "sonnet" })
 jest.mock("@/hooks/chat/agent-chat-send-options", () => ({
   buildSendOptions: (...args: unknown[]) => buildSendOptionsMock(...args),
+}))
+jest.mock("@/lib/chat/transcript/runtime-send", () => ({
   prepareTranscriptRuntimeSend: (...args: unknown[]) => prepareTranscriptRuntimeSendMock(...args),
 }))
 

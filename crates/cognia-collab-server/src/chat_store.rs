@@ -5345,7 +5345,7 @@ mod tests {
 
     #[test]
     fn session_discovery_qualifies_whole_columns_without_corrupting_identifiers() {
-        assert_eq!(qualified_session_columns(), "s.id, s.org_id, s.workspace_id, s.title, s.status, s.created_by_user_id, s.created_at, s.updated_at, s.revision, s.policy_revision, s.contract_version, s.tool_detail, s.tool_detail_revision, s.reply_mode, s.room_instructions, s.room_settings_revision");
+        assert_eq!(qualified_session_columns(), "s.id, s.org_id, s.workspace_id, s.title, s.status, s.isolation_scope, s.created_by_user_id, s.created_at, s.updated_at, s.revision, s.policy_revision, s.contract_version, s.tool_detail, s.tool_detail_revision, s.reply_mode, s.room_instructions, s.room_settings_revision");
     }
 
     fn session(operation_id: &str) -> NewSharedSession {

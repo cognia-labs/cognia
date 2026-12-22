@@ -131,8 +131,10 @@ jest.mock("@/lib/pet/commands", () => ({
   toggleDesktopPetWindow: () => toggleDesktopPetWindow(),
 }))
 jest.mock("@/lib/tauri/updater", () => ({
-  checkForUpdate: (...a: unknown[]) => checkForUpdate(...a),
   getUpdateCheckOptions: () => ({ channel: "beta", rolloutBucket: 4321 }),
+}))
+jest.mock("@/lib/updates/desktop-check", () => ({
+  checkDesktopUpdateCandidate: (...a: unknown[]) => checkForUpdate(...a),
 }))
 jest.mock("@/lib/workspace/open-folder", () => ({
   openFolderAsWorkspace: (...a: unknown[]) => openFolder(...a),

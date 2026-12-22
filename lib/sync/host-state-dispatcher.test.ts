@@ -30,6 +30,8 @@ const prepareTranscriptRuntimeSendMock = jest.fn(
 jest.mock("@/hooks/chat/agent-chat-send-options", () => ({
   buildSendOptions: (...args: unknown[]) =>
     (buildSendOptionsMock as (...a: unknown[]) => unknown)(...args),
+}))
+jest.mock("@/lib/chat/transcript/runtime-send", () => ({
   prepareTranscriptRuntimeSend: (...args: unknown[]) =>
     (prepareTranscriptRuntimeSendMock as (...a: unknown[]) => unknown)(...args),
 }))
@@ -42,8 +44,8 @@ jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
 const runtimeRefMock = jest.fn((): { kind: string; agentId?: string; configId?: string } => ({
   kind: "builtin",
 }))
-jest.mock("@/stores/agent/agent-runtime-store", () => ({
-  runtimeRefForSession: () => runtimeRefMock(),
+jest.mock("@/lib/agent/session-runtime-choice", () => ({
+  sessionRuntimeRef: () => runtimeRefMock(),
 }))
 
 jest.mock("@/lib/work-submission/host-adapter", () => ({

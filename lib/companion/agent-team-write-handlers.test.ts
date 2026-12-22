@@ -39,10 +39,8 @@ jest.mock("@cognia/logging", () => {
   return {
     createLogger: () => ({ ...child, child: () => child }),
     logger: { ...child, child: () => child },
-    loggers: {
-      agent: { ...child, child: () => child },
-      plugin: { ...child, child: () => child },
-    },
+    // Any namespace: which modules the handlers pull in is not this suite's concern.
+    loggers: new Proxy({}, { get: () => child }),
   }
 })
 
@@ -226,6 +224,7 @@ describe("handleTeamRunStart", () => {
       ultracode: true,
       runId: expect.stringMatching(/^squad-companion-[a-f0-9]{64}$/),
       origin: "interactive",
+      executionOrigin: "person",
       triggeredFrom: { source: "api", deviceId: "phone-1" },
     })
     expect(resolveGatePolicy(input.origin as "interactive").planApproval).toBe("block")

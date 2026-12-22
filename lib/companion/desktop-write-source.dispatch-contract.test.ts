@@ -96,6 +96,11 @@ jest.mock("@/lib/chat/search/host-history-search", () => ({
 }))
 jest.mock("@/lib/companion/desktop-message-source", () => ({
   locateTranscriptMessage: jest.fn(async () => ({ found: true, revision: 1, itemKey: "t1" })),
+  searchSessionHistory: jest.fn(async () => ({
+    results: [],
+    moreOlderHistory: false,
+    indexIncomplete: false,
+  })),
 }))
 
 jest.mock("@/lib/ai/agent/external/config/host-config-service", () => ({
