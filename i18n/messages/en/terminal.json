@@ -356,7 +356,9 @@
       "pair": "Pair a device",
       "scope": "The grant applies to every terminal on this host, not just this session.",
       "title": "Paired devices",
-      "toggleAria": "Allow {label} to attach to terminals"
+      "toggleAria": "Allow {label} to attach to terminals",
+      "restricted": "Paired with a restricted invitation, so it cannot be given a terminal. Change its access in Devices.",
+      "ownerMismatch": "Belongs to a different person than the one signed in here, so this host does not honour its grants."
     },
     "openTerminalSettings": "Open terminal settings",
     "participants": {

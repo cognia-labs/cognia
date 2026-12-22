@@ -157,30 +157,9 @@ describe("buildGrantRows — raw host capabilities available", () => {
     expect(rowFor(rows, "terminal").state).toBe("granted")
     expect(isGrantEnabled(rowFor(rows, "control"))).toBe(false)
   })
-
-  it("outranks the host's collapsed boolean when both are present", () => {
-    const rows = buildGrantRows(
-      evidence({
-        hostCapabilities: ["agent.run"],
-        hostVerdict: { control: false, agentControl: false, terminal: false, sshFiles: false },
-      })
-    )
-    expect(rowFor(rows, "control").state).toBe("partial")
-  })
 })
 
 describe("buildGrantRows — degraded evidence", () => {
-  it("falls back to the host verdict when the raw set is unavailable", () => {
-    const rows = buildGrantRows(
-      evidence({
-        hostVerdict: { control: true, agentControl: false, terminal: false, sshFiles: false },
-      })
-    )
-    expect(rowFor(rows, "control").state).toBe("granted")
-    expect(rowFor(rows, "control").reasonKey).toBeUndefined()
-    expect(rowFor(rows, "agentControl").state).toBe("denied")
-  })
-
   it("falls back to the local mirror last, and says so", () => {
     const rows = buildGrantRows(
       evidence({

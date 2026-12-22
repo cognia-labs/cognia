@@ -12,6 +12,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
+import type { HostDeviceSummaryInput } from "@/lib/devices/types"
 import { useSettingsStore } from "@/stores/settings"
 
 const mockPush = jest.fn()
@@ -32,14 +33,32 @@ jest.mock("@/lib/terminal/session-registry", () => ({
   },
 }))
 
-const grantsState: { map: Map<string, { deviceId: string; terminal: boolean }> | undefined } = {
-  map: undefined,
+const factsState: { hostDevices: Map<string, HostDeviceSummaryInput> | null | undefined } = {
+  hostDevices: undefined,
+}
+function hostDevice(overrides: Partial<HostDeviceSummaryInput> = {}): HostDeviceSummaryInput {
+  return {
+    deviceId: "dev-1",
+    displayName: "Phone",
+    role: "owner",
+    status: "active",
+    createdAt: 1,
+    updatedAt: 1,
+    capabilities: [],
+    ...overrides,
+  }
 }
 const refreshMock = jest.fn(async () => undefined)
 const toggleMock = jest.fn(async () => undefined)
 jest.mock("@/hooks/companion/use-remote-terminal-grant", () => ({
-  useDeviceGrants: () => ({ grants: grantsState.map, refresh: refreshMock }),
   useRemoteTerminalGrantToggle: () => toggleMock,
+}))
+jest.mock("@/hooks/devices/use-host-device-facts", () => ({
+  useHostDeviceFacts: () => ({
+    hostDevices: factsState.hostDevices,
+    hostPersonUserId: undefined,
+    refresh: refreshMock,
+  }),
 }))
 
 const TAURI_KEY = "__TAURI_INTERNALS__"
@@ -116,7 +135,7 @@ beforeEach(() => {
     ],
   }
   registry.listeners.clear()
-  grantsState.map = new Map([["dev-1", { deviceId: "dev-1", terminal: true }]])
+  factsState.hostDevices = new Map([["dev-1", hostDevice({ capabilities: ["terminal.open"] })]])
   setTauri(true)
   mockPush.mockReset()
   toggleMock.mockReset()
@@ -161,7 +180,7 @@ describe("<TerminalShareDialog />", () => {
   })
 
   it("drives the shared grant flow with the device's key and label", async () => {
-    grantsState.map = new Map([["dev-1", { deviceId: "dev-1", terminal: false }]])
+    factsState.hostDevices = new Map([["dev-1", hostDevice()]])
     renderDialog()
     const grantSwitch = await screen.findByTestId("terminal-share-grant-dev-1")
     expect(grantSwitch).toHaveAttribute("aria-checked", "false")
@@ -203,6 +222,23 @@ describe("<TerminalShareDialog />", () => {
     expect(await screen.findByTestId("terminal-share-grant-dev-1")).toBeDisabled()
     expect(screen.getByTestId("terminal-share-grant-dev-2")).toBeDisabled()
     expect(screen.getByTestId("terminal-share-device-dev-2")).toHaveTextContent("Revoked or paused")
+  })
+
+  it("does not offer a restricted device the grant and says why", async () => {
+    factsState.hostDevices = new Map([["dev-1", hostDevice({ role: "member", restricted: true })]])
+    renderDialog()
+    const grantSwitch = await screen.findByTestId("terminal-share-grant-dev-1")
+    expect(grantSwitch).toBeDisabled()
+    expect(grantSwitch).toHaveAttribute("aria-checked", "false")
+    expect(screen.getByTestId("terminal-share-device-dev-1")).toHaveTextContent(
+      "Paired with a restricted invitation"
+    )
+  })
+
+  it("keeps the switches inert until the host has answered", async () => {
+    factsState.hostDevices = undefined
+    renderDialog()
+    expect(await screen.findByTestId("terminal-share-grant-dev-1")).toBeDisabled()
   })
 
   it("points at terminal settings when host remote access is off, closing itself", () => {

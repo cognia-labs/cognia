@@ -1,12 +1,11 @@
 /**
  * The remote-terminal grant flow shared by the paired-devices card and the
  * terminal share dialog (ADR-0133). Pins: provision → mirror → host ordering,
- * rollback when the host refuses, the biometric gate on the enabling side,
- * host-first read of grants with the mirror as fallback.
+ * rollback when the host refuses, the biometric gate on the enabling side.
  */
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
-import { act, renderHook, waitFor } from "@testing-library/react"
+import { act, renderHook } from "@testing-library/react"
 
 import companionMessages from "@/i18n/messages/en/mobile/companion.json"
 import { transport } from "@/lib/tauri"
@@ -14,9 +13,7 @@ import { getDb } from "@/lib/db/schema"
 import { addPairedDevice, listPairedDevices } from "@/lib/db/paired-devices"
 import {
   provisionTerminalHostDescriptor,
-  readDeviceGrants,
   setRemoteTerminalRustSide,
-  useDeviceGrants,
   useRemoteTerminalGrantToggle,
 } from "./use-remote-terminal-grant"
 
@@ -99,53 +96,6 @@ beforeEach(async () => {
 afterEach(() => {
   setTauri(false)
   jest.restoreAllMocks()
-})
-
-describe("readDeviceGrants / useDeviceGrants", () => {
-  it("returns undefined when the host cannot answer, and a map otherwise", async () => {
-    setTauri(true)
-
-    callSpy.mockImplementation(async (name: string) => {
-      if (name === "companion_list_device_grants") throw new Error("host unreachable")
-      return undefined as never
-    })
-    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
-    expect(await readDeviceGrants()).toBeUndefined()
-    expect(warn).toHaveBeenCalledWith("companion_list_device_grants failed", expect.any(Error))
-
-    callSpy.mockImplementation(async (name: string) => {
-      if (name === "companion_list_device_grants") return "nope" as never
-      return undefined as never
-    })
-    expect(await readDeviceGrants()).toBeUndefined()
-
-    callSpy.mockImplementation(async (name: string) => {
-      if (name === "companion_list_device_grants") {
-        return [{ deviceId: "dev-a", control: false, agentControl: false, terminal: true }] as never
-      }
-      return undefined as never
-    })
-    const grants = await readDeviceGrants()
-    expect(grants?.get("dev-a")?.terminal).toBe(true)
-
-    const { result } = renderHook(() => useDeviceGrants())
-    // Generous: the first Dexie open in a suite is slow on a loaded CI box.
-    await waitFor(() => expect(result.current.grants?.get("dev-a")?.terminal).toBe(true), {
-      timeout: 5_000,
-    })
-    callSpy.mockImplementation(async (name: string) => {
-      if (name === "companion_list_device_grants") {
-        return [
-          { deviceId: "dev-a", control: false, agentControl: false, terminal: false },
-        ] as never
-      }
-      return undefined as never
-    })
-    await act(async () => {
-      await result.current.refresh()
-    })
-    expect(result.current.grants?.get("dev-a")?.terminal).toBe(false)
-  })
 })
 
 describe("provisionTerminalHostDescriptor / setRemoteTerminalRustSide", () => {

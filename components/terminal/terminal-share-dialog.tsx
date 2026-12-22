@@ -39,10 +39,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Switch } from "@/components/ui/switch"
-import {
-  useDeviceGrants,
-  useRemoteTerminalGrantToggle,
-} from "@/hooks/companion/use-remote-terminal-grant"
+import { useRemoteTerminalGrantToggle } from "@/hooks/companion/use-remote-terminal-grant"
+import { useHostDeviceFacts } from "@/hooks/devices/use-host-device-facts"
 import { listPairedDevices } from "@/lib/db/paired-devices"
 import {
   mergeDevicesWithRoster,
@@ -107,18 +105,24 @@ export function TerminalShareDialog({
   const router = useRouter()
   const roster = useSessionRoster(sessionId)
   const devices = useLiveQuery(() => listDevices(), [listDevices], [] as PairedDeviceRow[])
-  const { grants, refresh: refreshGrants } = useDeviceGrants()
-  const toggleGrant = useRemoteTerminalGrantToggle(refreshGrants)
+  const { hostDevices, hostPersonUserId, refresh: refreshFacts } = useHostDeviceFacts()
+  const toggleGrant = useRemoteTerminalGrantToggle(refreshFacts)
   const remoteAccessEnabled = useSettingsStore(
     (state) => state.settings?.terminal?.host?.allowRemoteAccess === true
   )
   const [busyDeviceId, setBusyDeviceId] = React.useState<string | null>(null)
 
   const rows = React.useMemo(
-    () => mergeDevicesWithRoster(devices ?? [], grants, roster ?? { participants: [] }),
-    [devices, grants, roster]
+    () =>
+      mergeDevicesWithRoster(
+        devices ?? [],
+        { hostDevices, hostPersonUserId },
+        roster ?? { participants: [] }
+      ),
+    [devices, hostDevices, hostPersonUserId, roster]
   )
-  const canGrant = isTauri()
+  // Until the Host has answered, a restricted device looks like any other.
+  const canGrant = isTauri() && hostDevices !== undefined
 
   const onToggle = React.useCallback(
     async (row: (typeof rows)[number], next: boolean) => {
@@ -259,12 +263,20 @@ export function TerminalShareDialog({
                       ) : null}
                     </div>
                     <p className="text-[11px] text-muted-foreground">
-                      {row.terminalGranted ? t("devices.granted") : t("devices.notGranted")}
+                      {row.reasonKey === "restrictedDevice"
+                        ? t("devices.restricted")
+                        : row.reasonKey === "ownerMismatch"
+                          ? t("devices.ownerMismatch")
+                          : row.terminalGranted
+                            ? t("devices.granted")
+                            : t("devices.notGranted")}
                     </p>
                   </div>
                   <Switch
                     checked={row.terminalGranted}
-                    disabled={!canGrant || row.blocked || busyDeviceId === row.deviceId}
+                    disabled={
+                      !canGrant || !row.grantable || row.blocked || busyDeviceId === row.deviceId
+                    }
                     onCheckedChange={(next) => void onToggle(row, next)}
                     aria-label={t("devices.toggleAria", { label: row.label })}
                     data-testid={`terminal-share-grant-${row.deviceId}`}

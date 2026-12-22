@@ -349,9 +349,11 @@
         "components/devices/host-install/host-install-sheet.tsx",
         "hooks/devices/use-device-options.ts",
         "hooks/devices/use-execution-host-switch.tsx",
+        "hooks/devices/use-host-device-facts.ts",
         "lib/device/device-identity.ts",
         "lib/devices/build-device-rows.ts",
         "lib/devices/device-console-href.ts",
+        "lib/devices/grant-capabilities.ts",
         "lib/devices/placement-directory.ts",
         "lib/devices/types.ts"
       ]

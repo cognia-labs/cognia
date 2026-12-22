@@ -1,3 +1,4 @@
+import type { HostDeviceSummaryInput } from "@/lib/devices/types"
 import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 import type { TerminalParticipant } from "../types"
 import {
@@ -86,7 +87,50 @@ describe("projectRoster", () => {
   })
 })
 
+function hostDevice(overrides: Partial<HostDeviceSummaryInput> = {}): HostDeviceSummaryInput {
+  return {
+    deviceId: "dev-1",
+    displayName: "Phone",
+    role: "owner",
+    status: "active",
+    createdAt: 1,
+    updatedAt: 1,
+    capabilities: [],
+    ...overrides,
+  }
+}
+
 describe("mergeDevicesWithRoster", () => {
+  it("offers a restricted device no terminal, whatever the mirror says", () => {
+    const [row] = mergeDevicesWithRoster(
+      [device({ allowRemoteTerminal: true })],
+      { hostDevices: new Map([["dev-1", hostDevice({ role: "member", restricted: true })]]) },
+      { participants: [] }
+    )
+    expect(row).toMatchObject({
+      terminalGranted: false,
+      grantable: false,
+      reasonKey: "restrictedDevice",
+    })
+  })
+
+  it("reads somebody else's grant as off, and a Host-side suspension as blocked", () => {
+    const [row] = mergeDevicesWithRoster(
+      [device()],
+      {
+        hostPersonUserId: "usr_ada",
+        hostDevices: new Map([
+          [
+            "dev-1",
+            hostDevice({ userId: "usr_bob", status: "suspended", capabilities: ["terminal.open"] }),
+          ],
+        ]),
+      },
+      { participants: [] }
+    )
+    expect(row).toMatchObject({ terminalGranted: false, reasonKey: "ownerMismatch", blocked: true })
+  })
+
   it("prefers the host grant snapshot, falls back to the Dexie mirror, and flags attachment", () => {
     const rows = mergeDevicesWithRoster(
       [
@@ -95,7 +139,7 @@ describe("mergeDevicesWithRoster", () => {
         device({ deviceId: "dev-3", label: "Old", revokedAt: 5 }),
         device({ deviceId: "dev-4", label: "Paused", pausedAt: 5, allowRemoteTerminal: true }),
       ],
-      new Map([["dev-1", { terminal: true }]]),
+      { hostDevices: new Map([["dev-1", hostDevice({ capabilities: ["terminal.open"] })]]) },
       { participants: [desktop, phone] }
     )
     expect(rows.map((r) => [r.deviceId, r.terminalGranted, r.blocked, r.attached, r.role])).toEqual(
@@ -110,9 +154,13 @@ describe("mergeDevicesWithRoster", () => {
   })
 
   it("matches attachment by client id when the participant carries no deviceId", () => {
-    const rows = mergeDevicesWithRoster([device()], undefined, {
-      participants: [{ ...phone, deviceId: null, role: "controller" }],
-    })
+    const rows = mergeDevicesWithRoster(
+      [device()],
+      {},
+      {
+        participants: [{ ...phone, deviceId: null, role: "controller" }],
+      }
+    )
     expect(rows[0].attached).toBe(true)
     expect(rows[0].role).toBe("controller")
     expect(rows[0].terminalGranted).toBe(false)
@@ -123,7 +171,7 @@ describe("mergeDevicesWithRoster", () => {
     // grant would widen a device class the design keeps closed.
     const rows = mergeDevicesWithRoster(
       [device(), device({ deviceId: "browser-1", label: "Chrome", platform: "browser" })],
-      undefined,
+      {},
       { participants: [] }
     )
     expect(rows.map((row) => row.deviceId)).toEqual([device().deviceId])

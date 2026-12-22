@@ -20,6 +20,9 @@
  */
 
 import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
+import { pairedDeviceAccess } from "@/lib/devices/build-device-rows"
+import { isGrantEnabled } from "@/lib/devices/grant-capabilities"
+import type { DeviceGrantRow, HostDeviceSummaryInput } from "@/lib/devices/types"
 import type { SessionInfo, TerminalParticipant, TerminalParticipantRole } from "../types"
 
 /** Client id the desktop app attaches with (`ClientIdentity::local`). */
@@ -92,6 +95,10 @@ export interface ShareableDevice {
   platform: PairedDeviceRow["platform"]
   /** Whether the host currently lets this device open terminals. */
   terminalGranted: boolean
+  /** Whether the grant may be handed to this device at all (its class admits it). */
+  grantable: boolean
+  /** Why the switch reads as it does; a `devices.access.reason` key. */
+  reasonKey?: DeviceGrantRow["reasonKey"]
   /** Revoked or paused rows cannot be shared with until un-revoked / resumed. */
   blocked: boolean
   /** The device is attached to THIS session right now. */
@@ -100,12 +107,18 @@ export interface ShareableDevice {
   role: TerminalParticipantRole | null
 }
 
+/** What the Host says about its devices (`useHostDeviceFacts`). */
+export interface ShareHostFacts {
+  /** `null`/`undefined` when the Host could not be asked (yet): the mirror stands in. */
+  hostDevices?: ReadonlyMap<string, HostDeviceSummaryInput> | null
+  hostPersonUserId?: string
+}
+
 /**
- * Join the paired-device list with the host's grant snapshot and one session's
- * roster. `grants` is the host's authoritative per-device grant map (may be
- * `undefined` on shells that cannot ask the host, in which case the Dexie
- * mirror's `allowRemoteTerminal` is used — same fallback as the paired-devices
- * card). Pure; ordering is preserved from `devices`.
+ * Join the paired-device list with the Host's facts and one session's roster.
+ * Whether a device holds, or may be given, the terminal grant is decided by
+ * `pairedDeviceAccess`, the same decision the device console draws. Pure;
+ * ordering is preserved from `devices`.
  *
  * A paired browser extension is left out entirely. It holds exactly
  * `browser.submit` and `browser.read-own` (ADR-0154) and can never open a
@@ -114,7 +127,7 @@ export interface ShareableDevice {
  */
 export function mergeDevicesWithRoster(
   devices: readonly PairedDeviceRow[],
-  grants: ReadonlyMap<string, { terminal: boolean }> | undefined,
+  facts: ShareHostFacts,
   roster: Pick<SessionRoster, "participants">
 ): ShareableDevice[] {
   const byDevice = new Map<string, TerminalParticipant>()
@@ -122,21 +135,29 @@ export function mergeDevicesWithRoster(
     const deviceId = participant.deviceId ?? deviceIdOfClient(participant.clientId)
     if (deviceId) byDevice.set(deviceId, participant)
   }
-  return devices
-    .filter((row) => row.platform !== "browser")
-    .map((row) => {
-      const attached = byDevice.get(row.deviceId)
-      const grant = grants?.get(row.deviceId)
-      return {
+  return devices.flatMap((row) => {
+    const access = pairedDeviceAccess(
+      row,
+      facts.hostDevices?.get(row.deviceId),
+      facts.hostPersonUserId
+    )
+    const grant = access.grants.find((candidate) => candidate.id === "terminal")
+    if (access.isBrowser || !grant) return []
+    const attached = byDevice.get(row.deviceId)
+    return [
+      {
         deviceId: row.deviceId,
         label: row.label,
         platform: row.platform,
-        terminalGranted: grant ? grant.terminal : row.allowRemoteTerminal === true,
-        blocked: row.revokedAt !== undefined || row.pausedAt !== undefined,
+        terminalGranted: isGrantEnabled(grant),
+        grantable: grant.available,
+        ...(grant.reasonKey ? { reasonKey: grant.reasonKey } : {}),
+        blocked: access.adminState === "revoked" || access.adminState === "paused",
         attached: attached !== undefined,
         role: attached?.role ?? null,
-      }
-    })
+      },
+    ]
+  })
 }
 
 /**

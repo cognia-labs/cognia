@@ -71628,7 +71628,9 @@
         "empty": "No paired devices yet. Pair a phone or another Cognia to share with it.",
         "granted": "Can attach to terminals on this host",
         "notGranted": "Cannot attach — turn on to share",
+        "ownerMismatch": "Belongs to a different person than the one signed in here, so this host does not honour its grants.",
         "pair": "Pair a device",
+        "restricted": "Paired with a restricted invitation, so it cannot be given a terminal. Change its access in Devices.",
         "scope": "The grant applies to every terminal on this host, not just this session.",
         "title": "Paired devices",
         "toggleAria": "Allow {label} to attach to terminals"

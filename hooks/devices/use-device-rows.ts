@@ -47,7 +47,6 @@ import { executionWorkersAccess, listExecutionWorkers } from "@/lib/fleet/execut
 import { listUsers } from "@/lib/db/identity"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { subscribeCompanionHostLabels } from "@/lib/companion/host-orchestration"
-import { readHostPerson } from "@/lib/identity/host-person"
 import { listPairedDevices } from "@/lib/db/paired-devices"
 import { detectLocalCapabilities } from "@/lib/platform/capabilities"
 import { detectPlatform } from "@/lib/platform/detect"
@@ -68,6 +67,7 @@ import {
 import { selectSavedSshHosts } from "@/lib/terminal/saved-ssh-hosts"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 import { useSettingsStore } from "@/stores/settings"
+import { readHostDevices, readHostPersonId } from "@/hooks/devices/use-host-device-facts"
 import { useSandboxConnections } from "@/hooks/automation/use-sandbox-connections"
 import { useSandboxRuntimeAvailability } from "@/hooks/sandbox/use-sandbox-runtime-availability"
 import { useHostingState } from "@/hooks/platform/use-hosting-state"
@@ -104,17 +104,6 @@ export interface UseDeviceRowsResult {
   refresh: () => Promise<void>
 }
 
-async function readHostDevices(): Promise<Map<string, HostDeviceSummaryInput> | null> {
-  if (!isTauri()) return null
-  try {
-    const rows = await transport.call<HostDeviceSummaryInput[]>("companion_list_devices")
-    if (!Array.isArray(rows)) return null
-    return new Map(rows.map((row) => [row.deviceId, row]))
-  } catch {
-    return null
-  }
-}
-
 /**
  * `usr_…` → display name, from the ADR-0149 identity projection.
  *
@@ -139,26 +128,6 @@ async function readOwnerNames(
   } catch {
     // The console falls back to the raw id, which still answers "whose?".
     return new Map()
-  }
-}
-
-/**
- * The person signed in on THIS host — ADR-0149 §5 step two.
- *
- * Read from the host rather than from the renderer's own sign-in state,
- * because `host_bindings.user_id` is the value the capability query actually
- * joins against. Asking the renderer would risk the console explaining a
- * decision the host is not making.
- *
- * `undefined` off the desktop and whenever nobody has signed in, which is the
- * common state and means ownership decides nothing.
- */
-async function readHostPersonId(): Promise<string | undefined> {
-  try {
-    const person = await readHostPerson(getActiveAccountId())
-    return person?.userId ?? undefined
-  } catch {
-    return undefined
   }
 }
 

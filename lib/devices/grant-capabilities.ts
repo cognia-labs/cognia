@@ -122,16 +122,6 @@ export interface GrantEvidence {
    * when the host could not be asked — off-Tauri, or the call failed.
    */
   hostCapabilities?: readonly string[]
-  /**
-   * The host's all-of verdict per grant, from `companion_list_device_grants`.
-   * Used when {@link hostCapabilities} is unavailable.
-   */
-  hostVerdict?: {
-    control: boolean
-    agentControl: boolean
-    terminal: boolean
-    sshFiles: boolean
-  }
   /** The Dexie mirror bits. The last fallback, and never authoritative. */
   mirror: {
     control: boolean
@@ -272,17 +262,6 @@ export function buildGrantRows(evidence: GrantEvidence): DeviceGrantRow[] {
         state: stateFromCapabilities(capabilities, held),
         capabilities,
         heldCapabilities,
-        available: true,
-      }
-    }
-
-    if (evidence.hostVerdict) {
-      const granted = evidence.hostVerdict[kind]
-      return {
-        id,
-        state: granted ? "granted" : "denied",
-        capabilities,
-        heldCapabilities: granted ? capabilities : [],
         available: true,
       }
     }

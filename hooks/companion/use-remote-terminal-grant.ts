@@ -12,7 +12,7 @@
  * switches did. Extracted here rather than duplicated.
  */
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
@@ -21,14 +21,6 @@ import { useBiometricBlockReason } from "@/hooks/use-biometric-block-reason"
 import { useBiometricGuard } from "@/hooks/use-biometric-guard"
 import { transport } from "@/lib/tauri"
 import type { TerminalHostDescriptor } from "@cognia/plugin-contract/types/mobile/paired-device"
-
-/** Which elevated grants a device holds, as reported by the host's SecurityStore. */
-export interface DeviceGrantSummary {
-  deviceId: string
-  control: boolean
-  agentControl: boolean
-  terminal: boolean
-}
 
 /**
  * Flip the host's `terminal.open` grant for one device.
@@ -69,59 +61,6 @@ export async function provisionTerminalHostDescriptor(
     throw new Error("terminal host did not return a descriptor")
   }
   return status.descriptor
-}
-
-/**
- * Read the elevated grants from the host rather than the Dexie mirror.
- *
- * The mirror is written alongside each toggle, but it is not the authority —
- * the host's SecurityStore is, and it also moves when a device is enrolled
- * (owner devices start with the full set) or when the `cognia-server devices`
- * CLI is used. Rendering the mirror would put the switch position and the
- * permission it describes out of sync, which is the same class of bug as a
- * toggle writing a store nobody reads.
- *
- * Falls back to the mirror (`undefined`) when the host cannot be asked. That
- * is the transport's answer, not a shell check: `companion_list_device_grants`
- * is `target: "client"`, so a companion or web shell rejects it locally
- * without a round trip and the catch below turns the rejection into the same
- * `undefined`. One less `isTauri()` standing between a caller and a transport
- * that already knows.
- */
-export async function readDeviceGrants(): Promise<Map<string, DeviceGrantSummary> | undefined> {
-  try {
-    const rows = await transport.call<DeviceGrantSummary[]>("companion_list_device_grants")
-    // A host that answers with nothing is not an error — it just cannot tell
-    // us, so fall back to the mirror rather than rendering every grant off.
-    return Array.isArray(rows) ? new Map(rows.map((row) => [row.deviceId, row])) : undefined
-  } catch (err) {
-    // Showing the mirror is better than showing nothing, but never silently:
-    // a stale switch is exactly what this hook exists to prevent.
-    console.warn("companion_list_device_grants failed", err)
-    return undefined
-  }
-}
-
-export function useDeviceGrants(): {
-  grants: Map<string, DeviceGrantSummary> | undefined
-  refresh: () => Promise<void>
-} {
-  const [grants, setGrants] = useState<Map<string, DeviceGrantSummary> | undefined>(undefined)
-  const refresh = useCallback(async () => {
-    setGrants(await readDeviceGrants())
-  }, [])
-  useEffect(() => {
-    // Settled in the callback rather than the effect body, and dropped if the
-    // consumer unmounts first.
-    let cancelled = false
-    void readDeviceGrants().then((next) => {
-      if (!cancelled) setGrants(next)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [])
-  return { grants, refresh }
 }
 
 /**

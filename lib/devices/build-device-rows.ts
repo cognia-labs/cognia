@@ -33,6 +33,7 @@ import type { Platform } from "@/lib/platform/detect"
 import type {
   BuildDeviceRowsInput,
   DeviceAdminState,
+  DeviceGrantRow,
   DeviceReachability,
   DeviceRow,
   DeviceWanSummary,
@@ -232,8 +233,26 @@ export function buildDeviceWan(
   return { ...base, state: "dormant", canWake: true }
 }
 
-function buildPairedDeviceRow(row: PairedDeviceRow, input: BuildDeviceRowsInput): DeviceRow {
-  const hostDevice = input.hostDevices?.get(row.deviceId)
+/** What a paired device may be granted here, and where its lifecycle stands. */
+export interface PairedDeviceAccess {
+  isBrowser: boolean
+  adminState: DeviceAdminState
+  /** The Host and the local mirror disagree about the lifecycle state. */
+  adminStateConflict: boolean
+  grants: DeviceGrantRow[]
+}
+
+/**
+ * The one decision every surface that offers a grant switch draws from: the
+ * device console and the terminal share dialog. A surface that reads the
+ * mirror or a bare "granted" bit instead offers switches the Host refuses, to
+ * a restricted device (ADR-0245 §1) or somebody else's (ADR-0149 §5).
+ */
+export function pairedDeviceAccess(
+  row: PairedDeviceRow,
+  hostDevice: HostDeviceSummaryInput | undefined,
+  hostPersonUserId: string | undefined
+): PairedDeviceAccess {
   // A browser extension holds exactly its own two capabilities and nothing a
   // grant switch could add; the store would accept an assignable grant for it,
   // so the console must not offer one. Its lifecycle — pause, resume, revoke —
@@ -243,13 +262,6 @@ function buildPairedDeviceRow(row: PairedDeviceRow, input: BuildDeviceRowsInput)
   const mirror = mirrorAdminState(row)
   const hostState = hostDevice ? adminStateFromHostStatus(hostDevice.status) : undefined
   const adminState = hostState && hostState !== "unknown" ? hostState : mirror
-  const presence = input.presence?.get(row.deviceId)
-
-  const liveness: PlacementLiveness = {
-    online: adminState === "active",
-    lastSeenAt: row.lastSeenAt,
-    source: presence?.eventPlane === "ready" ? "socket" : "request",
-  }
 
   const evidence: GrantEvidence = {
     hostCapabilities: hostDevice?.capabilities,
@@ -263,8 +275,31 @@ function buildPairedDeviceRow(row: PairedDeviceRow, input: BuildDeviceRowsInput)
     revoked: adminState === "revoked",
     // ADR-0149 §5 step two. The host re-decides this per request; the mirror
     // exists so the console can explain a switch it is drawing as off.
-    ownerSuspended: !ownerPermits(input.hostPersonUserId, hostDevice?.userId),
+    ownerSuspended: !ownerPermits(hostPersonUserId, hostDevice?.userId),
     restricted: hostDevice?.restricted === true,
+  }
+
+  return {
+    isBrowser,
+    adminState,
+    adminStateConflict: hostState !== undefined && hostState !== mirror,
+    grants: isBrowser ? [] : buildGrantRows(evidence),
+  }
+}
+
+function buildPairedDeviceRow(row: PairedDeviceRow, input: BuildDeviceRowsInput): DeviceRow {
+  const hostDevice = input.hostDevices?.get(row.deviceId)
+  const { isBrowser, adminState, adminStateConflict, grants } = pairedDeviceAccess(
+    row,
+    hostDevice,
+    input.hostPersonUserId
+  )
+  const presence = input.presence?.get(row.deviceId)
+
+  const liveness: PlacementLiveness = {
+    online: adminState === "active",
+    lastSeenAt: row.lastSeenAt,
+    source: presence?.eventPlane === "ready" ? "socket" : "request",
   }
 
   // No platform matrix for a browser, for the reason a worker has none: what it
@@ -302,7 +337,7 @@ function buildPairedDeviceRow(row: PairedDeviceRow, input: BuildDeviceRowsInput)
         }
       : {}),
     adminState,
-    adminStateConflict: hostState !== undefined && hostState !== mirror ? true : undefined,
+    adminStateConflict: adminStateConflict ? true : undefined,
     reachability: deriveReachability(liveness, presence?.eventPlane === "ready", input.now),
     liveness,
     lastSeenAt: row.lastSeenAt,
@@ -310,7 +345,7 @@ function buildPairedDeviceRow(row: PairedDeviceRow, input: BuildDeviceRowsInput)
     capabilities,
     capabilitiesReportedAt: row.capabilitiesReportedAt,
     capabilityReportMissing: !isBrowser && row.capabilitiesReportedAt === undefined,
-    grants: isBrowser ? [] : buildGrantRows(evidence),
+    grants,
     wan: buildDeviceWan(row, input, adminState),
     presence,
     placement: buildDevicePlacement({
