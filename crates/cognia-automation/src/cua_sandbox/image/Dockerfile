@@ -14,6 +14,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # so the published managed image is built exactly as before.
 ARG PIP_INDEX_URL
 
+COPY requirements.txt /opt/cognia-desktop/requirements.txt
+
 # Debian's Chromium and X11 desktop packages support both arm64 and amd64.
 # The pinned legacy computer-server speaks the protocol Cognia implements;
 # Driver/spacesd is deliberately not substituted for that API.
@@ -22,7 +24,8 @@ RUN apt-get update \
       bubblewrap ca-certificates chromium dbus-x11 fonts-dejavu fonts-noto-color-emoji \
       git nodejs npm gosu openbox xterm xvfb x11-utils x11-xserver-utils xclip \
       gcc libc6-dev linux-libc-dev libx11-6 libxtst6 libxrandr2 libxinerama1 \
-    && pip install --no-cache-dir 'cua-computer-server[linux]==0.3.46' \
+    && pip install --no-cache-dir --no-deps -r /opt/cognia-desktop/requirements.txt \
+    && pip check \
     && apt-get purge -y --auto-remove gcc libc6-dev linux-libc-dev \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 1000 --shell /bin/bash cua \
@@ -41,6 +44,11 @@ COPY startup.py /opt/cognia-desktop/startup.py
 COPY server.py /opt/cognia-desktop/server.py
 COPY entrypoint.sh /usr/local/bin/cognia-desktop
 COPY menu.xml /opt/cognia-desktop/menu.xml
+# A server that cannot be imported must fail the build, not the first start.
+RUN Xvfb :99 -screen 0 640x480x24 -nolisten tcp & \
+    for _ in $(seq 100); do xdpyinfo >/dev/null 2>&1 && break; sleep 0.1; done; \
+    HOME=/tmp/import-check python3 -c "from computer_server.main import app" \
+    && kill $! && rm -rf /tmp/import-check /tmp/.X99-lock /tmp/.X11-unix
 RUN chmod 0755 /usr/local/bin/cognia-desktop \
     && mkdir -p /opt/cognia-desktop/qualification \
     && printf '%s\n' '{"private":true,"scripts":{"qualification":"/usr/local/bin/cognia-desktop-guest qualification-workload"}}' > /opt/cognia-desktop/qualification/package.json \

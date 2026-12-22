@@ -11,7 +11,7 @@ The implemented adapter is `docker:computer-server`. E2B Desktop, Cua Cloud and 
 
 ## Runtime and image
 
-The default `cognia-cua-desktop:0.3.46-1` image is built on first provisioning from resources embedded in `crates/cognia-automation/src/cua_sandbox/image/`. It uses a digest-pinned Python base, native Debian Chromium, Openbox, Xvfb, xterm and `cua-computer-server==0.3.46`. First setup requires network access to the image/package registries and adequate disk space. The recipe supports ARM64 and AMD64; the recorded real-desktop acceptance was run on ARM64.
+The default `cognia-cua-desktop:0.3.46-3` image is built on first provisioning from resources embedded in `crates/cognia-automation/src/cua_sandbox/image/`. It uses a digest-pinned Python base, native Debian Chromium, Openbox, Xvfb, xterm and `cua-computer-server==0.3.46`. First setup requires network access to the image/package registries and adequate disk space. The recipe supports ARM64 and AMD64; the recorded real-desktop acceptance was run on ARM64.
 
 The root filesystem is read-only. Runtime directories use tmpfs; `/home/cua` uses an anonymous persistent volume. The default policy drops capabilities before explicitly restoring the small set needed by startup, enables no-new-privileges and limits process count. CPU and memory limits are optional. A configured workspace bind mount intentionally exposes that host directory to the guest.
 

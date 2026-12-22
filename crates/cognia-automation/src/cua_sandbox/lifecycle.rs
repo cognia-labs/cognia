@@ -331,11 +331,17 @@ async fn docker(args: &[&str], what: &str) -> Result<String> {
 
 const IMAGE_ID_LABEL: &str = "cognia.cua.image-id";
 const IMAGE_REFERENCE_LABEL: &str = "cognia.cua.image-reference";
-pub const BUILTIN_DESKTOP_IMAGE: &str = "cognia-cua-desktop:0.3.46-2";
+pub const BUILTIN_DESKTOP_IMAGE: &str = "cognia-cua-desktop:0.3.46-3";
+/// Built without pinned dependencies: one built after FastAPI dropped an
+/// argument the server passes cannot start, and nothing tells it from a good one.
+const LEGACY_DESKTOP_IMAGE: &str = "cognia-cua-desktop:0.3.46-2";
 /// The opt-in Selkies variant, layered on the built-in image and only ever
 /// built locally: its encoder wheel bundles GPL x264, x265 and FFmpeg.
-pub const SELKIES_DESKTOP_IMAGE: &str = "cognia-cua-desktop:0.3.46-2-selkies-2.0.0-2";
-const LEGACY_SELKIES_DESKTOP_IMAGE: &str = "cognia-cua-desktop:0.3.46-2-selkies-2.0.0";
+pub const SELKIES_DESKTOP_IMAGE: &str = "cognia-cua-desktop:0.3.46-3-selkies-2.0.0-2";
+const LEGACY_SELKIES_DESKTOP_IMAGES: [&str; 2] = [
+    "cognia-cua-desktop:0.3.46-2-selkies-2.0.0",
+    "cognia-cua-desktop:0.3.46-2-selkies-2.0.0-2",
+];
 
 fn builtin_image_context() -> Result<tempfile::TempDir> {
     let context = tempfile::Builder::new()
@@ -344,6 +350,7 @@ fn builtin_image_context() -> Result<tempfile::TempDir> {
         .map_err(|e| backend_err(format!("could not prepare desktop build context: {e}")))?;
     for (name, content) in [
         ("Dockerfile", include_str!("image/Dockerfile")),
+        ("requirements.txt", include_str!("image/requirements.txt")),
         ("entrypoint.sh", include_str!("image/entrypoint.sh")),
         ("startup.py", include_str!("image/startup.py")),
         ("server.py", include_str!("image/server.py")),
@@ -365,6 +372,10 @@ fn selkies_image_context() -> Result<tempfile::TempDir> {
         .map_err(|e| backend_err(format!("could not prepare desktop build context: {e}")))?;
     for (name, content) in [
         ("Dockerfile", include_str!("image/selkies/Dockerfile")),
+        (
+            "selkies-requirements.txt",
+            include_str!("image/selkies/selkies-requirements.txt"),
+        ),
         (
             "selkies-startup.py",
             include_str!("image/selkies/selkies-startup.py"),
@@ -505,10 +516,10 @@ async fn pinned_spec(spec: &SpawnSpec) -> Result<PinnedImage> {
 async fn pinned_spec_with(spec: &SpawnSpec, executable: &std::ffi::OsStr) -> Result<PinnedImage> {
     // Old saved configurations get the repaired recipe on recreation. Running
     // containers retain their pinned image; never replace them in place.
-    let requested_image = if spec.image == LEGACY_SELKIES_DESKTOP_IMAGE {
-        SELKIES_DESKTOP_IMAGE
-    } else {
-        &spec.image
+    let requested_image = match spec.image.as_str() {
+        LEGACY_DESKTOP_IMAGE => BUILTIN_DESKTOP_IMAGE,
+        image if LEGACY_SELKIES_DESKTOP_IMAGES.contains(&image) => SELKIES_DESKTOP_IMAGE,
+        image => image,
     };
     let inspect_args = [
         "image",
@@ -1545,6 +1556,7 @@ print('anonymous-upload-clean')
             ("requested:tag", true),
             ("requested:tag", false),
             (BUILTIN_DESKTOP_IMAGE, true),
+            (LEGACY_DESKTOP_IMAGE, true),
         ] {
             let directory = tempfile::tempdir().unwrap();
             let executable = directory.path().join("fake-docker");
@@ -1555,8 +1567,9 @@ print('anonymous-upload-clean')
 import sys,json,os
 with open({log:?},'a') as log: log.write(json.dumps(sys.argv[1:])+'\n')
 if sys.argv[1] == 'build':
- assert set(os.listdir(sys.argv[-1])) == {{'Dockerfile','entrypoint.sh','startup.py','server.py','menu.xml'}}
- assert 'cua-computer-server[linux]==0.3.46' in open(os.path.join(sys.argv[-1],'Dockerfile')).read()
+ assert set(os.listdir(sys.argv[-1])) == {{'Dockerfile','requirements.txt','entrypoint.sh','startup.py','server.py','menu.xml'}}
+ pins = open(os.path.join(sys.argv[-1],'requirements.txt')).read()
+ assert 'cua-computer-server==0.3.46' in pins and 'fastapi==0.142.' in pins
 if sys.argv[1] in ['pull','build']:
  open({state:?},'w').close()
  sys.exit(0)
@@ -1578,6 +1591,12 @@ sys.exit(1)
             std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
             let mut requested = spec(ContainerPolicy::default());
             requested.image = requested_image.into();
+            // A saved connection naming the unpinned image gets the current one.
+            let requested_image = if requested_image == LEGACY_DESKTOP_IMAGE {
+                BUILTIN_DESKTOP_IMAGE
+            } else {
+                requested_image
+            };
             let result = pinned_spec_with(&requested, executable.as_os_str()).await;
             let calls: Vec<Vec<String>> = std::fs::read_to_string(&log)
                 .unwrap()
@@ -1645,10 +1664,11 @@ if sys.argv[1] == 'build':
  tag = sys.argv[sys.argv.index('--tag')+1]
  files = set(os.listdir(sys.argv[-1]))
  if 'selkies' in tag:
-  assert files == {{'Dockerfile','selkies-startup.py','selkies-entrypoint.sh','sitecustomize.py','prepare-web-root.py','stream-health.js'}}, files
+  assert files == {{'Dockerfile','selkies-requirements.txt','selkies-startup.py','selkies-entrypoint.sh','sitecustomize.py','prepare-web-root.py','stream-health.js'}}, files
   assert os.path.exists(os.path.join(built, 'base')), 'base must be built first'
   dockerfile = open(os.path.join(sys.argv[-1],'Dockerfile')).read()
-  assert "'selkies==2.0.0'" in dockerfile and 'cognia.cua.selkies="2.0.0"' in dockerfile
+  assert 'selkies==2.0.0' in open(os.path.join(sys.argv[-1],'selkies-requirements.txt')).read()
+  assert 'cognia.cua.selkies="2.0.0"' in dockerfile
   open(os.path.join(built, 'variant'),'w').close()
  else:
   open(os.path.join(built, 'base'),'w').close()
@@ -1667,7 +1687,7 @@ sys.exit(1)
         std::fs::write(&executable, script).unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut requested = spec(ContainerPolicy::default());
-        requested.image = LEGACY_SELKIES_DESKTOP_IMAGE.into();
+        requested.image = LEGACY_SELKIES_DESKTOP_IMAGES[0].into();
         let pinned = pinned_spec_with(&requested, executable.as_os_str())
             .await
             .unwrap();

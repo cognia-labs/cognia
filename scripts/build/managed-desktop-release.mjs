@@ -24,7 +24,7 @@ export const PINNED_RELEASE_DIR = "src-tauri/resources/managed-desktop"
  * and Host/guest compatibility is still pinned by recipe and protocol.
  */
 export const SOURCE_INPUTS = Object.freeze([
-  ...["Dockerfile", "entrypoint.sh", "startup.py", "server.py", "menu.xml"].map(
+  ...["Dockerfile", "requirements.txt", "entrypoint.sh", "startup.py", "server.py", "menu.xml"].map(
     (name) => `${IMAGE_CONTEXT}/${name}`
   ),
   "crates/cognia-automation/src/cua_sandbox/managed/handoff_guest.py",
@@ -165,16 +165,23 @@ export function checkPinnedRelease(root = ROOT) {
 
 export function verifyImageSources(root = ROOT) {
   const dockerfile = readFileSync(resolve(root, IMAGE_CONTEXT, "Dockerfile"), "utf8")
+  const requirements = readFileSync(resolve(root, IMAGE_CONTEXT, "requirements.txt"), "utf8")
   const server = readFileSync(resolve(root, IMAGE_CONTEXT, "server.py"), "utf8")
   if (!/^FROM \S+@sha256:[0-9a-f]{64}$/m.test(dockerfile)) {
     throw new Error("Managed desktop base image must remain digest pinned")
   }
   if (
-    !dockerfile.includes(`'cua-computer-server[linux]==${RELEASE_IDENTITY.serverVersion}'`) ||
+    !requirements.split("\n").includes(`cua-computer-server==${RELEASE_IDENTITY.serverVersion}`) ||
     !dockerfile.includes(`cognia.cua.protocol="${RELEASE_IDENTITY.protocol}"`) ||
     !dockerfile.includes(`cognia.cua.recipe="${RELEASE_IDENTITY.recipeRevision}"`)
   ) {
     throw new Error("Release identity does not match the desktop image recipe")
+  }
+  if (
+    !dockerfile.includes("--no-deps -r /opt/cognia-desktop/requirements.txt") ||
+    requirements.split("\n").some((line) => line && !/^(#.*|[\w.-]+==[\w.+!-]+)$/.test(line))
+  ) {
+    throw new Error("Managed desktop Python packages must all be pinned")
   }
   if (!dockerfile.includes("dpkg-query -W git nodejs npm")) {
     throw new Error("Managed desktop handoff image must verify git, nodejs and npm")

@@ -83,8 +83,10 @@ test("recipe drift and mutable base prevent publication of a stale manifest", ()
   mkdirSync(context, { recursive: true })
   const dockerfile = readFileSync(resolve(ROOT, IMAGE_CONTEXT, "Dockerfile"), "utf8")
   const server = readFileSync(resolve(ROOT, IMAGE_CONTEXT, "server.py"), "utf8")
+  const requirements = readFileSync(resolve(ROOT, IMAGE_CONTEXT, "requirements.txt"), "utf8")
   try {
     writeFileSync(join(context, "server.py"), server)
+    writeFileSync(join(context, "requirements.txt"), requirements)
     writeFileSync(
       join(context, "Dockerfile"),
       dockerfile.replace('cognia.cua.recipe="8"', 'cognia.cua.recipe="7"')
@@ -95,6 +97,15 @@ test("recipe drift and mutable base prevent publication of a stale manifest", ()
     writeFileSync(join(context, "Dockerfile"), dockerfile.replace("test -x /usr/bin/xclip", "test -x /usr/bin/true"))
     assert.throws(() => verifyImageSources(root), /clipboard tool/)
     writeFileSync(join(context, "Dockerfile"), dockerfile)
+    for (const [from, to, refusal] of [
+      ["cua-computer-server==0.3.46", "cua-computer-server==0.3.47", /identity/],
+      [/^fastapi==.*$/m, "fastapi>=0.111.0", /must all be pinned/],
+    ]) {
+      writeFileSync(join(context, "requirements.txt"), requirements.replace(from, to))
+      assert.throws(() => verifyImageSources(root), refusal)
+    }
+    writeFileSync(join(context, "requirements.txt"), requirements)
+    assert.doesNotThrow(() => verifyImageSources(root))
     writeFileSync(
       join(context, "server.py"),
       server.replace('"recipeRevision": "8"', '"recipeRevision": "7"')
@@ -190,7 +201,7 @@ test("the source digest covers tracked guest inputs only and moves with any of t
   try {
     const first = computeSourceDigest(root)
     assert.match(first.sourceDigest, /^sha256:[0-9a-f]{64}$/)
-    assert.equal(first.files, 8)
+    assert.equal(first.files, 9)
     writeFileSync(join(root, "untracked-note.txt"), "changed\n")
     assert.deepEqual(computeSourceDigest(root), first)
     writeFileSync(join(root, "crates/cognia-desktop-guest/src/lib.rs"), "// changed guest\n")

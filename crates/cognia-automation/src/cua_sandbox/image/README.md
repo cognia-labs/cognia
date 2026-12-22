@@ -1,6 +1,6 @@
 # Built-in Linux desktop
 
-`cognia-cua-desktop:0.3.46-2` is built locally from these embedded resources on
+`cognia-cua-desktop:0.3.46-3` is built locally from these embedded resources on
 first provisioning. The pinned multi-platform Python 3.12 base supports native
 arm64 and amd64 builds. Debian installs Openbox, Xvfb, a terminal and Chromium;
 the official `cua-computer-server[linux]==0.3.46` package serves the existing
@@ -11,6 +11,14 @@ anonymous `/home/cua` volume, tmpfs runtime directories, dropped capabilities,
 non-root `cua` execution channel and loopback-only published port. Chromium's
 inner sandbox is disabled because this container policy forbids privilege
 escalation; the Docker container remains its isolation boundary.
+
+Every Python package is pinned in `requirements.txt` and installed without
+dependency resolution. Upstream leaves its own dependencies open, and FastAPI
+releases from mid-October 2026 reject an argument the server passes, so an
+unpinned build produced a desktop that could not start. The build now also
+imports the server once and fails if it cannot. Saved connections that name the
+earlier `cognia-cua-desktop:0.3.46-2` get the current image when their sandbox is
+recreated.
 
 The native upstream Linux handler supports screenshot and coordinate input.
 Its accessibility tree is a placeholder upstream, so this image does not claim
@@ -42,7 +50,7 @@ and the actual desktop/import/acceptance paths. The base Docker build alone
 does not package that guard and cannot start managed mode. Production managed
 desktops remain dormant until the exact release passes native qualification.
 
-Build: `docker build -t cognia-cua-desktop:0.3.46-2 .`
+Build: `docker build -t cognia-cua-desktop:0.3.46-3 .`
 
 Sources verified 2026-10-03:
 
@@ -68,7 +76,7 @@ These implementation paths remain dormant until exact-image qualification.
 
 ## Selkies variant (ADR-0234 Phase 4)
 
-`selkies/` builds `cognia-cua-desktop:0.3.46-2-selkies-2.0.0-2` on top of the
+`selkies/` builds `cognia-cua-desktop:0.3.46-3-selkies-2.0.0-2` on top of the
 built-in image. A sandbox only gets it when the user turns on its Selkies switch
 after the licence notice. It is built on first start from the public `selkies==2.0.0`,
 `pixelflux==2.1.0` and `pcmflux==2.1.0` wheels. The `pixelflux` wheel bundles GPL
@@ -115,7 +123,7 @@ before the lease is released or the agent acts.
 against code running as `cua`: that code can already reach the X display. It
 keeps other processes on the host from using the published port.
 
-Build by hand: `docker build --build-arg BASE_IMAGE=cognia-cua-desktop:0.3.46-2 -t cognia-cua-desktop:0.3.46-2-selkies-2.0.0-2 selkies`
+Build by hand: `docker build --build-arg BASE_IMAGE=cognia-cua-desktop:0.3.46-3 -t cognia-cua-desktop:0.3.46-3-selkies-2.0.0-2 selkies`
 
 **Package mirror.** Both Dockerfiles take an optional build argument for a PyPI
 mirror: `PIP_INDEX_URL` for the base, `UV_DEFAULT_INDEX` for the variant. Unset,
@@ -129,11 +137,11 @@ https://docs.selkies.io/latest/secure-mode ,
 https://github.com/selkies-project/pixelflux/blob/1ebcb0a10a96caeba20e1ad09be47cc018a55238/LICENSES.md
 
 **Existing containers.** The repaired variant is tagged
-`cognia-cua-desktop:0.3.46-2-selkies-2.0.0-2`. Existing running containers keep
+`cognia-cua-desktop:0.3.46-3-selkies-2.0.0-2`. Existing running containers keep
 their immutable image and are never replaced automatically. Old images that do
 not advertise health protocol 1 keep their stream and show an upgrade notice;
 the client does not impose unsupported heartbeat deadlines. Back up any files
 that must survive, then recreate the sandbox with the revised variant to obtain
 both the guest bridge and supervisor recovery. Recreating a saved configuration
-with the old built-in Selkies tag resolves to the repaired recipe. Custom images
+with an old built-in Selkies tag resolves to the repaired recipe. Custom images
 must explicitly include the compatible bridge before declaring the health label.

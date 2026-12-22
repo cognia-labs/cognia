@@ -43,6 +43,7 @@ test("stages only reviewed inputs and an executable; refuses replacement and sym
     assert.match(readFileSync(join(output, "Dockerfile"), "utf8"), /COPY --chmod=0444 handoff-import.py/ )
     assert.match(readFileSync(join(output, "Dockerfile"), "utf8"), /cognia\.cua\.recipe="8"/)
     assert.match(readFileSync(join(output, "Dockerfile"), "utf8"), /test -x \/usr\/bin\/xclip/)
+    assert.match(readFileSync(join(output, "requirements.txt"), "utf8"), /^fastapi==/m)
     assert.match(readFileSync(join(output, "entrypoint.sh"), "utf8"), /test -x \/usr\/bin\/xclip/)
     assert.match(readFileSync(join(output, "handoff-import.py"), "utf8"), /def import_source/ )
     assert.throws(() => stageManagedDesktopContext(binary, output))

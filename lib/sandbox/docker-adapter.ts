@@ -36,7 +36,7 @@ import {
 } from "./lifecycle-contract"
 
 /** Built from the desktop recipe embedded in the native lifecycle module. */
-export const DEFAULT_DOCKER_SANDBOX_IMAGE = "cognia-cua-desktop:0.3.46-2"
+export const DEFAULT_DOCKER_SANDBOX_IMAGE = "cognia-cua-desktop:0.3.46-3"
 
 /**
  * The opt-in Selkies variant (ADR-0234), layered on the built-in image
@@ -44,7 +44,7 @@ export const DEFAULT_DOCKER_SANDBOX_IMAGE = "cognia-cua-desktop:0.3.46-2"
  * and FFmpeg, so Cognia never publishes it. Mirrors
  * `cua_sandbox::lifecycle::SELKIES_DESKTOP_IMAGE`.
  */
-export const SELKIES_DOCKER_SANDBOX_IMAGE = "cognia-cua-desktop:0.3.46-2-selkies-2.0.0-2"
+export const SELKIES_DOCKER_SANDBOX_IMAGE = "cognia-cua-desktop:0.3.46-3-selkies-2.0.0-2"
 
 /** Side channel for values a lifecycle call discovers, e.g. the mapped port. */
 export type DockerAdapterOutcome = import("./lifecycle-contract").SandboxAdapterOutcome

@@ -141,7 +141,7 @@ test("a running container does not imply a usable desktop or execution channel",
 })
 
 it("pins the authenticated computer-server recipe revision", () => {
-  expect(DEFAULT_DOCKER_SANDBOX_IMAGE).toBe("cognia-cua-desktop:0.3.46-2")
+  expect(DEFAULT_DOCKER_SANDBOX_IMAGE).toBe("cognia-cua-desktop:0.3.46-3")
 })
 
 it("names the Selkies variant after the base image it is layered on", () => {

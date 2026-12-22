@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url"
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const IMAGE = "crates/cognia-automation/src/cua_sandbox/image"
-const INPUTS = ["Dockerfile", "entrypoint.sh", "startup.py", "server.py", "menu.xml"]
+const INPUTS = ["Dockerfile", "requirements.txt", "entrypoint.sh", "startup.py", "server.py", "menu.xml"]
 
 export function verifyGuestExecutable(bytes) {
   if (
