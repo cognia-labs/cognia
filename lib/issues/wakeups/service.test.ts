@@ -20,6 +20,11 @@ const mockScheduler = {
 }
 jest.mock("@/lib/scheduler/task-scheduler", () => ({ getTaskScheduler: () => mockScheduler }))
 
+const mockReleaseHeldIssueWakeup = jest.fn(async (_taskId: string): Promise<string[]> => [])
+jest.mock("./executor", () => ({
+  releaseHeldIssueWakeup: (taskId: string) => mockReleaseHeldIssueWakeup(taskId),
+}))
+
 const mockAuthorize = jest.fn()
 jest.mock("@/lib/scheduler/write-authority", () => ({
   authorizeTaskWrite: (...args: unknown[]) => mockAuthorize(...args),
@@ -245,6 +250,17 @@ describe("pausing and resuming", () => {
     expect(mockScheduler.resumeTask).not.toHaveBeenCalled()
   })
 
+  it("sends out what a rule held while it was paused once it is resumed", async () => {
+    const issue = await makeIssue()
+    const task = await addRule(issue.id)
+    await setIssueWakeupEnabled(task.id, false, { source: "user" })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(mockReleaseHeldIssueWakeup).not.toHaveBeenCalled()
+    await setIssueWakeupEnabled(task.id, true, { source: "user" })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(mockReleaseHeldIssueWakeup).toHaveBeenCalledWith(task.id)
+  })
+
   it("consumes a one-shot rule through the scheduler", async () => {
     await consumeIssueWakeup("t1")
     expect(mockScheduler.updateTask).toHaveBeenCalledWith("t1", { status: "expired" })
@@ -268,7 +284,18 @@ describe("held inputs", () => {
     ])
     const held = (await schedulerDb.getTask(task.id))?.payload as { deferred?: unknown[] }
     expect(held.deferred).toHaveLength(2)
-    await updateIssueWakeupInputs(task.id, () => [])
+    await updateIssueWakeupInputs(
+      task.id,
+      (now) => [...now],
+      () => ({ heldDueAt: 5 })
+    )
+    expect((await schedulerDb.getTask(task.id))?.payload).toMatchObject({ heldDueAt: 5 })
+    await updateIssueWakeupInputs(
+      task.id,
+      () => [],
+      () => ({ heldDueAt: undefined })
+    )
+    expect((await schedulerDb.getTask(task.id))?.payload).not.toHaveProperty("heldDueAt")
     expect((await schedulerDb.getTask(task.id))?.payload).not.toHaveProperty("deferred")
     expect(mockScheduler.updateTask).not.toHaveBeenCalled()
   })

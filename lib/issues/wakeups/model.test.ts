@@ -26,10 +26,12 @@ import {
   isPeriodicWakeup,
   isReleaseMoment,
   isSameWakeupInput,
+  isSignalledBarrier,
   isWakeupLoop,
   matchesWakeup,
   readActivityData,
   readBarrier,
+  readHeldDueAt,
   readWakeupPayload,
   summarizeIssueEventPayload,
   summarizeWakeupCues,
@@ -396,10 +398,30 @@ describe("isReleaseMoment", () => {
     expect(moment({ kind: "run_failed" })).toBe(true)
     expect(moment({ kind: "triage_changed", triageTo: null })).toBe(true)
     expect(moment({ kind: "status_changed", from: "backlog", to: "todo" })).toBe(true)
+    expect(moment({ kind: "project_changed" })).toBe(true)
     expect(moment({ kind: "triage_changed", triageTo: "pending" })).toBe(false)
     expect(moment({ kind: "status_changed", from: "todo", to: "in_progress" })).toBe(false)
     expect(moment({ kind: "commented" })).toBe(false)
     expect(moment({ kind: "run_failed", subjectId: "child" })).toBe(false)
+  })
+})
+
+describe("what a rule remembers about waiting", () => {
+  it("counts a change as signalled only for the same completion, read after it", () => {
+    const signal = { barrier: { kind: "all" as const }, readAt: 100 }
+    expect(isSignalledBarrier(signal, { kind: "all" }, 100)).toBe(true)
+    expect(isSignalledBarrier(signal, { kind: "all" }, 101)).toBe(false)
+    expect(isSignalledBarrier(signal, { kind: "stage", stage: 1 }, 100)).toBe(false)
+    expect(isSignalledBarrier(undefined, { kind: "all" }, 100)).toBe(false)
+  })
+
+  it("forgets a held timer once it is moved", () => {
+    const runAt = new Date(5_000)
+    const payload = { issueId: "i1", instruction: "x", heldDueAt: 5_000 }
+    expect(readHeldDueAt({ trigger: { type: "once", runAt }, payload })).toBe(5_000)
+    expect(
+      readHeldDueAt({ trigger: { type: "once", runAt: new Date(9_000) }, payload })
+    ).toBeUndefined()
   })
 })
 

@@ -229,6 +229,8 @@ export function createAgentTaskRunAdapter(
           return null
       }
     },
+    // Resolves only once the attempt has exited (`cancelAgentTask`), so the next
+    // run of the issue cannot start beside one still winding down.
     async cancel(run: IssueRun): Promise<void> {
       await deps.cancelTask(run.targetId)
     },

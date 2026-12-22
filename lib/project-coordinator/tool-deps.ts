@@ -19,8 +19,8 @@ import { createThreadSession } from "./thread-session"
 import {
   checkThreadCreation,
   defaultThreadRuntimeDeps,
+  messageThread,
   resolveThread,
-  sendToThread,
   startThread,
   stopThread,
 } from "./thread-runtime"
@@ -36,7 +36,7 @@ export function resolveProjectCoordinatorToolDeps(): ProjectCoordinatorToolDeps 
       checkThreadCreation(projectId, coordinatorSessionId, runtime),
     createThread: (input) => createThreadSession(input),
     startThread: (threadId, by) => startThread(threadId, by, runtime),
-    sendToThread: (threadId, text) => sendToThread(threadId, text, runtime),
+    messageThread: (threadId, text) => messageThread(threadId, text, runtime),
     stopThread: (threadId) => stopThread(threadId, runtime),
     resolveThread: (threadId) => resolveThread(threadId, "coordinator", runtime),
     listMessages,

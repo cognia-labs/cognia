@@ -5,7 +5,7 @@
 import type { IssueActor, IssueWakeupEvidence } from "@cognia/plugin-contract/types/issues/index"
 import type { ScheduledTask } from "@/types/scheduler"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { createIssueProject } from "@/lib/db/issue-projects"
+import { createIssueProject, updateIssueProject } from "@/lib/db/issue-projects"
 import { createIssue } from "@/lib/db/issues"
 import { claimIssueRun } from "@/lib/db/issue-runs"
 import { registerIssueRunAdapter, resetIssueRunRegistry } from "@/lib/issues/run/registry"
@@ -79,7 +79,7 @@ function setup() {
   const held: IssueWakeupEvidence[][] = []
   const gate = createIssueWakeupFireGate({
     hold: async (_taskId, append) => {
-      held.push(append([]))
+      held.push(append([], { issueId: "i", instruction: "x" }))
     },
   })
   return { gate, held }
@@ -280,6 +280,107 @@ describe("children-done", () => {
   })
 })
 
+describe("sub-issues that finish or leave together", () => {
+  /** A gate over a rule row that keeps what is written to it. */
+  function stored(task: ScheduledTask) {
+    const row = { payload: { ...task.payload } as Record<string, unknown> }
+    const gate = createIssueWakeupFireGate({
+      hold: async (_taskId, change, notes = () => ({})) => {
+        const deferred = change(
+          (row.payload.deferred as IssueWakeupEvidence[]) ?? [],
+          row.payload as Parameters<typeof change>[1]
+        )
+        row.payload = { ...row.payload, ...notes(), deferred }
+      },
+    })
+    return {
+      send: (data: ReturnType<typeof activity>) =>
+        gate({ ...task, payload: { ...row.payload } }, event(data)),
+      held: () => row.payload.deferred as IssueWakeupEvidence[],
+    }
+  }
+  const platformRule = (parentId: string) =>
+    rule(parentId, {
+      system: "children-done",
+      match: { kinds: [...CHILDREN_DONE_KINDS] },
+      condition: { kind: "children-done" },
+    })
+  const finished = (parentId: string, child: { id: string }, ts: number) =>
+    activity(parentId, {
+      kind: "child_status_changed",
+      subjectId: child.id,
+      eventId: `e-${child.id}-${ts}`,
+      from: "in_progress",
+      to: "done",
+      ts,
+    })
+
+  it("fires once for the batch, and again once one is reopened and finished", async () => {
+    const parent = await makeIssue()
+    const a = await makeIssue({ parentId: parent.id, status: "done" })
+    const b = await makeIssue({ parentId: parent.id, status: "done" })
+    const { send, held } = stored(platformRule(parent.id))
+    const now = Date.now()
+    await expect(send(finished(parent.id, a, now))).resolves.toMatchObject({ fire: true })
+    await expect(send(finished(parent.id, b, now))).resolves.toEqual({
+      fire: false,
+      reason: "already-signalled",
+    })
+    expect(held()).toHaveLength(1)
+    await expect(send(finished(parent.id, b, now + 60_000))).resolves.toMatchObject({ fire: true })
+  })
+
+  it("holds one hand-off, not two, for a parent in backlog", async () => {
+    const parent = await makeIssue({ status: "backlog" })
+    const a = await makeIssue({ parentId: parent.id, status: "done" })
+    const b = await makeIssue({ parentId: parent.id, status: "done" })
+    const { send, held } = stored(platformRule(parent.id))
+    const now = Date.now()
+    await send(finished(parent.id, a, now))
+    await send(finished(parent.id, b, now))
+    expect(held()).toHaveLength(1)
+  })
+
+  it("counts every sub-issue one departure names", async () => {
+    const parent = await makeIssue()
+    await makeIssue({ parentId: parent.id, status: "done" })
+    const { send } = stored(platformRule(parent.id))
+    const left = (departed: unknown[]) =>
+      activity(parent.id, { kind: "child_removed", subjectId: "x", from: "done", departed })
+    await expect(send(left([{ id: "x", status: "done" }]))).resolves.toMatchObject({ fire: false })
+    await expect(
+      send(
+        left([
+          { id: "x", status: "done" },
+          { id: "y", status: "todo" },
+        ])
+      )
+    ).resolves.toMatchObject({ fire: true })
+  })
+})
+
+it("releases held inputs when the issue moves to an open project, not to a paused one", async () => {
+  const paused = await createIssueProject({ projectId: "w1", name: "Paused", key: "PAU" })
+  await updateIssueProject(paused.id, { status: "paused" })
+  const deferred = (subjectId: string): IssueWakeupEvidence[] => [
+    { kind: "commented", subjectId, ts: 0, summary: "held", chain: [] },
+  ]
+  const { gate } = setup()
+  const agent: IssueActor = { kind: "agent", id: "char-1" }
+  const open = await makeIssue({ assignee: agent })
+  const stuck = await makeIssue({ assignee: agent, issueProjectId: paused.id })
+  const moved = (issueId: string) =>
+    gate(
+      rule(issueId, { deferred: deferred(issueId), match: { kinds: ["commented"] } }),
+      event(activity(issueId, { kind: "project_changed" }))
+    )
+  await expect(moved(open.id)).resolves.toEqual({
+    fire: true,
+    payload: { [WAKEUP_RELEASE_FLAG]: true },
+  })
+  await expect(moved(stuck.id)).resolves.toEqual({ fire: false, reason: "no-match" })
+})
+
 it("releases a held hand-off once when the parent leaves backlog, not on other moves", async () => {
   const parent = await makeIssue({ status: "todo" })
   const deferred: IssueWakeupEvidence[] = [
@@ -470,7 +571,7 @@ it("does not fire again for an input the rule already holds (D12)", async () => 
   let held: IssueWakeupEvidence[] = deferred
   const gate = createIssueWakeupFireGate({
     hold: async (_taskId, change) => {
-      held = change(held)
+      held = change(held, { issueId: issue.id, instruction: "x" })
     },
   })
   await expect(

@@ -240,31 +240,33 @@ export interface ListIssueRunsQuery {
   activeOnly?: boolean
 }
 
+const ACTIVE_STATUSES: readonly IssueRunStatus[] = ["queued", "running"]
+
 /** Newest first. At least one of `issueId` / `projectId` should be given. */
 export async function listIssueRuns(query: ListIssueRunsQuery = {}): Promise<IssueRun[]> {
-  const db = getDb()
+  const table = getDb().issueRuns
+  const { issueId, projectId } = query
+  // A status filter always goes through an index: settled history only grows,
+  // and the reconciler asks for the few active rows on every pass.
+  const statuses =
+    query.status !== undefined ? [query.status] : query.activeOnly ? ACTIVE_STATUSES : undefined
   let rows: IssueRun[]
-  if (query.issueId !== undefined && query.status !== undefined) {
-    rows = await db.issueRuns
-      .where("[issueId+status]")
-      .equals([query.issueId, query.status])
-      .toArray()
-  } else if (query.issueId !== undefined) {
-    rows = await db.issueRuns.where("issueId").equals(query.issueId).toArray()
-  } else if (query.projectId !== undefined && query.status !== undefined) {
-    rows = await db.issueRuns
-      .where("[projectId+status]")
-      .equals([query.projectId, query.status])
-      .toArray()
-  } else if (query.projectId !== undefined) {
-    rows = await db.issueRuns.where("projectId").equals(query.projectId).toArray()
-  } else if (query.status !== undefined) {
-    rows = await db.issueRuns.where("status").equals(query.status).toArray()
+  if (issueId !== undefined) {
+    rows = statuses
+      ? await table
+          .where("[issueId+status]")
+          .anyOf(statuses.map((status) => [issueId, status]))
+          .toArray()
+      : await table.where("issueId").equals(issueId).toArray()
+  } else if (projectId !== undefined) {
+    rows = statuses
+      ? await table
+          .where("[projectId+status]")
+          .anyOf(statuses.map((status) => [projectId, status]))
+          .toArray()
+      : await table.where("projectId").equals(projectId).toArray()
   } else {
-    rows = await db.issueRuns.toArray()
-  }
-  if (query.status === undefined && query.activeOnly) {
-    rows = rows.filter((row) => isActiveIssueRunStatus(row.status))
+    rows = statuses ? await table.where("status").anyOf(statuses).toArray() : await table.toArray()
   }
   return rows.sort((a, b) => b.startedAt - a.startedAt || (a.id < b.id ? -1 : 1))
 }
@@ -652,7 +654,7 @@ export async function assertNoActiveIssueRuns(issueIds: readonly string[]): Prom
   const wanted = new Set(issueIds)
   const active = await getDb()
     .issueRuns.where("status")
-    .anyOf(["queued", "running"])
+    .anyOf(ACTIVE_STATUSES)
     .filter((run) => wanted.has(run.issueId))
     .first()
   if (active) throw new IssueRunActiveError(active.issueId, active.id)

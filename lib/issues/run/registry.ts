@@ -305,6 +305,39 @@ export interface StartIssueRunInput {
    * which answers a repeated key with the run it started.
    */
   requestKey?: string
+  /**
+   * What the caller read (and had approved) when it decided to run
+   * ({@link issueRunInputDigest}). Compared inside the claim: an issue edited
+   * or handed to someone else since then is refused with
+   * {@link IssueRunInputChangedError} instead of taking a brief written for it.
+   */
+  inputDigest?: string
+}
+
+/** The parts of an issue and its project an engine is started on. */
+export function issueRunInputDigest(target: Pick<IssueRunTarget, "issue" | "project">): string {
+  const { issue, project } = target
+  return JSON.stringify([
+    issue.title.trim(),
+    issue.description?.trim() ?? "",
+    issue.assignee?.kind ?? null,
+    issue.assignee?.id ?? null,
+    issue.issueProjectId,
+    project?.description?.trim() ?? "",
+  ])
+}
+
+/**
+ * The issue changed between the caller reading it and the claim. Not a policy
+ * refusal: the caller re-reads the issue, decides again and starts again.
+ */
+export class IssueRunInputChangedError extends Error {
+  readonly reason = "input-changed"
+
+  constructor(readonly issueId: string) {
+    super(`input-changed: issue ${issueId} changed after this run was prepared`)
+    this.name = "IssueRunInputChangedError"
+  }
 }
 
 /**
@@ -400,6 +433,12 @@ export async function startIssueRun(
           issue: freshIssue,
           project: freshProject,
           ...(input.credentialContext ? { credentialContext: input.credentialContext } : {}),
+        }
+        if (
+          input.inputDigest !== undefined &&
+          input.inputDigest !== issueRunInputDigest(freshTarget)
+        ) {
+          throw new IssueRunInputChangedError(freshIssue.id)
         }
         const freshVerdict = await trackerVerdict(freshTarget, input.origin)
         if (!freshVerdict.ok) {
@@ -657,12 +696,23 @@ async function acceptIssueRunDispatch(
         stop: Omit<IssueRunStopRequest, "dispatchRefused">,
         refusal?: { reason: DispatchRefusalReason; detail?: string }
       ): Promise<AcceptDispatchOutcome> => {
-        const held = await bindIssueRunDispatch(runId, dispatch, issue?.status)
+        if (!(await bindIssueRunDispatch(runId, dispatch, issue?.status))) {
+          return { outcome: "gone" }
+        }
+        // Recorded with the bind: a reconcile pass that polls while the engine
+        // is still stopping, or after a crash, must not take this for an
+        // admitted run and settle it by the engine's outcome.
+        const refusedStop: IssueRunStopRequest = { ...stop, dispatchRefused: true }
+        const held = await markIssueRunStopUnconfirmed(runId, {
+          at: Date.now(),
+          reason: stop.reason ?? "run stopped",
+          stopRequested: refusedStop,
+        })
         if (!held) return { outcome: "gone" }
         return {
           outcome: "stop",
           run: held,
-          stop: { ...stop, dispatchRefused: true },
+          stop: refusedStop,
           ...(refusal ? { refusal } : {}),
         }
       }
@@ -776,6 +826,17 @@ export const ISSUE_RUN_POLL_FAILURE_LIMIT = 3
 /** …provided the polls have been failing for at least this long. */
 export const ISSUE_RUN_POLL_FAILURE_WINDOW_MS = 5 * 60_000
 
+/**
+ * How long a stop that failed waits before it is sent again. A pass also runs
+ * whenever any engine row changes, so without this a busy Squad elsewhere would
+ * have every pass stop a run whose engine cannot answer.
+ */
+export const ISSUE_RUN_STOP_RETRY_MS = 30_000
+
+function stopRetryDue(run: IssueRun, now: number): boolean {
+  return now - (run.stopUnconfirmed?.at ?? Number.NEGATIVE_INFINITY) >= ISSUE_RUN_STOP_RETRY_MS
+}
+
 function pollFailureExhausted(streak: IssueRunPollFailureStreak, now: number): boolean {
   return (
     streak.count >= ISSUE_RUN_POLL_FAILURE_LIMIT &&
@@ -879,7 +940,11 @@ export async function reconcileIssueRuns(
       continue
     }
     const stopRequested = run.stopUnconfirmed?.stopRequested
-    if (stopRequested && (await retryRequestedStop(run, adapter, stopRequested, now))) {
+    if (
+      stopRequested &&
+      stopRetryDue(run, now) &&
+      (await retryRequestedStop(run, adapter, stopRequested, now))
+    ) {
       registry.clearPollFailure(run.id)
       result.settled.push(run.id)
       continue
@@ -890,9 +955,11 @@ export async function reconcileIssueRuns(
     } catch (error) {
       result.errored.push({ runId: run.id, error })
       const streak = registry.notePollFailure(run.id, now)
-      // A requested stop was just retried above; it is not a give-up.
+      // A requested stop has its own retry above; it is not a give-up.
       if (stopRequested) continue
-      if (!run.stopUnconfirmed && !pollFailureExhausted(streak, now)) continue
+      if (run.stopUnconfirmed ? !stopRetryDue(run, now) : !pollFailureExhausted(streak, now)) {
+        continue
+      }
       const settled = await settleUnobservableRun(run, adapter, streak, error, now)
       if (settled) {
         registry.clearPollFailure(run.id)
@@ -916,7 +983,13 @@ export async function reconcileIssueRuns(
         continue
       }
       const { executionRunId: _executionRunId, ...settlement } = outcome
-      if (await settleIssueRunAndIssue(run.id, settlement, now)) result.settled.push(run.id)
+      // A refused dispatch was never admitted: its engine ending only proves
+      // the stop. Whatever it reports is no outcome of this issue, so the claim
+      // settles as the refusal (issue unmoved, request key released).
+      const settled = stopRequested?.dispatchRefused
+        ? await settleRequestedStop(run.id, stopRequested, now)
+        : await settleIssueRunAndIssue(run.id, settlement, now)
+      if (settled) result.settled.push(run.id)
     } catch (error) {
       // The engine answered; recording its answer failed. Retried next pass.
       result.errored.push({ runId: run.id, error })

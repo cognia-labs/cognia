@@ -8,9 +8,9 @@ import { emitIssueEvent } from "@/lib/issues/event-bus"
 import {
   buildActivityData,
   installIssueWakeupBridge,
-  relayChildDeparture,
   relayChildDepartures,
   relayIssueEvent,
+  relayParentDepartures,
   type IssueWakeupBridgeDeps,
 } from "./bridge"
 
@@ -323,7 +323,10 @@ describe("deleted children", () => {
 
   it("publishes the departure on the parent's source when a rule listens there", async () => {
     const harness = deps()
-    await relayChildDeparture({ ...departure, stage: 1 }, harness.deps)
+    await relayParentDepartures(
+      { parentId: "parent", ts: 7, children: [{ id: "gone", status: "todo", stage: 1 }] },
+      harness.deps
+    )
     expect(harness.published).toEqual([
       {
         source: "issue:parent",
@@ -333,6 +336,7 @@ describe("deleted children", () => {
           kind: "child_removed",
           from: "todo",
           fromStage: 1,
+          ts: 7,
           chain: [],
         }),
       },
@@ -340,12 +344,38 @@ describe("deleted children", () => {
   })
 
   it("stays quiet with no listener or no parent left", async () => {
+    const departures = {
+      parentId: "parent",
+      ts: 7,
+      children: [{ id: "gone", status: "todo" as const }],
+    }
     const unheard = deps({ listenedSources: async () => new Set(["issue:other"]) })
-    await relayChildDeparture(departure, unheard.deps)
+    await relayParentDepartures(departures, unheard.deps)
     expect(unheard.published).toEqual([])
     const orphaned = deps({ getIssue: async () => undefined })
-    await relayChildDeparture(departure, orphaned.deps)
+    await relayParentDepartures(departures, orphaned.deps)
     expect(orphaned.published).toEqual([])
+  })
+
+  it("tells a parent once about everything deleted from it together", async () => {
+    const harness = deps({ listenedSources: async () => new Set(["*"]) })
+    const dispose = installIssueWakeupBridge({ deps: harness.deps })
+    relayChildDepartures([
+      departure,
+      { ...departure, childId: "gone-too", status: "in_progress", stage: 2 },
+      { ...departure, parentId: "other", childId: "elsewhere" },
+    ])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    dispose()
+    expect(harness.published.map((entry) => entry.source)).toEqual(["issue:parent", "issue:other"])
+    expect(harness.published[0].data).toMatchObject({
+      kind: "child_removed",
+      departed: [
+        { id: "gone", status: "todo" },
+        { id: "gone-too", status: "in_progress", stage: 2 },
+      ],
+      summary: "2 sub-issues deleted while todo, in_progress",
+    })
   })
 
   it("goes through the installed bridge, and nowhere once it is disposed", async () => {

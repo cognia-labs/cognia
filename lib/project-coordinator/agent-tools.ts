@@ -21,7 +21,7 @@ import type {
   ModuleToolFamily,
   ToolSurfaceContext,
 } from "@/lib/modules/manifest-types"
-import type { ThreadRefusal } from "./admission"
+import { createAdmittedThread, type ThreadRefusal } from "./admission"
 import { projectRoleToolsApply } from "./config"
 import type { ExternalRuntimeOption } from "./host-adapter"
 import {
@@ -30,7 +30,7 @@ import {
   type ResolvedRuntimeSpec,
 } from "./runtime-choice"
 import type { CreateThreadInput } from "./thread-session"
-import type { StartThreadResult } from "./thread-runtime"
+import type { StartThreadResult, ThreadMessageResult } from "./thread-runtime"
 import type { ParsedPreference } from "./preferences"
 import { PROJECT_PREFERENCE_KEYS } from "./preferences"
 import { PROJECT_COORDINATOR_PROTOCOL_PROMPT, PROJECT_THREAD_PROTOCOL_PROMPT } from "./protocol"
@@ -252,7 +252,7 @@ export interface ProjectCoordinatorToolDeps {
   ) => Promise<{ kind: "allow" } | { kind: "refuse"; reason: ThreadRefusal }>
   createThread: (input: CreateThreadInput) => Promise<ChatSession>
   startThread: (threadId: string, by: "coordinator" | "user") => Promise<StartThreadResult>
-  sendToThread: (threadId: string, text: string) => Promise<boolean>
+  messageThread: (threadId: string, text: string) => Promise<ThreadMessageResult>
   stopThread: (threadId: string) => Promise<void>
   resolveThread: (threadId: string) => Promise<boolean>
   listMessages: (sessionId: string) => Promise<UIMessage[]>
@@ -462,17 +462,22 @@ async function runCoordinatorTool(
     case T.spawnThread: {
       const parsed = parseBrief(args, deps)
       if (isError(parsed)) return parsed
-      const admission = await deps.checkCreation(projectId, coordinator.id)
-      if (admission.kind === "refuse") return fail(refusalText(admission.reason))
-      const thread = await deps.createThread({
-        ...(context.executionRunId ? { parentExecutionRunId: context.executionRunId } : {}),
-        projectId,
-        coordinatorSessionId: coordinator.id,
-        brief: parsed.brief,
-        ...(parsed.rootId ? { rootId: parsed.rootId } : {}),
-        ...(parsed.runtimeRef ? { runtimeRef: parsed.runtimeRef } : {}),
-        proposedBy: "coordinator",
-      })
+      const creation = await createAdmittedThread(
+        coordinator.id,
+        () => deps.checkCreation(projectId, coordinator.id),
+        () =>
+          deps.createThread({
+            ...(context.executionRunId ? { parentExecutionRunId: context.executionRunId } : {}),
+            projectId,
+            coordinatorSessionId: coordinator.id,
+            brief: parsed.brief,
+            ...(parsed.rootId ? { rootId: parsed.rootId } : {}),
+            ...(parsed.runtimeRef ? { runtimeRef: parsed.runtimeRef } : {}),
+            proposedBy: "coordinator",
+          })
+      )
+      if (creation.kind === "refuse") return fail(refusalText(creation.reason))
+      const { thread } = creation
       const start =
         args.start === false
           ? { status: "staged", reason: "created staged on request" }
@@ -530,10 +535,19 @@ async function runCoordinatorTool(
       if (!message) return fail("message must be a non-empty string")
       if (message.length > MESSAGE_MAX_CHARS) return fail("message is too long")
       if (!deps.gate({ message })) return fail("Message blocked by the PII redaction gate")
-      const sent = await deps.sendToThread(thread.id, message)
-      return sent
-        ? { ok: true, threadId: thread.id, status: "sent" }
-        : fail("The thread could not take a message now (project paused or runtime unavailable)")
+      const result = await deps.messageThread(thread.id, message)
+      switch (result.kind) {
+        case "sent":
+          return { ok: true, threadId: thread.id, status: "sent" }
+        case "refuse":
+          return fail(refusalText(result.reason))
+        case "stage":
+          return fail(
+            `The message was not sent: the thread has not started and waits for the user (${result.reason}); ask the user to start it`
+          )
+        default:
+          return fail("The thread could not take a message now (runtime unavailable or busy)")
+      }
     }
     case T.listThreads: {
       const includeResolved = args.include_resolved === true

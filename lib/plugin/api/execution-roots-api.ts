@@ -592,6 +592,18 @@ export function createExecutionRootsAPI(pluginId: string): PluginExecutionRootsA
       const root = await requireOwnedExecutionRoot(pluginId, rootId)
       const bundle = await rootWorkspaceBundle(root.id)
       if (!bundle) return false
+      const { flattenTree, readRunSubtree } = await import("@/lib/execution/run-tree")
+      // A stop reaches descendants best-effort, so one may still be writing
+      // here after its root ended. The caller retries once it has stopped.
+      const tree = await readRunSubtree(root.id)
+      const live = flattenTree(tree?.children ?? []).filter(
+        (node) => !isTerminalRunStatus(node.item.status)
+      )
+      if (live.length > 0) {
+        throw new Error(
+          `Execution root ${root.id} still has ${live.length} live run(s) in its workspace`
+        )
+      }
       const { archiveManagedWorkspace } = await import("@/lib/task-workspace/client")
       for (const lease of bundle.leases) await archiveManagedWorkspace(lease.workspaceId)
       return true

@@ -6,6 +6,8 @@
  * while letting explicit user starts proceed immediately.
  */
 
+import type { ChatSession } from "@cognia/agent-config-types"
+import { withNamedLock, type NamedLockOptions } from "@/lib/locks/named-lock"
 import type { ResolvedCoordinatorConfig } from "./config"
 
 /** Reason a thread creation or start request was hard-refused. */
@@ -35,6 +37,33 @@ export function admitThreadCreation(
     return { kind: "refuse", reason: "daily-cap" }
   }
   return { kind: "allow" }
+}
+
+/** A headless host has no Web Locks; waiting behind one creation is not an error. */
+const CREATION_LOCK: NamedLockOptions = { allowInProcess: true, waitMs: 60_000 }
+
+export type AdmittedThreadCreation =
+  { kind: "created"; thread: ChatSession } | { kind: "refuse"; reason: ThreadRefusal }
+
+/**
+ * Check the hard limits and create, one creation per coordinator at a time:
+ * two spawns that each counted before the other's row existed would both pass
+ * the daily limit.
+ */
+export function createAdmittedThread(
+  coordinatorSessionId: string,
+  check: () => Promise<ReturnType<typeof admitThreadCreation>>,
+  create: () => Promise<ChatSession>
+): Promise<AdmittedThreadCreation> {
+  return withNamedLock(
+    `project-thread-create:${coordinatorSessionId}`,
+    async () => {
+      const admission = await check()
+      if (admission.kind === "refuse") return admission
+      return { kind: "created", thread: await create() }
+    },
+    CREATION_LOCK
+  )
 }
 
 export interface ThreadStartInput {

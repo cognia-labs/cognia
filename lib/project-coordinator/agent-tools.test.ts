@@ -79,7 +79,7 @@ function deps(overrides: Partial<ProjectCoordinatorToolDeps> = {}): ProjectCoord
     checkCreation: jest.fn(async () => ({ kind: "allow" as const })),
     createThread: jest.fn(async (input) => ({ ...own, id: "t-new", title: input.brief.title })),
     startThread: jest.fn(async () => ({ kind: "started" as const })),
-    sendToThread: jest.fn(async () => true),
+    messageThread: jest.fn(async () => ({ kind: "sent" as const })),
     stopThread: jest.fn(async () => undefined),
     resolveThread: jest.fn(async () => true),
     listMessages: async () => [
@@ -221,6 +221,25 @@ describe("spawn_thread", () => {
     expect(capped.createThread).not.toHaveBeenCalled()
   })
 
+  it("keeps two spawns at once within the daily limit", async () => {
+    let created = 0
+    const limited = deps({
+      checkCreation: async () =>
+        created >= 1 ? { kind: "refuse", reason: "daily-cap" } : { kind: "allow" },
+      createThread: jest.fn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        created += 1
+        return { ...own, id: `t-${created}` }
+      }),
+    })
+    const results = await Promise.all([
+      run(T.spawnThread, brief, limited),
+      run(T.spawnThread, brief, limited),
+    ])
+    expect(limited.createThread).toHaveBeenCalledTimes(1)
+    expect(results.filter((result) => (result as { ok: boolean }).ok)).toHaveLength(1)
+  })
+
   it("validates the brief", async () => {
     await expect(run(T.spawnThread, { ...brief, tldr: "" })).resolves.toMatchObject({
       ok: false,
@@ -267,7 +286,7 @@ describe("thread operations", () => {
       threadId: "t1",
       status: "sent",
     })
-    expect(d.sendToThread).toHaveBeenCalledWith("t1", "next")
+    expect(d.messageThread).toHaveBeenCalledWith("t1", "next")
     await expect(run(T.startThread, { thread_id: "t1" }, d)).resolves.toMatchObject({
       status: "started",
     })
@@ -293,9 +312,23 @@ describe("thread operations", () => {
       run(
         T.messageThread,
         { thread_id: "t1", message: "x" },
-        deps({ sendToThread: async () => false })
+        deps({ messageThread: async () => ({ kind: "not-delivered" }) })
       )
     ).resolves.toMatchObject({ ok: false })
+    await expect(
+      run(
+        T.messageThread,
+        { thread_id: "t1", message: "x" },
+        deps({ messageThread: async () => ({ kind: "stage", reason: "propose-first" }) })
+      )
+    ).resolves.toMatchObject({ ok: false, error: expect.stringContaining("waits for the user") })
+    await expect(
+      run(
+        T.messageThread,
+        { thread_id: "t1", message: "x" },
+        deps({ messageThread: async () => ({ kind: "refuse", reason: "paused" }) })
+      )
+    ).resolves.toMatchObject({ ok: false, error: expect.stringContaining("paused") })
     await expect(
       run(T.messageThread, { thread_id: "t1", message: "x" }, deps({ gate: () => false }))
     ).resolves.toMatchObject({ ok: false })

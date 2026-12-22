@@ -523,6 +523,13 @@ export function createIssuesAPI(
         throw new Error(`brief must be a string of at most ${BRIEF_MAX} characters`)
       }
       const issue = await requireIssue(ref)
+      const { IssueRunRefusedError, issueRunInputDigest, loadIssueRunTarget, startIssueRunOnce } =
+        await import("@/lib/issues/run/registry")
+      // Taken before the checks below wait on anything, so an edit made
+      // meanwhile fails the claim instead of sending this brief to a new
+      // executor or a changed issue. The start then rejects; the plugin
+      // re-reads the issue on its next pass.
+      const prepared = await loadIssueRunTarget(issue.id)
       const parentRunId =
         input.parentRunId === undefined
           ? undefined
@@ -544,7 +551,6 @@ export function createIssuesAPI(
         }
         workspace = { bundleId }
       }
-      const { IssueRunRefusedError, startIssueRunOnce } = await import("@/lib/issues/run/registry")
       try {
         const { run, created } = await startIssueRunOnce({
           issueId: issue.id,
@@ -555,6 +561,7 @@ export function createIssuesAPI(
           ...(parentRunId ? { parentRunId } : {}),
           ...(workspace ? { workspace } : {}),
           ...(input.brief?.trim() ? { brief: input.brief } : {}),
+          ...(prepared ? { inputDigest: issueRunInputDigest(prepared) } : {}),
         })
         return { started: true, run: pluginIssueRunView(run, pluginId), created }
       } catch (error) {

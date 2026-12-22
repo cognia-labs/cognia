@@ -98,8 +98,11 @@ class MockIssueRunRefusedError extends Error {
 }
 const mockStartOnce = jest.fn(async (..._a: unknown[]): Promise<unknown> => undefined)
 const mockCancelRun = jest.fn(async (_id: string): Promise<unknown> => undefined)
+const mockLoadTarget = jest.fn(async (id: string): Promise<unknown> => ({ issue: { id } }))
 jest.mock("@/lib/issues/run/registry", () => ({
   IssueRunRefusedError: MockIssueRunRefusedError,
+  loadIssueRunTarget: (id: string) => mockLoadTarget(id),
+  issueRunInputDigest: (target: unknown) => `digest:${JSON.stringify(target)}`,
   startIssueRunOnce: (...a: unknown[]) => mockStartOnce(...a),
   cancelIssueRun: (id: string) => mockCancelRun(id),
 }))
@@ -661,7 +664,12 @@ describe("runs and completion holds (ADR-0264 §7)", () => {
       parentRunId: "root-1",
       workspace: { bundleId: "b1" },
       brief: "Follow the plan.",
+      inputDigest: 'digest:{"issue":{"id":"i1"}}',
     })
+    // Read before the workspace check waited on anything.
+    expect(mockLoadTarget.mock.invocationCallOrder[0]!).toBeLessThan(
+      mockGetBundle.mock.invocationCallOrder[0]!
+    )
     expect(result).toEqual({
       started: true,
       created: true,

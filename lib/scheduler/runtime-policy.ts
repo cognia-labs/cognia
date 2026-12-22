@@ -10,6 +10,7 @@
 import { validateSafePattern, REGEX_INPUT_CAP } from "@/lib/utils/safe-pattern"
 import type {
   ScheduledTask,
+  TaskExecution,
   TaskExecutionConfig,
   TaskMissedRunPolicy,
   TaskMonitorState,
@@ -96,6 +97,21 @@ export function isAtMaxRuns(task: ScheduledTask): boolean {
   const maxRuns = task.config.maxRuns
   if (typeof maxRuns !== "number" || maxRuns <= 0) return false
   return task.runCount >= maxRuns
+}
+
+/**
+ * Whether a run ended with its work still to be done: the executor kept what
+ * the fire carried, and will ask for another run to deliver it. Only a one-shot
+ * or an event fire can end so for good; a cron or interval tick has a next one.
+ */
+export function isDeferredFire(
+  task: Pick<ScheduledTask, "trigger">,
+  execution: Pick<TaskExecution, "terminalReason">
+): boolean {
+  return (
+    execution.terminalReason === "wakeup-deferred" &&
+    (task.trigger.type === "once" || task.trigger.type === "event")
+  )
 }
 
 /**

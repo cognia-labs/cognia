@@ -8,7 +8,7 @@
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { AgentRuntimeRef } from "@cognia/plugin-contract/types/agent-config/runtime-ref"
 import type { SpawnedTaskBrief } from "@/lib/tasks/spawn-task-core"
-import type { ThreadRefusal } from "./admission"
+import { createAdmittedThread, type ThreadRefusal } from "./admission"
 import { ensureCoordinatorSession } from "./coordinator-session"
 import { updateCoordinator } from "./project-access"
 import { createThreadSession } from "./thread-session"
@@ -55,8 +55,12 @@ export async function startProposedThread(
     start: typeof startThread
   } = { check: checkThreadCreation, create: createThreadSession, start: startThread }
 ): Promise<StartProposalResult> {
-  const admission = await deps.check(input.projectId, input.coordinatorSessionId)
-  if (admission.kind === "refuse") return { kind: "refused", reason: admission.reason }
-  const thread = await deps.create({ ...input, proposedBy: "user" })
+  const creation = await createAdmittedThread(
+    input.coordinatorSessionId,
+    () => deps.check(input.projectId, input.coordinatorSessionId),
+    () => deps.create({ ...input, proposedBy: "user" })
+  )
+  if (creation.kind === "refuse") return { kind: "refused", reason: creation.reason }
+  const { thread } = creation
   return { kind: "created", thread, start: await deps.start(thread.id, "user") }
 }

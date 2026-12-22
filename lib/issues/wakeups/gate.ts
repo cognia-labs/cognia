@@ -5,8 +5,9 @@
  * cost a rule nothing is decided here:
  *
  *   - held inputs are released when the run that blocked them settles, the
- *     issue that held them in triage is accepted, or a parent that held its
- *     sub-issue hand-off in backlog leaves it (`isReleaseMoment`). A rule
+ *     issue that held them in triage is accepted, a parent that held its
+ *     sub-issue hand-off in backlog leaves it, or the issue moves to an open
+ *     project (`isReleaseMoment`), once nothing else holds them. A rule
  *     that watches ANOTHER issue never hears those: the bridge releases it;
  *   - an input that fires is written to the rule first, so it survives the
  *     process between this verdict and its delivery;
@@ -14,7 +15,8 @@
  *   - the match (kinds, actor kinds, target statuses) and the condition
  *     (the sub-issue barrier advanced, the watched issue finished, a linked
  *     pull request merged or its checks settled) must hold; a children-done
- *     fire carries the barrier it reached;
+ *     fire carries the barrier it reached, and sub-issues that finished
+ *     together fire it once;
  *   - an input that arrives while the issue's run cannot take it is held on
  *     the rule instead of firing, so it is neither lost nor turned into a
  *     second run racing the first;
@@ -30,26 +32,33 @@
 
 import type { ScheduledTask } from "@/types/scheduler"
 import type {
+  Issue,
   IssueActivityEventData,
   IssueChildrenBarrier,
+  IssueWakeupEvidence,
   IssueWakeupPayload,
 } from "@cognia/plugin-contract/types/issues/index"
 import type { EventFireInput, EventFireVerdict } from "@/lib/scheduler/task-scheduler"
 import { getIssue, listIssues } from "@/lib/db/issues"
+import { getIssueProject, isIssueProjectOpen } from "@/lib/db/issue-projects"
 import { listIssueRuns } from "@/lib/db/issue-runs"
-import { canSteerIssueRun } from "@/lib/issues/run/registry"
+import { canSteerIssueRun, isDerivedDispatchRefusalCancelReason } from "@/lib/issues/run/registry"
 import { hasMergedPullRequest, hasSettledPullRequestChecks } from "@/lib/issues/pull-requests"
 import {
   appendDeferred,
   barrierAdvanced,
   childrenBarrier,
+  departedChildren,
   describeBarrier,
   evidenceFromActivity,
+  isHoldingWakeup,
   isReleaseMoment,
   isSameWakeupInput,
+  isSignalledBarrier,
   isTerminalIssueStatus,
   matchesWakeup,
   readActivityData,
+  readBarrierSignal,
   readWakeupPayload,
   type BarrierChild,
 } from "./model"
@@ -72,6 +81,38 @@ export interface IssueWakeupGateDeps {
 }
 
 const defaultDeps: IssueWakeupGateDeps = { hold: updateIssueWakeupInputs }
+
+/**
+ * Whether the issue's newest run was cancelled. Cancelling is a stop — the
+ * run hands the issue back to Todo, which on its own would let the next
+ * matching event start a fresh run — so a derived start waits until a person
+ * starts a run again. Durable: it is read off the run history, not memory.
+ */
+export async function stoppedByPerson(issueId: string): Promise<boolean> {
+  const runs = await listIssueRuns({ issueId })
+  const latest = runs.find(
+    (run) => !(run.status === "cancelled" && isDerivedDispatchRefusalCancelReason(run.error))
+  )
+  return latest?.status === "cancelled"
+}
+
+/**
+ * Could the issue take what this rule holds now? One reason ending does not
+ * mean another has: a release that is certain to be held again would still be
+ * charged against the rule's fire budget.
+ */
+export async function couldTakeHeldInputs(issue: Issue, task: ScheduledTask): Promise<boolean> {
+  const payload = readWakeupPayload(task.payload)
+  if (task.status !== "active" || !payload || !isHoldingWakeup(task)) return false
+  if (isTerminalIssueStatus(issue.status)) return false
+  if (payload.system === "children-done" && issue.status === "backlog") return false
+  if ((await listIssueRuns({ issueId: issue.id, activeOnly: true })).length > 0) return false
+  if (!issue.assignee || issue.assignee.kind === "human") return true
+  if (issue.triage === "pending") return false
+  const project = await getIssueProject(issue.issueProjectId)
+  if (project && !isIssueProjectOpen(project.status)) return false
+  return !(await stoppedByPerson(issue.id))
+}
 
 export type ConditionVerdict = { holds: false } | { holds: true; barrier?: IssueChildrenBarrier }
 
@@ -154,18 +195,9 @@ async function conditionHolds(
       const after = childrenBarrier(children, options)
       // A child that left counted before it went: with an unfinished one
       // gone, the barrier over the children that remain can now be reached.
-      const departed: BarrierChild[] =
-        data.kind === "child_removed" &&
-        data.from !== undefined &&
-        !children.some((child) => child.id === data.subjectId)
-          ? [
-              {
-                id: data.subjectId,
-                status: data.from,
-                ...(typeof data.fromStage === "number" ? { stage: data.fromStage } : {}),
-              },
-            ]
-          : []
+      const departed = departedChildren(data).filter(
+        (left) => !children.some((child) => child.id === left.id)
+      )
       const before = childrenBarrier(
         [...children.map((child) => childBefore(child, data)), ...departed],
         options
@@ -205,6 +237,9 @@ export function createIssueWakeupFireGate(deps: IssueWakeupGateDeps = defaultDep
 
     const activeRuns = await listIssueRuns({ issueId: payload.issueId, activeOnly: true })
 
+    // Taken before the sub-issues are read, so a change the read missed is
+    // never counted as part of what it saw.
+    const readAt = Date.now()
     const verdict = await ((): Promise<ConditionVerdict & { reason?: string }> => {
       if (data.originTaskId === task.id) return Promise.resolve({ holds: false, reason: "own-run" })
       if (!matchesWakeup(payload.match, data)) {
@@ -215,26 +250,42 @@ export function createIssueWakeupFireGate(deps: IssueWakeupGateDeps = defaultDep
 
     // What held these inputs back is over. The event that says so goes out
     // with them when the rule was listening for it as well.
-    if (
-      payload.deferred?.length &&
-      data.subjectId === payload.issueId &&
-      isReleaseMoment(data) &&
-      activeRuns.length === 0
-    ) {
-      if (verdict.holds) {
-        await deps.hold(task.id, (held) => appendDeferred(held, evidenceFromActivity(data)))
+    if (payload.deferred?.length && data.subjectId === payload.issueId && isReleaseMoment(data)) {
+      const issue = await getIssue(payload.issueId)
+      if (issue && (await couldTakeHeldInputs(issue, task))) {
+        if (verdict.holds) {
+          await deps.hold(task.id, (held) => appendDeferred(held, evidenceFromActivity(data)))
+        }
+        return { fire: true, payload: { [WAKEUP_RELEASE_FLAG]: true } }
       }
-      return { fire: true, payload: { [WAKEUP_RELEASE_FLAG]: true } }
     }
 
     if (!verdict.holds) return { fire: false, reason: verdict.reason ?? "condition-unmet" }
     const { barrier } = verdict
+    /** Write the input to the rule, unless the rule has accepted it before. */
+    const accept = async (
+      evidence: IssueWakeupEvidence
+    ): Promise<"accepted" | "already-held" | "already-signalled"> => {
+      let outcome: "accepted" | "already-held" | "already-signalled" = "accepted"
+      await deps.hold(
+        task.id,
+        (held, now) => {
+          if (held.some((input) => isSameWakeupInput(input, evidence))) outcome = "already-held"
+          else if (barrier && isSignalledBarrier(readBarrierSignal(now), barrier, data.ts)) {
+            outcome = "already-signalled"
+          }
+          return outcome === "already-signalled" ? [...held] : appendDeferred(held, evidence)
+        },
+        () => (barrier && outcome === "accepted" ? { barrierSignal: { barrier, readAt } } : {})
+      )
+      return outcome
+    }
     const holdInput = async (reason: string): Promise<EventFireVerdict> => {
       const evidence = evidenceFromActivity(data)
       // Which hand-off this was: the barrier may have moved on by its release.
       if (barrier) evidence.summary = `${evidence.summary} — ${describeBarrier(barrier)}`
-      await deps.hold(task.id, (held) => appendDeferred(held, evidence))
-      return { fire: false, reason }
+      const outcome = await accept(evidence)
+      return { fire: false, reason: outcome === "already-signalled" ? outcome : reason }
     }
 
     if (payload.system === "children-done" && barrier) {
@@ -246,14 +297,10 @@ export function createIssueWakeupFireGate(deps: IssueWakeupGateDeps = defaultDep
     if (active && !(await canSteerIssueRun(active))) {
       return holdInput("held-for-active-run")
     }
-    const evidence = evidenceFromActivity(data)
-    let replayed = false
-    await deps.hold(task.id, (held) => {
-      replayed = held.some((input) => isSameWakeupInput(input, evidence))
-      return appendDeferred(held, evidence)
-    })
-    // Accepted before this process started: the boot release delivers it.
-    if (replayed) return { fire: false, reason: "already-held" }
+    // `already-held` was accepted before this process started: the boot
+    // release delivers it.
+    const outcome = await accept(evidenceFromActivity(data))
+    if (outcome !== "accepted") return { fire: false, reason: outcome }
     return {
       fire: true,
       payload: { [WAKEUP_HELD_FLAG]: true, ...(barrier ? { [WAKEUP_BARRIER_KEY]: barrier } : {}) },

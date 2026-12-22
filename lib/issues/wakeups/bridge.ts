@@ -58,6 +58,7 @@ import {
   isReleaseMoment,
   isTerminalIssueStatus,
   summarizeIssueEventPayload,
+  type DepartedChild,
 } from "./model"
 
 /** Child trail kinds re-published on the parent's source, as their derived kind. */
@@ -235,35 +236,49 @@ export async function relayIssueEvent(
   }
 }
 
+/** Children deleted together from one parent. */
+interface ParentDepartures {
+  parentId: string
+  children: readonly DepartedChild[]
+  ts: number
+}
+
 /**
- * Publish a deleted child's departure on its parent's source. The child's
- * trail went with it, so the activity is built from what it was when it left.
+ * Publish deleted children's departure on their parent's source, as one event
+ * however many went together. Their trail went with them, so the activity is
+ * built from what they were when they left.
  */
-export async function relayChildDeparture(
-  departure: ChildDeparture,
+export async function relayParentDepartures(
+  { parentId, children, ts }: ParentDepartures,
   deps: Pick<IssueWakeupBridgeDeps, "listenedSources" | "publish" | "getIssue">
 ): Promise<void> {
-  const parent = await deps.getIssue(departure.parentId)
+  const [first] = children
+  if (!first) return
+  const parent = await deps.getIssue(parentId)
   if (!parent) return
   const sources = await deps.listenedSources()
-  const source = issueWakeupEventSource(departure.parentId)
+  const source = issueWakeupEventSource(parentId)
   if (!sources.has("*") && !sources.has(source)) return
   await deps.publish(
     {
-      issueId: departure.parentId,
-      subjectId: departure.childId,
+      issueId: parentId,
+      subjectId: first.id,
       kind: "child_removed",
-      ts: Date.now(),
-      from: departure.status,
-      fromStage: departure.stage ?? null,
+      ts,
+      from: first.status,
+      fromStage: first.stage ?? null,
+      departed: [...children],
       chain: [],
-      summary: `sub-issue deleted while ${departure.status}`,
+      summary:
+        children.length === 1
+          ? `sub-issue deleted while ${first.status}`
+          : `${children.length} sub-issues deleted while ${[...new Set(children.map((child) => child.status))].join(", ")}`,
     },
     source
   )
 }
 
-type BridgeItem = { event: IssueEvent; replayed?: boolean } | { departure: ChildDeparture }
+type BridgeItem = { event: IssueEvent; replayed?: boolean } | { departures: ParentDepartures }
 
 let enqueue: ((item: BridgeItem) => void) | null = null
 
@@ -273,7 +288,15 @@ let enqueue: ((item: BridgeItem) => void) | null = null
  * installed, so there is nothing to tell then.
  */
 export function relayChildDepartures(departures: readonly ChildDeparture[]): void {
-  for (const departure of departures) enqueue?.({ departure })
+  if (!enqueue) return
+  const ts = Date.now()
+  const byParent = new Map<string, DepartedChild[]>()
+  for (const { parentId, childId, status, stage } of departures) {
+    const children = byParent.get(parentId) ?? []
+    children.push({ id: childId, status, ...(stage !== undefined ? { stage } : {}) })
+    byParent.set(parentId, children)
+  }
+  for (const [parentId, children] of byParent) enqueue({ departures: { parentId, children, ts } })
 }
 
 let installed: { dispose: () => void; replay: () => void } | null = null
@@ -309,7 +332,7 @@ export function installIssueWakeupBridge(
           if ("event" in item) {
             await relayIssueEvent(item.event, deps, { replayed: item.replayed === true })
             handled.push(item.event.id)
-          } else await relayChildDeparture(item.departure, deps)
+          } else await relayParentDepartures(item.departures, deps)
         } catch (error) {
           // Still marked, so the next install tries it again.
           if ("event" in item) taken.delete(item.event.id)

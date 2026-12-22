@@ -73,6 +73,7 @@ import {
   applyJitter,
   evaluateMonitorOutcome,
   isAtMaxRuns,
+  isDeferredFire,
   isPastEndAt,
   normalizeMissedRunConfig,
   planMissedRunSlots,
@@ -3755,8 +3756,14 @@ class TaskSchedulerImpl {
       return
     }
 
+    // A one-shot with no slot left is waiting to deliver what it deferred
+    // (`keepDeferredOneTimeTask`): like an event task, only its deadline is due.
     const nextRun =
-      task.trigger.type === "event" ? task.endAt : task.nextRunAt || this.calculateNextRunTime(task)
+      task.trigger.type === "event"
+        ? task.endAt
+        : task.nextRunAt ||
+          this.calculateNextRunTime(task) ||
+          (task.trigger.type === "once" ? task.endAt : undefined)
     if (!nextRun) {
       if (!this.retryChains.has(task.id)) {
         log.warn(`Could not calculate next run time for task: ${task.name}`)
@@ -5071,7 +5078,14 @@ class TaskSchedulerImpl {
             })
 
           try {
-            if (context.scheduledSlotClaimed) {
+            if (task.trigger.type === "once" && isDeferredFire(task, execution)) {
+              await this.keepDeferredOneTimeTask(
+                task,
+                db,
+                executionLifecycleVersion,
+                taskLifecycleVersion
+              )
+            } else if (context.scheduledSlotClaimed) {
               await this.finalizeClaimedScheduledRun(task, db)
             } else if (!context.deferNextRunUpdate) {
               const referenceDate = execution.scheduledFor ?? execution.startedAt
@@ -5909,6 +5923,11 @@ class TaskSchedulerImpl {
       }
       // Scheduled slots reserve their run budget inside `claimTaskSlot` before
       // execution. Completion and retry attempts must not consume it again.
+      if (isDeferredFire(current, execution)) {
+        // The run that delivers it is the one that counts, and must find room.
+        if (runBudgetReserved) updates.runCount = Math.max(0, current.runCount - 1)
+        return updates
+      }
       if (!runBudgetReserved) updates.runCount = current.runCount + 1
       if (execution.status === "completed") {
         updates.successCount = current.successCount + 1
@@ -6020,6 +6039,25 @@ class TaskSchedulerImpl {
     }
     if (isPastEndAt(latest, new Date()) || isAtMaxRuns(latest)) {
       await this.expireTask(latest, isAtMaxRuns(latest) ? "max-runs-reached" : "ended", db)
+    }
+  }
+
+  /**
+   * A one-shot whose executor kept its work for later: the slot is spent but
+   * the task is not, so it stays active for the run that delivers it, or until
+   * its deadline.
+   */
+  private async keepDeferredOneTimeTask(
+    task: ScheduledTask,
+    db: SchedulerDatabase,
+    expectedVersion?: number,
+    expectedTaskVersion?: number
+  ): Promise<void> {
+    const latest = await db.getTask(task.id)
+    if (!latest || latest.status !== "active") return
+    if (isPastEndAt(latest, new Date())) await this.expireTask(latest, "ended", db)
+    else if (latest.endAt && db.isActive()) {
+      await this.scheduleTask(latest, expectedVersion, expectedTaskVersion)
     }
   }
 

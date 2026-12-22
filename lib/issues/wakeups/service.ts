@@ -20,6 +20,7 @@ import type {
   Issue,
   IssueWakeupEvidence,
   IssueWakeupPauseReason,
+  IssueWakeupPayload,
 } from "@cognia/plugin-contract/types/issues/index"
 import {
   ISSUE_WAKEUP_PAUSE_TERMINAL_REASONS,
@@ -43,6 +44,7 @@ import {
   normalizeWakeupInstruction,
   readWakeupPayload,
   type IssueWakeupSpec,
+  type WakeupBarrierSignal,
 } from "./model"
 
 async function scheduler() {
@@ -264,6 +266,16 @@ export async function setIssueWakeupEnabled(
       )
     }
     await sched.resumeTask(taskId)
+    // What it held stayed on the rule while it was paused, and the moment that
+    // would have released it may have passed. Not awaited: it runs a delivery.
+    void import("./executor")
+      .then(({ releaseHeldIssueWakeup }) => releaseHeldIssueWakeup(taskId))
+      .catch((error) => {
+        console.warn(
+          `[issues/wakeups] releasing ${taskId} failed:`,
+          error instanceof Error ? error.message : String(error)
+        )
+      })
   } else {
     await sched.pauseTask(taskId)
   }
@@ -327,19 +339,26 @@ export async function consumeIssueWakeup(taskId: string): Promise<void> {
  * Change what a rule holds, under the rule's lock. `change` gets what is held
  * NOW and answers the new list (empty clears it), so a delivery takes out
  * exactly the inputs it carried and never one that arrived while it ran.
- * Never re-arms the task.
+ * `notes`, asked after `change`, are written with it: what else the rule
+ * remembers about waiting (`undefined` clears one). Never re-arms the task.
  */
 export async function updateIssueWakeupInputs(
   taskId: string,
-  change: (held: readonly IssueWakeupEvidence[]) => IssueWakeupEvidence[]
+  change: (
+    held: readonly IssueWakeupEvidence[],
+    payload: IssueWakeupPayload
+  ) => IssueWakeupEvidence[],
+  notes: () => { heldDueAt?: number; barrierSignal?: WakeupBarrierSignal } = () => ({})
 ): Promise<void> {
   const table = await schedulerTable()
   await withWakeupLock(taskId, async () => {
     await table.mutateTask(taskId, (latest) => {
       const payload = readWakeupPayload(latest.payload)
       if (!payload) return null
-      const { deferred, ...rest } = payload
-      const next = change(deferred ?? [])
+      const { deferred, ...others } = payload
+      const next = change(deferred ?? [], payload)
+      const rest: IssueWakeupPayload = { ...others, ...notes() }
+      if (rest.heldDueAt === undefined) delete rest.heldDueAt
       return { payload: next.length > 0 ? { ...rest, deferred: next } : rest }
     })
   })

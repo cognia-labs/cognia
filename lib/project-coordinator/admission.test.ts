@@ -1,6 +1,12 @@
 import type { ProjectCoordinatorConfig } from "@cognia/plugin-contract/types/plugin/_compat"
 import { resolveCoordinatorConfig } from "./config"
-import { admitThreadCreation, admitThreadStart, startOfLocalDay } from "./admission"
+import type { ChatSession } from "@cognia/agent-config-types"
+import {
+  admitThreadCreation,
+  admitThreadStart,
+  createAdmittedThread,
+  startOfLocalDay,
+} from "./admission"
 
 const config = (coordinator?: ProjectCoordinatorConfig) => resolveCoordinatorConfig({ coordinator })
 
@@ -78,5 +84,31 @@ describe("startOfLocalDay", () => {
   it("returns local midnight", () => {
     const noon = new Date(2026, 8, 29, 12, 30).getTime()
     expect(startOfLocalDay(noon)).toBe(new Date(2026, 8, 29).getTime())
+  })
+})
+
+describe("createAdmittedThread", () => {
+  it("counts and creates one at a time per coordinator, and goes on after a failed create", async () => {
+    const rows: string[] = []
+    const creation = (coordinator: string, id: string, fail = false) =>
+      createAdmittedThread(
+        coordinator,
+        async () =>
+          rows.length >= 1 ? { kind: "refuse", reason: "daily-cap" } : { kind: "allow" },
+        async () => {
+          await new Promise((resolve) => setTimeout(resolve, 5))
+          if (fail) throw new Error("no worktree")
+          rows.push(id)
+          return { id } as ChatSession
+        }
+      )
+    const [failed, first, second] = await Promise.allSettled([
+      creation("c", "a", true),
+      creation("c", "b"),
+      creation("c", "c"),
+    ])
+    expect(failed).toMatchObject({ status: "rejected" })
+    expect(first).toMatchObject({ value: { kind: "created", thread: { id: "b" } } })
+    expect(second).toMatchObject({ value: { kind: "refuse", reason: "daily-cap" } })
   })
 })

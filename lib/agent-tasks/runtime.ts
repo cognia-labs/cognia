@@ -48,6 +48,10 @@ export interface AgentTaskRuntimeDeps {
   pauseTask: (taskId: string) => Promise<boolean>
   pauseTaskIfIdle: (taskId: string) => Promise<boolean>
   resumeTask: (taskId: string) => Promise<boolean>
+  /**
+   * Stop the schedule's runs, wait for them to exit, then remove it. Rejects
+   * when a run is still going after the Scheduler's wait, leaving it in place.
+   */
   deleteTask: (taskId: string) => Promise<boolean>
   getExecution: (executionId: string) => Promise<TaskExecution | null>
   reconcile: typeof reconcileAgentTaskAttempts
@@ -426,8 +430,16 @@ export async function applyAgentTaskMove(
     if (scheduleId && to === "paused" && !(await deps.pauseTask(scheduleId))) {
       throw new AgentTaskScheduleActionError("pause")
     }
-    if (scheduleId && to === "cancelled" && !(await deps.deleteTask(scheduleId))) {
-      throw new AgentTaskScheduleActionError("cancel")
+    if (scheduleId && to === "cancelled") {
+      if (!(await deps.deleteTask(scheduleId))) {
+        // A schedule an earlier attempt already removed leaves nothing to stop.
+        const gone = deps.getSchedule && !(await deps.getSchedule(scheduleId))
+        if (!gone) throw new AgentTaskScheduleActionError("cancel")
+      }
+      // The run settled its own task on the way out. One that finished first
+      // keeps its outcome; there is nothing left to cancel.
+      const ended = await deps.getTask(taskId)
+      if (ended && !guardAgentTaskMove(ended.status, to).allowed) return
     }
     if (resuming) {
       const compensate = async (error: unknown): Promise<never> => {
@@ -499,7 +511,7 @@ function defaultDeps(): AgentTaskRuntimeDeps {
     pauseTask: (taskId) => scheduler.pauseTask(taskId),
     pauseTaskIfIdle: (taskId) => scheduler.pauseTaskIfIdle(taskId),
     resumeTask: (taskId) => scheduler.resumeTask(taskId),
-    deleteTask: (taskId) => scheduler.deleteTask(taskId),
+    deleteTask: (taskId) => scheduler.deleteTask(taskId, { confirmStop: true }),
     getExecution: (executionId) => schedulerDb.getExecution(executionId),
     reconcile: reconcileAgentTaskAttempts,
   }

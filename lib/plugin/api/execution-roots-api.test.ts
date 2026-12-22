@@ -350,6 +350,27 @@ describe("ctx.executionRoots", () => {
       expect(mockArchive).toHaveBeenCalledWith("ws-primary")
     })
 
+    it("keeps the workspace while a run under the root is still live", async () => {
+      const created = await root("d1")
+      mockListBundles.mockResolvedValue([bundle({ ownerRef: created.id })])
+      const base = (await getExecutionRun(created.id))!
+      const child = {
+        ...base,
+        id: "execution:child-1",
+        parentRunId: created.id,
+        sourceId: "child-1",
+        status: "running" as const,
+      }
+      delete (child as { completionObligation?: unknown }).completionObligation
+      await getDb().executionRuns.put(child)
+      await getDb().executionRuns.update(created.id, { status: "cancelled", endedAt: 2 })
+      await expect(api().releaseWorkspace(created.id)).rejects.toThrow(/1 live run/)
+      expect(mockArchive).not.toHaveBeenCalled()
+
+      await getDb().executionRuns.update(child.id, { status: "cancelled", endedAt: 3 })
+      await expect(api().releaseWorkspace(created.id)).resolves.toBe(true)
+    })
+
     it("checks out Project-bound repository root B instead of Workspace primary root A (P1-08)", async () => {
       await withProject([
         { id: "rA", path: "/repos/repo-a", isPrimary: true },

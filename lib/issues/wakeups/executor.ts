@@ -24,6 +24,8 @@
  *        a person     → a `wakeup_fired` trail entry the notification funnel
  *                       turns into a directed notification;
  *        nobody       → the trail entry is the whole delivery.
+ *      A one-shot timer the issue cannot take yet is held the same way: the
+ *      rule remembers when it came due and goes out once, when it can.
  *   3. Takes exactly the inputs it delivered off the rule, and consumes a
  *      one-shot rule. An input that arrived meanwhile stays for its own fire.
  *
@@ -47,13 +49,12 @@ import {
   issueWakeupEventSource,
 } from "@cognia/plugin-contract/types/issues/index"
 import { getIssue, listIssues } from "@/lib/db/issues"
-import { getIssueProject, isIssueProjectOpen } from "@/lib/db/issue-projects"
+import { getIssueProject } from "@/lib/db/issue-projects"
 import type { IssueRunRefusalReason } from "@/lib/issues/run/types"
 import { appendIssueEvent, listIssueEvents } from "@/lib/db/issue-events"
 import { listIssueRuns } from "@/lib/db/issue-runs"
 import {
   IssueRunRefusedError,
-  isDerivedDispatchRefusalCancelReason,
   listIssueRunOptions,
   startIssueRun,
   steerIssueRun,
@@ -66,6 +67,7 @@ import {
   chainOfInputs,
   effectiveWakeupInstruction,
   evidenceFromActivity,
+  isHoldingWakeup,
   isOverWakeupRate,
   isPeriodicWakeup,
   isSameWakeupInput,
@@ -73,11 +75,13 @@ import {
   isWakeupLoop,
   readActivityData,
   readBarrier,
+  readHeldDueAt,
   readWakeupPayload,
   withoutInputs,
 } from "./model"
 import {
   consumeIssueWakeup,
+  getIssueWakeup,
   listAllIssueWakeups,
   listIssueWakeups,
   pauseIssueWakeupFor,
@@ -87,7 +91,9 @@ import {
   WAKEUP_BARRIER_KEY,
   WAKEUP_HELD_FLAG,
   WAKEUP_RELEASE_FLAG,
+  couldTakeHeldInputs,
   createIssueWakeupFireGate,
+  stoppedByPerson,
   wakeupConditionNow,
 } from "./gate"
 import {
@@ -157,20 +163,6 @@ const HELD_REFUSALS: ReadonlySet<IssueRunRefusalReason> = new Set([
   "project-paused",
   "project-closed",
 ])
-
-/**
- * Whether the issue's newest run was cancelled. Cancelling is a stop — the
- * run hands the issue back to Todo, which on its own would let the next
- * matching event start a fresh run — so a derived start waits until a person
- * starts a run again. Durable: it is read off the run history, not memory.
- */
-async function stoppedByPerson(issueId: string): Promise<boolean> {
-  const runs = await listIssueRuns({ issueId })
-  const latest = runs.find(
-    (run) => !(run.status === "cancelled" && isDerivedDispatchRefusalCancelReason(run.error))
-  )
-  return latest?.status === "cancelled"
-}
 
 function paused(reason: IssueWakeupPauseReason, error: string): TaskExecutorResult {
   return {
@@ -297,7 +289,8 @@ export function createIssueWakeupExecutor(overrides: Partial<IssueWakeupExecutor
         inputs = withoutInputs(inputs, repeated)
       }
     }
-    if (byEvent && inputs.length === 0) return skipped("nothing-held")
+    const heldDueAt = readHeldDueAt(latest)
+    if (byEvent && inputs.length === 0 && heldDueAt === undefined) return skipped("nothing-held")
 
     let barrier = readBarrier((task.payload as Record<string, unknown>)[WAKEUP_BARRIER_KEY])
     if (byEvent && payload.condition) {
@@ -349,6 +342,7 @@ export function createIssueWakeupExecutor(overrides: Partial<IssueWakeupExecutor
         identifiersById,
         ...(barrier ? { barrier } : {}),
         ...(timedOut && task.endAt ? { timedOutAt: task.endAt } : {}),
+        ...(heldDueAt !== undefined ? { heldDueAt: new Date(heldDueAt) } : {}),
       })
     const delivered = async (
       delivery: IssueWakeupDelivery,
@@ -356,7 +350,15 @@ export function createIssueWakeupExecutor(overrides: Partial<IssueWakeupExecutor
       extra: Record<string, unknown> = {}
     ): Promise<TaskExecutorResult> => {
       await recordFired(issue, task, instruction, delivery, inputs, runId, timedOut)
-      if (inputs.length > 0) await settleInputs(inputs)
+      if (inputs.length > 0 || heldDueAt !== undefined) {
+        await deps.updateInputs(
+          task.id,
+          (now) => withoutInputs(now, inputs),
+          () => ({
+            heldDueAt: undefined,
+          })
+        )
+      }
       if (payload.once) await deps.consume(task.id)
       return {
         success: true,
@@ -367,8 +369,14 @@ export function createIssueWakeupExecutor(overrides: Partial<IssueWakeupExecutor
       // An expired rule is never fired again, so nothing would release what it
       // held: the deadline's wake lands on the trail instead of being lost.
       if (timedOut) return delivered("trail", run?.id, { why })
-      if (inputs.length > 0) {
-        await deps.updateInputs(task.id, (now) => inputs.reduce(appendDeferred, [...now]))
+      // A cron or interval tick has a next one; a single timer has not.
+      const dueAt = task.trigger.type === "once" ? task.trigger.runAt?.getTime() : undefined
+      if (inputs.length > 0 || dueAt !== undefined) {
+        await deps.updateInputs(
+          task.id,
+          (now) => inputs.reduce(appendDeferred, [...now]),
+          () => (dueAt !== undefined ? { heldDueAt: dueAt } : {})
+        )
       }
       return {
         success: true,
@@ -537,23 +545,6 @@ const defaultReleaseDeps: ReleaseHeldWakeupsDeps = {
 }
 
 /**
- * Could the issue take this rule's held inputs now? A release that is certain
- * to be held again would still be charged against the rule's fire budget.
- */
-async function couldTakeHeldInputs(issue: Issue, task: ScheduledTask): Promise<boolean> {
-  const payload = readWakeupPayload(task.payload)
-  if (task.status !== "active" || !payload?.deferred?.length) return false
-  if (isTerminalIssueStatus(issue.status)) return false
-  if (payload.system === "children-done" && issue.status === "backlog") return false
-  if ((await listIssueRuns({ issueId: issue.id, activeOnly: true })).length > 0) return false
-  if (!issue.assignee || issue.assignee.kind === "human") return true
-  if (issue.triage === "pending") return false
-  const project = await getIssueProject(issue.issueProjectId)
-  if (project && !isIssueProjectOpen(project.status)) return false
-  return !(await stoppedByPerson(issue.id))
-}
-
-/**
  * Run each rule that can deliver what it holds once through the executor with
  * the release flag, exactly as a gate release does. One rule that cannot run
  * here does not keep the others back.
@@ -617,6 +608,18 @@ export async function releaseHeldIssueWakeupsForIssue(
   return releaseHeld(issue, elsewhere, deps.run)
 }
 
+/** One rule was resumed: send out what it holds, if its issue can take it. */
+export async function releaseHeldIssueWakeup(
+  taskId: string,
+  overrides: Partial<Pick<ReleaseHeldWakeupsDeps, "run">> = {}
+): Promise<string[]> {
+  const task = await getIssueWakeup(taskId)
+  const payload = task && readWakeupPayload(task.payload)
+  const issue = payload && (await getIssue(payload.issueId))
+  if (!task || !issue) return []
+  return releaseHeld(issue, [task], overrides.run ?? defaultReleaseDeps.run)
+}
+
 /**
  * Boot: deliver what a previous process accepted and never handed over, or
  * whose release moment passed while nothing was running.
@@ -628,7 +631,7 @@ export async function releaseAllHeldIssueWakeups(
   const released: string[] = []
   for (const task of await deps.listAllWakeups()) {
     const payload = readWakeupPayload(task.payload)
-    if (!payload?.deferred?.length) continue
+    if (!payload || !isHoldingWakeup(task)) continue
     const issue = await getIssue(payload.issueId)
     if (issue) released.push(...(await releaseHeld(issue, [task], deps.run)))
   }

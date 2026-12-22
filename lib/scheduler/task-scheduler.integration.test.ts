@@ -69,7 +69,7 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
   }),
 }))
 jest.mock("@cognia/logging", () => {
-  const logger = { info() {}, warn() {}, error() {}, debug() {} }
+  const logger = { info() {}, warn() {}, error() {}, debug() {}, child: () => logger }
   return { loggers: new Proxy({}, { get: () => logger }), createLogger: () => logger }
 })
 
@@ -154,6 +154,52 @@ it("re-arms the host on a stale take-back snapshot and deletes after a fresh rea
   } finally {
     host.stop()
   }
+})
+
+describe("a one-shot whose executor kept its work for later", () => {
+  async function deferOnce(overrides: Partial<ScheduledTask> = {}) {
+    const runAt = new Date(Date.now() - 1_000)
+    const task = draft({
+      trigger: { type: "once", runAt },
+      nextRunAt: runAt,
+      config: { ...draft().config, maxRuns: 1 },
+      ...overrides,
+    })
+    const executor = jest
+      .fn<Promise<TaskExecutorResult>, []>()
+      .mockResolvedValueOnce({ success: true, terminalReason: "wakeup-deferred" })
+      .mockResolvedValue({ success: true })
+    registerTaskExecutor("test", executor)
+    const clock = controlledTiming()
+    const arm = jest.spyOn(clock.driver, "arm")
+    await restartScheduler(clock.driver)
+    await schedulerDb.createTask(task)
+    clock.fire(task.id, runAt.getTime())
+    await until(async () => {
+      const [execution] = await schedulerDb.getTaskExecutions(task.id)
+      return execution?.status === "completed"
+    }, "the deferred fire")
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    return { task, executor, arm }
+  }
+
+  it("stays active with its budget intact, survives a restart, and expires once delivered", async () => {
+    const { task, executor } = await deferOnce()
+    expect(await schedulerDb.getTask(task.id)).toMatchObject({ status: "active", runCount: 0 })
+    await restartScheduler()
+    expect(await schedulerDb.getTask(task.id)).toMatchObject({ status: "active" })
+    expect(executor).toHaveBeenCalledTimes(1)
+
+    await scheduler.runTaskNow(task.id, { triggerSource: "event" })
+    expect(executor).toHaveBeenCalledTimes(2)
+    expect(await schedulerDb.getTask(task.id)).toMatchObject({ status: "expired", runCount: 1 })
+  })
+
+  it("waits no longer than its deadline", async () => {
+    const endAt = new Date(Date.now() + 3_600_000)
+    const { task, arm } = await deferOnce({ endAt })
+    expect(arm).toHaveBeenLastCalledWith(task.id, endAt.getTime())
+  })
 })
 
 it("reconciles independent offline runs once across retries and expires the exhausted task", async () => {

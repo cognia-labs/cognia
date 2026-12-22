@@ -155,9 +155,10 @@ function harness(task: ScheduledTask, over: Partial<IssueWakeupExecutorDeps> = {
     deleteTask: async (id) => void calls.deleted.push(id),
     pause: async (_id, reason) => void calls.pause.push(reason),
     consume: async (id) => void calls.consumed.push(id),
-    updateInputs: async (_id, change) => {
-      const { deferred, ...rest } = row.payload as { deferred?: IssueWakeupEvidence[] }
-      const next = change(deferred ?? [])
+    updateInputs: async (_id, change, notes = () => ({})) => {
+      const { deferred, ...others } = row.payload as { deferred?: IssueWakeupEvidence[] }
+      const next = change(deferred ?? [], row.payload as Parameters<typeof change>[1])
+      const rest = { ...others, ...notes() }
       row = { ...row, payload: next.length > 0 ? { ...rest, deferred: next } : rest }
       calls.deferred.push(next)
     },
@@ -169,6 +170,7 @@ function harness(task: ScheduledTask, over: Partial<IssueWakeupExecutorDeps> = {
   return {
     execute: createIssueWakeupExecutor(deps),
     calls,
+    row: () => row,
     held: () => (row.payload as { deferred?: IssueWakeupEvidence[] }).deferred ?? [],
     setRow: (change: (now: ScheduledTask) => ScheduledTask) => {
       row = change(row)
@@ -795,6 +797,69 @@ describe("delivering exactly once", () => {
       h.execute(fired(task, own(issue.id, "x"), HELD), EXECUTION, SIGNAL)
     ).rejects.toThrow("engine down")
     expect(h.held()).toEqual([])
+  })
+})
+
+describe("a timer that comes due while the issue cannot take it", () => {
+  const DUE = new Date(9 * 3_600_000)
+  const timer = (issueId: string) =>
+    wakeupTask(
+      issueId,
+      { trigger: { type: "once", runAt: DUE } },
+      { once: true, adapterId: "fake" }
+    )
+
+  it("waits out a paused project and goes out once, saying when it was due", async () => {
+    registerIssueRunAdapter(engine())
+    const issue = await makeIssue({ assignee: AGENT })
+    await updateIssueProject(containerId, { status: "paused" })
+    const rule = harness(timer(issue.id))
+    await expect(rule.execute(timer(issue.id), EXECUTION, SIGNAL)).resolves.toMatchObject({
+      success: true,
+      terminalReason: "wakeup-deferred",
+      output: { why: "project-paused" },
+    })
+    expect(rule.calls.consumed).toEqual([])
+
+    const run = jest.fn(async () => {
+      await rule.execute(
+        { ...rule.row(), payload: { ...rule.row().payload, [WAKEUP_RELEASE_FLAG]: true } },
+        EXECUTION,
+        SIGNAL
+      )
+      rule.setRow((now) => ({ ...now, status: "expired" }))
+    })
+    const release = () =>
+      releaseHeldIssueWakeupsForProject(containerId, { listWakeups: async () => [rule.row()], run })
+    await expect(release()).resolves.toEqual([])
+    await updateIssueProject(containerId, { status: "in_progress" })
+    await expect(release()).resolves.toEqual(["wk1"])
+    await expect(release()).resolves.toEqual([])
+    expect(starts).toHaveLength(1)
+    expect(starts[0].brief).toContain(`came due at ${DUE.toISOString()}`)
+    expect(rule.calls.consumed).toEqual(["wk1"])
+    expect(rule.row().payload.heldDueAt).toBeUndefined()
+  })
+
+  it("is delivered at boot when the project was reopened with nothing running", async () => {
+    const issue = await makeIssue({ assignee: AGENT })
+    const held = timer(issue.id)
+    held.payload = { ...held.payload, heldDueAt: DUE.getTime() }
+    const run = jest.fn(async () => undefined)
+    await expect(
+      releaseAllHeldIssueWakeups({ listAllWakeups: async () => [held, timer(issue.id)], run })
+    ).resolves.toEqual(["wk1"])
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
+  it("leaves a recurring tick to its next slot", async () => {
+    registerIssueRunAdapter(engine())
+    const issue = await makeIssue({ assignee: AGENT })
+    await updateIssueProject(containerId, { status: "paused" })
+    const task = wakeupTask(issue.id, { trigger: { type: "interval", intervalMs: 60_000 } })
+    const rule = harness(task)
+    await rule.execute(task, EXECUTION, SIGNAL)
+    expect(rule.calls.deferred).toEqual([])
   })
 })
 

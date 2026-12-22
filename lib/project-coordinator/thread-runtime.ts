@@ -40,6 +40,8 @@ export interface ThreadRuntimeDeps extends Pick<ProjectAccess, "getProject"> {
   getSession: (id: string) => Promise<ChatSession | undefined>
   updateSession: (id: string, patch: Partial<ChatSession>) => Promise<unknown>
   listThreads: (coordinatorSessionId: string) => Promise<ChatSession[]>
+  /** Like {@link listThreads}, archived ones included: the daily limit counts what was created. */
+  listCreatedThreads: (coordinatorSessionId: string) => Promise<ChatSession[]>
   markRunning: (threadId: string) => Promise<void>
   interrupt: (threadId: string, ownerSessionId: string) => Promise<void>
   consumeStagedPrompt: (
@@ -78,6 +80,8 @@ export function defaultThreadRuntimeDeps(): ThreadRuntimeDeps {
     getSession,
     updateSession,
     listThreads: listProjectThreads,
+    listCreatedThreads: async (coordinatorSessionId) =>
+      (await listSessionBranches(coordinatorSessionId)).filter(wasThreadOf(coordinatorSessionId)),
     markRunning: (threadId) => markAttachedSessionRunning(threadId),
     interrupt: (threadId, owner) => interruptAttachedSession(threadId, owner),
     consumeStagedPrompt: (threadId, mode) => consumeStagedPrompt(threadId, mode),
@@ -94,12 +98,16 @@ export function defaultThreadRuntimeDeps(): ThreadRuntimeDeps {
   }
 }
 
-export function isThreadOf(coordinatorSessionId: string) {
+function wasThreadOf(coordinatorSessionId: string) {
   return (session: ChatSession): boolean =>
     session.projectRole === "thread" &&
-    session.projectThread?.coordinatorSessionId === coordinatorSessionId &&
-    session.archivedAt === undefined &&
-    session.importTombstonedAt === undefined
+    session.projectThread?.coordinatorSessionId === coordinatorSessionId
+}
+
+export function isThreadOf(coordinatorSessionId: string) {
+  const created = wasThreadOf(coordinatorSessionId)
+  return (session: ChatSession): boolean =>
+    created(session) && session.archivedAt === undefined && session.importTombstonedAt === undefined
 }
 
 /** A coordinator's threads (not archived), newest first — one indexed read. */
@@ -116,13 +124,13 @@ export async function countActiveThreads(
   return threads.filter((thread) => deps.statusOf(thread.id) !== "idle").length
 }
 
-/** How many threads the coordinator created since local midnight. */
+/** How many threads the coordinator created since local midnight, archived since or not. */
 export async function countThreadsCreatedToday(
   coordinatorSessionId: string,
-  deps: Pick<ThreadRuntimeDeps, "listThreads" | "now"> = defaultThreadRuntimeDeps()
+  deps: Pick<ThreadRuntimeDeps, "listCreatedThreads" | "now"> = defaultThreadRuntimeDeps()
 ): Promise<number> {
   const since = startOfLocalDay(deps.now())
-  const threads = await deps.listThreads(coordinatorSessionId)
+  const threads = await deps.listCreatedThreads(coordinatorSessionId)
   return threads.filter((thread) => thread.createdAt >= since).length
 }
 
@@ -145,6 +153,17 @@ export type StartThreadResult =
   | Exclude<ThreadAdmission, { kind: "start" }>
   | { kind: "not-startable"; reason: "missing" | "not-thread" | "already-started" }
   | { kind: "not-delivered" }
+
+/**
+ * Its brief was never admitted: still staged, or stopped before anyone started
+ * it. Everything sent to it goes through {@link startThread} first.
+ */
+function awaitsFirstStart(thread: ChatSession): boolean {
+  const status = thread.attachedChild?.status
+  return (
+    Boolean(thread.spawnedTask?.pendingPrompt) && (status === "staged" || status === "interrupted")
+  )
+}
 
 /** Threads whose staged brief is being submitted right now (Start or resume). */
 const delivering = new Set<string>()
@@ -173,11 +192,7 @@ export async function startThread(
   if (thread.projectRole !== "thread" || !thread.projectThread || !thread.projectId) {
     return { kind: "not-startable", reason: "not-thread" }
   }
-  if (
-    !thread.spawnedTask?.pendingPrompt ||
-    thread.attachedChild?.status !== "staged" ||
-    !claimDelivery(threadId)
-  ) {
+  if (!awaitsFirstStart(thread) || !claimDelivery(threadId)) {
     return { kind: "not-startable", reason: "already-started" }
   }
   try {
@@ -245,29 +260,51 @@ async function deliverStagedPrompt(
   return "delivered"
 }
 
+/** What became of a follow-up: sent, or why the thread could not take it. */
+export type ThreadMessageResult = { kind: "sent" } | Exclude<StartThreadResult, { kind: "started" }>
+
 /**
  * Deliver a follow-up into a thread (coordinator routing, a PR nudge). Holds
  * it so the resulting turn runs — and can ask for approval — with no surface
- * open; a finished thread becomes running again. False when nothing reached
- * the thread: no runtime, a paused project, or a send the chat refused.
+ * open; a finished thread becomes running again. A thread nobody started yet
+ * is started first, through the same admission a coordinator's Start passes;
+ * when that does not start it, the text is not sent.
  */
+export async function messageThread(
+  threadId: string,
+  text: string,
+  deps: ThreadRuntimeDeps = defaultThreadRuntimeDeps()
+): Promise<ThreadMessageResult> {
+  const thread = await deps.getSession(threadId)
+  if (!thread) return { kind: "not-startable", reason: "missing" }
+  if (thread.projectRole !== "thread" || !thread.projectId) {
+    return { kind: "not-startable", reason: "not-thread" }
+  }
+  if (resolveCoordinatorConfig(deps.getProject(thread.projectId)).paused) {
+    return { kind: "refuse", reason: "paused" }
+  }
+  if (awaitsFirstStart(thread)) {
+    const start = await startThread(threadId, "coordinator", deps)
+    if (start.kind !== "started") return start
+  }
+  deps.hold(threadId)
+  const admission = deps.send(threadId, text)
+  if (!admission || !(await admission)) {
+    releaseUnlessLive(threadId, deps)
+    return { kind: "not-delivered" }
+  }
+  if (thread.attachedChild?.status !== "running") await deps.markRunning(threadId)
+  if (thread.projectThread?.resolvedAt) await reopenThread(threadId, deps)
+  return { kind: "sent" }
+}
+
+/** {@link messageThread} for a caller that only needs to know whether it arrived. */
 export async function sendToThread(
   threadId: string,
   text: string,
   deps: ThreadRuntimeDeps = defaultThreadRuntimeDeps()
 ): Promise<boolean> {
-  const thread = await deps.getSession(threadId)
-  if (thread?.projectRole !== "thread" || !thread.projectId) return false
-  if (resolveCoordinatorConfig(deps.getProject(thread.projectId)).paused) return false
-  deps.hold(threadId)
-  const admission = deps.send(threadId, text)
-  if (!admission || !(await admission)) {
-    releaseUnlessLive(threadId, deps)
-    return false
-  }
-  if (thread.attachedChild?.status !== "running") await deps.markRunning(threadId)
-  if (thread.projectThread?.resolvedAt) await reopenThread(threadId, deps)
-  return true
+  return (await messageThread(threadId, text, deps)).kind === "sent"
 }
 
 const stopping = new Set<string>()

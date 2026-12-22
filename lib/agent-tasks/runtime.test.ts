@@ -1,5 +1,8 @@
 import type { AgentTask } from "@/types/agent/agent-task"
 import type { TaskExecution } from "@/types/scheduler"
+import { bindAgentTaskSchedule, createAgentTask } from "@/lib/db/agent-tasks"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
 import {
   acceptedStart,
   agentTaskScheduleId,
@@ -14,6 +17,10 @@ import {
   startAgentTaskNow,
   type AgentTaskRuntimeDeps,
 } from "./runtime"
+
+const dbFixture = createDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
 
 function task(overrides: Partial<AgentTask> = {}): AgentTask {
   return {
@@ -621,5 +628,47 @@ describe("Workspace ownership & concurrent schedule binding (P1-06, P2-01)", () 
     await expect(startAgentTaskNow("task-1", fx.deps)).rejects.toThrow(/ended before its schedule/)
     expect(fx.deleteTask).toHaveBeenCalledWith("scheduled-1")
     expect(fx.startTaskNowMock).not.toHaveBeenCalled()
+  })
+})
+
+describe("cancelling while the run winds down", () => {
+  it("keeps the task as it was when the Scheduler cannot confirm the stop", async () => {
+    const fx = fixture(task({ status: "in_progress", scheduledTaskId: "scheduled-1" }))
+    fx.deleteTask.mockRejectedValueOnce(new Error("scheduled_task_still_running"))
+    await expect(cancelAgentTask("task-1", fx.deps)).rejects.toThrow("still_running")
+    expect(fx.moveTask).not.toHaveBeenCalled()
+  })
+
+  it("leaves the outcome of a run that finished before the stop reached it", async () => {
+    const row = task({ status: "in_progress", scheduledTaskId: "scheduled-1" })
+    const fx = fixture(row)
+    fx.deleteTask.mockImplementationOnce(async () => {
+      row.status = "review"
+      return true
+    })
+    await expect(cancelAgentTask("task-1", fx.deps)).resolves.toBeUndefined()
+    expect(fx.moveTask).not.toHaveBeenCalled()
+  })
+
+  it("goes on when an earlier attempt already removed the schedule", async () => {
+    const fx = fixture(task({ status: "failed", scheduledTaskId: "scheduled-1" }))
+    fx.deleteTask.mockResolvedValueOnce(false)
+    await cancelAgentTask("task-1", { ...fx.deps, getSchedule: async () => null })
+    expect(fx.moveTask).toHaveBeenCalledWith("task-1", "cancelled", 100)
+  })
+
+  it("waits for the Scheduler's run to exit by default", async () => {
+    const deleteTask = jest
+      .spyOn(getTaskScheduler(), "deleteTask")
+      .mockRejectedValueOnce(new Error("scheduled_task_still_running"))
+    const row = await createAgentTask({
+      agentId: "agent-1",
+      title: "Research",
+      description: "",
+    })
+    await bindAgentTaskSchedule(row.id, "scheduled-1", 1)
+    await expect(cancelAgentTask(row.id)).rejects.toThrow("still_running")
+    expect(deleteTask).toHaveBeenCalledWith("scheduled-1", { confirmStop: true })
+    deleteTask.mockRestore()
   })
 })

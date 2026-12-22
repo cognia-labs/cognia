@@ -13,6 +13,7 @@ import {
   checkThreadCreation,
   countActiveThreads,
   isThreadStopping,
+  messageThread,
   reopenThread,
   resolveThread,
   resumeProjectThreads,
@@ -64,7 +65,8 @@ function setup(
     updateSession: jest.fn(async (id, patch) => {
       table.set(id, { ...table.get(id)!, ...patch })
     }),
-    listThreads: async () => [...table.values()],
+    listThreads: async () => [...table.values()].filter((row) => row.archivedAt === undefined),
+    listCreatedThreads: async () => [...table.values()],
     markRunning: jest.fn(async (id) => patchChild(id, "running")),
     interrupt: jest.fn(async (id) => patchChild(id, "interrupted")),
     consumeStagedPrompt: jest.fn(async (id, mode) => {
@@ -283,6 +285,69 @@ describe("sendToThread", () => {
   })
 })
 
+describe("messageThread", () => {
+  const proposeFirst: ProjectCoordinatorConfig = {
+    enabled: true,
+    preferences: { proposeBeforeStart: true },
+  }
+
+  it("does not start a thread that waits for the user, whatever message it is sent", async () => {
+    const { deps, table } = setup([thread("t1")], proposeFirst)
+    await expect(messageThread("t1", "go", deps)).resolves.toEqual({
+      kind: "stage",
+      reason: "propose-first",
+    })
+    await expect(sendToThread("t1", "go", deps)).resolves.toBe(false)
+    expect(deps.send).not.toHaveBeenCalled()
+    expect(table.get("t1")?.attachedChild?.status).toBe("staged")
+  })
+
+  it("does not let stopping an unstarted thread turn it into a started one", async () => {
+    const { deps, table } = setup([thread("t1")], proposeFirst)
+    await stopThread("t1", deps)
+    await expect(messageThread("t1", "go", deps)).resolves.toMatchObject({ kind: "stage" })
+    expect(deps.send).not.toHaveBeenCalled()
+    // The user can still start it.
+    await expect(startThread("t1", "user", deps)).resolves.toEqual({ kind: "started" })
+    expect(table.get("t1")?.attachedChild?.status).toBe("running")
+  })
+
+  it("holds a first message over the concurrency limit", async () => {
+    const { deps } = setup(
+      [thread("busy", { spawnedTask: { mode: "aside" } }), thread("t1")],
+      { enabled: true, preferences: { maxConcurrentThreads: 1 } },
+      { busy: "streaming" }
+    )
+    await expect(messageThread("t1", "go", deps)).resolves.toEqual({
+      kind: "stage",
+      reason: "over-concurrency",
+    })
+  })
+
+  it("submits the brief before the message when the thread may start", async () => {
+    const { deps } = setup([thread("t1")])
+    await expect(messageThread("t1", "and also this", deps)).resolves.toEqual({ kind: "sent" })
+    expect((deps.send as jest.Mock).mock.calls).toEqual([
+      ["t1", "# Do the thing"],
+      ["t1", "and also this"],
+    ])
+  })
+
+  it("messages a thread that already ran without asking again", async () => {
+    const { deps } = setup(
+      [
+        thread("t1", {
+          spawnedTask: { mode: "aside" },
+          attachedChild: { ...thread("x").attachedChild!, status: "interrupted" },
+        }),
+      ],
+      proposeFirst
+    )
+    await expect(messageThread("t1", "go on", deps)).resolves.toEqual({ kind: "sent" })
+    expect(deps.send).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe("stopThread", () => {
   it("withdraws the queued turn, stops a live one, interrupts and releases", async () => {
     const { deps, table, held } = setup([thread("t1")], { enabled: true }, { t1: "streaming" })
@@ -323,6 +388,17 @@ describe("counts and creation admission", () => {
       { a: "awaiting_approval" }
     )
     await expect(countActiveThreads("coord", deps)).resolves.toBe(1)
+    await expect(checkThreadCreation("p1", "coord", deps)).resolves.toEqual({
+      kind: "refuse",
+      reason: "daily-cap",
+    })
+  })
+
+  it("keeps counting a thread archived the day it was created", async () => {
+    const { deps } = setup([thread("a", { archivedAt: NOW })], {
+      enabled: true,
+      preferences: { dailyThreadCap: 1 },
+    })
     await expect(checkThreadCreation("p1", "coord", deps)).resolves.toEqual({
       kind: "refuse",
       reason: "daily-cap",

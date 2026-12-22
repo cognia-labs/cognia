@@ -12,6 +12,8 @@ import {
   getIssue,
   moveIssue,
   removeIssueBlocker,
+  setIssueAssignee,
+  updateIssue,
 } from "@/lib/db/issues"
 import { getDb } from "@/lib/db/schema"
 import {
@@ -29,8 +31,11 @@ import {
   ISSUE_FINISHED_DURING_DISPATCH,
   ISSUE_RUN_POLL_FAILURE_LIMIT,
   ISSUE_RUN_POLL_FAILURE_WINDOW_MS,
+  ISSUE_RUN_STOP_RETRY_MS,
+  IssueRunInputChangedError,
   IssueRunRefusedError,
   IssueRunRegistry,
+  issueRunInputDigest,
   canSteerIssueRun,
   cancelIssueRun,
   checkInIssueRun,
@@ -427,7 +432,7 @@ describe("startIssueRun", () => {
     await expect(start()).rejects.toMatchObject({ reason: "run-active" })
 
     engineAnswers = true
-    const result = await reconcileIssueRuns(registry)
+    const result = await reconcileIssueRuns(registry, Date.now() + ISSUE_RUN_STOP_RETRY_MS)
     expect(result.settled).toEqual([run.id])
     expect(await getIssueRun(run.id)).toMatchObject({ status: "cancelled" })
     expect(adapter.cancels.map((r) => r.targetId)).toEqual(["engine-9", "engine-9"])
@@ -1063,7 +1068,7 @@ describe("settleIssueRunAndIssue / reconcileIssueRuns / cancelIssueRun", () => {
     cancelShouldFail = false
     const confirmed = await reconcileIssueRuns(
       registry,
-      t0 + ISSUE_RUN_POLL_FAILURE_WINDOW_MS + 1_000
+      t0 + ISSUE_RUN_POLL_FAILURE_WINDOW_MS + ISSUE_RUN_STOP_RETRY_MS
     )
     expect(confirmed.settled).toEqual([run.id])
     const settled = (await getIssueRun(run.id))!
@@ -1229,12 +1234,14 @@ describe("settleIssueRunAndIssue / reconcileIssueRuns / cancelIssueRun", () => {
     expect(startCalls).toBe(1)
 
     // An engine that answers polls is not a confirmed stop.
-    await reconcileIssueRuns(registry)
+    await reconcileIssueRuns(registry, Date.now() + ISSUE_RUN_STOP_RETRY_MS)
     expect((await getIssueRun(held!.id))!.stopUnconfirmed?.stopRequested).toBeDefined()
     expect((await getIssueRun(held!.id))!.status).toBe("running")
 
     cancelShouldFail = false
-    expect((await reconcileIssueRuns(registry)).settled).toEqual([held!.id])
+    expect(
+      (await reconcileIssueRuns(registry, Date.now() + 2 * ISSUE_RUN_STOP_RETRY_MS)).settled
+    ).toEqual([held!.id])
     const stopped = (await getIssueRun(held!.id))!
     expect(stopped.status).toBe("cancelled")
     expect(stopped.error).toBe("issue became blocked while its engine was accepting the run")
@@ -1286,7 +1293,9 @@ describe("settleIssueRunAndIssue / reconcileIssueRuns / cancelIssueRun", () => {
     expect((await getIssue(issue.id))!.status).toBe("in_progress")
 
     cancelShouldFail = false
-    expect((await reconcileIssueRuns(registry)).settled).toEqual([run.id])
+    expect(
+      (await reconcileIssueRuns(registry, t0 + 11 * ISSUE_RUN_POLL_FAILURE_WINDOW_MS)).settled
+    ).toEqual([run.id])
     expect((await getIssueRun(run.id))!.status).toBe("cancelled")
     expect((await getIssue(issue.id))!.status).toBe("todo")
   })
@@ -1462,6 +1471,13 @@ describe("wakeup support", () => {
     const [row] = await listIssueRuns({ issueId: issue.id })
     expect(row.wakeup).toEqual(wakeup)
     expect(contexts[0]).toMatchObject({ runId: row.id })
+    // The dispatch moved the issue; no person did, whoever wrote the rule.
+    const moved = (await listIssueEvents({ issueId: issue.id })).filter(
+      (event) => event.kind === "status_changed"
+    )
+    expect(moved.map((event) => event.payload)).toEqual([
+      expect.objectContaining({ to: "in_progress", by: expect.objectContaining({ id: "wk" }) }),
+    ])
   })
 
   it("names sessions only for an active run whose adapter can", async () => {
@@ -1911,4 +1927,166 @@ describe("pause and close races during derived dispatch", () => {
     ).toBeUndefined()
     expect((await getIssueRun(run.id))?.status).toBe("running")
   })
+})
+
+describe("a dispatch refused after its engine accepted it", () => {
+  /** Blocks the issue while the engine accepts; the stop never confirms. */
+  async function refusedDispatch(poll: IssueRunAdapter["poll"]) {
+    const issue = await makeIssue()
+    const blocker = await makeIssue({ title: "b" })
+    const registry = new IssueRunRegistry()
+    let blockOnStart = true
+    registry.register(
+      fakeAdapter({
+        start: async () => {
+          if (blockOnStart) await addIssueBlocker(issue.id, blocker.id, HUMAN)
+          return { targetId: `t-${blockOnStart ? 1 : 2}`, status: "running" }
+        },
+        cancel: async () => {
+          throw new Error("engine unreachable")
+        },
+        poll,
+      })
+    )
+    const start = () =>
+      startIssueRunOnce(
+        { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "interactive", requestKey: "k" },
+        registry
+      )
+    await expect(start()).rejects.toMatchObject({ reason: "blocked" })
+    const unblock = async () => {
+      await removeIssueBlocker(issue.id, blocker.id, HUMAN)
+      blockOnStart = false
+    }
+    return { issue, registry, start, unblock }
+  }
+
+  it("settles as the refusal when the engine later reports success, and the same key starts again", async () => {
+    const { issue, registry, start, unblock } = await refusedDispatch(async () => ({
+      status: "succeeded",
+      summary: "done anyway",
+    }))
+    await reconcileIssueRuns(registry)
+
+    const [refused] = await listIssueRuns({ issueId: issue.id })
+    expect(refused).toMatchObject({
+      status: "cancelled",
+      error: "issue became blocked while its engine was accepting the run",
+    })
+    expect(refused!.requestKey).toBeUndefined()
+    expect((await getIssue(issue.id))?.status).toBe("todo")
+
+    await unblock()
+    await expect(start()).resolves.toMatchObject({ created: true, run: { targetId: "t-2" } })
+  })
+
+  it("records the stop with the bind, so a poll during the stop cannot admit it", async () => {
+    const issue = await makeIssue()
+    const blocker = await makeIssue({ title: "b" })
+    const registry = new IssueRunRegistry()
+    let seen: IssueRun | undefined
+    registry.register(
+      fakeAdapter({
+        start: async () => {
+          await addIssueBlocker(issue.id, blocker.id, HUMAN)
+          return { targetId: "t-1", status: "running" }
+        },
+        cancel: async (run) => {
+          seen = await getIssueRun(run.id)
+        },
+      })
+    )
+    await expect(
+      startIssueRun(
+        { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "interactive" },
+        registry
+      )
+    ).rejects.toMatchObject({ reason: "blocked" })
+    expect(seen).toMatchObject({
+      status: "running",
+      stopUnconfirmed: { stopRequested: { dispatchRefused: true, releaseRequestKey: true } },
+    })
+  })
+})
+
+describe("a run prepared from an older issue", () => {
+  const AGENT_A: IssueActor = { kind: "agent", id: "char-1" }
+  const AGENT_B: IssueActor = { kind: "agent", id: "char-2" }
+
+  it("is refused at the claim when the issue changed hands while eligibility was checked", async () => {
+    const issue = await makeIssue({ assignee: AGENT_A })
+    const inputDigest = issueRunInputDigest((await loadIssueRunTarget(issue.id))!)
+    const registry = new IssueRunRegistry()
+    const adapter = fakeAdapter({
+      canRun: async () => {
+        await setIssueAssignee(issue.id, AGENT_B, HUMAN)
+        return { ok: true }
+      },
+    })
+    registry.register(adapter)
+    const input = {
+      issueId: issue.id,
+      adapterId: "fake",
+      by: HUMAN,
+      origin: "plugin" as const,
+      brief: "the plan approved for char-1",
+      requestKey: "k",
+    }
+    await expect(startIssueRunOnce({ ...input, inputDigest }, registry)).rejects.toBeInstanceOf(
+      IssueRunInputChangedError
+    )
+    expect(adapter.starts).toEqual([])
+    expect(await listIssueRuns({ issueId: issue.id })).toEqual([])
+
+    // Read again, the same key starts for the new executor.
+    const fresh = issueRunInputDigest((await loadIssueRunTarget(issue.id))!)
+    await expect(
+      startIssueRunOnce({ ...input, inputDigest: fresh }, registry)
+    ).resolves.toMatchObject({ created: true })
+    expect(adapter.starts[0]?.issue.assignee).toEqual(AGENT_B)
+  })
+
+  it("ignores edits an engine is not started on", async () => {
+    const issue = await makeIssue({ assignee: AGENT_A })
+    const before = issueRunInputDigest((await loadIssueRunTarget(issue.id))!)
+    await moveIssue({ id: issue.id, to: "backlog", by: HUMAN })
+    expect(issueRunInputDigest((await loadIssueRunTarget(issue.id))!)).toBe(before)
+    await updateIssue(issue.id, { description: "more" }, HUMAN)
+    expect(issueRunInputDigest((await loadIssueRunTarget(issue.id))!)).not.toBe(before)
+  })
+})
+
+it("sends an unconfirmed stop again at its own pace, however often a pass runs", async () => {
+  const issue = await makeIssue()
+  const registry = new IssueRunRegistry()
+  const cancel = jest.fn(async () => {
+    throw new Error("engine unreachable")
+  })
+  let ended = false
+  registry.register(
+    fakeAdapter({
+      cancel,
+      poll: async () => (ended ? { status: "cancelled" } : { status: "running" }),
+    })
+  )
+  const run = await startIssueRun(
+    { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "interactive" },
+    registry
+  )
+  const t0 = run.startedAt
+  await expect(cancelIssueRun(run.id, registry, t0)).rejects.toThrow("unreachable")
+
+  // Ten minutes of a busy Squad elsewhere: a pass every five seconds.
+  const minutes = 10
+  for (let at = 5_000; at <= minutes * 60_000; at += 5_000)
+    await reconcileIssueRuns(registry, t0 + at)
+  expect(cancel.mock.calls.length).toBeLessThanOrEqual(
+    1 + (minutes * 60_000) / ISSUE_RUN_STOP_RETRY_MS
+  )
+  expect((await getIssueRun(run.id))!.stopUnconfirmed).toBeDefined()
+
+  // The engine reporting its end settles at once, without waiting for a retry.
+  ended = true
+  const settled = await reconcileIssueRuns(registry, t0 + minutes * 60_000 + 1)
+  expect(settled.settled).toEqual([run.id])
 })

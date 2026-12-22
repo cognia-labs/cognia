@@ -437,6 +437,84 @@ export function readBarrier(value: unknown): IssueChildrenBarrier | undefined {
   return undefined
 }
 
+/**
+ * The completion a children-done rule last accepted, and when the sub-issues
+ * were read for it. Kept on the rule's row beside its held inputs.
+ */
+export interface WakeupBarrierSignal {
+  barrier: IssueChildrenBarrier
+  readAt: number
+}
+
+export function readBarrierSignal(payload: IssueWakeupPayload): WakeupBarrierSignal | undefined {
+  const record = payload.barrierSignal as Partial<WakeupBarrierSignal> | undefined
+  const barrier = readBarrier(record?.barrier)
+  return barrier && typeof record?.readAt === "number"
+    ? { barrier, readAt: record.readAt }
+    : undefined
+}
+
+/**
+ * Was this change already part of the completion the rule accepted? Several
+ * sub-issues finishing or leaving together are published one by one, after all
+ * of them are written, so each one alone looks like the last. A reopened
+ * sub-issue finishes later than the read and signals again.
+ */
+export function isSignalledBarrier(
+  signal: WakeupBarrierSignal | undefined,
+  barrier: IssueChildrenBarrier,
+  changedAt: number
+): boolean {
+  return (
+    signal !== undefined &&
+    barrierRank(signal.barrier) === barrierRank(barrier) &&
+    changedAt <= signal.readAt
+  )
+}
+
+/**
+ * When a one-shot timer that has not been delivered came due (epoch ms).
+ * `undefined` once the timer was moved: the new time fires on its own.
+ */
+export function readHeldDueAt(
+  task: Pick<ScheduledTask, "trigger" | "payload">
+): number | undefined {
+  const heldDueAt = readWakeupPayload(task.payload)?.heldDueAt
+  return typeof heldDueAt === "number" &&
+    task.trigger.type === "once" &&
+    task.trigger.runAt?.getTime() === heldDueAt
+    ? heldDueAt
+    : undefined
+}
+
+/** Does the rule wait to deliver something: inputs, or a timer that came due? */
+export function isHoldingWakeup(task: Pick<ScheduledTask, "trigger" | "payload">): boolean {
+  return (
+    Boolean(readWakeupPayload(task.payload)?.deferred?.length) || readHeldDueAt(task) !== undefined
+  )
+}
+
+/** A child that left the parent, as it was when it left. */
+export interface DepartedChild {
+  id: string
+  status: IssueStatus
+  stage?: number
+}
+
+/** Every child a `child_removed` event reports gone. */
+export function departedChildren(data: IssueActivityEventData): DepartedChild[] {
+  if (data.kind !== "child_removed") return []
+  if (Array.isArray(data.departed)) return data.departed as DepartedChild[]
+  if (data.from === undefined) return []
+  return [
+    {
+      id: data.subjectId,
+      status: data.from,
+      ...(typeof data.fromStage === "number" ? { stage: data.fromStage } : {}),
+    },
+  ]
+}
+
 function barrierRank(barrier: IssueChildrenBarrier | undefined): number {
   if (!barrier) return 0
   return barrier.kind === "all" ? Number.POSITIVE_INFINITY : barrier.stage
@@ -634,11 +712,11 @@ const RUN_SETTLE_KINDS: ReadonlySet<string> = new Set([
 /**
  * Something on the issue's own trail that can end what held inputs back: a run
  * settled (whatever the settle and whoever's run it was), the issue left
- * triage, or it left backlog.
+ * triage or backlog, or it moved to another project, which may be open.
  */
 export function isReleaseMoment(data: IssueActivityEventData): boolean {
   if (data.subjectId !== data.issueId) return false
-  if (RUN_SETTLE_KINDS.has(data.kind)) return true
+  if (RUN_SETTLE_KINDS.has(data.kind) || data.kind === "project_changed") return true
   if (data.kind === "triage_changed") return data.triageTo === null
   return data.kind === "status_changed" && data.from === "backlog" && data.to !== "backlog"
 }
@@ -712,6 +790,8 @@ export interface WakeupBriefInput {
   barrier?: IssueChildrenBarrier
   /** The deadline that passed first, when this is a rule waking on timeout. */
   timedOutAt?: Date
+  /** When a timer that had to wait for the issue came due. */
+  heldDueAt?: Date
 }
 
 /**
@@ -731,6 +811,12 @@ export function buildWakeupBrief(input: WakeupBriefInput): string {
     lines.push(
       "",
       `This wakeup's deadline (${input.timedOutAt.toISOString()}) passed before what it waited for happened. Decide what to do without it: follow up, ask, or close the loop.`
+    )
+  }
+  if (input.heldDueAt) {
+    lines.push(
+      "",
+      `This wakeup came due at ${input.heldDueAt.toISOString()} and waited until the issue could take it.`
     )
   }
   const shown = input.inputs.slice(-ISSUE_WAKEUP_BRIEF_MAX_INPUTS)

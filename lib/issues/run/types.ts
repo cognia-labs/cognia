@@ -27,16 +27,18 @@ import type { SteerTarget } from "@/lib/execution/steer"
 export type { IssueRunDispatch } from "@/lib/db/issue-runs"
 
 /**
- * Where the Run gesture came from; picks the team gate policy. `wakeup` is an
- * issue wakeup firing (`lib/issues/wakeups/`): nobody pressed anything, so it
- * gets the unattended policy `im` without a conversation gets.
+ * Where a run was asked for; picks the team gate policy and whether a person
+ * named it ({@link isNamedRunOrigin}).
+ *
+ *   `interactive`  a person pressed Run, or confirmed this very `issue_run`.
+ *   `agent`        an agent's `issue_run` that ran on a remembered session
+ *                  grant: a person may be at the desk to answer a gate, but
+ *                  nobody looked at this start.
+ *   `im`           an IM card or command.
+ *   `wakeup`       an issue wakeup firing (`lib/issues/wakeups/`).
+ *   `plugin`       `ctx.issues.startRun` (ADR-0264 §7).
  */
-/**
- * Where a run was asked for: a person's Run gesture (`interactive`), an IM
- * card or command (`im`), an issue wakeup (`wakeup`), or a plugin's
- * `ctx.issues.startRun` (`plugin`, ADR-0264 §7).
- */
-export type IssueRunOrigin = "interactive" | "im" | "wakeup" | "plugin"
+export type IssueRunOrigin = "interactive" | "agent" | "im" | "wakeup" | "plugin"
 
 /**
  * Did a person name this run (pick the engine and the moment), as opposed to
